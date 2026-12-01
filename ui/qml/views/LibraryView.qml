@@ -13,8 +13,22 @@ ScrollView {
     property string selectedPlaylistName: ""
     property string selectedPlaylistDesc: ""
     property string statusMessage: ""
+    property bool statusIsError: false
     property string exportPreviewTitle: ""
     property string exportPreviewContent: ""
+
+    // Tier 0 Self-Group Sync state
+    property var syncStatus: null
+    property bool syncRunning: false
+
+    // Share Playlist to Group / Channel dialog state
+    property var shareTargetGroups: []
+    property var shareTargetChannels: []
+    property string shareTargetType: "group" // "group" or "channel"
+    property string shareTargetId: ""
+    property string shareVisibility: "ISOLATED"
+    property bool shareProactiveSeed: false
+    property string shareReleaseNotes: ""
 
     property string reqLikedId: ""
     property string reqPlaylistsId: ""
@@ -22,6 +36,42 @@ ScrollView {
     property string reqAlbumsId: ""
     property string reqArtistsId: ""
     property string reqExportId: ""
+    property string reqSyncStatusId: ""
+    property string reqSyncRunId: ""
+    property string reqShareGroupsId: ""
+    property string reqShareChannelsId: ""
+    property string reqSharePlaylistId: ""
+
+    readonly property var selectedShareTarget: {
+        var list = shareTargetType === "channel" ? shareTargetChannels : shareTargetGroups
+        for (var i = 0; i < list.length; ++i) {
+            var id = shareTargetType === "channel" ? list[i].channel_id : list[i].group_id
+            if (id === shareTargetId) return list[i]
+        }
+        return list.length > 0 ? list[0] : null
+    }
+
+    readonly property bool shareTargetLockedIsolated: {
+        var tgt = selectedShareTarget
+        if (!tgt) return true
+        if (tgt.visibility_locked_isolated !== undefined) return !!tgt.visibility_locked_isolated
+        return tgt.tier === "GROUP_TIER_SELF" || (!tgt.allow_public_swarm_bridge && tgt.tier !== "GROUP_TIER_PUBLIC")
+    }
+
+    readonly property var shareTargetAllowedVisibilities: {
+        var tgt = selectedShareTarget
+        if (!tgt) return ["ISOLATED"]
+        if (tgt.allowed_visibilities && tgt.allowed_visibilities.length > 0) return tgt.allowed_visibilities
+        return shareTargetLockedIsolated ? ["ISOLATED"] : ["ISOLATED", "HYBRID_RECIPROCAL"]
+    }
+
+    readonly property string shareTargetLockReason: {
+        var tgt = selectedShareTarget
+        if (!tgt) return qsTr("Select a destination group or channel.")
+        if (tgt.visibility_lock_reason && tgt.visibility_lock_reason.length > 0) return tgt.visibility_lock_reason
+        if (shareTargetLockedIsolated) return qsTr("Locked to ISOLATED by group visibility contract.")
+        return ""
+    }
 
     signal openArtist(string mbid)
     signal openAlbum(string mbid)
@@ -45,12 +95,38 @@ ScrollView {
     JsonListModel { id: savedAlbumsModel }
     JsonListModel { id: followedArtistsModel }
 
+    function refreshSyncStatus() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqSyncStatusId = coreBridge.callAsyncParams("library.sync.status", {})
+    }
+
+    function runTier0Sync() {
+        if (!hasBridge || !coreBridge.coreConnected || syncRunning) return
+        syncRunning = true
+        statusMessage = qsTr("Syncing library manifests with Tier 0 Self-Group...")
+        statusIsError = false
+        reqSyncRunId = coreBridge.callAsyncParams("library.sync.run", {})
+    }
+
+    function openSharePlaylistDialog() {
+        if (!hasBridge || !coreBridge.coreConnected || selectedPlaylistId.length === 0) return
+        shareTargetType = "group"
+        shareTargetId = ""
+        shareVisibility = "ISOLATED"
+        shareProactiveSeed = false
+        shareReleaseNotes = ""
+        reqShareGroupsId = coreBridge.callAsyncParams("groups.list", {})
+        reqShareChannelsId = coreBridge.callAsyncParams("channels.list", {})
+        sharePlaylistDialog.open()
+    }
+
     function refreshAll() {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqLikedId = coreBridge.callAsyncParams("library.liked.list", { query: likedFilter, limit: 200 })
         reqPlaylistsId = coreBridge.callAsyncParams("library.playlists.list", {})
         reqAlbumsId = coreBridge.callAsyncParams("library.savedAlbums.list", {})
         reqArtistsId = coreBridge.callAsyncParams("library.followedArtists.list", {})
+        reqSyncStatusId = coreBridge.callAsyncParams("library.sync.status", {})
         if (selectedPlaylistId.length > 0) {
             loadPlaylistTracks(selectedPlaylistId)
         }
@@ -89,8 +165,13 @@ ScrollView {
 
         function onCallCompleted(requestId, method, ok, data, error) {
             if (!ok) {
-                if (requestId === libraryView.reqExportId) {
+                if (requestId === libraryView.reqSyncRunId) {
+                    libraryView.syncRunning = false
                     libraryView.statusMessage = error
+                    libraryView.statusIsError = true
+                } else if (requestId === libraryView.reqExportId || requestId === libraryView.reqSharePlaylistId) {
+                    libraryView.statusMessage = error
+                    libraryView.statusIsError = true
                 }
                 return
             }
@@ -122,12 +203,44 @@ ScrollView {
                     libraryView.exportPreviewContent = data.content ? data.content : ""
                     exportDialog.open()
                 }
+            } else if (requestId === libraryView.reqSyncStatusId && method === "library.sync.status") {
+                libraryView.syncStatus = data
+            } else if (requestId === libraryView.reqSyncRunId && method === "library.sync.run") {
+                libraryView.syncRunning = false
+                if (data && data.status) {
+                    libraryView.syncStatus = data.status
+                }
+                if (data && data.warning && data.warning.length > 0) {
+                    libraryView.statusMessage = data.warning
+                    libraryView.statusIsError = false
+                } else {
+                    var merged = data && data.merge && data.merge.total_changes_applied ? data.merge.total_changes_applied : 0
+                    libraryView.statusMessage = merged > 0
+                        ? qsTr("Tier 0 sync complete (%1 remote changes merged).").arg(merged)
+                        : qsTr("Tier 0 Self-Group sync complete (ISOLATED).")
+                    libraryView.statusIsError = false
+                }
+                libraryView.refreshAll()
+            } else if (requestId === libraryView.reqShareGroupsId && method === "groups.list") {
+                libraryView.shareTargetGroups = data && data.groups ? data.groups : []
+                if (libraryView.shareTargetType === "group" && libraryView.shareTargetGroups.length > 0 && libraryView.shareTargetId.length === 0) {
+                    libraryView.shareTargetId = libraryView.shareTargetGroups[0].group_id
+                }
+            } else if (requestId === libraryView.reqShareChannelsId && method === "channels.list") {
+                libraryView.shareTargetChannels = data && data.channels ? data.channels : []
+            } else if (requestId === libraryView.reqSharePlaylistId && method === "library.playlists.shareToGroup") {
+                libraryView.statusMessage = qsTr("Shared playlist \"%1\" (%2).")
+                    .arg(libraryView.selectedPlaylistName)
+                    .arg(data && data.swarm_visibility ? data.swarm_visibility : "ISOLATED")
+                libraryView.statusIsError = false
             }
         }
 
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "library.updated") {
                 libraryView.refreshAll()
+            } else if (eventType === "library.sync.updated") {
+                libraryView.refreshSyncStatus()
             }
         }
     }
@@ -261,6 +374,165 @@ ScrollView {
         }
     }
 
+    // Share Playlist to Group or Channel Dialog
+    Dialog {
+        id: sharePlaylistDialog
+        title: qsTr("Share Playlist \"%1\"").arg(libraryView.selectedPlaylistName)
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 460
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Button {
+                    text: qsTr("PeerPolis Group")
+                    onClicked: {
+                        libraryView.shareTargetType = "group"
+                        libraryView.shareTargetId = libraryView.shareTargetGroups.length > 0 ? libraryView.shareTargetGroups[0].group_id : ""
+                        libraryView.shareVisibility = libraryView.shareTargetAllowedVisibilities[0]
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: libraryView.shareTargetType === "group" ? Theme.textPrimary : Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: parent.text
+                        color: libraryView.shareTargetType === "group" ? Theme.bgCanvas : Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: libraryView.shareTargetType === "group"
+                        leftPadding: 12; rightPadding: 12
+                    }
+                }
+
+                Button {
+                    text: qsTr("Push Channel")
+                    onClicked: {
+                        libraryView.shareTargetType = "channel"
+                        libraryView.shareTargetId = libraryView.shareTargetChannels.length > 0 ? libraryView.shareTargetChannels[0].channel_id : ""
+                        libraryView.shareVisibility = libraryView.shareTargetAllowedVisibilities[0]
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: libraryView.shareTargetType === "channel" ? Theme.textPrimary : Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: parent.text
+                        color: libraryView.shareTargetType === "channel" ? Theme.bgCanvas : Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: libraryView.shareTargetType === "channel"
+                        leftPadding: 12; rightPadding: 12
+                    }
+                }
+            }
+
+            ComboBox {
+                Layout.fillWidth: true
+                model: libraryView.shareTargetType === "channel" ? libraryView.shareTargetChannels : libraryView.shareTargetGroups
+                textRole: "name"
+                onActivated: function(idx) {
+                    var list = libraryView.shareTargetType === "channel" ? libraryView.shareTargetChannels : libraryView.shareTargetGroups
+                    if (idx >= 0 && idx < list.length) {
+                        libraryView.shareTargetId = libraryView.shareTargetType === "channel" ? list[idx].channel_id : list[idx].group_id
+                        var allowed = libraryView.shareTargetAllowedVisibilities
+                        if (allowed.indexOf(libraryView.shareVisibility) < 0) {
+                            libraryView.shareVisibility = allowed[0]
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.preferredWidth: 110
+                    text: qsTr("Swarm Visibility:")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                }
+
+                ComboBox {
+                    Layout.fillWidth: true
+                    model: libraryView.shareTargetAllowedVisibilities
+                    enabled: !libraryView.shareTargetLockedIsolated && libraryView.shareTargetAllowedVisibilities.length > 1
+                    currentIndex: Math.max(0, libraryView.shareTargetAllowedVisibilities.indexOf(libraryView.shareVisibility))
+                    ToolTip.visible: hovered && !enabled && libraryView.shareTargetLockReason.length > 0
+                    ToolTip.text: libraryView.shareTargetLockReason
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < libraryView.shareTargetAllowedVisibilities.length) {
+                            libraryView.shareVisibility = libraryView.shareTargetAllowedVisibilities[idx]
+                        }
+                    }
+                }
+            }
+
+            Label {
+                visible: libraryView.shareTargetLockedIsolated && libraryView.shareTargetLockReason.length > 0
+                Layout.fillWidth: true
+                text: "🔒 " + libraryView.shareTargetLockReason
+                color: Theme.visibilityIsolated
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+
+            TextField {
+                visible: libraryView.shareTargetType === "channel"
+                Layout.fillWidth: true
+                text: libraryView.shareReleaseNotes
+                onTextEdited: libraryView.shareReleaseNotes = text
+                placeholderText: qsTr("Optional release notes")
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+
+            CheckBox {
+                id: sharePlProactiveChk
+                checked: libraryView.shareProactiveSeed
+                onToggled: libraryView.shareProactiveSeed = checked
+                text: qsTr("Request proactive pool seeding")
+                contentItem: Label {
+                    text: sharePlProactiveChk.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    leftPadding: sharePlProactiveChk.indicator.width + sharePlProactiveChk.spacing
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        onAccepted: {
+            if (!libraryView.hasBridge || libraryView.selectedPlaylistId.length === 0 || !libraryView.selectedShareTarget) return
+            var params = {
+                playlist_id: libraryView.selectedPlaylistId,
+                swarm_visibility: libraryView.shareTargetLockedIsolated ? "ISOLATED" : libraryView.shareVisibility,
+                request_proactive_seed: libraryView.shareProactiveSeed
+            }
+            if (libraryView.shareTargetType === "channel") {
+                params.channel_id = libraryView.selectedShareTarget.channel_id
+                params.release_notes = libraryView.shareReleaseNotes.trim()
+            } else {
+                params.group_id = libraryView.selectedShareTarget.group_id
+            }
+            libraryView.reqSharePlaylistId = coreBridge.callAsyncParams("library.playlists.shareToGroup", params)
+        }
+    }
+
     ColumnLayout {
         width: libraryView.availableWidth
         spacing: Theme.spaceLg
@@ -298,6 +570,107 @@ ScrollView {
                         font.bold: true
                         leftPadding: Theme.spaceMd
                         rightPadding: Theme.spaceMd
+                    }
+                }
+            }
+
+            // Tier 0 Self-Group Multi-Device Sync Bar
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: syncBarRow.implicitHeight + Theme.spaceSm * 2
+                radius: Theme.radiusMd
+                color: Theme.bgElevated
+                border.color: Theme.borderSubtle
+
+                RowLayout {
+                    id: syncBarRow
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceSm
+                    spacing: Theme.spaceSm
+
+                    VisibilityBadge {
+                        visibilityMode: "ISOLATED"
+                        compact: true
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Tier 0 Self-Group Sync (Personal Multi-Device Backup)")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: {
+                                if (!libraryView.syncStatus) return qsTr("Exports Liked Songs, Playlists, Saved Albums & Followed Artists strictly to GROUP_TIER_SELF.")
+                                var last = libraryView.syncStatus.last_sync_at_unix && libraryView.hasBridge
+                                    ? coreBridge.formatUnixTimestamp(libraryView.syncStatus.last_sync_at_unix)
+                                    : qsTr("Not synced yet")
+                                var grp = libraryView.syncStatus.self_group_name
+                                    ? libraryView.syncStatus.self_group_name
+                                    : qsTr("Tier 0 Self-Group")
+                                return qsTr("%1  •  Last sync: %2").arg(grp).arg(last)
+                            }
+                            color: Theme.textMuted
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Button {
+                        id: tier0SyncBtn
+                        enabled: !libraryView.syncRunning && libraryView.hasBridge && coreBridge.coreConnected
+                        text: libraryView.syncRunning ? qsTr("Syncing...") : qsTr("Sync Across My Devices")
+                        onClicked: libraryView.runTier0Sync()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: tier0SyncBtn.enabled ? (tier0SyncBtn.hovered ? Theme.bgHover : Theme.bgSurface) : Theme.bgSurface
+                            border.color: tier0SyncBtn.enabled ? Theme.accent : Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: tier0SyncBtn.text
+                            color: tier0SyncBtn.enabled ? Theme.accent : Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+                }
+            }
+
+            // Library Feedback Banner
+            Rectangle {
+                visible: libraryView.statusMessage.length > 0
+                Layout.fillWidth: true
+                implicitHeight: libStatusRow.implicitHeight + Theme.spaceSm * 2
+                radius: Theme.radiusSm
+                color: libraryView.statusIsError ? Theme.tintColor(Theme.statusError, 0.18) : Theme.tintColor(Theme.accent, 0.16)
+                border.color: libraryView.statusIsError ? Theme.statusError : Theme.accent
+
+                RowLayout {
+                    id: libStatusRow
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceSm
+                    Label {
+                        Layout.fillWidth: true
+                        text: libraryView.statusMessage
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                    ToolButton {
+                        text: "×"
+                        onClicked: libraryView.statusMessage = ""
+                        contentItem: Label { text: parent.text; color: Theme.textSecondary }
+                        background: Rectangle { color: "transparent" }
                     }
                 }
             }
@@ -525,6 +898,14 @@ ScrollView {
                         }
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                    }
+
+                    Button {
+                        text: qsTr("Share to Group...")
+                        enabled: libraryView.hasBridge && coreBridge.daemonConnected
+                        onClicked: libraryView.openSharePlaylistDialog()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                     }
 
                     Button {

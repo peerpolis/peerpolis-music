@@ -330,6 +330,11 @@ func TestDaemonClientLoopbackTCPAndReconnectAfterRestart(t *testing.T) {
 	waitForCondition(t, 3*time.Second, "initial TCP connection", func() bool {
 		return client.IsConnected() && client.Status().Version == "0.5.0-v1"
 	})
+	waitForCondition(t, 3*time.Second, "initial WatchEvents subscription", func() bool {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		return mock.watchCount >= 1
+	})
 
 	// Stop server to simulate peerpolisd crash/restart.
 	gSrv1.Stop()

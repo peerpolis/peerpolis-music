@@ -65,8 +65,11 @@ public:
     Q_INVOKABLE void fetchDaemonStatus();
     Q_INVOKABLE void reconnectDaemon(const QString& grpcAddr = QString(), const QString& streamBaseOverride = QString());
     Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const;
+    Q_INVOKABLE QString toLocalPath(const QUrl& url) const;
+    Q_INVOKABLE bool copyToClipboard(const QString& text) const;
     Q_INVOKABLE QString formatDurationMs(qint64 ms) const;
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
+    Q_INVOKABLE QString formatUnixTimestamp(qint64 unixSeconds) const;
 
 signals:
     void callFinished(const QString& requestId, const QString& method, const QString& responseJson);

@@ -349,25 +349,24 @@ func (c *Client) ListGroups(ctx context.Context) ([]*pbv1.GroupSummary, error) {
 	return resp.GetGroups(), nil
 }
 
-// ListShareMounts executes DaemonService.ListShareMounts for a group (or all groups if groupID is empty).
+// ListShareMounts executes DaemonService.ListShareMounts (falling back to ListShares)
+// for a group (or all groups if groupID is empty).
 func (c *Client) ListShareMounts(ctx context.Context, groupID string) (*pbv1.ListSharesResponse, error) {
 	svc, err := c.activeService()
 	if err != nil {
 		return nil, err
 	}
-	return svc.ListShareMounts(ctx, &pbv1.ListSharesRequest{GroupId: groupID})
+	req := &pbv1.ListSharesRequest{GroupId: groupID}
+	resp, err := svc.ListShareMounts(ctx, req)
+	if err != nil && status.Code(err) == codes.Unimplemented {
+		return svc.ListShares(ctx, req)
+	}
+	return resp, err
 }
 
 // ListStorageLeases executes DaemonService.ListStorageLeases for a group (lease_type = -1 for all).
 func (c *Client) ListStorageLeases(ctx context.Context, groupID string) (*pbv1.ListPoolLeasesResponse, error) {
-	svc, err := c.activeService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.ListStorageLeases(ctx, &pbv1.ListPoolLeasesRequest{
-		GroupId:   groupID,
-		LeaseType: -1,
-	})
+	return c.ListStorageLeasesByType(ctx, groupID, -1)
 }
 
 // Search executes DaemonService.Search across joined groups and Public Group.

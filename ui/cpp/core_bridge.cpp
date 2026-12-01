@@ -3,6 +3,9 @@
 #include "json_list_model.h"
 #include "libmusiccore.h"
 
+#include <QClipboard>
+#include <QDateTime>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
@@ -152,6 +155,25 @@ QUrl CoreBridge::toFileUrl(const QString& localPath) const {
     return QUrl::fromLocalFile(localPath);
 }
 
+QString CoreBridge::toLocalPath(const QUrl& url) const {
+    if (url.isEmpty()) {
+        return {};
+    }
+    if (url.isLocalFile()) {
+        return url.toLocalFile();
+    }
+    return url.toString();
+}
+
+bool CoreBridge::copyToClipboard(const QString& text) const {
+    QClipboard* cb = QGuiApplication::clipboard();
+    if (cb == nullptr) {
+        return false;
+    }
+    cb->setText(text);
+    return true;
+}
+
 QString CoreBridge::formatDurationMs(qint64 ms) const {
     return JsonListModel::formatDurationMs(ms);
 }
@@ -174,6 +196,17 @@ QString CoreBridge::formatBytes(qint64 bytes) const {
         return QStringLiteral("%1 KiB").arg(val / kKiB, 0, 'f', 1);
     }
     return QStringLiteral("%1 B").arg(bytes);
+}
+
+QString CoreBridge::formatUnixTimestamp(qint64 unixSeconds) const {
+    if (unixSeconds <= 0) {
+        return QStringLiteral("Never");
+    }
+    const QDateTime dt = QDateTime::fromSecsSinceEpoch(unixSeconds).toLocalTime();
+    if (!dt.isValid()) {
+        return QStringLiteral("Unknown");
+    }
+    return dt.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
 }
 
 void CoreBridge::onGoEventCallback(const char* eventType, const char* payloadJson, void* userData) {

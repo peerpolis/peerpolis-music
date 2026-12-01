@@ -40,23 +40,31 @@ func DefaultDaemonGRPCAddr() string {
 
 // Paths holds resolved XDG-compliant filesystem paths for PeerPolis Music.
 type Paths struct {
-	ConfigDir      string
-	SettingsFile   string
-	CacheDir       string
-	MetadataDBPath string
-	ArtworkDir     string
-	DataDir        string
-	PluginsDir     string
+	ConfigDir          string
+	SettingsFile       string
+	CacheDir           string
+	MetadataDBPath     string
+	ArtworkDir         string
+	DataDir            string
+	PluginsDir         string
+	Tier0SyncDir       string
+	SharedPlaylistsDir string
 }
 
 // ResolvePaths computes XDG-compliant config, cache, and data/plugins paths.
 // Optional non-empty overrides bypass XDG discovery (useful for tests).
 func ResolvePaths(configDirOverride, cacheDirOverride string) (Paths, error) {
-	return ResolvePathsWithPlugins(configDirOverride, cacheDirOverride, "")
+	return ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, "", "")
 }
 
 // ResolvePathsWithPlugins computes XDG-compliant paths with an optional explicit plugins directory override.
 func ResolvePathsWithPlugins(configDirOverride, cacheDirOverride, pluginsDirOverride string) (Paths, error) {
+	return ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, "", pluginsDirOverride)
+}
+
+// ResolvePathsWithOverrides computes XDG-compliant paths with optional explicit config, cache,
+// data, and plugins directory overrides.
+func ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, dataDirOverride, pluginsDirOverride string) (Paths, error) {
 	cfgDir := strings.TrimSpace(configDirOverride)
 	if cfgDir == "" {
 		base, err := resolveXDGDir("XDG_CONFIG_HOME", ".config", os.UserConfigDir)
@@ -75,11 +83,15 @@ func ResolvePathsWithPlugins(configDirOverride, cacheDirOverride, pluginsDirOver
 		cacheDir = filepath.Join(base, AppDirName)
 	}
 
-	dataBase, err := resolveXDGDir("XDG_DATA_HOME", filepath.Join(".local", "share"), os.UserConfigDir)
-	if err != nil {
-		return Paths{}, fmt.Errorf("resolve data dir: %w", err)
+	dataDir := strings.TrimSpace(dataDirOverride)
+	if dataDir == "" {
+		dataBase, err := resolveXDGDir("XDG_DATA_HOME", filepath.Join(".local", "share"), os.UserConfigDir)
+		if err != nil {
+			return Paths{}, fmt.Errorf("resolve data dir: %w", err)
+		}
+		dataDir = filepath.Join(dataBase, AppDirName)
 	}
-	dataDir := filepath.Clean(filepath.Join(dataBase, AppDirName))
+	dataDir = filepath.Clean(dataDir)
 
 	pluginsDir := strings.TrimSpace(pluginsDirOverride)
 	if pluginsDir == "" {
@@ -92,19 +104,21 @@ func ResolvePathsWithPlugins(configDirOverride, cacheDirOverride, pluginsDirOver
 	cacheDir = filepath.Clean(cacheDir)
 
 	return Paths{
-		ConfigDir:      cfgDir,
-		SettingsFile:   filepath.Join(cfgDir, "settings.json"),
-		CacheDir:       cacheDir,
-		MetadataDBPath: filepath.Join(cacheDir, "metadata.db"),
-		ArtworkDir:     filepath.Join(cacheDir, "artwork"),
-		DataDir:        dataDir,
-		PluginsDir:     pluginsDir,
+		ConfigDir:          cfgDir,
+		SettingsFile:       filepath.Join(cfgDir, "settings.json"),
+		CacheDir:           cacheDir,
+		MetadataDBPath:     filepath.Join(cacheDir, "metadata.db"),
+		ArtworkDir:         filepath.Join(cacheDir, "artwork"),
+		DataDir:            dataDir,
+		PluginsDir:         pluginsDir,
+		Tier0SyncDir:       filepath.Join(dataDir, "tier0-sync"),
+		SharedPlaylistsDir: filepath.Join(dataDir, "shared-playlists"),
 	}, nil
 }
 
-// EnsureDirs creates the config, cache, artwork, and plugins directories if absent.
+// EnsureDirs creates the config, cache, artwork, plugins, and sync directories if absent.
 func (p Paths) EnsureDirs() error {
-	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir} {
+	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir, p.Tier0SyncDir, p.SharedPlaylistsDir} {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}

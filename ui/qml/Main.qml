@@ -82,6 +82,10 @@ ApplicationWindow {
             albumView.loadAlbum(route.id ? route.id : "")
         } else if (route.view === "Library") {
             libraryView.refreshAll()
+        } else if (route.view === "Groups") {
+            groupsView.loadAll()
+        } else if (route.view === "Channels") {
+            channelsView.loadAll()
         } else if (route.view === "Addons") {
             addonsView.loadAll()
         } else if (route.view === "Settings") {
@@ -162,6 +166,45 @@ ApplicationWindow {
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "library.updated") {
                 root.refreshSharedLibraryState()
+            } else if (eventType === "library.sync.updated") {
+                libraryView.refreshSyncStatus()
+            } else if (eventType === "groups.updated") {
+                if (root.currentRoute.view === "Groups") {
+                    groupsView.loadAll()
+                }
+            } else if (eventType === "channels.updated") {
+                homeView.refreshChannelReleases()
+                if (root.currentRoute.view === "Channels") {
+                    channelsView.loadAll()
+                }
+            } else if (eventType === "daemon.status") {
+                if (root.hasBridge && coreBridge.daemonConnected) {
+                    homeView.refreshChannelReleases()
+                    if (root.currentRoute.view === "Groups") groupsView.loadAll()
+                    else if (root.currentRoute.view === "Channels") channelsView.loadAll()
+                    else if (root.currentRoute.view === "Library") libraryView.refreshSyncStatus()
+                }
+            } else if (eventType === "daemon.event") {
+                var ev = null
+                try {
+                    ev = JSON.parse(payloadJson)
+                } catch (e) {
+                    return
+                }
+                if (!ev) return
+                var evType = ev.event_type ? ev.event_type : ""
+                if (ev.kind === "channel_release" || evType === "CHANNEL_RELEASE" || evType === "CHANNEL_UPSERT") {
+                    homeView.refreshChannelReleases()
+                    if (root.currentRoute.view === "Channels") {
+                        if (evType === "CHANNEL_UPSERT") channelsView.loadAll()
+                        else channelsView.refreshReleases()
+                    }
+                } else if (evType === "MANIFEST_PUBLISH" || evType === "MANIFEST_REVOKE" ||
+                           evType === "MEMBER_UPDATE" || evType === "CONTRACT_UPDATE") {
+                    if (root.currentRoute.view === "Groups") {
+                        groupsView.refreshSelectedGroup()
+                    }
+                }
             }
         }
     }
@@ -344,7 +387,9 @@ ApplicationWindow {
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenSearch: root.navigateTo("Search", {})
                             onOpenSettings: root.navigateTo("Settings", {})
+                            onOpenChannels: root.navigateTo("Channels", {})
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
+                            onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                         }
 
                         SearchView {
@@ -420,45 +465,20 @@ ApplicationWindow {
                             onOpenAddons: root.navigateTo("Addons", {})
                         }
 
-                        // Clean placeholder view for upcoming Milestone 4 social sections
-                        Item {
+                        GroupsView {
+                            id: groupsView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Groups"
-                                || root.currentRoute.view === "Channels"
+                            onOpenSettings: root.navigateTo("Settings", {})
+                        }
 
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: Math.min(parent.width - 48, 520)
-                                implicitHeight: placeholderCol.implicitHeight + Theme.spaceLg * 2
-                                radius: Theme.radiusMd
-                                color: Theme.bgElevated
-                                border.color: Theme.borderSubtle
-                                border.width: 1
-
-                                ColumnLayout {
-                                    id: placeholderCol
-                                    anchors.fill: parent
-                                    anchors.margins: Theme.spaceLg
-                                    spacing: Theme.spaceSm
-
-                                    Label {
-                                        text: root.currentRoute.view
-                                        color: Theme.textPrimary
-                                        font.pixelSize: Theme.fontXl
-                                        font.bold: true
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: root.currentRoute.view === "Groups"
-                                            ? qsTr("PeerPolis Trust Circles, Collective Storage Pools, and ShareMounts will be wired in UI Milestone 4.")
-                                            : qsTr("Multi-author Push Channels and Auto-Seed Supporter Mode will be wired in UI Milestone 4.")
-                                        color: Theme.textSecondary
-                                        font.pixelSize: Theme.fontSm
-                                        wrapMode: Text.Wrap
-                                    }
-                                }
-                            }
+                        ChannelsView {
+                            id: channelsView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Channels"
+                            onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
+                            onOpenSettings: root.navigateTo("Settings", {})
+                            onOpenGroups: root.navigateTo("Groups", {})
                         }
                     }
                 }
@@ -564,6 +584,8 @@ ApplicationWindow {
                         { id: "Home", label: qsTr("Home") },
                         { id: "Search", label: qsTr("Search") },
                         { id: "Library", label: qsTr("Library") },
+                        { id: "Groups", label: qsTr("Groups") },
+                        { id: "Channels", label: qsTr("Channels") },
                         { id: "Settings", label: qsTr("Settings") }
                     ]
 

@@ -37,6 +37,7 @@ type Config struct {
 	LogLevel      string             `json:"log_level,omitempty"`
 	ConfigDir     string             `json:"config_dir,omitempty"`
 	CacheDir      string             `json:"cache_dir,omitempty"`
+	DataDir       string             `json:"data_dir,omitempty"`
 	PluginsDir    string             `json:"plugins_dir,omitempty"`
 	OfflineMode   bool               `json:"offline_mode,omitempty"`
 	DaemonAddr    string             `json:"daemon_addr,omitempty"`
@@ -380,6 +381,7 @@ type Router struct {
 	settingsStore   *config.SettingsStore
 	db              *library.DB
 	libraryStore    *library.LibraryStore
+	tier0Sync       *library.Tier0SyncManager
 	addonsStore     *library.AddonsStore
 	addonHTTPClient *http.Client
 	daemonClient    *daemon.Client
@@ -439,11 +441,15 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		return StartResult{}, errors.New("core router already started")
 	}
 
+	dataDirOverride := strings.TrimSpace(r.cfg.DataDir)
+	if dataDirOverride == "" && strings.TrimSpace(r.cfg.ConfigDir) != "" {
+		dataDirOverride = filepath.Join(strings.TrimSpace(r.cfg.ConfigDir), "data")
+	}
 	pluginsDirOverride := strings.TrimSpace(r.cfg.PluginsDir)
 	if pluginsDirOverride == "" && strings.TrimSpace(r.cfg.ConfigDir) != "" {
 		pluginsDirOverride = filepath.Join(strings.TrimSpace(r.cfg.ConfigDir), "plugins")
 	}
-	paths, err := config.ResolvePathsWithPlugins(r.cfg.ConfigDir, r.cfg.CacheDir, pluginsDirOverride)
+	paths, err := config.ResolvePathsWithOverrides(r.cfg.ConfigDir, r.cfg.CacheDir, dataDirOverride, pluginsDirOverride)
 	if err != nil {
 		return StartResult{}, fmt.Errorf("resolve xdg paths: %w", err)
 	}
@@ -515,12 +521,20 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		Logger:                r.logger,
 	})
 
+	tier0Sync := library.NewTier0SyncManager(
+		libStore,
+		daemonClient,
+		paths.Tier0SyncDir,
+		filepath.Join(paths.CacheDir, "tier0-remote"),
+	)
+
 	r.ctx = rootCtx
 	r.cancel = cancel
 	r.paths = paths
 	r.settingsStore = settingsStore
 	r.db = db
 	r.libraryStore = libStore
+	r.tier0Sync = tier0Sync
 	r.addonsStore = addonsStore
 	r.addonHTTPClient = addonHTTPClient
 	r.daemonClient = daemonClient
@@ -580,6 +594,7 @@ func (r *Router) Stop() {
 	r.emitter = nil
 	r.db = nil
 	r.libraryStore = nil
+	r.tier0Sync = nil
 	r.addonsStore = nil
 	r.addonHTTPClient = nil
 	r.daemonClient = nil
@@ -653,6 +668,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	agg := r.aggregator
 	store := r.settingsStore
 	libStore := r.libraryStore
+	tier0Sync := r.tier0Sync
 	addonsStore := r.addonsStore
 	addonHTTPClient := r.addonHTTPClient
 	daemonClient := r.daemonClient
@@ -746,6 +762,52 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		return r.handleLibraryHistoryRecord(callCtx, libStore, reqJSON)
 	case "library.history.list":
 		return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
+	case "library.sync.status":
+		return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
+	case "library.sync.run":
+		return r.handleLibrarySyncRun(callCtx, tier0Sync, reqJSON)
+	case "library.playlists.shareToGroup":
+		return r.handleLibraryPlaylistsShareToGroup(callCtx, libStore, daemonClient, paths, reqJSON)
+	case "groups.list":
+		return r.handleGroupsList(callCtx, daemonClient, reqJSON)
+	case "groups.get":
+		return r.handleGroupsGet(callCtx, daemonClient, reqJSON)
+	case "groups.create":
+		return r.handleGroupsCreate(callCtx, daemonClient, reqJSON)
+	case "groups.invite":
+		return r.handleGroupsInvite(callCtx, daemonClient, reqJSON)
+	case "groups.join":
+		return r.handleGroupsJoin(callCtx, daemonClient, reqJSON)
+	case "groups.members":
+		return r.handleGroupsMembers(callCtx, daemonClient, reqJSON)
+	case "groups.rotateKey":
+		return r.handleGroupsRotateKey(callCtx, daemonClient, reqJSON)
+	case "groups.setPoolCap":
+		return r.handleGroupsSetPoolCap(callCtx, daemonClient, reqJSON)
+	case "groups.contractStatus":
+		return r.handleGroupsContractStatus(callCtx, daemonClient, reqJSON)
+	case "groups.leases":
+		return r.handleGroupsLeases(callCtx, daemonClient, reqJSON)
+	case "groups.accounting":
+		return r.handleGroupsAccounting(callCtx, daemonClient, reqJSON)
+	case "shares.list":
+		return r.handleSharesList(callCtx, daemonClient, reqJSON)
+	case "shares.add":
+		return r.handleSharesAdd(callCtx, daemonClient, reqJSON)
+	case "shares.remove":
+		return r.handleSharesRemove(callCtx, daemonClient, reqJSON)
+	case "channels.list":
+		return r.handleChannelsList(callCtx, daemonClient, reqJSON)
+	case "channels.create":
+		return r.handleChannelsCreate(callCtx, daemonClient, reqJSON)
+	case "channels.releases":
+		return r.handleChannelsReleases(callCtx, daemonClient, reqJSON)
+	case "channels.subscribe":
+		return r.handleChannelsSubscribe(callCtx, daemonClient, reqJSON)
+	case "channels.publishRelease":
+		return r.handleChannelsPublishRelease(callCtx, daemonClient, reqJSON)
+	case "channels.recentReleases":
+		return r.handleChannelsRecentReleases(callCtx, daemonClient, reqJSON)
 	case "settings.get":
 		return r.handleSettingsGet(store, reqJSON)
 	case "settings.update":

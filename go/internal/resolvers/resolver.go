@@ -850,6 +850,48 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 			Score:            math.Round(totalScore*10) / 10,
 		})
 	}
+
+	// Direct PeerPolis track fallback (e.g., Push Channel releases played via local:track:<group_id>:<pieces_root_hex>
+	// even if FTS5 title search returned zero hits).
+	if len(candidates) == 0 && isDirectLocal {
+		if streamURL := r.daemon.BuildStreamURL("", localGroupID, localPiecesRoot); streamURL != "" {
+			group := groupByID[localGroupID]
+			groupName := localGroupID
+			if group != nil && strings.TrimSpace(group.GetName()) != "" {
+				groupName = group.GetName()
+			}
+			isLocal := localPiecesRoots[localPiecesRoot]
+			tier, availTier, sourceLabel := classifyTier(isLocal, group, nil)
+			visibility := resolveVisibility(nil, group, nil)
+			codec, bitrateKbps := inferCodecAndBitrateFromText(track.Title)
+			seeders := 0
+			if isLocal {
+				seeders = 1
+			}
+			candidates = append(candidates, StreamCandidate{
+				CandidateID:      fmt.Sprintf("pp:%s:%s", localGroupID, localPiecesRoot),
+				Tier:             tier,
+				AvailabilityTier: availTier,
+				SourceLabel:      sourceLabel,
+				ProviderID:       localGroupID,
+				ProviderKind:     ProviderKindPeerPolis,
+				ProviderName:     groupName,
+				GroupID:          localGroupID,
+				GroupName:        groupName,
+				Visibility:       visibility,
+				PiecesRoot:       localPiecesRoot,
+				StreamURL:        streamURL,
+				FileName:         track.Title,
+				Codec:            codec,
+				BitrateKbps:      bitrateKbps,
+				Seeders:          seeders,
+				Complete:         isLocal,
+				IsLocal:          isLocal,
+				Score:            1000,
+			})
+		}
+	}
+
 	return candidates, nil
 }
 

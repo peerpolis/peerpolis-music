@@ -11,6 +11,7 @@ ScrollView {
     property string errorMessage: ""
     property string pendingRequestId: ""
     property string pendingHistoryReqId: ""
+    property string pendingChannelReleasesReqId: ""
     property var warnings: []
     property string accentHex: "#1DB954"
 
@@ -18,7 +19,9 @@ ScrollView {
     signal openArtist(string mbid)
     signal openSearch()
     signal openSettings()
+    signal openChannels()
     signal playTrack(var track)
+    signal playTrackList(var tracks, int startIndex, bool shuffle)
 
     contentWidth: availableWidth
     clip: true
@@ -31,6 +34,17 @@ ScrollView {
         id: recentHistoryModel
     }
 
+    JsonListModel {
+        id: channelReleasesModel
+    }
+
+    function refreshChannelReleases() {
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        pendingChannelReleasesReqId = coreBridge.callAsyncParams("channels.recentReleases", { limit: 12 })
+    }
+
     function refresh() {
         if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) {
             return
@@ -39,6 +53,7 @@ ScrollView {
         errorMessage = ""
         pendingRequestId = coreBridge.callAsyncParams("catalog.home", {})
         pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
+        pendingChannelReleasesReqId = coreBridge.callAsyncParams("channels.recentReleases", { limit: 12 })
     }
 
     Component.onCompleted: refresh()
@@ -49,6 +64,12 @@ ScrollView {
             if (requestId === homeView.pendingHistoryReqId && method === "library.history.list") {
                 if (ok) {
                     recentHistoryModel.setItems(data && data.entries ? data.entries : [])
+                }
+                return
+            }
+            if (requestId === homeView.pendingChannelReleasesReqId && method === "channels.recentReleases") {
+                if (ok) {
+                    channelReleasesModel.setItems(data && data.releases ? data.releases : [])
                 }
                 return
             }
@@ -69,6 +90,8 @@ ScrollView {
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "library.updated" && typeof coreBridge !== "undefined" && coreBridge && coreBridge.coreConnected) {
                 homeView.pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
+            } else if (eventType === "channels.updated") {
+                homeView.refreshChannelReleases()
             }
         }
     }
@@ -193,6 +216,61 @@ ScrollView {
                 text: qsTr("Loading discovery shelves...")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSm
+            }
+        }
+
+        // New Releases from Subscribed PeerPolis Channels
+        ColumnLayout {
+            visible: channelReleasesModel.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("New Releases from Subscribed PeerPolis Channels")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+                Button {
+                    text: qsTr("View Channels")
+                    onClicked: homeView.openChannels()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                }
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                implicitHeight: Theme.mediaCardHeight + 8
+                orientation: ListView.Horizontal
+                spacing: Theme.spaceMd
+                clip: true
+                model: channelReleasesModel
+
+                delegate: MediaCard {
+                    required property var item
+                    required property string title
+
+                    subtitle: {
+                        var ch = item && item.channel_name ? item.channel_name : qsTr("PeerPolis Channel")
+                        var tc = item && item.track_count ? item.track_count : 0
+                        return tc > 0 ? ch + " • " + qsTr("%1 tracks").arg(tc) : ch
+                    }
+                    badgeText: item && item.swarm_visibility ? item.swarm_visibility : "ISOLATED"
+                    accentHex: "#A371F7"
+                    onClicked: {
+                        if (item && item.tracks && item.tracks.length > 0) {
+                            homeView.playTrackList(item.tracks, 0, false)
+                        } else {
+                            homeView.openChannels()
+                        }
+                    }
+                }
             }
         }
 

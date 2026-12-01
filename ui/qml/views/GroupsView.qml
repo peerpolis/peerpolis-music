@@ -1,0 +1,1744 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import PeerPolis.Music
+
+Item {
+    id: groupsView
+
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool daemonOnline: hasBridge && coreBridge.daemonConnected
+    readonly property bool narrowLayout: width < 820
+
+    signal openSettings()
+
+    property bool loading: false
+    property string statusMessage: ""
+    property bool statusIsError: false
+
+    property var groupsList: []
+    property string selectedGroupId: ""
+    property var selectedGroup: null
+    property var activeContract: null
+    property double contractPoolCapBytes: 0
+    property double contractPoolUsedBytes: 0
+    property int contractLeaseCount: 0
+    property var peerAccountingList: []
+    property var leasesList: []
+    property var shareMountsList: []
+    property var membersList: []
+
+    // Interactive pool donation slider value (GiB)
+    property int sliderPoolCapGiB: 0
+
+    // Invite dialog state
+    property string generatedInviteToken: ""
+    property double generatedInviteExpiresAt: 0
+
+    // ShareMount add dialog state
+    property string addSharePathInput: ""
+    property string addShareTitleInput: ""
+    property string addShareVisibility: "ISOLATED"
+    property bool addShareProactiveSeed: false
+
+    // Request IDs
+    property string reqGroupsListId: ""
+    property string reqGroupGetId: ""
+    property string reqContractId: ""
+    property string reqLeasesId: ""
+    property string reqAccountingId: ""
+    property string reqSharesId: ""
+    property string reqMembersId: ""
+    property string reqCreateGroupId: ""
+    property string reqInviteId: ""
+    property string reqJoinId: ""
+    property string reqPoolCapId: ""
+    property string reqAddShareId: ""
+    property string reqRemoveShareId: ""
+    property string reqRotateKeyId: ""
+
+    readonly property bool selectedGroupLockedIsolated: {
+        if (!selectedGroup) return true
+        if (selectedGroup.tier === "GROUP_TIER_SELF") return true
+        if (selectedGroup.visibility_locked_isolated !== undefined) {
+            return !!selectedGroup.visibility_locked_isolated
+        }
+        if (activeContract && activeContract.allow_public_swarm_bridge !== undefined) {
+            return !activeContract.allow_public_swarm_bridge
+        }
+        return !selectedGroup.allow_public_swarm_bridge && selectedGroup.tier !== "GROUP_TIER_PUBLIC"
+    }
+
+    readonly property var selectedGroupAllowedVisibilities: {
+        if (!selectedGroup) return ["ISOLATED"]
+        if (selectedGroup.allowed_visibilities && selectedGroup.allowed_visibilities.length > 0) {
+            return selectedGroup.allowed_visibilities
+        }
+        if (selectedGroupLockedIsolated) return ["ISOLATED"]
+        if (selectedGroup.tier === "GROUP_TIER_PUBLIC") return ["PUBLIC_OPEN", "ISOLATED"]
+        return ["ISOLATED", "HYBRID_RECIPROCAL"]
+    }
+
+    readonly property string selectedGroupLockTooltip: {
+        if (!selectedGroup) return ""
+        if (selectedGroup.visibility_lock_reason && selectedGroup.visibility_lock_reason.length > 0) {
+            return selectedGroup.visibility_lock_reason
+        }
+        if (selectedGroup.tier === "GROUP_TIER_SELF") {
+            return qsTr("Tier 0 Self-Group is permanently ISOLATED and can never bridge to public swarms.")
+        }
+        if (selectedGroupLockedIsolated) {
+            return qsTr("Locked to ISOLATED by active GroupContract (allow_public_swarm_bridge is false).")
+        }
+        return ""
+    }
+
+    function tierBadgeColor(tier) {
+        switch (tier) {
+        case "GROUP_TIER_SELF": return Theme.tierLocal
+        case "GROUP_TIER_DYADIC": return Theme.tierPrivateGroup
+        case "GROUP_TIER_PRIVATE": return Theme.tierPrivateGroup
+        case "GROUP_TIER_PUBLIC": return Theme.tierPublicGroup
+        default: return Theme.tierUnknown
+        }
+    }
+
+    function leaseBadgeColor(label) {
+        switch (label) {
+        case "PROACTIVE_POOL": return Theme.accent
+        case "REDUNDANCY_HEAL": return Theme.statusWarning
+        case "CHANNEL_AUTO_SEED": return Theme.tierPublicGroup
+        case "SELF_BACKUP": return Theme.tierPrivateGroup
+        default: return Theme.textSecondary
+        }
+    }
+
+    function loadAll() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        loading = true
+        reqGroupsListId = coreBridge.callAsyncParams("groups.list", {})
+    }
+
+    function selectGroup(groupObj) {
+        if (!groupObj || !groupObj.group_id) return
+        selectedGroupId = groupObj.group_id
+        selectedGroup = groupObj
+        var capBytes = groupObj.local_pool_cap_bytes ? Number(groupObj.local_pool_cap_bytes) : 0
+        sliderPoolCapGiB = Math.max(0, Math.min(100, Math.round(capBytes / (1024 * 1024 * 1024))))
+        refreshSelectedGroup()
+    }
+
+    function refreshSelectedGroup() {
+        if (!hasBridge || !coreBridge.coreConnected || !daemonOnline || selectedGroupId.length === 0) return
+        var params = { group_id: selectedGroupId }
+        reqGroupGetId = coreBridge.callAsyncParams("groups.get", params)
+        reqContractId = coreBridge.callAsyncParams("groups.contractStatus", params)
+        reqLeasesId = coreBridge.callAsyncParams("groups.leases", params)
+        reqAccountingId = coreBridge.callAsyncParams("groups.accounting", params)
+        reqSharesId = coreBridge.callAsyncParams("shares.list", params)
+        reqMembersId = coreBridge.callAsyncParams("groups.members", params)
+    }
+
+    function openAddShareDialog() {
+        addSharePathInput = ""
+        addShareTitleInput = ""
+        addShareProactiveSeed = false
+        var allowed = selectedGroupAllowedVisibilities
+        addShareVisibility = allowed.length > 0 ? allowed[0] : "ISOLATED"
+        addShareDialog.open()
+    }
+
+    Component.onCompleted: loadAll()
+
+    Connections {
+        target: groupsView.hasBridge ? coreBridge : null
+
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === groupsView.reqGroupsListId && method === "groups.list") {
+                groupsView.loading = false
+                if (!ok) {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                    return
+                }
+                var list = data && data.groups ? data.groups : []
+                groupsView.groupsList = list
+                if (list.length === 0) {
+                    groupsView.selectedGroupId = ""
+                    groupsView.selectedGroup = null
+                    groupsView.activeContract = null
+                    groupsView.leasesList = []
+                    groupsView.shareMountsList = []
+                    groupsView.membersList = []
+                    groupsView.peerAccountingList = []
+                    return
+                }
+                var matched = null
+                for (var i = 0; i < list.length; ++i) {
+                    if (list[i].group_id === groupsView.selectedGroupId) {
+                        matched = list[i]
+                        break
+                    }
+                }
+                groupsView.selectGroup(matched ? matched : list[0])
+                return
+            }
+
+            if (requestId === groupsView.reqGroupGetId && method === "groups.get") {
+                if (ok && data) {
+                    if (data.group) {
+                        groupsView.selectedGroup = data.group
+                        var cap = data.group.local_pool_cap_bytes ? Number(data.group.local_pool_cap_bytes) : 0
+                        groupsView.sliderPoolCapGiB = Math.max(0, Math.min(100, Math.round(cap / (1024 * 1024 * 1024))))
+                    }
+                    if (data.contract) {
+                        groupsView.activeContract = data.contract
+                    }
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqContractId && method === "groups.contractStatus") {
+                if (ok && data) {
+                    if (data.contract) groupsView.activeContract = data.contract
+                    groupsView.contractPoolCapBytes = data.local_pool_cap_bytes ? Number(data.local_pool_cap_bytes) : 0
+                    groupsView.contractPoolUsedBytes = data.pool_used_bytes ? Number(data.pool_used_bytes) : 0
+                    groupsView.contractLeaseCount = data.lease_count ? Number(data.lease_count) : 0
+                    if (data.peer_accounting && data.peer_accounting.length > 0) {
+                        groupsView.peerAccountingList = data.peer_accounting
+                    }
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqLeasesId && method === "groups.leases") {
+                if (ok && data) {
+                    groupsView.leasesList = data.leases ? data.leases : []
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqAccountingId && method === "groups.accounting") {
+                if (ok && data) {
+                    groupsView.peerAccountingList = data.records ? data.records : []
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqSharesId && method === "shares.list") {
+                if (ok && data) {
+                    groupsView.shareMountsList = data.mounts ? data.mounts : []
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqMembersId && method === "groups.members") {
+                if (ok && data) {
+                    groupsView.membersList = data.members ? data.members : []
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqCreateGroupId && method === "groups.create") {
+                if (ok && data && data.group) {
+                    groupsView.statusMessage = qsTr("Created group \"%1\".").arg(data.group.name)
+                    groupsView.statusIsError = false
+                    groupsView.selectedGroupId = data.group.group_id
+                    groupsView.loadAll()
+                } else {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqInviteId && method === "groups.invite") {
+                if (ok && data) {
+                    groupsView.generatedInviteToken = data.invite_token ? data.invite_token : ""
+                    groupsView.generatedInviteExpiresAt = data.expires_at ? Number(data.expires_at) : 0
+                    inviteDialog.open()
+                } else {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqJoinId && method === "groups.join") {
+                if (ok && data && data.group) {
+                    groupsView.statusMessage = qsTr("Joined group \"%1\".").arg(data.group.name)
+                    groupsView.statusIsError = false
+                    groupsView.selectedGroupId = data.group.group_id
+                    groupsView.loadAll()
+                } else {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqPoolCapId && method === "groups.setPoolCap") {
+                if (ok && data) {
+                    var reclaimed = data.reclaimed_bytes ? Number(data.reclaimed_bytes) : 0
+                    groupsView.statusMessage = reclaimed > 0
+                        ? qsTr("Updated collective pool donation (reclaimed %1).").arg(coreBridge.formatBytes(reclaimed))
+                        : qsTr("Updated collective pool donation quota.")
+                    groupsView.statusIsError = false
+                    groupsView.loadAll()
+                } else {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqAddShareId && method === "shares.add") {
+                if (ok) {
+                    groupsView.statusMessage = qsTr("Mounted shared folder to group.")
+                    groupsView.statusIsError = false
+                    groupsView.refreshSelectedGroup()
+                } else {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqRemoveShareId && method === "shares.remove") {
+                if (ok) {
+                    groupsView.statusMessage = qsTr("Removed share mount.")
+                    groupsView.statusIsError = false
+                    groupsView.refreshSelectedGroup()
+                } else {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                }
+                return
+            }
+
+            if (requestId === groupsView.reqRotateKeyId && method === "groups.rotateKey") {
+                if (ok && data) {
+                    groupsView.statusMessage = qsTr("Rotated group key to epoch %1 (%2 recipients sealed).")
+                        .arg(data.new_key_epoch ? data.new_key_epoch : 0)
+                        .arg(data.recipients_sealed ? data.recipients_sealed : 0)
+                    groupsView.statusIsError = false
+                    groupsView.loadAll()
+                } else {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                }
+            }
+        }
+    }
+
+    // Native FolderDialog for ShareMounts
+    FolderDialog {
+        id: shareFolderDialog
+        title: qsTr("Select Folder to Share with Group")
+        onAccepted: {
+            if (groupsView.hasBridge) {
+                groupsView.addSharePathInput = coreBridge.toLocalPath(selectedFolder)
+            }
+        }
+    }
+
+    // Create Group Dialog
+    Dialog {
+        id: createGroupDialog
+        title: qsTr("Create PeerPolis Group")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(groupsView.width - 32, 460)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        property string groupTier: "GROUP_TIER_PRIVATE"
+        property bool allowBridge: false
+        property string defaultVis: "ISOLATED"
+        property int initPoolGiB: 2
+
+        readonly property bool isSelfTier: groupTier === "GROUP_TIER_SELF"
+        readonly property bool isPublicTier: groupTier === "GROUP_TIER_PUBLIC"
+        readonly property var validVisOptions: {
+            if (isSelfTier) return ["ISOLATED"]
+            if (isPublicTier) return ["PUBLIC_OPEN", "ISOLATED"]
+            if (allowBridge) return ["ISOLATED", "HYBRID_RECIPROCAL"]
+            return ["ISOLATED"]
+        }
+
+        function syncVisibilityConstraints() {
+            if (isSelfTier) {
+                allowBridge = false
+                defaultVis = "ISOLATED"
+            } else if (isPublicTier) {
+                allowBridge = true
+                if (defaultVis !== "PUBLIC_OPEN" && defaultVis !== "ISOLATED") {
+                    defaultVis = "PUBLIC_OPEN"
+                }
+            } else if (!allowBridge) {
+                defaultVis = "ISOLATED"
+            } else if (defaultVis === "PUBLIC_OPEN") {
+                defaultVis = "HYBRID_RECIPROCAL"
+            }
+        }
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+
+            TextField {
+                id: createGrpNameField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Group name (e.g. Vinyl Collective)")
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.preferredWidth: 130
+                    text: qsTr("Trust Circle Tier:")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                }
+
+                ComboBox {
+                    id: createTierCombo
+                    Layout.fillWidth: true
+                    model: [
+                        { key: "GROUP_TIER_SELF", label: qsTr("Self / Tier 0 (Own Devices Only)") },
+                        { key: "GROUP_TIER_DYADIC", label: qsTr("Dyadic / Tier 1 (1-to-1)") },
+                        { key: "GROUP_TIER_PRIVATE", label: qsTr("Private / Tier N (Invite-Only)") },
+                        { key: "GROUP_TIER_PUBLIC", label: qsTr("Public (Open Network)") }
+                    ]
+                    textRole: "label"
+                    currentIndex: 2
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < model.length) {
+                            createGroupDialog.groupTier = model[idx].key
+                            createGroupDialog.syncVisibilityConstraints()
+                        }
+                    }
+                }
+            }
+
+            CheckBox {
+                id: createBridgeCheck
+                Layout.fillWidth: true
+                checked: createGroupDialog.isSelfTier ? false : createGroupDialog.allowBridge
+                enabled: !createGroupDialog.isSelfTier && !createGroupDialog.isPublicTier
+                text: qsTr("Allow Public Swarm Bridge (HYBRID_RECIPROCAL)")
+                ToolTip.visible: hovered && !enabled
+                ToolTip.text: createGroupDialog.isSelfTier
+                    ? qsTr("Tier 0 Self-Group is permanently ISOLATED and cannot bridge to public BitTorrent swarms.")
+                    : qsTr("Public groups always participate in the open reciprocal swarm.")
+                onToggled: {
+                    createGroupDialog.allowBridge = checked
+                    createGroupDialog.syncVisibilityConstraints()
+                }
+                contentItem: Label {
+                    text: createBridgeCheck.text
+                    color: createBridgeCheck.enabled ? Theme.textPrimary : Theme.textMuted
+                    font.pixelSize: Theme.fontSm
+                    leftPadding: createBridgeCheck.indicator.width + createBridgeCheck.spacing
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.preferredWidth: 130
+                    text: qsTr("Default Visibility:")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                }
+
+                ComboBox {
+                    id: createVisCombo
+                    Layout.fillWidth: true
+                    model: createGroupDialog.validVisOptions
+                    enabled: createGroupDialog.validVisOptions.length > 1
+                    currentIndex: Math.max(0, createGroupDialog.validVisOptions.indexOf(createGroupDialog.defaultVis))
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < createGroupDialog.validVisOptions.length) {
+                            createGroupDialog.defaultVis = createGroupDialog.validVisOptions[idx]
+                        }
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Initial Collective Pool Donation:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+                    Label {
+                        text: createGroupDialog.initPoolGiB + " GiB"
+                        color: Theme.accent
+                        font.bold: true
+                        font.pixelSize: Theme.fontSm
+                    }
+                }
+
+                Slider {
+                    Layout.fillWidth: true
+                    from: 0
+                    to: 50
+                    stepSize: 1
+                    value: createGroupDialog.initPoolGiB
+                    onMoved: createGroupDialog.initPoolGiB = Math.round(value)
+                }
+            }
+        }
+
+        onAccepted: {
+            var n = createGrpNameField.text.trim()
+            if (n.length === 0 || !groupsView.hasBridge) return
+            groupsView.reqCreateGroupId = coreBridge.callAsyncParams("groups.create", {
+                name: n,
+                tier: createGroupDialog.groupTier,
+                allow_public_swarm_bridge: createGroupDialog.isSelfTier ? false : createGroupDialog.allowBridge,
+                default_swarm_visibility: createGroupDialog.defaultVis,
+                local_pool_cap_bytes: createGroupDialog.initPoolGiB * 1024 * 1024 * 1024
+            })
+            createGrpNameField.text = ""
+        }
+    }
+
+    // Invite Token Dialog
+    Dialog {
+        id: inviteDialog
+        title: qsTr("Group Invite Token")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(groupsView.width - 32, 480)
+        standardButtons: Dialog.Close
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+
+            Label {
+                Layout.fillWidth: true
+                text: groupsView.selectedGroup
+                    ? qsTr("Share this invite token privately to add a member to \"%1\".").arg(groupsView.selectedGroup.name)
+                    : qsTr("Share this invite token privately.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+            }
+
+            TextArea {
+                Layout.fillWidth: true
+                implicitHeight: 96
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.WrapAnywhere
+                text: groupsView.generatedInviteToken
+                color: Theme.textPrimary
+                font.family: "monospace"
+                font.pixelSize: Theme.fontXs
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: groupsView.generatedInviteExpiresAt > 0 && groupsView.hasBridge
+                        ? qsTr("Expires: %1").arg(coreBridge.formatUnixTimestamp(groupsView.generatedInviteExpiresAt))
+                        : ""
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+
+                Button {
+                    id: copyInviteBtn
+                    text: qsTr("Copy Token")
+                    enabled: groupsView.generatedInviteToken.length > 0
+                    onClicked: {
+                        if (groupsView.hasBridge && coreBridge.copyToClipboard(groupsView.generatedInviteToken)) {
+                            groupsView.statusMessage = qsTr("Invite token copied to clipboard.")
+                            groupsView.statusIsError = false
+                        }
+                    }
+                    background: Rectangle { radius: Theme.radiusPill; color: copyInviteBtn.hovered ? Theme.accentHover : Theme.accent }
+                    contentItem: Label { text: copyInviteBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                }
+            }
+        }
+    }
+
+    // Join Group Dialog
+    Dialog {
+        id: joinGroupDialog
+        title: qsTr("Join PeerPolis Group")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(groupsView.width - 32, 460)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        property bool joinPublicMode: false
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+
+            CheckBox {
+                id: joinPublicCheck
+                checked: joinGroupDialog.joinPublicMode
+                text: qsTr("Join canonical PeerPolis Public Group (no invite token needed)")
+                onToggled: joinGroupDialog.joinPublicMode = checked
+                contentItem: Label {
+                    text: joinPublicCheck.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    leftPadding: joinPublicCheck.indicator.width + joinPublicCheck.spacing
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            TextArea {
+                id: joinTokenField
+                visible: !joinGroupDialog.joinPublicMode
+                Layout.fillWidth: true
+                implicitHeight: 90
+                placeholderText: qsTr("Paste PeerPolis invite token...")
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                wrapMode: TextEdit.WrapAnywhere
+                font.family: "monospace"
+                font.pixelSize: Theme.fontXs
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+
+            TextField {
+                id: joinBootstrapField
+                visible: joinGroupDialog.joinPublicMode
+                Layout.fillWidth: true
+                placeholderText: qsTr("Optional bootstrap multiaddrs (comma-separated)")
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+        }
+
+        onAccepted: {
+            if (!groupsView.hasBridge) return
+            if (joinGroupDialog.joinPublicMode) {
+                var rawAddrs = joinBootstrapField.text.split(",")
+                var cleaned = []
+                for (var i = 0; i < rawAddrs.length; ++i) {
+                    var a = rawAddrs[i].trim()
+                    if (a.length > 0) cleaned.push(a)
+                }
+                groupsView.reqJoinId = coreBridge.callAsyncParams("groups.join", {
+                    public_group: true,
+                    bootstrap_addrs: cleaned
+                })
+                joinBootstrapField.text = ""
+            } else {
+                var tok = joinTokenField.text.trim()
+                if (tok.length === 0) return
+                groupsView.reqJoinId = coreBridge.callAsyncParams("groups.join", {
+                    invite_token: tok
+                })
+                joinTokenField.text = ""
+            }
+        }
+    }
+
+    // Add ShareMount Dialog
+    Dialog {
+        id: addShareDialog
+        title: qsTr("Mount Shared Folder")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(groupsView.width - 32, 480)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                TextField {
+                    Layout.fillWidth: true
+                    text: groupsView.addSharePathInput
+                    onTextEdited: groupsView.addSharePathInput = text
+                    placeholderText: qsTr("/path/to/music/folder")
+                    placeholderTextColor: Theme.textMuted
+                    color: Theme.textPrimary
+                    background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                }
+
+                Button {
+                    text: qsTr("Browse...")
+                    onClicked: shareFolderDialog.open()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                }
+            }
+
+            TextField {
+                Layout.fillWidth: true
+                text: groupsView.addShareTitleInput
+                onTextEdited: groupsView.addShareTitleInput = text
+                placeholderText: qsTr("Optional share title")
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.preferredWidth: 120
+                    text: qsTr("Swarm Visibility:")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                }
+
+                ComboBox {
+                    id: shareVisCombo
+                    Layout.fillWidth: true
+                    model: groupsView.selectedGroupAllowedVisibilities
+                    enabled: !groupsView.selectedGroupLockedIsolated && groupsView.selectedGroupAllowedVisibilities.length > 1
+                    currentIndex: Math.max(0, groupsView.selectedGroupAllowedVisibilities.indexOf(groupsView.addShareVisibility))
+                    ToolTip.visible: hovered && !enabled && groupsView.selectedGroupLockTooltip.length > 0
+                    ToolTip.text: groupsView.selectedGroupLockTooltip
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < groupsView.selectedGroupAllowedVisibilities.length) {
+                            groupsView.addShareVisibility = groupsView.selectedGroupAllowedVisibilities[idx]
+                        }
+                    }
+                }
+            }
+
+            Label {
+                visible: groupsView.selectedGroupLockedIsolated && groupsView.selectedGroupLockTooltip.length > 0
+                Layout.fillWidth: true
+                text: "🔒 " + groupsView.selectedGroupLockTooltip
+                color: Theme.visibilityIsolated
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+
+            CheckBox {
+                id: shareProactiveCheck
+                checked: groupsView.addShareProactiveSeed
+                onToggled: groupsView.addShareProactiveSeed = checked
+                text: qsTr("Request proactive seeding in group's Collective Storage Pool (Push-to-Pool)")
+                contentItem: Label {
+                    text: shareProactiveCheck.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    leftPadding: shareProactiveCheck.indicator.width + shareProactiveCheck.spacing
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        onAccepted: {
+            var p = groupsView.addSharePathInput.trim()
+            if (p.length === 0 || !groupsView.hasBridge || groupsView.selectedGroupId.length === 0) return
+            groupsView.reqAddShareId = coreBridge.callAsyncParams("shares.add", {
+                group_id: groupsView.selectedGroupId,
+                local_path: p,
+                title: groupsView.addShareTitleInput.trim(),
+                swarm_visibility: groupsView.selectedGroupLockedIsolated ? "ISOLATED" : groupsView.addShareVisibility,
+                request_proactive_seed: groupsView.addShareProactiveSeed
+            })
+        }
+    }
+
+    // Rotate Group Key Dialog
+    Dialog {
+        id: rotateKeyDialog
+        title: qsTr("Rotate Group Key")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(groupsView.width - 32, 420)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Generates a new XChaCha20-Poly1305 GroupSecret (epoch + 1) and distributes it to remaining members.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+
+            TextField {
+                id: revokeMemberField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Optional UserID to expel on key rotation")
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+        }
+
+        onAccepted: {
+            if (!groupsView.hasBridge || groupsView.selectedGroupId.length === 0) return
+            groupsView.reqRotateKeyId = coreBridge.callAsyncParams("groups.rotateKey", {
+                group_id: groupsView.selectedGroupId,
+                revoked_user_id: revokeMemberField.text.trim()
+            })
+            revokeMemberField.text = ""
+        }
+    }
+
+    // Main Layout
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Top Header Bar
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceMd
+            spacing: Theme.spaceSm
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    text: qsTr("PeerPolis Groups")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXl
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Trust circles (Tier 0 / 1 / N / Public), Collective Storage Pools, Contracts & ShareMounts")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                }
+            }
+
+            Button {
+                id: createGrpBtn
+                enabled: groupsView.daemonOnline
+                text: qsTr("+ Create Group")
+                onClicked: {
+                    createGroupDialog.syncVisibilityConstraints()
+                    createGroupDialog.open()
+                }
+                background: Rectangle { radius: Theme.radiusPill; color: createGrpBtn.enabled ? (createGrpBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgElevated }
+                contentItem: Label { text: createGrpBtn.text; color: createGrpBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+            }
+
+            Button {
+                id: joinGrpBtn
+                enabled: groupsView.daemonOnline
+                text: qsTr("Join Group")
+                onClicked: joinGroupDialog.open()
+                background: Rectangle { radius: Theme.radiusPill; color: joinGrpBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
+                contentItem: Label { text: joinGrpBtn.text; color: joinGrpBtn.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+            }
+
+            Button {
+                text: qsTr("Refresh")
+                onClicked: groupsView.loadAll()
+                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+            }
+        }
+
+        // Status Feedback Banner
+        Rectangle {
+            visible: groupsView.statusMessage.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceSm
+            implicitHeight: grpStatusRow.implicitHeight + Theme.spaceSm * 2
+            radius: Theme.radiusSm
+            color: groupsView.statusIsError ? Theme.tintColor(Theme.statusError, 0.18) : Theme.tintColor(Theme.accent, 0.16)
+            border.color: groupsView.statusIsError ? Theme.statusError : Theme.accent
+
+            RowLayout {
+                id: grpStatusRow
+                anchors.fill: parent
+                anchors.margins: Theme.spaceSm
+                Label {
+                    Layout.fillWidth: true
+                    text: groupsView.statusMessage
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                ToolButton {
+                    text: "×"
+                    onClicked: groupsView.statusMessage = ""
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary }
+                    background: Rectangle { color: "transparent" }
+                }
+            }
+        }
+
+        // Offline Banner
+        Rectangle {
+            visible: !groupsView.daemonOnline
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceMd
+            implicitHeight: offRow.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.statusWarning
+
+            RowLayout {
+                id: offRow
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceMd
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("peerpolisd is offline. Start peerpolisd or configure its gRPC socket in Settings to manage PeerPolis groups and collective storage pools.")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    text: qsTr("Open Settings")
+                    onClicked: groupsView.openSettings()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                }
+            }
+        }
+
+        // Master-Detail Split
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceMd
+            columns: groupsView.narrowLayout ? 1 : 2
+            columnSpacing: Theme.spaceMd
+            rowSpacing: Theme.spaceMd
+
+            // LEFT: Master Group List
+            Rectangle {
+                Layout.fillHeight: !groupsView.narrowLayout
+                Layout.fillWidth: groupsView.narrowLayout
+                Layout.preferredWidth: groupsView.narrowLayout ? -1 : 290
+                Layout.preferredHeight: groupsView.narrowLayout ? 200 : -1
+                radius: Theme.radiusMd
+                color: Theme.bgElevated
+                border.color: Theme.borderSubtle
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceSm
+                    contentWidth: availableWidth
+                    clip: true
+
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+
+                        Label {
+                            visible: groupsView.groupsList.length === 0
+                            Layout.fillWidth: true
+                            Layout.margins: Theme.spaceMd
+                            text: groupsView.daemonOnline
+                                ? qsTr("No groups joined yet. Create a group or join via invite token.")
+                                : qsTr("Waiting for peerpolisd connection...")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+
+                        Repeater {
+                            model: groupsView.groupsList
+
+                            delegate: Rectangle {
+                                id: grpRowCard
+                                required property var modelData
+                                readonly property bool isSelected: modelData && modelData.group_id === groupsView.selectedGroupId
+
+                                Layout.fillWidth: true
+                                implicitHeight: grpItemCol.implicitHeight + Theme.spaceSm * 2
+                                radius: Theme.radiusSm
+                                color: isSelected ? Theme.bgHover : (grpRowMouse.containsMouse ? Theme.bgSurface : "transparent")
+                                border.color: isSelected ? Theme.accent : Theme.borderSubtle
+
+                                ColumnLayout {
+                                    id: grpItemCol
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.spaceSm
+                                    spacing: 4
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: grpRowCard.modelData.name
+                                            color: Theme.textPrimary
+                                            font.pixelSize: Theme.fontSm
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Rectangle {
+                                            implicitHeight: 18
+                                            implicitWidth: tierPillLbl.implicitWidth + 10
+                                            radius: Theme.radiusPill
+                                            color: Theme.tintColor(groupsView.tierBadgeColor(grpRowCard.modelData.tier), 0.22)
+                                            border.color: groupsView.tierBadgeColor(grpRowCard.modelData.tier)
+
+                                            Label {
+                                                id: tierPillLbl
+                                                anchors.centerIn: parent
+                                                text: grpRowCard.modelData.tier_label ? grpRowCard.modelData.tier_label : grpRowCard.modelData.tier
+                                                color: Theme.textPrimary
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        VisibilityBadge {
+                                            visibilityMode: grpRowCard.modelData.default_swarm_visibility ? grpRowCard.modelData.default_swarm_visibility : "ISOLATED"
+                                            compact: true
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%1 members • %2 peers")
+                                                .arg(grpRowCard.modelData.member_count ? grpRowCard.modelData.member_count : 0)
+                                                .arg(grpRowCard.modelData.active_peer_count ? grpRowCard.modelData.active_peer_count : 0)
+                                            color: Theme.textMuted
+                                            font.pixelSize: 10
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: grpRowMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: groupsView.selectGroup(grpRowCard.modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // RIGHT: Selected Group Detail Pane
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: Theme.spaceMd
+
+                    // Empty detail state
+                    Rectangle {
+                        visible: !groupsView.selectedGroup
+                        Layout.fillWidth: true
+                        implicitHeight: 120
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: qsTr("Select a group on the left to inspect its Collective Storage Pool, Contract, ShareMounts, and Members.")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontSm
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            width: parent.width - 32
+                        }
+                    }
+
+                    // 1. Selected Group Header Card
+                    Rectangle {
+                        visible: groupsView.selectedGroup !== null
+                        Layout.fillWidth: true
+                        implicitHeight: selHeaderCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: selHeaderCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: groupsView.selectedGroup ? groupsView.selectedGroup.name : ""
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontLg
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                VisibilityBadge {
+                                    visibilityMode: groupsView.selectedGroup && groupsView.selectedGroup.default_swarm_visibility
+                                        ? groupsView.selectedGroup.default_swarm_visibility
+                                        : "ISOLATED"
+                                }
+
+                                Button {
+                                    visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_PUBLIC"
+                                    text: qsTr("Generate Invite")
+                                    onClicked: {
+                                        if (groupsView.hasBridge && groupsView.selectedGroupId.length > 0) {
+                                            groupsView.reqInviteId = coreBridge.callAsyncParams("groups.invite", {
+                                                group_id: groupsView.selectedGroupId,
+                                                ttl_seconds: 86400
+                                            })
+                                        }
+                                    }
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                                    contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: groupsView.selectedGroup
+                                    ? qsTr("ID: %1  •  Tier: %2  •  Key Epoch: %3  •  Events: %4")
+                                        .arg(groupsView.selectedGroup.group_id)
+                                        .arg(groupsView.selectedGroup.tier_label ? groupsView.selectedGroup.tier_label : groupsView.selectedGroup.tier)
+                                        .arg(groupsView.selectedGroup.key_epoch ? groupsView.selectedGroup.key_epoch : 1)
+                                        .arg(groupsView.selectedGroup.event_count ? groupsView.selectedGroup.event_count : 0)
+                                    : ""
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
+                    // 2. Collective Storage Pool Card (Collective Benefit Principle)
+                    Rectangle {
+                        visible: groupsView.selectedGroup !== null
+                        Layout.fillWidth: true
+                        implicitHeight: poolCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: poolCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceSm
+
+                            Label {
+                                text: qsTr("Collective Storage Pool")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontMd
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Collective Benefit Principle: Donated pool space hosts readable, group-shared releases so peers proactively seed content for the collective—never private unreadable backups (personal multi-device sync belongs in Tier 0 Self-Group).")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                Label {
+                                    text: qsTr("Pool Donation Quota:")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                Label {
+                                    text: groupsView.sliderPoolCapGiB + " GiB"
+                                    color: Theme.accent
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Label {
+                                    text: groupsView.hasBridge
+                                        ? qsTr("Used: %1 / %2 (%3 leases)")
+                                            .arg(coreBridge.formatBytes(groupsView.contractPoolUsedBytes))
+                                            .arg(coreBridge.formatBytes(groupsView.contractPoolCapBytes))
+                                            .arg(groupsView.leasesList.length)
+                                        : ""
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                Slider {
+                                    id: poolCapSlider
+                                    Layout.fillWidth: true
+                                    from: 0
+                                    to: 100
+                                    stepSize: 1
+                                    value: groupsView.sliderPoolCapGiB
+                                    onMoved: groupsView.sliderPoolCapGiB = Math.round(value)
+                                }
+
+                                Button {
+                                    text: qsTr("Apply Quota")
+                                    onClicked: {
+                                        if (groupsView.hasBridge && groupsView.selectedGroupId.length > 0) {
+                                            groupsView.reqPoolCapId = coreBridge.callAsyncParams("groups.setPoolCap", {
+                                                group_id: groupsView.selectedGroupId,
+                                                local_pool_cap_bytes: groupsView.sliderPoolCapGiB * 1024 * 1024 * 1024
+                                            })
+                                        }
+                                    }
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                                    contentItem: Label { text: parent.text; color: Theme.accent; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                }
+                            }
+
+                            // Active Storage Leases List
+                            Label {
+                                text: qsTr("Active Storage Leases (%1)").arg(groupsView.leasesList.length)
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                font.bold: true
+                                Layout.topMargin: Theme.spaceXs
+                            }
+
+                            Repeater {
+                                model: groupsView.leasesList
+
+                                delegate: Rectangle {
+                                    id: leaseRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: leaseRowLayout.implicitHeight + Theme.spaceSm * 2
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgSurface
+                                    border.color: Theme.borderSubtle
+
+                                    RowLayout {
+                                        id: leaseRowLayout
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+                                        spacing: Theme.spaceSm
+
+                                        Rectangle {
+                                            implicitHeight: 20
+                                            implicitWidth: leaseLbl.implicitWidth + 10
+                                            radius: Theme.radiusPill
+                                            color: Theme.tintColor(groupsView.leaseBadgeColor(leaseRow.modelData.lease_type_label), 0.22)
+                                            border.color: groupsView.leaseBadgeColor(leaseRow.modelData.lease_type_label)
+
+                                            Label {
+                                                id: leaseLbl
+                                                anchors.centerIn: parent
+                                                text: leaseRow.modelData.lease_type_label ? leaseRow.modelData.lease_type_label : "LEASE"
+                                                color: Theme.textPrimary
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: leaseRow.modelData.local_disk_path
+                                                    ? leaseRow.modelData.local_disk_path
+                                                    : leaseRow.modelData.info_hash_v2_hex
+                                                color: Theme.textPrimary
+                                                font.pixelSize: Theme.fontXs
+                                                elide: Text.ElideMiddle
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: (groupsView.hasBridge ? coreBridge.formatBytes(leaseRow.modelData.size_bytes) : "")
+                                                    + " • " + qsTr("%1 serves").arg(leaseRow.modelData.serve_count ? leaseRow.modelData.serve_count : 0)
+                                                    + (leaseRow.modelData.expires_at > 0 && groupsView.hasBridge
+                                                        ? " • " + qsTr("Expires %1").arg(coreBridge.formatUnixTimestamp(leaseRow.modelData.expires_at))
+                                                        : "")
+                                                color: Theme.textMuted
+                                                font.pixelSize: 10
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                visible: groupsView.leasesList.length === 0
+                                text: qsTr("No active pool leases in this group yet.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                    }
+
+                    // 3. Contract & Reciprocity Telemetry Card
+                    Rectangle {
+                        visible: groupsView.selectedGroup !== null
+                        Layout.fillWidth: true
+                        implicitHeight: contractCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: contractCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Group Contract & Reciprocity Telemetry")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontMd
+                                    font.bold: true
+                                }
+                                Rectangle {
+                                    implicitHeight: 22
+                                    implicitWidth: lockBadgeLbl.implicitWidth + 14
+                                    radius: Theme.radiusPill
+                                    color: groupsView.selectedGroupLockedIsolated
+                                        ? Theme.tintColor(Theme.visibilityIsolated, 0.22)
+                                        : Theme.tintColor(Theme.visibilityHybrid, 0.22)
+                                    border.color: groupsView.selectedGroupLockedIsolated ? Theme.visibilityIsolated : Theme.visibilityHybrid
+
+                                    Label {
+                                        id: lockBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: groupsView.selectedGroupLockedIsolated
+                                            ? qsTr("🔒 Bridge Locked (ISOLATED)")
+                                            : qsTr("Public Bridge Permitted")
+                                        color: Theme.textPrimary
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                    }
+                                }
+                            }
+
+                            GridLayout {
+                                visible: groupsView.activeContract !== null
+                                Layout.fillWidth: true
+                                columns: groupsView.width > 980 ? 3 : 2
+                                columnSpacing: Theme.spaceMd
+                                rowSpacing: Theme.spaceXs
+
+                                Label {
+                                    text: groupsView.activeContract
+                                        ? qsTr("Proactive Seed Target: %1 peers").arg(groupsView.activeContract.proactive_seed_target)
+                                        : ""
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                }
+                                Label {
+                                    text: groupsView.activeContract
+                                        ? qsTr("Redundancy Factor: %1x").arg(groupsView.activeContract.target_redundancy_factor)
+                                        : ""
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                }
+                                Label {
+                                    text: groupsView.activeContract
+                                        ? qsTr("Ratio Policy: %1").arg(groupsView.activeContract.ratio_policy)
+                                        : ""
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                }
+                                Label {
+                                    text: groupsView.activeContract && groupsView.hasBridge
+                                        ? qsTr("Min Pool Floor: %1").arg(coreBridge.formatBytes(groupsView.activeContract.min_pool_storage_bytes))
+                                        : ""
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                }
+                                Label {
+                                    text: groupsView.activeContract
+                                        ? qsTr("Eviction Policy: %1").arg(groupsView.activeContract.eviction_policy)
+                                        : ""
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                }
+                                Label {
+                                    text: groupsView.activeContract
+                                        ? qsTr("Storage Audits: %1 (max %2 missed)")
+                                            .arg(groupsView.activeContract.enable_storage_audits ? qsTr("Enabled") : qsTr("Off"))
+                                            .arg(groupsView.activeContract.max_missed_audits)
+                                        : ""
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                }
+                            }
+
+                            Label {
+                                text: qsTr("Peer Accounting (%1)").arg(groupsView.peerAccountingList.length)
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                font.bold: true
+                                Layout.topMargin: Theme.spaceXs
+                            }
+
+                            Repeater {
+                                model: groupsView.peerAccountingList
+
+                                delegate: Rectangle {
+                                    id: acctRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: acctLayout.implicitHeight + Theme.spaceSm * 2
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgSurface
+                                    border.color: acctRow.modelData.credit_revoked ? Theme.statusError : Theme.borderSubtle
+
+                                    RowLayout {
+                                        id: acctLayout
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+                                        spacing: Theme.spaceSm
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: acctRow.modelData.user_id
+                                            color: Theme.textPrimary
+                                            font.pixelSize: Theme.fontXs
+                                            font.bold: true
+                                            elide: Text.ElideMiddle
+                                        }
+
+                                        Label {
+                                            text: groupsView.hasBridge
+                                                ? qsTr("↑ %1  ↓ %2  •  %3 GB-h  •  Missed audits: %4")
+                                                    .arg(coreBridge.formatBytes(acctRow.modelData.bytes_uploaded))
+                                                    .arg(coreBridge.formatBytes(acctRow.modelData.bytes_downloaded))
+                                                    .arg(Number(acctRow.modelData.gb_hours_seeded ? acctRow.modelData.gb_hours_seeded : 0).toFixed(2))
+                                                    .arg(acctRow.modelData.missed_audits ? acctRow.modelData.missed_audits : 0)
+                                                : ""
+                                            color: Theme.textSecondary
+                                            font.pixelSize: 11
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                visible: groupsView.peerAccountingList.length === 0
+                                text: qsTr("No reciprocity accounting records recorded yet.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                    }
+
+                    // 4. ShareMounts Manager Card
+                    Rectangle {
+                        visible: groupsView.selectedGroup !== null
+                        Layout.fillWidth: true
+                        implicitHeight: sharesCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: sharesCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Shared Folders (ShareMounts)")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontMd
+                                    font.bold: true
+                                }
+
+                                Button {
+                                    text: qsTr("+ Add Folder")
+                                    onClicked: groupsView.openAddShareDialog()
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                                    contentItem: Label { text: parent.text; color: Theme.accent; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                }
+                            }
+
+                            Repeater {
+                                model: groupsView.shareMountsList
+
+                                delegate: Rectangle {
+                                    id: mountRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: mountRowLayout.implicitHeight + Theme.spaceSm * 2
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgSurface
+                                    border.color: Theme.borderSubtle
+
+                                    RowLayout {
+                                        id: mountRowLayout
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+                                        spacing: Theme.spaceSm
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: mountRow.modelData.local_path
+                                                color: Theme.textPrimary
+                                                font.pixelSize: Theme.fontSm
+                                                elide: Text.ElideMiddle
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: (mountRow.modelData.request_proactive_seed ? qsTr("Proactive Push • ") : "")
+                                                    + (mountRow.modelData.info_hash_v2_hex ? qsTr("v2: %1").arg(mountRow.modelData.info_hash_v2_hex.slice(0, 16)) : "")
+                                                color: Theme.textMuted
+                                                font.pixelSize: 10
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        VisibilityBadge {
+                                            visibilityMode: mountRow.modelData.swarm_visibility ? mountRow.modelData.swarm_visibility : "ISOLATED"
+                                            compact: true
+                                        }
+
+                                        Button {
+                                            text: qsTr("Remove")
+                                            onClicked: {
+                                                if (groupsView.hasBridge) {
+                                                    groupsView.reqRemoveShareId = coreBridge.callAsyncParams("shares.remove", {
+                                                        group_id: groupsView.selectedGroupId,
+                                                        mount_id: mountRow.modelData.mount_id,
+                                                        local_path: mountRow.modelData.local_path,
+                                                        revoke_manifest: true
+                                                    })
+                                                }
+                                            }
+                                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                                            contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                visible: groupsView.shareMountsList.length === 0
+                                text: qsTr("No local folders shared in this group yet.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                    }
+
+                    // 5. Members Panel Card
+                    Rectangle {
+                        visible: groupsView.selectedGroup !== null
+                        Layout.fillWidth: true
+                        implicitHeight: membersCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: membersCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Members (%1)").arg(groupsView.membersList.length)
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontMd
+                                    font.bold: true
+                                }
+
+                                Button {
+                                    visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_PUBLIC"
+                                    text: qsTr("Rotate Group Key")
+                                    onClicked: rotateKeyDialog.open()
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusWarning }
+                                    contentItem: Label { text: parent.text; color: Theme.statusWarning; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                }
+                            }
+
+                            Repeater {
+                                model: groupsView.membersList
+
+                                delegate: Rectangle {
+                                    id: memRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: memRowLayout.implicitHeight + Theme.spaceSm * 2
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgSurface
+                                    border.color: Theme.borderSubtle
+
+                                    RowLayout {
+                                        id: memRowLayout
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+                                        spacing: Theme.spaceSm
+
+                                        Rectangle {
+                                            width: 8
+                                            height: 8
+                                            radius: 4
+                                            color: memRow.modelData.online ? Theme.accent : Theme.textMuted
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: memRow.modelData.display_name ? memRow.modelData.display_name : memRow.modelData.user_id
+                                                color: Theme.textPrimary
+                                                font.pixelSize: Theme.fontSm
+                                                font.bold: true
+                                                elide: Text.ElideRight
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: memRow.modelData.user_id + (memRow.modelData.contract_accepted ? qsTr(" • Contract accepted") : qsTr(" • Pending contract"))
+                                                color: Theme.textMuted
+                                                font.pixelSize: 10
+                                                elide: Text.ElideMiddle
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            implicitHeight: 20
+                                            implicitWidth: roleLbl.implicitWidth + 12
+                                            radius: Theme.radiusPill
+                                            color: memRow.modelData.role === "ADMIN" ? Theme.tintColor(Theme.statusWarning, 0.22) : Theme.bgElevated
+                                            border.color: memRow.modelData.role === "ADMIN" ? Theme.statusWarning : Theme.borderSubtle
+
+                                            Label {
+                                                id: roleLbl
+                                                anchors.centerIn: parent
+                                                text: memRow.modelData.role ? memRow.modelData.role : "MEMBER"
+                                                color: Theme.textPrimary
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                visible: groupsView.membersList.length === 0
+                                text: qsTr("No member records loaded.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                    }
+
+                    Item { implicitHeight: Theme.spaceMd }
+                }
+            }
+        }
+    }
+}

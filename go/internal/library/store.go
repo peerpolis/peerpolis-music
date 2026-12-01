@@ -169,22 +169,25 @@ func (s *LibraryStore) ToggleLikedSong(ctx context.Context, track LibraryTrack) 
 		return false, "", err
 	}
 
-	var exists int
-	if err := s.db.SQL().QueryRowContext(ctx,
-		`SELECT COUNT(1) FROM liked_songs WHERE track_key = ? OR (? != '' AND recording_mbid = ?)`,
+	var existingKey string
+	err = s.db.SQL().QueryRowContext(ctx,
+		`SELECT track_key FROM liked_songs WHERE track_key = ? OR (? != '' AND recording_mbid = ?) LIMIT 1`,
 		norm.TrackKey, norm.RecordingMBID, norm.RecordingMBID,
-	).Scan(&exists); err != nil {
+	).Scan(&existingKey)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, norm.TrackKey, fmt.Errorf("check liked song: %w", err)
 	}
 
-	if exists > 0 {
+	nowUnix := s.now().UTC().Unix()
+	if err == nil && existingKey != "" {
 		if _, err := s.db.SQL().ExecContext(ctx,
 			`DELETE FROM liked_songs WHERE track_key = ? OR (? != '' AND recording_mbid = ?)`,
 			norm.TrackKey, norm.RecordingMBID, norm.RecordingMBID,
 		); err != nil {
 			return false, norm.TrackKey, fmt.Errorf("remove liked song: %w", err)
 		}
-		return false, norm.TrackKey, nil
+		_ = s.recordTombstone(ctx, nil, TombstoneLikedSong, existingKey, nowUnix)
+		return false, existingKey, nil
 	}
 
 	metaBytes, _ := json.Marshal(norm)
@@ -196,10 +199,11 @@ func (s *LibraryStore) ToggleLikedSong(ctx context.Context, track LibraryTrack) 
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		norm.TrackKey, norm.RecordingMBID, norm.Title, norm.ArtistMBID, norm.ArtistName,
 		norm.AlbumMBID, norm.AlbumTitle, norm.DurationMS, norm.CoverPath, norm.AvailabilityTier,
-		string(metaBytes), s.now().UTC().Unix(),
+		string(metaBytes), nowUnix,
 	); err != nil {
 		return false, norm.TrackKey, fmt.Errorf("insert liked song: %w", err)
 	}
+	_ = s.clearOlderTombstone(ctx, nil, TombstoneLikedSong, norm.TrackKey, nowUnix)
 	return true, norm.TrackKey, nil
 }
 
@@ -431,6 +435,7 @@ func (s *LibraryStore) DeletePlaylist(ctx context.Context, playlistID string) er
 	if affected, _ := res.RowsAffected(); affected == 0 {
 		return fmt.Errorf("playlist %q not found", id)
 	}
+	_ = s.recordTombstone(ctx, nil, TombstonePlaylist, id, s.now().UTC().Unix())
 	return nil
 }
 
@@ -528,6 +533,7 @@ func (s *LibraryStore) AddTrackToPlaylist(ctx context.Context, playlistID string
 	); err != nil {
 		return PlaylistTrack{}, err
 	}
+	_ = s.clearOlderTombstone(ctx, tx, TombstonePlaylistTrack, playlistTrackTombstoneKey(id, norm.TrackKey), nowUnix)
 
 	if err := tx.Commit(); err != nil {
 		return PlaylistTrack{}, fmt.Errorf("commit add playlist track: %w", err)
@@ -557,10 +563,15 @@ func (s *LibraryStore) RemoveTrackFromPlaylist(ctx context.Context, playlistID s
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var res sql.Result
+	var (
+		res             sql.Result
+		removedTrackKey string
+	)
 	if entryID > 0 {
+		_ = tx.QueryRowContext(ctx, `SELECT track_key FROM playlist_tracks WHERE playlist_id = ? AND id = ? LIMIT 1`, id, entryID).Scan(&removedTrackKey)
 		res, err = tx.ExecContext(ctx, `DELETE FROM playlist_tracks WHERE playlist_id = ? AND id = ?`, id, entryID)
 	} else if position >= 0 {
+		_ = tx.QueryRowContext(ctx, `SELECT track_key FROM playlist_tracks WHERE playlist_id = ? AND position = ? LIMIT 1`, id, position).Scan(&removedTrackKey)
 		res, err = tx.ExecContext(ctx, `DELETE FROM playlist_tracks WHERE playlist_id = ? AND position = ?`, id, position)
 	} else {
 		return nil, errors.New("entry_id or non-negative position is required")
@@ -572,10 +583,19 @@ func (s *LibraryStore) RemoveTrackFromPlaylist(ctx context.Context, playlistID s
 		return nil, errors.New("playlist track entry not found")
 	}
 
+	nowUnix := s.now().UTC().Unix()
+	if removedTrackKey != "" {
+		var remaining int
+		_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM playlist_tracks WHERE playlist_id = ? AND track_key = ?`, id, removedTrackKey).Scan(&remaining)
+		if remaining == 0 {
+			_ = s.recordTombstone(ctx, tx, TombstonePlaylistTrack, playlistTrackTombstoneKey(id, removedTrackKey), nowUnix)
+		}
+	}
+
 	if err := reindexPlaylistTracksTx(ctx, tx, id); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE playlists SET updated_at_unix = ? WHERE id = ?`, s.now().UTC().Unix(), id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE playlists SET updated_at_unix = ? WHERE id = ?`, nowUnix, id); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -737,6 +757,7 @@ func (s *LibraryStore) ToggleSavedAlbum(ctx context.Context, album SavedAlbum) (
 		return false, "", errors.New("album release_group_mbid or title is required")
 	}
 
+	nowUnix := s.now().UTC().Unix()
 	var exists int
 	if err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM saved_albums WHERE album_key = ?`, key).Scan(&exists); err != nil {
 		return false, key, err
@@ -745,6 +766,7 @@ func (s *LibraryStore) ToggleSavedAlbum(ctx context.Context, album SavedAlbum) (
 		if _, err := s.db.SQL().ExecContext(ctx, `DELETE FROM saved_albums WHERE album_key = ?`, key); err != nil {
 			return false, key, err
 		}
+		_ = s.recordTombstone(ctx, nil, TombstoneSavedAlbum, key, nowUnix)
 		return false, key, nil
 	}
 
@@ -768,10 +790,11 @@ func (s *LibraryStore) ToggleSavedAlbum(ctx context.Context, album SavedAlbum) (
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		key, rgMBID, strings.TrimSpace(album.Title), strings.TrimSpace(album.ArtistMBID),
 		strings.TrimSpace(album.ArtistName), releaseType, strings.TrimSpace(album.ReleaseDate),
-		strings.TrimSpace(album.CoverThumbPath), accent, s.now().UTC().Unix(),
+		strings.TrimSpace(album.CoverThumbPath), accent, nowUnix,
 	); err != nil {
 		return false, key, fmt.Errorf("save album: %w", err)
 	}
+	_ = s.clearOlderTombstone(ctx, nil, TombstoneSavedAlbum, key, nowUnix)
 	return true, key, nil
 }
 
@@ -817,6 +840,7 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 		return false, "", errors.New("artist mbid or name is required")
 	}
 
+	nowUnix := s.now().UTC().Unix()
 	var exists int
 	if err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM followed_artists WHERE artist_key = ?`, key).Scan(&exists); err != nil {
 		return false, key, err
@@ -825,6 +849,7 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 		if _, err := s.db.SQL().ExecContext(ctx, `DELETE FROM followed_artists WHERE artist_key = ?`, key); err != nil {
 			return false, key, err
 		}
+		_ = s.recordTombstone(ctx, nil, TombstoneFollowedArtist, key, nowUnix)
 		return false, key, nil
 	}
 
@@ -843,10 +868,11 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		key, mbid, strings.TrimSpace(artist.Name), strings.TrimSpace(artist.Disambiguation),
 		strings.TrimSpace(artist.Country), strings.TrimSpace(artist.AvatarLocalPath),
-		accent, s.now().UTC().Unix(),
+		accent, nowUnix,
 	); err != nil {
 		return false, key, fmt.Errorf("follow artist: %w", err)
 	}
+	_ = s.clearOlderTombstone(ctx, nil, TombstoneFollowedArtist, key, nowUnix)
 	return true, key, nil
 }
 
