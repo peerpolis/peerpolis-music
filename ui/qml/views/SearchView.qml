@@ -1,0 +1,479 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+ScrollView {
+    id: searchView
+
+    property string query: ""
+    property string activeFilter: "all"
+    property bool loading: false
+    property string errorMessage: ""
+    property string pendingRequestId: ""
+    property var topResult: null
+    property string accentHex: "#1DB954"
+
+    signal openArtist(string mbid)
+    signal openAlbum(string mbid)
+
+    contentWidth: availableWidth
+    clip: true
+
+    readonly property var filterOptions: [
+        { key: "all", label: qsTr("All") },
+        { key: "tracks", label: qsTr("Tracks") },
+        { key: "artists", label: qsTr("Artists") },
+        { key: "albums", label: qsTr("Albums") }
+    ]
+
+    JsonListModel { id: tracksModel }
+    JsonListModel { id: artistsModel }
+    JsonListModel { id: albumsModel }
+
+    function runSearch(q, filter) {
+        if (q !== undefined) {
+            query = q.trim()
+        }
+        if (filter !== undefined) {
+            activeFilter = filter
+        }
+        errorMessage = ""
+        if (query.length === 0) {
+            loading = false
+            topResult = null
+            tracksModel.clear()
+            artistsModel.clear()
+            albumsModel.clear()
+            return
+        }
+        if (!coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        loading = true
+        pendingRequestId = coreBridge.callAsyncParams("catalog.search", {
+            query: query,
+            filter: activeFilter,
+            limit: 12
+        })
+    }
+
+    Connections {
+        target: coreBridge
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId !== searchView.pendingRequestId || method !== "catalog.search") {
+                return
+            }
+            searchView.loading = false
+            if (!ok) {
+                searchView.errorMessage = error
+                return
+            }
+            searchView.errorMessage = ""
+            searchView.topResult = data && data.top_result ? data.top_result : null
+            if (searchView.topResult && searchView.topResult.accent_hex) {
+                searchView.accentHex = searchView.topResult.accent_hex
+            } else {
+                searchView.accentHex = "#1DB954"
+            }
+            tracksModel.setItems(data && data.tracks ? data.tracks : [])
+            artistsModel.setItems(data && data.artists ? data.artists : [])
+            albumsModel.setItems(data && data.albums ? data.albums : [])
+        }
+    }
+
+    ColumnLayout {
+        width: searchView.availableWidth
+        spacing: Theme.spaceLg
+
+        // Header + Filter Chips
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceLg
+            Layout.bottomMargin: 0
+            spacing: Theme.spaceSm
+
+            Label {
+                text: searchView.query.length > 0
+                    ? qsTr("Results for \"%1\"").arg(searchView.query)
+                    : qsTr("Search Catalog")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontXl
+                font.bold: true
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+
+            RowLayout {
+                spacing: Theme.spaceSm
+
+                Repeater {
+                    model: searchView.filterOptions
+
+                    delegate: Button {
+                        id: chipBtn
+                        required property var modelData
+                        readonly property bool selected: searchView.activeFilter === modelData.key
+
+                        text: modelData.label
+                        implicitHeight: 32
+                        onClicked: searchView.runSearch(searchView.query, modelData.key)
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: chipBtn.selected
+                                ? Theme.textPrimary
+                                : (chipBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                            border.color: chipBtn.selected ? Theme.textPrimary : Theme.borderSubtle
+                            border.width: 1
+                        }
+                        contentItem: Label {
+                            text: chipBtn.text
+                            color: chipBtn.selected ? Theme.bgCanvas : Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: chipBtn.selected
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                BusyIndicator {
+                    visible: searchView.loading
+                    running: searchView.loading
+                    implicitWidth: 22
+                    implicitHeight: 22
+                }
+            }
+        }
+
+        // Error state
+        Rectangle {
+            visible: searchView.errorMessage.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: errLbl.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.tintColor(Theme.statusError, 0.16)
+            border.color: Theme.statusError
+            border.width: 1
+
+            Label {
+                id: errLbl
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                text: searchView.errorMessage
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+            }
+        }
+
+        // Empty prompt state
+        Rectangle {
+            visible: searchView.query.length === 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: 132
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: Theme.spaceXs
+
+                Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Find your favorite artists, albums, and tracks")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Type in the search bar above — searches are rate-limited and cached locally in SQLite.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                }
+            }
+        }
+
+        // Top Result + Songs split row
+        GridLayout {
+            visible: searchView.query.length > 0 && (searchView.topResult !== null || tracksModel.count > 0)
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            columns: searchView.availableWidth > 860 ? 2 : 1
+            columnSpacing: Theme.spaceLg
+            rowSpacing: Theme.spaceLg
+
+            // Top Result Hero Card
+            ColumnLayout {
+                visible: searchView.topResult !== null && searchView.activeFilter === "all"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 320
+                Layout.alignment: Qt.AlignTop
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Top Result")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Rectangle {
+                    id: heroCard
+                    Layout.fillWidth: true
+                    implicitHeight: 204
+                    radius: Theme.radiusMd
+                    color: heroMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+
+                    MouseArea {
+                        id: heroMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (!searchView.topResult) return
+                            if (searchView.topResult.entity_type === "artist") {
+                                searchView.openArtist(searchView.topResult.id)
+                            } else if (searchView.topResult.entity_type === "album") {
+                                searchView.openAlbum(searchView.topResult.id)
+                            } else if (searchView.topResult.album_mbid) {
+                                searchView.openAlbum(searchView.topResult.album_mbid)
+                            } else if (searchView.topResult.artist_mbid) {
+                                searchView.openArtist(searchView.topResult.artist_mbid)
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        Rectangle {
+                            width: 84
+                            height: 84
+                            radius: searchView.topResult && searchView.topResult.entity_type === "artist" ? 42 : Theme.radiusSm
+                            color: Theme.tintColor(searchView.accentHex, 0.3)
+                            clip: true
+
+                            Image {
+                                id: heroImg
+                                anchors.fill: parent
+                                source: searchView.topResult && searchView.topResult.cover_path && coreBridge
+                                    ? coreBridge.toFileUrl(searchView.topResult.cover_path)
+                                    : ""
+                                fillMode: Image.PreserveAspectCrop
+                                visible: status === Image.Ready
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: heroImg.status !== Image.Ready
+                                text: searchView.topResult && searchView.topResult.title
+                                    ? searchView.topResult.title.charAt(0).toUpperCase()
+                                    : "♪"
+                                color: Theme.textPrimary
+                                font.pixelSize: 30
+                                font.bold: true
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: searchView.topResult ? searchView.topResult.title : ""
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontLg
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+
+                        RowLayout {
+                            spacing: Theme.spaceSm
+
+                            Label {
+                                text: searchView.topResult ? searchView.topResult.subtitle : ""
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSm
+                                elide: Text.ElideRight
+                            }
+
+                            Rectangle {
+                                implicitHeight: 20
+                                implicitWidth: typeLbl.implicitWidth + 14
+                                radius: Theme.radiusPill
+                                color: Theme.bgSurface
+                                border.color: Theme.borderSubtle
+
+                                Label {
+                                    id: typeLbl
+                                    anchors.centerIn: parent
+                                    text: searchView.topResult ? searchView.topResult.entity_type.toUpperCase() : ""
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Songs List
+            ColumnLayout {
+                visible: tracksModel.count > 0 && (searchView.activeFilter === "all" || searchView.activeFilter === "tracks")
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignTop
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Songs")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Repeater {
+                    model: tracksModel
+
+                    delegate: TrackRow {
+                        required property int index
+                        required property string title
+                        required property string artistName
+                        required property string artistMbid
+                        required property string albumTitle
+                        required property string albumMbid
+                        required property url coverUrl
+                        required property string durationText
+                        required property string availabilityTier
+
+                        visible: searchView.activeFilter === "tracks" || index < 5
+                        Layout.fillWidth: true
+                        trackNumber: index + 1
+                        showCover: true
+                        showAlbum: searchView.activeFilter === "tracks"
+                        onClicked: {
+                            if (albumMbid.length > 0) {
+                                searchView.openAlbum(albumMbid)
+                            } else if (artistMbid.length > 0) {
+                                searchView.openArtist(artistMbid)
+                            }
+                        }
+                        onArtistClicked: {
+                            if (artistMbid.length > 0) {
+                                searchView.openArtist(artistMbid)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Artists Carousel
+        ColumnLayout {
+            visible: artistsModel.count > 0 && (searchView.activeFilter === "all" || searchView.activeFilter === "artists")
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Label {
+                text: qsTr("Artists")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontLg
+                font.bold: true
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                implicitHeight: Theme.mediaCardHeight + 8
+                orientation: ListView.Horizontal
+                spacing: Theme.spaceMd
+                clip: true
+                model: artistsModel
+
+                delegate: MediaCard {
+                    required property string itemId
+                    required property string title
+                    required property var item
+                    required property url coverUrl
+                    required property string accentHex
+
+                    subtitle: item && item.disambiguation ? item.disambiguation : qsTr("Artist")
+                    imageSource: coverUrl
+                    circular: true
+                    onClicked: searchView.openArtist(itemId)
+                }
+            }
+        }
+
+        // Albums Carousel
+        ColumnLayout {
+            visible: albumsModel.count > 0 && (searchView.activeFilter === "all" || searchView.activeFilter === "albums")
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Label {
+                text: qsTr("Albums")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontLg
+                font.bold: true
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                implicitHeight: Theme.mediaCardHeight + 8
+                orientation: ListView.Horizontal
+                spacing: Theme.spaceMd
+                clip: true
+                model: albumsModel
+
+                delegate: MediaCard {
+                    required property string itemId
+                    required property string title
+                    required property string artistName
+                    required property string releaseDate
+                    required property string releaseType
+                    required property url coverUrl
+                    required property string accentHex
+
+                    subtitle: releaseDate.length >= 4 && artistName.length > 0
+                        ? releaseDate.slice(0, 4) + " • " + artistName
+                        : artistName
+                    imageSource: coverUrl
+                    badgeText: releaseType
+                    onClicked: searchView.openAlbum(itemId)
+                }
+            }
+        }
+
+        // No results state
+        Label {
+            visible: searchView.query.length > 0 && !searchView.loading && searchView.errorMessage.length === 0
+                && tracksModel.count === 0 && artistsModel.count === 0 && albumsModel.count === 0
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: Theme.spaceLg
+            text: qsTr("No catalog matches found for \"%1\".").arg(searchView.query)
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontMd
+        }
+
+        Item { implicitHeight: Theme.spaceLg }
+    }
+}

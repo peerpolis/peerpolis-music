@@ -1,0 +1,579 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+ScrollView {
+    id: settingsView
+
+    property string pendingSettingsReqId: ""
+    property string pendingSaveReqId: ""
+    property string pendingStatsReqId: ""
+    property string pendingClearReqId: ""
+    property string statusMessage: ""
+    property bool statusIsError: false
+
+    // Bound metadata provider fields
+    property bool musicbrainzEnabled: true
+    property bool coverArtArchiveEnabled: true
+    property bool listenbrainzEnabled: true
+    property bool lrclibEnabled: true
+    property bool theAudioDBEnabled: false
+    property string theAudioDBApiKey: ""
+    property bool fanartTVEnabled: false
+    property string fanartTVApiKey: ""
+    property bool lastFMEnabled: false
+    property string lastFMApiKey: ""
+    property bool deezerEnabled: false
+
+    // Cache stats
+    property int metadataEntries: 0
+    property int expiredEntries: 0
+    property double metadataDbBytes: 0
+    property int artworkFiles: 0
+    property double artworkBytes: 0
+    property double totalCacheBytes: 0
+
+    contentWidth: availableWidth
+    clip: true
+
+    function loadAll() {
+        if (!coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        pendingSettingsReqId = coreBridge.callAsyncParams("settings.get", {})
+        pendingStatsReqId = coreBridge.callAsyncParams("cache.stats", {})
+    }
+
+    function saveSettings() {
+        if (!coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        statusMessage = qsTr("Saving settings...")
+        statusIsError = false
+        pendingSaveReqId = coreBridge.callAsyncParams("settings.update", {
+            metadata: {
+                musicbrainz_enabled: musicbrainzEnabled,
+                coverartarchive_enabled: coverArtArchiveEnabled,
+                listenbrainz_enabled: listenbrainzEnabled,
+                lrclib_enabled: lrclibEnabled,
+                theaudiodb_enabled: theAudioDBEnabled,
+                theaudiodb_api_key: theAudioDBApiKey,
+                fanarttv_enabled: fanartTVEnabled,
+                fanarttv_api_key: fanartTVApiKey,
+                lastfm_enabled: lastFMEnabled,
+                lastfm_api_key: lastFMApiKey,
+                deezer_enabled: deezerEnabled
+            }
+        })
+    }
+
+    function clearCache(targetMode) {
+        if (!coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        statusMessage = qsTr("Clearing cache...")
+        statusIsError = false
+        pendingClearReqId = coreBridge.callAsyncParams("cache.clear", { target: targetMode })
+    }
+
+    function applySettingsData(data) {
+        if (!data || !data.metadata) return
+        var m = data.metadata
+        musicbrainzEnabled = m.musicbrainz_enabled !== undefined ? m.musicbrainz_enabled : true
+        coverArtArchiveEnabled = m.coverartarchive_enabled !== undefined ? m.coverartarchive_enabled : true
+        listenbrainzEnabled = m.listenbrainz_enabled !== undefined ? m.listenbrainz_enabled : true
+        lrclibEnabled = m.lrclib_enabled !== undefined ? m.lrclib_enabled : true
+        theAudioDBEnabled = !!m.theaudiodb_enabled
+        theAudioDBApiKey = m.theaudiodb_api_key ? m.theaudiodb_api_key : ""
+        fanartTVEnabled = !!m.fanarttv_enabled
+        fanartTVApiKey = m.fanarttv_api_key ? m.fanarttv_api_key : ""
+        lastFMEnabled = !!m.lastfm_enabled
+        lastFMApiKey = m.lastfm_api_key ? m.lastfm_api_key : ""
+        deezerEnabled = !!m.deezer_enabled
+    }
+
+    function applyCacheStats(stats) {
+        if (!stats) return
+        metadataEntries = stats.metadata_entries ? stats.metadata_entries : 0
+        expiredEntries = stats.expired_entries ? stats.expired_entries : 0
+        metadataDbBytes = stats.metadata_db_bytes ? stats.metadata_db_bytes : 0
+        artworkFiles = stats.artwork_files ? stats.artwork_files : 0
+        artworkBytes = stats.artwork_bytes ? stats.artwork_bytes : 0
+        totalCacheBytes = stats.total_bytes ? stats.total_bytes : 0
+    }
+
+    Component.onCompleted: loadAll()
+
+    Connections {
+        target: coreBridge
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
+                if (ok) settingsView.applySettingsData(data)
+            } else if (requestId === settingsView.pendingSaveReqId && method === "settings.update") {
+                if (ok) {
+                    settingsView.applySettingsData(data)
+                    settingsView.statusMessage = qsTr("Metadata provider settings saved.")
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.statusMessage = error
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingStatsReqId && method === "cache.stats") {
+                if (ok) settingsView.applyCacheStats(data)
+            } else if (requestId === settingsView.pendingClearReqId && method === "cache.clear") {
+                if (ok) {
+                    if (data && data.stats) {
+                        settingsView.applyCacheStats(data.stats)
+                    }
+                    settingsView.statusMessage = qsTr("Local metadata and artwork cache cleared.")
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.statusMessage = error
+                    settingsView.statusIsError = true
+                }
+            }
+        }
+    }
+
+    ColumnLayout {
+        width: settingsView.availableWidth
+        spacing: Theme.spaceLg
+
+        // Header
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceLg
+            Layout.bottomMargin: 0
+            spacing: Theme.spaceXs
+
+            Label {
+                text: qsTr("Settings")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontXl
+                font.bold: true
+            }
+
+            Label {
+                text: qsTr("Configure open music metadata providers, optional enrichment API keys, and local SQLite/artwork caches.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+        }
+
+        // Status Feedback Banner
+        Rectangle {
+            visible: settingsView.statusMessage.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: statusLbl.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: settingsView.statusIsError
+                ? Theme.tintColor(Theme.statusError, 0.18)
+                : Theme.tintColor(Theme.accent, 0.16)
+            border.color: settingsView.statusIsError ? Theme.statusError : Theme.accent
+            border.width: 1
+
+            Label {
+                id: statusLbl
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                text: settingsView.statusMessage
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSm
+            }
+        }
+
+        // Core Metadata Providers Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: providersCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: providersCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    text: qsTr("Metadata Providers")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                CheckBox {
+                    text: qsTr("MusicBrainz API v2 (Primary canonical catalog, rate-limited to 1 req/s)")
+                    checked: settingsView.musicbrainzEnabled
+                    onToggled: settingsView.musicbrainzEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                CheckBox {
+                    text: qsTr("Cover Art Archive (Album artwork + ambient color extraction)")
+                    checked: settingsView.coverArtArchiveEnabled
+                    onToggled: settingsView.coverArtArchiveEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                CheckBox {
+                    text: qsTr("ListenBrainz (Artist popular tracks, similar artists & fresh releases)")
+                    checked: settingsView.listenbrainzEnabled
+                    onToggled: settingsView.listenbrainzEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                CheckBox {
+                    text: qsTr("LRCLIB (Time-synced .lrc & plain lyrics, cached permanently)")
+                    checked: settingsView.lrclibEnabled
+                    onToggled: settingsView.lrclibEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.borderSubtle
+                }
+
+                Label {
+                    text: qsTr("Optional Enrichers")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                }
+
+                // TheAudioDB
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    CheckBox {
+                        text: qsTr("TheAudioDB")
+                        checked: settingsView.theAudioDBEnabled
+                        onToggled: settingsView.theAudioDBEnabled = checked
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        enabled: settingsView.theAudioDBEnabled
+                        text: settingsView.theAudioDBApiKey
+                        onTextEdited: settingsView.theAudioDBApiKey = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Optional TheAudioDB API key")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                    }
+                }
+
+                // Fanart.tv
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    CheckBox {
+                        text: qsTr("Fanart.tv")
+                        checked: settingsView.fanartTVEnabled
+                        onToggled: settingsView.fanartTVEnabled = checked
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        enabled: settingsView.fanartTVEnabled
+                        text: settingsView.fanartTVApiKey
+                        onTextEdited: settingsView.fanartTVApiKey = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Optional Fanart.tv API key")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                    }
+                }
+
+                // Last.fm
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    CheckBox {
+                        text: qsTr("Last.fm")
+                        checked: settingsView.lastFMEnabled
+                        onToggled: settingsView.lastFMEnabled = checked
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        enabled: settingsView.lastFMEnabled
+                        text: settingsView.lastFMApiKey
+                        onTextEdited: settingsView.lastFMApiKey = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Optional Last.fm API key")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                    }
+                }
+
+                // Deezer Public Search
+                CheckBox {
+                    text: qsTr("Deezer Public Search Enricher (metadata & artist portraits only; no audio streaming)")
+                    checked: settingsView.deezerEnabled
+                    onToggled: settingsView.deezerEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: saveBtn
+                        text: qsTr("Save Provider Settings")
+                        onClicked: settingsView.saveSettings()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: saveBtn.hovered ? Theme.accentHover : Theme.accent
+                        }
+                        contentItem: Label {
+                            text: saveBtn.text
+                            color: Theme.bgCanvas
+                            font.bold: true
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+                }
+            }
+        }
+
+        // Local Cache Statistics & Purge Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: cacheCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: cacheCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Local SQLite & Artwork Cache")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Button {
+                        id: refreshStatsBtn
+                        text: qsTr("Refresh Stats")
+                        onClicked: settingsView.loadAll()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: refreshStatsBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: refreshStatsBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: Theme.spaceLg
+                    rowSpacing: Theme.spaceXs
+
+                    Label { text: qsTr("SQLite Metadata Entries:"); color: Theme.textMuted; font.pixelSize: Theme.fontSm }
+                    Label { text: String(settingsView.metadataEntries) + " (" + settingsView.expiredEntries + " expired)"; color: Theme.textPrimary; font.pixelSize: Theme.fontSm }
+
+                    Label { text: qsTr("SQLite Database Size:"); color: Theme.textMuted; font.pixelSize: Theme.fontSm }
+                    Label { text: coreBridge ? coreBridge.formatBytes(settingsView.metadataDbBytes) : "0 B"; color: Theme.textPrimary; font.pixelSize: Theme.fontSm }
+
+                    Label { text: qsTr("Cached Artwork Files:"); color: Theme.textMuted; font.pixelSize: Theme.fontSm }
+                    Label { text: String(settingsView.artworkFiles); color: Theme.textPrimary; font.pixelSize: Theme.fontSm }
+
+                    Label { text: qsTr("Artwork Cache Size:"); color: Theme.textMuted; font.pixelSize: Theme.fontSm }
+                    Label { text: coreBridge ? coreBridge.formatBytes(settingsView.artworkBytes) : "0 B"; color: Theme.textPrimary; font.pixelSize: Theme.fontSm }
+
+                    Label { text: qsTr("Total Cache Usage:"); color: Theme.textMuted; font.pixelSize: Theme.fontSm }
+                    Label { text: coreBridge ? coreBridge.formatBytes(settingsView.totalCacheBytes) : "0 B"; color: Theme.accent; font.bold: true; font.pixelSize: Theme.fontSm }
+                }
+
+                RowLayout {
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        id: clearAllBtn
+                        text: qsTr("Clear All Cache")
+                        onClicked: settingsView.clearCache("all")
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: clearAllBtn.hovered ? Theme.statusError : Theme.bgSurface
+                            border.color: Theme.statusError
+                            border.width: 1
+                        }
+                        contentItem: Label {
+                            text: clearAllBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+
+                    Button {
+                        id: clearArtBtn
+                        text: qsTr("Clear Artwork Only")
+                        onClicked: settingsView.clearCache("artwork")
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: clearArtBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: clearArtBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+                }
+            }
+        }
+
+        // Core Runtime Diagnostics Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceLg
+            implicitHeight: diagCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: diagCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceXs
+
+                Label {
+                    text: qsTr("Go Core Runtime")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                }
+
+                Label {
+                    text: qsTr("Version: %1  •  Go: %2  •  Status: %3")
+                        .arg(coreBridge ? coreBridge.coreVersion : "unknown")
+                        .arg(coreBridge ? coreBridge.goVersion : "unknown")
+                        .arg(coreBridge ? coreBridge.lastPingStatus : "offline")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+            }
+        }
+    }
+}

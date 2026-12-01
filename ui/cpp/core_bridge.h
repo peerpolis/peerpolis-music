@@ -3,6 +3,9 @@
 #include <QObject>
 #include <QString>
 #include <QThreadPool>
+#include <QUrl>
+#include <QVariant>
+#include <QVariantMap>
 
 #include <atomic>
 
@@ -34,11 +37,16 @@ public:
     QString lastError() const { return m_lastError; }
 
     Q_INVOKABLE QString callAsync(const QString& method, const QString& reqJson = QStringLiteral("{}"));
+    Q_INVOKABLE QString callAsyncParams(const QString& method, const QVariantMap& params = QVariantMap());
     Q_INVOKABLE void ping(bool emitEvent = true);
     Q_INVOKABLE void fetchVersion();
+    Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const;
+    Q_INVOKABLE QString formatDurationMs(qint64 ms) const;
+    Q_INVOKABLE QString formatBytes(qint64 bytes) const;
 
 signals:
     void callFinished(const QString& requestId, const QString& method, const QString& responseJson);
+    void callCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
     void coreEvent(const QString& eventType, const QString& payloadJson);
 
     void coreConnectedChanged();

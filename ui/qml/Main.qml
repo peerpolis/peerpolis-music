@@ -17,18 +17,82 @@ ApplicationWindow {
     readonly property bool compactLayout: width < 760
     property bool sidebarCollapsed: false
     property bool rightDrawerOpen: true
-    property string activeSection: "Home"
     property string activeDrawerTab: "Queue"
 
-    readonly property var navItems: [
-        { id: "Home", shortLabel: "H", label: qsTr("Home") },
-        { id: "Search", shortLabel: "S", label: qsTr("Search") },
-        { id: "Library", shortLabel: "L", label: qsTr("Your Library") },
-        { id: "Groups", shortLabel: "G", label: qsTr("Groups") },
-        { id: "Channels", shortLabel: "C", label: qsTr("Channels") },
-        { id: "Addons", shortLabel: "A", label: qsTr("Addons") },
-        { id: "Settings", shortLabel: "P", label: qsTr("Settings") }
-    ]
+    // Navigation history stack
+    property var backStack: []
+    property var forwardStack: []
+    property var currentRoute: ({ view: "Home", id: "", query: "" })
+    readonly property string activeSection: {
+        if (currentRoute.view === "Artist" || currentRoute.view === "Album") {
+            return "Search"
+        }
+        return currentRoute.view
+    }
+
+    property string ambientAccentHex: {
+        if (currentRoute.view === "Artist") return artistView.accentHex
+        if (currentRoute.view === "Album") return albumView.accentHex
+        if (currentRoute.view === "Search") return searchView.accentHex
+        return "#1DB954"
+    }
+
+    function applyRoute(route) {
+        currentRoute = route
+        if (route.view === "Search") {
+            topBar.setSearchQuerySilently(route.query ? route.query : "")
+            searchView.runSearch(route.query ? route.query : "")
+        } else if (route.view === "Artist") {
+            artistView.loadArtist(route.id ? route.id : "")
+        } else if (route.view === "Album") {
+            albumView.loadAlbum(route.id ? route.id : "")
+        } else if (route.view === "Settings") {
+            settingsView.loadAll()
+        } else if (route.view === "Home") {
+            homeView.refresh()
+        }
+    }
+
+    function navigateTo(viewName, params) {
+        var nextRoute = {
+            view: viewName,
+            id: params && params.id ? params.id : "",
+            query: params && params.query ? params.query : ""
+        }
+        if (currentRoute.view === nextRoute.view &&
+            currentRoute.id === nextRoute.id &&
+            currentRoute.query === nextRoute.query) {
+            applyRoute(nextRoute)
+            return
+        }
+        var nextBack = backStack.slice()
+        nextBack.push(currentRoute)
+        backStack = nextBack
+        forwardStack = []
+        applyRoute(nextRoute)
+    }
+
+    function goBack() {
+        if (backStack.length === 0) return
+        var nextBack = backStack.slice()
+        var prev = nextBack.pop()
+        var nextFwd = forwardStack.slice()
+        nextFwd.push(currentRoute)
+        backStack = nextBack
+        forwardStack = nextFwd
+        applyRoute(prev)
+    }
+
+    function goForward() {
+        if (forwardStack.length === 0) return
+        var nextFwd = forwardStack.slice()
+        var next = nextFwd.pop()
+        var nextBack = backStack.slice()
+        nextBack.push(currentRoute)
+        backStack = nextBack
+        forwardStack = nextFwd
+        applyRoute(next)
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -41,7 +105,7 @@ ApplicationWindow {
             spacing: Theme.spaceSm
 
             // Left Collapsible Sidebar (Desktop)
-            Rectangle {
+            Sidebar {
                 id: sidebar
                 visible: !root.compactLayout
                 Layout.fillHeight: true
@@ -50,160 +114,16 @@ ApplicationWindow {
                 Layout.preferredWidth: root.sidebarCollapsed
                     ? Theme.sidebarCollapsedWidth
                     : Theme.sidebarExpandedWidth
-                radius: Theme.radiusMd
-                color: Theme.bgSurface
-                border.color: Theme.borderSubtle
-                border.width: 1
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: Theme.spaceSm
-                    spacing: Theme.spaceSm
-
-                    // Brand header + collapse toggle
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSm
-
-                        Rectangle {
-                            width: 32
-                            height: 32
-                            radius: Theme.radiusSm
-                            color: Theme.accent
-
-                            Label {
-                                anchors.centerIn: parent
-                                text: "P"
-                                color: Theme.bgCanvas
-                                font.bold: true
-                                font.pixelSize: Theme.fontMd
-                            }
-                        }
-
-                        Label {
-                            visible: !root.sidebarCollapsed
-                            Layout.fillWidth: true
-                            text: qsTr("PeerPolis")
-                            color: Theme.textPrimary
-                            font.bold: true
-                            font.pixelSize: Theme.fontMd
-                            elide: Text.ElideRight
-                        }
-
-                        ToolButton {
-                            id: collapseBtn
-                            text: root.sidebarCollapsed ? ">" : "<"
-                            onClicked: root.sidebarCollapsed = !root.sidebarCollapsed
-                            contentItem: Label {
-                                text: collapseBtn.text
-                                color: Theme.textSecondary
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                font.bold: true
-                            }
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: collapseBtn.hovered ? Theme.bgHover : "transparent"
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 1
-                        color: Theme.borderSubtle
-                    }
-
-                    // Navigation items
-                    Repeater {
-                        model: root.navItems
-
-                        delegate: ItemDelegate {
-                            id: navBtn
-                            required property var modelData
-                            readonly property bool isActive: root.activeSection === modelData.id
-
-                            Layout.fillWidth: true
-                            implicitHeight: 40
-                            onClicked: root.activeSection = modelData.id
-
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: navBtn.isActive
-                                    ? Theme.bgHover
-                                    : (navBtn.hovered ? Theme.bgElevated : "transparent")
-                            }
-
-                            contentItem: RowLayout {
-                                spacing: Theme.spaceSm
-
-                                Rectangle {
-                                    width: 24
-                                    height: 24
-                                    radius: Theme.radiusSm
-                                    color: navBtn.isActive ? Theme.accent : Theme.bgElevated
-
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: navBtn.modelData.shortLabel
-                                        color: navBtn.isActive ? Theme.bgCanvas : Theme.textSecondary
-                                        font.pixelSize: Theme.fontXs
-                                        font.bold: true
-                                    }
-                                }
-
-                                Label {
-                                    visible: !root.sidebarCollapsed
-                                    Layout.fillWidth: true
-                                    text: navBtn.modelData.label
-                                    color: navBtn.isActive ? Theme.textPrimary : Theme.textSecondary
-                                    font.pixelSize: Theme.fontSm
-                                    font.bold: navBtn.isActive
-                                    elide: Text.ElideRight
-                                }
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillHeight: true }
-
-                    // Core connection indicator pill at sidebar bottom
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: 36
-                        radius: Theme.radiusSm
-                        color: Theme.bgElevated
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: Theme.spaceSm
-                            spacing: Theme.spaceSm
-
-                            Rectangle {
-                                width: 10
-                                height: 10
-                                radius: 5
-                                color: coreBridge && coreBridge.coreConnected
-                                    ? Theme.accent
-                                    : Theme.statusError
-                            }
-
-                            Label {
-                                visible: !root.sidebarCollapsed
-                                Layout.fillWidth: true
-                                text: coreBridge && coreBridge.coreConnected
-                                    ? qsTr("Go Core Online")
-                                    : qsTr("Go Core Offline")
-                                color: Theme.textSecondary
-                                font.pixelSize: Theme.fontXs
-                                elide: Text.ElideRight
-                            }
-                        }
-                    }
+                collapsed: root.sidebarCollapsed
+                activeSection: root.activeSection
+                coreConnected: coreBridge ? coreBridge.coreConnected : false
+                onSectionSelected: function(sectionId) {
+                    root.navigateTo(sectionId, {})
                 }
+                onToggleCollapsed: root.sidebarCollapsed = !root.sidebarCollapsed
             }
 
-            // Center Column: TopBar + Scrollable Main Viewport
+            // Center Column: TopBar + Main Views
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -216,14 +136,14 @@ ApplicationWindow {
                 border.width: 1
                 clip: true
 
-                // Subtle ambient top gradient matching Theme.accent
+                // Subtle ambient top gradient matching active view's AccentHex
                 Rectangle {
                     anchors.top: parent.top
                     anchors.left: parent.left
                     anchors.right: parent.right
                     height: 220
                     gradient: Gradient {
-                        GradientStop { position: 0.0; color: Theme.accentTint }
+                        GradientStop { position: 0.0; color: Theme.tintColor(root.ambientAccentHex, 0.16) }
                         GradientStop { position: 1.0; color: "transparent" }
                     }
                 }
@@ -232,342 +152,119 @@ ApplicationWindow {
                     anchors.fill: parent
                     spacing: 0
 
-                    // Top Bar
-                    Rectangle {
+                    TopBar {
+                        id: topBar
                         Layout.fillWidth: true
                         Layout.preferredHeight: Theme.topBarHeight
-                        color: "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.spaceMd
-                            anchors.rightMargin: Theme.spaceMd
-                            spacing: Theme.spaceSm
-
-                            // Navigation history placeholder buttons
-                            Button {
-                                id: backBtn
-                                text: "<"
-                                enabled: false
-                                implicitWidth: 32
-                                implicitHeight: 32
-                                background: Rectangle {
-                                    radius: Theme.radiusPill
-                                    color: Theme.bgElevated
-                                }
-                                contentItem: Label {
-                                    text: backBtn.text
-                                    color: Theme.textMuted
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-
-                            Button {
-                                id: forwardBtn
-                                text: ">"
-                                enabled: false
-                                implicitWidth: 32
-                                implicitHeight: 32
-                                background: Rectangle {
-                                    radius: Theme.radiusPill
-                                    color: Theme.bgElevated
-                                }
-                                contentItem: Label {
-                                    text: forwardBtn.text
-                                    color: Theme.textMuted
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-
-                            // Search Input Placeholder
-                            TextField {
-                                id: searchField
-                                Layout.fillWidth: true
-                                Layout.maximumWidth: 460
-                                implicitHeight: 38
-                                placeholderText: qsTr("Search artists, albums, tracks, or PeerPolis groups...")
-                                placeholderTextColor: Theme.textMuted
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontSm
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
-                                background: Rectangle {
-                                    radius: Theme.radiusPill
-                                    color: Theme.bgElevated
-                                    border.color: searchField.activeFocus ? Theme.accent : Theme.borderSubtle
-                                    border.width: 1
-                                }
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            // Toggle Right Context Drawer
-                            Button {
-                                id: drawerToggleBtn
-                                visible: !root.compactLayout
-                                text: root.rightDrawerOpen ? qsTr("Hide Drawer") : qsTr("Show Drawer")
-                                onClicked: root.rightDrawerOpen = !root.rightDrawerOpen
-                                background: Rectangle {
-                                    radius: Theme.radiusPill
-                                    color: drawerToggleBtn.hovered ? Theme.bgHover : Theme.bgElevated
-                                    border.color: Theme.borderSubtle
-                                    border.width: 1
-                                }
-                                contentItem: Label {
-                                    text: drawerToggleBtn.text
-                                    color: Theme.textPrimary
-                                    font.pixelSize: Theme.fontXs
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    leftPadding: Theme.spaceSm
-                                    rightPadding: Theme.spaceSm
-                                }
+                        canGoBack: root.backStack.length > 0
+                        canGoForward: root.forwardStack.length > 0
+                        compactLayout: root.compactLayout
+                        rightDrawerOpen: root.rightDrawerOpen
+                        coreConnected: coreBridge ? coreBridge.coreConnected : false
+                        onBackClicked: root.goBack()
+                        onForwardClicked: root.goForward()
+                        onDrawerToggleClicked: root.rightDrawerOpen = !root.rightDrawerOpen
+                        onSearchSubmitted: function(q) {
+                            if (root.currentRoute.view === "Search") {
+                                root.currentRoute = { view: "Search", id: "", query: q }
+                                searchView.runSearch(q)
+                            } else if (q.length > 0) {
+                                root.navigateTo("Search", { query: q })
                             }
                         }
                     }
 
-                    // Scrollable Main Viewport
-                    ScrollView {
+                    // Active View Container
+                    Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        contentWidth: availableWidth
-                        clip: true
 
-                        ColumnLayout {
-                            width: parent.width
-                            spacing: Theme.spaceMd
+                        HomeView {
+                            id: homeView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Home"
+                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onOpenSearch: root.navigateTo("Search", {})
+                            onOpenSettings: root.navigateTo("Settings", {})
+                        }
 
-                            // Section Header
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.margins: Theme.spaceLg
-                                Layout.bottomMargin: 0
-                                spacing: Theme.spaceXs
+                        SearchView {
+                            id: searchView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Search"
+                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                        }
 
-                                Label {
-                                    text: root.activeSection
-                                    color: Theme.textPrimary
-                                    font.pixelSize: Theme.fontXl
-                                    font.bold: true
-                                }
+                        ArtistView {
+                            id: artistView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Artist"
+                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                        }
 
-                                Label {
-                                    text: qsTr("UI Milestone 0 — Go c-shared Core Bridge & Qt6/QML Shell")
-                                    color: Theme.textSecondary
-                                    font.pixelSize: Theme.fontSm
-                                }
-                            }
+                        AlbumView {
+                            id: albumView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Album"
+                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                        }
 
-                            // Live Go Core Bridge Status Card
+                        SettingsView {
+                            id: settingsView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Settings"
+                        }
+
+                        // Clean placeholder view for upcoming Milestones 2-4 sections
+                        Item {
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Library"
+                                || root.currentRoute.view === "Groups"
+                                || root.currentRoute.view === "Channels"
+                                || root.currentRoute.view === "Addons"
+
                             Rectangle {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: Theme.spaceLg
-                                Layout.rightMargin: Theme.spaceLg
-                                implicitHeight: statusCardLayout.implicitHeight + Theme.spaceLg * 2
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width - 48, 520)
+                                implicitHeight: placeholderCol.implicitHeight + Theme.spaceLg * 2
                                 radius: Theme.radiusMd
                                 color: Theme.bgElevated
                                 border.color: Theme.borderSubtle
                                 border.width: 1
 
                                 ColumnLayout {
-                                    id: statusCardLayout
+                                    id: placeholderCol
                                     anchors.fill: parent
                                     anchors.margins: Theme.spaceLg
                                     spacing: Theme.spaceSm
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: Theme.spaceSm
-
-                                        Rectangle {
-                                            width: 12
-                                            height: 12
-                                            radius: 6
-                                            color: coreBridge && coreBridge.coreConnected
-                                                ? Theme.accent
-                                                : Theme.statusError
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: qsTr("libmusiccore C-ABI Status")
-                                            color: Theme.textPrimary
-                                            font.pixelSize: Theme.fontLg
-                                            font.bold: true
-                                        }
-
-                                        Button {
-                                            id: pingBtn
-                                            text: qsTr("Ping Go Core")
-                                            onClicked: if (coreBridge) coreBridge.ping(true)
-                                            background: Rectangle {
-                                                radius: Theme.radiusPill
-                                                color: pingBtn.hovered ? Theme.accentHover : Theme.accent
-                                            }
-                                            contentItem: Label {
-                                                text: pingBtn.text
-                                                color: Theme.bgCanvas
-                                                font.bold: true
-                                                font.pixelSize: Theme.fontSm
-                                                horizontalAlignment: Text.AlignHCenter
-                                                verticalAlignment: Text.AlignVCenter
-                                                leftPadding: Theme.spaceMd
-                                                rightPadding: Theme.spaceMd
-                                            }
-                                        }
-
-                                        Button {
-                                            id: versionBtn
-                                            text: qsTr("Refresh Version")
-                                            onClicked: if (coreBridge) coreBridge.fetchVersion()
-                                            background: Rectangle {
-                                                radius: Theme.radiusPill
-                                                color: versionBtn.hovered ? Theme.bgHover : Theme.bgSurface
-                                                border.color: Theme.borderSubtle
-                                                border.width: 1
-                                            }
-                                            contentItem: Label {
-                                                text: versionBtn.text
-                                                color: Theme.textPrimary
-                                                font.pixelSize: Theme.fontSm
-                                                horizontalAlignment: Text.AlignHCenter
-                                                verticalAlignment: Text.AlignVCenter
-                                                leftPadding: Theme.spaceMd
-                                                rightPadding: Theme.spaceMd
-                                            }
-                                        }
-                                    }
-
-                                    GridLayout {
-                                        Layout.fillWidth: true
-                                        columns: 2
-                                        columnSpacing: Theme.spaceMd
-                                        rowSpacing: Theme.spaceXs
-
-                                        Label {
-                                            text: qsTr("Core Version:")
-                                            color: Theme.textMuted
-                                            font.pixelSize: Theme.fontSm
-                                        }
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: coreBridge ? coreBridge.coreVersion : qsTr("N/A")
-                                            color: Theme.textPrimary
-                                            font.pixelSize: Theme.fontSm
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Label {
-                                            text: qsTr("Go Runtime:")
-                                            color: Theme.textMuted
-                                            font.pixelSize: Theme.fontSm
-                                        }
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: coreBridge ? coreBridge.goVersion : qsTr("N/A")
-                                            color: Theme.textPrimary
-                                            font.pixelSize: Theme.fontSm
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Label {
-                                            text: qsTr("core.ping:")
-                                            color: Theme.textMuted
-                                            font.pixelSize: Theme.fontSm
-                                        }
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: coreBridge ? coreBridge.lastPingStatus : qsTr("N/A")
-                                            color: Theme.accent
-                                            font.pixelSize: Theme.fontSm
-                                            wrapMode: Text.Wrap
-                                        }
-
-                                        Label {
-                                            text: qsTr("Last Push Event:")
-                                            color: Theme.textMuted
-                                            font.pixelSize: Theme.fontSm
-                                        }
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: coreBridge ? coreBridge.lastEventSummary : qsTr("N/A")
-                                            color: Theme.textSecondary
-                                            font.pixelSize: Theme.fontXs
-                                            wrapMode: Text.Wrap
-                                        }
+                                    Label {
+                                        text: root.currentRoute.view
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontXl
+                                        font.bold: true
                                     }
 
                                     Label {
-                                        visible: coreBridge && coreBridge.lastError.length > 0
                                         Layout.fillWidth: true
-                                        text: coreBridge ? coreBridge.lastError : ""
-                                        color: Theme.statusError
+                                        text: {
+                                            switch (root.currentRoute.view) {
+                                            case "Library":
+                                                return qsTr("Liked Songs, Custom Playlists, and Play History will be wired in UI Milestone 2.")
+                                            case "Addons":
+                                                return qsTr("Stremio HTTP Addons, Torznab indexers, and local search plugins will be wired in UI Milestone 3.")
+                                            case "Groups":
+                                                return qsTr("PeerPolis Trust Circles, Collective Storage Pools, and ShareMounts will be wired in UI Milestone 4.")
+                                            default:
+                                                return qsTr("Multi-author Push Channels and Auto-Seed Supporter Mode will be wired in UI Milestone 4.")
+                                            }
+                                        }
+                                        color: Theme.textSecondary
                                         font.pixelSize: Theme.fontSm
                                         wrapMode: Text.Wrap
-                                    }
-                                }
-                            }
-
-                            // Upcoming Milestone Placeholder Cards
-                            GridLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: Theme.spaceLg
-                                Layout.rightMargin: Theme.spaceLg
-                                Layout.bottomMargin: Theme.spaceLg
-                                columns: root.width > 960 ? 3 : 1
-                                columnSpacing: Theme.spaceMd
-                                rowSpacing: Theme.spaceMd
-
-                                Repeater {
-                                    model: [
-                                        {
-                                            title: qsTr("Catalog & Metadata"),
-                                            subtitle: qsTr("MusicBrainz, Cover Art Archive, ListenBrainz & LRCLIB (UI Milestone 1)")
-                                        },
-                                        {
-                                            title: qsTr("PeerPolis Daemon & Audio"),
-                                            subtitle: qsTr("gRPC client, Tiers 1-3 resolution & Qt Multimedia FLAC playback (UI Milestone 2)")
-                                        },
-                                        {
-                                            title: qsTr("External Addons & Social"),
-                                            subtitle: qsTr("Stremio/Torznab plugins, Groups, Pools & Push Channels (UI Milestones 3-4)")
-                                        }
-                                    ]
-
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        implicitHeight: 112
-                                        radius: Theme.radiusMd
-                                        color: Theme.bgElevated
-                                        border.color: Theme.borderSubtle
-                                        border.width: 1
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: Theme.spaceMd
-                                            spacing: Theme.spaceXs
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: modelData.title
-                                                color: Theme.textPrimary
-                                                font.pixelSize: Theme.fontMd
-                                                font.bold: true
-                                                elide: Text.ElideRight
-                                            }
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                Layout.fillHeight: true
-                                                text: modelData.subtitle
-                                                color: Theme.textSecondary
-                                                font.pixelSize: Theme.fontXs
-                                                wrapMode: Text.Wrap
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -576,7 +273,7 @@ ApplicationWindow {
                 }
             }
 
-            // Right Context Drawer Placeholder (Queue / Lyrics / Sources)
+            // Right Context Drawer Placeholder (Queue / Lyrics / Sources — wired in M2 & M3)
             Rectangle {
                 id: rightDrawer
                 visible: root.rightDrawerOpen && !root.compactLayout
@@ -669,7 +366,12 @@ ApplicationWindow {
                 spacing: Theme.spaceXs
 
                 Repeater {
-                    model: root.navItems.slice(0, 4)
+                    model: [
+                        { id: "Home", label: qsTr("Home") },
+                        { id: "Search", label: qsTr("Search") },
+                        { id: "Library", label: qsTr("Library") },
+                        { id: "Settings", label: qsTr("Settings") }
+                    ]
 
                     delegate: Button {
                         id: mobileNavBtn
@@ -679,7 +381,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         text: modelData.label
-                        onClicked: root.activeSection = modelData.id
+                        onClicked: root.navigateTo(modelData.id, {})
 
                         background: Rectangle {
                             radius: Theme.radiusSm
@@ -699,7 +401,7 @@ ApplicationWindow {
             }
         }
 
-        // Persistent Bottom PlayerBar Placeholder
+        // Persistent Bottom PlayerBar Placeholder (wired to QMediaPlayer in UI Milestone 2)
         Rectangle {
             id: playerBar
             Layout.fillWidth: true
@@ -714,7 +416,6 @@ ApplicationWindow {
                 anchors.rightMargin: Theme.spaceMd
                 spacing: Theme.spaceMd
 
-                // Left: Track / Artwork placeholder
                 RowLayout {
                     Layout.preferredWidth: root.compactLayout ? 140 : 240
                     spacing: Theme.spaceSm
@@ -750,7 +451,7 @@ ApplicationWindow {
 
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr("PlayerBar Placeholder")
+                            text: qsTr("Playback wired in Milestone 2")
                             color: Theme.textMuted
                             font.pixelSize: Theme.fontXs
                             elide: Text.ElideRight
@@ -758,7 +459,6 @@ ApplicationWindow {
                     }
                 }
 
-                // Center: Transport & Seek placeholders
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spaceXs
@@ -767,11 +467,7 @@ ApplicationWindow {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: Theme.spaceMd
 
-                        Label {
-                            text: "|<"
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontSm
-                        }
+                        Label { text: "|<"; color: Theme.textMuted; font.pixelSize: Theme.fontSm }
 
                         Rectangle {
                             width: 34
@@ -787,11 +483,7 @@ ApplicationWindow {
                             }
                         }
 
-                        Label {
-                            text: ">|"
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontSm
-                        }
+                        Label { text: ">|"; color: Theme.textMuted; font.pixelSize: Theme.fontSm }
                     }
 
                     RowLayout {
@@ -800,47 +492,19 @@ ApplicationWindow {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: Theme.spaceSm
 
-                        Label {
-                            text: "0:00"
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontXs
-                        }
-
-                        Slider {
-                            Layout.fillWidth: true
-                            enabled: false
-                            from: 0
-                            to: 100
-                            value: 0
-                        }
-
-                        Label {
-                            text: "0:00"
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontXs
-                        }
+                        Label { text: "0:00"; color: Theme.textMuted; font.pixelSize: Theme.fontXs }
+                        Slider { Layout.fillWidth: true; enabled: false; from: 0; to: 100; value: 0 }
+                        Label { text: "0:00"; color: Theme.textMuted; font.pixelSize: Theme.fontXs }
                     }
                 }
 
-                // Right: Volume placeholder
                 RowLayout {
                     visible: !root.compactLayout
                     Layout.preferredWidth: 160
                     spacing: Theme.spaceSm
 
-                    Label {
-                        text: qsTr("Vol")
-                        color: Theme.textMuted
-                        font.pixelSize: Theme.fontXs
-                    }
-
-                    Slider {
-                        Layout.fillWidth: true
-                        enabled: false
-                        from: 0
-                        to: 100
-                        value: 80
-                    }
+                    Label { text: qsTr("Vol"); color: Theme.textMuted; font.pixelSize: Theme.fontXs }
+                    Slider { Layout.fillWidth: true; enabled: false; from: 0; to: 100; value: 80 }
                 }
             }
         }

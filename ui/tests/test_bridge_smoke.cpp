@@ -3,11 +3,26 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlError>
 #include <QQuickStyle>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
+
+namespace {
+
+QString makeOfflineConfigJson(const QTemporaryDir& tempDir) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("log_level"), QStringLiteral("warn"));
+    obj.insert(QStringLiteral("config_dir"), tempDir.filePath(QStringLiteral("config")));
+    obj.insert(QStringLiteral("cache_dir"), tempDir.filePath(QStringLiteral("cache")));
+    obj.insert(QStringLiteral("offline_mode"), true);
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+} // namespace
 
 class TestBridgeSmoke : public QObject {
     Q_OBJECT
@@ -15,12 +30,16 @@ class TestBridgeSmoke : public QObject {
 private slots:
     void corePingAndVersion();
     void corePushEvent();
-    void mainQmlLoadsOffscreen();
+    void settingsAndCacheCommandsOffline();
+    void mainQmlAndCatalogViewsLoadAndNavigateOffscreen();
 };
 
 void TestBridgeSmoke::corePingAndVersion() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
     CoreBridge bridge;
-    QVERIFY(bridge.start());
+    QVERIFY(bridge.start(makeOfflineConfigJson(tmp)));
     QVERIFY(bridge.coreConnected());
 
     QSignalSpy callSpy(&bridge, &CoreBridge::callFinished);
@@ -70,8 +89,11 @@ void TestBridgeSmoke::corePingAndVersion() {
 }
 
 void TestBridgeSmoke::corePushEvent() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
     CoreBridge bridge;
-    QVERIFY(bridge.start());
+    QVERIFY(bridge.start(makeOfflineConfigJson(tmp)));
 
     QSignalSpy eventSpy(&bridge, &CoreBridge::coreEvent);
     bridge.ping(true);
@@ -90,11 +112,57 @@ void TestBridgeSmoke::corePushEvent() {
     bridge.stop();
 }
 
-void TestBridgeSmoke::mainQmlLoadsOffscreen() {
-    QQuickStyle::setStyle(QStringLiteral("Basic"));
+void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
 
     CoreBridge bridge;
-    QVERIFY(bridge.start());
+    QVERIFY(bridge.start(makeOfflineConfigJson(tmp)));
+
+    QSignalSpy completedSpy(&bridge, &CoreBridge::callCompleted);
+    const QString homeReq = bridge.callAsyncParams(QStringLiteral("catalog.home"));
+    const QString settingsReq = bridge.callAsyncParams(QStringLiteral("settings.get"));
+    const QString statsReq = bridge.callAsyncParams(QStringLiteral("cache.stats"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 3, 5000);
+
+    bool sawHome = false;
+    bool sawSettings = false;
+    bool sawStats = false;
+    for (const QList<QVariant>& args : completedSpy) {
+        const QString reqId = args.at(0).toString();
+        const bool ok = args.at(2).toBool();
+        const QVariantMap data = args.at(3).toMap();
+        QVERIFY2(ok, qPrintable(args.at(4).toString()));
+        if (reqId == homeReq) {
+            QCOMPARE(data.value(QStringLiteral("offline")).toBool(), true);
+            sawHome = true;
+        } else if (reqId == settingsReq) {
+            const QVariantMap meta = data.value(QStringLiteral("metadata")).toMap();
+            QCOMPARE(meta.value(QStringLiteral("musicbrainz_enabled")).toBool(), true);
+            sawSettings = true;
+        } else if (reqId == statsReq) {
+            QVERIFY(data.contains(QStringLiteral("metadata_entries")));
+            QVERIFY(data.contains(QStringLiteral("artwork_files")));
+            sawStats = true;
+        }
+    }
+
+    QVERIFY(sawHome);
+    QVERIFY(sawSettings);
+    QVERIFY(sawStats);
+
+    bridge.stop();
+}
+
+void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    CoreBridge bridge;
+    QVERIFY(bridge.start(makeOfflineConfigJson(tmp)));
     bridge.fetchVersion();
     bridge.ping(true);
 
@@ -108,13 +176,64 @@ void TestBridgeSmoke::mainQmlLoadsOffscreen() {
     engine.loadFromModule(QStringLiteral("PeerPolis.Music"), QStringLiteral("Main"));
 
     QCoreApplication::processEvents();
+    QVERIFY(!engine.rootObjects().isEmpty());
+
+    QObject* rootObj = engine.rootObjects().first();
+    QVERIFY(rootObj != nullptr);
+
+    // Exercise navigation across Home -> Search -> Artist -> Album -> Settings -> Back -> Forward
+    const QVariantMap searchParams{{QStringLiteral("query"), QStringLiteral("Daft Punk")}};
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Search")),
+        Q_ARG(QVariant, QVariant::fromValue(searchParams))));
+    QCoreApplication::processEvents();
+
+    const QVariantMap artistParams{{QStringLiteral("id"), QStringLiteral("art-1")}};
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Artist")),
+        Q_ARG(QVariant, QVariant::fromValue(artistParams))));
+    QCoreApplication::processEvents();
+
+    const QVariantMap albumParams{{QStringLiteral("id"), QStringLiteral("rg-1")}};
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Album")),
+        Q_ARG(QVariant, QVariant::fromValue(albumParams))));
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Settings")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "goBack"));
+    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Album"));
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "goForward"));
+    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Settings"));
+
+    // Verify standalone instantiation of each Milestone 1 QML view with zero warnings
+    const QStringList views = {
+        QStringLiteral("HomeView"),
+        QStringLiteral("SearchView"),
+        QStringLiteral("ArtistView"),
+        QStringLiteral("AlbumView"),
+        QStringLiteral("SettingsView"),
+    };
+    for (const QString& viewName : views) {
+        QQmlComponent comp(&engine);
+        comp.loadFromModule(QStringLiteral("PeerPolis.Music"), viewName);
+        QVERIFY2(comp.status() == QQmlComponent::Ready, qPrintable(comp.errorString()));
+        std::unique_ptr<QObject> instance(comp.create(engine.rootContext()));
+        QVERIFY2(instance != nullptr, qPrintable(viewName + QStringLiteral(" failed to instantiate")));
+    }
+
+    QCoreApplication::processEvents();
 
     QStringList warningStrings;
     for (const QQmlError& err : warnings) {
         warningStrings.append(err.toString());
     }
     QVERIFY2(warnings.isEmpty(), qPrintable(warningStrings.join(QStringLiteral("\n"))));
-    QVERIFY(!engine.rootObjects().isEmpty());
 
     bridge.stop();
 }

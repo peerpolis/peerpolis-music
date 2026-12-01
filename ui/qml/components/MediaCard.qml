@@ -1,0 +1,108 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+Rectangle {
+    id: card
+
+    property string title: ""
+    property string subtitle: ""
+    property url imageSource: ""
+    property string accentHex: "#1DB954"
+    property bool circular: false
+    property string badgeText: ""
+
+    signal clicked()
+
+    implicitWidth: Theme.mediaCardWidth
+    implicitHeight: Theme.mediaCardHeight
+    radius: Theme.radiusMd
+    color: mouseArea.containsMouse ? Theme.bgHover : Theme.bgElevated
+    border.color: mouseArea.containsMouse ? Theme.tintColor(card.accentHex, 0.55) : Theme.borderSubtle
+    border.width: 1
+
+    Behavior on color { ColorAnimation { duration: 120 } }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Theme.spaceSm + 2
+        spacing: Theme.spaceSm
+
+        // Cover artwork or monogram fallback
+        Rectangle {
+            id: artContainer
+            Layout.fillWidth: true
+            Layout.preferredHeight: width
+            radius: card.circular ? width / 2 : Theme.radiusSm
+            color: Theme.tintColor(card.accentHex, 0.25)
+            clip: true
+
+            Image {
+                id: coverImg
+                anchors.fill: parent
+                source: card.imageSource
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true
+                cache: true
+                visible: status === Image.Ready
+            }
+
+            Label {
+                anchors.centerIn: parent
+                visible: coverImg.status !== Image.Ready
+                text: card.title.length > 0 ? card.title.charAt(0).toUpperCase() : "♪"
+                color: Theme.textPrimary
+                font.pixelSize: 34
+                font.bold: true
+            }
+
+            Rectangle {
+                visible: card.badgeText.length > 0
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 6
+                implicitWidth: badgeLbl.implicitWidth + 10
+                implicitHeight: 18
+                radius: Theme.radiusPill
+                color: "#CC121212"
+
+                Label {
+                    id: badgeLbl
+                    anchors.centerIn: parent
+                    text: card.badgeText
+                    color: Theme.textPrimary
+                    font.pixelSize: 10
+                    font.bold: true
+                }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: card.title
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSm
+            font.bold: true
+            elide: Text.ElideRight
+            maximumLineCount: 1
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: card.subtitle
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            elide: Text.ElideRight
+            maximumLineCount: 1
+        }
+    }
+
+    MouseArea {
+        id: mouseArea
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: card.clicked()
+    }
+}

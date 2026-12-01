@@ -1,0 +1,138 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+// MetadataSettings controls metadata providers and optional enrichment API keys.
+type MetadataSettings struct {
+	MusicBrainzEnabled     bool   `json:"musicbrainz_enabled"`
+	CoverArtArchiveEnabled bool   `json:"coverartarchive_enabled"`
+	ListenBrainzEnabled    bool   `json:"listenbrainz_enabled"`
+	LRCLIBEnabled          bool   `json:"lrclib_enabled"`
+	TheAudioDBEnabled      bool   `json:"theaudiodb_enabled"`
+	TheAudioDBAPIKey       string `json:"theaudiodb_api_key"`
+	FanartTVEnabled        bool   `json:"fanarttv_enabled"`
+	FanartTVAPIKey         string `json:"fanarttv_api_key"`
+	LastFMEnabled          bool   `json:"lastfm_enabled"`
+	LastFMAPIKey           string `json:"lastfm_api_key"`
+	DeezerEnabled          bool   `json:"deezer_enabled"`
+}
+
+// Settings is the persisted JSON application configuration.
+type Settings struct {
+	Metadata MetadataSettings `json:"metadata"`
+}
+
+// DefaultSettings returns the out-of-the-box PeerPolis Music configuration.
+func DefaultSettings() Settings {
+	return Settings{
+		Metadata: MetadataSettings{
+			MusicBrainzEnabled:     true,
+			CoverArtArchiveEnabled: true,
+			ListenBrainzEnabled:    true,
+			LRCLIBEnabled:          true,
+			TheAudioDBEnabled:      false,
+			FanartTVEnabled:        false,
+			LastFMEnabled:          false,
+			DeezerEnabled:          false,
+		},
+	}
+}
+
+func normalizeSettings(s Settings) Settings {
+	s.Metadata.TheAudioDBAPIKey = strings.TrimSpace(s.Metadata.TheAudioDBAPIKey)
+	s.Metadata.FanartTVAPIKey = strings.TrimSpace(s.Metadata.FanartTVAPIKey)
+	s.Metadata.LastFMAPIKey = strings.TrimSpace(s.Metadata.LastFMAPIKey)
+	return s
+}
+
+// SettingsStore manages thread-safe JSON persistence for application settings.
+type SettingsStore struct {
+	path    string
+	mu      sync.RWMutex
+	current Settings
+}
+
+// NewSettingsStore loads settings from disk if present, otherwise initializes defaults.
+func NewSettingsStore(path string) (*SettingsStore, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("settings file path must not be empty")
+	}
+
+	s := DefaultSettings()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read settings %q: %w", path, err)
+		}
+	} else if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, fmt.Errorf("parse settings %q: %w", path, err)
+		}
+	}
+
+	return &SettingsStore{
+		path:    path,
+		current: normalizeSettings(s),
+	}, nil
+}
+
+// Get returns a snapshot of the current settings.
+func (st *SettingsStore) Get() Settings {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.current
+}
+
+// Update validates, persists atomically to disk, and updates in-memory settings.
+func (st *SettingsStore) Update(next Settings) (Settings, error) {
+	normalized := normalizeSettings(next)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
+		return Settings{}, fmt.Errorf("create settings dir: %w", err)
+	}
+
+	encoded, err := json.MarshalIndent(normalized, "", "  ")
+	if err != nil {
+		return Settings{}, fmt.Errorf("marshal settings: %w", err)
+	}
+	encoded = append(encoded, '\n')
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(st.path), "settings-*.tmp")
+	if err != nil {
+		return Settings{}, fmt.Errorf("create temp settings file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+
+	if _, err := tmpFile.Write(encoded); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return Settings{}, fmt.Errorf("write temp settings file: %w", err)
+	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return Settings{}, fmt.Errorf("chmod temp settings file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return Settings{}, fmt.Errorf("close temp settings file: %w", err)
+	}
+	if err := os.Rename(tmpPath, st.path); err != nil {
+		_ = os.Remove(tmpPath)
+		return Settings{}, fmt.Errorf("rename settings file: %w", err)
+	}
+
+	st.current = normalized
+	return normalized, nil
+}

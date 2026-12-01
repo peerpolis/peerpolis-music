@@ -19,6 +19,13 @@ QtObject {
     readonly property color statusError: "#E5534B"
     readonly property color statusWarning: "#E3B341"
 
+    // Availability pill colors
+    readonly property color tierLocal: "#1DB954"
+    readonly property color tierPrivateGroup: "#58A6FF"
+    readonly property color tierPublicGroup: "#A371F7"
+    readonly property color tierExternal: "#E3B341"
+    readonly property color tierUnknown: "#404040"
+
     // Spacing & radii
     readonly property int spaceXs: 4
     readonly property int spaceSm: 8
@@ -42,4 +49,31 @@ QtObject {
     readonly property int drawerWidth: 300
     readonly property int topBarHeight: 60
     readonly property int playerBarHeight: 84
+    readonly property int mediaCardWidth: 168
+    readonly property int mediaCardHeight: 236
+
+    function availabilityColor(tier) {
+        switch (tier) {
+        case "local": return tierLocal
+        case "private_group": return tierPrivateGroup
+        case "public_group": return tierPublicGroup
+        case "external": return tierExternal
+        default: return tierUnknown
+        }
+    }
+
+    function availabilityLabel(tier) {
+        switch (tier) {
+        case "local": return qsTr("Local")
+        case "private_group": return qsTr("Group")
+        case "public_group": return qsTr("Public")
+        case "external": return qsTr("Addon")
+        default: return qsTr("Catalog")
+        }
+    }
+
+    function tintColor(hexStr, alphaValue) {
+        var c = Qt.color(hexStr && hexStr.length > 0 ? hexStr : "#1DB954")
+        return Qt.rgba(c.r, c.g, c.b, alphaValue)
+    }
 }

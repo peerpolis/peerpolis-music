@@ -1,0 +1,333 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+ScrollView {
+    id: homeView
+
+    property bool loading: false
+    property bool offline: false
+    property string errorMessage: ""
+    property string pendingRequestId: ""
+    property var warnings: []
+    property string accentHex: "#1DB954"
+
+    signal openAlbum(string mbid)
+    signal openArtist(string mbid)
+    signal openSearch()
+    signal openSettings()
+
+    contentWidth: availableWidth
+    clip: true
+
+    JsonListModel {
+        id: shelvesModel
+    }
+
+    function refresh() {
+        if (!coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        loading = true
+        errorMessage = ""
+        pendingRequestId = coreBridge.callAsyncParams("catalog.home", {})
+    }
+
+    Component.onCompleted: refresh()
+
+    Connections {
+        target: coreBridge
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId !== homeView.pendingRequestId || method !== "catalog.home") {
+                return
+            }
+            homeView.loading = false
+            if (!ok) {
+                homeView.errorMessage = error
+                return
+            }
+            homeView.errorMessage = ""
+            homeView.offline = data && data.offline ? true : false
+            homeView.warnings = data && data.warnings ? data.warnings : []
+            var shelves = data && data.shelves ? data.shelves : []
+            shelvesModel.setItems(shelves)
+        }
+    }
+
+    ColumnLayout {
+        width: homeView.availableWidth
+        spacing: Theme.spaceLg
+
+        // Header banner
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceLg
+            Layout.bottomMargin: 0
+            spacing: Theme.spaceMd
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceXs
+
+                Label {
+                    text: qsTr("Discover Music")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXl
+                    font.bold: true
+                }
+
+                Label {
+                    text: qsTr("Open catalog powered by MusicBrainz, Cover Art Archive, ListenBrainz & LRCLIB")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+            }
+
+            Button {
+                id: refreshBtn
+                text: homeView.loading ? qsTr("Refreshing...") : qsTr("Refresh")
+                enabled: !homeView.loading
+                onClicked: homeView.refresh()
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: refreshBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+                }
+                contentItem: Label {
+                    text: refreshBtn.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    leftPadding: Theme.spaceMd
+                    rightPadding: Theme.spaceMd
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        // Offline / warning banner
+        Rectangle {
+            visible: homeView.offline || homeView.errorMessage.length > 0 || homeView.warnings.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: bannerRow.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: homeView.errorMessage.length > 0 ? Theme.tintColor(Theme.statusError, 0.16) : Theme.bgElevated
+            border.color: homeView.errorMessage.length > 0 ? Theme.statusError : Theme.statusWarning
+            border.width: 1
+
+            RowLayout {
+                id: bannerRow
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceMd
+
+                Label {
+                    Layout.fillWidth: true
+                    text: homeView.errorMessage.length > 0
+                        ? homeView.errorMessage
+                        : (homeView.warnings.length > 0 ? homeView.warnings[0] : qsTr("Offline mode active."))
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    id: settingsHintBtn
+                    text: qsTr("Providers")
+                    onClicked: homeView.openSettings()
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: settingsHintBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: settingsHintBtn.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        leftPadding: Theme.spaceSm
+                        rightPadding: Theme.spaceSm
+                    }
+                }
+            }
+        }
+
+        // Loading indicator
+        RowLayout {
+            visible: homeView.loading && shelvesModel.count === 0
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            BusyIndicator {
+                running: homeView.loading
+                implicitWidth: 24
+                implicitHeight: 24
+            }
+
+            Label {
+                text: qsTr("Loading discovery shelves...")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSm
+            }
+        }
+
+        // Discovery shelves
+        Repeater {
+            model: shelvesModel
+
+            delegate: ColumnLayout {
+                id: shelfDelegate
+                required property string title
+                required property string subtitle
+                required property var items
+
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                JsonListModel {
+                    id: shelfItemsModel
+                }
+
+                Component.onCompleted: shelfItemsModel.setItems(shelfDelegate.items ? shelfDelegate.items : [])
+                onItemsChanged: shelfItemsModel.setItems(shelfDelegate.items ? shelfDelegate.items : [])
+
+                Label {
+                    text: shelfDelegate.title
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    visible: shelfDelegate.subtitle.length > 0
+                    text: shelfDelegate.subtitle
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                }
+
+                ListView {
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.mediaCardHeight + 8
+                    orientation: ListView.Horizontal
+                    spacing: Theme.spaceMd
+                    clip: true
+                    model: shelfItemsModel
+
+                    delegate: MediaCard {
+                        required property string itemId
+                        required property string entityType
+                        required property string title
+                        required property var item
+                        required property url coverUrl
+                        required property string accentHex
+                        required property string releaseDate
+
+                        subtitle: {
+                            var sub = item && item.subtitle ? item.subtitle : ""
+                            return releaseDate.length >= 4 && sub.length > 0
+                                ? sub + " • " + releaseDate.slice(0, 4)
+                                : sub
+                        }
+                        imageSource: coverUrl
+                        circular: entityType === "artist"
+                        onClicked: {
+                            if (entityType === "artist") {
+                                homeView.openArtist(itemId)
+                            } else {
+                                homeView.openAlbum(itemId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Empty state when no shelves are returned
+        Rectangle {
+            visible: !homeView.loading && shelvesModel.count === 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceLg
+            implicitHeight: emptyCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: emptyCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Start Exploring the Catalog")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Use the search bar above to look up any artist, album, or track via MusicBrainz, or enable additional metadata providers in Settings.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    spacing: Theme.spaceSm
+                    Layout.topMargin: Theme.spaceXs
+
+                    Button {
+                        id: startSearchBtn
+                        text: qsTr("Open Search")
+                        onClicked: homeView.openSearch()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: startSearchBtn.hovered ? Theme.accentHover : Theme.accent
+                        }
+                        contentItem: Label {
+                            text: startSearchBtn.text
+                            color: Theme.bgCanvas
+                            font.bold: true
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+
+                    Button {
+                        id: openSettingsBtn
+                        text: qsTr("Configure Providers")
+                        onClicked: homeView.openSettings()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: openSettingsBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: openSettingsBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+                }
+            }
+        }
+
+        Item { implicitHeight: Theme.spaceLg }
+    }
+}

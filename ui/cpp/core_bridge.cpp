@@ -1,5 +1,6 @@
 #include "core_bridge.h"
 
+#include "json_list_model.h"
 #include "libmusiccore.h"
 
 #include <QJsonDocument>
@@ -110,6 +111,11 @@ QString CoreBridge::callAsync(const QString& method, const QString& reqJson) {
     return requestId;
 }
 
+QString CoreBridge::callAsyncParams(const QString& method, const QVariantMap& params) {
+    const QJsonDocument doc(QJsonObject::fromVariantMap(params));
+    return callAsync(method, QString::fromUtf8(doc.toJson(QJsonDocument::Compact)));
+}
+
 void CoreBridge::ping(bool emitEvent) {
     const QString payload = emitEvent
         ? QStringLiteral(R"({"message":"qt-shell","emit_event":true})")
@@ -119,6 +125,40 @@ void CoreBridge::ping(bool emitEvent) {
 
 void CoreBridge::fetchVersion() {
     callAsync(QStringLiteral("core.version"), QStringLiteral("{}"));
+}
+
+QUrl CoreBridge::toFileUrl(const QString& localPath) const {
+    if (localPath.isEmpty()) {
+        return {};
+    }
+    if (localPath.startsWith(QStringLiteral("file://")) || localPath.startsWith(QStringLiteral("qrc:/"))) {
+        return QUrl(localPath);
+    }
+    return QUrl::fromLocalFile(localPath);
+}
+
+QString CoreBridge::formatDurationMs(qint64 ms) const {
+    return JsonListModel::formatDurationMs(ms);
+}
+
+QString CoreBridge::formatBytes(qint64 bytes) const {
+    if (bytes <= 0) {
+        return QStringLiteral("0 B");
+    }
+    constexpr double kKiB = 1024.0;
+    constexpr double kMiB = kKiB * 1024.0;
+    constexpr double kGiB = kMiB * 1024.0;
+    const double val = static_cast<double>(bytes);
+    if (val >= kGiB) {
+        return QStringLiteral("%1 GiB").arg(val / kGiB, 0, 'f', 2);
+    }
+    if (val >= kMiB) {
+        return QStringLiteral("%1 MiB").arg(val / kMiB, 0, 'f', 1);
+    }
+    if (val >= kKiB) {
+        return QStringLiteral("%1 KiB").arg(val / kKiB, 0, 'f', 1);
+    }
+    return QStringLiteral("%1 B").arg(bytes);
 }
 
 void CoreBridge::onGoEventCallback(const char* eventType, const char* payloadJson, void* userData) {
@@ -144,16 +184,20 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
     const QJsonDocument doc = QJsonDocument::fromJson(responseJson.toUtf8());
     const QJsonObject obj = doc.object();
     const bool ok = obj.value(QStringLiteral("ok")).toBool(false);
+    QVariant parsedData;
+    QString errMsg;
 
     if (!ok) {
-        const QString err = obj.value(QStringLiteral("error")).toString(QStringLiteral("Unknown Go core error"));
-        setLastError(err);
+        errMsg = obj.value(QStringLiteral("error")).toString(QStringLiteral("Unknown Go core error"));
+        setLastError(errMsg);
         if (method == QStringLiteral("core.ping")) {
-            setLastPingStatus(QStringLiteral("Ping failed: %1").arg(err));
+            setLastPingStatus(QStringLiteral("Ping failed: %1").arg(errMsg));
         }
     } else {
         setLastError(QString());
-        const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
+        const QJsonValue dataVal = obj.value(QStringLiteral("data"));
+        parsedData = dataVal.toVariant();
+        const QJsonObject data = dataVal.toObject();
 
         if (method == QStringLiteral("core.version")) {
             setCoreVersion(data.value(QStringLiteral("version")).toString(m_coreVersion));
@@ -167,6 +211,7 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
     }
 
     emit callFinished(requestId, method, responseJson);
+    emit callCompleted(requestId, method, ok, parsedData, errMsg);
 }
 
 void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloadJson) {

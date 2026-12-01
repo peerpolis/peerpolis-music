@@ -1,0 +1,470 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+ScrollView {
+    id: artistView
+
+    property string artistMbid: ""
+    property bool loading: false
+    property string errorMessage: ""
+    property string pendingRequestId: ""
+
+    property string artistName: ""
+    property string disambiguation: ""
+    property string country: ""
+    property string bio: ""
+    property var genres: []
+    property url avatarUrl: ""
+    property url bannerUrl: ""
+    property string accentHex: "#1DB954"
+    property string activeDiscographyTab: "Albums"
+
+    signal openArtist(string mbid)
+    signal openAlbum(string mbid)
+
+    contentWidth: availableWidth
+    clip: true
+
+    JsonListModel { id: popularTracksModel }
+    JsonListModel { id: albumsModel }
+    JsonListModel { id: singlesModel }
+    JsonListModel { id: compilationsModel }
+    JsonListModel { id: liveModel }
+    JsonListModel { id: relatedArtistsModel }
+
+    readonly property var discographyTabs: [
+        { key: "Albums", label: qsTr("Albums"), model: albumsModel },
+        { key: "Singles", label: qsTr("Singles & EPs"), model: singlesModel },
+        { key: "Compilations", label: qsTr("Compilations"), model: compilationsModel },
+        { key: "Live", label: qsTr("Live"), model: liveModel }
+    ]
+
+    function activeDiscographyModel() {
+        switch (activeDiscographyTab) {
+        case "Singles": return singlesModel
+        case "Compilations": return compilationsModel
+        case "Live": return liveModel
+        default: return albumsModel
+        }
+    }
+
+    function loadArtist(mbid) {
+        artistMbid = mbid ? mbid.trim() : ""
+        errorMessage = ""
+        if (artistMbid.length === 0 || !coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        loading = true
+        pendingRequestId = coreBridge.callAsyncParams("catalog.artist", { mbid: artistMbid })
+    }
+
+    Connections {
+        target: coreBridge
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId !== artistView.pendingRequestId || method !== "catalog.artist") {
+                return
+            }
+            artistView.loading = false
+            if (!ok) {
+                artistView.errorMessage = error
+                return
+            }
+            artistView.errorMessage = ""
+            artistView.artistName = data && data.name ? data.name : ""
+            artistView.disambiguation = data && data.disambiguation ? data.disambiguation : ""
+            artistView.country = data && data.country ? data.country : ""
+            artistView.bio = data && data.bio ? data.bio : ""
+            artistView.genres = data && data.genres ? data.genres : []
+            artistView.accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
+            artistView.avatarUrl = data && data.avatar_local_path ? coreBridge.toFileUrl(data.avatar_local_path) : ""
+            artistView.bannerUrl = data && data.banner_local_path ? coreBridge.toFileUrl(data.banner_local_path) : ""
+
+            popularTracksModel.setItems(data && data.popular_tracks ? data.popular_tracks : [])
+            albumsModel.setItems(data && data.albums ? data.albums : [])
+            singlesModel.setItems(data && data.singles_and_eps ? data.singles_and_eps : [])
+            compilationsModel.setItems(data && data.compilations ? data.compilations : [])
+            liveModel.setItems(data && data.live_albums ? data.live_albums : [])
+            relatedArtistsModel.setItems(data && data.similar_artists ? data.similar_artists : [])
+
+            if (albumsModel.count > 0) {
+                artistView.activeDiscographyTab = "Albums"
+            } else if (singlesModel.count > 0) {
+                artistView.activeDiscographyTab = "Singles"
+            } else if (compilationsModel.count > 0) {
+                artistView.activeDiscographyTab = "Compilations"
+            } else if (liveModel.count > 0) {
+                artistView.activeDiscographyTab = "Live"
+            }
+        }
+    }
+
+    ColumnLayout {
+        width: artistView.availableWidth
+        spacing: Theme.spaceLg
+
+        // Dynamic Ambient Banner Header
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 248
+            color: Theme.bgElevated
+            clip: true
+
+            Image {
+                id: bannerImage
+                anchors.fill: parent
+                source: artistView.bannerUrl
+                fillMode: Image.PreserveAspectCrop
+                opacity: 0.45
+                visible: status === Image.Ready
+            }
+
+            // Cover mosaic fallback when no explicit banner is present
+            Row {
+                anchors.fill: parent
+                visible: bannerImage.status !== Image.Ready && albumsModel.count > 0
+                opacity: 0.24
+
+                Repeater {
+                    model: Math.min(4, albumsModel.count)
+                    delegate: Image {
+                        required property int index
+                        width: parent.width / Math.max(1, Math.min(4, albumsModel.count))
+                        height: parent.height
+                        source: {
+                            var alb = albumsModel.get(index)
+                            return alb && alb.cover_thumb_path && coreBridge
+                                ? coreBridge.toFileUrl(alb.cover_thumb_path)
+                                : ""
+                        }
+                        fillMode: Image.PreserveAspectCrop
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: Theme.tintColor(artistView.accentHex, 0.52) }
+                    GradientStop { position: 1.0; color: Theme.bgSurface }
+                }
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceLg
+
+                // Circular Artist Avatar
+                Rectangle {
+                    width: 148
+                    height: 148
+                    radius: 74
+                    color: Theme.tintColor(artistView.accentHex, 0.35)
+                    border.color: Theme.tintColor(artistView.accentHex, 0.8)
+                    border.width: 2
+                    clip: true
+
+                    Image {
+                        id: avatarImg
+                        anchors.fill: parent
+                        source: artistView.avatarUrl
+                        fillMode: Image.PreserveAspectCrop
+                        visible: status === Image.Ready
+                    }
+
+                    Label {
+                        anchors.centerIn: parent
+                        visible: avatarImg.status !== Image.Ready
+                        text: artistView.artistName.length > 0 ? artistView.artistName.charAt(0).toUpperCase() : "♪"
+                        color: Theme.textPrimary
+                        font.pixelSize: 52
+                        font.bold: true
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignBottom
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        text: qsTr("ARTIST")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: artistView.artistName.length > 0
+                            ? artistView.artistName
+                            : (artistView.loading ? qsTr("Loading Artist...") : qsTr("Select an Artist"))
+                        color: Theme.textPrimary
+                        font.pixelSize: 36
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+
+                    RowLayout {
+                        spacing: Theme.spaceSm
+
+                        Label {
+                            visible: artistView.country.length > 0
+                            text: artistView.country
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                        }
+
+                        Label {
+                            visible: artistView.disambiguation.length > 0
+                            text: artistView.country.length > 0 ? "• " + artistView.disambiguation : artistView.disambiguation
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXs
+                        visible: artistView.genres.length > 0
+
+                        Repeater {
+                            model: artistView.genres
+                            delegate: Rectangle {
+                                required property string modelData
+                                implicitHeight: 22
+                                implicitWidth: genreLbl.implicitWidth + 14
+                                radius: Theme.radiusPill
+                                color: "#66121212"
+                                border.color: Theme.borderSubtle
+
+                                Label {
+                                    id: genreLbl
+                                    anchors.centerIn: parent
+                                    text: modelData
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 11
+                                }
+                            }
+                        }
+                    }
+                }
+
+                BusyIndicator {
+                    visible: artistView.loading
+                    running: artistView.loading
+                    Layout.alignment: Qt.AlignTop
+                }
+            }
+        }
+
+        // Error state
+        Label {
+            visible: artistView.errorMessage.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            text: artistView.errorMessage
+            color: Theme.statusError
+            font.pixelSize: Theme.fontSm
+            wrapMode: Text.Wrap
+        }
+
+        // Popular Tracks
+        ColumnLayout {
+            visible: popularTracksModel.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Label {
+                text: qsTr("Popular Tracks")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontLg
+                font.bold: true
+            }
+
+            Repeater {
+                model: popularTracksModel
+
+                delegate: TrackRow {
+                    required property int index
+                    required property string title
+                    required property string artistName
+                    required property string albumTitle
+                    required property string albumMbid
+                    required property string durationText
+                    required property string availabilityTier
+
+                    Layout.fillWidth: true
+                    trackNumber: index + 1
+                    showCover: false
+                    showAlbum: true
+                    onClicked: {
+                        if (albumMbid.length > 0) {
+                            artistView.openAlbum(albumMbid)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tabbed Discography
+        ColumnLayout {
+            visible: albumsModel.count > 0 || singlesModel.count > 0 || compilationsModel.count > 0 || liveModel.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceMd
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Discography")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Repeater {
+                    model: artistView.discographyTabs
+
+                    delegate: Button {
+                        id: discTabBtn
+                        required property var modelData
+                        readonly property bool selected: artistView.activeDiscographyTab === modelData.key
+                        readonly property int itemCount: modelData.model ? modelData.model.count : 0
+
+                        visible: itemCount > 0
+                        text: modelData.label + " (" + itemCount + ")"
+                        implicitHeight: 30
+                        onClicked: artistView.activeDiscographyTab = modelData.key
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: discTabBtn.selected
+                                ? Theme.textPrimary
+                                : (discTabBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: discTabBtn.text
+                            color: discTabBtn.selected ? Theme.bgCanvas : Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: discTabBtn.selected
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: Theme.spaceMd
+
+                Repeater {
+                    model: artistView.activeDiscographyModel()
+
+                    delegate: MediaCard {
+                        required property string itemId
+                        required property string title
+                        required property string releaseDate
+                        required property string releaseType
+                        required property url coverUrl
+                        required property string accentHex
+
+                        subtitle: releaseDate.length >= 4 ? releaseDate.slice(0, 4) + " • " + releaseType : releaseType
+                        imageSource: coverUrl
+                        onClicked: artistView.openAlbum(itemId)
+                    }
+                }
+            }
+        }
+
+        // Biography
+        Rectangle {
+            visible: artistView.bio.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: bioCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: bioCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("About")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: artistView.bio
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.4
+                }
+            }
+        }
+
+        // Related Artists
+        ColumnLayout {
+            visible: relatedArtistsModel.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Label {
+                text: qsTr("Fans Also Like")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontLg
+                font.bold: true
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                implicitHeight: Theme.mediaCardHeight + 8
+                orientation: ListView.Horizontal
+                spacing: Theme.spaceMd
+                clip: true
+                model: relatedArtistsModel
+
+                delegate: MediaCard {
+                    required property string itemId
+                    required property string title
+                    required property url coverUrl
+                    required property string accentHex
+
+                    subtitle: qsTr("Artist")
+                    imageSource: coverUrl
+                    circular: true
+                    onClicked: artistView.openArtist(itemId)
+                }
+            }
+        }
+
+        Item { implicitHeight: Theme.spaceLg }
+    }
+}

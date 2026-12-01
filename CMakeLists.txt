@@ -57,9 +57,21 @@ qt_add_qml_module(peerpolis_music_ui
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/PeerPolis/Music"
+    SOURCES
+        ui/cpp/json_list_model.h
+        ui/cpp/json_list_model.cpp
     QML_FILES
         ui/qml/Main.qml
         ui/qml/theme/Theme.qml
+        ui/qml/components/TopBar.qml
+        ui/qml/components/Sidebar.qml
+        ui/qml/components/MediaCard.qml
+        ui/qml/components/TrackRow.qml
+        ui/qml/views/HomeView.qml
+        ui/qml/views/SearchView.qml
+        ui/qml/views/ArtistView.qml
+        ui/qml/views/AlbumView.qml
+        ui/qml/views/SettingsView.qml
 )
 
 target_include_directories(peerpolis_music_ui PUBLIC
