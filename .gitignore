@@ -7,3 +7,7 @@ compile_commands.json
 *.user
 *.autosave
 .DS_Store
+*.db
+*.db-wal
+*.db-shm
+
