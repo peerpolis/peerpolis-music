@@ -24,6 +24,8 @@ class CoreBridge : public QObject {
     Q_PROPERTY(QString daemonAddr READ daemonAddr NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonVersion READ daemonVersion NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonNodePeerId READ daemonNodePeerId NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonDeviceName READ daemonDeviceName NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonStreamBaseUrl READ daemonStreamBaseUrl NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonError READ daemonError NOTIFY daemonStatusChanged)
     Q_PROPERTY(int daemonGroupCount READ daemonGroupCount NOTIFY daemonStatusChanged)
     Q_PROPERTY(int daemonActiveSwarms READ daemonActiveSwarms NOTIFY daemonStatusChanged)
@@ -50,6 +52,8 @@ public:
     QString daemonAddr() const { return m_daemonAddr; }
     QString daemonVersion() const { return m_daemonVersion; }
     QString daemonNodePeerId() const { return m_daemonNodePeerId; }
+    QString daemonDeviceName() const { return m_daemonDeviceName; }
+    QString daemonStreamBaseUrl() const { return m_daemonStreamBaseUrl; }
     QString daemonError() const { return m_daemonError; }
     int daemonGroupCount() const { return m_daemonGroupCount; }
     int daemonActiveSwarms() const { return m_daemonActiveSwarms; }
@@ -107,6 +111,8 @@ private:
     QString m_daemonAddr;
     QString m_daemonVersion;
     QString m_daemonNodePeerId;
+    QString m_daemonDeviceName;
+    QString m_daemonStreamBaseUrl;
     QString m_daemonError;
     int m_daemonGroupCount{0};
     int m_daemonActiveSwarms{0};

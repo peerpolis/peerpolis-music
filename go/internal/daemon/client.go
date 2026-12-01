@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -27,11 +28,14 @@ var ErrNotConnected = errors.New("peerpolisd is not connected")
 var ErrExternalStreamsUnsupported = errors.New("peerpolisd does not yet expose external public stream RPCs")
 
 // Client manages the pure-Go gRPC connection to peerpolisd with non-blocking
-// exponential-backoff reconnect and a background WatchEvents stream pump.
+// exponential-backoff reconnect, automatic local daemon discovery (when no
+// explicit address is configured), and a background WatchEvents stream pump.
 type Client struct {
 	mu                    sync.RWMutex
-	grpcAddr              string
+	configuredAddr        string // empty => Auto-Discovery mode
+	lastAutoAddr          string
 	streamBaseURLOverride string
+	discoverer            func() []string
 	initialBackoff        time.Duration
 	maxBackoff            time.Duration
 	dialCheckTimeout      time.Duration
@@ -52,12 +56,15 @@ type Client struct {
 }
 
 // NewClient constructs a new PeerPolis daemon gRPC client without blocking on network I/O.
+// When opts.GRPCAddr is empty, the client runs in Auto-Discovery mode and probes local
+// peerpolisd endpoints automatically on each connection attempt.
 func NewClient(opts ClientOptions) *Client {
-	addr := strings.TrimSpace(opts.GRPCAddr)
-	if addr == "" {
-		addr = config.DefaultDaemonGRPCAddr()
-	}
+	configuredAddr := canonicalizeEndpoint(opts.GRPCAddr)
 	override := strings.TrimRight(strings.TrimSpace(opts.StreamBaseURLOverride), "/")
+	discoverer := opts.Discoverer
+	if discoverer == nil {
+		discoverer = DiscoverCandidates
+	}
 
 	initBackoff := opts.InitialBackoff
 	if initBackoff <= 0 {
@@ -80,9 +87,15 @@ func NewClient(opts ClientOptions) *Client {
 		logger = slog.Default()
 	}
 
+	initialDisplayAddr := configuredAddr
+	if initialDisplayAddr == "" {
+		initialDisplayAddr = config.DefaultDaemonGRPCAddr()
+	}
+
 	return &Client{
-		grpcAddr:              addr,
+		configuredAddr:        configuredAddr,
 		streamBaseURLOverride: override,
+		discoverer:            discoverer,
 		initialBackoff:        initBackoff,
 		maxBackoff:            maxBackoff,
 		dialCheckTimeout:      dialTimeout,
@@ -93,7 +106,7 @@ func NewClient(opts ClientOptions) *Client {
 		status: DaemonStatus{
 			State:                 StateDisconnected,
 			Connected:             false,
-			GRPCAddr:              addr,
+			GRPCAddr:              initialDisplayAddr,
 			StreamBaseURLOverride: override,
 			UpdatedAtUnixMS:       time.Now().UTC().UnixMilli(),
 		},
@@ -160,16 +173,37 @@ func (c *Client) Close() error {
 
 // Reconnect updates the target address/stream override (when provided) and wakes
 // the background reconnect loop immediately without blocking the caller.
+// Passing an empty grpcAddr preserves the current address or Auto-Discovery mode;
+// use ReconnectMode with a non-nil pointer to explicitly switch to Auto-Discovery ("").
 func (c *Client) Reconnect(grpcAddr, streamBaseURLOverride string) DaemonStatus {
-	c.mu.Lock()
+	var addrPtr *string
 	if trimmed := strings.TrimSpace(grpcAddr); trimmed != "" {
-		c.grpcAddr = trimmed
-	} else if c.grpcAddr == "" {
-		c.grpcAddr = config.DefaultDaemonGRPCAddr()
+		addrPtr = &trimmed
 	}
-	c.streamBaseURLOverride = strings.TrimRight(strings.TrimSpace(streamBaseURLOverride), "/")
-	c.status.GRPCAddr = c.grpcAddr
-	c.status.StreamBaseURLOverride = c.streamBaseURLOverride
+	return c.ReconnectMode(addrPtr, &streamBaseURLOverride)
+}
+
+// ReconnectMode optionally updates the configured gRPC address (nil preserves current
+// mode/address; non-nil "" switches to Auto-Discovery; non-nil value pins that address)
+// and optional stream base URL override, then triggers an immediate reconnect.
+func (c *Client) ReconnectMode(grpcAddr, streamBaseURLOverride *string) DaemonStatus {
+	c.mu.Lock()
+	if grpcAddr != nil {
+		nextAddr := canonicalizeEndpoint(*grpcAddr)
+		if c.configuredAddr != nextAddr {
+			c.lastAutoAddr = ""
+		}
+		c.configuredAddr = nextAddr
+		if nextAddr != "" {
+			c.status.GRPCAddr = nextAddr
+		} else {
+			c.status.GRPCAddr = config.DefaultDaemonGRPCAddr()
+		}
+	}
+	if streamBaseURLOverride != nil {
+		c.streamBaseURLOverride = strings.TrimRight(strings.TrimSpace(*streamBaseURLOverride), "/")
+		c.status.StreamBaseURLOverride = c.streamBaseURLOverride
+	}
 	sessionCancel := c.sessionCancel
 	snap := c.status
 	c.mu.Unlock()
@@ -185,20 +219,25 @@ func (c *Client) Reconnect(grpcAddr, streamBaseURLOverride string) DaemonStatus 
 	return snap
 }
 
-// UpdateConfig updates the gRPC address and optional stream base URL override,
-// triggering a reconnect only when the gRPC address actually changed.
+// UpdateConfig updates the gRPC address (empty string enables Auto-Discovery) and
+// optional stream base URL override, triggering a reconnect only when the gRPC
+// address/mode actually changed.
 func (c *Client) UpdateConfig(grpcAddr, streamBaseURLOverride string) {
-	resolvedAddr := strings.TrimSpace(grpcAddr)
-	if resolvedAddr == "" {
-		resolvedAddr = config.DefaultDaemonGRPCAddr()
-	}
+	resolvedAddr := canonicalizeEndpoint(grpcAddr)
 	resolvedOverride := strings.TrimRight(strings.TrimSpace(streamBaseURLOverride), "/")
 
 	c.mu.Lock()
-	addrChanged := c.grpcAddr != resolvedAddr
-	c.grpcAddr = resolvedAddr
+	addrChanged := c.configuredAddr != resolvedAddr
+	c.configuredAddr = resolvedAddr
+	if addrChanged {
+		c.lastAutoAddr = ""
+	}
 	c.streamBaseURLOverride = resolvedOverride
-	c.status.GRPCAddr = resolvedAddr
+	if resolvedAddr != "" {
+		c.status.GRPCAddr = resolvedAddr
+	} else if addrChanged {
+		c.status.GRPCAddr = config.DefaultDaemonGRPCAddr()
+	}
 	c.status.StreamBaseURLOverride = resolvedOverride
 	sessionCancel := c.sessionCancel
 	c.mu.Unlock()
@@ -456,6 +495,7 @@ func (c *Client) lifecycleLoop(loopCtx context.Context) {
 
 	backoff := c.initialBackoff
 	firstAttempt := true
+	lastLoggedErrKey := ""
 
 	for {
 		if loopCtx.Err() != nil {
@@ -468,55 +508,64 @@ func (c *Client) lifecycleLoop(loopCtx context.Context) {
 		default:
 		}
 
-		c.mu.RLock()
-		rawAddr := c.grpcAddr
-		c.mu.RUnlock()
+		sessionCtx, sessionCancel := context.WithCancel(loopCtx)
+		c.mu.Lock()
+		configuredAddr := c.configuredAddr
+		lastAutoAddr := c.lastAutoAddr
+		c.sessionCancel = sessionCancel
+		c.mu.Unlock()
+
+		isAuto := configuredAddr == ""
+		candidates := c.resolveAttemptCandidates(configuredAddr, lastAutoAddr)
+		displayAddr := configuredAddr
+		if displayAddr == "" {
+			if len(candidates) > 0 {
+				displayAddr = candidates[0]
+			} else {
+				displayAddr = config.DefaultDaemonGRPCAddr()
+			}
+		}
 
 		nextState := StateReconnecting
 		if firstAttempt {
 			nextState = StateConnecting
 			firstAttempt = false
 		}
-		c.setDisconnectedStatus(nextState, rawAddr, "")
+		c.setDisconnectedStatus(nextState, displayAddr, "")
 
-		sessionCtx, sessionCancel := context.WithCancel(loopCtx)
-		c.mu.Lock()
-		c.sessionCancel = sessionCancel
-		c.mu.Unlock()
-
-		target := normalizeGRPCTarget(rawAddr)
-		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
-		if err != nil {
+		connectedAddr, conn, svc, nodeStatus, pingResp, tried, attemptErr := c.tryConnectCandidates(sessionCtx, candidates, isAuto)
+		if attemptErr != nil {
+			c.mu.Lock()
+			c.sessionCancel = nil
+			c.mu.Unlock()
 			sessionCancel()
-			c.setDisconnectedStatus(StateReconnecting, rawAddr, fmt.Sprintf("dial %s: %v", rawAddr, err))
-			if !c.waitBackoff(loopCtx, backoff) {
-				return
-			}
-			backoff = min(backoff*2, c.maxBackoff)
-			continue
-		}
 
-		svc := pbv1.NewDaemonServiceClient(conn)
-		checkCtx, checkCancel := context.WithTimeout(sessionCtx, c.dialCheckTimeout)
-		nodeStatus, statusErr := svc.GetNodeStatus(checkCtx, &pbv1.GetNodeStatusRequest{})
-		var pingResp *pbv1.PingResponse
-		if statusErr != nil && status.Code(statusErr) == codes.Unimplemented {
-			pingResp, statusErr = svc.Ping(checkCtx, &pbv1.PingRequest{})
-		}
-		checkCancel()
-
-		if statusErr != nil {
-			_ = conn.Close()
-			sessionCancel()
 			if loopCtx.Err() != nil {
 				return
 			}
-			// If Reconnect() cancelled sessionCtx, retry immediately with reset backoff.
+			// If Reconnect() / UpdateConfig() cancelled sessionCtx, retry immediately with reset backoff.
 			if sessionCtx.Err() != nil {
 				backoff = c.initialBackoff
+				lastLoggedErrKey = ""
 				continue
 			}
-			c.setDisconnectedStatus(StateReconnecting, rawAddr, statusErr.Error())
+
+			errMsg := formatConnectError(isAuto, tried, attemptErr)
+			errKey := displayAddr + "|" + strings.Join(tried, ",") + "|" + attemptErr.Error()
+			if errKey != lastLoggedErrKey {
+				lastLoggedErrKey = errKey
+				mode := "explicit"
+				if isAuto {
+					mode = "auto"
+				}
+				c.logger.Warn("unable to connect to peerpolisd",
+					"mode", mode,
+					"tried", tried,
+					"error", attemptErr,
+				)
+			}
+
+			c.setDisconnectedStatus(StateReconnecting, displayAddr, errMsg)
 			if !c.waitBackoff(loopCtx, backoff) {
 				return
 			}
@@ -526,11 +575,24 @@ func (c *Client) lifecycleLoop(loopCtx context.Context) {
 
 		// Connected successfully.
 		backoff = c.initialBackoff
-		c.setConnectedStatus(conn, svc, rawAddr, nodeStatus, pingResp)
+		lastLoggedErrKey = ""
+		if isAuto {
+			c.mu.Lock()
+			c.lastAutoAddr = connectedAddr
+			c.mu.Unlock()
+		}
+		c.setConnectedStatus(conn, svc, connectedAddr, nodeStatus, pingResp)
+		snap := c.Status()
+		mode := "explicit"
+		if isAuto {
+			mode = "auto"
+		}
 		c.logger.Info("connected to peerpolisd",
-			"addr", rawAddr,
-			"version", c.Status().Version,
-			"stream_base_url", c.Status().StreamBaseURL,
+			"addr", connectedAddr,
+			"mode", mode,
+			"device", snap.DeviceName,
+			"version", snap.Version,
+			"stream_base_url", snap.StreamBaseURL,
 		)
 
 		watchErr := c.watchLoop(sessionCtx, svc)
@@ -551,13 +613,129 @@ func (c *Client) lifecycleLoop(loopCtx context.Context) {
 		}
 
 		if watchErr != nil && sessionCtx.Err() == nil {
-			c.setDisconnectedStatus(StateReconnecting, rawAddr, watchErr.Error())
+			c.logger.Warn("lost connection to peerpolisd", "addr", connectedAddr, "error", watchErr)
+			c.setDisconnectedStatus(StateReconnecting, connectedAddr, watchErr.Error())
 			if !c.waitBackoff(loopCtx, backoff) {
 				return
 			}
 			backoff = min(backoff*2, c.maxBackoff)
 		}
 	}
+}
+
+func (c *Client) resolveAttemptCandidates(configuredAddr, lastAutoAddr string) []string {
+	if configuredAddr != "" {
+		return []string{configuredAddr}
+	}
+
+	var (
+		out  []string
+		seen = make(map[string]struct{})
+	)
+	add := func(raw string) {
+		canon := canonicalizeEndpoint(raw)
+		if canon == "" {
+			return
+		}
+		if _, exists := seen[canon]; exists {
+			return
+		}
+		seen[canon] = struct{}{}
+		out = append(out, canon)
+	}
+
+	if c.discoverer != nil {
+		for _, cand := range c.discoverer() {
+			add(cand)
+		}
+	}
+	if lastAutoAddr != "" {
+		add(lastAutoAddr)
+	}
+	if len(out) == 0 {
+		add(config.DefaultDaemonGRPCAddr())
+	}
+	return out
+}
+
+func (c *Client) tryConnectCandidates(
+	ctx context.Context,
+	candidates []string,
+	isAuto bool,
+) (string, *grpc.ClientConn, pbv1.DaemonServiceClient, *pbv1.GetNodeStatusResponse, *pbv1.PingResponse, []string, error) {
+	probeTimeout := c.dialCheckTimeout
+	if isAuto && len(candidates) > 1 && probeTimeout > 1500*time.Millisecond {
+		probeTimeout = 1500 * time.Millisecond
+	}
+
+	var (
+		tried   []string
+		lastErr error
+	)
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return "", nil, nil, nil, nil, tried, ctx.Err()
+		}
+
+		// In multi-candidate auto mode, skip nonexistent Unix sockets without creating a gRPC channel.
+		if isAuto && len(candidates) > 1 {
+			if sockPath, isUnix := unixSocketPath(cand); isUnix {
+				if _, statErr := os.Stat(sockPath); statErr != nil {
+					lastErr = statErr
+					continue
+				}
+			}
+		}
+
+		tried = append(tried, cand)
+		conn, svc, nodeStatus, pingResp, err := c.dialAndCheck(ctx, cand, probeTimeout)
+		if err == nil {
+			return cand, conn, svc, nodeStatus, pingResp, tried, nil
+		}
+		lastErr = err
+	}
+
+	if lastErr == nil {
+		lastErr = ErrNotConnected
+	}
+	if len(tried) == 0 {
+		tried = candidates
+	}
+	return "", nil, nil, nil, nil, tried, lastErr
+}
+
+func (c *Client) dialAndCheck(
+	ctx context.Context,
+	rawAddr string,
+	timeout time.Duration,
+) (*grpc.ClientConn, pbv1.DaemonServiceClient, *pbv1.GetNodeStatusResponse, *pbv1.PingResponse, error) {
+	target := normalizeGRPCTarget(rawAddr)
+	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("dial %s: %w", rawAddr, err)
+	}
+
+	svc := pbv1.NewDaemonServiceClient(conn)
+	checkCtx, checkCancel := context.WithTimeout(ctx, timeout)
+	nodeStatus, statusErr := svc.GetNodeStatus(checkCtx, &pbv1.GetNodeStatusRequest{})
+	var pingResp *pbv1.PingResponse
+	if statusErr != nil && status.Code(statusErr) == codes.Unimplemented {
+		pingResp, statusErr = svc.Ping(checkCtx, &pbv1.PingRequest{})
+	}
+	checkCancel()
+
+	if statusErr != nil {
+		_ = conn.Close()
+		return nil, nil, nil, nil, statusErr
+	}
+	return conn, svc, nodeStatus, pingResp, nil
+}
+
+func formatConnectError(isAuto bool, tried []string, lastErr error) string {
+	if !isAuto || len(tried) <= 1 {
+		return lastErr.Error()
+	}
+	return fmt.Sprintf("no reachable peerpolisd found (tried %s): %v", strings.Join(tried, ", "), lastErr)
 }
 
 func (c *Client) watchLoop(ctx context.Context, svc pbv1.DaemonServiceClient) error {

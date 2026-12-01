@@ -115,9 +115,11 @@ type ClearCacheResponse struct {
 }
 
 // DaemonReconnectRequest is the optional payload for daemon.reconnect.
+// Omitting grpc_addr preserves the current configured address or Auto-Discovery mode;
+// explicitly passing grpc_addr="" switches to Auto-Discovery mode.
 type DaemonReconnectRequest struct {
-	GRPCAddr              string `json:"grpc_addr,omitempty"`
-	StreamBaseURLOverride string `json:"stream_base_url_override,omitempty"`
+	GRPCAddr              *string `json:"grpc_addr,omitempty"`
+	StreamBaseURLOverride *string `json:"stream_base_url_override,omitempty"`
 }
 
 // StreamResolveRequest is the payload for stream.resolve.
@@ -472,11 +474,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	}
 
 	grpcAddr := strings.TrimSpace(r.cfg.DaemonAddr)
-	if grpcAddr == "" {
-		grpcAddr = strings.TrimSpace(curSettings.Daemon.GRPCAddr)
+	if grpcAddr == "" && !r.cfg.OfflineMode && !r.cfg.DisableDaemon {
+		grpcAddr = config.EnvDaemonGRPCAddr()
 	}
 	if grpcAddr == "" {
-		grpcAddr = config.DefaultDaemonGRPCAddr()
+		grpcAddr = strings.TrimSpace(curSettings.Daemon.GRPCAddr)
 	}
 
 	daemonClient := daemon.NewClient(daemon.ClientOptions{
@@ -542,11 +544,16 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		StartedAtUnixMS: r.startedAt.UnixMilli(),
 	}
 
+	daemonAddrLog := grpcAddr
+	if daemonAddrLog == "" {
+		daemonAddrLog = "auto"
+	}
 	r.logger.Info("peerpolis music core started",
 		"version", res.Version,
 		"go_version", res.GoVersion,
 		"abi_version", res.ABIVersion,
 		"cache_dir", paths.CacheDir,
+		"daemon_addr", daemonAddrLog,
 		"offline_mode", r.cfg.OfflineMode,
 	)
 
@@ -960,6 +967,9 @@ func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata
 		if effectiveGRPCAddr == "" {
 			effectiveGRPCAddr = strings.TrimSpace(r.cfg.DaemonAddr)
 		}
+		if effectiveGRPCAddr == "" && !r.cfg.OfflineMode && !r.cfg.DisableDaemon {
+			effectiveGRPCAddr = config.EnvDaemonGRPCAddr()
+		}
 		daemonClient.UpdateConfig(effectiveGRPCAddr, updated.Daemon.StreamBaseURLOverride)
 	}
 	_ = r.Emit("settings.updated", updated)
@@ -981,7 +991,7 @@ func (r *Router) handleDaemonStatus(daemonClient *daemon.Client, reqJSON []byte)
 	return EncodeOK(daemonClient.Status())
 }
 
-func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *daemon.Client, store *config.SettingsStore, reqJSON []byte) []byte {
+func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *daemon.Client, _ *config.SettingsStore, reqJSON []byte) []byte {
 	if daemonClient == nil {
 		return EncodeError(errors.New("daemon client is not initialized"))
 	}
@@ -992,20 +1002,19 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 		}
 	}
 
-	addr := strings.TrimSpace(req.GRPCAddr)
-	override := strings.TrimSpace(req.StreamBaseURLOverride)
-	if store != nil {
-		cur := store.Get()
-		if addr == "" {
-			addr = cur.Daemon.GRPCAddr
-		}
-		if override == "" && !strings.Contains(string(reqJSON), "stream_base_url_override") {
-			override = cur.Daemon.StreamBaseURLOverride
-		}
+	var addrPtr *string
+	if req.GRPCAddr != nil {
+		trimmed := strings.TrimSpace(*req.GRPCAddr)
+		addrPtr = &trimmed
+	}
+	var overridePtr *string
+	if req.StreamBaseURLOverride != nil {
+		trimmed := strings.TrimSpace(*req.StreamBaseURLOverride)
+		overridePtr = &trimmed
 	}
 
 	daemonClient.Start(baseCtx)
-	st := daemonClient.Reconnect(addr, override)
+	st := daemonClient.ReconnectMode(addrPtr, overridePtr)
 	return EncodeOK(st)
 }
 

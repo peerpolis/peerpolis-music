@@ -133,7 +133,7 @@ void CoreBridge::fetchDaemonStatus() {
 
 void CoreBridge::reconnectDaemon(const QString& grpcAddr, const QString& streamBaseOverride) {
     QVariantMap params;
-    if (!grpcAddr.trimmed().isEmpty()) {
+    if (!grpcAddr.isNull()) {
         params.insert(QStringLiteral("grpc_addr"), grpcAddr.trimmed());
     }
     if (!streamBaseOverride.isNull()) {
@@ -248,6 +248,8 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
     const QString nextAddr = obj.value(QStringLiteral("grpc_addr")).toString();
     const QString nextVersion = obj.value(QStringLiteral("version")).toString();
     const QString nextPeerId = obj.value(QStringLiteral("node_peer_id")).toString();
+    const QString nextDeviceName = obj.value(QStringLiteral("device_name")).toString();
+    const QString nextStreamBaseUrl = obj.value(QStringLiteral("http_stream_base_url")).toString();
     const QString nextErr = obj.value(QStringLiteral("last_error")).toString();
     const int nextGroups = obj.value(QStringLiteral("group_count")).toInt(0);
     const int nextSwarms = obj.value(QStringLiteral("active_private_swarms")).toInt(0)
@@ -258,6 +260,8 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
         m_daemonAddr == nextAddr &&
         m_daemonVersion == nextVersion &&
         m_daemonNodePeerId == nextPeerId &&
+        m_daemonDeviceName == nextDeviceName &&
+        m_daemonStreamBaseUrl == nextStreamBaseUrl &&
         m_daemonError == nextErr &&
         m_daemonGroupCount == nextGroups &&
         m_daemonActiveSwarms == nextSwarms) {
@@ -269,6 +273,8 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
     m_daemonAddr = nextAddr;
     m_daemonVersion = nextVersion;
     m_daemonNodePeerId = nextPeerId;
+    m_daemonDeviceName = nextDeviceName;
+    m_daemonStreamBaseUrl = nextStreamBaseUrl;
     m_daemonError = nextErr;
     m_daemonGroupCount = nextGroups;
     m_daemonActiveSwarms = nextSwarms;

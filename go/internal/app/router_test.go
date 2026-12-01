@@ -876,3 +876,68 @@ func TestRouterMilestone3ExternalAddonsStreamResolveAndOpenCandidate(t *testing.
 		t.Fatalf("addons.torznab.remove failed: %s", string(raw))
 	}
 }
+
+func TestRouterEnvDaemonOverrideAndHermeticOfflineMode(t *testing.T) {
+	sockDir, err := os.MkdirTemp("", "pp-rtr-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	sockPath := filepath.Join(sockDir, "peerpolis.sock")
+	lis, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	gSrv := grpc.NewServer()
+	pbv1.RegisterDaemonServiceServer(gSrv, &mockRouterDaemon{})
+	go func() { _ = gSrv.Serve(lis) }()
+	defer gSrv.Stop()
+
+	t.Setenv("PEERPOLIS_GRPC_ADDR", "unix://"+sockPath)
+
+	// 1. OfflineMode without explicit DaemonAddr must remain hermetic and ignore PEERPOLIS_GRPC_ADDR.
+	offlineBase := t.TempDir()
+	offlineRouter := NewRouter(Config{
+		LogLevel:    "warn",
+		ConfigDir:   filepath.Join(offlineBase, "config"),
+		CacheDir:    filepath.Join(offlineBase, "cache"),
+		OfflineMode: true,
+	}, nil)
+	if _, err := offlineRouter.Start(context.Background()); err != nil {
+		t.Fatalf("offlineRouter.Start failed: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	rawOffline := offlineRouter.Call(context.Background(), "daemon.status", nil)
+	if strings.Contains(string(rawOffline), `"connected":true`) {
+		t.Fatalf("expected offline router to stay disconnected even when PEERPOLIS_GRPC_ADDR is set: %s", string(rawOffline))
+	}
+	offlineRouter.Stop()
+
+	// 2. Normal startup automatically picks up PEERPOLIS_GRPC_ADDR and connects.
+	onlineBase := t.TempDir()
+	router := NewRouter(Config{
+		LogLevel:    "warn",
+		ConfigDir:   filepath.Join(onlineBase, "config"),
+		CacheDir:    filepath.Join(onlineBase, "cache"),
+		OfflineMode: false,
+	}, nil)
+	if _, err := router.Start(context.Background()); err != nil {
+		t.Fatalf("router.Start failed: %v", err)
+	}
+	defer router.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	connected := false
+	for time.Now().Before(deadline) {
+		raw := router.Call(context.Background(), "daemon.status", nil)
+		if strings.Contains(string(raw), `"connected":true`) && strings.Contains(string(raw), "unix://"+sockPath) {
+			connected = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !connected {
+		t.Fatalf("router did not connect via PEERPOLIS_GRPC_ADDR: %s", string(router.Call(context.Background(), "daemon.status", nil)))
+	}
+}

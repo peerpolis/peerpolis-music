@@ -137,3 +137,21 @@ func TestDefaultDaemonGRPCAddr(t *testing.T) {
 		t.Fatalf("DefaultDaemonGRPCAddr() fallback = %q, want %q", fallback, DefaultDaemonTCPAddr)
 	}
 }
+
+func TestEnvDaemonGRPCAddr(t *testing.T) {
+	t.Setenv("PEERPOLIS_GRPC_ADDR", "")
+	t.Setenv("PEERPOLIS_DAEMON_ADDR", "")
+	if got := EnvDaemonGRPCAddr(); got != "" {
+		t.Fatalf("EnvDaemonGRPCAddr() = %q, want empty", got)
+	}
+
+	t.Setenv("PEERPOLIS_DAEMON_ADDR", "127.0.0.1:17422")
+	if got := EnvDaemonGRPCAddr(); got != "127.0.0.1:17422" {
+		t.Fatalf("EnvDaemonGRPCAddr() fallback = %q, want 127.0.0.1:17422", got)
+	}
+
+	t.Setenv("PEERPOLIS_GRPC_ADDR", "  unix:///tmp/pp-node-a/peerpolis.sock  ")
+	if got := EnvDaemonGRPCAddr(); got != "unix:///tmp/pp-node-a/peerpolis.sock" {
+		t.Fatalf("EnvDaemonGRPCAddr() primary = %q, want unix:///tmp/pp-node-a/peerpolis.sock", got)
+	}
+}

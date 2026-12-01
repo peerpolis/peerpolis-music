@@ -12,6 +12,7 @@ ScrollView {
     property string pendingClearReqId: ""
     property string statusMessage: ""
     property bool statusIsError: false
+    property bool reconnectAfterSave: false
 
     // Bound metadata provider fields
     property bool musicbrainzEnabled: true
@@ -93,9 +94,16 @@ ScrollView {
     }
 
     function saveAndReconnectDaemon() {
+        reconnectAfterSave = true
         saveSettings()
+    }
+
+    function triggerDaemonReconnect() {
         if (hasBridge && coreBridge.coreConnected) {
-            coreBridge.reconnectDaemon(daemonGrpcAddr, streamBaseUrlOverride)
+            coreBridge.callAsyncParams("daemon.reconnect", {
+                grpc_addr: daemonGrpcAddr.trim(),
+                stream_base_url_override: streamBaseUrlOverride.trim()
+            })
         }
     }
 
@@ -154,9 +162,16 @@ ScrollView {
             if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
             } else if (requestId === settingsView.pendingSaveReqId && method === "settings.update") {
+                var shouldReconnect = settingsView.reconnectAfterSave
+                settingsView.reconnectAfterSave = false
                 if (ok) {
                     settingsView.applySettingsData(data)
-                    settingsView.statusMessage = qsTr("Metadata provider settings saved.")
+                    if (shouldReconnect) {
+                        settingsView.statusMessage = qsTr("Daemon settings saved. Reconnecting...")
+                        settingsView.triggerDaemonReconnect()
+                    } else {
+                        settingsView.statusMessage = qsTr("Settings saved.")
+                    }
                     settingsView.statusIsError = false
                 } else {
                     settingsView.statusMessage = error
@@ -282,6 +297,25 @@ ScrollView {
                 }
 
                 Label {
+                    visible: settingsView.hasBridge && coreBridge.daemonConnected && coreBridge.daemonAddr.length > 0
+                    Layout.fillWidth: true
+                    text: {
+                        if (!settingsView.hasBridge) return ""
+                        var parts = [qsTr("Endpoint: %1").arg(coreBridge.daemonAddr)]
+                        if (coreBridge.daemonDeviceName.length > 0) {
+                            parts.push(qsTr("Device: %1").arg(coreBridge.daemonDeviceName))
+                        }
+                        if (coreBridge.daemonStreamBaseUrl.length > 0) {
+                            parts.push(qsTr("HTTP Stream: %1").arg(coreBridge.daemonStreamBaseUrl))
+                        }
+                        return parts.join("  •  ")
+                    }
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
                     visible: settingsView.hasBridge && coreBridge.daemonError.length > 0 && !coreBridge.daemonConnected
                     Layout.fillWidth: true
                     text: settingsView.hasBridge ? coreBridge.daemonError : ""
@@ -305,7 +339,7 @@ ScrollView {
                         Layout.fillWidth: true
                         text: settingsView.daemonGrpcAddr
                         onTextEdited: settingsView.daemonGrpcAddr = text
-                        placeholderText: qsTr("Auto (unix://$XDG_RUNTIME_DIR/peerpolis.sock or 127.0.0.1:17421)")
+                        placeholderText: qsTr("Auto (discovers running peerpolisd, XDG socket, or 127.0.0.1:17421)")
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -343,7 +377,7 @@ ScrollView {
                     Button {
                         id: reconnectBtn
                         text: qsTr("Reconnect Now")
-                        onClicked: if (settingsView.hasBridge) coreBridge.reconnectDaemon(settingsView.daemonGrpcAddr, settingsView.streamBaseUrlOverride)
+                        onClicked: settingsView.triggerDaemonReconnect()
                         background: Rectangle { radius: Theme.radiusPill; color: reconnectBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: reconnectBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }

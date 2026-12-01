@@ -355,3 +355,142 @@ func TestDaemonClientLoopbackTCPAndReconnectAfterRestart(t *testing.T) {
 		return mock.watchCount >= 2
 	})
 }
+
+func TestDaemonClientAutoDiscoveryFallbackAndFailover(t *testing.T) {
+	t.Parallel()
+
+	// Allocate and immediately close a TCP port to simulate an unreachable default TCP endpoint.
+	closedLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen temp tcp: %v", err)
+	}
+	closedTCPAddr := closedLis.Addr().String()
+	_ = closedLis.Close()
+
+	// Create a stale Unix socket file (bound then unlinked? No, closed while keeping file?
+	// Note: Go's net.UnixListener unlinks on Close unless SetUnlinkOnClose(false).)
+	sockDir, err := os.MkdirTemp("", "pp-auto-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	missingSock := filepath.Join(sockDir, "missing.sock")
+	staleSock := filepath.Join(sockDir, "stale.sock")
+	staleRawLis, err := net.Listen("unix", staleSock)
+	if err != nil {
+		t.Fatalf("listen stale unix: %v", err)
+	}
+	staleRawLis.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = staleRawLis.Close()
+
+	liveSockA := filepath.Join(sockDir, "node-a.sock")
+	mockA := &mockDaemonServer{
+		version:    "0.6.0-node-a",
+		streamBase: "http://127.0.0.1:17420",
+	}
+	gSrvA, _ := startMockGRPC(t, "unix", liveSockA, mockA)
+	defer gSrvA.Stop()
+
+	liveSockB := filepath.Join(sockDir, "node-b.sock")
+	mockB := &mockDaemonServer{
+		version:    "0.6.0-node-b",
+		streamBase: "http://127.0.0.1:17429",
+	}
+
+	var (
+		candMu     sync.RWMutex
+		candidates = []string{
+			"unix://" + missingSock,
+			closedTCPAddr,
+			"unix://" + staleSock,
+			"unix://" + liveSockA,
+		}
+	)
+
+	client := NewClient(ClientOptions{
+		GRPCAddr: "", // Auto-Discovery mode
+		Discoverer: func() []string {
+			candMu.RLock()
+			defer candMu.RUnlock()
+			return append([]string(nil), candidates...)
+		},
+		InitialBackoff:   25 * time.Millisecond,
+		MaxBackoff:       100 * time.Millisecond,
+		DialCheckTimeout: 500 * time.Millisecond,
+	})
+	client.Start(context.Background())
+	defer client.Close()
+
+	// Must skip missing socket, closed TCP port, and stale socket quickly and connect to liveSockA.
+	waitForCondition(t, 3*time.Second, "auto-discovery connection to node-a", func() bool {
+		return client.IsConnected() && client.Status().Version == "0.6.0-node-a"
+	})
+	if gotAddr := client.Status().GRPCAddr; gotAddr != "unix://"+liveSockA {
+		t.Fatalf("auto-discovered GRPCAddr = %q, want %q", gotAddr, "unix://"+liveSockA)
+	}
+
+	// Stop node-a and start node-b on a different socket; Auto-Discovery must fail over seamlessly.
+	gSrvA.Stop()
+	gSrvB, _ := startMockGRPC(t, "unix", liveSockB, mockB)
+	defer gSrvB.Stop()
+
+	candMu.Lock()
+	candidates = []string{
+		"unix://" + missingSock,
+		"unix://" + liveSockB,
+	}
+	candMu.Unlock()
+
+	waitForCondition(t, 3*time.Second, "auto-discovery failover to node-b", func() bool {
+		return client.IsConnected() && client.Status().Version == "0.6.0-node-b"
+	})
+	if gotAddr := client.Status().GRPCAddr; gotAddr != "unix://"+liveSockB {
+		t.Fatalf("failover GRPCAddr = %q, want %q", gotAddr, "unix://"+liveSockB)
+	}
+}
+
+func TestDaemonClientSwitchFromExplicitBackToAutoDiscovery(t *testing.T) {
+	t.Parallel()
+
+	sockDir, err := os.MkdirTemp("", "pp-sw-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	unreachableSock := filepath.Join(sockDir, "does-not-exist.sock")
+	liveSock := filepath.Join(sockDir, "live.sock")
+	mock := &mockDaemonServer{
+		version:    "0.6.0-auto",
+		streamBase: "http://127.0.0.1:17420",
+	}
+	gSrv, _ := startMockGRPC(t, "unix", liveSock, mock)
+	defer gSrv.Stop()
+
+	client := NewClient(ClientOptions{
+		GRPCAddr: "unix://" + unreachableSock, // Explicit broken address
+		Discoverer: func() []string {
+			return []string{"unix://" + liveSock}
+		},
+		InitialBackoff:   25 * time.Millisecond,
+		MaxBackoff:       100 * time.Millisecond,
+		DialCheckTimeout: 300 * time.Millisecond,
+	})
+	client.Start(context.Background())
+	defer client.Close()
+
+	// Explicit mode must NOT connect to liveSock while pinned to unreachableSock.
+	time.Sleep(100 * time.Millisecond)
+	if client.IsConnected() {
+		t.Fatal("expected explicit mode to stay disconnected while pinned to unreachable socket")
+	}
+
+	// Clearing address back to "" switches into Auto-Discovery mode and connects immediately.
+	empty := ""
+	client.ReconnectMode(&empty, nil)
+
+	waitForCondition(t, 3*time.Second, "switch back to auto-discovery", func() bool {
+		return client.IsConnected() && client.Status().GRPCAddr == "unix://"+liveSock
+	})
+}

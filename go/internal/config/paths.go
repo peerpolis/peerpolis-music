@@ -14,6 +14,18 @@ const (
 	DefaultStreamHTTPBaseURL = "http://127.0.0.1:17420"
 )
 
+// EnvDaemonGRPCAddr returns an explicit daemon gRPC address configured via
+// environment variables (PEERPOLIS_GRPC_ADDR, matching peerpolis-cli, or
+// PEERPOLIS_DAEMON_ADDR), or empty string if unset.
+func EnvDaemonGRPCAddr() string {
+	for _, key := range []string{"PEERPOLIS_GRPC_ADDR", "PEERPOLIS_DAEMON_ADDR"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // DefaultDaemonGRPCAddr returns the platform default peerpolisd gRPC endpoint:
 // unix://$XDG_RUNTIME_DIR/peerpolis.sock on Linux/macOS when XDG_RUNTIME_DIR is set,
 // otherwise loopback TCP 127.0.0.1:17421.

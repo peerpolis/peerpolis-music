@@ -21,6 +21,7 @@ type EventHandler func(eventType string, payload any)
 type ClientOptions struct {
 	GRPCAddr              string
 	StreamBaseURLOverride string
+	Discoverer            func() []string
 	InitialBackoff        time.Duration
 	MaxBackoff            time.Duration
 	DialCheckTimeout      time.Duration
