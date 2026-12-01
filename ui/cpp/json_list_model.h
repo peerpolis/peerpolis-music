@@ -35,7 +35,8 @@ public:
         DiscNumberRole,
         AvailabilityTierRole,
         ExplicitRole,
-        ItemsRole
+        ItemsRole,
+        TrackKeyRole
     };
     Q_ENUM(Roles)
 

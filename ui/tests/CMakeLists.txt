@@ -38,3 +38,23 @@ set_target_properties(test_json_list_model PROPERTIES
 )
 
 add_test(NAME json_list_model COMMAND test_json_list_model)
+
+qt_add_executable(test_audio_controller
+    test_audio_controller.cpp
+)
+
+target_compile_options(test_audio_controller PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_audio_controller PRIVATE
+    peerpolis_music_ui
+    Qt6::Test
+)
+
+set_target_properties(test_audio_controller PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME audio_controller COMMAND test_audio_controller)

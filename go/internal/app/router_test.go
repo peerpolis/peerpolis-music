@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,7 +17,12 @@ import (
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+	pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
+	"google.golang.org/grpc"
 )
 
 type capturedEvent struct {
@@ -28,10 +34,11 @@ func isolatedConfig(t *testing.T, endpoints metadata.Endpoints) Config {
 	t.Helper()
 	base := t.TempDir()
 	return Config{
-		LogLevel:  "debug",
-		ConfigDir: filepath.Join(base, "config"),
-		CacheDir:  filepath.Join(base, "cache"),
-		Endpoints: endpoints,
+		LogLevel:      "debug",
+		ConfigDir:     filepath.Join(base, "config"),
+		CacheDir:      filepath.Join(base, "cache"),
+		DisableDaemon: true,
+		Endpoints:     endpoints,
 	}
 }
 
@@ -396,5 +403,220 @@ func TestRouterMilestone1CatalogSettingsAndCacheEndToEnd(t *testing.T) {
 	}
 	if err := json.Unmarshal(rawClear, &clearEnv); err != nil || !clearEnv.OK || clearEnv.Data.Stats.MetadataEntries != 0 || clearEnv.Data.Stats.ArtworkFiles != 0 {
 		t.Fatalf("cache.clear unexpected: %s", string(rawClear))
+	}
+}
+
+type mockRouterDaemon struct {
+	pbv1.UnimplementedDaemonServiceServer
+}
+
+func (m *mockRouterDaemon) GetNodeStatus(context.Context, *pbv1.GetNodeStatusRequest) (*pbv1.GetNodeStatusResponse, error) {
+	return &pbv1.GetNodeStatusResponse{
+		Version:           "0.5.0-router-test",
+		UserId:            "user-router-1",
+		NodePeerId:        "12D3KooWRouter",
+		HttpStreamBaseUrl: "http://127.0.0.1:17420",
+		GroupCount:        2,
+	}, nil
+}
+
+func (m *mockRouterDaemon) ListGroups(context.Context, *pbv1.ListGroupsRequest) (*pbv1.ListGroupsResponse, error) {
+	return &pbv1.ListGroupsResponse{
+		Groups: []*pbv1.GroupSummary{
+			{GroupId: "grp-priv", Name: "Close Friends", Tier: pbv1.GroupTier_GROUP_TIER_PRIVATE, DefaultSwarmVisibility: pbv1.SwarmVisibility_SWARM_VISIBILITY_ISOLATED},
+			{GroupId: "grp-pub", Name: "Public", Tier: pbv1.GroupTier_GROUP_TIER_PUBLIC, DefaultSwarmVisibility: pbv1.SwarmVisibility_SWARM_VISIBILITY_PUBLIC_OPEN},
+		},
+	}, nil
+}
+
+func (m *mockRouterDaemon) Search(_ context.Context, _ *pbv1.SearchRequest) (*pbv1.SearchResponse, error) {
+	return &pbv1.SearchResponse{
+		Hits: []*pbv1.SearchHit{
+			{
+				GroupId:         "grp-priv",
+				GroupName:       "Close Friends",
+				InfoHashV2Hex:   "ih-priv-1",
+				PiecesRootHex:   "pr-priv-1",
+				FileName:        "01 - One More Time.flac",
+				MimeType:        "audio/flac",
+				SizeBytes:       34000000,
+				SwarmVisibility: pbv1.SwarmVisibility_SWARM_VISIBILITY_ISOLATED,
+				StreamUrl:       "http://127.0.0.1:17420/stream/grp-priv/pr-priv-1",
+				Tags: map[string]string{
+					"artist":      "Daft Punk",
+					"album":       "Discovery",
+					"title":       "One More Time",
+					"duration_ms": "320000",
+				},
+			},
+		},
+	}, nil
+}
+
+func (m *mockRouterDaemon) GetSwarmHealth(_ context.Context, req *pbv1.GetSwarmStatusRequest) (*pbv1.GetSwarmStatusResponse, error) {
+	return &pbv1.GetSwarmStatusResponse{
+		Status: &pbv1.SwarmStatus{
+			GroupId:          req.GetGroupId(),
+			InfoHashV2Hex:    req.GetInfoHashV2Hex(),
+			SwarmVisibility:  pbv1.SwarmVisibility_SWARM_VISIBILITY_ISOLATED,
+			ConnectedSeeders: 3,
+			ActivePeers:      4,
+		},
+	}, nil
+}
+
+func (m *mockRouterDaemon) WatchEvents(_ *pbv1.WatchEventsRequest, stream grpc.ServerStreamingServer[pbv1.WatchEvent]) error {
+	<-stream.Context().Done()
+	return stream.Context().Err()
+}
+
+func TestRouterMilestone2DaemonStreamResolveAndLibraryCommands(t *testing.T) {
+	t.Parallel()
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gSrv := grpc.NewServer()
+	pbv1.RegisterDaemonServiceServer(gSrv, &mockRouterDaemon{})
+	go func() { _ = gSrv.Serve(lis) }()
+	defer gSrv.Stop()
+
+	base := t.TempDir()
+	router := NewRouter(Config{
+		LogLevel:    "warn",
+		ConfigDir:   filepath.Join(base, "config"),
+		CacheDir:    filepath.Join(base, "cache"),
+		OfflineMode: true,
+		DaemonAddr:  lis.Addr().String(),
+	}, nil)
+
+	if _, err := router.Start(context.Background()); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer router.Stop()
+
+	// Wait until daemon.status reports connected.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		raw := router.Call(context.Background(), "daemon.status", nil)
+		var stEnv struct {
+			OK   bool                `json:"ok"`
+			Data daemon.DaemonStatus `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &stEnv); err == nil && stEnv.OK && stEnv.Data.Connected {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	rawStatus := router.Call(context.Background(), "daemon.status", nil)
+	var stEnv struct {
+		OK   bool                `json:"ok"`
+		Data daemon.DaemonStatus `json:"data"`
+	}
+	if err := json.Unmarshal(rawStatus, &stEnv); err != nil || !stEnv.OK || !stEnv.Data.Connected || stEnv.Data.Version != "0.5.0-router-test" {
+		t.Fatalf("daemon.status unexpected: %s", string(rawStatus))
+	}
+
+	// stream.resolve resolves candidate via peerpolisd.
+	rawResolve := router.Call(context.Background(), "stream.resolve", []byte(`{"track":{"recording_mbid":"rec-1","title":"One More Time","artist_name":"Daft Punk","album_title":"Discovery","duration_ms":320000}}`))
+	var resEnv struct {
+		OK   bool                    `json:"ok"`
+		Data resolvers.ResolveResult `json:"data"`
+	}
+	if err := json.Unmarshal(rawResolve, &resEnv); err != nil || !resEnv.OK || resEnv.Data.Best == nil || resEnv.Data.Best.StreamURL != "http://127.0.0.1:17420/stream/grp-priv/pr-priv-1" {
+		t.Fatalf("stream.resolve unexpected: %s", string(rawResolve))
+	}
+
+	// daemon.reconnect returns ok immediately.
+	rawReconn := router.Call(context.Background(), "daemon.reconnect", []byte(`{}`))
+	var reconnEnv Envelope
+	if err := json.Unmarshal(rawReconn, &reconnEnv); err != nil || !reconnEnv.OK {
+		t.Fatalf("daemon.reconnect unexpected: %s", string(rawReconn))
+	}
+
+	// library.liked.toggle + library.liked.list
+	rawLike := router.Call(context.Background(), "library.liked.toggle", []byte(`{"recording_mbid":"rec-1","title":"One More Time","artist_name":"Daft Punk","duration_ms":320000}`))
+	var likeEnv struct {
+		OK   bool                `json:"ok"`
+		Data ToggleLikedResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rawLike, &likeEnv); err != nil || !likeEnv.OK || !likeEnv.Data.Liked {
+		t.Fatalf("library.liked.toggle unexpected: %s", string(rawLike))
+	}
+
+	rawLikedList := router.Call(context.Background(), "library.liked.list", []byte(`{}`))
+	var likedListEnv struct {
+		OK   bool              `json:"ok"`
+		Data LikedListResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rawLikedList, &likedListEnv); err != nil || !likedListEnv.OK || len(likedListEnv.Data.Tracks) != 1 {
+		t.Fatalf("library.liked.list unexpected: %s", string(rawLikedList))
+	}
+
+	// library.playlists.* full lifecycle
+	rawCreate := router.Call(context.Background(), "library.playlists.create", []byte(`{"name":"Favorites","description":"Best tracks"}`))
+	var plEnv struct {
+		OK   bool                    `json:"ok"`
+		Data library.PlaylistSummary `json:"data"`
+	}
+	if err := json.Unmarshal(rawCreate, &plEnv); err != nil || !plEnv.OK || plEnv.Data.ID == "" {
+		t.Fatalf("library.playlists.create unexpected: %s", string(rawCreate))
+	}
+	plID := plEnv.Data.ID
+
+	if raw := router.Call(context.Background(), "library.playlists.rename", []byte(`{"playlist_id":"`+plID+`","name":"Top FLAC"}`)); !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("library.playlists.rename failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.playlists.addTrack", []byte(`{"playlist_id":"`+plID+`","track":{"recording_mbid":"rec-1","title":"One More Time","artist_name":"Daft Punk","duration_ms":320000}}`)); !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("library.playlists.addTrack 1 failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.playlists.addTrack", []byte(`{"playlist_id":"`+plID+`","track":{"recording_mbid":"rec-2","title":"Aerodynamic","artist_name":"Daft Punk","duration_ms":212000}}`)); !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("library.playlists.addTrack 2 failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.playlists.reorder", []byte(`{"playlist_id":"`+plID+`","from_index":1,"to_index":0}`)); !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("library.playlists.reorder failed: %s", string(raw))
+	}
+	rawTracks := router.Call(context.Background(), "library.playlists.tracks", []byte(`{"playlist_id":"`+plID+`"}`))
+	var tracksEnv struct {
+		OK   bool                   `json:"ok"`
+		Data PlaylistTracksResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rawTracks, &tracksEnv); err != nil || !tracksEnv.OK || len(tracksEnv.Data.Tracks) != 2 || tracksEnv.Data.Tracks[0].Title != "Aerodynamic" {
+		t.Fatalf("library.playlists.tracks unexpected: %s", string(rawTracks))
+	}
+	rawExport := router.Call(context.Background(), "library.playlists.export", []byte(`{"playlist_id":"`+plID+`","format":"m3u"}`))
+	if !strings.Contains(string(rawExport), "#EXTM3U") {
+		t.Fatalf("library.playlists.export unexpected: %s", string(rawExport))
+	}
+	if raw := router.Call(context.Background(), "library.playlists.removeTrack", []byte(`{"playlist_id":"`+plID+`","position":0}`)); !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("library.playlists.removeTrack failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.playlists.list", nil); !strings.Contains(string(raw), `"Top FLAC"`) {
+		t.Fatalf("library.playlists.list unexpected: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.playlists.delete", []byte(`{"playlist_id":"`+plID+`"}`)); !strings.Contains(string(raw), `"deleted":true`) {
+		t.Fatalf("library.playlists.delete failed: %s", string(raw))
+	}
+
+	// Saved albums, followed artists, play history
+	if raw := router.Call(context.Background(), "library.savedAlbums.toggle", []byte(`{"release_group_mbid":"rg-1","title":"Discovery","artist_name":"Daft Punk"}`)); !strings.Contains(string(raw), `"saved":true`) {
+		t.Fatalf("library.savedAlbums.toggle failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.savedAlbums.list", nil); !strings.Contains(string(raw), `"Discovery"`) {
+		t.Fatalf("library.savedAlbums.list failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.followedArtists.toggle", []byte(`{"mbid":"art-1","name":"Daft Punk"}`)); !strings.Contains(string(raw), `"followed":true`) {
+		t.Fatalf("library.followedArtists.toggle failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.followedArtists.list", nil); !strings.Contains(string(raw), `"Daft Punk"`) {
+		t.Fatalf("library.followedArtists.list failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.history.record", []byte(`{"recording_mbid":"rec-1","title":"One More Time","artist_name":"Daft Punk","source_group_id":"grp-priv","swarm_visibility":"ISOLATED"}`)); !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("library.history.record failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "library.history.list", []byte(`{"limit":10}`)); !strings.Contains(string(raw), `"One More Time"`) {
+		t.Fatalf("library.history.list failed: %s", string(raw))
 	}
 }

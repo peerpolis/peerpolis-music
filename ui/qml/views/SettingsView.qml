@@ -26,6 +26,15 @@ ScrollView {
     property string lastFMApiKey: ""
     property bool deezerEnabled: false
 
+    // Bound daemon & playback settings
+    property string daemonGrpcAddr: ""
+    property string streamBaseUrlOverride: ""
+    property string qualityProfile: "lossless"
+    property string selectedAudioDeviceId: ""
+
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
+
     // Cache stats
     property int metadataEntries: 0
     property int expiredEntries: 0
@@ -38,15 +47,16 @@ ScrollView {
     clip: true
 
     function loadAll() {
-        if (!coreBridge || !coreBridge.coreConnected) {
+        if (!hasBridge || !coreBridge.coreConnected) {
             return
         }
         pendingSettingsReqId = coreBridge.callAsyncParams("settings.get", {})
         pendingStatsReqId = coreBridge.callAsyncParams("cache.stats", {})
+        coreBridge.fetchDaemonStatus()
     }
 
     function saveSettings() {
-        if (!coreBridge || !coreBridge.coreConnected) {
+        if (!hasBridge || !coreBridge.coreConnected) {
             return
         }
         statusMessage = qsTr("Saving settings...")
@@ -64,12 +74,27 @@ ScrollView {
                 lastfm_enabled: lastFMEnabled,
                 lastfm_api_key: lastFMApiKey,
                 deezer_enabled: deezerEnabled
+            },
+            daemon: {
+                grpc_addr: daemonGrpcAddr,
+                stream_base_url_override: streamBaseUrlOverride
+            },
+            playback: {
+                quality_profile: qualityProfile,
+                audio_output_device_id: selectedAudioDeviceId
             }
         })
     }
 
+    function saveAndReconnectDaemon() {
+        saveSettings()
+        if (hasBridge && coreBridge.coreConnected) {
+            coreBridge.reconnectDaemon(daemonGrpcAddr, streamBaseUrlOverride)
+        }
+    }
+
     function clearCache(targetMode) {
-        if (!coreBridge || !coreBridge.coreConnected) {
+        if (!hasBridge || !coreBridge.coreConnected) {
             return
         }
         statusMessage = qsTr("Clearing cache...")
@@ -78,19 +103,29 @@ ScrollView {
     }
 
     function applySettingsData(data) {
-        if (!data || !data.metadata) return
-        var m = data.metadata
-        musicbrainzEnabled = m.musicbrainz_enabled !== undefined ? m.musicbrainz_enabled : true
-        coverArtArchiveEnabled = m.coverartarchive_enabled !== undefined ? m.coverartarchive_enabled : true
-        listenbrainzEnabled = m.listenbrainz_enabled !== undefined ? m.listenbrainz_enabled : true
-        lrclibEnabled = m.lrclib_enabled !== undefined ? m.lrclib_enabled : true
-        theAudioDBEnabled = !!m.theaudiodb_enabled
-        theAudioDBApiKey = m.theaudiodb_api_key ? m.theaudiodb_api_key : ""
-        fanartTVEnabled = !!m.fanarttv_enabled
-        fanartTVApiKey = m.fanarttv_api_key ? m.fanarttv_api_key : ""
-        lastFMEnabled = !!m.lastfm_enabled
-        lastFMApiKey = m.lastfm_api_key ? m.lastfm_api_key : ""
-        deezerEnabled = !!m.deezer_enabled
+        if (!data) return
+        if (data.metadata) {
+            var m = data.metadata
+            musicbrainzEnabled = m.musicbrainz_enabled !== undefined ? m.musicbrainz_enabled : true
+            coverArtArchiveEnabled = m.coverartarchive_enabled !== undefined ? m.coverartarchive_enabled : true
+            listenbrainzEnabled = m.listenbrainz_enabled !== undefined ? m.listenbrainz_enabled : true
+            lrclibEnabled = m.lrclib_enabled !== undefined ? m.lrclib_enabled : true
+            theAudioDBEnabled = !!m.theaudiodb_enabled
+            theAudioDBApiKey = m.theaudiodb_api_key ? m.theaudiodb_api_key : ""
+            fanartTVEnabled = !!m.fanarttv_enabled
+            fanartTVApiKey = m.fanarttv_api_key ? m.fanarttv_api_key : ""
+            lastFMEnabled = !!m.lastfm_enabled
+            lastFMApiKey = m.lastfm_api_key ? m.lastfm_api_key : ""
+            deezerEnabled = !!m.deezer_enabled
+        }
+        if (data.daemon) {
+            daemonGrpcAddr = data.daemon.grpc_addr ? data.daemon.grpc_addr : ""
+            streamBaseUrlOverride = data.daemon.stream_base_url_override ? data.daemon.stream_base_url_override : ""
+        }
+        if (data.playback) {
+            qualityProfile = data.playback.quality_profile ? data.playback.quality_profile : "lossless"
+            selectedAudioDeviceId = data.playback.audio_output_device_id ? data.playback.audio_output_device_id : ""
+        }
     }
 
     function applyCacheStats(stats) {
@@ -184,6 +219,218 @@ ScrollView {
                 text: settingsView.statusMessage
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSm
+            }
+        }
+
+        // PeerPolis Daemon (peerpolisd) Connection Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: daemonCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: daemonCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("PeerPolis Daemon (peerpolisd)")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        implicitHeight: 24
+                        implicitWidth: daemonBadgeLbl.implicitWidth + 16
+                        radius: Theme.radiusPill
+                        color: (settingsView.hasBridge && coreBridge.daemonConnected)
+                            ? Theme.tintColor(Theme.accent, 0.22)
+                            : Theme.bgSurface
+                        border.color: (settingsView.hasBridge && coreBridge.daemonConnected) ? Theme.accent : Theme.borderSubtle
+
+                        Label {
+                            id: daemonBadgeLbl
+                            anchors.centerIn: parent
+                            text: (settingsView.hasBridge && coreBridge.daemonConnected)
+                                ? qsTr("Connected (%1)").arg(coreBridge.daemonVersion.length > 0 ? coreBridge.daemonVersion : "v1")
+                                : (settingsView.hasBridge ? coreBridge.daemonState.toUpperCase() : "OFFLINE")
+                            color: Theme.textPrimary
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                    }
+                }
+
+                Label {
+                    visible: settingsView.hasBridge && coreBridge.daemonError.length > 0 && !coreBridge.daemonConnected
+                    Layout.fillWidth: true
+                    text: settingsView.hasBridge ? coreBridge.daemonError : ""
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    Label {
+                        Layout.preferredWidth: 180
+                        text: qsTr("gRPC Socket / TCP Address:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: settingsView.daemonGrpcAddr
+                        onTextEdited: settingsView.daemonGrpcAddr = text
+                        placeholderText: qsTr("Auto (unix://$XDG_RUNTIME_DIR/peerpolis.sock or 127.0.0.1:17421)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    Label {
+                        Layout.preferredWidth: 180
+                        text: qsTr("HTTP Stream Proxy Override:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: settingsView.streamBaseUrlOverride
+                        onTextEdited: settingsView.streamBaseUrlOverride = text
+                        placeholderText: qsTr("Optional (e.g. http://127.0.0.1:17420)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: reconnectBtn
+                        text: qsTr("Reconnect Now")
+                        onClicked: if (settingsView.hasBridge) coreBridge.reconnectDaemon(settingsView.daemonGrpcAddr, settingsView.streamBaseUrlOverride)
+                        background: Rectangle { radius: Theme.radiusPill; color: reconnectBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: reconnectBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        id: saveDaemonBtn
+                        text: qsTr("Save & Connect")
+                        onClicked: settingsView.saveAndReconnectDaemon()
+                        background: Rectangle { radius: Theme.radiusPill; color: saveDaemonBtn.hovered ? Theme.accentHover : Theme.accent }
+                        contentItem: Label { text: saveDaemonBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+            }
+        }
+
+        // Playback & Audio Output Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: playbackCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: playbackCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    text: qsTr("Playback & Audio Output")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    Label {
+                        Layout.preferredWidth: 180
+                        text: qsTr("Audio Quality Profile:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        id: qualityCombo
+                        Layout.fillWidth: true
+                        model: [
+                            { key: "lossless", label: qsTr("Lossless First (FLAC / WAV)") },
+                            { key: "balanced", label: qsTr("Balanced (Opus / MP3 320k)") },
+                            { key: "fastest", label: qsTr("Fastest Start (Highest Seeds)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: settingsView.qualityProfile === "balanced" ? 1 : (settingsView.qualityProfile === "fastest" ? 2 : 0)
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                settingsView.qualityProfile = model[idx].key
+                                settingsView.saveSettings()
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    Label {
+                        Layout.preferredWidth: 180
+                        text: qsTr("Audio Output Device:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        id: deviceCombo
+                        Layout.fillWidth: true
+                        model: settingsView.hasCtrl ? audioController.audioDevices : []
+                        textRole: "description"
+                        onActivated: function(idx) {
+                            if (settingsView.hasCtrl && idx >= 0 && idx < audioController.audioDevices.length) {
+                                var dev = audioController.audioDevices[idx]
+                                settingsView.selectedAudioDeviceId = dev.id
+                                audioController.selectAudioDevice(dev.id)
+                                settingsView.saveSettings()
+                            }
+                        }
+                    }
+                }
             }
         }
 

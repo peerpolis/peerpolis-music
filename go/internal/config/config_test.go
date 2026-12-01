@@ -77,6 +77,11 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	next.Metadata.TheAudioDBAPIKey = "  key-123  "
 	next.Metadata.DeezerEnabled = true
 	next.Metadata.ListenBrainzEnabled = false
+	next.Daemon.GRPCAddr = "  127.0.0.1:17421  "
+	next.Daemon.StreamBaseURLOverride = " http://127.0.0.1:17420/ "
+	next.Playback.QualityProfile = "BALANCED"
+	next.Playback.AudioOutputDeviceID = " alsa_output.pci "
+	next.Playback.Volume = 1.5
 
 	updated, err := store.Update(next)
 	if err != nil {
@@ -84,6 +89,12 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	}
 	if updated.Metadata.TheAudioDBAPIKey != "key-123" {
 		t.Fatalf("expected trimmed API key, got %q", updated.Metadata.TheAudioDBAPIKey)
+	}
+	if updated.Daemon.GRPCAddr != "127.0.0.1:17421" || updated.Daemon.StreamBaseURLOverride != "http://127.0.0.1:17420" {
+		t.Fatalf("expected normalized daemon settings, got %+v", updated.Daemon)
+	}
+	if updated.Playback.QualityProfile != "balanced" || updated.Playback.Volume != 1.0 {
+		t.Fatalf("expected normalized playback settings, got %+v", updated.Playback)
 	}
 
 	reloadedStore, err := NewSettingsStore(settingsPath)
@@ -93,5 +104,23 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	reloaded := reloadedStore.Get()
 	if !reloaded.Metadata.TheAudioDBEnabled || reloaded.Metadata.TheAudioDBAPIKey != "key-123" || !reloaded.Metadata.DeezerEnabled || reloaded.Metadata.ListenBrainzEnabled {
 		t.Fatalf("persisted settings mismatch: %+v", reloaded.Metadata)
+	}
+	if reloaded.Daemon.GRPCAddr != "127.0.0.1:17421" || reloaded.Playback.QualityProfile != "balanced" {
+		t.Fatalf("persisted daemon/playback mismatch: daemon=%+v playback=%+v", reloaded.Daemon, reloaded.Playback)
+	}
+}
+
+func TestDefaultDaemonGRPCAddr(t *testing.T) {
+	rtDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+	got := DefaultDaemonGRPCAddr()
+	want := "unix://" + filepath.Join(rtDir, "peerpolis.sock")
+	if got != want {
+		t.Fatalf("DefaultDaemonGRPCAddr() = %q, want %q", got, want)
+	}
+
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	if fallback := DefaultDaemonGRPCAddr(); fallback != DefaultDaemonTCPAddr {
+		t.Fatalf("DefaultDaemonGRPCAddr() fallback = %q, want %q", fallback, DefaultDaemonTCPAddr)
 	}
 }

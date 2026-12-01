@@ -15,15 +15,16 @@ import (
 
 // AggregatorOptions configures a MetadataAggregator instance.
 type AggregatorOptions struct {
-	Version       string
-	Endpoints     Endpoints
-	Settings      config.MetadataSettings
-	Cache         *library.MetadataCache
-	Artwork       *ArtworkCache
-	HTTPClient    *RateLimitedHTTPClient
-	LocalFallback LocalCatalogFallback
-	OfflineMode   bool
-	Logger        *slog.Logger
+	Version               string
+	Endpoints             Endpoints
+	Settings              config.MetadataSettings
+	Cache                 *library.MetadataCache
+	Artwork               *ArtworkCache
+	HTTPClient            *RateLimitedHTTPClient
+	LocalFallback         LocalCatalogFallback
+	AvailabilityAnnotator AvailabilityAnnotator
+	OfflineMode           bool
+	Logger                *slog.Logger
 }
 
 // ClearCacheResult reports how many metadata rows and artwork files were removed.
@@ -39,15 +40,16 @@ type MetadataAggregator struct {
 	settings config.MetadataSettings
 	offline  bool
 
-	logger        *slog.Logger
-	cache         *library.MetadataCache
-	artwork       *ArtworkCache
-	http          *RateLimitedHTTPClient
-	mb            *MusicBrainzClient
-	lb            *ListenBrainzClient
-	lrc           *LRCLIBClient
-	enrichers     *EnricherSuite
-	localFallback LocalCatalogFallback
+	logger                *slog.Logger
+	cache                 *library.MetadataCache
+	artwork               *ArtworkCache
+	http                  *RateLimitedHTTPClient
+	mb                    *MusicBrainzClient
+	lb                    *ListenBrainzClient
+	lrc                   *LRCLIBClient
+	enrichers             *EnricherSuite
+	localFallback         LocalCatalogFallback
+	availabilityAnnotator AvailabilityAnnotator
 }
 
 // NewAggregator creates a MetadataAggregator wired to the given cache, artwork dir, and endpoints.
@@ -67,17 +69,18 @@ func NewAggregator(opts AggregatorOptions) *MetadataAggregator {
 	}
 
 	return &MetadataAggregator{
-		settings:      opts.Settings,
-		offline:       opts.OfflineMode,
-		logger:        logger,
-		cache:         opts.Cache,
-		artwork:       opts.Artwork,
-		http:          httpClient,
-		mb:            NewMusicBrainzClient(endpoints.MusicBrainz, endpoints.CoverArtArchive, httpClient, opts.Cache),
-		lb:            NewListenBrainzClient(endpoints.ListenBrainz, httpClient, opts.Cache),
-		lrc:           NewLRCLIBClient(endpoints.LRCLIB, httpClient, opts.Cache),
-		enrichers:     NewEnricherSuite(endpoints, httpClient, opts.Cache),
-		localFallback: fb,
+		settings:              opts.Settings,
+		offline:               opts.OfflineMode,
+		logger:                logger,
+		cache:                 opts.Cache,
+		artwork:               opts.Artwork,
+		http:                  httpClient,
+		mb:                    NewMusicBrainzClient(endpoints.MusicBrainz, endpoints.CoverArtArchive, httpClient, opts.Cache),
+		lb:                    NewListenBrainzClient(endpoints.ListenBrainz, httpClient, opts.Cache),
+		lrc:                   NewLRCLIBClient(endpoints.LRCLIB, httpClient, opts.Cache),
+		enrichers:             NewEnricherSuite(endpoints, httpClient, opts.Cache),
+		localFallback:         fb,
+		availabilityAnnotator: opts.AvailabilityAnnotator,
 	}
 }
 
@@ -104,6 +107,28 @@ func (a *MetadataAggregator) SetLocalFallback(fb LocalCatalogFallback) {
 		return
 	}
 	a.localFallback = fb
+}
+
+// SetAvailabilityAnnotator attaches a PeerPolis availability annotator for TrackMeta pills.
+func (a *MetadataAggregator) SetAvailabilityAnnotator(ann AvailabilityAnnotator) {
+	a.mu.Lock()
+	a.availabilityAnnotator = ann
+	a.mu.Unlock()
+}
+
+func (a *MetadataAggregator) annotateAvailability(ctx context.Context, tracks []TrackMeta) {
+	if len(tracks) == 0 {
+		return
+	}
+	a.mu.RLock()
+	ann := a.availabilityAnnotator
+	a.mu.RUnlock()
+	if ann == nil {
+		return
+	}
+	annCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	ann.AnnotateTracks(annCtx, tracks)
 }
 
 func (a *MetadataAggregator) getLocalFallback() LocalCatalogFallback {
@@ -198,11 +223,21 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 
 	settings := a.Settings()
 
-	// Always include PeerPolis local tag fallback hook (no-op in M1, wired to peerpolisd in M2).
+	wantArtists := normFilter == "all" || normFilter == "artists"
+	wantAlbums := normFilter == "all" || normFilter == "albums"
+	wantTracks := normFilter == "all" || normFilter == "tracks"
+
+	// Always include PeerPolis local tag fallback (synthesizes virtual entities for private/unreleased content).
 	if localRes, err := a.getLocalFallback().SearchLocal(ctx, q, limit); err == nil {
-		res.Artists = append(res.Artists, localRes.Artists...)
-		res.Albums = append(res.Albums, localRes.Albums...)
-		res.Tracks = append(res.Tracks, localRes.Tracks...)
+		if wantArtists {
+			res.Artists = append(res.Artists, localRes.Artists...)
+		}
+		if wantAlbums {
+			res.Albums = append(res.Albums, localRes.Albums...)
+		}
+		if wantTracks {
+			res.Tracks = append(res.Tracks, localRes.Tracks...)
+		}
 	}
 
 	if a.isOffline() {
@@ -211,10 +246,6 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 		res.TopResult = computeTopResult(q, res)
 		return res, nil
 	}
-
-	wantArtists := normFilter == "all" || normFilter == "artists"
-	wantAlbums := normFilter == "all" || normFilter == "albums"
-	wantTracks := normFilter == "all" || normFilter == "tracks"
 
 	// Optional Deezer quick-search runs concurrently to enrich artist portraits without blocking MB.
 	var (
@@ -305,6 +336,8 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 	if settings.CoverArtArchiveEnabled && a.artwork != nil && len(res.Albums) > 0 {
 		a.populateAlbumCovers(ctx, res.Albums, min(6, len(res.Albums)), 250)
 	}
+
+	a.annotateAvailability(ctx, res.Tracks)
 
 	res.TopResult = computeTopResult(q, res)
 	return res, nil
@@ -446,6 +479,8 @@ func (a *MetadataAggregator) GetArtist(ctx context.Context, mbid string) (*Artis
 		}
 	}
 
+	a.annotateAvailability(ctx, artist.PopularTracks)
+
 	return artist, nil
 }
 
@@ -513,6 +548,8 @@ func (a *MetadataAggregator) GetAlbum(ctx context.Context, mbid string) (*AlbumM
 			}
 		}
 	}
+
+	a.annotateAvailability(ctx, album.Tracks)
 
 	return album, nil
 }
@@ -795,19 +832,37 @@ func mergeUniqueAlbums(base, extra []AlbumMeta) []AlbumMeta {
 
 func mergeUniqueTracks(base, extra []TrackMeta) []TrackMeta {
 	out := make([]TrackMeta, 0, len(base)+len(extra))
-	seen := make(map[string]struct{}, len(base)+len(extra))
+	idxByKey := make(map[string]int, len(base)+len(extra))
 	for _, list := range [][]TrackMeta{base, extra} {
 		for _, tr := range list {
 			key := strings.ToLower(strings.TrimSpace(tr.RecordingMBID))
 			if key == "" {
 				key = "track:" + strings.ToLower(strings.TrimSpace(tr.ArtistName+"|"+tr.Title))
 			}
-			if _, dup := seen[key]; dup {
+			if idx, dup := idxByKey[key]; dup {
+				if availRank(tr.AvailabilityTier) > availRank(out[idx].AvailabilityTier) {
+					out[idx].AvailabilityTier = tr.AvailabilityTier
+				}
 				continue
 			}
-			seen[key] = struct{}{}
+			idxByKey[key] = len(out)
 			out = append(out, tr)
 		}
 	}
 	return out
+}
+
+func availRank(tier string) int {
+	switch tier {
+	case AvailabilityLocal:
+		return 4
+	case AvailabilityPrivateGroup:
+		return 3
+	case AvailabilityPublicGroup:
+		return 2
+	case AvailabilityExternal:
+		return 1
+	default:
+		return 0
+	}
 }

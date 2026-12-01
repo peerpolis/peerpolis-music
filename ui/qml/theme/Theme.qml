@@ -26,6 +26,11 @@ QtObject {
     readonly property color tierExternal: "#E3B341"
     readonly property color tierUnknown: "#404040"
 
+    // Swarm visibility badge colors (ISOLATED / HYBRID_RECIPROCAL / PUBLIC_OPEN)
+    readonly property color visibilityIsolated: "#58A6FF"
+    readonly property color visibilityHybrid: "#E3B341"
+    readonly property color visibilityPublic: "#A371F7"
+
     // Spacing & radii
     readonly property int spaceXs: 4
     readonly property int spaceSm: 8
@@ -69,6 +74,38 @@ QtObject {
         case "public_group": return qsTr("Public")
         case "external": return qsTr("Addon")
         default: return qsTr("Catalog")
+        }
+    }
+
+    function visibilityColor(vis) {
+        switch (vis) {
+        case "ISOLATED":
+        case "SWARM_VISIBILITY_ISOLATED":
+            return visibilityIsolated
+        case "HYBRID_RECIPROCAL":
+        case "SWARM_VISIBILITY_HYBRID_RECIPROCAL":
+            return visibilityHybrid
+        case "PUBLIC_OPEN":
+        case "SWARM_VISIBILITY_PUBLIC_OPEN":
+            return visibilityPublic
+        default:
+            return tierUnknown
+        }
+    }
+
+    function visibilityLabel(vis) {
+        switch (vis) {
+        case "ISOLATED":
+        case "SWARM_VISIBILITY_ISOLATED":
+            return "ISOLATED"
+        case "HYBRID_RECIPROCAL":
+        case "SWARM_VISIBILITY_HYBRID_RECIPROCAL":
+            return "HYBRID_RECIPROCAL"
+        case "PUBLIC_OPEN":
+        case "SWARM_VISIBILITY_PUBLIC_OPEN":
+            return "PUBLIC_OPEN"
+        default:
+            return ""
         }
     }
 

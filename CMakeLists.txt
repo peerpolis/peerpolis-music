@@ -46,6 +46,8 @@ set_target_properties(musiccore PROPERTIES
 qt_add_library(peerpolis_music_ui STATIC
     ui/cpp/core_bridge.h
     ui/cpp/core_bridge.cpp
+    ui/cpp/audio_controller.h
+    ui/cpp/audio_controller.cpp
 )
 
 set_source_files_properties(ui/qml/theme/Theme.qml PROPERTIES
@@ -67,10 +69,15 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/Sidebar.qml
         ui/qml/components/MediaCard.qml
         ui/qml/components/TrackRow.qml
+        ui/qml/components/VisibilityBadge.qml
+        ui/qml/components/PlayerBar.qml
+        ui/qml/components/QueuePanel.qml
+        ui/qml/components/LyricsPanel.qml
         ui/qml/views/HomeView.qml
         ui/qml/views/SearchView.qml
         ui/qml/views/ArtistView.qml
         ui/qml/views/AlbumView.qml
+        ui/qml/views/LibraryView.qml
         ui/qml/views/SettingsView.qml
 )
 

@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 )
 
 const (
@@ -29,11 +31,13 @@ type EventEmitter func(eventType string, payloadJSON string)
 
 // Config holds startup configuration passed from the host UI via MusicCoreStart.
 type Config struct {
-	LogLevel    string             `json:"log_level,omitempty"`
-	ConfigDir   string             `json:"config_dir,omitempty"`
-	CacheDir    string             `json:"cache_dir,omitempty"`
-	OfflineMode bool               `json:"offline_mode,omitempty"`
-	Endpoints   metadata.Endpoints `json:"endpoints,omitempty"`
+	LogLevel      string             `json:"log_level,omitempty"`
+	ConfigDir     string             `json:"config_dir,omitempty"`
+	CacheDir      string             `json:"cache_dir,omitempty"`
+	OfflineMode   bool               `json:"offline_mode,omitempty"`
+	DaemonAddr    string             `json:"daemon_addr,omitempty"`
+	DisableDaemon bool               `json:"disable_daemon,omitempty"`
+	Endpoints     metadata.Endpoints `json:"endpoints,omitempty"`
 }
 
 // Envelope is the canonical JSON response wrapper across the C-ABI boundary.
@@ -106,6 +110,150 @@ type ClearCacheResponse struct {
 	Stats   metadata.CacheStatsSummary `json:"stats"`
 }
 
+// DaemonReconnectRequest is the optional payload for daemon.reconnect.
+type DaemonReconnectRequest struct {
+	GRPCAddr              string `json:"grpc_addr,omitempty"`
+	StreamBaseURLOverride string `json:"stream_base_url_override,omitempty"`
+}
+
+// StreamResolveRequest is the payload for stream.resolve.
+type StreamResolveRequest struct {
+	Track   metadata.TrackMeta       `json:"track"`
+	Options resolvers.ResolveOptions `json:"options,omitempty"`
+	// Flattened track fields accepted for ergonomic callers.
+	RecordingMBID string `json:"recording_mbid,omitempty"`
+	Title         string `json:"title,omitempty"`
+	ArtistName    string `json:"artist_name,omitempty"`
+	AlbumTitle    string `json:"album_title,omitempty"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+}
+
+func (r StreamResolveRequest) resolvedTrack() metadata.TrackMeta {
+	tr := r.Track
+	if tr.RecordingMBID == "" {
+		tr.RecordingMBID = r.RecordingMBID
+	}
+	if tr.Title == "" {
+		tr.Title = r.Title
+	}
+	if tr.ArtistName == "" {
+		tr.ArtistName = r.ArtistName
+	}
+	if tr.AlbumTitle == "" {
+		tr.AlbumTitle = r.AlbumTitle
+	}
+	if tr.DurationMS == 0 {
+		tr.DurationMS = r.DurationMS
+	}
+	return tr
+}
+
+type LikedListRequest struct {
+	Query  string `json:"query,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+
+type LikedListResponse struct {
+	Tracks    []library.LikedSong `json:"tracks"`
+	LikedKeys []string            `json:"liked_keys"`
+}
+
+type ToggleLikedResponse struct {
+	Liked    bool   `json:"liked"`
+	TrackKey string `json:"track_key"`
+}
+
+type PlaylistsListResponse struct {
+	Playlists []library.PlaylistSummary `json:"playlists"`
+}
+
+type PlaylistCreateRequest struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type PlaylistRenameRequest struct {
+	PlaylistID  string `json:"playlist_id"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+func (r PlaylistRenameRequest) resolvedID() string {
+	if s := strings.TrimSpace(r.PlaylistID); s != "" {
+		return s
+	}
+	return strings.TrimSpace(r.ID)
+}
+
+type PlaylistIDRequest struct {
+	PlaylistID string `json:"playlist_id"`
+	ID         string `json:"id,omitempty"`
+}
+
+func (r PlaylistIDRequest) resolvedID() string {
+	if s := strings.TrimSpace(r.PlaylistID); s != "" {
+		return s
+	}
+	return strings.TrimSpace(r.ID)
+}
+
+type PlaylistTracksResponse struct {
+	Playlist library.PlaylistSummary `json:"playlist"`
+	Tracks   []library.PlaylistTrack `json:"tracks"`
+}
+
+type PlaylistAddTrackRequest struct {
+	PlaylistID string               `json:"playlist_id"`
+	Track      library.LibraryTrack `json:"track"`
+}
+
+type PlaylistRemoveTrackRequest struct {
+	PlaylistID string `json:"playlist_id"`
+	EntryID    int64  `json:"entry_id,omitempty"`
+	Position   int    `json:"position"`
+	HasPos     *int   `json:"index,omitempty"`
+}
+
+type PlaylistReorderRequest struct {
+	PlaylistID string `json:"playlist_id"`
+	FromIndex  int    `json:"from_index"`
+	ToIndex    int    `json:"to_index"`
+}
+
+type PlaylistExportRequest struct {
+	PlaylistID string `json:"playlist_id"`
+	Format     string `json:"format,omitempty"` // "m3u" or "json"
+}
+
+type SavedAlbumsListResponse struct {
+	Albums []library.SavedAlbum `json:"albums"`
+}
+
+type ToggleSavedAlbumResponse struct {
+	Saved    bool   `json:"saved"`
+	AlbumKey string `json:"album_key"`
+}
+
+type FollowedArtistsListResponse struct {
+	Artists []library.FollowedArtist `json:"artists"`
+}
+
+type ToggleFollowedArtistResponse struct {
+	Followed  bool   `json:"followed"`
+	ArtistKey string `json:"artist_key"`
+}
+
+type HistoryListRequest struct {
+	Limit       int   `json:"limit,omitempty"`
+	Deduplicate *bool `json:"deduplicate,omitempty"`
+}
+
+type HistoryListResponse struct {
+	Entries []library.PlayHistoryEntry `json:"entries"`
+}
+
 // Router dispatches JSON commands from the C-ABI and manages push event emission.
 type Router struct {
 	mu        sync.RWMutex
@@ -120,6 +268,9 @@ type Router struct {
 	paths         config.Paths
 	settingsStore *config.SettingsStore
 	db            *library.DB
+	libraryStore  *library.LibraryStore
+	daemonClient  *daemon.Client
+	resolver      *resolvers.StreamResolver
 	aggregator    *metadata.MetadataAggregator
 
 	searchMu           sync.Mutex
@@ -196,17 +347,41 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	}
 
 	metaCache := library.NewMetadataCache(db)
+	libStore := library.NewLibraryStore(db)
+	curSettings := settingsStore.Get()
+
+	grpcAddr := strings.TrimSpace(r.cfg.DaemonAddr)
+	if grpcAddr == "" {
+		grpcAddr = strings.TrimSpace(curSettings.Daemon.GRPCAddr)
+	}
+	if grpcAddr == "" {
+		grpcAddr = config.DefaultDaemonGRPCAddr()
+	}
+
+	daemonClient := daemon.NewClient(daemon.ClientOptions{
+		GRPCAddr:              grpcAddr,
+		StreamBaseURLOverride: curSettings.Daemon.StreamBaseURLOverride,
+		Logger:                r.logger,
+		OnEvent: func(eventType string, payload any) {
+			_ = r.Emit(eventType, payload)
+		},
+	})
+	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
+	localFallback := metadata.NewPeerPolisLocalFallback(daemonClient)
+
 	httpClient := metadata.NewRateLimitedHTTPClient(AppVersion, nil)
 	artworkCache := metadata.NewArtworkCache(paths.ArtworkDir, httpClient)
 	aggregator := metadata.NewAggregator(metadata.AggregatorOptions{
-		Version:     AppVersion,
-		Endpoints:   r.cfg.Endpoints,
-		Settings:    settingsStore.Get().Metadata,
-		Cache:       metaCache,
-		Artwork:     artworkCache,
-		HTTPClient:  httpClient,
-		OfflineMode: r.cfg.OfflineMode,
-		Logger:      r.logger,
+		Version:               AppVersion,
+		Endpoints:             r.cfg.Endpoints,
+		Settings:              curSettings.Metadata,
+		Cache:                 metaCache,
+		Artwork:               artworkCache,
+		HTTPClient:            httpClient,
+		LocalFallback:         localFallback,
+		AvailabilityAnnotator: streamResolver,
+		OfflineMode:           r.cfg.OfflineMode,
+		Logger:                r.logger,
 	})
 
 	r.ctx = rootCtx
@@ -214,9 +389,19 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.paths = paths
 	r.settingsStore = settingsStore
 	r.db = db
+	r.libraryStore = libStore
+	r.daemonClient = daemonClient
+	r.resolver = streamResolver
 	r.aggregator = aggregator
 	r.startedAt = time.Now().UTC()
 	r.started = true
+
+	// Launch non-blocking background daemon connection unless explicitly disabled
+	// or running in hermetic offline_mode with no explicit daemon address.
+	shouldAutoConnect := !r.cfg.DisableDaemon && (!r.cfg.OfflineMode || strings.TrimSpace(r.cfg.DaemonAddr) != "" || strings.TrimSpace(curSettings.Daemon.GRPCAddr) != "")
+	if shouldAutoConnect {
+		daemonClient.Start(rootCtx)
+	}
 
 	res := StartResult{
 		App:             AppName,
@@ -249,18 +434,27 @@ func (r *Router) Stop() {
 	r.mu.Lock()
 	cancel := r.cancel
 	db := r.db
+	daemonClient := r.daemonClient
 	wasStarted := r.started
 	r.started = false
 	r.cancel = nil
 	r.ctx = nil
 	r.emitter = nil
 	r.db = nil
+	r.libraryStore = nil
+	r.daemonClient = nil
+	r.resolver = nil
 	r.aggregator = nil
 	r.settingsStore = nil
 	r.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	if daemonClient != nil {
+		if err := daemonClient.Close(); err != nil {
+			r.logger.Warn("close daemon client", "error", err)
+		}
 	}
 	if db != nil {
 		if err := db.Close(); err != nil {
@@ -317,6 +511,9 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	baseCtx := r.ctx
 	agg := r.aggregator
 	store := r.settingsStore
+	libStore := r.libraryStore
+	daemonClient := r.daemonClient
+	resolver := r.resolver
 	r.mu.RUnlock()
 
 	if !started {
@@ -332,6 +529,12 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		return r.handlePing(callCtx, reqJSON, startedAt)
 	case "core.version":
 		return r.handleVersion(callCtx, reqJSON)
+	case "daemon.status":
+		return r.handleDaemonStatus(daemonClient, reqJSON)
+	case "daemon.reconnect":
+		return r.handleDaemonReconnect(baseCtx, daemonClient, store, reqJSON)
+	case "stream.resolve":
+		return r.handleStreamResolve(callCtx, resolver, reqJSON)
 	case "catalog.home":
 		return r.handleCatalogHome(callCtx, agg, reqJSON)
 	case "catalog.search":
@@ -342,10 +545,44 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		return r.handleCatalogAlbum(callCtx, agg, reqJSON)
 	case "catalog.lyrics":
 		return r.handleCatalogLyrics(callCtx, agg, reqJSON)
+	case "library.liked.list":
+		return r.handleLibraryLikedList(callCtx, libStore, reqJSON)
+	case "library.liked.toggle":
+		return r.handleLibraryLikedToggle(callCtx, libStore, reqJSON)
+	case "library.playlists.list":
+		return r.handleLibraryPlaylistsList(callCtx, libStore, reqJSON)
+	case "library.playlists.create":
+		return r.handleLibraryPlaylistsCreate(callCtx, libStore, reqJSON)
+	case "library.playlists.rename":
+		return r.handleLibraryPlaylistsRename(callCtx, libStore, reqJSON)
+	case "library.playlists.delete":
+		return r.handleLibraryPlaylistsDelete(callCtx, libStore, reqJSON)
+	case "library.playlists.tracks":
+		return r.handleLibraryPlaylistsTracks(callCtx, libStore, reqJSON)
+	case "library.playlists.addTrack":
+		return r.handleLibraryPlaylistsAddTrack(callCtx, libStore, reqJSON)
+	case "library.playlists.removeTrack":
+		return r.handleLibraryPlaylistsRemoveTrack(callCtx, libStore, reqJSON)
+	case "library.playlists.reorder":
+		return r.handleLibraryPlaylistsReorder(callCtx, libStore, reqJSON)
+	case "library.playlists.export":
+		return r.handleLibraryPlaylistsExport(callCtx, libStore, reqJSON)
+	case "library.savedAlbums.list":
+		return r.handleLibrarySavedAlbumsList(callCtx, libStore, reqJSON)
+	case "library.savedAlbums.toggle":
+		return r.handleLibrarySavedAlbumsToggle(callCtx, libStore, reqJSON)
+	case "library.followedArtists.list":
+		return r.handleLibraryFollowedArtistsList(callCtx, libStore, reqJSON)
+	case "library.followedArtists.toggle":
+		return r.handleLibraryFollowedArtistsToggle(callCtx, libStore, reqJSON)
+	case "library.history.record":
+		return r.handleLibraryHistoryRecord(callCtx, libStore, reqJSON)
+	case "library.history.list":
+		return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
 	case "settings.get":
 		return r.handleSettingsGet(store, reqJSON)
 	case "settings.update":
-		return r.handleSettingsUpdate(store, agg, reqJSON)
+		return r.handleSettingsUpdate(store, agg, daemonClient, resolver, reqJSON)
 	case "cache.stats":
 		return r.handleCacheStats(callCtx, agg, reqJSON)
 	case "cache.clear":
@@ -529,7 +766,7 @@ func (r *Router) handleSettingsGet(store *config.SettingsStore, reqJSON []byte) 
 	return EncodeOK(store.Get())
 }
 
-func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata.MetadataAggregator, reqJSON []byte) []byte {
+func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata.MetadataAggregator, daemonClient *daemon.Client, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
 	if store == nil {
 		return EncodeError(errors.New("settings store is not initialized"))
 	}
@@ -551,8 +788,363 @@ func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata
 	if agg != nil {
 		agg.UpdateSettings(updated.Metadata)
 	}
+	if resolver != nil {
+		resolver.SetDefaultQuality(updated.Playback.QualityProfile)
+	}
+	if daemonClient != nil {
+		daemonClient.UpdateConfig(updated.Daemon.GRPCAddr, updated.Daemon.StreamBaseURLOverride)
+	}
 	_ = r.Emit("settings.updated", updated)
 	return EncodeOK(updated)
+}
+
+func (r *Router) handleDaemonStatus(daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "daemon.status"); err != nil {
+		return EncodeError(err)
+	}
+	if daemonClient == nil {
+		return EncodeOK(daemon.DaemonStatus{
+			State:           daemon.StateDisconnected,
+			Connected:       false,
+			GRPCAddr:        config.DefaultDaemonGRPCAddr(),
+			UpdatedAtUnixMS: time.Now().UTC().UnixMilli(),
+		})
+	}
+	return EncodeOK(daemonClient.Status())
+}
+
+func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *daemon.Client, store *config.SettingsStore, reqJSON []byte) []byte {
+	if daemonClient == nil {
+		return EncodeError(errors.New("daemon client is not initialized"))
+	}
+	var req DaemonReconnectRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid daemon.reconnect request: %w", err))
+		}
+	}
+
+	addr := strings.TrimSpace(req.GRPCAddr)
+	override := strings.TrimSpace(req.StreamBaseURLOverride)
+	if store != nil {
+		cur := store.Get()
+		if addr == "" {
+			addr = cur.Daemon.GRPCAddr
+		}
+		if override == "" && !strings.Contains(string(reqJSON), "stream_base_url_override") {
+			override = cur.Daemon.StreamBaseURLOverride
+		}
+	}
+
+	daemonClient.Start(baseCtx)
+	st := daemonClient.Reconnect(addr, override)
+	return EncodeOK(st)
+}
+
+func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
+	if resolver == nil {
+		return EncodeError(errors.New("stream resolver is not initialized"))
+	}
+	var req StreamResolveRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid stream.resolve request: %w", err))
+		}
+	}
+	track := req.resolvedTrack()
+	if strings.TrimSpace(track.Title) == "" && strings.TrimSpace(track.RecordingMBID) == "" {
+		return EncodeError(errors.New("stream.resolve requires track title or recording_mbid"))
+	}
+
+	res, err := resolver.Resolve(ctx, track, req.Options)
+	if err != nil {
+		return EncodeError(fmt.Errorf("stream.resolve: %w", err))
+	}
+	return EncodeOK(res)
+}
+
+func (r *Router) handleLibraryLikedList(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req LikedListRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid library.liked.list request: %w", err))
+		}
+	}
+	tracks, err := libStore.ListLikedSongs(ctx, req.Query, req.Limit, req.Offset)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.liked.list: %w", err))
+	}
+	keys, err := libStore.LikedTrackKeys(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.liked.list keys: %w", err))
+	}
+	return EncodeOK(LikedListResponse{Tracks: tracks, LikedKeys: keys})
+}
+
+func (r *Router) handleLibraryLikedToggle(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var track library.LibraryTrack
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &track); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.liked.toggle request: %w", err))
+	}
+	liked, key, err := libStore.ToggleLikedSong(ctx, track)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.liked.toggle: %w", err))
+	}
+	resp := ToggleLikedResponse{Liked: liked, TrackKey: key}
+	_ = r.Emit("library.updated", map[string]any{"section": "liked", "track_key": key, "liked": liked})
+	return EncodeOK(resp)
+}
+
+func (r *Router) handleLibraryPlaylistsList(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "library.playlists.list"); err != nil {
+		return EncodeError(err)
+	}
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	playlists, err := libStore.ListPlaylists(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.list: %w", err))
+	}
+	return EncodeOK(PlaylistsListResponse{Playlists: playlists})
+}
+
+func (r *Router) handleLibraryPlaylistsCreate(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistCreateRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.create request: %w", err))
+	}
+	pl, err := libStore.CreatePlaylist(ctx, req.Name, req.Description)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.create: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": pl.ID})
+	return EncodeOK(pl)
+}
+
+func (r *Router) handleLibraryPlaylistsRename(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistRenameRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.rename request: %w", err))
+	}
+	pl, err := libStore.RenamePlaylist(ctx, req.resolvedID(), req.Name, req.Description)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.rename: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": pl.ID})
+	return EncodeOK(pl)
+}
+
+func (r *Router) handleLibraryPlaylistsDelete(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistIDRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.delete request: %w", err))
+	}
+	id := req.resolvedID()
+	if err := libStore.DeletePlaylist(ctx, id); err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.delete: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": id, "deleted": true})
+	return EncodeOK(map[string]any{"deleted": true, "playlist_id": id})
+}
+
+func (r *Router) handleLibraryPlaylistsTracks(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistIDRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.tracks request: %w", err))
+	}
+	id := req.resolvedID()
+	pl, err := libStore.GetPlaylist(ctx, id)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.tracks: %w", err))
+	}
+	tracks, err := libStore.GetPlaylistTracks(ctx, id)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.tracks: %w", err))
+	}
+	return EncodeOK(PlaylistTracksResponse{Playlist: pl, Tracks: tracks})
+}
+
+func (r *Router) handleLibraryPlaylistsAddTrack(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistAddTrackRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.addTrack request: %w", err))
+	}
+	pt, err := libStore.AddTrackToPlaylist(ctx, req.PlaylistID, req.Track)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.addTrack: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": req.PlaylistID})
+	return EncodeOK(pt)
+}
+
+func (r *Router) handleLibraryPlaylistsRemoveTrack(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistRemoveTrackRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.removeTrack request: %w", err))
+	}
+	pos := req.Position
+	if req.HasPos != nil {
+		pos = *req.HasPos
+	}
+	tracks, err := libStore.RemoveTrackFromPlaylist(ctx, req.PlaylistID, req.EntryID, pos)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.removeTrack: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": req.PlaylistID})
+	return EncodeOK(map[string]any{"removed": true, "playlist_id": req.PlaylistID, "tracks": tracks})
+}
+
+func (r *Router) handleLibraryPlaylistsReorder(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistReorderRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.reorder request: %w", err))
+	}
+	tracks, err := libStore.ReorderPlaylistTrack(ctx, req.PlaylistID, req.FromIndex, req.ToIndex)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.reorder: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": req.PlaylistID})
+	return EncodeOK(map[string]any{"playlist_id": req.PlaylistID, "tracks": tracks})
+}
+
+func (r *Router) handleLibraryPlaylistsExport(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req PlaylistExportRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.playlists.export request: %w", err))
+	}
+	exp, err := libStore.ExportPlaylist(ctx, req.PlaylistID, req.Format)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.playlists.export: %w", err))
+	}
+	return EncodeOK(exp)
+}
+
+func (r *Router) handleLibrarySavedAlbumsList(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "library.savedAlbums.list"); err != nil {
+		return EncodeError(err)
+	}
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	albums, err := libStore.ListSavedAlbums(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.savedAlbums.list: %w", err))
+	}
+	return EncodeOK(SavedAlbumsListResponse{Albums: albums})
+}
+
+func (r *Router) handleLibrarySavedAlbumsToggle(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var album library.SavedAlbum
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &album); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.savedAlbums.toggle request: %w", err))
+	}
+	saved, key, err := libStore.ToggleSavedAlbum(ctx, album)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.savedAlbums.toggle: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "albums", "album_key": key, "saved": saved})
+	return EncodeOK(ToggleSavedAlbumResponse{Saved: saved, AlbumKey: key})
+}
+
+func (r *Router) handleLibraryFollowedArtistsList(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "library.followedArtists.list"); err != nil {
+		return EncodeError(err)
+	}
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	artists, err := libStore.ListFollowedArtists(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.followedArtists.list: %w", err))
+	}
+	return EncodeOK(FollowedArtistsListResponse{Artists: artists})
+}
+
+func (r *Router) handleLibraryFollowedArtistsToggle(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var artist library.FollowedArtist
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &artist); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.followedArtists.toggle request: %w", err))
+	}
+	followed, key, err := libStore.ToggleFollowedArtist(ctx, artist)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.followedArtists.toggle: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "artists", "artist_key": key, "followed": followed})
+	return EncodeOK(ToggleFollowedArtistResponse{Followed: followed, ArtistKey: key})
+}
+
+func (r *Router) handleLibraryHistoryRecord(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var entry library.PlayHistoryEntry
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &entry); err != nil {
+		return EncodeError(fmt.Errorf("invalid library.history.record request: %w", err))
+	}
+	recorded, err := libStore.RecordPlay(ctx, entry)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.history.record: %w", err))
+	}
+	_ = r.Emit("library.updated", map[string]any{"section": "history", "track_key": recorded.TrackKey})
+	return EncodeOK(recorded)
+}
+
+func (r *Router) handleLibraryHistoryList(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req HistoryListRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid library.history.list request: %w", err))
+		}
+	}
+	dedup := true
+	if req.Deduplicate != nil {
+		dedup = *req.Deduplicate
+	}
+	entries, err := libStore.ListPlayHistory(ctx, req.Limit, dedup)
+	if err != nil {
+		return EncodeError(fmt.Errorf("library.history.list: %w", err))
+	}
+	return EncodeOK(HistoryListResponse{Entries: entries})
 }
 
 func (r *Router) handleCacheStats(ctx context.Context, agg *metadata.MetadataAggregator, reqJSON []byte) []byte {

@@ -13,9 +13,24 @@ ScrollView {
     property string pendingRequestId: ""
     property var topResult: null
     property string accentHex: "#1DB954"
+    property var likedKeys: ({})
 
     signal openArtist(string mbid)
     signal openAlbum(string mbid)
+    signal playTrack(var track)
+    signal toggleLikeTrack(var track)
+    signal playNextTrack(var track)
+    signal addToQueueTrack(var track)
+    signal addToPlaylistRequested(var track)
+
+    function isTrackLiked(item) {
+        if (!item || !likedKeys) return false
+        var key = item.recording_mbid ? item.recording_mbid : (item.track_key ? item.track_key : "")
+        if (key.length > 0 && likedKeys[key] === true) return true
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return likedKeys["track:" + a + "|" + t] === true
+    }
 
     contentWidth: availableWidth
     clip: true
@@ -352,6 +367,7 @@ ScrollView {
 
                     delegate: TrackRow {
                         required property int index
+                        required property var item
                         required property string title
                         required property string artistName
                         required property string artistMbid
@@ -366,18 +382,18 @@ ScrollView {
                         trackNumber: index + 1
                         showCover: true
                         showAlbum: searchView.activeFilter === "tracks"
-                        onClicked: {
-                            if (albumMbid.length > 0) {
-                                searchView.openAlbum(albumMbid)
-                            } else if (artistMbid.length > 0) {
-                                searchView.openArtist(artistMbid)
-                            }
-                        }
+                        isLiked: searchView.isTrackLiked(item)
+                        onClicked: searchView.playTrack(item)
+                        onPlayRequested: searchView.playTrack(item)
                         onArtistClicked: {
                             if (artistMbid.length > 0) {
                                 searchView.openArtist(artistMbid)
                             }
                         }
+                        onLikeToggled: searchView.toggleLikeTrack(item)
+                        onPlayNextRequested: searchView.playNextTrack(item)
+                        onAddToQueueRequested: searchView.addToQueueTrack(item)
+                        onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
                     }
                 }
             }

@@ -1,3 +1,4 @@
+#include "audio_controller.h"
 #include "core_bridge.h"
 
 #include <QJsonDocument>
@@ -162,9 +163,12 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     QVERIFY(tmp.isValid());
 
     CoreBridge bridge;
+    AudioController audioController;
+    audioController.attachCoreBridge(&bridge);
     QVERIFY(bridge.start(makeOfflineConfigJson(tmp)));
     bridge.fetchVersion();
     bridge.ping(true);
+    bridge.fetchDaemonStatus();
 
     QQmlApplicationEngine engine;
     QList<QQmlError> warnings;
@@ -173,6 +177,7 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     });
 
     engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), &bridge);
+    engine.rootContext()->setContextProperty(QStringLiteral("audioController"), &audioController);
     engine.loadFromModule(QStringLiteral("PeerPolis.Music"), QStringLiteral("Main"));
 
     QCoreApplication::processEvents();
@@ -201,23 +206,33 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Library")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Settings")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "goBack"));
-    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Album"));
+    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Library"));
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "goForward"));
     QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Settings"));
 
-    // Verify standalone instantiation of each Milestone 1 QML view with zero warnings
+    // Verify standalone instantiation of all Milestone 1 & 2 QML views/components with zero warnings
     const QStringList views = {
         QStringLiteral("HomeView"),
         QStringLiteral("SearchView"),
         QStringLiteral("ArtistView"),
         QStringLiteral("AlbumView"),
+        QStringLiteral("LibraryView"),
         QStringLiteral("SettingsView"),
+        QStringLiteral("PlayerBar"),
+        QStringLiteral("QueuePanel"),
+        QStringLiteral("LyricsPanel"),
+        QStringLiteral("VisibilityBadge"),
     };
     for (const QString& viewName : views) {
         QQmlComponent comp(&engine);

@@ -20,9 +20,48 @@ ScrollView {
     property int trackCount: 0
     property double totalDurationMs: 0
     property url coverUrl: ""
+    property string coverThumbPath: ""
     property string accentHex: "#1DB954"
+    property var likedKeys: ({})
+    property bool isSaved: false
 
     signal openArtist(string mbid)
+    signal playTrackList(var tracks, int startIndex, bool shuffle)
+    signal toggleLikeTrack(var track)
+    signal playNextTrack(var track)
+    signal addToQueueTrack(var track)
+    signal addToPlaylistRequested(var track)
+
+    function isTrackLiked(item) {
+        if (!item || !likedKeys) return false
+        var key = item.recording_mbid ? item.recording_mbid : (item.track_key ? item.track_key : "")
+        if (key.length > 0 && likedKeys[key] === true) return true
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return likedKeys["track:" + a + "|" + t] === true
+    }
+
+    function tracksList() {
+        var list = []
+        for (var i = 0; i < tracklistModel.count; ++i) {
+            list.push(tracklistModel.get(i))
+        }
+        return list
+    }
+
+    function toggleSaveAlbum() {
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || albumMbid.length === 0) return
+        coreBridge.callAsyncParams("library.savedAlbums.toggle", {
+            release_group_mbid: albumMbid,
+            title: albumTitle,
+            artist_mbid: artistMbid,
+            artist_name: artistName,
+            release_type: releaseType,
+            release_date: releaseDate,
+            cover_thumb_path: coverThumbPath,
+            accent_hex: accentHex
+        })
+    }
 
     contentWidth: availableWidth
     clip: true
@@ -44,6 +83,10 @@ ScrollView {
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "library.savedAlbums.toggle" && ok && data && data.album_key === albumView.albumMbid) {
+                albumView.isSaved = !!data.saved
+                return
+            }
             if (requestId !== albumView.pendingRequestId || method !== "catalog.album") {
                 return
             }
@@ -66,6 +109,7 @@ ScrollView {
             var coverPath = data && data.cover_full_path
                 ? data.cover_full_path
                 : (data && data.cover_thumb_path ? data.cover_thumb_path : "")
+            albumView.coverThumbPath = coverPath
             albumView.coverUrl = coverPath.length > 0 ? coreBridge.toFileUrl(coverPath) : ""
 
             tracklistModel.setItems(data && data.tracks ? data.tracks : [])
@@ -200,6 +244,70 @@ ScrollView {
                         color: Theme.textMuted
                         font.pixelSize: Theme.fontXs
                     }
+
+                    RowLayout {
+                        visible: albumView.albumTitle.length > 0
+                        spacing: Theme.spaceSm
+                        Layout.topMargin: Theme.spaceXs
+
+                        Button {
+                            id: playAlbumBtn
+                            enabled: tracklistModel.count > 0
+                            text: qsTr("▶ Play")
+                            onClicked: albumView.playTrackList(albumView.tracksList(), 0, false)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: playAlbumBtn.enabled ? (playAlbumBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
+                            }
+                            contentItem: Label {
+                                text: playAlbumBtn.text
+                                color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                font.bold: true
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                        }
+
+                        Button {
+                            id: shuffleAlbumBtn
+                            enabled: tracklistModel.count > 0
+                            text: qsTr("⇄ Shuffle")
+                            onClicked: albumView.playTrackList(albumView.tracksList(), 0, true)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: shuffleAlbumBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                                border.color: Theme.borderSubtle
+                            }
+                            contentItem: Label {
+                                text: shuffleAlbumBtn.text
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                        }
+
+                        Button {
+                            id: saveAlbumBtn
+                            text: albumView.isSaved ? qsTr("Saved ✓") : qsTr("Save Album")
+                            onClicked: albumView.toggleSaveAlbum()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: albumView.isSaved ? Theme.bgHover : Theme.bgSurface
+                                border.color: albumView.isSaved ? Theme.accent : Theme.borderSubtle
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: saveAlbumBtn.text
+                                color: albumView.isSaved ? Theme.accent : Theme.textPrimary
+                                font.bold: true
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                        }
+                    }
                 }
 
                 BusyIndicator {
@@ -282,6 +390,8 @@ ScrollView {
                 model: tracklistModel
 
                 delegate: TrackRow {
+                    required property int index
+                    required property var item
                     required property int trackNumber
                     required property string title
                     required property string artistName
@@ -292,11 +402,18 @@ ScrollView {
                     Layout.fillWidth: true
                     showCover: false
                     showAlbum: false
+                    isLiked: albumView.isTrackLiked(item)
+                    onClicked: albumView.playTrackList(albumView.tracksList(), index, false)
+                    onPlayRequested: albumView.playTrackList(albumView.tracksList(), index, false)
                     onArtistClicked: {
                         if (artistMbid.length > 0) {
                             albumView.openArtist(artistMbid)
                         }
                     }
+                    onLikeToggled: albumView.toggleLikeTrack(item)
+                    onPlayNextRequested: albumView.playNextTrack(item)
+                    onAddToQueueRequested: albumView.addToQueueTrack(item)
+                    onAddToPlaylistRequested: albumView.addToPlaylistRequested(item)
                 }
             }
         }

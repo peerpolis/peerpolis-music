@@ -12,11 +12,14 @@ Rectangle {
     property bool rightDrawerOpen: true
     property string searchText: ""
     property bool coreConnected: false
+    property bool daemonConnected: false
+    property string daemonState: "disconnected"
 
     signal backClicked()
     signal forwardClicked()
     signal searchSubmitted(string query)
     signal drawerToggleClicked()
+    signal daemonStatusClicked()
 
     color: "transparent"
     implicitHeight: Theme.topBarHeight
@@ -157,15 +160,23 @@ Rectangle {
 
         Item { Layout.fillWidth: true }
 
-        // Core / Daemon status indicator pill
+        // Daemon / Core status indicator pill
         Rectangle {
             visible: !topBar.compactLayout
             implicitHeight: 30
             implicitWidth: statusRow.implicitWidth + Theme.spaceMd
             radius: Theme.radiusPill
-            color: Theme.bgElevated
+            color: statusPillArea.containsMouse ? Theme.bgHover : Theme.bgElevated
             border.color: Theme.borderSubtle
             border.width: 1
+
+            MouseArea {
+                id: statusPillArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: topBar.daemonStatusClicked()
+            }
 
             RowLayout {
                 id: statusRow
@@ -176,11 +187,19 @@ Rectangle {
                     width: 8
                     height: 8
                     radius: 4
-                    color: topBar.coreConnected ? Theme.accent : Theme.statusError
+                    color: topBar.daemonConnected
+                        ? Theme.accent
+                        : (topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting"
+                            ? Theme.statusWarning
+                            : (topBar.coreConnected ? Theme.textMuted : Theme.statusError))
                 }
 
                 Label {
-                    text: topBar.coreConnected ? qsTr("Core Ready") : qsTr("Core Offline")
+                    text: topBar.daemonConnected
+                        ? qsTr("peerpolisd Connected")
+                        : (topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting"
+                            ? qsTr("Connecting peerpolisd...")
+                            : (topBar.coreConnected ? qsTr("Catalog Only (Daemon Offline)") : qsTr("Core Offline")))
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                 }

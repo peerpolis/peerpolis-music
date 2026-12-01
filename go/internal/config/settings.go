@@ -25,9 +25,25 @@ type MetadataSettings struct {
 	DeezerEnabled          bool   `json:"deezer_enabled"`
 }
 
+// DaemonSettings configures the connection to the local peerpolisd gRPC control API
+// and optional HTTP Range streaming base URL override.
+type DaemonSettings struct {
+	GRPCAddr              string `json:"grpc_addr"`
+	StreamBaseURLOverride string `json:"stream_base_url_override"`
+}
+
+// PlaybackSettings configures preferred audio quality, output device, and default volume.
+type PlaybackSettings struct {
+	QualityProfile      string  `json:"quality_profile"` // "lossless", "balanced", or "fastest"
+	AudioOutputDeviceID string  `json:"audio_output_device_id"`
+	Volume              float64 `json:"volume"`
+}
+
 // Settings is the persisted JSON application configuration.
 type Settings struct {
 	Metadata MetadataSettings `json:"metadata"`
+	Daemon   DaemonSettings   `json:"daemon"`
+	Playback PlaybackSettings `json:"playback"`
 }
 
 // DefaultSettings returns the out-of-the-box PeerPolis Music configuration.
@@ -43,6 +59,15 @@ func DefaultSettings() Settings {
 			LastFMEnabled:          false,
 			DeezerEnabled:          false,
 		},
+		Daemon: DaemonSettings{
+			GRPCAddr:              "",
+			StreamBaseURLOverride: "",
+		},
+		Playback: PlaybackSettings{
+			QualityProfile:      "lossless",
+			AudioOutputDeviceID: "",
+			Volume:              0.8,
+		},
 	}
 }
 
@@ -50,6 +75,22 @@ func normalizeSettings(s Settings) Settings {
 	s.Metadata.TheAudioDBAPIKey = strings.TrimSpace(s.Metadata.TheAudioDBAPIKey)
 	s.Metadata.FanartTVAPIKey = strings.TrimSpace(s.Metadata.FanartTVAPIKey)
 	s.Metadata.LastFMAPIKey = strings.TrimSpace(s.Metadata.LastFMAPIKey)
+
+	s.Daemon.GRPCAddr = strings.TrimSpace(s.Daemon.GRPCAddr)
+	s.Daemon.StreamBaseURLOverride = strings.TrimRight(strings.TrimSpace(s.Daemon.StreamBaseURLOverride), "/")
+
+	switch strings.ToLower(strings.TrimSpace(s.Playback.QualityProfile)) {
+	case "lossless", "balanced", "fastest":
+		s.Playback.QualityProfile = strings.ToLower(strings.TrimSpace(s.Playback.QualityProfile))
+	default:
+		s.Playback.QualityProfile = "lossless"
+	}
+	s.Playback.AudioOutputDeviceID = strings.TrimSpace(s.Playback.AudioOutputDeviceID)
+	if s.Playback.Volume < 0 {
+		s.Playback.Volume = 0
+	} else if s.Playback.Volume > 1 {
+		s.Playback.Volume = 1
+	}
 	return s
 }
 

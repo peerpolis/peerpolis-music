@@ -9,6 +9,8 @@ Rectangle {
     property bool collapsed: false
     property string activeSection: "Home"
     property bool coreConnected: false
+    property bool daemonConnected: false
+    property string daemonState: "disconnected"
 
     signal sectionSelected(string sectionId)
     signal toggleCollapsed()
@@ -16,7 +18,7 @@ Rectangle {
     readonly property var navItems: [
         { id: "Home", shortLabel: "H", label: qsTr("Home"), ready: true },
         { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
-        { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: false },
+        { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
         { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: false },
         { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: false },
         { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: false },
@@ -149,31 +151,53 @@ Rectangle {
 
         Item { Layout.fillHeight: true }
 
-        // Go Core status footer
+        // Go Core & peerpolisd status footer
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 36
+            implicitHeight: sidebar.collapsed ? 36 : 52
             radius: Theme.radiusSm
             color: Theme.bgElevated
 
-            RowLayout {
+            ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: Theme.spaceSm
-                spacing: Theme.spaceSm
+                spacing: 4
 
-                Rectangle {
-                    width: 10
-                    height: 10
-                    radius: 5
-                    color: sidebar.coreConnected ? Theme.accent : Theme.statusError
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Rectangle {
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: sidebar.daemonConnected
+                            ? Theme.accent
+                            : (sidebar.daemonState === "connecting" || sidebar.daemonState === "reconnecting"
+                                ? Theme.statusWarning
+                                : Theme.textMuted)
+                    }
+
+                    Label {
+                        visible: !sidebar.collapsed
+                        Layout.fillWidth: true
+                        text: sidebar.daemonConnected
+                            ? qsTr("peerpolisd Online")
+                            : (sidebar.daemonState === "reconnecting" || sidebar.daemonState === "connecting"
+                                ? qsTr("peerpolisd Reconnecting...")
+                                : qsTr("peerpolisd Offline"))
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        elide: Text.ElideRight
+                    }
                 }
 
                 Label {
                     visible: !sidebar.collapsed
                     Layout.fillWidth: true
-                    text: sidebar.coreConnected ? qsTr("Go Core Online") : qsTr("Go Core Offline")
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontXs
+                    text: sidebar.coreConnected ? qsTr("Go Core Ready") : qsTr("Go Core Offline")
+                    color: Theme.textMuted
+                    font.pixelSize: 10
                     elide: Text.ElideRight
                 }
             }

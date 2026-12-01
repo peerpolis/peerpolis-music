@@ -4,10 +4,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
-const AppDirName = "peerpolis-music"
+const (
+	AppDirName               = "peerpolis-music"
+	DefaultDaemonTCPAddr     = "127.0.0.1:17421"
+	DefaultStreamHTTPBaseURL = "http://127.0.0.1:17420"
+)
+
+// DefaultDaemonGRPCAddr returns the platform default peerpolisd gRPC endpoint:
+// unix://$XDG_RUNTIME_DIR/peerpolis.sock on Linux/macOS when XDG_RUNTIME_DIR is set,
+// otherwise loopback TCP 127.0.0.1:17421.
+func DefaultDaemonGRPCAddr() string {
+	if runtime.GOOS != "windows" {
+		if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" {
+			return "unix://" + filepath.Join(filepath.Clean(runtimeDir), "peerpolis.sock")
+		}
+	}
+	return DefaultDaemonTCPAddr
+}
 
 // Paths holds resolved XDG-compliant filesystem paths for PeerPolis Music.
 type Paths struct {

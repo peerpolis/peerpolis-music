@@ -14,10 +14,19 @@ ApplicationWindow {
     title: qsTr("PeerPolis Music")
     color: Theme.bgCanvas
 
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool compactLayout: width < 760
     property bool sidebarCollapsed: false
     property bool rightDrawerOpen: true
     property string activeDrawerTab: "Queue"
+
+    // Shared reactive library state across views
+    property var likedKeys: ({})
+    property var playlistsList: []
+    property var pendingAddTrack: null
+    property string reqLikedKeysId: ""
+    property string reqPlaylistsListId: ""
 
     // Navigation history stack
     property var backStack: []
@@ -37,6 +46,23 @@ ApplicationWindow {
         return "#1DB954"
     }
 
+    function refreshSharedLibraryState() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqLikedKeysId = coreBridge.callAsyncParams("library.liked.list", { limit: 1 })
+        reqPlaylistsListId = coreBridge.callAsyncParams("library.playlists.list", {})
+    }
+
+    function toggleLikeTrack(track) {
+        if (!hasBridge || !coreBridge.coreConnected || !track) return
+        coreBridge.callAsyncParams("library.liked.toggle", track)
+    }
+
+    function openAddToPlaylistDialog(track) {
+        pendingAddTrack = track
+        refreshSharedLibraryState()
+        addToPlaylistDialog.open()
+    }
+
     function applyRoute(route) {
         currentRoute = route
         if (route.view === "Search") {
@@ -46,6 +72,8 @@ ApplicationWindow {
             artistView.loadArtist(route.id ? route.id : "")
         } else if (route.view === "Album") {
             albumView.loadAlbum(route.id ? route.id : "")
+        } else if (route.view === "Library") {
+            libraryView.refreshAll()
         } else if (route.view === "Settings") {
             settingsView.loadAll()
         } else if (route.view === "Home") {
@@ -94,6 +122,111 @@ ApplicationWindow {
         applyRoute(next)
     }
 
+    Component.onCompleted: refreshSharedLibraryState()
+
+    Connections {
+        target: root.hasBridge ? coreBridge : null
+
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (!ok) return
+            if (requestId === root.reqLikedKeysId && method === "library.liked.list") {
+                var nextMap = {}
+                var keys = data && data.liked_keys ? data.liked_keys : []
+                for (var i = 0; i < keys.length; ++i) {
+                    nextMap[keys[i]] = true
+                }
+                root.likedKeys = nextMap
+            } else if (requestId === root.reqPlaylistsListId && method === "library.playlists.list") {
+                root.playlistsList = data && data.playlists ? data.playlists : []
+            } else if (method === "library.liked.toggle" && data && data.track_key) {
+                var copy = Object.assign({}, root.likedKeys)
+                if (data.liked) {
+                    copy[data.track_key] = true
+                } else {
+                    delete copy[data.track_key]
+                }
+                root.likedKeys = copy
+            }
+        }
+
+        function onCoreEvent(eventType, payloadJson) {
+            if (eventType === "library.updated") {
+                root.refreshSharedLibraryState()
+            }
+        }
+    }
+
+    // Shared Add-to-Playlist Dialog
+    Dialog {
+        id: addToPlaylistDialog
+        title: qsTr("Add to Playlist")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 360
+        standardButtons: Dialog.Cancel
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+
+            Label {
+                Layout.fillWidth: true
+                text: root.pendingAddTrack && root.pendingAddTrack.title
+                    ? qsTr("Add \"%1\" to:").arg(root.pendingAddTrack.title)
+                    : qsTr("Select a playlist:")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                elide: Text.ElideRight
+            }
+
+            Repeater {
+                model: root.playlistsList
+                delegate: Button {
+                    id: pickPlBtn
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    text: modelData.name + " (" + (modelData.track_count ? modelData.track_count : 0) + ")"
+                    onClicked: {
+                        if (root.hasBridge && root.pendingAddTrack) {
+                            coreBridge.callAsyncParams("library.playlists.addTrack", {
+                                playlist_id: modelData.id,
+                                track: root.pendingAddTrack
+                            })
+                        }
+                        addToPlaylistDialog.close()
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: pickPlBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: pickPlBtn.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: Theme.spaceSm
+                    }
+                }
+            }
+
+            Label {
+                visible: root.playlistsList.length === 0
+                Layout.fillWidth: true
+                text: qsTr("No playlists yet. Create one in Your Library.")
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -116,7 +249,9 @@ ApplicationWindow {
                     : Theme.sidebarExpandedWidth
                 collapsed: root.sidebarCollapsed
                 activeSection: root.activeSection
-                coreConnected: coreBridge ? coreBridge.coreConnected : false
+                coreConnected: root.hasBridge ? coreBridge.coreConnected : false
+                daemonConnected: root.hasBridge ? coreBridge.daemonConnected : false
+                daemonState: root.hasBridge ? coreBridge.daemonState : "disconnected"
                 onSectionSelected: function(sectionId) {
                     root.navigateTo(sectionId, {})
                 }
@@ -160,10 +295,13 @@ ApplicationWindow {
                         canGoForward: root.forwardStack.length > 0
                         compactLayout: root.compactLayout
                         rightDrawerOpen: root.rightDrawerOpen
-                        coreConnected: coreBridge ? coreBridge.coreConnected : false
+                        coreConnected: root.hasBridge ? coreBridge.coreConnected : false
+                        daemonConnected: root.hasBridge ? coreBridge.daemonConnected : false
+                        daemonState: root.hasBridge ? coreBridge.daemonState : "disconnected"
                         onBackClicked: root.goBack()
                         onForwardClicked: root.goForward()
                         onDrawerToggleClicked: root.rightDrawerOpen = !root.rightDrawerOpen
+                        onDaemonStatusClicked: root.navigateTo("Settings", {})
                         onSearchSubmitted: function(q) {
                             if (root.currentRoute.view === "Search") {
                                 root.currentRoute = { view: "Search", id: "", query: q }
@@ -187,29 +325,63 @@ ApplicationWindow {
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenSearch: root.navigateTo("Search", {})
                             onOpenSettings: root.navigateTo("Settings", {})
+                            onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
                         }
 
                         SearchView {
                             id: searchView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Search"
+                            likedKeys: root.likedKeys
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
+                            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+                            onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
+                            onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                         }
 
                         ArtistView {
                             id: artistView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Artist"
+                            likedKeys: root.likedKeys
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
+                            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+                            onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
+                            onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                         }
 
                         AlbumView {
                             id: albumView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Album"
+                            likedKeys: root.likedKeys
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
+                            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+                            onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
+                            onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
+                        }
+
+                        LibraryView {
+                            id: libraryView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Library"
+                            likedKeys: root.likedKeys
+                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
+                            onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
+                            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+                            onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
+                            onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                         }
 
                         SettingsView {
@@ -218,11 +390,10 @@ ApplicationWindow {
                             visible: root.currentRoute.view === "Settings"
                         }
 
-                        // Clean placeholder view for upcoming Milestones 2-4 sections
+                        // Clean placeholder view for upcoming Milestones 3-4 sections
                         Item {
                             anchors.fill: parent
-                            visible: root.currentRoute.view === "Library"
-                                || root.currentRoute.view === "Groups"
+                            visible: root.currentRoute.view === "Groups"
                                 || root.currentRoute.view === "Channels"
                                 || root.currentRoute.view === "Addons"
 
@@ -252,8 +423,6 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         text: {
                                             switch (root.currentRoute.view) {
-                                            case "Library":
-                                                return qsTr("Liked Songs, Custom Playlists, and Play History will be wired in UI Milestone 2.")
                                             case "Addons":
                                                 return qsTr("Stremio HTTP Addons, Torznab indexers, and local search plugins will be wired in UI Milestone 3.")
                                             case "Groups":
@@ -273,7 +442,7 @@ ApplicationWindow {
                 }
             }
 
-            // Right Context Drawer Placeholder (Queue / Lyrics / Sources — wired in M2 & M3)
+            // Right Context Drawer (Queue & Synced Lyrics live in M2; Sources picker in M3)
             Rectangle {
                 id: rightDrawer
                 visible: root.rightDrawerOpen && !root.compactLayout
@@ -330,23 +499,44 @@ ApplicationWindow {
                         color: Theme.borderSubtle
                     }
 
-                    Label {
+                    Item {
                         Layout.fillWidth: true
-                        text: qsTr("%1 Panel Placeholder").arg(root.activeDrawerTab)
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontMd
-                        font.bold: true
-                    }
+                        Layout.fillHeight: true
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Context panels for active playback queue, synced LRCLIB lyrics, and multi-tier stream sources will be wired in UI Milestones 2 and 3.")
-                        color: Theme.textSecondary
-                        font.pixelSize: Theme.fontXs
-                        wrapMode: Text.Wrap
-                    }
+                        QueuePanel {
+                            anchors.fill: parent
+                            visible: root.activeDrawerTab === "Queue"
+                        }
 
-                    Item { Layout.fillHeight: true }
+                        LyricsPanel {
+                            anchors.fill: parent
+                            visible: root.activeDrawerTab === "Lyrics"
+                        }
+
+                        ColumnLayout {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            visible: root.activeDrawerTab === "Sources"
+                            spacing: Theme.spaceXs
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("External Sources Picker")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Tier 1-3 PeerPolis resolution is active automatically. Multi-tier external Stremio/Torznab/plugin source selection will arrive in UI Milestone 3.")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -401,110 +591,24 @@ ApplicationWindow {
             }
         }
 
-        // Persistent Bottom PlayerBar Placeholder (wired to QMediaPlayer in UI Milestone 2)
-        Rectangle {
+        // Persistent Bottom PlayerBar
+        PlayerBar {
             id: playerBar
             Layout.fillWidth: true
             Layout.preferredHeight: Theme.playerBarHeight
-            color: Theme.bgCanvas
-            border.color: Theme.borderSubtle
-            border.width: 1
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Theme.spaceMd
-                anchors.rightMargin: Theme.spaceMd
-                spacing: Theme.spaceMd
-
-                RowLayout {
-                    Layout.preferredWidth: root.compactLayout ? 140 : 240
-                    spacing: Theme.spaceSm
-
-                    Rectangle {
-                        width: 48
-                        height: 48
-                        radius: Theme.radiusSm
-                        color: Theme.bgElevated
-                        border.color: Theme.borderSubtle
-                        border.width: 1
-
-                        Label {
-                            anchors.centerIn: parent
-                            text: "♪"
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontLg
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Nothing Playing")
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontSm
-                            font.bold: true
-                            elide: Text.ElideRight
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Playback wired in Milestone 2")
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontXs
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spaceXs
-
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: Theme.spaceMd
-
-                        Label { text: "|<"; color: Theme.textMuted; font.pixelSize: Theme.fontSm }
-
-                        Rectangle {
-                            width: 34
-                            height: 34
-                            radius: Theme.radiusPill
-                            color: Theme.bgHover
-
-                            Label {
-                                anchors.centerIn: parent
-                                text: "▶"
-                                color: Theme.textMuted
-                                font.pixelSize: Theme.fontSm
-                            }
-                        }
-
-                        Label { text: ">|"; color: Theme.textMuted; font.pixelSize: Theme.fontSm }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 520
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: Theme.spaceSm
-
-                        Label { text: "0:00"; color: Theme.textMuted; font.pixelSize: Theme.fontXs }
-                        Slider { Layout.fillWidth: true; enabled: false; from: 0; to: 100; value: 0 }
-                        Label { text: "0:00"; color: Theme.textMuted; font.pixelSize: Theme.fontXs }
-                    }
-                }
-
-                RowLayout {
-                    visible: !root.compactLayout
-                    Layout.preferredWidth: 160
-                    spacing: Theme.spaceSm
-
-                    Label { text: qsTr("Vol"); color: Theme.textMuted; font.pixelSize: Theme.fontXs }
-                    Slider { Layout.fillWidth: true; enabled: false; from: 0; to: 100; value: 80 }
+            compactLayout: root.compactLayout
+            rightDrawerOpen: root.rightDrawerOpen
+            activeDrawerTab: root.activeDrawerTab
+            likedKeys: root.likedKeys
+            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+            onToggleDrawerTab: function(tabName) {
+                if (root.rightDrawerOpen && root.activeDrawerTab === tabName) {
+                    root.rightDrawerOpen = false
+                } else {
+                    root.activeDrawerTab = tabName
+                    root.rightDrawerOpen = true
                 }
             }
         }

@@ -10,6 +10,7 @@ ScrollView {
     property bool offline: false
     property string errorMessage: ""
     property string pendingRequestId: ""
+    property string pendingHistoryReqId: ""
     property var warnings: []
     property string accentHex: "#1DB954"
 
@@ -17,6 +18,7 @@ ScrollView {
     signal openArtist(string mbid)
     signal openSearch()
     signal openSettings()
+    signal playTrack(var track)
 
     contentWidth: availableWidth
     clip: true
@@ -25,20 +27,31 @@ ScrollView {
         id: shelvesModel
     }
 
+    JsonListModel {
+        id: recentHistoryModel
+    }
+
     function refresh() {
-        if (!coreBridge || !coreBridge.coreConnected) {
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) {
             return
         }
         loading = true
         errorMessage = ""
         pendingRequestId = coreBridge.callAsyncParams("catalog.home", {})
+        pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
     }
 
     Component.onCompleted: refresh()
 
     Connections {
-        target: coreBridge
+        target: typeof coreBridge !== "undefined" ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === homeView.pendingHistoryReqId && method === "library.history.list") {
+                if (ok) {
+                    recentHistoryModel.setItems(data && data.entries ? data.entries : [])
+                }
+                return
+            }
             if (requestId !== homeView.pendingRequestId || method !== "catalog.home") {
                 return
             }
@@ -52,6 +65,11 @@ ScrollView {
             homeView.warnings = data && data.warnings ? data.warnings : []
             var shelves = data && data.shelves ? data.shelves : []
             shelvesModel.setItems(shelves)
+        }
+        function onCoreEvent(eventType, payloadJson) {
+            if (eventType === "library.updated" && typeof coreBridge !== "undefined" && coreBridge && coreBridge.coreConnected) {
+                homeView.pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
+            }
         }
     }
 
@@ -175,6 +193,43 @@ ScrollView {
                 text: qsTr("Loading discovery shelves...")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSm
+            }
+        }
+
+        // Recently Played Shelf (from local SQLite play_history — works offline too)
+        ColumnLayout {
+            visible: recentHistoryModel.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Label {
+                text: qsTr("Recently Played")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontLg
+                font.bold: true
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                implicitHeight: Theme.mediaCardHeight + 8
+                orientation: ListView.Horizontal
+                spacing: Theme.spaceMd
+                clip: true
+                model: recentHistoryModel
+
+                delegate: MediaCard {
+                    required property var item
+                    required property string title
+                    required property string artistName
+                    required property url coverUrl
+
+                    subtitle: artistName
+                    imageSource: coverUrl
+                    badgeText: item && item.swarm_visibility ? item.swarm_visibility : ""
+                    onClicked: homeView.playTrack(item)
+                }
             }
         }
 

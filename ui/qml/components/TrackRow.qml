@@ -15,13 +15,20 @@ Rectangle {
     property string availabilityTier: "unknown"
     property bool showCover: false
     property bool showAlbum: true
+    property bool isPlaying: false
+    property bool isLiked: false
 
     signal clicked()
+    signal playRequested()
     signal artistClicked()
+    signal likeToggled()
+    signal playNextRequested()
+    signal addToQueueRequested()
+    signal addToPlaylistRequested()
 
     implicitHeight: 54
     radius: Theme.radiusSm
-    color: rowHover.containsMouse ? Theme.bgHover : "transparent"
+    color: rowHover.containsMouse ? Theme.bgHover : (row.isPlaying ? Theme.tintColor(Theme.accent, 0.08) : "transparent")
 
     MouseArea {
         id: rowHover
@@ -29,15 +36,49 @@ Rectangle {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: row.clicked()
+        onDoubleClicked: row.playRequested()
+    }
+
+    Menu {
+        id: trackMenu
+
+        background: Rectangle {
+            implicitWidth: 184
+            radius: Theme.radiusSm
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        MenuItem {
+            text: qsTr("Play Now")
+            onTriggered: row.playRequested()
+            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuItem {
+            text: qsTr("Play Next")
+            onTriggered: row.playNextRequested()
+            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuItem {
+            text: qsTr("Add to Queue")
+            onTriggered: row.addToQueueRequested()
+            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Add to Playlist...")
+            onTriggered: row.addToPlaylistRequested()
+            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
     }
 
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: Theme.spaceSm
         anchors.rightMargin: Theme.spaceSm
-        spacing: Theme.spaceMd
+        spacing: Theme.spaceSm
 
-        // Track index or small cover thumbnail
+        // Track index / play indicator or small cover thumbnail
         Item {
             Layout.preferredWidth: row.showCover ? 38 : 28
             Layout.preferredHeight: row.showCover ? 38 : 24
@@ -61,8 +102,8 @@ Rectangle {
                 Label {
                     anchors.centerIn: parent
                     visible: thumbImg.status !== Image.Ready
-                    text: "♪"
-                    color: Theme.textMuted
+                    text: row.isPlaying ? "▶" : "♪"
+                    color: row.isPlaying ? Theme.accent : Theme.textMuted
                     font.pixelSize: Theme.fontSm
                 }
             }
@@ -70,9 +111,10 @@ Rectangle {
             Label {
                 visible: !row.showCover
                 anchors.centerIn: parent
-                text: row.trackNumber > 0 ? String(row.trackNumber) : "•"
-                color: Theme.textMuted
+                text: rowHover.containsMouse ? "▶" : (row.isPlaying ? "♪" : (row.trackNumber > 0 ? String(row.trackNumber) : "•"))
+                color: (row.isPlaying || rowHover.containsMouse) ? Theme.accent : Theme.textMuted
                 font.pixelSize: Theme.fontSm
+                font.bold: row.isPlaying || rowHover.containsMouse
             }
         }
 
@@ -84,7 +126,7 @@ Rectangle {
             Label {
                 Layout.fillWidth: true
                 text: row.title
-                color: Theme.textPrimary
+                color: row.isPlaying ? Theme.accent : Theme.textPrimary
                 font.pixelSize: Theme.fontSm
                 font.bold: true
                 elide: Text.ElideRight
@@ -114,8 +156,8 @@ Rectangle {
 
         // Optional album title column
         Label {
-            visible: row.showAlbum && row.albumTitle.length > 0 && row.width > 540
-            Layout.preferredWidth: 180
+            visible: row.showAlbum && row.albumTitle.length > 0 && row.width > 560
+            Layout.preferredWidth: 168
             text: row.albumTitle
             color: Theme.textSecondary
             font.pixelSize: Theme.fontXs
@@ -141,13 +183,53 @@ Rectangle {
             }
         }
 
+        // Heart / Like toggle
+        ToolButton {
+            id: heartBtn
+            implicitWidth: 28
+            implicitHeight: 28
+            text: row.isLiked ? "♥" : "♡"
+            onClicked: row.likeToggled()
+            background: Rectangle {
+                radius: Theme.radiusPill
+                color: heartBtn.hovered ? Theme.bgElevated : "transparent"
+            }
+            contentItem: Label {
+                text: heartBtn.text
+                color: row.isLiked ? Theme.accent : (heartBtn.hovered ? Theme.textPrimary : Theme.textMuted)
+                font.pixelSize: Theme.fontSm
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
         // Duration
         Label {
-            Layout.preferredWidth: 46
+            Layout.preferredWidth: 42
             horizontalAlignment: Text.AlignRight
             text: row.durationText
             color: Theme.textMuted
             font.pixelSize: Theme.fontXs
+        }
+
+        // Overflow menu (Play Next / Add to Queue / Add to Playlist)
+        ToolButton {
+            id: moreBtn
+            implicitWidth: 26
+            implicitHeight: 26
+            text: "⋯"
+            onClicked: trackMenu.popup(moreBtn, 0, moreBtn.height)
+            background: Rectangle {
+                radius: Theme.radiusPill
+                color: moreBtn.hovered ? Theme.bgElevated : "transparent"
+            }
+            contentItem: Label {
+                text: moreBtn.text
+                color: moreBtn.hovered ? Theme.textPrimary : Theme.textMuted
+                font.pixelSize: Theme.fontMd
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
         }
     }
 }

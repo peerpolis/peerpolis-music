@@ -36,6 +36,7 @@ QHash<int, QByteArray> JsonListModel::roleNames() const {
         {AvailabilityTierRole, "availabilityTier"},
         {ExplicitRole, "explicitFlag"},
         {ItemsRole, "items"},
+        {TrackKeyRole, "trackKey"},
     };
 }
 
@@ -49,7 +50,7 @@ QVariant JsonListModel::data(const QModelIndex& index, int role) const {
     case ItemRole:
         return row;
     case ItemIdRole:
-        return firstNonEmptyString(row, {"id", "release_group_mbid", "mbid", "recording_mbid"});
+        return firstNonEmptyString(row, {"id", "playlist_id", "release_group_mbid", "album_key", "mbid", "artist_key", "recording_mbid", "track_key"});
     case EntityTypeRole: {
         const QString explicitType = row.value(QStringLiteral("entity_type")).toString();
         if (!explicitType.isEmpty()) {
@@ -106,6 +107,8 @@ QVariant JsonListModel::data(const QModelIndex& index, int role) const {
         return row.value(QStringLiteral("explicit")).toBool();
     case ItemsRole:
         return row.value(QStringLiteral("items")).toList();
+    case TrackKeyRole:
+        return firstNonEmptyString(row, {"track_key", "recording_mbid"});
     default:
         return {};
     }

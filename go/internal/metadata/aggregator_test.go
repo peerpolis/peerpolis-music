@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
 )
 
 type stubLocalFallback struct {
@@ -168,5 +170,123 @@ func TestMetadataAggregatorOrchestrationAndLocalFallback(t *testing.T) {
 	}
 	if album.CoverFullPath == "" || len(album.Tracks) != 1 || album.Tracks[0].CoverPath == "" {
 		t.Fatalf("expected album & track cover paths: %+v", album)
+	}
+}
+
+type fakeDaemonCatalogSource struct {
+	connected bool
+	status    daemon.DaemonStatus
+	groups    []*pbv1.GroupSummary
+	hits      []*pbv1.SearchHit
+}
+
+func (f fakeDaemonCatalogSource) IsConnected() bool           { return f.connected }
+func (f fakeDaemonCatalogSource) Status() daemon.DaemonStatus { return f.status }
+func (f fakeDaemonCatalogSource) ListGroups(context.Context) ([]*pbv1.GroupSummary, error) {
+	return f.groups, nil
+}
+func (f fakeDaemonCatalogSource) Search(context.Context, *pbv1.SearchRequest) ([]*pbv1.SearchHit, error) {
+	return f.hits, nil
+}
+
+type fakeAnnotator struct {
+	tier string
+}
+
+func (a fakeAnnotator) AnnotateTracks(_ context.Context, tracks []TrackMeta) {
+	for i := range tracks {
+		if tracks[i].AvailabilityTier == "" || tracks[i].AvailabilityTier == AvailabilityUnknown {
+			tracks[i].AvailabilityTier = a.tier
+		}
+	}
+}
+
+func TestPeerPolisLocalTagFallbackAndAvailabilityAnnotation(t *testing.T) {
+	t.Parallel()
+
+	src := fakeDaemonCatalogSource{
+		connected: true,
+		status:    daemon.DaemonStatus{Connected: true, UserID: "user-me"},
+		groups: []*pbv1.GroupSummary{
+			{GroupId: "grp-studio", Name: "Studio Tape", Tier: pbv1.GroupTier_GROUP_TIER_PRIVATE},
+		},
+		hits: []*pbv1.SearchHit{
+			{
+				GroupId:       "grp-studio",
+				GroupName:     "Studio Tape",
+				PiecesRootHex: "deadbeef01",
+				FileName:      "01 - Midnight Rehearsal.flac",
+				MimeType:      "audio/flac",
+				OwnerUserId:   "user-me",
+				Tags: map[string]string{
+					"artist":      "Garage Collective",
+					"album":       "Basement Sessions",
+					"title":       "Midnight Rehearsal",
+					"genre":       "Post-Rock",
+					"track":       "1",
+					"duration_ms": "245000",
+				},
+			},
+			{
+				GroupId:       "grp-studio",
+				GroupName:     "Studio Tape",
+				PiecesRootHex: "deadbeef02",
+				FileName:      "02 - Tape Delay.flac",
+				MimeType:      "audio/flac",
+				OwnerUserId:   "bandmate-2",
+				Tags: map[string]string{
+					"artist":      "Garage Collective",
+					"album":       "Basement Sessions",
+					"title":       "Tape Delay",
+					"genre":       "Post-Rock",
+					"track":       "2",
+					"duration_ms": "198000",
+				},
+			},
+		},
+	}
+
+	fb := NewPeerPolisLocalFallback(src)
+	tmp := t.TempDir()
+	db, err := library.Open(context.Background(), filepath.Join(tmp, "local.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	agg := NewAggregator(AggregatorOptions{
+		Version:               "0.3.0-test",
+		Settings:              config.DefaultSettings().Metadata,
+		Cache:                 library.NewMetadataCache(db),
+		LocalFallback:         fb,
+		AvailabilityAnnotator: fakeAnnotator{tier: AvailabilityPrivateGroup},
+		OfflineMode:           true,
+	})
+
+	// Search surfaces non-MBID private tracks and synthesized virtual Artist/Album.
+	res, err := agg.Search(context.Background(), "Garage Collective", "all", 10)
+	if err != nil {
+		t.Fatalf("Search failed: %v", err)
+	}
+	if len(res.Tracks) != 2 || len(res.Artists) != 1 || len(res.Albums) != 1 {
+		t.Fatalf("expected 2 tracks, 1 artist, 1 album from local tags, got %+v", res)
+	}
+	if res.Tracks[0].AvailabilityTier != AvailabilityLocal || res.Tracks[1].AvailabilityTier != AvailabilityPrivateGroup {
+		t.Fatalf("unexpected availability tiers: %+v", res.Tracks)
+	}
+
+	// Synthesized virtual artist view works directly via local:artist: ID.
+	artist, err := agg.GetArtist(context.Background(), res.Artists[0].MBID)
+	if err != nil || artist == nil || artist.Name != "Garage Collective" || len(artist.Albums) != 1 || len(artist.PopularTracks) != 2 {
+		t.Fatalf("unexpected virtual artist: %+v err=%v", artist, err)
+	}
+
+	// Synthesized virtual album view returns ordered tracklist.
+	album, err := agg.GetAlbum(context.Background(), res.Albums[0].ReleaseGroupMBID)
+	if err != nil || album == nil || album.Title != "Basement Sessions" || len(album.Tracks) != 2 {
+		t.Fatalf("unexpected virtual album: %+v err=%v", album, err)
+	}
+	if album.Tracks[0].TrackNumber != 1 || album.Tracks[1].TrackNumber != 2 {
+		t.Fatalf("expected ordered tracks, got %+v", album.Tracks)
 	}
 }

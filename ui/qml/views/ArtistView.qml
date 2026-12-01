@@ -18,11 +18,48 @@ ScrollView {
     property var genres: []
     property url avatarUrl: ""
     property url bannerUrl: ""
+    property string avatarLocalPath: ""
     property string accentHex: "#1DB954"
     property string activeDiscographyTab: "Albums"
+    property var likedKeys: ({})
+    property bool isFollowed: false
 
     signal openArtist(string mbid)
     signal openAlbum(string mbid)
+    signal playTrackList(var tracks, int startIndex, bool shuffle)
+    signal toggleLikeTrack(var track)
+    signal playNextTrack(var track)
+    signal addToQueueTrack(var track)
+    signal addToPlaylistRequested(var track)
+
+    function isTrackLiked(item) {
+        if (!item || !likedKeys) return false
+        var key = item.recording_mbid ? item.recording_mbid : (item.track_key ? item.track_key : "")
+        if (key.length > 0 && likedKeys[key] === true) return true
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return likedKeys["track:" + a + "|" + t] === true
+    }
+
+    function popularTracksList() {
+        var list = []
+        for (var i = 0; i < popularTracksModel.count; ++i) {
+            list.push(popularTracksModel.get(i))
+        }
+        return list
+    }
+
+    function toggleFollow() {
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || artistMbid.length === 0) return
+        coreBridge.callAsyncParams("library.followedArtists.toggle", {
+            mbid: artistMbid,
+            name: artistName,
+            disambiguation: disambiguation,
+            country: country,
+            avatar_local_path: avatarLocalPath,
+            accent_hex: accentHex
+        })
+    }
 
     contentWidth: availableWidth
     clip: true
@@ -63,6 +100,10 @@ ScrollView {
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
+                if (method === "library.followedArtists.toggle" && ok && data && data.artist_key === artistView.artistMbid) {
+                    artistView.isFollowed = !!data.followed
+                    return
+                }
             if (requestId !== artistView.pendingRequestId || method !== "catalog.artist") {
                 return
             }
@@ -78,7 +119,8 @@ ScrollView {
             artistView.bio = data && data.bio ? data.bio : ""
             artistView.genres = data && data.genres ? data.genres : []
             artistView.accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
-            artistView.avatarUrl = data && data.avatar_local_path ? coreBridge.toFileUrl(data.avatar_local_path) : ""
+            artistView.avatarLocalPath = data && data.avatar_local_path ? data.avatar_local_path : ""
+            artistView.avatarUrl = artistView.avatarLocalPath.length > 0 ? coreBridge.toFileUrl(artistView.avatarLocalPath) : ""
             artistView.bannerUrl = data && data.banner_local_path ? coreBridge.toFileUrl(data.banner_local_path) : ""
 
             popularTracksModel.setItems(data && data.popular_tracks ? data.popular_tracks : [])
@@ -252,6 +294,51 @@ ScrollView {
                             }
                         }
                     }
+
+                    RowLayout {
+                        visible: artistView.artistName.length > 0
+                        spacing: Theme.spaceSm
+                        Layout.topMargin: Theme.spaceXs
+
+                        Button {
+                            id: playTopBtn
+                            enabled: popularTracksModel.count > 0
+                            text: qsTr("▶ Play Top Tracks")
+                            onClicked: artistView.playTrackList(artistView.popularTracksList(), 0, false)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: playTopBtn.enabled ? (playTopBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
+                            }
+                            contentItem: Label {
+                                text: playTopBtn.text
+                                color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                font.bold: true
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                        }
+
+                        Button {
+                            id: followBtn
+                            text: artistView.isFollowed ? qsTr("Following ✓") : qsTr("Follow")
+                            onClicked: artistView.toggleFollow()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: artistView.isFollowed ? Theme.bgHover : Theme.bgSurface
+                                border.color: artistView.isFollowed ? Theme.accent : Theme.borderSubtle
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: followBtn.text
+                                color: artistView.isFollowed ? Theme.accent : Theme.textPrimary
+                                font.bold: true
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                        }
+                    }
                 }
 
                 BusyIndicator {
@@ -294,6 +381,7 @@ ScrollView {
 
                 delegate: TrackRow {
                     required property int index
+                    required property var item
                     required property string title
                     required property string artistName
                     required property string albumTitle
@@ -305,11 +393,13 @@ ScrollView {
                     trackNumber: index + 1
                     showCover: false
                     showAlbum: true
-                    onClicked: {
-                        if (albumMbid.length > 0) {
-                            artistView.openAlbum(albumMbid)
-                        }
-                    }
+                    isLiked: artistView.isTrackLiked(item)
+                    onClicked: artistView.playTrackList(artistView.popularTracksList(), index, false)
+                    onPlayRequested: artistView.playTrackList(artistView.popularTracksList(), index, false)
+                    onLikeToggled: artistView.toggleLikeTrack(item)
+                    onPlayNextRequested: artistView.playNextTrack(item)
+                    onAddToQueueRequested: artistView.addToQueueTrack(item)
+                    onAddToPlaylistRequested: artistView.addToPlaylistRequested(item)
                 }
             }
         }

@@ -127,6 +127,21 @@ void CoreBridge::fetchVersion() {
     callAsync(QStringLiteral("core.version"), QStringLiteral("{}"));
 }
 
+void CoreBridge::fetchDaemonStatus() {
+    callAsync(QStringLiteral("daemon.status"), QStringLiteral("{}"));
+}
+
+void CoreBridge::reconnectDaemon(const QString& grpcAddr, const QString& streamBaseOverride) {
+    QVariantMap params;
+    if (!grpcAddr.trimmed().isEmpty()) {
+        params.insert(QStringLiteral("grpc_addr"), grpcAddr.trimmed());
+    }
+    if (!streamBaseOverride.isNull()) {
+        params.insert(QStringLiteral("stream_base_url_override"), streamBaseOverride.trimmed());
+    }
+    callAsyncParams(QStringLiteral("daemon.reconnect"), params);
+}
+
 QUrl CoreBridge::toFileUrl(const QString& localPath) const {
     if (localPath.isEmpty()) {
         return {};
@@ -207,6 +222,8 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
             const QString version = data.value(QStringLiteral("version")).toString(m_coreVersion);
             setCoreVersion(version);
             setLastPingStatus(QStringLiteral("PONG • %1 • uptime %2 ms").arg(version).arg(uptimeMs));
+        } else if (method == QStringLiteral("daemon.status") || method == QStringLiteral("daemon.reconnect")) {
+            applyDaemonStatusObject(data);
         }
     }
 
@@ -216,7 +233,46 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
 
 void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloadJson) {
     setLastEventSummary(QStringLiteral("%1 • %2").arg(eventType, payloadJson));
+    if (eventType == QStringLiteral("daemon.status")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        if (doc.isObject()) {
+            applyDaemonStatusObject(doc.object());
+        }
+    }
     emit coreEvent(eventType, payloadJson);
+}
+
+void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
+    const bool nextConnected = obj.value(QStringLiteral("connected")).toBool(false);
+    const QString nextState = obj.value(QStringLiteral("state")).toString(QStringLiteral("disconnected"));
+    const QString nextAddr = obj.value(QStringLiteral("grpc_addr")).toString();
+    const QString nextVersion = obj.value(QStringLiteral("version")).toString();
+    const QString nextPeerId = obj.value(QStringLiteral("node_peer_id")).toString();
+    const QString nextErr = obj.value(QStringLiteral("last_error")).toString();
+    const int nextGroups = obj.value(QStringLiteral("group_count")).toInt(0);
+    const int nextSwarms = obj.value(QStringLiteral("active_private_swarms")).toInt(0)
+        + obj.value(QStringLiteral("active_public_swarms")).toInt(0);
+
+    if (m_daemonConnected == nextConnected &&
+        m_daemonState == nextState &&
+        m_daemonAddr == nextAddr &&
+        m_daemonVersion == nextVersion &&
+        m_daemonNodePeerId == nextPeerId &&
+        m_daemonError == nextErr &&
+        m_daemonGroupCount == nextGroups &&
+        m_daemonActiveSwarms == nextSwarms) {
+        return;
+    }
+
+    m_daemonConnected = nextConnected;
+    m_daemonState = nextState;
+    m_daemonAddr = nextAddr;
+    m_daemonVersion = nextVersion;
+    m_daemonNodePeerId = nextPeerId;
+    m_daemonError = nextErr;
+    m_daemonGroupCount = nextGroups;
+    m_daemonActiveSwarms = nextSwarms;
+    emit daemonStatusChanged();
 }
 
 void CoreBridge::setCoreConnected(bool connected) {
