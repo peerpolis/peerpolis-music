@@ -60,9 +60,8 @@ func (e *HTTPStatusError) Error() string {
 }
 
 type hostLimiter struct {
-	gate     chan struct{}
-	lastReq  time.Time
-	interval time.Duration
+	gate    chan struct{}
+	lastReq time.Time
 }
 
 // RateLimitedHTTPClient enforces per-host rate limits, descriptive User-Agent,
@@ -111,9 +110,6 @@ func (c *RateLimitedHTTPClient) SetHostInterval(host string, interval time.Durat
 	defer c.mu.Unlock()
 	key := strings.ToLower(strings.TrimSpace(host))
 	c.hostIntervals[key] = interval
-	if lim, ok := c.limiters[key]; ok {
-		lim.interval = interval
-	}
 }
 
 // SetRetryPolicy overrides retry count and base exponential backoff (useful for tests).
@@ -236,7 +232,7 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 	return nil, errors.New("http request failed after retries")
 }
 
-func (c *RateLimitedHTTPClient) getLimiter(u *url.URL) *hostLimiter {
+func (c *RateLimitedHTTPClient) getLimiter(u *url.URL) (*hostLimiter, time.Duration) {
 	hostKey := strings.ToLower(u.Host)
 	hostnameKey := strings.ToLower(u.Hostname())
 
@@ -253,14 +249,11 @@ func (c *RateLimitedHTTPClient) getLimiter(u *url.URL) *hostLimiter {
 		gate := make(chan struct{}, 1)
 		gate <- struct{}{}
 		lim = &hostLimiter{
-			gate:     gate,
-			interval: interval,
+			gate: gate,
 		}
 		c.limiters[hostKey] = lim
-	} else {
-		lim.interval = interval
 	}
-	return lim
+	return lim, interval
 }
 
 func (c *RateLimitedHTTPClient) waitSlot(ctx context.Context, u *url.URL) error {
@@ -268,7 +261,7 @@ func (c *RateLimitedHTTPClient) waitSlot(ctx context.Context, u *url.URL) error 
 		return err
 	}
 
-	lim := c.getLimiter(u)
+	lim, interval := c.getLimiter(u)
 
 	// Acquire the per-host gate; cancelled callers abort immediately without touching lastReq.
 	select {
@@ -277,7 +270,6 @@ func (c *RateLimitedHTTPClient) waitSlot(ctx context.Context, u *url.URL) error 
 	case <-lim.gate:
 	}
 
-	interval := lim.interval
 	if interval > 0 && !lim.lastReq.IsZero() {
 		elapsed := c.now().Sub(lim.lastReq)
 		if wait := interval - elapsed; wait > 0 {

@@ -89,6 +89,41 @@ func (m *mockDaemonServer) WatchEvents(_ *pbv1.WatchEventsRequest, stream grpc.S
 	return stream.Context().Err()
 }
 
+func (m *mockDaemonServer) InspectExternalTorrent(_ context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+	ih := req.GetInfoHash()
+	if ih == "" {
+		ih = "0123456789abcdef0123456789abcdef01234567"
+	}
+	return &pbv1.InspectExternalTorrentResponse{
+		InfoHash:    ih,
+		TorrentName: "Discovery (FLAC)",
+		Files: []*pbv1.ExternalTorrentFile{
+			{FileIndex: 0, Path: "Discovery/cover.jpg", SizeBytes: 120000},
+			{FileIndex: 1, Path: "Discovery/01 - One More Time.flac", SizeBytes: 38000000},
+		},
+	}, nil
+}
+
+func (m *mockDaemonServer) OpenExternalPublicStream(_ context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+	ih := req.GetInfoHash()
+	if ih == "" {
+		ih = "0123456789abcdef0123456789abcdef01234567"
+	}
+	return &pbv1.OpenExternalPublicStreamResponse{
+		InfoHash:  ih,
+		FileIndex: req.GetFileIndex(),
+		FilePath:  "Discovery/01 - One More Time.flac",
+		SizeBytes: 38000000,
+		MimeType:  "audio/flac",
+		StreamUrl: "http://127.0.0.1:17420/stream/external/" + ih + "/1",
+		SwarmStats: &pbv1.SwarmStats{
+			Seeders:  18,
+			Leechers: 3,
+			Peers:    21,
+		},
+	}, nil
+}
+
 func startMockGRPC(t *testing.T, network, addr string, srv *mockDaemonServer) (*grpc.Server, net.Listener) {
 	t.Helper()
 	if network == "unix" {
@@ -232,9 +267,36 @@ func TestDaemonClientUnixSocketAndWatchEvents(t *testing.T) {
 	if gotURL := client.BuildStreamURL("", "grp-priv", "abcdef01"); gotURL != "http://127.0.0.1:17420/stream/grp-priv/abcdef01" {
 		t.Fatalf("BuildStreamURL fallback = %q", gotURL)
 	}
+
+	// Verify InspectExternalTorrent & OpenExternalPublicStream live gRPC round-trips.
+	if !client.SupportsExternalStreams() {
+		t.Fatal("expected SupportsExternalStreams() == true")
+	}
+	inspectResp, err := client.InspectExternalTorrent(context.Background(), &pbv1.InspectExternalTorrentRequest{
+		InfoHash:  "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+		TimeoutMs: 5000,
+	})
+	if err != nil || len(inspectResp.GetFiles()) != 2 || inspectResp.GetTorrentName() != "Discovery (FLAC)" {
+		t.Fatalf("InspectExternalTorrent unexpected: resp=%+v err=%v", inspectResp, err)
+	}
+	openResp, err := client.OpenExternalPublicStream(context.Background(), &pbv1.OpenExternalPublicStreamRequest{
+		InfoHash:  "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+		FileIndex: 1,
+	})
+	if err != nil || openResp.GetStreamUrl() != "http://127.0.0.1:17420/stream/external/deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/1" || openResp.GetSwarmStats().GetSeeders() != 18 {
+		t.Fatalf("OpenExternalPublicStream unexpected: resp=%+v err=%v", openResp, err)
+	}
+
 	client.UpdateConfig("unix://"+sockPath, "http://127.0.0.1:19999")
 	if gotURL := client.BuildStreamURL("http://127.0.0.1:17420/stream/grp-priv/abcdef01", "grp-priv", "abcdef01"); gotURL != "http://127.0.0.1:19999/stream/grp-priv/abcdef01" {
 		t.Fatalf("BuildStreamURL override = %q", gotURL)
+	}
+	openOverrideResp, err := client.OpenExternalPublicStream(context.Background(), &pbv1.OpenExternalPublicStreamRequest{
+		InfoHash:  "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+		FileIndex: 1,
+	})
+	if err != nil || openOverrideResp.GetStreamUrl() != "http://127.0.0.1:19999/stream/external/deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/1" {
+		t.Fatalf("OpenExternalPublicStream override unexpected: resp=%+v err=%v", openOverrideResp, err)
 	}
 }
 
@@ -287,10 +349,9 @@ func TestDaemonClientLoopbackTCPAndReconnectAfterRestart(t *testing.T) {
 		return client.IsConnected() && client.Status().Version == "0.5.0-v2"
 	})
 
-	mock.mu.Lock()
-	watches := mock.watchCount
-	mock.mu.Unlock()
-	if watches < 2 {
-		t.Fatalf("expected WatchEvents to re-subscribe on reconnect, got watchCount=%d", watches)
-	}
+	waitForCondition(t, 3*time.Second, "WatchEvents re-subscription on reconnect", func() bool {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		return mock.watchCount >= 2
+	})
 }

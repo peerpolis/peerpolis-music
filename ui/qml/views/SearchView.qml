@@ -21,6 +21,7 @@ ScrollView {
     signal toggleLikeTrack(var track)
     signal playNextTrack(var track)
     signal addToQueueTrack(var track)
+    signal chooseStreamSourceRequested(var track)
     signal addToPlaylistRequested(var track)
 
     function isTrackLiked(item) {
@@ -393,6 +394,7 @@ ScrollView {
                         onLikeToggled: searchView.toggleLikeTrack(item)
                         onPlayNextRequested: searchView.playNextTrack(item)
                         onAddToQueueRequested: searchView.addToQueueTrack(item)
+                        onChooseStreamSourceRequested: searchView.chooseStreamSourceRequested(item)
                         onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
                     }
                 }

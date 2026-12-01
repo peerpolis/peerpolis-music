@@ -24,6 +24,7 @@ Rectangle {
     signal likeToggled()
     signal playNextRequested()
     signal addToQueueRequested()
+    signal chooseStreamSourceRequested()
     signal addToPlaylistRequested()
 
     implicitHeight: 54
@@ -62,6 +63,11 @@ Rectangle {
         MenuItem {
             text: qsTr("Add to Queue")
             onTriggered: row.addToQueueRequested()
+            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuItem {
+            text: qsTr("Choose Stream Source...")
+            onTriggered: row.chooseStreamSourceRequested()
             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
         }
         MenuSeparator {}

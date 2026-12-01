@@ -1,0 +1,526 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+ScrollView {
+    id: sourcesPanel
+
+    signal openAddons()
+
+    readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property var targetTrack: {
+        if (!hasCtrl) return ({})
+        if (audioController.inspectedTrack && audioController.inspectedTrack.title) {
+            return audioController.inspectedTrack
+        }
+        return audioController.currentTrack ? audioController.currentTrack : ({})
+    }
+    readonly property bool hasTargetTrack: !!(targetTrack && (targetTrack.title || targetTrack.recording_mbid))
+    readonly property var candidatesList: hasCtrl && audioController.resolvedCandidates ? audioController.resolvedCandidates : []
+    readonly property var providerErrorsList: hasCtrl && audioController.providerErrors ? audioController.providerErrors : []
+
+    function tierBadgeColor(tier, availTier) {
+        if (availTier && availTier.length > 0) {
+            return Theme.availabilityColor(availTier)
+        }
+        switch (tier) {
+        case 1: return Theme.tierLocal
+        case 2: return Theme.tierPrivateGroup
+        case 3: return Theme.tierPublicGroup
+        case 4: return Theme.tierExternal
+        default: return Theme.tierUnknown
+        }
+    }
+
+    function tierDisplayLabel(tier, sourceLabel) {
+        if (sourceLabel && sourceLabel.length > 0) return sourceLabel
+        switch (tier) {
+        case 1: return qsTr("Local / Pool")
+        case 2: return qsTr("Private Group")
+        case 3: return qsTr("Public Group")
+        case 4: return qsTr("External Addon")
+        default: return qsTr("Source")
+        }
+    }
+
+    function formatCodecPill(codec, bitrateKbps) {
+        var c = codec ? String(codec).toUpperCase() : ""
+        if (bitrateKbps && bitrateKbps > 0) {
+            return c.length > 0 ? (c + " " + bitrateKbps + "k") : (bitrateKbps + "k")
+        }
+        return c
+    }
+
+    contentWidth: availableWidth
+    clip: true
+
+    ColumnLayout {
+        width: sourcesPanel.availableWidth
+        spacing: Theme.spaceMd
+
+        // Header + Refresh
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    text: sourcesPanel.hasTargetTrack
+                        ? (sourcesPanel.targetTrack.title ? sourcesPanel.targetTrack.title : qsTr("Selected Track"))
+                        : qsTr("Stream Sources")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: sourcesPanel.hasTargetTrack && !!(sourcesPanel.targetTrack.artist_name)
+                    text: sourcesPanel.targetTrack.artist_name ? sourcesPanel.targetTrack.artist_name : ""
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                }
+            }
+
+            ToolButton {
+                id: refreshSourcesBtn
+                visible: sourcesPanel.hasTargetTrack
+                enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
+                implicitWidth: 28
+                implicitHeight: 28
+                text: "↻"
+                onClicked: {
+                    if (sourcesPanel.hasCtrl) {
+                        audioController.resolveSourcesForTrack(sourcesPanel.targetTrack, audioController.externalQueried)
+                    }
+                }
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Refresh Stream Sources")
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: refreshSourcesBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                }
+                contentItem: Label {
+                    text: refreshSourcesBtn.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        // Active Stream Telemetry Card
+        Rectangle {
+            visible: sourcesPanel.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+            Layout.fillWidth: true
+            implicitHeight: telemetryCol.implicitHeight + Theme.spaceSm * 2
+            radius: Theme.radiusSm
+            color: Theme.bgElevated
+            border.color: Theme.accent
+            border.width: 1
+
+            ColumnLayout {
+                id: telemetryCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceSm
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Active Stream Telemetry")
+                        color: Theme.accent
+                        font.pixelSize: 10
+                        font.bold: true
+                    }
+
+                    Label {
+                        visible: sourcesPanel.hasCtrl && sourcesPanel.formatCodecPill(audioController.streamCodec, audioController.streamBitrateKbps).length > 0
+                        text: sourcesPanel.hasCtrl ? sourcesPanel.formatCodecPill(audioController.streamCodec, audioController.streamBitrateKbps) : ""
+                        color: Theme.textPrimary
+                        font.pixelSize: 10
+                        font.bold: true
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: sourcesPanel.hasCtrl
+                        ? (sourcesPanel.tierDisplayLabel(audioController.streamTier, audioController.streamSourceLabel)
+                            + (audioController.streamProviderName.length > 0 ? " • " + audioController.streamProviderName : ""))
+                        : ""
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    VisibilityBadge {
+                        visibilityMode: sourcesPanel.hasCtrl ? audioController.streamVisibility : ""
+                        seeders: sourcesPanel.hasCtrl ? audioController.streamSeeders : -1
+                        compact: true
+                    }
+
+                    Label {
+                        visible: sourcesPanel.hasCtrl && (audioController.streamLeechers > 0 || audioController.streamActivePeers > 0)
+                        text: sourcesPanel.hasCtrl
+                            ? qsTr("%1 leech • %2 peers").arg(audioController.streamLeechers).arg(audioController.streamActivePeers)
+                            : ""
+                        color: Theme.textMuted
+                        font.pixelSize: 10
+                    }
+                }
+
+                Label {
+                    visible: sourcesPanel.hasCtrl && (audioController.streamTier === 3 || audioController.streamTier === 4 || audioController.streamVisibility === "PUBLIC_OPEN")
+                    Layout.fillWidth: true
+                    text: qsTr("Reciprocal public seeding active via peerpolisd.")
+                    color: Theme.textMuted
+                    font.pixelSize: 10
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // Busy indicator while resolving or inspecting external torrent
+        RowLayout {
+            visible: sourcesPanel.hasCtrl && (audioController.sourcesLoading || audioController.openingCandidate)
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+
+            BusyIndicator {
+                running: visible
+                implicitWidth: 18
+                implicitHeight: 18
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: (sourcesPanel.hasCtrl && audioController.openingCandidate)
+                    ? qsTr("Inspecting torrent & matching track via peerpolisd...")
+                    : qsTr("Resolving stream sources across tiers...")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+        }
+
+        // Ask First prompt / Search External Addons action
+        Rectangle {
+            visible: sourcesPanel.hasTargetTrack && sourcesPanel.hasCtrl
+                && (audioController.externalFallbackNeeded || (audioController.externalAvailable && !audioController.externalQueried))
+            Layout.fillWidth: true
+            implicitHeight: extPromptCol.implicitHeight + Theme.spaceSm * 2
+            radius: Theme.radiusSm
+            color: (sourcesPanel.hasCtrl && audioController.externalFallbackNeeded)
+                ? Theme.tintColor(Theme.tierExternal, 0.16)
+                : Theme.bgElevated
+            border.color: (sourcesPanel.hasCtrl && audioController.externalFallbackNeeded)
+                ? Theme.tierExternal
+                : Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: extPromptCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceSm
+                spacing: Theme.spaceXs
+
+                Label {
+                    Layout.fillWidth: true
+                    text: (sourcesPanel.hasCtrl && audioController.externalFallbackNeeded)
+                        ? qsTr("No PeerPolis group sources matched. Query your configured external addons?")
+                        : qsTr("External addons configured (Tier 4)")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    id: searchExternalBtn
+                    Layout.fillWidth: true
+                    enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
+                    text: qsTr("Search External Addons")
+                    onClicked: if (sourcesPanel.hasCtrl) audioController.searchExternalSources()
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: searchExternalBtn.hovered ? Theme.accentHover : Theme.accent
+                    }
+                    contentItem: Label {
+                        text: searchExternalBtn.text
+                        color: Theme.bgCanvas
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+
+        // Warning banner
+        Label {
+            visible: sourcesPanel.hasCtrl && audioController.sourcesWarning.length > 0
+            Layout.fillWidth: true
+            text: sourcesPanel.hasCtrl ? audioController.sourcesWarning : ""
+            color: Theme.statusWarning
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        // Candidate List (Tiers 1-4)
+        ColumnLayout {
+            visible: sourcesPanel.candidatesList.length > 0
+            Layout.fillWidth: true
+            spacing: Theme.spaceXs
+
+            Label {
+                text: qsTr("Available Sources (%1)").arg(sourcesPanel.candidatesList.length)
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+            }
+
+            Repeater {
+                model: sourcesPanel.candidatesList
+
+                delegate: Rectangle {
+                    id: candCard
+                    required property var modelData
+                    readonly property string candId: modelData && modelData.candidate_id ? modelData.candidate_id : (modelData && modelData.stream_url ? modelData.stream_url : "")
+                    readonly property bool isActive: sourcesPanel.hasCtrl && candId.length > 0 && audioController.activeCandidateId === candId
+                    readonly property color tierColor: sourcesPanel.tierBadgeColor(modelData ? modelData.tier : 0, modelData ? modelData.availability_tier : "")
+                    readonly property string codecText: sourcesPanel.formatCodecPill(modelData ? modelData.codec : "", modelData ? modelData.bitrate_kbps : 0)
+
+                    Layout.fillWidth: true
+                    implicitHeight: candCol.implicitHeight + Theme.spaceSm * 2
+                    radius: Theme.radiusSm
+                    color: candCard.isActive
+                        ? Theme.tintColor(Theme.accent, 0.14)
+                        : (candHover.containsMouse ? Theme.bgHover : Theme.bgElevated)
+                    border.color: candCard.isActive ? Theme.accent : Theme.borderSubtle
+                    border.width: 1
+
+                    MouseArea {
+                        id: candHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        enabled: sourcesPanel.hasCtrl && !audioController.openingCandidate
+                        onClicked: {
+                            if (sourcesPanel.hasCtrl && candCard.modelData) {
+                                audioController.selectStreamCandidate(candCard.modelData, sourcesPanel.targetTrack)
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        id: candCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceSm
+                        spacing: 4
+
+                        // Top row: Tier badge + Active tag + Codec pill
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Rectangle {
+                                implicitHeight: 18
+                                implicitWidth: tierPillLbl.implicitWidth + 10
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(candCard.tierColor, 0.24)
+                                border.color: candCard.tierColor
+                                border.width: 1
+
+                                Label {
+                                    id: tierPillLbl
+                                    anchors.centerIn: parent
+                                    text: sourcesPanel.tierDisplayLabel(candCard.modelData ? candCard.modelData.tier : 0, candCard.modelData ? candCard.modelData.source_label : "")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Rectangle {
+                                visible: candCard.codecText.length > 0
+                                implicitHeight: 18
+                                implicitWidth: codecPillLbl.implicitWidth + 10
+                                radius: Theme.radiusPill
+                                color: Theme.bgSurface
+                                border.color: Theme.borderSubtle
+
+                                Label {
+                                    id: codecPillLbl
+                                    anchors.centerIn: parent
+                                    text: candCard.codecText
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Label {
+                                visible: candCard.isActive
+                                text: qsTr("ACTIVE")
+                                color: Theme.accent
+                                font.pixelSize: 9
+                                font.bold: true
+                            }
+                        }
+
+                        // Provider / Group & Release / Filename
+                        Label {
+                            Layout.fillWidth: true
+                            text: {
+                                var pName = candCard.modelData && candCard.modelData.provider_name ? candCard.modelData.provider_name : ""
+                                var gName = candCard.modelData && candCard.modelData.group_name ? candCard.modelData.group_name : ""
+                                return pName.length > 0 ? pName : gName
+                            }
+                            visible: text.length > 0
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: {
+                                if (!candCard.modelData) return ""
+                                if (candCard.modelData.release_title && candCard.modelData.release_title.length > 0) return candCard.modelData.release_title
+                                if (candCard.modelData.file_name && candCard.modelData.file_name.length > 0) return candCard.modelData.file_name
+                                return ""
+                            }
+                            visible: text.length > 0
+                            color: Theme.textSecondary
+                            font.pixelSize: 10
+                            elide: Text.ElideRight
+                        }
+
+                        // Bottom telemetry row: VisibilityBadge + seeders/leechers + file size
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            VisibilityBadge {
+                                visibilityMode: candCard.modelData && candCard.modelData.visibility ? candCard.modelData.visibility : ""
+                                seeders: candCard.modelData ? candCard.modelData.seeders : -1
+                                compact: true
+                            }
+
+                            Label {
+                                visible: candCard.modelData && candCard.modelData.leechers > 0
+                                text: qsTr("%1 leech").arg(candCard.modelData ? candCard.modelData.leechers : 0)
+                                color: Theme.textMuted
+                                font.pixelSize: 10
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Label {
+                                visible: candCard.modelData && candCard.modelData.size_bytes > 0 && sourcesPanel.hasBridge
+                                text: (sourcesPanel.hasBridge && candCard.modelData) ? coreBridge.formatBytes(candCard.modelData.size_bytes) : ""
+                                color: Theme.textMuted
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Per-provider isolated warnings
+        ColumnLayout {
+            visible: sourcesPanel.providerErrorsList.length > 0
+            Layout.fillWidth: true
+            spacing: 4
+
+            Label {
+                text: qsTr("Provider Notices")
+                color: Theme.statusWarning
+                font.pixelSize: 10
+                font.bold: true
+            }
+
+            Repeater {
+                model: sourcesPanel.providerErrorsList
+                delegate: Label {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: (modelData.provider_name ? modelData.provider_name : "Addon") + ": " + (modelData.error ? modelData.error : "")
+                    color: Theme.textMuted
+                    font.pixelSize: 10
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // Empty state + Manage Addons shortcut
+        ColumnLayout {
+            visible: !sourcesPanel.hasTargetTrack || (sourcesPanel.candidatesList.length === 0 && !(sourcesPanel.hasCtrl && audioController.sourcesLoading))
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spaceSm
+            spacing: Theme.spaceXs
+
+            Label {
+                Layout.fillWidth: true
+                text: sourcesPanel.hasTargetTrack
+                    ? qsTr("No stream sources listed yet")
+                    : qsTr("Sources & Swarm Telemetry")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSm
+                font.bold: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: sourcesPanel.hasTargetTrack
+                    ? qsTr("PeerPolis searches Local/Pool, Private Groups, Public Group, and any External Addons you configure.")
+                    : qsTr("Play any track or open its ⋯ menu and pick 'Choose Stream Source...' to compare PeerPolis and External Addon streams.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+
+            Button {
+                id: manageAddonsBtn
+                Layout.topMargin: Theme.spaceXs
+                text: qsTr("Manage External Addons")
+                onClicked: sourcesPanel.openAddons()
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: manageAddonsBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                }
+                contentItem: Label {
+                    text: manageAddonsBtn.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    leftPadding: Theme.spaceMd
+                    rightPadding: Theme.spaceMd
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+    }
+}

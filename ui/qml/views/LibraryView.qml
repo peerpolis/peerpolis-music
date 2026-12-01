@@ -30,6 +30,7 @@ ScrollView {
     signal toggleLikeTrack(var track)
     signal playNextTrack(var track)
     signal addToQueueTrack(var track)
+    signal chooseStreamSourceRequested(var track)
     signal addToPlaylistRequested(var track)
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -422,6 +423,7 @@ ScrollView {
                     onLikeToggled: libraryView.toggleLikeTrack(item)
                     onPlayNextRequested: libraryView.playNextTrack(item)
                     onAddToQueueRequested: libraryView.addToQueueTrack(item)
+                    onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: libraryView.addToPlaylistRequested(item)
                 }
             }
@@ -586,6 +588,7 @@ ScrollView {
                         onLikeToggled: libraryView.toggleLikeTrack(plTrackRow.item)
                         onPlayNextRequested: libraryView.playNextTrack(plTrackRow.item)
                         onAddToQueueRequested: libraryView.addToQueueTrack(plTrackRow.item)
+                        onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(plTrackRow.item)
                         onAddToPlaylistRequested: libraryView.addToPlaylistRequested(plTrackRow.item)
                     }
 

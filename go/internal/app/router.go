@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -34,6 +37,7 @@ type Config struct {
 	LogLevel      string             `json:"log_level,omitempty"`
 	ConfigDir     string             `json:"config_dir,omitempty"`
 	CacheDir      string             `json:"cache_dir,omitempty"`
+	PluginsDir    string             `json:"plugins_dir,omitempty"`
 	OfflineMode   bool               `json:"offline_mode,omitempty"`
 	DaemonAddr    string             `json:"daemon_addr,omitempty"`
 	DisableDaemon bool               `json:"disable_daemon,omitempty"`
@@ -118,13 +122,19 @@ type DaemonReconnectRequest struct {
 
 // StreamResolveRequest is the payload for stream.resolve.
 type StreamResolveRequest struct {
-	Track   metadata.TrackMeta       `json:"track"`
-	Options resolvers.ResolveOptions `json:"options,omitempty"`
+	Track                 metadata.TrackMeta       `json:"track"`
+	Options               resolvers.ResolveOptions `json:"options,omitempty"`
+	IncludeExternal       *bool                    `json:"include_external,omitempty"`
+	PreferPeerPolisGroups *bool                    `json:"prefer_peerpolis_groups,omitempty"`
+	ExternalFallbackMode  string                   `json:"external_fallback_mode,omitempty"`
 	// Flattened track fields accepted for ergonomic callers.
 	RecordingMBID string `json:"recording_mbid,omitempty"`
+	ISRC          string `json:"isrc,omitempty"`
 	Title         string `json:"title,omitempty"`
 	ArtistName    string `json:"artist_name,omitempty"`
 	AlbumTitle    string `json:"album_title,omitempty"`
+	TrackNumber   int    `json:"track_number,omitempty"`
+	DiscNumber    int    `json:"disc_number,omitempty"`
 	DurationMS    int64  `json:"duration_ms,omitempty"`
 }
 
@@ -132,6 +142,9 @@ func (r StreamResolveRequest) resolvedTrack() metadata.TrackMeta {
 	tr := r.Track
 	if tr.RecordingMBID == "" {
 		tr.RecordingMBID = r.RecordingMBID
+	}
+	if tr.ISRC == "" {
+		tr.ISRC = r.ISRC
 	}
 	if tr.Title == "" {
 		tr.Title = r.Title
@@ -142,10 +155,106 @@ func (r StreamResolveRequest) resolvedTrack() metadata.TrackMeta {
 	if tr.AlbumTitle == "" {
 		tr.AlbumTitle = r.AlbumTitle
 	}
+	if tr.TrackNumber == 0 {
+		tr.TrackNumber = r.TrackNumber
+	}
+	if tr.DiscNumber == 0 {
+		tr.DiscNumber = r.DiscNumber
+	}
 	if tr.DurationMS == 0 {
 		tr.DurationMS = r.DurationMS
 	}
 	return tr
+}
+
+func (r StreamResolveRequest) resolvedOptions() resolvers.ResolveOptions {
+	opts := r.Options
+	if opts.IncludeExternal == nil && r.IncludeExternal != nil {
+		opts.IncludeExternal = r.IncludeExternal
+	}
+	if opts.PreferPeerPolisGroups == nil && r.PreferPeerPolisGroups != nil {
+		opts.PreferPeerPolisGroups = r.PreferPeerPolisGroups
+	}
+	if opts.ExternalFallbackMode == "" && r.ExternalFallbackMode != "" {
+		opts.ExternalFallbackMode = r.ExternalFallbackMode
+	}
+	return opts
+}
+
+// StreamOpenCandidateRequest is the payload for stream.openCandidate.
+type StreamOpenCandidateRequest struct {
+	Candidate      resolvers.StreamCandidate `json:"candidate"`
+	Track          metadata.TrackMeta        `json:"track"`
+	QualityProfile string                    `json:"quality_profile,omitempty"`
+}
+
+type AddonsListResponse struct {
+	library.AddonsSnapshot
+	PluginsDir               string `json:"plugins_dir"`
+	ExternalSupportsLiveOpen bool   `json:"external_supports_live_open"`
+}
+
+type AddonHTTPInstallRequest struct {
+	ManifestURL string `json:"manifest_url"`
+}
+
+type AddonIDRequest struct {
+	ID string `json:"id"`
+}
+
+type AddonToggleRequest struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+type TorznabAddRequest struct {
+	ID         string `json:"id,omitempty"`
+	Name       string `json:"name"`
+	BaseURL    string `json:"base_url"`
+	APIKey     string `json:"api_key,omitempty"`
+	Categories string `json:"categories,omitempty"`
+}
+
+type AddonsReorderRequest struct {
+	Providers []library.ExternalProviderRef `json:"providers,omitempty"`
+	Kind      string                        `json:"kind,omitempty"`
+	ID        string                        `json:"id,omitempty"`
+	Direction string                        `json:"direction,omitempty"` // "up" or "down"
+}
+
+type AddonsTestRequest struct {
+	Track         metadata.TrackMeta `json:"track,omitempty"`
+	Artist        string             `json:"artist,omitempty"`
+	Title         string             `json:"title,omitempty"`
+	Album         string             `json:"album,omitempty"`
+	RecordingMBID string             `json:"recording_mbid,omitempty"`
+	ISRC          string             `json:"isrc,omitempty"`
+	ProviderID    string             `json:"provider_id,omitempty"`
+}
+
+func (r AddonsTestRequest) resolvedTrack() metadata.TrackMeta {
+	tr := r.Track
+	if tr.ArtistName == "" {
+		tr.ArtistName = strings.TrimSpace(r.Artist)
+	}
+	if tr.Title == "" {
+		tr.Title = strings.TrimSpace(r.Title)
+	}
+	if tr.AlbumTitle == "" {
+		tr.AlbumTitle = strings.TrimSpace(r.Album)
+	}
+	if tr.RecordingMBID == "" {
+		tr.RecordingMBID = strings.TrimSpace(r.RecordingMBID)
+	}
+	if tr.ISRC == "" {
+		tr.ISRC = strings.TrimSpace(r.ISRC)
+	}
+	return tr
+}
+
+type AddonsTestResponse struct {
+	QueryTrack metadata.TrackMeta             `json:"query_track"`
+	Results    []resolvers.ProviderTestResult `json:"results"`
 }
 
 type LikedListRequest struct {
@@ -265,13 +374,15 @@ type Router struct {
 	started   bool
 	startedAt time.Time
 
-	paths         config.Paths
-	settingsStore *config.SettingsStore
-	db            *library.DB
-	libraryStore  *library.LibraryStore
-	daemonClient  *daemon.Client
-	resolver      *resolvers.StreamResolver
-	aggregator    *metadata.MetadataAggregator
+	paths           config.Paths
+	settingsStore   *config.SettingsStore
+	db              *library.DB
+	libraryStore    *library.LibraryStore
+	addonsStore     *library.AddonsStore
+	addonHTTPClient *http.Client
+	daemonClient    *daemon.Client
+	resolver        *resolvers.StreamResolver
+	aggregator      *metadata.MetadataAggregator
 
 	searchMu           sync.Mutex
 	activeSearchSeq    uint64
@@ -326,7 +437,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		return StartResult{}, errors.New("core router already started")
 	}
 
-	paths, err := config.ResolvePaths(r.cfg.ConfigDir, r.cfg.CacheDir)
+	pluginsDirOverride := strings.TrimSpace(r.cfg.PluginsDir)
+	if pluginsDirOverride == "" && strings.TrimSpace(r.cfg.ConfigDir) != "" {
+		pluginsDirOverride = filepath.Join(strings.TrimSpace(r.cfg.ConfigDir), "plugins")
+	}
+	paths, err := config.ResolvePathsWithPlugins(r.cfg.ConfigDir, r.cfg.CacheDir, pluginsDirOverride)
 	if err != nil {
 		return StartResult{}, fmt.Errorf("resolve xdg paths: %w", err)
 	}
@@ -348,7 +463,13 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	metaCache := library.NewMetadataCache(db)
 	libStore := library.NewLibraryStore(db)
+	addonsStore := library.NewAddonsStore(db)
 	curSettings := settingsStore.Get()
+
+	// Sync any already-installed local subprocess search plugins on startup.
+	if discovered, _, scanErr := resolvers.ScanSubprocessPlugins(paths.PluginsDir); scanErr == nil {
+		_, _ = addonsStore.SyncSubprocessPlugins(rootCtx, discovered)
+	}
 
 	grpcAddr := strings.TrimSpace(r.cfg.DaemonAddr)
 	if grpcAddr == "" {
@@ -366,7 +487,15 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			_ = r.Emit(eventType, payload)
 		},
 	})
+	addonHTTPClient := &http.Client{Timeout: 8 * time.Second}
+	addonUserAgent := fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)
 	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
+	streamResolver.SetPreferences(
+		curSettings.Playback.QualityProfile,
+		curSettings.Playback.PreferPeerPolisGroups,
+		curSettings.Playback.ExternalFallbackMode,
+	)
+	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent))
 	localFallback := metadata.NewPeerPolisLocalFallback(daemonClient)
 
 	httpClient := metadata.NewRateLimitedHTTPClient(AppVersion, nil)
@@ -390,6 +519,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.settingsStore = settingsStore
 	r.db = db
 	r.libraryStore = libStore
+	r.addonsStore = addonsStore
+	r.addonHTTPClient = addonHTTPClient
 	r.daemonClient = daemonClient
 	r.resolver = streamResolver
 	r.aggregator = aggregator
@@ -442,6 +573,8 @@ func (r *Router) Stop() {
 	r.emitter = nil
 	r.db = nil
 	r.libraryStore = nil
+	r.addonsStore = nil
+	r.addonHTTPClient = nil
 	r.daemonClient = nil
 	r.resolver = nil
 	r.aggregator = nil
@@ -509,9 +642,12 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	started := r.started
 	startedAt := r.startedAt
 	baseCtx := r.ctx
+	paths := r.paths
 	agg := r.aggregator
 	store := r.settingsStore
 	libStore := r.libraryStore
+	addonsStore := r.addonsStore
+	addonHTTPClient := r.addonHTTPClient
 	daemonClient := r.daemonClient
 	resolver := r.resolver
 	r.mu.RUnlock()
@@ -535,6 +671,30 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		return r.handleDaemonReconnect(baseCtx, daemonClient, store, reqJSON)
 	case "stream.resolve":
 		return r.handleStreamResolve(callCtx, resolver, reqJSON)
+	case "stream.openCandidate":
+		return r.handleStreamOpenCandidate(callCtx, resolver, reqJSON)
+	case "addons.list":
+		return r.handleAddonsList(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.http.install":
+		return r.handleAddonsHTTPInstall(callCtx, addonsStore, addonHTTPClient, daemonClient, paths, reqJSON)
+	case "addons.http.remove":
+		return r.handleAddonsHTTPRemove(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.http.toggle":
+		return r.handleAddonsHTTPToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.torznab.add":
+		return r.handleAddonsTorznabAdd(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.torznab.remove":
+		return r.handleAddonsTorznabRemove(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.torznab.toggle":
+		return r.handleAddonsTorznabToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.plugins.scan":
+		return r.handleAddonsPluginsScan(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.plugins.toggle":
+		return r.handleAddonsPluginsToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.reorder":
+		return r.handleAddonsReorder(callCtx, addonsStore, daemonClient, paths, reqJSON)
+	case "addons.test":
+		return r.handleAddonsTest(callCtx, resolver, reqJSON)
 	case "catalog.home":
 		return r.handleCatalogHome(callCtx, agg, reqJSON)
 	case "catalog.search":
@@ -789,10 +949,18 @@ func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata
 		agg.UpdateSettings(updated.Metadata)
 	}
 	if resolver != nil {
-		resolver.SetDefaultQuality(updated.Playback.QualityProfile)
+		resolver.SetPreferences(
+			updated.Playback.QualityProfile,
+			updated.Playback.PreferPeerPolisGroups,
+			updated.Playback.ExternalFallbackMode,
+		)
 	}
 	if daemonClient != nil {
-		daemonClient.UpdateConfig(updated.Daemon.GRPCAddr, updated.Daemon.StreamBaseURLOverride)
+		effectiveGRPCAddr := strings.TrimSpace(updated.Daemon.GRPCAddr)
+		if effectiveGRPCAddr == "" {
+			effectiveGRPCAddr = strings.TrimSpace(r.cfg.DaemonAddr)
+		}
+		daemonClient.UpdateConfig(effectiveGRPCAddr, updated.Daemon.StreamBaseURLOverride)
 	}
 	_ = r.Emit("settings.updated", updated)
 	return EncodeOK(updated)
@@ -856,11 +1024,312 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 		return EncodeError(errors.New("stream.resolve requires track title or recording_mbid"))
 	}
 
-	res, err := resolver.Resolve(ctx, track, req.Options)
+	res, err := resolver.Resolve(ctx, track, req.resolvedOptions())
 	if err != nil {
 		return EncodeError(fmt.Errorf("stream.resolve: %w", err))
 	}
 	return EncodeOK(res)
+}
+
+func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
+	if resolver == nil {
+		return EncodeError(errors.New("stream resolver is not initialized"))
+	}
+	var req StreamOpenCandidateRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid stream.openCandidate request: %w", err))
+	}
+	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
+	if err != nil {
+		return EncodeError(fmt.Errorf("stream.openCandidate: %w", err))
+	}
+	return EncodeOK(res)
+}
+
+func buildAddonsListResponse(snap library.AddonsSnapshot, daemonClient *daemon.Client, paths config.Paths) AddonsListResponse {
+	liveOpen := daemonClient != nil && daemonClient.IsConnected() && daemonClient.SupportsExternalStreams()
+	return AddonsListResponse{
+		AddonsSnapshot:           snap,
+		PluginsDir:               paths.PluginsDir,
+		ExternalSupportsLiveOpen: liveOpen,
+	}
+}
+
+func (r *Router) handleAddonsList(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "addons.list"); err != nil {
+		return EncodeError(err)
+	}
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.list: %w", err))
+	}
+	return EncodeOK(buildAddonsListResponse(snap, daemonClient, paths))
+}
+
+func (r *Router) handleAddonsHTTPInstall(ctx context.Context, store *library.AddonsStore, httpClient *http.Client, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req AddonHTTPInstallRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.http.install request: %w", err))
+	}
+	ua := fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)
+	manifest, err := resolvers.FetchHTTPAddonManifest(ctx, httpClient, ua, req.ManifestURL)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.http.install: %w", err))
+	}
+	rec, err := store.UpsertHTTPAddon(ctx, library.HTTPAddonRecord{
+		ID:           manifest.ID,
+		Name:         manifest.Name,
+		ManifestURL:  manifest.ManifestURL,
+		BaseURL:      manifest.BaseURL,
+		Version:      manifest.Version,
+		Description:  manifest.Description,
+		IDPrefixes:   manifest.IDPrefixes,
+		ManifestJSON: manifest.RawJSON,
+		Enabled:      true,
+	})
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.http.install persist: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.http.install reload: %w", err))
+	}
+	resp := buildAddonsListResponse(snap, daemonClient, paths)
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindHTTPAddon, "id": rec.ID, "action": "install"})
+	return EncodeOK(map[string]any{
+		"addon":    rec,
+		"snapshot": resp,
+	})
+}
+
+func (r *Router) handleAddonsHTTPRemove(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req AddonIDRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.http.remove request: %w", err))
+	}
+	if err := store.RemoveHTTPAddon(ctx, req.ID); err != nil {
+		return EncodeError(fmt.Errorf("addons.http.remove: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.http.remove reload: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindHTTPAddon, "id": req.ID, "action": "remove"})
+	return EncodeOK(map[string]any{
+		"removed":  true,
+		"id":       req.ID,
+		"snapshot": buildAddonsListResponse(snap, daemonClient, paths),
+	})
+}
+
+func (r *Router) handleAddonsHTTPToggle(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req AddonToggleRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.http.toggle request: %w", err))
+	}
+	if err := store.SetHTTPAddonEnabled(ctx, req.ID, req.Enabled); err != nil {
+		return EncodeError(fmt.Errorf("addons.http.toggle: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.http.toggle reload: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindHTTPAddon, "id": req.ID, "enabled": req.Enabled})
+	return EncodeOK(map[string]any{
+		"id":       req.ID,
+		"enabled":  req.Enabled,
+		"snapshot": buildAddonsListResponse(snap, daemonClient, paths),
+	})
+}
+
+func (r *Router) handleAddonsTorznabAdd(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req TorznabAddRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.torznab.add request: %w", err))
+	}
+	parsed, err := url.Parse(strings.TrimSpace(req.BaseURL))
+	if err != nil || (strings.ToLower(parsed.Scheme) != "http" && strings.ToLower(parsed.Scheme) != "https") || parsed.Host == "" {
+		return EncodeError(errors.New("addons.torznab.add requires a valid http or https base_url"))
+	}
+	rec, err := store.UpsertTorznabIndexer(ctx, library.TorznabIndexerRecord{
+		ID:         req.ID,
+		Name:       req.Name,
+		BaseURL:    parsed.String(),
+		APIKey:     req.APIKey,
+		Categories: req.Categories,
+	})
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.torznab.add: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.torznab.add reload: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindTorznab, "id": rec.ID, "action": "upsert"})
+	return EncodeOK(map[string]any{
+		"indexer":  rec,
+		"snapshot": buildAddonsListResponse(snap, daemonClient, paths),
+	})
+}
+
+func (r *Router) handleAddonsTorznabRemove(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req AddonIDRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.torznab.remove request: %w", err))
+	}
+	if err := store.RemoveTorznabIndexer(ctx, req.ID); err != nil {
+		return EncodeError(fmt.Errorf("addons.torznab.remove: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.torznab.remove reload: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindTorznab, "id": req.ID, "action": "remove"})
+	return EncodeOK(map[string]any{
+		"removed":  true,
+		"id":       req.ID,
+		"snapshot": buildAddonsListResponse(snap, daemonClient, paths),
+	})
+}
+
+func (r *Router) handleAddonsTorznabToggle(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req AddonToggleRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.torznab.toggle request: %w", err))
+	}
+	if err := store.SetTorznabIndexerEnabled(ctx, req.ID, req.Enabled); err != nil {
+		return EncodeError(fmt.Errorf("addons.torznab.toggle: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.torznab.toggle reload: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindTorznab, "id": req.ID, "enabled": req.Enabled})
+	return EncodeOK(map[string]any{
+		"id":       req.ID,
+		"enabled":  req.Enabled,
+		"snapshot": buildAddonsListResponse(snap, daemonClient, paths),
+	})
+}
+
+func (r *Router) handleAddonsPluginsScan(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "addons.plugins.scan"); err != nil {
+		return EncodeError(err)
+	}
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	discovered, warnings, err := resolvers.ScanSubprocessPlugins(paths.PluginsDir)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.plugins.scan: %w", err))
+	}
+	plugins, err := store.SyncSubprocessPlugins(ctx, discovered)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.plugins.scan sync: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.plugins.scan reload: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindSubprocessPlugin, "action": "scan", "count": len(plugins)})
+	return EncodeOK(map[string]any{
+		"plugins":     plugins,
+		"warnings":    warnings,
+		"plugins_dir": paths.PluginsDir,
+		"snapshot":    buildAddonsListResponse(snap, daemonClient, paths),
+	})
+}
+
+func (r *Router) handleAddonsPluginsToggle(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req AddonToggleRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.plugins.toggle request: %w", err))
+	}
+	if err := store.SetSubprocessPluginEnabled(ctx, req.ID, req.Enabled); err != nil {
+		return EncodeError(fmt.Errorf("addons.plugins.toggle: %w", err))
+	}
+	snap, err := store.ListAll(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.plugins.toggle reload: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"kind": library.ProviderKindSubprocessPlugin, "id": req.ID, "enabled": req.Enabled})
+	return EncodeOK(map[string]any{
+		"id":       req.ID,
+		"enabled":  req.Enabled,
+		"snapshot": buildAddonsListResponse(snap, daemonClient, paths),
+	})
+}
+
+func (r *Router) handleAddonsReorder(ctx context.Context, store *library.AddonsStore, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("addons store is not initialized"))
+	}
+	var req AddonsReorderRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.reorder request: %w", err))
+	}
+	var (
+		snap library.AddonsSnapshot
+		err  error
+	)
+	if len(req.Providers) > 0 {
+		snap, err = store.ReorderProviders(ctx, req.Providers)
+	} else if strings.TrimSpace(req.Kind) != "" && strings.TrimSpace(req.ID) != "" && strings.TrimSpace(req.Direction) != "" {
+		snap, err = store.MoveProvider(ctx, req.Kind, req.ID, req.Direction)
+	} else {
+		return EncodeError(errors.New("addons.reorder requires either providers list or kind, id, and direction"))
+	}
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.reorder: %w", err))
+	}
+	_ = r.Emit("addons.updated", map[string]any{"action": "reorder"})
+	return EncodeOK(buildAddonsListResponse(snap, daemonClient, paths))
+}
+
+func (r *Router) handleAddonsTest(ctx context.Context, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
+	if resolver == nil {
+		return EncodeError(errors.New("stream resolver is not initialized"))
+	}
+	var req AddonsTestRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid addons.test request: %w", err))
+	}
+	track := req.resolvedTrack()
+	if strings.TrimSpace(track.Title) == "" && strings.TrimSpace(track.ArtistName) == "" && strings.TrimSpace(track.RecordingMBID) == "" {
+		return EncodeError(errors.New("addons.test requires title, artist, or recording_mbid"))
+	}
+	results, err := resolver.TestExternalProviders(ctx, track, req.ProviderID)
+	if err != nil {
+		return EncodeError(fmt.Errorf("addons.test: %w", err))
+	}
+	return EncodeOK(AddonsTestResponse{
+		QueryTrack: track,
+		Results:    results,
+	})
 }
 
 func (r *Router) handleLibraryLikedList(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {

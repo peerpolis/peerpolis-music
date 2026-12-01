@@ -32,11 +32,19 @@ type DaemonSettings struct {
 	StreamBaseURLOverride string `json:"stream_base_url_override"`
 }
 
-// PlaybackSettings configures preferred audio quality, output device, and default volume.
+const (
+	ExternalFallbackAuto = "auto"
+	ExternalFallbackAsk  = "ask"
+)
+
+// PlaybackSettings configures preferred audio quality, stream resolution preferences,
+// output device, and default volume.
 type PlaybackSettings struct {
-	QualityProfile      string  `json:"quality_profile"` // "lossless", "balanced", or "fastest"
-	AudioOutputDeviceID string  `json:"audio_output_device_id"`
-	Volume              float64 `json:"volume"`
+	QualityProfile        string  `json:"quality_profile"`         // "lossless", "balanced", or "fastest"
+	PreferPeerPolisGroups bool    `json:"prefer_peerpolis_groups"` // default true
+	ExternalFallbackMode  string  `json:"external_fallback_mode"`  // "auto" or "ask"
+	AudioOutputDeviceID   string  `json:"audio_output_device_id"`
+	Volume                float64 `json:"volume"`
 }
 
 // Settings is the persisted JSON application configuration.
@@ -64,9 +72,11 @@ func DefaultSettings() Settings {
 			StreamBaseURLOverride: "",
 		},
 		Playback: PlaybackSettings{
-			QualityProfile:      "lossless",
-			AudioOutputDeviceID: "",
-			Volume:              0.8,
+			QualityProfile:        "lossless",
+			PreferPeerPolisGroups: true,
+			ExternalFallbackMode:  ExternalFallbackAuto,
+			AudioOutputDeviceID:   "",
+			Volume:                0.8,
 		},
 	}
 }
@@ -84,6 +94,12 @@ func normalizeSettings(s Settings) Settings {
 		s.Playback.QualityProfile = strings.ToLower(strings.TrimSpace(s.Playback.QualityProfile))
 	default:
 		s.Playback.QualityProfile = "lossless"
+	}
+	switch strings.ToLower(strings.TrimSpace(s.Playback.ExternalFallbackMode)) {
+	case ExternalFallbackAsk:
+		s.Playback.ExternalFallbackMode = ExternalFallbackAsk
+	default:
+		s.Playback.ExternalFallbackMode = ExternalFallbackAuto
 	}
 	s.Playback.AudioOutputDeviceID = strings.TrimSpace(s.Playback.AudioOutputDeviceID)
 	if s.Playback.Volume < 0 {

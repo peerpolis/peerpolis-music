@@ -330,13 +330,51 @@ Rectangle {
             }
         }
 
-        // Right: VisibilityBadge + Queue/Lyrics Toggles + Volume
+        // Right: Active Source/Codec Pill + VisibilityBadge + Sources/Lyrics/Queue Toggles + Volume
         RowLayout {
             visible: !playerBar.compactLayout
-            Layout.preferredWidth: 320
-            spacing: Theme.spaceSm
+            Layout.preferredWidth: 380
+            spacing: Theme.spaceXs
 
             Item { Layout.fillWidth: true }
+
+            // Active Source / Codec Pill (opens Sources & Swarm Telemetry drawer)
+            Button {
+                id: sourceCodecPill
+                readonly property string pillLabel: {
+                    if (!playerBar.hasCtrl || audioController.currentStreamUrl.toString().length === 0) return ""
+                    var parts = []
+                    if (audioController.streamCodec.length > 0) {
+                        parts.push(audioController.streamCodec)
+                    }
+                    if (audioController.streamTier === 1) parts.push(qsTr("Local"))
+                    else if (audioController.streamTier === 2) parts.push(qsTr("Group"))
+                    else if (audioController.streamTier === 3) parts.push(qsTr("Public"))
+                    else if (audioController.streamTier === 4) parts.push(qsTr("Addon"))
+                    return parts.join(" • ")
+                }
+                visible: pillLabel.length > 0
+                implicitHeight: 22
+                onClicked: playerBar.toggleDrawerTab("Sources")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Active Stream Source — click to inspect or switch")
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: sourceCodecPill.hovered ? Theme.bgHover : Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+                }
+                contentItem: Label {
+                    text: sourceCodecPill.pillLabel
+                    color: Theme.textPrimary
+                    font.pixelSize: 10
+                    font.bold: true
+                    leftPadding: 8
+                    rightPadding: 8
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
 
             VisibilityBadge {
                 visibilityMode: playerBar.hasCtrl ? audioController.streamVisibility : ""
@@ -345,8 +383,32 @@ Rectangle {
             }
 
             ToolButton {
+                id: sourcesBtn
+                implicitWidth: 28
+                implicitHeight: 28
+                text: "S"
+                onClicked: playerBar.toggleDrawerTab("Sources")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Sources & Swarm Telemetry")
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: (playerBar.rightDrawerOpen && playerBar.activeDrawerTab === "Sources")
+                        ? Theme.bgHover
+                        : (sourcesBtn.hovered ? Theme.bgElevated : "transparent")
+                }
+                contentItem: Label {
+                    text: sourcesBtn.text
+                    color: (playerBar.rightDrawerOpen && playerBar.activeDrawerTab === "Sources") ? Theme.accent : Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            ToolButton {
                 id: lyricsBtn
-                implicitWidth: 30
+                implicitWidth: 28
                 implicitHeight: 28
                 text: "L"
                 onClicked: playerBar.toggleDrawerTab("Lyrics")
@@ -370,7 +432,7 @@ Rectangle {
 
             ToolButton {
                 id: queueBtn
-                implicitWidth: 30
+                implicitWidth: 28
                 implicitHeight: 28
                 text: "Q"
                 onClicked: playerBar.toggleDrawerTab("Queue")

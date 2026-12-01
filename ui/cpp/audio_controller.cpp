@@ -160,8 +160,10 @@ void AudioController::togglePlayPause() {
 
 void AudioController::stop() {
     m_pendingResolveReqId.clear();
+    m_pendingOpenCandidateReqId.clear();
     m_pendingLyricsReqId.clear();
     setResolving(false);
+    setOpeningCandidate(false);
     setBuffering(false);
     m_player.stop();
     m_positionMs = 0;
@@ -454,6 +456,7 @@ void AudioController::seekToLyric(int index) {
 
 void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     setResolving(false);
+    setOpeningCandidate(false);
     const QString urlStr = candidate.value(QStringLiteral("stream_url")).toString().trimmed();
     if (urlStr.isEmpty()) {
         applyResolveError(QStringLiteral("Resolved candidate did not contain a playable stream URL."));
@@ -464,11 +467,27 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     m_currentStreamUrl = QUrl(urlStr);
     m_streamGroupId = candidate.value(QStringLiteral("group_id")).toString();
     m_streamInfoHashV2 = candidate.value(QStringLiteral("info_hash_v2_hex")).toString();
+    m_streamInfoHash = candidate.value(QStringLiteral("info_hash")).toString();
+    if (m_streamInfoHash.isEmpty()) {
+        m_streamInfoHash = m_streamInfoHashV2;
+    }
     m_streamVisibility = candidate.value(QStringLiteral("visibility")).toString();
     m_streamGroupName = candidate.value(QStringLiteral("group_name")).toString();
     m_streamCodec = candidate.value(QStringLiteral("codec")).toString();
+    m_streamBitrateKbps = candidate.value(QStringLiteral("bitrate_kbps")).toInt();
     m_streamSeeders = candidate.value(QStringLiteral("seeders")).toInt();
+    m_streamLeechers = candidate.value(QStringLiteral("leechers")).toInt();
+    m_streamActivePeers = candidate.value(QStringLiteral("active_peers")).toInt();
     m_streamTier = candidate.value(QStringLiteral("tier")).toInt();
+    m_streamSourceLabel = candidate.value(QStringLiteral("source_label")).toString();
+    m_streamProviderName = candidate.value(QStringLiteral("provider_name")).toString();
+    if (m_streamProviderName.isEmpty()) {
+        m_streamProviderName = !m_streamGroupName.isEmpty() ? m_streamGroupName : m_streamSourceLabel;
+    }
+    m_activeCandidateId = candidate.value(QStringLiteral("candidate_id")).toString();
+    if (m_activeCandidateId.isEmpty()) {
+        m_activeCandidateId = urlStr;
+    }
     emit currentStreamChanged();
 
     m_player.setSource(m_currentStreamUrl);
@@ -485,8 +504,115 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
 
 void AudioController::applyResolveError(const QString& errorMessage) {
     setResolving(false);
+    setOpeningCandidate(false);
     setBuffering(false);
     setErrorString(errorMessage);
+}
+
+void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPlayBest) {
+    m_sourcesLoading = false;
+    m_resolvedCandidates = resMap.value(QStringLiteral("candidates")).toList();
+    m_externalAvailable = resMap.value(QStringLiteral("external_available")).toBool();
+    m_externalQueried = resMap.value(QStringLiteral("external_queried")).toBool();
+    m_externalFallbackNeeded = resMap.value(QStringLiteral("external_fallback_needed")).toBool();
+    m_externalSupportsLiveOpen = resMap.value(QStringLiteral("external_supports_live_open")).toBool();
+    m_providerErrors = resMap.value(QStringLiteral("provider_errors")).toList();
+    m_sourcesWarning = resMap.value(QStringLiteral("warning")).toString();
+    emit sourcesChanged();
+
+    if (!autoPlayBest) {
+        return;
+    }
+
+    const QVariantMap best = resMap.value(QStringLiteral("best")).toMap();
+    if (best.isEmpty()) {
+        if (m_externalFallbackNeeded) {
+            setResolving(false);
+            setErrorString(QStringLiteral("No PeerPolis group sources found — choose an external addon in Sources."));
+            emit externalFallbackRequested(m_currentTrack);
+            return;
+        }
+        applyResolveError(m_sourcesWarning.isEmpty()
+            ? QStringLiteral("No peers or addons currently host this track.")
+            : m_sourcesWarning);
+        return;
+    }
+
+    const QString streamUrl = best.value(QStringLiteral("stream_url")).toString().trimmed();
+    const int tier = best.value(QStringLiteral("tier")).toInt();
+    if (streamUrl.isEmpty() || tier >= 4) {
+        openCandidateViaCore(best, m_currentTrack);
+        return;
+    }
+    applyResolvedStream(best);
+}
+
+void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool includeExternal) {
+    const QVariantMap cleanTrack = sanitizeTrackMap(track);
+    if (cleanTrack.isEmpty()) {
+        return;
+    }
+
+    m_inspectedTrack = cleanTrack;
+    m_sourcesLoading = true;
+    m_sourcesWarning.clear();
+    m_providerErrors.clear();
+    if (includeExternal) {
+        m_externalFallbackNeeded = false;
+    }
+    emit sourcesChanged();
+
+    if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        QVariantMap params;
+        params.insert(QStringLiteral("track"), m_inspectedTrack);
+        if (includeExternal) {
+            params.insert(QStringLiteral("include_external"), true);
+        }
+        m_pendingSourcesReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
+    } else {
+        m_sourcesLoading = false;
+        m_sourcesWarning = QStringLiteral("Go core is not connected.");
+        emit sourcesChanged();
+    }
+}
+
+void AudioController::searchExternalSources() {
+    const QVariantMap target = !m_inspectedTrack.isEmpty() ? m_inspectedTrack : m_currentTrack;
+    if (target.isEmpty()) {
+        return;
+    }
+    resolveSourcesForTrack(target, true);
+}
+
+void AudioController::selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack) {
+    if (candidate.isEmpty()) {
+        return;
+    }
+
+    QVariantMap effectiveTrack = targetTrack.isEmpty()
+        ? (!m_inspectedTrack.isEmpty() ? m_inspectedTrack : m_currentTrack)
+        : sanitizeTrackMap(targetTrack);
+
+    if (!effectiveTrack.isEmpty() && !tracksMatch(effectiveTrack, m_currentTrack)) {
+        m_player.stop();
+        m_playerDurationMs = 0;
+        m_positionMs = 0;
+        m_currentTrack = effectiveTrack;
+        emit currentTrackChanged();
+        emit positionMsChanged();
+        emit durationMsChanged();
+        clearLyrics();
+        requestLyricsForTrack(m_currentTrack);
+    }
+
+    const QString streamUrl = candidate.value(QStringLiteral("stream_url")).toString().trimmed();
+    const int tier = candidate.value(QStringLiteral("tier")).toInt();
+    if (!streamUrl.isEmpty() && tier > 0 && tier < 4) {
+        applyResolvedStream(candidate);
+        return;
+    }
+
+    openCandidateViaCore(candidate, m_currentTrack);
 }
 
 void AudioController::setSimulatedPositionMs(qint64 posMs) {
@@ -503,52 +629,108 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_playerDurationMs = 0;
     m_positionMs = 0;
     m_currentTrack = sanitizeTrackMap(track);
+    m_inspectedTrack = m_currentTrack;
 
     m_currentStreamUrl.clear();
     m_streamGroupId.clear();
+    m_streamInfoHash.clear();
     m_streamInfoHashV2.clear();
     m_streamVisibility.clear();
     m_streamGroupName.clear();
     m_streamCodec.clear();
+    m_streamBitrateKbps = 0;
     m_streamSeeders = 0;
+    m_streamLeechers = 0;
+    m_streamActivePeers = 0;
     m_streamTier = 0;
+    m_streamSourceLabel.clear();
+    m_streamProviderName.clear();
+    m_activeCandidateId.clear();
+    m_pendingOpenCandidateReqId.clear();
+    setOpeningCandidate(false);
     setErrorString(QString());
+
+    m_resolvedCandidates.clear();
+    m_providerErrors.clear();
+    m_sourcesWarning.clear();
+    m_externalFallbackNeeded = false;
+    m_externalQueried = false;
+    m_sourcesLoading = true;
 
     emit currentTrackChanged();
     emit currentStreamChanged();
+    emit sourcesChanged();
     emit positionMsChanged();
     emit durationMsChanged();
 
     // Reset lyrics and trigger parallel stream resolution + LRCLIB fetch.
     clearLyrics();
     setResolving(true);
-    m_lyricsLoading = true;
-    emit lyricsChanged();
-
     emit resolveRequested(m_currentTrack);
-    emit lyricsRequested(m_currentTrack);
+    requestLyricsForTrack(m_currentTrack);
 
     if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
         QVariantMap resolveParams;
         resolveParams.insert(QStringLiteral("track"), m_currentTrack);
         m_pendingResolveReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), resolveParams);
+    } else {
+        m_pendingResolveReqId.clear();
+        m_sourcesLoading = false;
+        emit sourcesChanged();
+    }
+}
 
+void AudioController::requestLyricsForTrack(const QVariantMap& track) {
+    m_lyricsLoading = true;
+    emit lyricsChanged();
+    emit lyricsRequested(track);
+
+    if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
         QVariantMap lyricsParams;
-        lyricsParams.insert(QStringLiteral("recording_mbid"), m_currentTrack.value(QStringLiteral("recording_mbid")).toString());
-        lyricsParams.insert(QStringLiteral("artist_name"), m_currentTrack.value(QStringLiteral("artist_name")).toString());
-        lyricsParams.insert(QStringLiteral("track_name"), m_currentTrack.value(QStringLiteral("title")).toString());
-        lyricsParams.insert(QStringLiteral("album_name"), m_currentTrack.value(QStringLiteral("album_title")).toString());
-        const qint64 durMs = m_currentTrack.value(QStringLiteral("duration_ms")).toLongLong();
+        lyricsParams.insert(QStringLiteral("recording_mbid"), track.value(QStringLiteral("recording_mbid")).toString());
+        lyricsParams.insert(QStringLiteral("artist_name"), track.value(QStringLiteral("artist_name")).toString());
+        lyricsParams.insert(QStringLiteral("track_name"), track.value(QStringLiteral("title")).toString());
+        lyricsParams.insert(QStringLiteral("album_name"), track.value(QStringLiteral("album_title")).toString());
+        const qint64 durMs = track.value(QStringLiteral("duration_ms")).toLongLong();
         if (durMs > 0) {
             lyricsParams.insert(QStringLiteral("duration_sec"), static_cast<int>(durMs / 1000));
         }
         m_pendingLyricsReqId = m_coreBridge->callAsyncParams(QStringLiteral("catalog.lyrics"), lyricsParams);
     } else {
-        m_pendingResolveReqId.clear();
         m_pendingLyricsReqId.clear();
         m_lyricsLoading = false;
         emit lyricsChanged();
     }
+}
+
+void AudioController::openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track) {
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        applyResolveError(QStringLiteral("Go core is offline; cannot open external torrent stream."));
+        return;
+    }
+    setErrorString(QString());
+    setResolving(true);
+    setOpeningCandidate(true);
+
+    QVariantMap params;
+    params.insert(QStringLiteral("candidate"), candidate);
+    params.insert(QStringLiteral("track"), track);
+    m_pendingOpenCandidateReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.openCandidate"), params);
+}
+
+bool AudioController::tracksMatch(const QVariantMap& a, const QVariantMap& b) {
+    if (a.isEmpty() || b.isEmpty()) {
+        return false;
+    }
+    const QString mbidA = a.value(QStringLiteral("recording_mbid")).toString().trimmed();
+    const QString mbidB = b.value(QStringLiteral("recording_mbid")).toString().trimmed();
+    if (!mbidA.isEmpty() && !mbidB.isEmpty()) {
+        return mbidA == mbidB;
+    }
+    return a.value(QStringLiteral("title")).toString().trimmed().compare(
+               b.value(QStringLiteral("title")).toString().trimmed(), Qt::CaseInsensitive) == 0 &&
+           a.value(QStringLiteral("artist_name")).toString().trimmed().compare(
+               b.value(QStringLiteral("artist_name")).toString().trimmed(), Qt::CaseInsensitive) == 0;
 }
 
 void AudioController::advanceNext(bool autoAdvance) {
@@ -711,23 +893,54 @@ void AudioController::setBuffering(bool buffering) {
     emit bufferingChanged();
 }
 
+void AudioController::setOpeningCandidate(bool opening) {
+    if (m_openingCandidate == opening) {
+        return;
+    }
+    m_openingCandidate = opening;
+    emit openingCandidateChanged();
+}
+
 void AudioController::onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error) {
     if (method == QStringLiteral("stream.resolve") && requestId == m_pendingResolveReqId) {
         m_pendingResolveReqId.clear();
         if (!ok) {
-            applyResolveError(error.isEmpty() ? QStringLiteral("Stream resolution failed.") : error);
+            m_sourcesLoading = false;
+            m_sourcesWarning = error.isEmpty() ? QStringLiteral("Stream resolution failed.") : error;
+            emit sourcesChanged();
+            applyResolveError(m_sourcesWarning);
             return;
         }
-        const QVariantMap resMap = data.toMap();
-        const QVariantMap best = resMap.value(QStringLiteral("best")).toMap();
-        if (best.isEmpty()) {
-            const QString warn = resMap.value(QStringLiteral("warning")).toString();
-            applyResolveError(warn.isEmpty()
-                ? QStringLiteral("No peers currently host this track in your PeerPolis groups.")
-                : warn);
+        applyResolveResult(data.toMap(), true);
+        return;
+    }
+
+    if (method == QStringLiteral("stream.resolve") && requestId == m_pendingSourcesReqId) {
+        m_pendingSourcesReqId.clear();
+        if (!ok) {
+            m_sourcesLoading = false;
+            m_sourcesWarning = error.isEmpty() ? QStringLiteral("Failed to resolve stream sources.") : error;
+            emit sourcesChanged();
             return;
         }
-        applyResolvedStream(best);
+        applyResolveResult(data.toMap(), false);
+        return;
+    }
+
+    if (method == QStringLiteral("stream.openCandidate") && requestId == m_pendingOpenCandidateReqId) {
+        m_pendingOpenCandidateReqId.clear();
+        setOpeningCandidate(false);
+        if (!ok) {
+            applyResolveError(error.isEmpty() ? QStringLiteral("Failed to open external stream.") : error);
+            return;
+        }
+        const QVariantMap openMap = data.toMap();
+        const QVariantMap cand = openMap.value(QStringLiteral("candidate")).toMap();
+        if (cand.isEmpty()) {
+            applyResolveError(QStringLiteral("stream.openCandidate returned an empty candidate."));
+            return;
+        }
+        applyResolvedStream(cand);
         return;
     }
 
@@ -742,7 +955,10 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
 }
 
 void AudioController::onCoreEvent(const QString& eventType, const QString& payloadJson) {
-    if (eventType != QStringLiteral("daemon.event") || m_streamGroupId.isEmpty() || m_streamInfoHashV2.isEmpty()) {
+    if (eventType != QStringLiteral("daemon.event")) {
+        return;
+    }
+    if (m_streamInfoHash.isEmpty() && m_streamInfoHashV2.isEmpty()) {
         return;
     }
     const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
@@ -751,13 +967,31 @@ void AudioController::onCoreEvent(const QString& eventType, const QString& paylo
         return;
     }
     const QJsonObject sw = obj.value(QStringLiteral("swarm_status")).toObject();
-    if (sw.value(QStringLiteral("group_id")).toString() == m_streamGroupId &&
-        sw.value(QStringLiteral("info_hash_v2_hex")).toString() == m_streamInfoHashV2) {
+    const QString evHashV2 = sw.value(QStringLiteral("info_hash_v2_hex")).toString();
+    const QString evHashV1 = sw.value(QStringLiteral("info_hash_v1_hex")).toString();
+    const QString evGroup = sw.value(QStringLiteral("group_id")).toString();
+
+    const bool groupMatches = m_streamGroupId.isEmpty() || evGroup.isEmpty() || evGroup == m_streamGroupId;
+    const bool hashMatches = (!m_streamInfoHashV2.isEmpty() && evHashV2.compare(m_streamInfoHashV2, Qt::CaseInsensitive) == 0) ||
+                             (!m_streamInfoHash.isEmpty() && (evHashV2.compare(m_streamInfoHash, Qt::CaseInsensitive) == 0 ||
+                                                              evHashV1.compare(m_streamInfoHash, Qt::CaseInsensitive) == 0));
+
+    if (groupMatches && hashMatches) {
         const int nextSeeders = sw.value(QStringLiteral("connected_seeders")).toInt(m_streamSeeders);
+        const int nextPeers = sw.value(QStringLiteral("active_peers")).toInt(m_streamActivePeers);
+        const int nextLeechers = std::max(0, nextPeers - nextSeeders);
         const QString nextVis = sw.value(QStringLiteral("swarm_visibility")).toString();
         bool changed = false;
         if (nextSeeders != m_streamSeeders) {
             m_streamSeeders = nextSeeders;
+            changed = true;
+        }
+        if (nextPeers != m_streamActivePeers) {
+            m_streamActivePeers = nextPeers;
+            changed = true;
+        }
+        if (nextLeechers != m_streamLeechers) {
+            m_streamLeechers = nextLeechers;
             changed = true;
         }
         if (!nextVis.isEmpty() && nextVis != m_streamVisibility) {

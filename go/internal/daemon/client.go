@@ -22,6 +22,10 @@ import (
 // ErrNotConnected is returned by RPC wrappers when peerpolisd is currently unreachable.
 var ErrNotConnected = errors.New("peerpolisd is not connected")
 
+// ErrExternalStreamsUnsupported is returned when an older peerpolisd does not implement
+// InspectExternalTorrent / OpenExternalPublicStream.
+var ErrExternalStreamsUnsupported = errors.New("peerpolisd does not yet expose external public stream RPCs")
+
 // Client manages the pure-Go gRPC connection to peerpolisd with non-blocking
 // exponential-backoff reconnect and a background WatchEvents stream pump.
 type Client struct {
@@ -357,6 +361,94 @@ func (c *Client) GetSwarmHealth(ctx context.Context, groupID, infoHashV2Hex stri
 		return nil, err
 	}
 	return resp.GetStatus(), nil
+}
+
+// SupportsExternalStreams reports that this client build includes the
+// InspectExternalTorrent and OpenExternalPublicStream gRPC wrappers.
+func (c *Client) SupportsExternalStreams() bool {
+	return true
+}
+
+// RewriteStreamURL replaces the scheme/host of rawURL with StreamBaseURLOverride when configured.
+func (c *Client) RewriteStreamURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	c.mu.RLock()
+	override := c.streamBaseURLOverride
+	c.mu.RUnlock()
+	if override == "" {
+		return trimmed
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Path == "" {
+		return trimmed
+	}
+	out := override + parsed.EscapedPath()
+	if parsed.RawQuery != "" {
+		out += "?" + parsed.RawQuery
+	}
+	return out
+}
+
+// InspectExternalTorrent executes DaemonService.InspectExternalTorrent on peerpolisd's
+// public BitTorrent client (NoUpload=false) to retrieve BEP 9 torrent file listings.
+func (c *Client) InspectExternalTorrent(ctx context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.InspectExternalTorrentRequest{}
+	}
+	resp, err := svc.InspectExternalTorrent(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, fmt.Errorf("%w: %v", ErrExternalStreamsUnsupported, err)
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+
+// OpenExternalPublicStream executes DaemonService.OpenExternalPublicStream on peerpolisd's
+// public BitTorrent client (NoUpload=false) and returns a playable loopback HTTP Range URL.
+func (c *Client) OpenExternalPublicStream(ctx context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.OpenExternalPublicStreamRequest{}
+	}
+	resp, err := svc.OpenExternalPublicStream(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, fmt.Errorf("%w: %v", ErrExternalStreamsUnsupported, err)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned empty OpenExternalPublicStream response")
+	}
+	streamURL := strings.TrimSpace(resp.GetStreamUrl())
+	if streamURL == "" && strings.TrimSpace(resp.GetInfoHash()) != "" {
+		c.mu.RLock()
+		base := c.streamBaseURLOverride
+		if base == "" {
+			base = strings.TrimRight(strings.TrimSpace(c.status.StreamBaseURL), "/")
+		}
+		c.mu.RUnlock()
+		if base == "" {
+			base = config.DefaultStreamHTTPBaseURL
+		}
+		streamURL = fmt.Sprintf("%s/stream/external/%s/%d", base, url.PathEscape(resp.GetInfoHash()), resp.GetFileIndex())
+	} else {
+		streamURL = c.RewriteStreamURL(streamURL)
+	}
+	resp.StreamUrl = streamURL
+	return resp, nil
 }
 
 func (c *Client) lifecycleLoop(loopCtx context.Context) {

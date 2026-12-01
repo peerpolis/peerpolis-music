@@ -19,6 +19,7 @@ QString makeOfflineConfigJson(const QTemporaryDir& tempDir) {
     obj.insert(QStringLiteral("log_level"), QStringLiteral("warn"));
     obj.insert(QStringLiteral("config_dir"), tempDir.filePath(QStringLiteral("config")));
     obj.insert(QStringLiteral("cache_dir"), tempDir.filePath(QStringLiteral("cache")));
+    obj.insert(QStringLiteral("plugins_dir"), tempDir.filePath(QStringLiteral("plugins")));
     obj.insert(QStringLiteral("offline_mode"), true);
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
@@ -124,12 +125,14 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     const QString homeReq = bridge.callAsyncParams(QStringLiteral("catalog.home"));
     const QString settingsReq = bridge.callAsyncParams(QStringLiteral("settings.get"));
     const QString statsReq = bridge.callAsyncParams(QStringLiteral("cache.stats"));
+    const QString addonsReq = bridge.callAsyncParams(QStringLiteral("addons.list"));
 
-    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 3, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 4, 5000);
 
     bool sawHome = false;
     bool sawSettings = false;
     bool sawStats = false;
+    bool sawAddons = false;
     for (const QList<QVariant>& args : completedSpy) {
         const QString reqId = args.at(0).toString();
         const bool ok = args.at(2).toBool();
@@ -140,18 +143,28 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
             sawHome = true;
         } else if (reqId == settingsReq) {
             const QVariantMap meta = data.value(QStringLiteral("metadata")).toMap();
+            const QVariantMap pb = data.value(QStringLiteral("playback")).toMap();
             QCOMPARE(meta.value(QStringLiteral("musicbrainz_enabled")).toBool(), true);
+            QCOMPARE(pb.value(QStringLiteral("prefer_peerpolis_groups")).toBool(), true);
+            QCOMPARE(pb.value(QStringLiteral("external_fallback_mode")).toString(), QStringLiteral("auto"));
             sawSettings = true;
         } else if (reqId == statsReq) {
             QVERIFY(data.contains(QStringLiteral("metadata_entries")));
             QVERIFY(data.contains(QStringLiteral("artwork_files")));
             sawStats = true;
+        } else if (reqId == addonsReq) {
+            QVERIFY(data.contains(QStringLiteral("http_addons")));
+            QVERIFY(data.contains(QStringLiteral("torznab_indexers")));
+            QVERIFY(data.contains(QStringLiteral("subprocess_plugins")));
+            QCOMPARE(data.value(QStringLiteral("providers")).toList().size(), 0);
+            sawAddons = true;
         }
     }
 
     QVERIFY(sawHome);
     QVERIFY(sawSettings);
     QVERIFY(sawStats);
+    QVERIFY(sawAddons);
 
     bridge.stop();
 }
@@ -211,27 +224,39 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Addons")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Settings")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "goBack"));
-    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Library"));
+    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Addons"));
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "goForward"));
     QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Settings"));
 
-    // Verify standalone instantiation of all Milestone 1 & 2 QML views/components with zero warnings
+    // Exercise Sources right-drawer tab activation
+    rootObj->setProperty("activeDrawerTab", QStringLiteral("Sources"));
+    QCoreApplication::processEvents();
+
+    // Verify standalone instantiation of all Milestone 1-3 QML views/components with zero warnings
     const QStringList views = {
         QStringLiteral("HomeView"),
         QStringLiteral("SearchView"),
         QStringLiteral("ArtistView"),
         QStringLiteral("AlbumView"),
         QStringLiteral("LibraryView"),
+        QStringLiteral("AddonsView"),
         QStringLiteral("SettingsView"),
         QStringLiteral("PlayerBar"),
+        QStringLiteral("TrackRow"),
         QStringLiteral("QueuePanel"),
         QStringLiteral("LyricsPanel"),
+        QStringLiteral("SourcesPanel"),
         QStringLiteral("VisibilityBadge"),
     };
     for (const QString& viewName : views) {

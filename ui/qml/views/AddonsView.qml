@@ -1,0 +1,970 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+ScrollView {
+    id: addonsView
+
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+
+    property var httpAddons: []
+    property var torznabIndexers: []
+    property var subprocessPlugins: []
+    property var providers: []
+    property string pluginsDir: ""
+    property bool externalSupportsLiveOpen: false
+
+    property string statusMessage: ""
+    property bool statusIsError: false
+    property var scanWarnings: []
+
+    // Form fields
+    property string httpManifestUrlInput: ""
+    property string torznabEditId: ""
+    property string torznabNameInput: ""
+    property string torznabUrlInput: ""
+    property string torznabApiKeyInput: ""
+    property string torznabCategoriesInput: "3000,3040"
+
+    // Live Test Query state
+    property string testArtistInput: ""
+    property string testTitleInput: ""
+    property string testAlbumInput: ""
+    property string testProviderId: ""
+    property bool testRunning: false
+    property var testResults: []
+
+    property string reqListId: ""
+    property string reqInstallId: ""
+    property string reqTorznabAddId: ""
+    property string reqScanId: ""
+    property string reqReorderId: ""
+    property string reqTestId: ""
+    property string reqMutateId: ""
+
+    contentWidth: availableWidth
+    clip: true
+
+    function loadAll() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqListId = coreBridge.callAsyncParams("addons.list", {})
+    }
+
+    function applySnapshot(snap) {
+        if (!snap) return
+        httpAddons = snap.http_addons ? snap.http_addons : []
+        torznabIndexers = snap.torznab_indexers ? snap.torznab_indexers : []
+        subprocessPlugins = snap.subprocess_plugins ? snap.subprocess_plugins : []
+        providers = snap.providers ? snap.providers : []
+        if (snap.plugins_dir !== undefined) pluginsDir = snap.plugins_dir
+        if (snap.external_supports_live_open !== undefined) externalSupportsLiveOpen = !!snap.external_supports_live_open
+    }
+
+    function installHttpAddon() {
+        var u = httpManifestUrlInput.trim()
+        if (!hasBridge || !coreBridge.coreConnected || u.length === 0) return
+        statusMessage = qsTr("Fetching and validating manifest.json...")
+        statusIsError = false
+        reqInstallId = coreBridge.callAsyncParams("addons.http.install", { manifest_url: u })
+    }
+
+    function saveTorznabIndexer() {
+        var n = torznabNameInput.trim()
+        var u = torznabUrlInput.trim()
+        if (!hasBridge || !coreBridge.coreConnected || n.length === 0 || u.length === 0) return
+        statusMessage = qsTr("Saving Torznab indexer...")
+        statusIsError = false
+        var params = {
+            name: n,
+            base_url: u,
+            api_key: torznabApiKeyInput.trim(),
+            categories: torznabCategoriesInput.trim().length > 0 ? torznabCategoriesInput.trim() : "3000,3040"
+        }
+        if (torznabEditId.length > 0) {
+            params.id = torznabEditId
+        }
+        reqTorznabAddId = coreBridge.callAsyncParams("addons.torznab.add", params)
+    }
+
+    function clearTorznabForm() {
+        torznabEditId = ""
+        torznabNameInput = ""
+        torznabUrlInput = ""
+        torznabApiKeyInput = ""
+        torznabCategoriesInput = "3000,3040"
+    }
+
+    function scanLocalPlugins() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        statusMessage = qsTr("Scanning local plugins directory...")
+        statusIsError = false
+        reqScanId = coreBridge.callAsyncParams("addons.plugins.scan", {})
+    }
+
+    function moveProvider(kind, id, direction) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqReorderId = coreBridge.callAsyncParams("addons.reorder", {
+            kind: kind,
+            id: id,
+            direction: direction
+        })
+    }
+
+    function runTestQuery() {
+        var artist = testArtistInput.trim()
+        var title = testTitleInput.trim()
+        if (!hasBridge || !coreBridge.coreConnected || (artist.length === 0 && title.length === 0)) return
+        testRunning = true
+        testResults = []
+        statusMessage = ""
+        reqTestId = coreBridge.callAsyncParams("addons.test", {
+            artist: artist,
+            title: title,
+            album: testAlbumInput.trim(),
+            provider_id: testProviderId
+        })
+    }
+
+    function kindLabel(kind) {
+        switch (kind) {
+        case "http_addon": return qsTr("HTTP ADDON")
+        case "torznab": return qsTr("TORZNAB")
+        case "subprocess_plugin": return qsTr("PLUGIN")
+        default: return kind
+        }
+    }
+
+    Component.onCompleted: loadAll()
+
+    Connections {
+        target: addonsView.hasBridge ? coreBridge : null
+
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === addonsView.reqListId && method === "addons.list") {
+                if (ok) addonsView.applySnapshot(data)
+                return
+            }
+            if (requestId === addonsView.reqInstallId && method === "addons.http.install") {
+                if (ok) {
+                    addonsView.httpManifestUrlInput = ""
+                    if (data && data.snapshot) addonsView.applySnapshot(data.snapshot)
+                    addonsView.statusMessage = qsTr("Installed HTTP addon: %1").arg(data && data.addon ? data.addon.name : "")
+                    addonsView.statusIsError = false
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqTorznabAddId && method === "addons.torznab.add") {
+                if (ok) {
+                    addonsView.clearTorznabForm()
+                    if (data && data.snapshot) addonsView.applySnapshot(data.snapshot)
+                    addonsView.statusMessage = qsTr("Saved Torznab indexer.")
+                    addonsView.statusIsError = false
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqScanId && method === "addons.plugins.scan") {
+                if (ok) {
+                    addonsView.scanWarnings = data && data.warnings ? data.warnings : []
+                    if (data && data.snapshot) addonsView.applySnapshot(data.snapshot)
+                    var cnt = data && data.plugins ? data.plugins.length : 0
+                    addonsView.statusMessage = qsTr("Plugin scan complete (%1 discovered).").arg(cnt)
+                    addonsView.statusIsError = false
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqReorderId && method === "addons.reorder") {
+                if (ok) {
+                    addonsView.applySnapshot(data)
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqTestId && method === "addons.test") {
+                addonsView.testRunning = false
+                if (ok) {
+                    addonsView.testResults = data && data.results ? data.results : []
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqMutateId) {
+                if (ok) {
+                    if (data && data.snapshot) addonsView.applySnapshot(data.snapshot)
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+            }
+        }
+    }
+
+    ColumnLayout {
+        width: addonsView.availableWidth
+        spacing: Theme.spaceLg
+
+        // Header
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceLg
+            Layout.bottomMargin: 0
+            spacing: Theme.spaceXs
+
+            Label {
+                text: qsTr("Addons & Search Plugins")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontXl
+                font.bold: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Configure neutral Tier 4 stream providers (Stremio HTTP JSON addons, Torznab Jackett/Prowlarr indexers, and local subprocess plugins). Zero third-party trackers ship preinstalled; all external streams seed reciprocally via peerpolisd.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+            }
+        }
+
+        // Status Feedback Banner
+        Rectangle {
+            visible: addonsView.statusMessage.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: statusMsgLbl.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: addonsView.statusIsError
+                ? Theme.tintColor(Theme.statusError, 0.18)
+                : Theme.tintColor(Theme.accent, 0.16)
+            border.color: addonsView.statusIsError ? Theme.statusError : Theme.accent
+            border.width: 1
+
+            Label {
+                id: statusMsgLbl
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                text: addonsView.statusMessage
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+            }
+        }
+
+        // Unified Provider Priority Order Card
+        Rectangle {
+            visible: addonsView.providers.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: prioCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: prioCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Tier 4 Provider Priority Order")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Enabled external providers are queried concurrently and ranked using this tie-break priority order.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Repeater {
+                    model: addonsView.providers
+
+                    delegate: Rectangle {
+                        id: prioRow
+                        required property int index
+                        required property var modelData
+
+                        Layout.fillWidth: true
+                        implicitHeight: 44
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spaceSm
+                            anchors.rightMargin: Theme.spaceSm
+                            spacing: Theme.spaceSm
+
+                            Label {
+                                Layout.preferredWidth: 22
+                                text: "#" + (prioRow.index + 1)
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                font.bold: true
+                            }
+
+                            Rectangle {
+                                implicitHeight: 20
+                                implicitWidth: kindLbl.implicitWidth + 12
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(Theme.tierExternal, 0.20)
+                                border.color: Theme.tierExternal
+
+                                Label {
+                                    id: kindLbl
+                                    anchors.centerIn: parent
+                                    text: addonsView.kindLabel(prioRow.modelData.kind)
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: prioRow.modelData.name + (prioRow.modelData.enabled ? "" : qsTr(" (Disabled)"))
+                                color: prioRow.modelData.enabled ? Theme.textPrimary : Theme.textMuted
+                                font.pixelSize: Theme.fontSm
+                                font.bold: prioRow.modelData.enabled
+                                elide: Text.ElideRight
+                            }
+
+                            ToolButton {
+                                implicitWidth: 26
+                                implicitHeight: 26
+                                text: "↑"
+                                enabled: prioRow.index > 0
+                                onClicked: addonsView.moveProvider(prioRow.modelData.kind, prioRow.modelData.id, "up")
+                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            }
+
+                            ToolButton {
+                                implicitWidth: 26
+                                implicitHeight: 26
+                                text: "↓"
+                                enabled: prioRow.index + 1 < addonsView.providers.length
+                                onClicked: addonsView.moveProvider(prioRow.modelData.kind, prioRow.modelData.id, "down")
+                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1. Stremio-Style HTTP JSON Addons Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: httpCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: httpCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    text: qsTr("Stremio-Style HTTP JSON Addons")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.httpManifestUrlInput
+                        onTextEdited: addonsView.httpManifestUrlInput = text
+                        onAccepted: addonsView.installHttpAddon()
+                        placeholderText: qsTr("https://example.org/addon/manifest.json")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Button {
+                        id: installHttpBtn
+                        enabled: addonsView.httpManifestUrlInput.trim().length > 0
+                        text: qsTr("Install Addon")
+                        onClicked: addonsView.installHttpAddon()
+                        background: Rectangle { radius: Theme.radiusPill; color: installHttpBtn.enabled ? (installHttpBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface }
+                        contentItem: Label { text: installHttpBtn.text; color: installHttpBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+
+                Repeater {
+                    model: addonsView.httpAddons
+
+                    delegate: Rectangle {
+                        id: httpCard
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: httpItemRow.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+
+                        RowLayout {
+                            id: httpItemRow
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: Theme.spaceSm
+
+                            CheckBox {
+                                checked: !!httpCard.modelData.enabled
+                                onToggled: {
+                                    if (addonsView.hasBridge) {
+                                        addonsView.reqMutateId = coreBridge.callAsyncParams("addons.http.toggle", {
+                                            id: httpCard.modelData.id,
+                                            enabled: checked
+                                        })
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: httpCard.modelData.name + (httpCard.modelData.version ? " v" + httpCard.modelData.version : "")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: httpCard.modelData.manifest_url
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Button {
+                                text: qsTr("Remove")
+                                onClicked: {
+                                    if (addonsView.hasBridge) {
+                                        addonsView.reqMutateId = coreBridge.callAsyncParams("addons.http.remove", { id: httpCard.modelData.id })
+                                    }
+                                }
+                                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                                contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    visible: addonsView.httpAddons.length === 0
+                    text: qsTr("No HTTP addons installed.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+            }
+        }
+
+        // 2. Torznab Indexers (Jackett / Prowlarr) Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: tzCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: tzCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    text: qsTr("Torznab Indexers (Jackett / Prowlarr)")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: addonsView.availableWidth > 720 ? 2 : 1
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceSm
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.torznabNameInput
+                        onTextEdited: addonsView.torznabNameInput = text
+                        placeholderText: qsTr("Indexer Name (e.g. Local Jackett)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.torznabUrlInput
+                        onTextEdited: addonsView.torznabUrlInput = text
+                        placeholderText: qsTr("Torznab Base URL (http://127.0.0.1:9117/...)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.torznabApiKeyInput
+                        onTextEdited: addonsView.torznabApiKeyInput = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("API Key")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.torznabCategoriesInput
+                        onTextEdited: addonsView.torznabCategoriesInput = text
+                        placeholderText: qsTr("Categories (default: 3000,3040)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        visible: addonsView.torznabEditId.length > 0
+                        text: qsTr("Cancel Edit")
+                        onClicked: addonsView.clearTorznabForm()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+
+                    Button {
+                        id: addTzBtn
+                        enabled: addonsView.torznabNameInput.trim().length > 0 && addonsView.torznabUrlInput.trim().length > 0
+                        text: addonsView.torznabEditId.length > 0 ? qsTr("Update Indexer") : qsTr("Add Indexer")
+                        onClicked: addonsView.saveTorznabIndexer()
+                        background: Rectangle { radius: Theme.radiusPill; color: addTzBtn.enabled ? (addTzBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface }
+                        contentItem: Label { text: addTzBtn.text; color: addTzBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+
+                Repeater {
+                    model: addonsView.torznabIndexers
+
+                    delegate: Rectangle {
+                        id: tzCard
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: tzItemRow.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+
+                        RowLayout {
+                            id: tzItemRow
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: Theme.spaceSm
+
+                            CheckBox {
+                                checked: !!tzCard.modelData.enabled
+                                onToggled: {
+                                    if (addonsView.hasBridge) {
+                                        addonsView.reqMutateId = coreBridge.callAsyncParams("addons.torznab.toggle", {
+                                            id: tzCard.modelData.id,
+                                            enabled: checked
+                                        })
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: tzCard.modelData.name + "  •  cat " + (tzCard.modelData.categories ? tzCard.modelData.categories : "3000,3040")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: tzCard.modelData.base_url
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Button {
+                                text: qsTr("Edit")
+                                onClicked: {
+                                    addonsView.torznabEditId = tzCard.modelData.id
+                                    addonsView.torznabNameInput = tzCard.modelData.name
+                                    addonsView.torznabUrlInput = tzCard.modelData.base_url
+                                    addonsView.torznabApiKeyInput = tzCard.modelData.api_key ? tzCard.modelData.api_key : ""
+                                    addonsView.torznabCategoriesInput = tzCard.modelData.categories ? tzCard.modelData.categories : "3000,3040"
+                                }
+                                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            }
+
+                            Button {
+                                text: qsTr("Remove")
+                                onClicked: {
+                                    if (addonsView.hasBridge) {
+                                        addonsView.reqMutateId = coreBridge.callAsyncParams("addons.torznab.remove", { id: tzCard.modelData.id })
+                                    }
+                                }
+                                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                                contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    visible: addonsView.torznabIndexers.length === 0
+                    text: qsTr("No Torznab indexers configured.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+            }
+        }
+
+        // 3. Local Subprocess Search Plugins Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: plugCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: plugCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Label {
+                            text: qsTr("Local Subprocess Search Plugins")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontLg
+                            font.bold: true
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: addonsView.pluginsDir.length > 0
+                                ? qsTr("Directory: %1").arg(addonsView.pluginsDir)
+                                : qsTr("Directory: ~/.local/share/peerpolis-music/plugins/")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideMiddle
+                        }
+                    }
+
+                    Button {
+                        id: scanPluginsBtn
+                        text: qsTr("Scan Plugins")
+                        onClicked: addonsView.scanLocalPlugins()
+                        background: Rectangle { radius: Theme.radiusPill; color: scanPluginsBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: scanPluginsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+
+                Repeater {
+                    model: addonsView.scanWarnings
+                    delegate: Label {
+                        required property string modelData
+                        Layout.fillWidth: true
+                        text: "⚠ " + modelData
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Repeater {
+                    model: addonsView.subprocessPlugins
+
+                    delegate: Rectangle {
+                        id: plugCard
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: plugRow.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+
+                        RowLayout {
+                            id: plugRow
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: Theme.spaceSm
+
+                            CheckBox {
+                                checked: !!plugCard.modelData.enabled
+                                enabled: !!plugCard.modelData.available
+                                onToggled: {
+                                    if (addonsView.hasBridge) {
+                                        addonsView.reqMutateId = coreBridge.callAsyncParams("addons.plugins.toggle", {
+                                            id: plugCard.modelData.id,
+                                            enabled: checked
+                                        })
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: plugCard.modelData.name + (plugCard.modelData.version ? " v" + plugCard.modelData.version : "")
+                                    color: plugCard.modelData.available ? Theme.textPrimary : Theme.textMuted
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: plugCard.modelData.id + " • " + plugCard.modelData.executable + (plugCard.modelData.available ? "" : qsTr(" (Missing on disk)"))
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    visible: addonsView.subprocessPlugins.length === 0
+                    text: qsTr("No local plugins discovered. Place a plugin.json manifest and executable inside a subdirectory of the plugins folder, then click 'Scan Plugins'.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // 4. Live Test Query Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceLg
+            implicitHeight: testCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: testCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    text: qsTr("Live Test Query")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: addonsView.availableWidth > 720 ? 3 : 1
+                    columnSpacing: Theme.spaceSm
+                    rowSpacing: Theme.spaceSm
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.testArtistInput
+                        onTextEdited: addonsView.testArtistInput = text
+                        placeholderText: qsTr("Artist (e.g. Daft Punk)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.testTitleInput
+                        onTextEdited: addonsView.testTitleInput = text
+                        onAccepted: addonsView.runTestQuery()
+                        placeholderText: qsTr("Track Title (e.g. Digital Love)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: addonsView.testAlbumInput
+                        onTextEdited: addonsView.testAlbumInput = text
+                        placeholderText: qsTr("Album (optional)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    BusyIndicator {
+                        visible: addonsView.testRunning
+                        running: addonsView.testRunning
+                        implicitWidth: 20
+                        implicitHeight: 20
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: runTestBtn
+                        enabled: !addonsView.testRunning && (addonsView.testArtistInput.trim().length > 0 || addonsView.testTitleInput.trim().length > 0)
+                        text: qsTr("Run Test Query")
+                        onClicked: addonsView.runTestQuery()
+                        background: Rectangle { radius: Theme.radiusPill; color: runTestBtn.enabled ? (runTestBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface }
+                        contentItem: Label { text: runTestBtn.text; color: runTestBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+
+                Repeater {
+                    model: addonsView.testResults
+
+                    delegate: Rectangle {
+                        id: resCard
+                        required property var modelData
+                        readonly property var cands: modelData && modelData.candidates ? modelData.candidates : []
+
+                        Layout.fillWidth: true
+                        implicitHeight: resCol.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: (resCard.modelData && resCard.modelData.error) ? Theme.statusError : Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: resCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: 4
+
+                            RowLayout {
+                                Layout.fillWidth: true
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: (resCard.modelData.provider_name ? resCard.modelData.provider_name : "")
+                                        + " (" + addonsView.kindLabel(resCard.modelData.provider_kind) + ")"
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    text: qsTr("%1 candidates • %2 ms").arg(resCard.cands.length).arg(resCard.modelData.duration_ms ? resCard.modelData.duration_ms : 0)
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                }
+                            }
+
+                            Label {
+                                visible: !!(resCard.modelData && resCard.modelData.error)
+                                Layout.fillWidth: true
+                                text: resCard.modelData && resCard.modelData.error ? resCard.modelData.error : ""
+                                color: Theme.statusError
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Repeater {
+                                model: Math.min(5, resCard.cands.length)
+                                delegate: Label {
+                                    required property int index
+                                    readonly property var c: resCard.cands[index]
+                                    Layout.fillWidth: true
+                                    text: "• " + (c.release_title ? c.release_title : c.info_hash)
+                                        + (c.codec ? " [" + c.codec + "]" : "")
+                                        + " • " + (c.seeders ? c.seeders : 0) + " seeds"
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

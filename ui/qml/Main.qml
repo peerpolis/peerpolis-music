@@ -63,6 +63,14 @@ ApplicationWindow {
         addToPlaylistDialog.open()
     }
 
+    function openSourcesForTrack(track) {
+        activeDrawerTab = "Sources"
+        rightDrawerOpen = true
+        if (hasCtrl && track) {
+            audioController.resolveSourcesForTrack(track, false)
+        }
+    }
+
     function applyRoute(route) {
         currentRoute = route
         if (route.view === "Search") {
@@ -74,6 +82,8 @@ ApplicationWindow {
             albumView.loadAlbum(route.id ? route.id : "")
         } else if (route.view === "Library") {
             libraryView.refreshAll()
+        } else if (route.view === "Addons") {
+            addonsView.loadAll()
         } else if (route.view === "Settings") {
             settingsView.loadAll()
         } else if (route.view === "Home") {
@@ -153,6 +163,15 @@ ApplicationWindow {
             if (eventType === "library.updated") {
                 root.refreshSharedLibraryState()
             }
+        }
+    }
+
+    Connections {
+        target: root.hasCtrl ? audioController : null
+
+        function onExternalFallbackRequested(track) {
+            root.activeDrawerTab = "Sources"
+            root.rightDrawerOpen = true
         }
     }
 
@@ -339,6 +358,7 @@ ApplicationWindow {
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                         }
 
@@ -353,6 +373,7 @@ ApplicationWindow {
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                         }
 
@@ -366,6 +387,7 @@ ApplicationWindow {
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                         }
 
@@ -381,21 +403,28 @@ ApplicationWindow {
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
+                        }
+
+                        AddonsView {
+                            id: addonsView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Addons"
                         }
 
                         SettingsView {
                             id: settingsView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Settings"
+                            onOpenAddons: root.navigateTo("Addons", {})
                         }
 
-                        // Clean placeholder view for upcoming Milestones 3-4 sections
+                        // Clean placeholder view for upcoming Milestone 4 social sections
                         Item {
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Groups"
                                 || root.currentRoute.view === "Channels"
-                                || root.currentRoute.view === "Addons"
 
                             Rectangle {
                                 anchors.centerIn: parent
@@ -421,16 +450,9 @@ ApplicationWindow {
 
                                     Label {
                                         Layout.fillWidth: true
-                                        text: {
-                                            switch (root.currentRoute.view) {
-                                            case "Addons":
-                                                return qsTr("Stremio HTTP Addons, Torznab indexers, and local search plugins will be wired in UI Milestone 3.")
-                                            case "Groups":
-                                                return qsTr("PeerPolis Trust Circles, Collective Storage Pools, and ShareMounts will be wired in UI Milestone 4.")
-                                            default:
-                                                return qsTr("Multi-author Push Channels and Auto-Seed Supporter Mode will be wired in UI Milestone 4.")
-                                            }
-                                        }
+                                        text: root.currentRoute.view === "Groups"
+                                            ? qsTr("PeerPolis Trust Circles, Collective Storage Pools, and ShareMounts will be wired in UI Milestone 4.")
+                                            : qsTr("Multi-author Push Channels and Auto-Seed Supporter Mode will be wired in UI Milestone 4.")
                                         color: Theme.textSecondary
                                         font.pixelSize: Theme.fontSm
                                         wrapMode: Text.Wrap
@@ -513,28 +535,10 @@ ApplicationWindow {
                             visible: root.activeDrawerTab === "Lyrics"
                         }
 
-                        ColumnLayout {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
+                        SourcesPanel {
+                            anchors.fill: parent
                             visible: root.activeDrawerTab === "Sources"
-                            spacing: Theme.spaceXs
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("External Sources Picker")
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontSm
-                                font.bold: true
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Tier 1-3 PeerPolis resolution is active automatically. Multi-tier external Stremio/Torznab/plugin source selection will arrive in UI Milestone 3.")
-                                color: Theme.textSecondary
-                                font.pixelSize: Theme.fontXs
-                                wrapMode: Text.Wrap
-                            }
+                            onOpenAddons: root.navigateTo("Addons", {})
                         }
                     }
                 }

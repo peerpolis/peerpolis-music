@@ -2,15 +2,17 @@ package resolvers
 
 import (
 	"context"
+	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
 )
 
 const (
 	TierLocal        = 1
 	TierPrivateGroup = 2
 	TierPublicGroup  = 3
-	TierExternal     = 4 // Reserved for UI Milestone 3 external addons/plugins
+	TierExternal     = 4
 )
 
 const (
@@ -19,49 +21,148 @@ const (
 	QualityFastest  = "fastest"
 )
 
-// StreamCandidate represents a single playable audio stream resolved across Tiers 1-3
-// (and Tier 4 external plugins in UI Milestone 3).
+const (
+	FallbackAuto = "auto"
+	FallbackAsk  = "ask"
+)
+
+const (
+	ProviderKindPeerPolis        = "peerpolis"
+	ProviderKindHTTPAddon        = "http_addon"
+	ProviderKindTorznab          = "torznab"
+	ProviderKindSubprocessPlugin = "subprocess_plugin"
+)
+
+// StreamCandidate represents a single audio stream candidate resolved across Tiers 1-4.
 type StreamCandidate struct {
-	Tier             int     `json:"tier"`
-	AvailabilityTier string  `json:"availability_tier"`
-	SourceLabel      string  `json:"source_label"`
-	GroupID          string  `json:"group_id,omitempty"`
-	GroupName        string  `json:"group_name,omitempty"`
-	Visibility       string  `json:"visibility"`
-	InfoHashV2Hex    string  `json:"info_hash_v2_hex,omitempty"`
-	PiecesRoot       string  `json:"pieces_root,omitempty"`
-	StreamURL        string  `json:"stream_url"`
-	FileName         string  `json:"file_name,omitempty"`
-	MimeType         string  `json:"mime_type,omitempty"`
-	Codec            string  `json:"codec,omitempty"`
-	BitrateKbps      int     `json:"bitrate_kbps,omitempty"`
-	SizeBytes        uint64  `json:"size_bytes,omitempty"`
-	Seeders          int     `json:"seeders"`
-	ActivePeers      int     `json:"active_peers"`
-	Complete         bool    `json:"complete"`
-	IsLocal          bool    `json:"is_local"`
-	Score            float64 `json:"score"`
+	CandidateID      string   `json:"candidate_id"`
+	Tier             int      `json:"tier"`
+	AvailabilityTier string   `json:"availability_tier"`
+	SourceLabel      string   `json:"source_label"`
+	ProviderID       string   `json:"provider_id,omitempty"`
+	ProviderKind     string   `json:"provider_kind,omitempty"`
+	ProviderName     string   `json:"provider_name,omitempty"`
+	ProviderPriority int      `json:"provider_priority,omitempty"`
+	GroupID          string   `json:"group_id,omitempty"`
+	GroupName        string   `json:"group_name,omitempty"`
+	Visibility       string   `json:"visibility"`
+	InfoHash         string   `json:"info_hash,omitempty"`
+	InfoHashV2Hex    string   `json:"info_hash_v2_hex,omitempty"`
+	PiecesRoot       string   `json:"pieces_root,omitempty"`
+	MagnetURI        string   `json:"magnet_uri,omitempty"`
+	Trackers         []string `json:"trackers,omitempty"`
+	FileIndex        *int32   `json:"file_index,omitempty"`
+	StreamURL        string   `json:"stream_url,omitempty"`
+	ReleaseTitle     string   `json:"release_title,omitempty"`
+	FileName         string   `json:"file_name,omitempty"`
+	MimeType         string   `json:"mime_type,omitempty"`
+	Codec            string   `json:"codec,omitempty"`
+	BitrateKbps      int      `json:"bitrate_kbps,omitempty"`
+	SizeBytes        uint64   `json:"size_bytes,omitempty"`
+	Seeders          int      `json:"seeders"`
+	Leechers         int      `json:"leechers"`
+	ActivePeers      int      `json:"active_peers"`
+	Complete         bool     `json:"complete"`
+	IsLocal          bool     `json:"is_local"`
+	RequiresInspect  bool     `json:"requires_inspect,omitempty"`
+	Score            float64  `json:"score"`
 }
 
-// ResolveOptions tunes stream ranking and candidate limits.
+// ProviderError records an isolated per-provider failure during Tier 4 fan-out.
+type ProviderError struct {
+	ProviderID   string `json:"provider_id"`
+	ProviderKind string `json:"provider_kind"`
+	ProviderName string `json:"provider_name"`
+	Error        string `json:"error"`
+}
+
+// ProviderTestResult captures diagnostic output for a single provider during addons.test.
+type ProviderTestResult struct {
+	ProviderID   string            `json:"provider_id"`
+	ProviderKind string            `json:"provider_kind"`
+	ProviderName string            `json:"provider_name"`
+	DurationMS   int64             `json:"duration_ms"`
+	Candidates   []StreamCandidate `json:"candidates"`
+	Error        string            `json:"error,omitempty"`
+}
+
+// ResolveOptions tunes stream ranking, fallback behavior, and candidate limits.
 type ResolveOptions struct {
-	QualityProfile    string   `json:"quality_profile,omitempty"` // "lossless", "balanced", "fastest"
-	PreferredGroupIDs []string `json:"preferred_group_ids,omitempty"`
-	MaxCandidates     int      `json:"max_candidates,omitempty"`
+	QualityProfile        string        `json:"quality_profile,omitempty"` // "lossless", "balanced", "fastest"
+	PreferredGroupIDs     []string      `json:"preferred_group_ids,omitempty"`
+	MaxCandidates         int           `json:"max_candidates,omitempty"`
+	IncludeExternal       *bool         `json:"include_external,omitempty"`
+	PreferPeerPolisGroups *bool         `json:"prefer_peerpolis_groups,omitempty"`
+	ExternalFallbackMode  string        `json:"external_fallback_mode,omitempty"` // "auto" or "ask"
+	ProviderTimeout       time.Duration `json:"-"`
 }
 
 // ResolveResult is the structured payload returned by stream.resolve.
 type ResolveResult struct {
-	Best            *StreamCandidate  `json:"best,omitempty"`
-	Candidates      []StreamCandidate `json:"candidates"`
-	DaemonConnected bool              `json:"daemon_connected"`
-	Warning         string            `json:"warning,omitempty"`
+	Best                     *StreamCandidate  `json:"best,omitempty"`
+	Candidates               []StreamCandidate `json:"candidates"`
+	DaemonConnected          bool              `json:"daemon_connected"`
+	ExternalAvailable        bool              `json:"external_available"`
+	ExternalQueried          bool              `json:"external_queried"`
+	ExternalFallbackNeeded   bool              `json:"external_fallback_needed"`
+	ExternalSupportsLiveOpen bool              `json:"external_supports_live_open"`
+	ProviderErrors           []ProviderError   `json:"provider_errors,omitempty"`
+	Warning                  string            `json:"warning,omitempty"`
 }
 
-// ExternalResolver is the clean Tier 4 extension point implemented in UI Milestone 3
-// (Stremio HTTP addons, Torznab indexers, and local subprocess search plugins).
-// No Tier 4 providers are wired in UI Milestone 2.
+// OpenCandidateResult is returned by stream.openCandidate once a stream URL is ready.
+type OpenCandidateResult struct {
+	Candidate       StreamCandidate `json:"candidate"`
+	TorrentName     string          `json:"torrent_name,omitempty"`
+	MatchedFilePath string          `json:"matched_file_path,omitempty"`
+	MatchedScore    float64         `json:"matched_score,omitempty"`
+}
+
+// ExternalTorrentBridge abstracts peerpolisd's external public BitTorrent RPCs
+// (strictly publicClient with NoUpload=false) so StreamResolver stays 100% mock-testable.
+type ExternalTorrentBridge interface {
+	SupportsExternalStreams() bool
+	InspectExternalTorrent(ctx context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error)
+	OpenExternalPublicStream(ctx context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error)
+}
+
+// ExternalResolver represents a single configured Tier 4 stream provider
+// (Stremio HTTP addon, Torznab indexer, or local subprocess search plugin).
 type ExternalResolver interface {
+	ID() string
+	Kind() string
 	Name() string
+	Priority() int
 	Resolve(ctx context.Context, track metadata.TrackMeta, opts ResolveOptions) ([]StreamCandidate, error)
+}
+
+// ExternalProviderLoader dynamically constructs active Tier 4 providers from persisted config.
+type ExternalProviderLoader interface {
+	LoadExternalResolvers(ctx context.Context) ([]ExternalResolver, error)
+}
+
+// TorrentFile is a pure-Go representation of a file inside a multi-file external torrent.
+type TorrentFile struct {
+	FileIndex int32  `json:"file_index"`
+	Path      string `json:"path"`
+	SizeBytes uint64 `json:"size_bytes"`
+}
+
+// TrackMatchBreakdown explains the score components assigned by TrackMatcher.
+type TrackMatchBreakdown struct {
+	TitleScore  float64 `json:"title_score"`
+	TrackScore  float64 `json:"track_score"`
+	AlbumScore  float64 `json:"album_score"`
+	CodecScore  float64 `json:"codec_score"`
+	DiscPenalty float64 `json:"disc_penalty,omitempty"`
+}
+
+// TrackMatchResult is the winning audio file selected by TrackMatcher.
+type TrackMatchResult struct {
+	FileIndex int32               `json:"file_index"`
+	Path      string              `json:"path"`
+	SizeBytes uint64              `json:"size_bytes"`
+	Codec     string              `json:"codec"`
+	Score     float64             `json:"score"`
+	Breakdown TrackMatchBreakdown `json:"breakdown"`
 }

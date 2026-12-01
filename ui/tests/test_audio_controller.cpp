@@ -25,6 +25,7 @@ private slots:
     void shufflePreservesActiveTrackAndCoversAll();
     void volumeClampAndMuteToggle();
     void syncedLyricsTrackingAndSeekToLyric();
+    void multiTierSourcesFallbackAndStreamTelemetry();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -203,6 +204,51 @@ void TestAudioController::syncedLyricsTrackingAndSeekToLyric() {
     ctrl.clearLyrics();
     QVERIFY(!ctrl.hasLyrics());
     QCOMPARE(ctrl.activeLyricIndex(), -1);
+}
+
+void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
+    AudioController ctrl;
+    const QVariantMap tr = makeTrack(QStringLiteral("rec-dl"), QStringLiteral("Digital Love"), QStringLiteral("Daft Punk"), 301000);
+    ctrl.playTrack(tr);
+
+    // 1. Ask First mode emits externalFallbackRequested when Tiers 1-3 miss and external addons exist.
+    QSignalSpy fallbackSpy(&ctrl, &AudioController::externalFallbackRequested);
+    QVariantMap askRes;
+    askRes.insert(QStringLiteral("candidates"), QVariantList{});
+    askRes.insert(QStringLiteral("external_available"), true);
+    askRes.insert(QStringLiteral("external_queried"), false);
+    askRes.insert(QStringLiteral("external_fallback_needed"), true);
+    ctrl.applyResolveResult(askRes, true);
+
+    QCOMPARE(fallbackSpy.count(), 1);
+    QVERIFY(ctrl.externalAvailable());
+    QVERIFY(ctrl.externalFallbackNeeded());
+    QVERIFY(!ctrl.resolving());
+
+    // 2. Applying a resolved Tier 4 candidate populates telemetry & activeCandidateId.
+    QVariantMap cand;
+    cand.insert(QStringLiteral("candidate_id"), QStringLiteral("ext:addon-1:abc123:2"));
+    cand.insert(QStringLiteral("tier"), 4);
+    cand.insert(QStringLiteral("source_label"), QStringLiteral("External Addon"));
+    cand.insert(QStringLiteral("provider_name"), QStringLiteral("Local Music Addon"));
+    cand.insert(QStringLiteral("visibility"), QStringLiteral("PUBLIC_OPEN"));
+    cand.insert(QStringLiteral("codec"), QStringLiteral("FLAC"));
+    cand.insert(QStringLiteral("bitrate_kbps"), 980);
+    cand.insert(QStringLiteral("seeders"), 44);
+    cand.insert(QStringLiteral("leechers"), 6);
+    cand.insert(QStringLiteral("active_peers"), 50);
+    cand.insert(QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/external/abc123/2"));
+
+    ctrl.applyResolvedStream(cand);
+    QCOMPARE(ctrl.streamTier(), 4);
+    QCOMPARE(ctrl.streamCodec(), QStringLiteral("FLAC"));
+    QCOMPARE(ctrl.streamBitrateKbps(), 980);
+    QCOMPARE(ctrl.streamSeeders(), 44);
+    QCOMPARE(ctrl.streamLeechers(), 6);
+    QCOMPARE(ctrl.streamActivePeers(), 50);
+    QCOMPARE(ctrl.streamVisibility(), QStringLiteral("PUBLIC_OPEN"));
+    QCOMPARE(ctrl.streamProviderName(), QStringLiteral("Local Music Addon"));
+    QCOMPARE(ctrl.activeCandidateId(), QStringLiteral("ext:addon-1:abc123:2"));
 }
 
 QTEST_MAIN(TestAudioController)

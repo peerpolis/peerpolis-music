@@ -33,11 +33,18 @@ type Paths struct {
 	CacheDir       string
 	MetadataDBPath string
 	ArtworkDir     string
+	DataDir        string
+	PluginsDir     string
 }
 
-// ResolvePaths computes XDG-compliant config and cache paths.
+// ResolvePaths computes XDG-compliant config, cache, and data/plugins paths.
 // Optional non-empty overrides bypass XDG discovery (useful for tests).
 func ResolvePaths(configDirOverride, cacheDirOverride string) (Paths, error) {
+	return ResolvePathsWithPlugins(configDirOverride, cacheDirOverride, "")
+}
+
+// ResolvePathsWithPlugins computes XDG-compliant paths with an optional explicit plugins directory override.
+func ResolvePathsWithPlugins(configDirOverride, cacheDirOverride, pluginsDirOverride string) (Paths, error) {
 	cfgDir := strings.TrimSpace(configDirOverride)
 	if cfgDir == "" {
 		base, err := resolveXDGDir("XDG_CONFIG_HOME", ".config", os.UserConfigDir)
@@ -56,6 +63,19 @@ func ResolvePaths(configDirOverride, cacheDirOverride string) (Paths, error) {
 		cacheDir = filepath.Join(base, AppDirName)
 	}
 
+	dataBase, err := resolveXDGDir("XDG_DATA_HOME", filepath.Join(".local", "share"), os.UserConfigDir)
+	if err != nil {
+		return Paths{}, fmt.Errorf("resolve data dir: %w", err)
+	}
+	dataDir := filepath.Clean(filepath.Join(dataBase, AppDirName))
+
+	pluginsDir := strings.TrimSpace(pluginsDirOverride)
+	if pluginsDir == "" {
+		pluginsDir = filepath.Join(dataDir, "plugins")
+	} else {
+		pluginsDir = filepath.Clean(pluginsDir)
+	}
+
 	cfgDir = filepath.Clean(cfgDir)
 	cacheDir = filepath.Clean(cacheDir)
 
@@ -65,12 +85,14 @@ func ResolvePaths(configDirOverride, cacheDirOverride string) (Paths, error) {
 		CacheDir:       cacheDir,
 		MetadataDBPath: filepath.Join(cacheDir, "metadata.db"),
 		ArtworkDir:     filepath.Join(cacheDir, "artwork"),
+		DataDir:        dataDir,
+		PluginsDir:     pluginsDir,
 	}, nil
 }
 
-// EnsureDirs creates the config, cache, and artwork directories if absent.
+// EnsureDirs creates the config, cache, artwork, and plugins directories if absent.
 func (p Paths) EnsureDirs() error {
-	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir} {
+	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir} {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}

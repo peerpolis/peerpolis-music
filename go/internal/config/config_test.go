@@ -9,8 +9,10 @@ import (
 func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 	cfgBase := t.TempDir()
 	cacheBase := t.TempDir()
+	dataBase := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgBase)
 	t.Setenv("XDG_CACHE_HOME", cacheBase)
+	t.Setenv("XDG_DATA_HOME", dataBase)
 
 	paths, err := ResolvePaths("", "")
 	if err != nil {
@@ -18,6 +20,8 @@ func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 	}
 	wantCfgDir := filepath.Join(cfgBase, AppDirName)
 	wantCacheDir := filepath.Join(cacheBase, AppDirName)
+	wantDataDir := filepath.Join(dataBase, AppDirName)
+	wantPluginsDir := filepath.Join(wantDataDir, "plugins")
 	if paths.ConfigDir != wantCfgDir {
 		t.Fatalf("ConfigDir = %q, want %q", paths.ConfigDir, wantCfgDir)
 	}
@@ -33,11 +37,14 @@ func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 	if paths.ArtworkDir != filepath.Join(wantCacheDir, "artwork") {
 		t.Fatalf("ArtworkDir = %q", paths.ArtworkDir)
 	}
+	if paths.DataDir != wantDataDir || paths.PluginsDir != wantPluginsDir {
+		t.Fatalf("DataDir=%q PluginsDir=%q, want %q / %q", paths.DataDir, paths.PluginsDir, wantDataDir, wantPluginsDir)
+	}
 
 	if err := paths.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs failed: %v", err)
 	}
-	for _, dir := range []string{paths.ConfigDir, paths.CacheDir, paths.ArtworkDir} {
+	for _, dir := range []string{paths.ConfigDir, paths.CacheDir, paths.ArtworkDir, paths.PluginsDir} {
 		info, statErr := os.Stat(dir)
 		if statErr != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist", dir)
@@ -46,11 +53,12 @@ func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 
 	overrideCfg := filepath.Join(t.TempDir(), "custom-cfg")
 	overrideCache := filepath.Join(t.TempDir(), "custom-cache")
-	overridden, err := ResolvePaths(overrideCfg, overrideCache)
+	overridePlugins := filepath.Join(t.TempDir(), "custom-plugins")
+	overridden, err := ResolvePathsWithPlugins(overrideCfg, overrideCache, overridePlugins)
 	if err != nil {
-		t.Fatalf("ResolvePaths with overrides failed: %v", err)
+		t.Fatalf("ResolvePathsWithPlugins failed: %v", err)
 	}
-	if overridden.ConfigDir != overrideCfg || overridden.CacheDir != overrideCache {
+	if overridden.ConfigDir != overrideCfg || overridden.CacheDir != overrideCache || overridden.PluginsDir != overridePlugins {
 		t.Fatalf("unexpected overridden paths: %+v", overridden)
 	}
 }
@@ -71,6 +79,9 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	if got.Metadata.TheAudioDBEnabled || got.Metadata.FanartTVEnabled || got.Metadata.LastFMEnabled || got.Metadata.DeezerEnabled {
 		t.Fatalf("expected optional enrichers disabled by default: %+v", got.Metadata)
 	}
+	if !got.Playback.PreferPeerPolisGroups || got.Playback.ExternalFallbackMode != ExternalFallbackAuto || got.Playback.QualityProfile != "lossless" {
+		t.Fatalf("unexpected default playback resolver preferences: %+v", got.Playback)
+	}
 
 	next := got
 	next.Metadata.TheAudioDBEnabled = true
@@ -80,6 +91,8 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	next.Daemon.GRPCAddr = "  127.0.0.1:17421  "
 	next.Daemon.StreamBaseURLOverride = " http://127.0.0.1:17420/ "
 	next.Playback.QualityProfile = "BALANCED"
+	next.Playback.PreferPeerPolisGroups = false
+	next.Playback.ExternalFallbackMode = "ASK"
 	next.Playback.AudioOutputDeviceID = " alsa_output.pci "
 	next.Playback.Volume = 1.5
 
@@ -93,7 +106,7 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	if updated.Daemon.GRPCAddr != "127.0.0.1:17421" || updated.Daemon.StreamBaseURLOverride != "http://127.0.0.1:17420" {
 		t.Fatalf("expected normalized daemon settings, got %+v", updated.Daemon)
 	}
-	if updated.Playback.QualityProfile != "balanced" || updated.Playback.Volume != 1.0 {
+	if updated.Playback.QualityProfile != "balanced" || updated.Playback.PreferPeerPolisGroups || updated.Playback.ExternalFallbackMode != ExternalFallbackAsk || updated.Playback.Volume != 1.0 {
 		t.Fatalf("expected normalized playback settings, got %+v", updated.Playback)
 	}
 
@@ -105,7 +118,7 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	if !reloaded.Metadata.TheAudioDBEnabled || reloaded.Metadata.TheAudioDBAPIKey != "key-123" || !reloaded.Metadata.DeezerEnabled || reloaded.Metadata.ListenBrainzEnabled {
 		t.Fatalf("persisted settings mismatch: %+v", reloaded.Metadata)
 	}
-	if reloaded.Daemon.GRPCAddr != "127.0.0.1:17421" || reloaded.Playback.QualityProfile != "balanced" {
+	if reloaded.Daemon.GRPCAddr != "127.0.0.1:17421" || reloaded.Playback.QualityProfile != "balanced" || reloaded.Playback.PreferPeerPolisGroups || reloaded.Playback.ExternalFallbackMode != ExternalFallbackAsk {
 		t.Fatalf("persisted daemon/playback mismatch: daemon=%+v playback=%+v", reloaded.Daemon, reloaded.Playback)
 	}
 }

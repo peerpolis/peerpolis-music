@@ -2,7 +2,10 @@ package resolvers
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
@@ -227,5 +230,320 @@ func TestStreamResolverDurationProximityAndEmptyOrOffline(t *testing.T) {
 	}, ResolveOptions{})
 	if err != nil || len(emptyRes.Candidates) != 0 || emptyRes.Best != nil {
 		t.Fatalf("expected empty candidate result, got %+v err=%v", emptyRes, err)
+	}
+}
+
+type stubExternalResolver struct {
+	id       string
+	kind     string
+	name     string
+	priority int
+	delay    time.Duration
+	cands    []StreamCandidate
+	err      error
+	calls    atomic.Int32
+}
+
+func (s *stubExternalResolver) ID() string    { return s.id }
+func (s *stubExternalResolver) Kind() string  { return s.kind }
+func (s *stubExternalResolver) Name() string  { return s.name }
+func (s *stubExternalResolver) Priority() int { return s.priority }
+func (s *stubExternalResolver) Resolve(ctx context.Context, _ metadata.TrackMeta, _ ResolveOptions) ([]StreamCandidate, error) {
+	s.calls.Add(1)
+	if s.delay > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(s.delay):
+		}
+	}
+	if s.err != nil {
+		return nil, s.err
+	}
+	out := make([]StreamCandidate, len(s.cands))
+	copy(out, s.cands)
+	return out, nil
+}
+
+type mockExternalBridge struct {
+	supported      bool
+	inspectCalls   atomic.Int32
+	openCalls      atomic.Int32
+	inspectResp    *pbv1.InspectExternalTorrentResponse
+	inspectErr     error
+	openResp       *pbv1.OpenExternalPublicStreamResponse
+	openErr        error
+	lastOpenFileIx int32
+}
+
+func (m *mockExternalBridge) SupportsExternalStreams() bool { return m.supported }
+func (m *mockExternalBridge) InspectExternalTorrent(_ context.Context, _ *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+	m.inspectCalls.Add(1)
+	if m.inspectErr != nil {
+		return nil, m.inspectErr
+	}
+	return m.inspectResp, nil
+}
+func (m *mockExternalBridge) OpenExternalPublicStream(_ context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+	m.openCalls.Add(1)
+	m.lastOpenFileIx = req.GetFileIndex()
+	if m.openErr != nil {
+		return nil, m.openErr
+	}
+	return m.openResp, nil
+}
+
+func TestStreamResolverFourTierRankingFallbackDedupAndFanOut(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeDaemonClient{
+		connected: true,
+		groups: []*pbv1.GroupSummary{
+			{GroupId: "grp-pub", Name: "PeerPolis Public", Tier: pbv1.GroupTier_GROUP_TIER_PUBLIC},
+		},
+		hits: []*pbv1.SearchHit{
+			{
+				GroupId:         "grp-pub",
+				GroupName:       "PeerPolis Public",
+				InfoHashV2Hex:   "ih-pub-mp3",
+				PiecesRootHex:   "pr-pub-mp3",
+				FileName:        "03 - Digital Love.mp3",
+				MimeType:        "audio/mpeg",
+				SizeBytes:       7000000,
+				SwarmVisibility: pbv1.SwarmVisibility_SWARM_VISIBILITY_PUBLIC_OPEN,
+				Remote:          true,
+				Tags:            map[string]string{"artist": "Daft Punk", "album": "Discovery", "title": "Digital Love"},
+			},
+		},
+		swarmHealth: map[string]*pbv1.SwarmStatus{
+			"grp-pub|ih-pub-mp3": {ConnectedSeeders: 2, ActivePeers: 3, SwarmVisibility: pbv1.SwarmVisibility_SWARM_VISIBILITY_PUBLIC_OPEN},
+		},
+	}
+
+	track := metadata.TrackMeta{
+		Title:       "Digital Love",
+		ArtistName:  "Daft Punk",
+		AlbumTitle:  "Discovery",
+		TrackNumber: 3,
+	}
+
+	addonA := &stubExternalResolver{
+		id:       "addon-a",
+		kind:     ProviderKindHTTPAddon,
+		name:     "Addon A",
+		priority: 1,
+		cands: []StreamCandidate{
+			{
+				InfoHash:     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				MagnetURI:    "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Trackers:     []string{"http://tracker1.invalid/announce"},
+				ReleaseTitle: "Daft Punk - Discovery (FLAC)",
+				Codec:        "FLAC",
+				Seeders:      80,
+				Leechers:     5,
+			},
+		},
+	}
+	// Addon B returns the exact same infoHash (should deduplicate and merge trackers) + a distinct MP3 candidate.
+	addonB := &stubExternalResolver{
+		id:       "addon-b",
+		kind:     ProviderKindTorznab,
+		name:     "Torznab B",
+		priority: 2,
+		cands: []StreamCandidate{
+			{
+				InfoHash:     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				MagnetURI:    "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Trackers:     []string{"http://tracker2.invalid/announce"},
+				ReleaseTitle: "Daft Punk - Discovery (FLAC)",
+				Codec:        "FLAC",
+				Seeders:      95,
+				Leechers:     4,
+			},
+			{
+				InfoHash:     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				MagnetURI:    "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				ReleaseTitle: "Daft Punk - Discovery (MP3 320)",
+				Codec:        "MP3",
+				BitrateKbps:  320,
+				Seeders:      120,
+			},
+		},
+	}
+	// Failing/slow provider must be isolated without blocking others.
+	deadAddon := &stubExternalResolver{
+		id:       "dead-addon",
+		kind:     ProviderKindSubprocessPlugin,
+		name:     "Dead Plugin",
+		priority: 3,
+		err:      errors.New("plugin crashed"),
+	}
+	slowAddon := &stubExternalResolver{
+		id:       "slow-addon",
+		kind:     ProviderKindHTTPAddon,
+		name:     "Slow Addon",
+		priority: 4,
+		delay:    2 * time.Second,
+	}
+
+	resolver := NewStreamResolver(fake, QualityLossless)
+	resolver.RegisterExternalResolver(addonA)
+	resolver.RegisterExternalResolver(addonB)
+	resolver.RegisterExternalResolver(deadAddon)
+	resolver.RegisterExternalResolver(slowAddon)
+
+	// 1. PreferPeerPolisGroups=true with include_external=true: PeerPolis Tier 3 still ranks above Tier 4 FLAC.
+	includeExt := true
+	res, err := resolver.Resolve(context.Background(), track, ResolveOptions{
+		IncludeExternal: &includeExt,
+		ProviderTimeout: 80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("Resolve with include_external failed: %v", err)
+	}
+	if !res.ExternalAvailable || !res.ExternalQueried {
+		t.Fatalf("expected external available & queried: %+v", res)
+	}
+	if len(res.ProviderErrors) != 2 {
+		t.Fatalf("expected 2 isolated provider errors (dead + slow timeout), got %+v", res.ProviderErrors)
+	}
+	// 1 PeerPolis candidate + 2 deduplicated Tier 4 candidates = 3 total.
+	if len(res.Candidates) != 3 {
+		t.Fatalf("expected 3 deduplicated candidates, got %d: %+v", len(res.Candidates), res.Candidates)
+	}
+	if res.Candidates[0].Tier != TierPublicGroup {
+		t.Fatalf("with PreferPeerPolisGroups=true expected Tier 3 first, got %+v", res.Candidates[0])
+	}
+	// Deduplicated FLAC candidate should keep 95 seeders and merged 2 trackers.
+	var flacCand StreamCandidate
+	for _, c := range res.Candidates {
+		if c.InfoHash == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+			flacCand = c
+		}
+	}
+	if flacCand.Seeders != 95 || len(flacCand.Trackers) != 2 {
+		t.Fatalf("expected deduplicated candidate with 95 seeders and 2 merged trackers, got %+v", flacCand)
+	}
+
+	// 2. PreferPeerPolisGroups=false: high-seed Tier 4 FLAC outranks low-seed Tier 3 MP3 under lossless profile.
+	preferPP := false
+	resNoPref, err := resolver.Resolve(context.Background(), track, ResolveOptions{
+		PreferPeerPolisGroups: &preferPP,
+		IncludeExternal:       &includeExt,
+		ProviderTimeout:       80 * time.Millisecond,
+	})
+	if err != nil || resNoPref.Best == nil || resNoPref.Best.Tier != TierExternal || resNoPref.Best.Codec != "FLAC" {
+		t.Fatalf("expected Tier 4 FLAC first when PreferPeerPolisGroups=false, got best=%+v err=%v", resNoPref.Best, err)
+	}
+
+	// 3. Ask First mode when Tiers 1-3 miss: does NOT query Tier 4 until include_external=true.
+	emptyDaemon := &fakeDaemonClient{connected: true}
+	askResolver := NewStreamResolver(emptyDaemon, QualityLossless)
+	askResolver.SetPreferences(QualityLossless, true, FallbackAsk)
+	askStub := &stubExternalResolver{
+		id:       "ask-addon",
+		kind:     ProviderKindHTTPAddon,
+		name:     "Ask Addon",
+		priority: 1,
+		cands:    []StreamCandidate{{InfoHash: "dddddddddddddddddddddddddddddddddddddddd", Codec: "FLAC", Seeders: 10}},
+	}
+	askResolver.RegisterExternalResolver(askStub)
+
+	askRes, err := askResolver.Resolve(context.Background(), track, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("Ask First resolve failed: %v", err)
+	}
+	if !askRes.ExternalAvailable || askRes.ExternalQueried || !askRes.ExternalFallbackNeeded || askStub.calls.Load() != 0 {
+		t.Fatalf("Ask First should defer Tier 4 query: res=%+v calls=%d", askRes, askStub.calls.Load())
+	}
+
+	// Auto mode queries Tier 4 automatically when Tiers 1-3 miss.
+	askResolver.SetPreferences(QualityLossless, true, FallbackAuto)
+	autoRes, err := askResolver.Resolve(context.Background(), track, ResolveOptions{})
+	if err != nil || !autoRes.ExternalQueried || autoRes.ExternalFallbackNeeded || len(autoRes.Candidates) != 1 || askStub.calls.Load() != 1 {
+		t.Fatalf("Auto fallback should query Tier 4 automatically: res=%+v calls=%d err=%v", autoRes, askStub.calls.Load(), err)
+	}
+}
+
+func TestStreamResolverOpenCandidateEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeDaemonClient{connected: true}
+	bridge := &mockExternalBridge{
+		supported: true,
+		inspectResp: &pbv1.InspectExternalTorrentResponse{
+			InfoHash:    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+			TorrentName: "Daft Punk - Discovery (2001) FLAC",
+			Files: []*pbv1.ExternalTorrentFile{
+				{FileIndex: 0, Path: "Discovery/cover.jpg", SizeBytes: 90000},
+				{FileIndex: 1, Path: "Discovery/01 - One More Time.flac", SizeBytes: 38000000},
+				{FileIndex: 2, Path: "Discovery/03 - Digital Love.flac", SizeBytes: 34000000},
+			},
+		},
+		openResp: &pbv1.OpenExternalPublicStreamResponse{
+			InfoHash:  "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+			FileIndex: 2,
+			FilePath:  "Discovery/03 - Digital Love.flac",
+			SizeBytes: 34000000,
+			MimeType:  "audio/flac",
+			StreamUrl: "http://127.0.0.1:17420/stream/external/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee/2",
+			SwarmStats: &pbv1.SwarmStats{
+				Seeders:  33,
+				Leechers: 5,
+				Peers:    38,
+			},
+		},
+	}
+
+	resolver := NewStreamResolver(fake, QualityLossless)
+	resolver.SetExternalBridge(bridge)
+
+	track := metadata.TrackMeta{
+		Title:       "Digital Love",
+		ArtistName:  "Daft Punk",
+		AlbumTitle:  "Discovery",
+		TrackNumber: 3,
+	}
+
+	// 1. Unknown file_index triggers InspectExternalTorrent -> TrackMatcher -> OpenExternalPublicStream.
+	cand := StreamCandidate{
+		Tier:            TierExternal,
+		ProviderID:      "addon-1",
+		ProviderKind:    ProviderKindHTTPAddon,
+		ProviderName:    "Test Addon",
+		InfoHash:        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		MagnetURI:       "magnet:?xt=urn:btih:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		RequiresInspect: true,
+	}
+	opened, err := resolver.OpenCandidate(context.Background(), cand, track, QualityLossless)
+	if err != nil {
+		t.Fatalf("OpenCandidate Tier 4 failed: %v", err)
+	}
+	if bridge.inspectCalls.Load() != 1 || bridge.openCalls.Load() != 1 || bridge.lastOpenFileIx != 2 {
+		t.Fatalf("expected Inspect(1) + Open(1, idx=2), got inspect=%d open=%d idx=%d",
+			bridge.inspectCalls.Load(), bridge.openCalls.Load(), bridge.lastOpenFileIx)
+	}
+	if opened.Candidate.StreamURL != "http://127.0.0.1:17420/stream/external/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee/2" ||
+		opened.Candidate.Visibility != "PUBLIC_OPEN" ||
+		opened.Candidate.Seeders != 33 || opened.Candidate.Leechers != 5 || opened.Candidate.RequiresInspect {
+		t.Fatalf("unexpected opened candidate: %+v", opened)
+	}
+
+	// 2. Known file_index skips InspectExternalTorrent directly to OpenExternalPublicStream.
+	knownIdx := int32(2)
+	candKnown := cand
+	candKnown.FileIndex = &knownIdx
+	candKnown.RequiresInspect = false
+	if _, err := resolver.OpenCandidate(context.Background(), candKnown, track, QualityLossless); err != nil {
+		t.Fatalf("OpenCandidate with known file_index failed: %v", err)
+	}
+	if bridge.inspectCalls.Load() != 1 || bridge.openCalls.Load() != 2 {
+		t.Fatalf("expected InspectExternalTorrent to be skipped when file_index is known")
+	}
+
+	// 3. Unsupported daemon returns clear capability error.
+	resolver.SetExternalBridge(&mockExternalBridge{supported: false})
+	if _, err := resolver.OpenCandidate(context.Background(), cand, track, QualityLossless); err == nil {
+		t.Fatal("expected error when ExternalTorrentBridge is unsupported")
 	}
 }

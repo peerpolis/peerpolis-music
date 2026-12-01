@@ -21,7 +21,7 @@ Rectangle {
         { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
         { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: false },
         { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: false },
-        { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: false },
+        { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: true },
         { id: "Settings", shortLabel: "P", label: qsTr("Settings"), ready: true }
     ]
 

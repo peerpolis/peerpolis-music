@@ -73,11 +73,13 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/PlayerBar.qml
         ui/qml/components/QueuePanel.qml
         ui/qml/components/LyricsPanel.qml
+        ui/qml/components/SourcesPanel.qml
         ui/qml/views/HomeView.qml
         ui/qml/views/SearchView.qml
         ui/qml/views/ArtistView.qml
         ui/qml/views/AlbumView.qml
         ui/qml/views/LibraryView.qml
+        ui/qml/views/AddonsView.qml
         ui/qml/views/SettingsView.qml
 )
 

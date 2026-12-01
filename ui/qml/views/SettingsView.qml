@@ -30,7 +30,11 @@ ScrollView {
     property string daemonGrpcAddr: ""
     property string streamBaseUrlOverride: ""
     property string qualityProfile: "lossless"
+    property bool preferPeerPolisGroups: true
+    property string externalFallbackMode: "auto"
     property string selectedAudioDeviceId: ""
+
+    signal openAddons()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -81,6 +85,8 @@ ScrollView {
             },
             playback: {
                 quality_profile: qualityProfile,
+                prefer_peerpolis_groups: preferPeerPolisGroups,
+                external_fallback_mode: externalFallbackMode,
                 audio_output_device_id: selectedAudioDeviceId
             }
         })
@@ -124,6 +130,8 @@ ScrollView {
         }
         if (data.playback) {
             qualityProfile = data.playback.quality_profile ? data.playback.quality_profile : "lossless"
+            preferPeerPolisGroups = data.playback.prefer_peerpolis_groups !== undefined ? !!data.playback.prefer_peerpolis_groups : true
+            externalFallbackMode = data.playback.external_fallback_mode === "ask" ? "ask" : "auto"
             selectedAudioDeviceId = data.playback.audio_output_device_id ? data.playback.audio_output_device_id : ""
         }
     }
@@ -369,10 +377,27 @@ ScrollView {
                 spacing: Theme.spaceMd
 
                 Label {
-                    text: qsTr("Playback & Audio Output")
+                    text: qsTr("Playback & Stream Resolution Preferences")
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg
                     font.bold: true
+                }
+
+                CheckBox {
+                    text: qsTr("Prefer PeerPolis Groups over External Addons (Tiers 1-3 before Tier 4)")
+                    checked: settingsView.preferPeerPolisGroups
+                    onToggled: {
+                        settingsView.preferPeerPolisGroups = checked
+                        settingsView.saveSettings()
+                    }
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
                 }
 
                 RowLayout {
@@ -411,6 +436,35 @@ ScrollView {
 
                     Label {
                         Layout.preferredWidth: 180
+                        text: qsTr("External Fallback Mode:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        id: fallbackCombo
+                        Layout.fillWidth: true
+                        model: [
+                            { key: "auto", label: qsTr("Automatic (Query external addons if PeerPolis misses)") },
+                            { key: "ask", label: qsTr("Ask First (Open Sources drawer before querying external addons)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: settingsView.externalFallbackMode === "ask" ? 1 : 0
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                settingsView.externalFallbackMode = model[idx].key
+                                settingsView.saveSettings()
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    Label {
+                        Layout.preferredWidth: 180
                         text: qsTr("Audio Output Device:")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
@@ -429,6 +483,19 @@ ScrollView {
                                 settingsView.saveSettings()
                             }
                         }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: openAddonsBtn
+                        text: qsTr("Manage Addons & Search Plugins...")
+                        onClicked: settingsView.openAddons()
+                        background: Rectangle { radius: Theme.radiusPill; color: openAddonsBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: openAddonsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
                 }
             }

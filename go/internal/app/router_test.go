@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ func isolatedConfig(t *testing.T, endpoints metadata.Endpoints) Config {
 		LogLevel:      "debug",
 		ConfigDir:     filepath.Join(base, "config"),
 		CacheDir:      filepath.Join(base, "cache"),
+		PluginsDir:    filepath.Join(base, "plugins"),
 		DisableDaemon: true,
 		Endpoints:     endpoints,
 	}
@@ -470,6 +472,41 @@ func (m *mockRouterDaemon) WatchEvents(_ *pbv1.WatchEventsRequest, stream grpc.S
 	return stream.Context().Err()
 }
 
+func (m *mockRouterDaemon) InspectExternalTorrent(_ context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+	ih := req.GetInfoHash()
+	if ih == "" {
+		ih = "1234567890abcdef1234567890abcdef12345678"
+	}
+	return &pbv1.InspectExternalTorrentResponse{
+		InfoHash:    ih,
+		TorrentName: "Discovery (FLAC)",
+		Files: []*pbv1.ExternalTorrentFile{
+			{FileIndex: 0, Path: "Discovery/cover.jpg", SizeBytes: 120000},
+			{FileIndex: 1, Path: "Discovery/03 - Digital Love.flac", SizeBytes: 34500000},
+		},
+	}, nil
+}
+
+func (m *mockRouterDaemon) OpenExternalPublicStream(_ context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+	ih := req.GetInfoHash()
+	if ih == "" {
+		ih = "1234567890abcdef1234567890abcdef12345678"
+	}
+	return &pbv1.OpenExternalPublicStreamResponse{
+		InfoHash:  ih,
+		FileIndex: req.GetFileIndex(),
+		FilePath:  "Discovery/03 - Digital Love.flac",
+		SizeBytes: 34500000,
+		MimeType:  "audio/flac",
+		StreamUrl: "http://127.0.0.1:17420/stream/external/" + ih + "/1",
+		SwarmStats: &pbv1.SwarmStats{
+			Seeders:  44,
+			Leechers: 6,
+			Peers:    50,
+		},
+	}, nil
+}
+
 func TestRouterMilestone2DaemonStreamResolveAndLibraryCommands(t *testing.T) {
 	t.Parallel()
 
@@ -618,5 +655,224 @@ func TestRouterMilestone2DaemonStreamResolveAndLibraryCommands(t *testing.T) {
 	}
 	if raw := router.Call(context.Background(), "library.history.list", []byte(`{"limit":10}`)); !strings.Contains(string(raw), `"One More Time"`) {
 		t.Fatalf("library.history.list failed: %s", string(raw))
+	}
+}
+
+func TestRouterMilestone3ExternalAddonsStreamResolveAndOpenCandidate(t *testing.T) {
+	t.Parallel()
+
+	// Local mock peerpolisd supporting InspectExternalTorrent & OpenExternalPublicStream.
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gSrv := grpc.NewServer()
+	pbv1.RegisterDaemonServiceServer(gSrv, &mockRouterDaemon{})
+	go func() { _ = gSrv.Serve(lis) }()
+	defer gSrv.Stop()
+
+	// Local mock Stremio HTTP addon + Torznab XML endpoint.
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/stremio/manifest.json":
+			_, _ = w.Write([]byte(`{
+				"id": "org.local.stremio-music",
+				"name": "Local Music Addon",
+				"version": "1.0.0",
+				"description": "Offline test Stremio addon",
+				"types": ["track"],
+				"resources": ["stream"],
+				"idPrefixes": ["mbid:", "query:"]
+			}`))
+		case strings.HasPrefix(r.URL.Path, "/stremio/stream/track/"):
+			_, _ = w.Write([]byte(`{
+				"streams": [
+					{
+						"title": "Daft Punk - Discovery (FLAC)",
+						"infoHash": "1234567890abcdef1234567890abcdef12345678",
+						"codec": "FLAC",
+						"seeders": 44,
+						"leechers": 6,
+						"sizeBytes": 345000000
+					}
+				]
+			}`))
+		case r.URL.Path == "/torznab":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Mock Jackett</title>
+    <item>
+      <title>Daft Punk - Discovery [MP3 320kbps]</title>
+      <torznab:attr name="seeders" value="22"/>
+      <torznab:attr name="peers" value="25"/>
+      <torznab:attr name="size" value="120000000"/>
+      <torznab:attr name="infohash" value="abcdefabcdefabcdefabcdefabcdefabcdefabcd"/>
+    </item>
+  </channel>
+</rss>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer extSrv.Close()
+
+	base := t.TempDir()
+	pluginsDir := filepath.Join(base, "plugins")
+	samplePluginDir := filepath.Join(pluginsDir, "sample-local")
+	if err := os.MkdirAll(samplePluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir sample plugin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(samplePluginDir, "run.sh"), []byte("#!/bin/sh\necho '[]'\n"), 0o755); err != nil {
+		t.Fatalf("write run.sh: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(samplePluginDir, "plugin.json"), []byte(`{"id":"sample-local","name":"Sample Local Plugin","version":"0.1.0","executable":"run.sh"}`), 0o600); err != nil {
+		t.Fatalf("write plugin.json: %v", err)
+	}
+
+	router := NewRouter(Config{
+		LogLevel:    "warn",
+		ConfigDir:   filepath.Join(base, "config"),
+		CacheDir:    filepath.Join(base, "cache"),
+		PluginsDir:  pluginsDir,
+		OfflineMode: true,
+		DaemonAddr:  lis.Addr().String(),
+	}, nil)
+
+	if _, err := router.Start(context.Background()); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer router.Stop()
+
+	// Wait until mock peerpolisd connects.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		raw := router.Call(context.Background(), "daemon.status", nil)
+		if strings.Contains(string(raw), `"connected":true`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 1. addons.list confirms zero preinstalled HTTP/Torznab trackers and detects scanned local plugin.
+	rawList := router.Call(context.Background(), "addons.list", nil)
+	var listEnv struct {
+		OK   bool               `json:"ok"`
+		Data AddonsListResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rawList, &listEnv); err != nil || !listEnv.OK || len(listEnv.Data.HTTPAddons) != 0 || len(listEnv.Data.TorznabIndexers) != 0 || len(listEnv.Data.SubprocessPlugins) != 1 {
+		t.Fatalf("addons.list initial unexpected: %s", string(rawList))
+	}
+
+	// 2. addons.http.install
+	rawInstall := router.Call(context.Background(), "addons.http.install", []byte(`{"manifest_url":"`+extSrv.URL+`/stremio/manifest.json"}`))
+	if !strings.Contains(string(rawInstall), `"ok":true`) || !strings.Contains(string(rawInstall), `"org.local.stremio-music"`) {
+		t.Fatalf("addons.http.install failed: %s", string(rawInstall))
+	}
+
+	// 3. addons.torznab.add
+	rawTZ := router.Call(context.Background(), "addons.torznab.add", []byte(`{"name":"Mock Jackett","base_url":"`+extSrv.URL+`/torznab","api_key":"k123"}`))
+	var tzEnv struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Indexer library.TorznabIndexerRecord `json:"indexer"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rawTZ, &tzEnv); err != nil || !tzEnv.OK || tzEnv.Data.Indexer.ID == "" {
+		t.Fatalf("addons.torznab.add failed: %s", string(rawTZ))
+	}
+	tzID := tzEnv.Data.Indexer.ID
+
+	// 4. addons.plugins.scan & toggle
+	rawScan := router.Call(context.Background(), "addons.plugins.scan", []byte(`{}`))
+	if !strings.Contains(string(rawScan), `"sample-local"`) {
+		t.Fatalf("addons.plugins.scan failed: %s", string(rawScan))
+	}
+	if raw := router.Call(context.Background(), "addons.plugins.toggle", []byte(`{"id":"sample-local","enabled":false}`)); !strings.Contains(string(raw), `"enabled":false`) {
+		t.Fatalf("addons.plugins.toggle failed: %s", string(raw))
+	}
+
+	// 5. addons.reorder (move torznab up)
+	rawReorder := router.Call(context.Background(), "addons.reorder", []byte(`{"kind":"torznab","id":"`+tzID+`","direction":"up"}`))
+	if !strings.Contains(string(rawReorder), `"ok":true`) {
+		t.Fatalf("addons.reorder failed: %s", string(rawReorder))
+	}
+
+	// 6. addons.test queries enabled HTTP addon + Torznab indexer offline
+	rawTest := router.Call(context.Background(), "addons.test", []byte(`{"artist":"Daft Punk","title":"Digital Love","album":"Discovery"}`))
+	var testEnv struct {
+		OK   bool               `json:"ok"`
+		Data AddonsTestResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rawTest, &testEnv); err != nil || !testEnv.OK || len(testEnv.Data.Results) != 2 {
+		t.Fatalf("addons.test unexpected: %s", string(rawTest))
+	}
+
+	// 7. settings.update -> Ask First fallback mode
+	rawUpd := router.Call(context.Background(), "settings.update", []byte(`{"playback":{"prefer_peerpolis_groups":true,"quality_profile":"lossless","external_fallback_mode":"ask"}}`))
+	if !strings.Contains(string(rawUpd), `"external_fallback_mode":"ask"`) {
+		t.Fatalf("settings.update fallback mode failed: %s", string(rawUpd))
+	}
+
+	// 8. stream.resolve on a track absent from PeerPolis groups triggers external_fallback_needed=true in Ask First mode
+	rawAsk := router.Call(context.Background(), "stream.resolve", []byte(`{"track":{"recording_mbid":"rec-dl-3","title":"Digital Love","artist_name":"Daft Punk","album_title":"Discovery","track_number":3}}`))
+	var askResEnv struct {
+		OK   bool                    `json:"ok"`
+		Data resolvers.ResolveResult `json:"data"`
+	}
+	if err := json.Unmarshal(rawAsk, &askResEnv); err != nil || !askResEnv.OK || !askResEnv.Data.ExternalFallbackNeeded || askResEnv.Data.ExternalQueried {
+		t.Fatalf("expected Ask First external_fallback_needed=true: %s", string(rawAsk))
+	}
+
+	// 9. stream.resolve with include_external=true returns Tier 4 FLAC + MP3 candidates
+	rawExt := router.Call(context.Background(), "stream.resolve", []byte(`{"track":{"recording_mbid":"rec-dl-3","title":"Digital Love","artist_name":"Daft Punk","album_title":"Discovery","track_number":3},"include_external":true}`))
+	var extResEnv struct {
+		OK   bool                    `json:"ok"`
+		Data resolvers.ResolveResult `json:"data"`
+	}
+	if err := json.Unmarshal(rawExt, &extResEnv); err != nil || !extResEnv.OK || extResEnv.Data.Best == nil || len(extResEnv.Data.Candidates) != 2 {
+		t.Fatalf("expected 2 Tier 4 candidates: %s", string(rawExt))
+	}
+	if extResEnv.Data.Best.Codec != "FLAC" || !extResEnv.Data.Best.RequiresInspect {
+		t.Fatalf("expected FLAC candidate needing inspection first, got %+v", extResEnv.Data.Best)
+	}
+
+	// 10. stream.openCandidate executes InspectExternalTorrent -> TrackMatcher -> OpenExternalPublicStream
+	openPayload, _ := json.Marshal(StreamOpenCandidateRequest{
+		Candidate: *extResEnv.Data.Best,
+		Track: metadata.TrackMeta{
+			RecordingMBID: "rec-dl-3",
+			Title:         "Digital Love",
+			ArtistName:    "Daft Punk",
+			AlbumTitle:    "Discovery",
+			TrackNumber:   3,
+		},
+	})
+	rawOpen := router.Call(context.Background(), "stream.openCandidate", openPayload)
+	var openEnv struct {
+		OK   bool                          `json:"ok"`
+		Data resolvers.OpenCandidateResult `json:"data"`
+	}
+	if err := json.Unmarshal(rawOpen, &openEnv); err != nil || !openEnv.OK ||
+		openEnv.Data.Candidate.StreamURL != "http://127.0.0.1:17420/stream/external/1234567890abcdef1234567890abcdef12345678/1" ||
+		openEnv.Data.Candidate.Visibility != "PUBLIC_OPEN" ||
+		openEnv.Data.Candidate.Seeders != 44 ||
+		openEnv.Data.Candidate.Leechers != 6 {
+		t.Fatalf("stream.openCandidate unexpected: %s", string(rawOpen))
+	}
+
+	// 11. Toggle & Remove HTTP addon and Torznab indexer
+	if raw := router.Call(context.Background(), "addons.http.toggle", []byte(`{"id":"org.local.stremio-music","enabled":false}`)); !strings.Contains(string(raw), `"enabled":false`) {
+		t.Fatalf("addons.http.toggle failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "addons.torznab.toggle", []byte(`{"id":"`+tzID+`","enabled":false}`)); !strings.Contains(string(raw), `"enabled":false`) {
+		t.Fatalf("addons.torznab.toggle failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "addons.http.remove", []byte(`{"id":"org.local.stremio-music"}`)); !strings.Contains(string(raw), `"removed":true`) {
+		t.Fatalf("addons.http.remove failed: %s", string(raw))
+	}
+	if raw := router.Call(context.Background(), "addons.torznab.remove", []byte(`{"id":"`+tzID+`"}`)); !strings.Contains(string(raw), `"removed":true`) {
+		t.Fatalf("addons.torznab.remove failed: %s", string(raw))
 	}
 }

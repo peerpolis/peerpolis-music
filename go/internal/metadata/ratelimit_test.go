@@ -40,7 +40,7 @@ func TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent(t *testing.T) {
 	client := NewRateLimitedHTTPClient("0.3.0-test", srv.Client())
 	// Verify default MusicBrainz interval is strictly >= 1s.
 	mbURL, _ := url.Parse("https://musicbrainz.org/ws/2/artist")
-	if got := client.getLimiter(mbURL).interval; got < time.Second {
+	if _, got := client.getLimiter(mbURL); got < time.Second {
 		t.Fatalf("musicbrainz.org interval = %v, want >= 1s", got)
 	}
 

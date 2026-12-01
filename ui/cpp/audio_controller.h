@@ -38,8 +38,25 @@ class AudioController : public QObject {
     Q_PROPERTY(QString streamVisibility READ streamVisibility NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamGroupName READ streamGroupName NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamCodec READ streamCodec NOTIFY currentStreamChanged)
+    Q_PROPERTY(int streamBitrateKbps READ streamBitrateKbps NOTIFY currentStreamChanged)
     Q_PROPERTY(int streamSeeders READ streamSeeders NOTIFY currentStreamChanged)
+    Q_PROPERTY(int streamLeechers READ streamLeechers NOTIFY currentStreamChanged)
+    Q_PROPERTY(int streamActivePeers READ streamActivePeers NOTIFY currentStreamChanged)
     Q_PROPERTY(int streamTier READ streamTier NOTIFY currentStreamChanged)
+    Q_PROPERTY(QString streamSourceLabel READ streamSourceLabel NOTIFY currentStreamChanged)
+    Q_PROPERTY(QString streamProviderName READ streamProviderName NOTIFY currentStreamChanged)
+    Q_PROPERTY(QString activeCandidateId READ activeCandidateId NOTIFY currentStreamChanged)
+
+    Q_PROPERTY(bool openingCandidate READ openingCandidate NOTIFY openingCandidateChanged)
+    Q_PROPERTY(bool sourcesLoading READ sourcesLoading NOTIFY sourcesChanged)
+    Q_PROPERTY(QVariantMap inspectedTrack READ inspectedTrack NOTIFY sourcesChanged)
+    Q_PROPERTY(QVariantList resolvedCandidates READ resolvedCandidates NOTIFY sourcesChanged)
+    Q_PROPERTY(bool externalAvailable READ externalAvailable NOTIFY sourcesChanged)
+    Q_PROPERTY(bool externalQueried READ externalQueried NOTIFY sourcesChanged)
+    Q_PROPERTY(bool externalFallbackNeeded READ externalFallbackNeeded NOTIFY sourcesChanged)
+    Q_PROPERTY(bool externalSupportsLiveOpen READ externalSupportsLiveOpen NOTIFY sourcesChanged)
+    Q_PROPERTY(QVariantList providerErrors READ providerErrors NOTIFY sourcesChanged)
+    Q_PROPERTY(QString sourcesWarning READ sourcesWarning NOTIFY sourcesChanged)
 
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatModeChanged)
@@ -85,8 +102,25 @@ public:
     QString streamVisibility() const { return m_streamVisibility; }
     QString streamGroupName() const { return m_streamGroupName; }
     QString streamCodec() const { return m_streamCodec; }
+    int streamBitrateKbps() const { return m_streamBitrateKbps; }
     int streamSeeders() const { return m_streamSeeders; }
+    int streamLeechers() const { return m_streamLeechers; }
+    int streamActivePeers() const { return m_streamActivePeers; }
     int streamTier() const { return m_streamTier; }
+    QString streamSourceLabel() const { return m_streamSourceLabel; }
+    QString streamProviderName() const { return m_streamProviderName; }
+    QString activeCandidateId() const { return m_activeCandidateId; }
+
+    bool openingCandidate() const { return m_openingCandidate; }
+    bool sourcesLoading() const { return m_sourcesLoading; }
+    QVariantMap inspectedTrack() const { return m_inspectedTrack; }
+    QVariantList resolvedCandidates() const { return m_resolvedCandidates; }
+    bool externalAvailable() const { return m_externalAvailable; }
+    bool externalQueried() const { return m_externalQueried; }
+    bool externalFallbackNeeded() const { return m_externalFallbackNeeded; }
+    bool externalSupportsLiveOpen() const { return m_externalSupportsLiveOpen; }
+    QVariantList providerErrors() const { return m_providerErrors; }
+    QString sourcesWarning() const { return m_sourcesWarning; }
 
     bool shuffle() const { return m_shuffle; }
     QString repeatMode() const { return m_repeatMode; }
@@ -139,6 +173,10 @@ public:
 
     Q_INVOKABLE void applyResolvedStream(const QVariantMap& candidate);
     Q_INVOKABLE void applyResolveError(const QString& errorMessage);
+    Q_INVOKABLE void applyResolveResult(const QVariantMap& resolveResult, bool autoPlayBest = false);
+    Q_INVOKABLE void resolveSourcesForTrack(const QVariantMap& track, bool includeExternal = false);
+    Q_INVOKABLE void searchExternalSources();
+    Q_INVOKABLE void selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack = QVariantMap());
 
     // Test hook for deterministic offline LRC and previous()-threshold testing.
     Q_INVOKABLE void setSimulatedPositionMs(qint64 positionMs);
@@ -156,6 +194,8 @@ signals:
     void currentAudioDeviceIdChanged();
     void currentTrackChanged();
     void currentStreamChanged();
+    void openingCandidateChanged();
+    void sourcesChanged();
     void shuffleChanged();
     void repeatModeChanged();
     void queueChanged();
@@ -165,6 +205,7 @@ signals:
     void resolveRequested(const QVariantMap& track);
     void lyricsRequested(const QVariantMap& track);
     void recordPlayRequested(const QVariantMap& track, const QString& groupId, const QString& visibility);
+    void externalFallbackRequested(const QVariantMap& track);
 
 private:
     struct SyncedLine {
@@ -181,6 +222,10 @@ private:
     void setErrorString(const QString& err);
     void setResolving(bool resolving);
     void setBuffering(bool buffering);
+    void setOpeningCandidate(bool opening);
+    void requestLyricsForTrack(const QVariantMap& track);
+    void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track);
+    static bool tracksMatch(const QVariantMap& a, const QVariantMap& b);
 
     void onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
     void onCoreEvent(const QString& eventType, const QString& payloadJson);
@@ -193,6 +238,7 @@ private:
     QString m_playbackState{QStringLiteral("stopped")};
     bool m_buffering{false};
     bool m_resolving{false};
+    bool m_openingCandidate{false};
     QString m_errorString;
 
     qint64 m_positionMs{0};
@@ -205,12 +251,29 @@ private:
     QVariantMap m_currentTrack;
     QUrl m_currentStreamUrl;
     QString m_streamGroupId;
+    QString m_streamInfoHash;
     QString m_streamInfoHashV2;
     QString m_streamVisibility;
     QString m_streamGroupName;
     QString m_streamCodec;
+    int m_streamBitrateKbps{0};
     int m_streamSeeders{0};
+    int m_streamLeechers{0};
+    int m_streamActivePeers{0};
     int m_streamTier{0};
+    QString m_streamSourceLabel;
+    QString m_streamProviderName;
+    QString m_activeCandidateId;
+
+    bool m_sourcesLoading{false};
+    QVariantMap m_inspectedTrack;
+    QVariantList m_resolvedCandidates;
+    bool m_externalAvailable{false};
+    bool m_externalQueried{false};
+    bool m_externalFallbackNeeded{false};
+    bool m_externalSupportsLiveOpen{false};
+    QVariantList m_providerErrors;
+    QString m_sourcesWarning;
 
     QList<QVariantMap> m_contextTracks;
     QList<int> m_playOrder;
@@ -231,5 +294,7 @@ private:
     int m_activeLyricIndex{-1};
 
     QString m_pendingResolveReqId;
+    QString m_pendingSourcesReqId;
+    QString m_pendingOpenCandidateReqId;
     QString m_pendingLyricsReqId;
 };
