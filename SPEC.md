@@ -313,4 +313,52 @@ peerpolis-music/
 * **UI Milestone 2 — Go `PeerPolisClient`, Library Store, Playback & Synced Lyrics:** Implement `go/internal/daemon` (Unix socket / loopback gRPC + `WatchEvents` event pump), Liked Songs/Playlists/History in SQLite, Tiers 1–3 resolution against `peerpolisd`, `AudioController` (`QMediaPlayer` + queue + shuffle/repeat + LRC sync), `PlayerBar`, `QueuePanel`, `LyricsPanel`, and `LibraryView`. Verify live FLAC playback and seeking from `peerpolisd`.
 * **UI Milestone 3 — External Stream Addons, Torznab & `TrackMatcher` (Stremio / qBittorrent Layer):** Implement `go/internal/resolvers` (`TrackMatcher`, `HttpAddonResolver`, `TorznabResolver`, `SubprocessPluginResolver`, 4-tier `StreamResolver`), `SourcesPanel`, and `AddonsView`. Wire Tier 4 playback through `peerpolisd`'s `InspectExternalTorrent` + `OpenExternalPublicStream` RPCs (enforcing public reciprocity).
 * **UI Milestone 4 — PeerPolis Social Layer (`GroupsView` & `ChannelsView`):** Complete Group management (create/join/invite, `allow_public_swarm_bridge` contract enforcement, per-group Collective Storage Pool donation slider, `ShareMounts`), Multi-Author Push Channels (subscribe + Auto-Seed Supporter Mode, publish release dialog), and Tier 0 playlist sync.
+
 * **UI Milestone 5 — Polish, Desktop Packaging & Android Build:** Keyboard shortcuts, MPRIS2 Linux media keys (KDE/Wayland lock-screen controls), Flatpak/AppImage packaging, and Android CMake + `arm64-v8a` `libmusiccore.so` (embedding `peerpolis/pkg/node`) + Foreground Service integration.
+
+### UI Milestone 6: Audiophile Playback Engine (Gapless, Crossfade, ReplayGain & 10-Band EQ)
+* **Goal:** Upgrade audio playback to audiophile daily-driver quality with seamless transitions, consistent loudness across heterogeneous sources, and per-device equalization.
+* **Packages:** `go/internal/library/` (new sequential migration for EQ profiles & ReplayGain cache), `go/internal/app/router.go`, `ui/cpp/` (`audio_backend.h`, `mpv_backend.h/.cpp`, `qt_multimedia_backend.h/.cpp`, `audio_controller.h/.cpp`), `ui/qml/` (`components/EqualizerDialog.qml`, `views/SettingsView.qml`).
+* **Deliverables:**
+  * **Pluggable C++ `AudioBackend` Abstraction:** Keep `Qt6::Multimedia` as the baseline fallback while adding an optional `libmpv` desktop backend (`find_package(PkgConfig)` + `#ifdef PEERPOLIS_HAS_MPV`) unlocking true **Gapless Playback** (pre-resolving and pre-buffering the next queue track 15s before EOF) and smooth configurable **Crossfade** (0–12s).
+  * **Loudness Normalization (ReplayGain / EBU R128):** Read ReplayGain track/album tags from `peerpolisd` metadata or compute/cache EBU R128 loudness offsets per track in SQLite, applying safe preamp + peak limiter so private-group FLACs and external Opus/MP3 streams play at uniform volume.
+  * **10-Band Graphic Equalizer:** Standard ISO bands (`31Hz` to `16kHz`) with built-in presets, custom user presets, and automatic profile switching bound to the active audio output device (e.g., headphones vs. desktop speakers).
+  * **Verification:** Go tests for EQ preset/device-binding persistence and ReplayGain preference resolution (`CGO_ENABLED=0` + `-race`); C++ Qt Test verifying gapless pre-buffer trigger timing, crossfade state machine, EQ band clamping, and offscreen QML loading of `EqualizerDialog.qml`.
+
+### UI Milestone 7: Smart Offline Mode, Network Profiles, AcoustID & Discovery Intelligence
+* **Goal:** Make daily offline/mobile listening effortless, automate clean metadata tagging on shared folders, and add personal discovery features.
+* **Packages:** `go/internal/library/` (new sequential migration for offline pins, scrobble queue, and listening stats), `go/internal/metadata/` (`acoustid.go`, `scrobbler.go`, `radio.go`), `go/internal/config/`, `go/internal/app/router.go`, `ui/qml/views/` (`LibraryView.qml`, `StatsView.qml`, `SettingsView.qml`).
+* **Deliverables:**
+  * **Explicit Offline Mode & Pinning:** One-click **"Download for Offline"** on Albums, Playlists, and Liked Songs pinning complete files outside `stream_cache` TTL eviction (coordinated via `peerpolisd` `USER_PIN` leases or dedicated offline directory), with an Offline-Only filter toggle in `LibraryView`.
+  * **Network-Aware Profiles:** Configurable rules for **Wi-Fi vs. Metered/Cellular** and **Charging-Only** states: defer Tier 0 sync and proactive seeding to Wi-Fi/charging, and automatically prefer `balanced` (Opus/MP3) on cellular while keeping `lossless` (FLAC) on Wi-Fi.
+  * **AcoustID / Chromaprint Tag Enricher:** Pure-Go AcoustID client invoking `fpcalc` (when present, via safe timeout-bounded `exec.CommandContext` with zero CGo) before publishing a `ShareMount` or Channel release, fixing incomplete tags and binding tracks to canonical `MBID`s automatically.
+  * **Scrobbling, Auto-Radio & Local Stats ("Retrospectiva"):** Offline-queued scrobbling to **ListenBrainz** (and optional **Last.fm**), **Start Radio** from any track/artist generating a continuous queue via ListenBrainz similar artists/recordings, and a privacy-preserving **`StatsView.qml`** computing top artists, albums, tracks, genres, and listening-time charts 100% from local SQLite `play_history`.
+  * **Verification:** Hermetic Go tests using `httptest.NewServer` and `TestHelperProcess` (`fpcalc` mock) for AcoustID lookup, offline scrobble queue retry, Auto-Radio queue generation, network-profile quality switching, and SQLite stats aggregation (`CGO_ENABLED=0` + `-race`), plus offscreen QML tests for `StatsView.qml`.
+
+### UI Milestone 8: Multi-Device Pairing, Identity Recovery & Network Diagnostics UI
+* **Goal:** Expose Core Milestones 7 and 8 cleanly inside `peerpolis-music` so users never need the CLI for onboarding, recovery, bandwidth limits, or troubleshooting.
+* **Dependency:** Requires Core Milestones 7 & 8 RPCs synced via `./scripts/sync-proto.sh ../peerpolis`.
+* **Packages:** `go/internal/daemon/` (`identity_ops.go`, `diagnostics.go`), `go/internal/app/router.go`, `ui/qml/views/` (`PairingWizard.qml`, `RecoveryDialog.qml`, `DiagnosticsView.qml`, `SettingsView.qml`).
+* **Deliverables:**
+  * **Multi-Device Pairing Wizard (`PairingWizard.qml`):** Renders pure-Go generated QR code (SVG/PNG data URI) for linking a new device, scans/pastes pairing payloads, displays the **SAS verification confirmation step**, and lists/revokes linked devices.
+  * **Identity Backup & Recovery (`RecoveryDialog.qml`):** Guided 24-word BIP-39 mnemonic export/verification flow and Tier 1 **Shamir Social Recovery** custodian setup/restore dialog.
+  * **Bandwidth Governance & Diagnostics (`DiagnosticsView.qml`):** Visual upload/download speed cap controls with day/night schedule editor inside `SettingsView`, plus a live diagnostics panel surfacing NAT status, relay usage, DHT/Ultrapeer latency, storage pool GC status, and a one-click **"Run Integrity Audit"** action.
+  * **Verification:** Go tests against an in-process mock gRPC `peerpolisd` covering pairing, revocation, recovery, bandwidth schedules, and diagnostics (`CGO_ENABLED=0` + `-race`); offscreen QML tests validating all new dialogs and views.
+
+### UI Milestone 9: Group Listening Parties (Real-Time Synchronized Social Rooms)
+* **Goal:** Deliver a signature decentralized social feature allowing members of any PeerPolis group to listen together in real time without central servers.
+* **Dependency:** Requires Core Milestone 9 (`JoinGroupSession`, `SendSessionCommand`, `WatchGroupSession`) synced via `./scripts/sync-proto.sh ../peerpolis`.
+* **Packages:** `go/internal/daemon/session.go`, `go/internal/app/router.go`, `ui/cpp/audio_controller.h/.cpp` (soft drift-correction hook), `ui/qml/` (`views/PartyView.qml`, `components/PartyBanner.qml`).
+* **Deliverables:**
+  * **Live Room Controls:** Start or join an active Listening Party inside any joined group (`GroupsView` / `PartyView`), displaying connected listeners, host badge, and real-time track synchronization.
+  * **Drift-Corrected Sync & Collaborative Queue:** Automatic `AudioController` play/pause/seek alignment (ignoring jitter < 400ms to prevent audio stutter, hard-seeking only on larger drift), collaborative "Add to Party Queue" permissions, host handoff when the host leaves, and lightweight ephemeral room reactions/messages.
+  * **Verification:** Go tests verifying room state transitions, collaborative queue ordering, and drift calculation (`CGO_ENABLED=0` + `-race`); C++ unit test verifying `AudioController` sync tolerance threshold; offscreen QML test for `PartyView.qml` and `PartyBanner.qml`.
+
+### UI Milestone 10: Production Android APK, MediaSession/Auto & Multi-Platform CI/CD
+* **Goal:** Ship a daily-usable Android APK with native system media controls and establish automated multi-platform release pipelines.
+* **Packages:** `android/` (Java/Kotlin `MediaSession` bridge, notification controls, Android Auto media browser service, network/battery state listeners), `ui/cpp/android_media_bridge.h/.cpp`, `.github/workflows/`, `packaging/` (`flatpak/`, `appimage/`, `arch/PKGBUILD`, `windows/`, `macos/`).
+* **Deliverables:**
+  * **Native Android `MediaSession` & Car/Bluetooth Integration:** Full `MediaSessionCompat` / Media3 binding exposing album artwork, track metadata, seek bar, and hardware buttons on the Android lock screen, Bluetooth headsets, car head units, and Android Auto browse tree (Liked Songs, Playlists, Subscribed Channels).
+  * **Doze Mode & Battery Tuning:** Adaptive wake-lock / Foreground Service lifecycle tied to active playback or Wi-Fi+charging proactive seeding, pausing background DHT/swarm chatter cleanly when idle on battery.
+  * **Automated Multi-Platform Release CI/CD:** GitHub Actions building and attaching release artifacts for Linux (`Flatpak`, `AppImage`, AUR `PKGBUILD`), Windows (`.zip`/installer), macOS (`.dmg`), and Android (`arm64-v8a` signed/unsigned `.apk` embedding `libmusiccore.so` + `peerpolis/pkg/node`).
+  * **Verification:** Automated CI build & test matrix (Go `CGO_ENABLED=0`, Go `-race`, `-tags embedded_node`, desktop offscreen `ctest`, staged install checks, and reproducible Android `arm64-v8a` APK build job).
