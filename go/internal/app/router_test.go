@@ -22,7 +22,7 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
-	pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc"
 )
 

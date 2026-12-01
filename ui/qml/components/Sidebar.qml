@@ -99,7 +99,7 @@ Rectangle {
                 readonly property bool isActive: sidebar.activeSection === modelData.id
 
                 Layout.fillWidth: true
-                implicitHeight: 40
+                implicitHeight: Theme.touchTargetMin
                 onClicked: sidebar.sectionSelected(modelData.id)
 
                 background: Rectangle {

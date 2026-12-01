@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.peerpolis.music</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>PeerPolis Music</name>
+  <summary>Decentralized catalog-first music streaming client powered by PeerPolis</summary>
+  <developer id="org.peerpolis">
+    <name>PeerPolis Contributors</name>
+  </developer>
+  <description>
+    <p>
+      PeerPolis Music is a cross-platform music streaming client built around a
+      pure-Go metadata and stream resolution core paired with a thin Qt 6 QML
+      interface.
+    </p>
+    <p>
+      Browse canonical artists, albums, tracklists, artwork, and time-synced
+      lyrics while streaming lossless and compressed audio across local pools,
+      private PeerPolis trust circles, public group ultrapeers, and
+      user-configured external stream addons via peerpolisd.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.peerpolis.music.desktop</launchable>
+  <url type="homepage">https://github.com/peerpolis/peerpolis-music</url>
+  <url type="bugtracker">https://github.com/peerpolis/peerpolis-music/issues</url>
+  <provides>
+    <binary>peerpolis-music</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.0" date="2026-12-01">
+      <description>
+        <p>
+          Adds desktop keyboard shortcuts, Linux MPRIS2 media controls,
+          responsive mobile layout with full-screen Now Playing sheet, desktop
+          XDG/Flatpak/AppImage packaging, and Android embedded peerpolis/pkg/node
+          integration.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -36,9 +36,11 @@ ScrollView {
     property string selectedAudioDeviceId: ""
 
     signal openAddons()
+    signal openKeyboardShortcuts()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
+    readonly property bool narrowLayout: width < 600
 
     // Cache stats
     property int metadataEntries: 0
@@ -157,7 +159,7 @@ ScrollView {
     Component.onCompleted: loadAll()
 
     Connections {
-        target: coreBridge
+        target: settingsView.hasBridge ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
             if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
@@ -324,12 +326,15 @@ ScrollView {
                     wrapMode: Text.Wrap
                 }
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceMd
+                    columns: settingsView.narrowLayout ? 1 : 2
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceXs
 
                     Label {
-                        Layout.preferredWidth: 180
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("gRPC Socket / TCP Address:")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
@@ -344,14 +349,10 @@ ScrollView {
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spaceMd
 
                     Label {
-                        Layout.preferredWidth: 180
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("HTTP Stream Proxy Override:")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
@@ -434,12 +435,15 @@ ScrollView {
                     }
                 }
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceMd
+                    columns: settingsView.narrowLayout ? 1 : 2
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceXs
 
                     Label {
-                        Layout.preferredWidth: 180
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Audio Quality Profile:")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
@@ -462,14 +466,10 @@ ScrollView {
                             }
                         }
                     }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spaceMd
 
                     Label {
-                        Layout.preferredWidth: 180
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("External Fallback Mode:")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
@@ -491,14 +491,10 @@ ScrollView {
                             }
                         }
                     }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spaceMd
 
                     Label {
-                        Layout.preferredWidth: 180
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Audio Output Device:")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
@@ -886,6 +882,68 @@ ScrollView {
             }
         }
 
+        // Keyboard Shortcuts Reference Card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: shortcutsCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: shortcutsCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Keyboard Shortcuts")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Space (Play/Pause) • Ctrl+K or / (Search) • Alt+Left/Right (History) • Ctrl+Left/Right (Prev/Next) • Shift+Left/Right (Seek ±10s) • Ctrl+Up/Down & M (Volume/Mute) • Ctrl+L (Lyrics) • Ctrl+Q (Queue) • ? (Reference).")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: openShortcutsBtn
+                        implicitHeight: Theme.touchTargetMin
+                        text: qsTr("Open Keyboard Shortcuts Reference (?)")
+                        onClicked: settingsView.openKeyboardShortcuts()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: openShortcutsBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: openShortcutsBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+        }
+
         // Core Runtime Diagnostics Card
         Rectangle {
             Layout.fillWidth: true
@@ -913,9 +971,9 @@ ScrollView {
 
                 Label {
                     text: qsTr("Version: %1  •  Go: %2  •  Status: %3")
-                        .arg(coreBridge ? coreBridge.coreVersion : "unknown")
-                        .arg(coreBridge ? coreBridge.goVersion : "unknown")
-                        .arg(coreBridge ? coreBridge.lastPingStatus : "offline")
+                        .arg(settingsView.hasBridge ? coreBridge.coreVersion : "unknown")
+                        .arg(settingsView.hasBridge ? coreBridge.goVersion : "unknown")
+                        .arg(settingsView.hasBridge ? coreBridge.lastPingStatus : "offline")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap

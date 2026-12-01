@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=PeerPolis Music
+GenericName=Music Player
+Comment=Decentralized catalog-first music streaming client powered by PeerPolis
+Exec=peerpolis-music %U
+Icon=org.peerpolis.music
+Terminal=false
+Categories=AudioVideo;Audio;Player;Qt;
+Keywords=music;audio;streaming;peerpolis;p2p;flac;lyrics;
+StartupNotify=true
+StartupWMClass=org.peerpolis.music

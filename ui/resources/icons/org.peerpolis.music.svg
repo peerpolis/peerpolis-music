@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="PeerPolis Music">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1E1E"/>
+      <stop offset="100%" stop-color="#121212"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1ED760"/>
+      <stop offset="100%" stop-color="#169C46"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark squircle canvas -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bgGrad)" stroke="#2A2A2A" stroke-width="2"/>
+
+  <!-- Decentralized mesh ring representing PeerPolis trust circles -->
+  <circle cx="64" cy="64" r="42" fill="none" stroke="#1DB954" stroke-opacity="0.28" stroke-width="3" stroke-dasharray="10 8"/>
+  <circle cx="64" cy="22" r="5" fill="#1ED760"/>
+  <circle cx="100" cy="85" r="5" fill="#58A6FF"/>
+  <circle cx="28" cy="85" r="5" fill="#A371F7"/>
+
+  <!-- Central audio disc & beamed music note -->
+  <circle cx="64" cy="64" r="30" fill="url(#accentGrad)"/>
+  <path d="M56 76 V47 L79 42 V69" fill="none" stroke="#121212" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="51" cy="76" r="7" fill="#121212"/>
+  <circle cx="74" cy="70" r="7" fill="#121212"/>
+</svg>

@@ -15,6 +15,7 @@ Rectangle {
     signal openAlbum(string mbid)
     signal toggleLikeTrack(var track)
     signal toggleDrawerTab(string tabName)
+    signal expandNowPlaying()
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -34,13 +35,186 @@ Rectangle {
         var p = currentTrack.cover_path ? currentTrack.cover_path : ""
         return p.length > 0 ? coreBridge.toFileUrl(p) : ""
     }
+    readonly property real progressFraction: {
+        if (!hasCtrl || audioController.durationMs <= 0) return 0
+        return Math.max(0, Math.min(1, audioController.positionMs / audioController.durationMs))
+    }
 
-    color: Theme.bgCanvas
+    color: compactLayout ? Theme.bgElevated : Theme.bgCanvas
     border.color: Theme.borderSubtle
     border.width: 1
-    implicitHeight: Theme.playerBarHeight
+    implicitHeight: compactLayout ? Theme.miniPlayerHeight : Theme.playerBarHeight
 
+    // Compact Mini-Player thin progress bar along top edge
+    Rectangle {
+        visible: playerBar.compactLayout
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 2
+        color: Theme.bgHover
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: parent.width * playerBar.progressFraction
+            color: Theme.accent
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Compact Mobile Mini-Player (tapping opens full-screen NowPlayingSheet)
+    // -----------------------------------------------------------------------
     RowLayout {
+        visible: playerBar.compactLayout
+        anchors.fill: parent
+        anchors.topMargin: 2
+        anchors.leftMargin: Theme.spaceSm
+        anchors.rightMargin: Theme.spaceSm
+        spacing: Theme.spaceSm
+
+        // Tappable Track Info Region -> opens full-screen NowPlayingSheet
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: playerBar.expandNowPlaying()
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                spacing: Theme.spaceSm
+
+                Rectangle {
+                    width: Theme.touchTargetMin
+                    height: Theme.touchTargetMin
+                    radius: Theme.radiusSm
+                    color: Theme.bgSurface
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+                    clip: true
+
+                    Image {
+                        id: miniArtImg
+                        anchors.fill: parent
+                        source: playerBar.coverUrl
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        visible: status === Image.Ready
+                    }
+
+                    Label {
+                        anchors.centerIn: parent
+                        visible: miniArtImg.status !== Image.Ready
+                        text: "♪"
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontMd
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: playerBar.hasTrack && playerBar.currentTrack.title
+                            ? playerBar.currentTrack.title
+                            : qsTr("Nothing Playing")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: {
+                            if (playerBar.hasCtrl && audioController.errorString.length > 0) {
+                                return audioController.errorString
+                            }
+                            if (playerBar.hasTrack && playerBar.currentTrack.artist_name) {
+                                return playerBar.currentTrack.artist_name
+                            }
+                            return qsTr("Tap to open Now Playing")
+                        }
+                        color: (playerBar.hasCtrl && audioController.errorString.length > 0)
+                            ? Theme.statusError
+                            : Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+
+        // Touch-friendly Play / Pause (>= 44px)
+        Button {
+            id: miniPlayBtn
+            enabled: playerBar.hasTrack
+            implicitWidth: Theme.touchTargetMin
+            implicitHeight: Theme.touchTargetMin
+            onClicked: if (playerBar.hasCtrl) audioController.togglePlayPause()
+
+            background: Rectangle {
+                radius: Theme.radiusPill
+                color: miniPlayBtn.enabled
+                    ? (miniPlayBtn.hovered ? Theme.accentHover : Theme.textPrimary)
+                    : Theme.bgHover
+            }
+
+            contentItem: Item {
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    implicitWidth: 20
+                    implicitHeight: 20
+                    visible: playerBar.hasCtrl && (audioController.resolving || audioController.buffering)
+                    running: visible
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.buffering))
+                    text: (playerBar.hasCtrl && audioController.playing) ? "||" : "▶"
+                    color: miniPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                }
+            }
+        }
+
+        // Touch-friendly Next (>= 44px)
+        ToolButton {
+            id: miniNextBtn
+            enabled: playerBar.hasCtrl && audioController.canGoNext
+            implicitWidth: Theme.touchTargetMin
+            implicitHeight: Theme.touchTargetMin
+            text: ">|"
+            onClicked: if (playerBar.hasCtrl) audioController.next()
+            background: Rectangle {
+                radius: Theme.radiusPill
+                color: miniNextBtn.hovered && miniNextBtn.enabled ? Theme.bgHover : "transparent"
+            }
+            contentItem: Label {
+                text: miniNextBtn.text
+                color: miniNextBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                font.pixelSize: Theme.fontSm
+                font.bold: true
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Full Desktop PlayerBar
+    // -----------------------------------------------------------------------
+    RowLayout {
+        visible: !playerBar.compactLayout
         anchors.fill: parent
         anchors.leftMargin: Theme.spaceMd
         anchors.rightMargin: Theme.spaceMd
@@ -48,8 +222,8 @@ Rectangle {
 
         // Left: Artwork + Title/Artist + Like button
         RowLayout {
-            Layout.preferredWidth: playerBar.compactLayout ? 160 : 270
-            Layout.maximumWidth: playerBar.compactLayout ? 190 : 300
+            Layout.preferredWidth: 270
+            Layout.maximumWidth: 300
             spacing: Theme.spaceSm
 
             Rectangle {
@@ -135,8 +309,8 @@ Rectangle {
             ToolButton {
                 id: likeBtn
                 visible: playerBar.hasTrack
-                implicitWidth: 30
-                implicitHeight: 30
+                implicitWidth: 32
+                implicitHeight: 32
                 text: playerBar.currentTrackLiked ? "♥" : "♡"
                 onClicked: playerBar.toggleLikeTrack(playerBar.currentTrack)
                 background: Rectangle {
@@ -165,7 +339,6 @@ Rectangle {
                 // Shuffle
                 ToolButton {
                     id: shuffleBtn
-                    visible: !playerBar.compactLayout
                     implicitWidth: 30
                     implicitHeight: 28
                     text: "⇄"
@@ -266,7 +439,6 @@ Rectangle {
                 // Repeat
                 ToolButton {
                     id: repeatBtn
-                    visible: !playerBar.compactLayout
                     implicitWidth: 34
                     implicitHeight: 28
                     text: (playerBar.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
@@ -310,11 +482,15 @@ Rectangle {
                     enabled: playerBar.hasTrack && (playerBar.hasCtrl ? audioController.durationMs > 0 : false)
                     from: 0
                     to: (playerBar.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
-                    value: pressed ? value : (playerBar.hasCtrl ? Math.min(audioController.positionMs, to) : 0)
                     onPressedChanged: {
                         if (!pressed && playerBar.hasCtrl && enabled) {
                             audioController.seekToMs(Math.round(value))
                         }
+                    }
+
+                    Binding on value {
+                        when: !seekSlider.pressed
+                        value: playerBar.hasCtrl ? Math.min(audioController.positionMs, seekSlider.to) : 0
                     }
                 }
 
@@ -332,7 +508,6 @@ Rectangle {
 
         // Right: Active Source/Codec Pill + VisibilityBadge + Sources/Lyrics/Queue Toggles + Volume
         RowLayout {
-            visible: !playerBar.compactLayout
             Layout.preferredWidth: 380
             spacing: Theme.spaceXs
 
@@ -413,7 +588,7 @@ Rectangle {
                 text: "L"
                 onClicked: playerBar.toggleDrawerTab("Lyrics")
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("Synced Lyrics")
+                ToolTip.text: qsTr("Synced Lyrics (Ctrl+L)")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: (playerBar.rightDrawerOpen && playerBar.activeDrawerTab === "Lyrics")
@@ -437,7 +612,7 @@ Rectangle {
                 text: "Q"
                 onClicked: playerBar.toggleDrawerTab("Queue")
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("Play Queue")
+                ToolTip.text: qsTr("Play Queue (Ctrl+Q)")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: (playerBar.rightDrawerOpen && playerBar.activeDrawerTab === "Queue")
@@ -460,6 +635,8 @@ Rectangle {
                 implicitHeight: 28
                 text: (playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"
                 onClicked: if (playerBar.hasCtrl) audioController.toggleMute()
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Mute / Unmute (M)")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: muteBtn.hovered ? Theme.bgHover : "transparent"
@@ -478,12 +655,16 @@ Rectangle {
                 Layout.preferredWidth: 88
                 from: 0.0
                 to: 1.0
-                value: playerBar.hasCtrl ? audioController.volume : 0.8
                 onMoved: {
                     if (playerBar.hasCtrl) {
                         audioController.setMuted(false)
                         audioController.setVolume(value)
                     }
+                }
+
+                Binding on value {
+                    when: !volumeSlider.pressed
+                    value: playerBar.hasCtrl ? audioController.volume : 0.8
                 }
             }
         }

@@ -8,6 +8,7 @@
 #include <QQmlContext>
 #include <QQmlError>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
@@ -35,6 +36,7 @@ private slots:
     void corePushEvent();
     void settingsAndCacheCommandsOffline();
     void mainQmlAndCatalogViewsLoadAndNavigateOffscreen();
+    void mobileCompactLayoutAndKeyboardShortcutsOffscreen();
 };
 
 void TestBridgeSmoke::corePingAndVersion() {
@@ -284,6 +286,8 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QStringLiteral("AddonsView"),
         QStringLiteral("SettingsView"),
         QStringLiteral("PlayerBar"),
+        QStringLiteral("NowPlayingSheet"),
+        QStringLiteral("KeyboardShortcutsDialog"),
         QStringLiteral("TrackRow"),
         QStringLiteral("QueuePanel"),
         QStringLiteral("LyricsPanel"),
@@ -298,6 +302,116 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QVERIFY2(instance != nullptr, qPrintable(viewName + QStringLiteral(" failed to instantiate")));
     }
 
+    QCoreApplication::processEvents();
+
+    QStringList warningStrings;
+    for (const QQmlError& err : warnings) {
+        warningStrings.append(err.toString());
+    }
+    QVERIFY2(warnings.isEmpty(), qPrintable(warningStrings.join(QStringLiteral("\n"))));
+
+    bridge.stop();
+}
+
+void TestBridgeSmoke::mobileCompactLayoutAndKeyboardShortcutsOffscreen() {
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    CoreBridge bridge;
+    AudioController audioController;
+    audioController.attachCoreBridge(&bridge);
+    QVERIFY(bridge.start(makeOfflineConfigJson(tmp)));
+
+    QVariantMap sampleTrack;
+    sampleTrack.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-m5"));
+    sampleTrack.insert(QStringLiteral("title"), QStringLiteral("Around the World"));
+    sampleTrack.insert(QStringLiteral("artist_name"), QStringLiteral("Daft Punk"));
+    sampleTrack.insert(QStringLiteral("album_title"), QStringLiteral("Homework"));
+    sampleTrack.insert(QStringLiteral("duration_ms"), 429000LL);
+    audioController.playTrack(sampleTrack);
+
+    QQmlApplicationEngine engine;
+    QList<QQmlError> warnings;
+    QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&warnings](const QList<QQmlError>& errs) {
+        warnings.append(errs);
+    });
+
+    engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), &bridge);
+    engine.rootContext()->setContextProperty(QStringLiteral("audioController"), &audioController);
+    engine.loadFromModule(QStringLiteral("PeerPolis.Music"), QStringLiteral("Main"));
+    QCoreApplication::processEvents();
+    QVERIFY(!engine.rootObjects().isEmpty());
+
+    auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+    QVERIFY(window != nullptr);
+
+    // 1. Desktop viewport (1280x800) -> non-compact 3-pane layout
+    window->resize(1280, 800);
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("compactLayout").toBool(), false);
+
+    // Desktop drawer toggle & Escape handling
+    QVERIFY(QMetaObject::invokeMethod(window, "toggleDrawerTab", Q_ARG(QVariant, QStringLiteral("Lyrics"))));
+    QCOMPARE(window->property("rightDrawerOpen").toBool(), true);
+    QCOMPARE(window->property("activeDrawerTab").toString(), QStringLiteral("Lyrics"));
+
+    QVERIFY(QMetaObject::invokeMethod(window, "toggleDrawerTab", Q_ARG(QVariant, QStringLiteral("Queue"))));
+    QCOMPARE(window->property("activeDrawerTab").toString(), QStringLiteral("Queue"));
+
+    // Keyboard Shortcuts reference modal open & Escape close
+    QVERIFY(QMetaObject::invokeMethod(window, "openShortcutsDialog"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("shortcutsDialogOpen").toBool(), true);
+    QVERIFY(QMetaObject::invokeMethod(window, "handleEscape"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("shortcutsDialogOpen").toBool(), false);
+
+    // Focus-safety guard when focusing TopBar search field
+    QVERIFY(QMetaObject::invokeMethod(window, "focusSearchBar"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("textInputFocused").toBool(), true);
+    QVERIFY(QMetaObject::invokeMethod(window, "handleEscape"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("textInputFocused").toBool(), false);
+
+    // Volume adjustment helper (+5% / -5%)
+    audioController.setVolume(0.5);
+    QVERIFY(QMetaObject::invokeMethod(window, "adjustVolume", Q_ARG(QVariant, 0.05)));
+    QVERIFY(qFuzzyCompare(audioController.volume(), 0.55));
+    QVERIFY(QMetaObject::invokeMethod(window, "adjustVolume", Q_ARG(QVariant, -0.05)));
+    QVERIFY(qFuzzyCompare(audioController.volume(), 0.50));
+
+    // 2. Narrow phone viewport (390x844) -> compact bottom nav + mini-player + full-screen NowPlayingSheet
+    window->resize(390, 844);
+    QCoreApplication::processEvents();
+    QCOMPARE(window->width(), 390);
+    QCOMPARE(window->height(), 844);
+    QCOMPARE(window->property("compactLayout").toBool(), true);
+
+    QVERIFY(QMetaObject::invokeMethod(window, "openNowPlaying", Q_ARG(QVariant, QStringLiteral("Player"))));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("nowPlayingOpen").toBool(), true);
+
+    // Toggle Lyrics & Queue tabs inside compact NowPlayingSheet
+    QVERIFY(QMetaObject::invokeMethod(window, "toggleDrawerTab", Q_ARG(QVariant, QStringLiteral("Lyrics"))));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("nowPlayingOpen").toBool(), true);
+
+    QVERIFY(QMetaObject::invokeMethod(window, "toggleDrawerTab", Q_ARG(QVariant, QStringLiteral("Sources"))));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("nowPlayingOpen").toBool(), true);
+
+    // Escape closes NowPlayingSheet cleanly
+    QVERIFY(QMetaObject::invokeMethod(window, "handleEscape"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("nowPlayingOpen").toBool(), false);
+
+    // Exercise SettingsView at narrow phone width to ensure zero layout warnings
+    QVERIFY(QMetaObject::invokeMethod(window, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Settings")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
     QCoreApplication::processEvents();
 
     QStringList warningStrings;

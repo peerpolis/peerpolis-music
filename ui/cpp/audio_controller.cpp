@@ -172,13 +172,25 @@ void AudioController::stop() {
 }
 
 void AudioController::seekToMs(qint64 posMs) {
-    const qint64 clamped = std::max<qint64>(0, posMs);
+    const qint64 dur = durationMs();
+    qint64 clamped = std::max<qint64>(0, posMs);
+    if (dur > 0) {
+        clamped = std::min(clamped, dur);
+    }
     m_player.setPosition(clamped);
     if (m_positionMs != clamped) {
         m_positionMs = clamped;
         emit positionMsChanged();
     }
+    emit seeked(clamped);
     updateActiveLyricForPosition(clamped);
+}
+
+void AudioController::seekRelativeMs(qint64 deltaMs) {
+    if (!hasCurrentTrack()) {
+        return;
+    }
+    seekToMs(m_positionMs + deltaMs);
 }
 
 void AudioController::setVolume(qreal vol) {
@@ -208,8 +220,12 @@ void AudioController::selectAudioDevice(const QString& deviceId) {
     const QList<QAudioDevice> outputs = QMediaDevices::audioOutputs();
     if (deviceId.isEmpty()) {
         const QAudioDevice def = QMediaDevices::defaultAudioOutput();
-        m_audioOutput.setDevice(def);
-        m_currentAudioDeviceId = QString::fromLatin1(def.id().toBase64());
+        if (!def.isNull()) {
+            m_audioOutput.setDevice(def);
+            m_currentAudioDeviceId = QString::fromLatin1(def.id().toBase64());
+        } else {
+            m_currentAudioDeviceId.clear();
+        }
         emit currentAudioDeviceIdChanged();
         return;
     }

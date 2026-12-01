@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc"
 )
 

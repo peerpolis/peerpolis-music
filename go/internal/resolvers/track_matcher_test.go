@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
-	pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 func TestTrackMatcherTableDriven(t *testing.T) {

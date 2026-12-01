@@ -26,6 +26,7 @@ private slots:
     void volumeClampAndMuteToggle();
     void syncedLyricsTrackingAndSeekToLyric();
     void multiTierSourcesFallbackAndStreamTelemetry();
+    void seekRelativeClampsAndEmitsSeeked();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -249,6 +250,28 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
     QCOMPARE(ctrl.streamVisibility(), QStringLiteral("PUBLIC_OPEN"));
     QCOMPARE(ctrl.streamProviderName(), QStringLiteral("Local Music Addon"));
     QCOMPARE(ctrl.activeCandidateId(), QStringLiteral("ext:addon-1:abc123:2"));
+}
+
+void TestAudioController::seekRelativeClampsAndEmitsSeeked() {
+    AudioController ctrl;
+    ctrl.playTrack(makeTrack(QStringLiteral("t-seek"), QStringLiteral("Seek Track"), QStringLiteral("Artist"), 120000));
+
+    QSignalSpy seekSpy(&ctrl, &AudioController::seeked);
+
+    ctrl.seekToMs(30000);
+    QCOMPARE(ctrl.positionMs(), 30000LL);
+    QCOMPARE(seekSpy.count(), 1);
+    QCOMPARE(seekSpy.last().at(0).toLongLong(), 30000LL);
+
+    ctrl.seekRelativeMs(10000);
+    QCOMPARE(ctrl.positionMs(), 40000LL);
+    QCOMPARE(seekSpy.count(), 2);
+
+    ctrl.seekRelativeMs(-50000);
+    QCOMPARE(ctrl.positionMs(), 0LL);
+
+    ctrl.seekRelativeMs(200000);
+    QCOMPARE(ctrl.positionMs(), 120000LL);
 }
 
 QTEST_MAIN(TestAudioController)

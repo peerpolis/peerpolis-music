@@ -1,0 +1,42 @@
+app-id: org.peerpolis.music
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.golang
+command: peerpolis-music
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  - --own-name=org.mpris.MediaPlayer2.peerpolis_music
+  # Allow connecting to a host-side peerpolisd daemon Unix socket if present
+  - --filesystem=xdg-run/peerpolis.sock:ro
+
+modules:
+  - name: peerpolis-music
+    buildsystem: simple
+    subdir: peerpolis-music
+    build-options:
+      append-path: /usr/lib/sdk/golang/bin
+      env:
+        CGO_ENABLED: '1'
+        GOPATH: /run/build/peerpolis-music/.gopath
+        GOCACHE: /run/build/peerpolis-music/.gocache
+    build-commands:
+      - mkdir -p build/lib
+      - go build -buildmode=c-shared -ldflags='-s -w -extldflags=-Wl,-soname,libmusiccore.so' -o build/lib/libmusiccore.so ./go/capi
+      - cmake -S . -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/app -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_TESTING=OFF
+      - cmake --build build/ui
+      - cmake --install build/ui
+    sources:
+      - type: dir
+        path: ../..
+        dest: peerpolis-music
+      - type: dir
+        path: ../../../peerpolis
+        dest: peerpolis

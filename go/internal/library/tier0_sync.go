@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
-	pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 const (

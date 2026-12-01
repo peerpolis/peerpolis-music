@@ -1,0 +1,619 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+Popup {
+    id: sheet
+
+    property string accentHex: "#1DB954"
+    property var likedKeys: ({})
+
+    signal openArtist(string mbid)
+    signal openAlbum(string mbid)
+    signal toggleLikeTrack(var track)
+    signal openAddons()
+
+    readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property var currentTrack: hasCtrl ? audioController.currentTrack : ({})
+    readonly property bool hasTrack: hasCtrl ? audioController.hasCurrentTrack : false
+    readonly property var tabNames: ["Player", "Queue", "Lyrics", "Sources"]
+    readonly property string activeTab: tabNames[swipeView.currentIndex] ? tabNames[swipeView.currentIndex] : "Player"
+
+    readonly property string currentTrackKey: {
+        if (!hasTrack) return ""
+        if (currentTrack.track_key && currentTrack.track_key.length > 0) return currentTrack.track_key
+        if (currentTrack.recording_mbid && currentTrack.recording_mbid.length > 0) return currentTrack.recording_mbid
+        var a = currentTrack.artist_name ? currentTrack.artist_name.toLowerCase().trim() : ""
+        var t = currentTrack.title ? currentTrack.title.toLowerCase().trim() : ""
+        return "track:" + a + "|" + t
+    }
+    readonly property bool currentTrackLiked: currentTrackKey.length > 0 && likedKeys && likedKeys[currentTrackKey] === true
+    readonly property url coverUrl: {
+        if (!hasTrack || !hasBridge) return ""
+        var p = currentTrack.cover_path ? currentTrack.cover_path : ""
+        return p.length > 0 ? coreBridge.toFileUrl(p) : ""
+    }
+
+    function openTab(tabName) {
+        var idx = tabNames.indexOf(tabName)
+        if (idx < 0) idx = 0
+        swipeView.currentIndex = idx
+        open()
+    }
+
+    x: 0
+    y: 0
+    width: parent ? parent.width : 390
+    height: parent ? parent.height : 844
+    modal: true
+    focus: true
+    padding: 0
+    closePolicy: Popup.CloseOnEscape
+
+    background: Rectangle {
+        color: Theme.bgCanvas
+
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Theme.tintColor(sheet.accentHex, 0.34) }
+                GradientStop { position: 0.55; color: Theme.tintColor(sheet.accentHex, 0.08) }
+                GradientStop { position: 1.0; color: Theme.bgCanvas }
+            }
+        }
+    }
+
+    contentItem: ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Sheet top dismiss bar
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spaceSm
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            spacing: Theme.spaceSm
+
+            ToolButton {
+                id: dismissBtn
+                implicitWidth: Theme.touchTargetMin
+                implicitHeight: Theme.touchTargetMin
+                text: "v"
+                onClicked: sheet.close()
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: dismissBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                }
+                contentItem: Label {
+                    text: dismissBtn.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("NOW PLAYING")
+                    color: Theme.textSecondary
+                    font.pixelSize: 10
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: sheet.hasTrack && !!(sheet.currentTrack.album_title)
+                    text: sheet.currentTrack.album_title ? sheet.currentTrack.album_title : ""
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignHCenter
+                }
+            }
+
+            // Symmetric spacer to keep header title centered
+            Item {
+                implicitWidth: Theme.touchTargetMin
+                implicitHeight: Theme.touchTargetMin
+            }
+        }
+
+        // Swipeable / Tappable Tab Switcher (Player / Queue / Lyrics / Sources)
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceMd
+            Layout.rightMargin: Theme.spaceMd
+            Layout.topMargin: Theme.spaceXs
+            Layout.bottomMargin: Theme.spaceSm
+            spacing: Theme.spaceXs
+
+            Repeater {
+                model: sheet.tabNames
+
+                delegate: Button {
+                    id: sheetTabBtn
+                    required property int index
+                    required property string modelData
+                    readonly property bool isSelected: swipeView.currentIndex === index
+
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.touchTargetMin
+                    text: modelData
+                    onClicked: swipeView.currentIndex = index
+
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: sheetTabBtn.isSelected ? Theme.bgHover : "transparent"
+                        border.color: sheetTabBtn.isSelected ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+                    }
+
+                    contentItem: Label {
+                        text: sheetTabBtn.text
+                        color: sheetTabBtn.isSelected ? Theme.textPrimary : Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: sheetTabBtn.isSelected
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+
+        // SwipeView hosting Player + Queue / Lyrics / Sources panels
+        SwipeView {
+            id: swipeView
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+
+            // Page 0: Full-screen Player
+            ScrollView {
+                id: playerScroll
+                contentWidth: availableWidth
+                clip: true
+
+                ColumnLayout {
+                    width: playerScroll.availableWidth
+                    spacing: Theme.spaceMd
+
+                    // Responsive Cover Art
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spaceSm
+                        readonly property real artSide: Math.max(
+                            160,
+                            Math.min(playerScroll.availableWidth - Theme.spaceLg * 2, 320, Math.max(160, sheet.height - 430))
+                        )
+                        implicitHeight: artSide
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: parent.artSide
+                            height: parent.artSide
+                            radius: Theme.radiusMd
+                            color: Theme.bgElevated
+                            border.color: Theme.borderSubtle
+                            border.width: 1
+                            clip: true
+
+                            Image {
+                                id: sheetArtImg
+                                anchors.fill: parent
+                                source: sheet.coverUrl
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                visible: status === Image.Ready
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: sheetArtImg.status !== Image.Ready
+                                text: "♪"
+                                color: Theme.textMuted
+                                font.pixelSize: 56
+                            }
+                        }
+                    }
+
+                    // Track Title / Artist + Like button
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: sheet.hasTrack && sheet.currentTrack.title
+                                    ? sheet.currentTrack.title
+                                    : qsTr("Nothing Playing")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontLg
+                                font.bold: true
+                                elide: Text.ElideRight
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: sheet.hasTrack && !!(sheet.currentTrack.album_mbid)
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: {
+                                        sheet.close()
+                                        sheet.openAlbum(sheet.currentTrack.album_mbid)
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: {
+                                    if (sheet.hasCtrl && audioController.errorString.length > 0) {
+                                        return audioController.errorString
+                                    }
+                                    if (sheet.hasTrack && sheet.currentTrack.artist_name) {
+                                        return sheet.currentTrack.artist_name
+                                    }
+                                    return qsTr("Choose a track to start streaming")
+                                }
+                                color: (sheet.hasCtrl && audioController.errorString.length > 0)
+                                    ? Theme.statusError
+                                    : Theme.textSecondary
+                                font.pixelSize: Theme.fontSm
+                                elide: Text.ElideRight
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: sheet.hasTrack && !!(sheet.currentTrack.artist_mbid)
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: {
+                                        sheet.close()
+                                        sheet.openArtist(sheet.currentTrack.artist_mbid)
+                                    }
+                                }
+                            }
+                        }
+
+                        ToolButton {
+                            id: sheetLikeBtn
+                            visible: sheet.hasTrack
+                            implicitWidth: Theme.touchTargetMin
+                            implicitHeight: Theme.touchTargetMin
+                            text: sheet.currentTrackLiked ? "♥" : "♡"
+                            onClicked: sheet.toggleLikeTrack(sheet.currentTrack)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetLikeBtn.hovered ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: sheetLikeBtn.text
+                                color: sheet.currentTrackLiked ? Theme.accent : Theme.textSecondary
+                                font.pixelSize: Theme.fontLg
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
+
+                    // Active Stream Codec + Swarm Visibility Badges
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        spacing: Theme.spaceSm
+                        visible: sheet.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+
+                        Button {
+                            id: sheetSourcePill
+                            implicitHeight: 28
+                            text: {
+                                if (!sheet.hasCtrl) return ""
+                                var parts = []
+                                if (audioController.streamCodec.length > 0) parts.push(audioController.streamCodec)
+                                if (audioController.streamTier === 1) parts.push(qsTr("Local"))
+                                else if (audioController.streamTier === 2) parts.push(qsTr("Group"))
+                                else if (audioController.streamTier === 3) parts.push(qsTr("Public"))
+                                else if (audioController.streamTier === 4) parts.push(qsTr("Addon"))
+                                return parts.join(" • ")
+                            }
+                            visible: text.length > 0
+                            onClicked: swipeView.currentIndex = 3
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetSourcePill.hovered ? Theme.bgHover : Theme.bgElevated
+                                border.color: Theme.borderSubtle
+                            }
+                            contentItem: Label {
+                                text: sheetSourcePill.text
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                font.bold: true
+                                leftPadding: 10
+                                rightPadding: 10
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        VisibilityBadge {
+                            visibilityMode: sheet.hasCtrl ? audioController.streamVisibility : ""
+                            seeders: sheet.hasCtrl ? audioController.streamSeeders : -1
+                            compact: true
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    // Scrubbable Seek Slider + Timestamps
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        spacing: 2
+
+                        Slider {
+                            id: sheetSeekSlider
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.touchTargetMin
+                            enabled: sheet.hasTrack && (sheet.hasCtrl ? audioController.durationMs > 0 : false)
+                            from: 0
+                            to: (sheet.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
+                            onPressedChanged: {
+                                if (!pressed && sheet.hasCtrl && enabled) {
+                                    audioController.seekToMs(Math.round(value))
+                                }
+                            }
+
+                            Binding on value {
+                                when: !sheetSeekSlider.pressed
+                                value: sheet.hasCtrl ? Math.min(audioController.positionMs, sheetSeekSlider.to) : 0
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+
+                            Label {
+                                text: {
+                                    var pos = sheetSeekSlider.pressed ? sheetSeekSlider.value : (sheet.hasCtrl ? audioController.positionMs : 0)
+                                    return sheet.hasBridge ? coreBridge.formatDurationMs(pos) : "0:00"
+                                }
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Label {
+                                text: {
+                                    var dur = sheet.hasCtrl ? audioController.durationMs : 0
+                                    return sheet.hasBridge ? coreBridge.formatDurationMs(dur) : "--:--"
+                                }
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                    }
+
+                    // Touch-Friendly Primary Transport Controls (>= 44px)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        ToolButton {
+                            id: sheetShuffleBtn
+                            implicitWidth: Theme.touchTargetMin
+                            implicitHeight: Theme.touchTargetMin
+                            text: "⇄"
+                            onClicked: if (sheet.hasCtrl) audioController.toggleShuffle()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetShuffleBtn.hovered ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: sheetShuffleBtn.text
+                                color: (sheet.hasCtrl && audioController.shuffle) ? Theme.accent : Theme.textSecondary
+                                font.pixelSize: Theme.fontMd
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        ToolButton {
+                            id: sheetPrevBtn
+                            enabled: sheet.hasCtrl && audioController.canGoPrevious
+                            implicitWidth: 48
+                            implicitHeight: 48
+                            text: "|<"
+                            onClicked: if (sheet.hasCtrl) audioController.previous()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetPrevBtn.hovered && sheetPrevBtn.enabled ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: sheetPrevBtn.text
+                                color: sheetPrevBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                font.pixelSize: Theme.fontMd
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Button {
+                            id: sheetPlayBtn
+                            enabled: sheet.hasTrack
+                            implicitWidth: 60
+                            implicitHeight: 60
+                            onClicked: if (sheet.hasCtrl) audioController.togglePlayPause()
+
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetPlayBtn.enabled
+                                    ? (sheetPlayBtn.hovered ? Theme.accentHover : Theme.textPrimary)
+                                    : Theme.bgHover
+                            }
+
+                            contentItem: Item {
+                                BusyIndicator {
+                                    anchors.centerIn: parent
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    visible: sheet.hasCtrl && (audioController.resolving || audioController.buffering)
+                                    running: visible
+                                }
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    visible: !(sheet.hasCtrl && (audioController.resolving || audioController.buffering))
+                                    text: (sheet.hasCtrl && audioController.playing) ? "||" : "▶"
+                                    color: sheetPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                    font.pixelSize: Theme.fontLg
+                                    font.bold: true
+                                }
+                            }
+                        }
+
+                        ToolButton {
+                            id: sheetNextBtn
+                            enabled: sheet.hasCtrl && audioController.canGoNext
+                            implicitWidth: 48
+                            implicitHeight: 48
+                            text: ">|"
+                            onClicked: if (sheet.hasCtrl) audioController.next()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetNextBtn.hovered && sheetNextBtn.enabled ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: sheetNextBtn.text
+                                color: sheetNextBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                font.pixelSize: Theme.fontMd
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        ToolButton {
+                            id: sheetRepeatBtn
+                            implicitWidth: Theme.touchTargetMin
+                            implicitHeight: Theme.touchTargetMin
+                            text: (sheet.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
+                            onClicked: if (sheet.hasCtrl) audioController.cycleRepeatMode()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetRepeatBtn.hovered ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: sheetRepeatBtn.text
+                                color: (sheet.hasCtrl && audioController.repeatMode !== "off") ? Theme.accent : Theme.textSecondary
+                                font.pixelSize: Theme.fontMd
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
+
+                    // Compact Volume Row
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        Layout.bottomMargin: Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        ToolButton {
+                            id: sheetMuteBtn
+                            implicitWidth: Theme.touchTargetMin
+                            implicitHeight: Theme.touchTargetMin
+                            text: (sheet.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"
+                            onClicked: if (sheet.hasCtrl) audioController.toggleMute()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetMuteBtn.hovered ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: sheetMuteBtn.text
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSm
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Slider {
+                            id: sheetVolumeSlider
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.touchTargetMin
+                            from: 0.0
+                            to: 1.0
+                            onMoved: {
+                                if (sheet.hasCtrl) {
+                                    audioController.setMuted(false)
+                                    audioController.setVolume(value)
+                                }
+                            }
+
+                            Binding on value {
+                                when: !sheetVolumeSlider.pressed
+                                value: sheet.hasCtrl ? audioController.volume : 0.8
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Page 1: Queue
+            Item {
+                QueuePanel {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceMd
+                }
+            }
+
+            // Page 2: Synced Lyrics
+            Item {
+                LyricsPanel {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceMd
+                }
+            }
+
+            // Page 3: Sources & Swarm Telemetry
+            Item {
+                SourcesPanel {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceMd
+                    onOpenAddons: {
+                        sheet.close()
+                        sheet.openAddons()
+                    }
+                }
+            }
+        }
+    }
+}

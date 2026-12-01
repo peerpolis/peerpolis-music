@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+
 option(BUILD_TESTING "Build Qt/C++ and QML offscreen tests" ON)
 
 find_package(Qt6 REQUIRED COMPONENTS
@@ -17,7 +19,15 @@ find_package(Qt6 REQUIRED COMPONENTS
     Multimedia
 )
 
-if(BUILD_TESTING)
+set(PEERPOLIS_HAS_DBUS OFF)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+    find_package(Qt6 COMPONENTS DBus QUIET)
+    if(Qt6DBus_FOUND)
+        set(PEERPOLIS_HAS_DBUS ON)
+    endif()
+endif()
+
+if(BUILD_TESTING AND NOT ANDROID)
     find_package(Qt6 REQUIRED COMPONENTS Test)
 endif()
 
@@ -26,20 +36,38 @@ if(Qt6_VERSION VERSION_GREATER_EQUAL "6.8.0")
     qt_policy(SET QTP0004 NEW)
 endif()
 
-set(MUSICCORE_LIB_DIR "${CMAKE_SOURCE_DIR}/build/lib")
+if(ANDROID)
+    if(NOT DEFINED CMAKE_ANDROID_ARCH_ABI OR CMAKE_ANDROID_ARCH_ABI STREQUAL "")
+        set(_MUSICCORE_ANDROID_ABI "arm64-v8a")
+    else()
+        set(_MUSICCORE_ANDROID_ABI "${CMAKE_ANDROID_ARCH_ABI}")
+    endif()
+    set(MUSICCORE_LIB_DIR "${CMAKE_SOURCE_DIR}/build/android/${_MUSICCORE_ANDROID_ABI}")
+else()
+    set(MUSICCORE_LIB_DIR "${CMAKE_SOURCE_DIR}/build/lib")
+endif()
+
 set(MUSICCORE_LIB_PATH "${MUSICCORE_LIB_DIR}/libmusiccore.so")
 set(MUSICCORE_HEADER_PATH "${MUSICCORE_LIB_DIR}/libmusiccore.h")
 
 if(NOT EXISTS "${MUSICCORE_LIB_PATH}" OR NOT EXISTS "${MUSICCORE_HEADER_PATH}")
-    message(FATAL_ERROR
-        "libmusiccore not found in ${MUSICCORE_LIB_DIR}. "
-        "Run 'make core-lib' before configuring CMake."
-    )
+    if(ANDROID)
+        message(FATAL_ERROR
+            "Android libmusiccore not found in ${MUSICCORE_LIB_DIR}. "
+            "Run 'make core-lib-android' before configuring Android CMake."
+        )
+    else()
+        message(FATAL_ERROR
+            "libmusiccore not found in ${MUSICCORE_LIB_DIR}. "
+            "Run 'make core-lib' before configuring CMake."
+        )
+    endif()
 endif()
 
 add_library(musiccore SHARED IMPORTED GLOBAL)
 set_target_properties(musiccore PROPERTIES
     IMPORTED_LOCATION "${MUSICCORE_LIB_PATH}"
+    IMPORTED_SONAME "libmusiccore.so"
     INTERFACE_INCLUDE_DIRECTORIES "${MUSICCORE_LIB_DIR}"
 )
 
@@ -49,6 +77,15 @@ qt_add_library(peerpolis_music_ui STATIC
     ui/cpp/audio_controller.h
     ui/cpp/audio_controller.cpp
 )
+
+if(PEERPOLIS_HAS_DBUS)
+    target_sources(peerpolis_music_ui PRIVATE
+        ui/cpp/mpris_controller.h
+        ui/cpp/mpris_controller.cpp
+    )
+    target_compile_definitions(peerpolis_music_ui PUBLIC PEERPOLIS_HAS_DBUS=1)
+    target_link_libraries(peerpolis_music_ui PUBLIC Qt6::DBus)
+endif()
 
 set_source_files_properties(ui/qml/theme/Theme.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
@@ -71,6 +108,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/TrackRow.qml
         ui/qml/components/VisibilityBadge.qml
         ui/qml/components/PlayerBar.qml
+        ui/qml/components/NowPlayingSheet.qml
+        ui/qml/components/KeyboardShortcutsDialog.qml
         ui/qml/components/QueuePanel.qml
         ui/qml/components/LyricsPanel.qml
         ui/qml/components/SourcesPanel.qml
@@ -108,6 +147,13 @@ qt_add_executable(peerpolis-music
     ui/cpp/main.cpp
 )
 
+qt_add_resources(peerpolis-music "peerpolis_icons"
+    PREFIX "/icons"
+    BASE "${CMAKE_SOURCE_DIR}/ui/resources/icons"
+    FILES
+        "${CMAKE_SOURCE_DIR}/ui/resources/icons/org.peerpolis.music.svg"
+)
+
 target_compile_options(peerpolis-music PRIVATE
     -Wall
     -Wextra
@@ -118,11 +164,46 @@ target_link_libraries(peerpolis-music PRIVATE
     peerpolis_music_uiplugin
 )
 
-set_target_properties(peerpolis-music PROPERTIES
-    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
-)
+if(ANDROID)
+    set_target_properties(peerpolis-music PROPERTIES
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_SOURCE_DIR}/android"
+        QT_ANDROID_EXTRA_LIBS "${MUSICCORE_LIB_PATH}"
+        QT_ANDROID_MIN_SDK_VERSION 26
+        QT_ANDROID_TARGET_SDK_VERSION 35
+    )
+else()
+    if(CMAKE_INSTALL_LIBDIR STREQUAL "lib")
+        set(_PEERPOLIS_INSTALL_RPATH "$ORIGIN/../lib")
+    else()
+        set(_PEERPOLIS_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}:$ORIGIN/../lib")
+    endif()
+    set_target_properties(peerpolis-music PROPERTIES
+        BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+        INSTALL_RPATH "${_PEERPOLIS_INSTALL_RPATH}"
+    )
+endif()
 
-if(BUILD_TESTING)
+if(NOT ANDROID)
+    install(TARGETS peerpolis-music
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+    install(FILES "${MUSICCORE_LIB_PATH}"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    )
+    if(UNIX AND NOT APPLE)
+        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/org.peerpolis.music.desktop"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
+        )
+        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/org.peerpolis.music.metainfo.xml"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo"
+        )
+        install(FILES "${CMAKE_SOURCE_DIR}/ui/resources/icons/org.peerpolis.music.svg"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
+        )
+    endif()
+endif()
+
+if(BUILD_TESTING AND NOT ANDROID)
     enable_testing()
     add_subdirectory(ui/tests)
 endif()

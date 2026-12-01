@@ -30,6 +30,11 @@ Rectangle {
         suppressDebounce = false
     }
 
+    function focusSearch() {
+        searchField.forceActiveFocus()
+        searchField.selectAll()
+    }
+
     property bool suppressDebounce: false
 
     Timer {
@@ -44,8 +49,8 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: Theme.spaceMd
-        anchors.rightMargin: Theme.spaceMd
+        anchors.leftMargin: topBar.compactLayout ? Theme.spaceSm : Theme.spaceMd
+        anchors.rightMargin: topBar.compactLayout ? Theme.spaceSm : Theme.spaceMd
         spacing: Theme.spaceSm
 
         // Back button
@@ -53,8 +58,8 @@ Rectangle {
             id: backBtn
             text: "<"
             enabled: topBar.canGoBack
-            implicitWidth: 32
-            implicitHeight: 32
+            implicitWidth: topBar.compactLayout ? Theme.touchTargetMin : 34
+            implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 34
             onClicked: topBar.backClicked()
             background: Rectangle {
                 radius: Theme.radiusPill
@@ -73,13 +78,14 @@ Rectangle {
             }
         }
 
-        // Forward button
+        // Forward button (hidden in compact mode when unavailable to maximize search width)
         Button {
             id: forwardBtn
+            visible: !topBar.compactLayout || topBar.canGoForward
             text: ">"
             enabled: topBar.canGoForward
-            implicitWidth: 32
-            implicitHeight: 32
+            implicitWidth: topBar.compactLayout ? Theme.touchTargetMin : 34
+            implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 34
             onClicked: topBar.forwardClicked()
             background: Rectangle {
                 radius: Theme.radiusPill
@@ -102,15 +108,17 @@ Rectangle {
         TextField {
             id: searchField
             Layout.fillWidth: true
-            Layout.maximumWidth: 460
-            implicitHeight: 38
+            Layout.maximumWidth: topBar.compactLayout ? 10000 : 460
+            implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 38
             text: topBar.searchText
-            placeholderText: qsTr("Search artists, albums, or tracks...")
+            placeholderText: topBar.compactLayout
+                ? qsTr("Search music...")
+                : qsTr("Search artists, albums, or tracks... (Ctrl+K)")
             placeholderTextColor: Theme.textMuted
             color: Theme.textPrimary
             font.pixelSize: Theme.fontSm
             leftPadding: Theme.spaceMd
-            rightPadding: clearBtn.visible ? 36 : Theme.spaceMd
+            rightPadding: clearBtn.visible ? 40 : Theme.spaceMd
             selectByMouse: true
 
             onTextEdited: {
@@ -134,10 +142,10 @@ Rectangle {
                 id: clearBtn
                 visible: searchField.text.length > 0
                 anchors.right: parent.right
-                anchors.rightMargin: 6
+                anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
-                implicitWidth: 24
-                implicitHeight: 24
+                implicitWidth: 32
+                implicitHeight: 32
                 text: "×"
                 onClicked: {
                     searchDebounce.stop()
@@ -158,12 +166,55 @@ Rectangle {
             }
         }
 
-        Item { Layout.fillWidth: true }
+        Item {
+            visible: !topBar.compactLayout
+            Layout.fillWidth: true
+        }
 
-        // Daemon / Core status indicator pill
+        // Compact mobile Settings & daemon-status button (>= 44px touch target)
+        ToolButton {
+            id: compactSettingsBtn
+            visible: topBar.compactLayout
+            implicitWidth: Theme.touchTargetMin
+            implicitHeight: Theme.touchTargetMin
+            onClicked: topBar.daemonStatusClicked()
+
+            background: Rectangle {
+                radius: Theme.radiusPill
+                color: compactSettingsBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                border.color: Theme.borderSubtle
+                border.width: 1
+            }
+
+            contentItem: Item {
+                Label {
+                    anchors.centerIn: parent
+                    text: "⚙"
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                }
+
+                Rectangle {
+                    width: 8
+                    height: 8
+                    radius: 4
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: 6
+                    anchors.rightMargin: 6
+                    color: topBar.daemonConnected
+                        ? Theme.accent
+                        : (topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting"
+                            ? Theme.statusWarning
+                            : (topBar.coreConnected ? Theme.textMuted : Theme.statusError))
+                }
+            }
+        }
+
+        // Desktop Daemon / Core status indicator pill
         Rectangle {
             visible: !topBar.compactLayout
-            implicitHeight: 30
+            implicitHeight: 32
             implicitWidth: statusRow.implicitWidth + Theme.spaceMd
             radius: Theme.radiusPill
             color: statusPillArea.containsMouse ? Theme.bgHover : Theme.bgElevated
@@ -206,7 +257,7 @@ Rectangle {
             }
         }
 
-        // Toggle Right Context Drawer
+        // Toggle Right Context Drawer (Desktop)
         Button {
             id: drawerToggleBtn
             visible: !topBar.compactLayout

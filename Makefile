@@ -1,7 +1,11 @@
-.PHONY: proto core-lib build-ui test-go test-ui check clean
+.PHONY: proto core-lib core-lib-android build-ui build-android test-go test-go-embedded test-ui validate-packaging check clean
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
+
+ANDROID_API ?= 26
+ANDROID_NDK_HOST ?= linux-x86_64
+ANDROID_NDK_CC ?= $(if $(ANDROID_NDK_ROOT),$(ANDROID_NDK_ROOT)/toolchains/llvm/prebuilt/$(ANDROID_NDK_HOST)/bin/aarch64-linux-android$(ANDROID_API)-clang,)
 
 proto:
 	mkdir -p pkg/protocol/v1
@@ -19,11 +23,42 @@ proto:
 
 core-lib:
 	mkdir -p build/lib
-	CGO_ENABLED=1 go build -buildmode=c-shared -o build/lib/libmusiccore.so ./go/capi
+	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags='-extldflags=-Wl,-soname,libmusiccore.so' -o build/lib/libmusiccore.so ./go/capi
+
+core-lib-android:
+	@if [ -z "$(ANDROID_NDK_CC)" ] || [ ! -x "$(ANDROID_NDK_CC)" ]; then \
+		echo "error: Android NDK compiler not found (ANDROID_NDK_CC='$(ANDROID_NDK_CC)')." >&2; \
+		echo "  Set ANDROID_NDK_ROOT (e.g. \$$HOME/Android/Sdk/ndk/27.2.12479018) or ANDROID_NDK_CC explicitly." >&2; \
+		echo "  See packaging/android/README.md for setup instructions." >&2; \
+		exit 1; \
+	fi
+	mkdir -p build/android/arm64-v8a
+	GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$(ANDROID_NDK_CC)" \
+		go build -buildmode=c-shared -tags embedded_node -ldflags='-s -w -extldflags=-Wl,-soname,libmusiccore.so' \
+		-o build/android/arm64-v8a/libmusiccore.so ./go/capi
 
 build-ui: core-lib
 	cmake -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 	cmake --build build/ui
+
+build-android:
+	@if [ -z "$(ANDROID_NDK_ROOT)" ] || [ ! -d "$(ANDROID_NDK_ROOT)" ]; then \
+		echo "error: ANDROID_NDK_ROOT is not set or does not exist." >&2; \
+		echo "  See packaging/android/README.md for Android NDK + Qt6 Android setup." >&2; \
+		exit 1; \
+	fi
+	@if [ -z "$(QT_ANDROID_DIR)" ] || [ ! -x "$(QT_ANDROID_DIR)/bin/qt-cmake" ]; then \
+		echo "error: QT_ANDROID_DIR is not set or missing bin/qt-cmake (e.g. \$$HOME/Qt/6.8.3/android_arm64_v8a)." >&2; \
+		echo "  See packaging/android/README.md for Android NDK + Qt6 Android setup." >&2; \
+		exit 1; \
+	fi
+	$(MAKE) core-lib-android
+	"$(QT_ANDROID_DIR)/bin/qt-cmake" -S . -B build/android-ui -G Ninja \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DBUILD_TESTING=OFF \
+		-DQT_ANDROID_ABIS=arm64-v8a \
+		-DANDROID_NDK="$(ANDROID_NDK_ROOT)"
+	cmake --build build/android-ui --target apk
 
 test-go:
 	CGO_ENABLED=0 go build ./pkg/... ./go/internal/...
@@ -31,10 +66,26 @@ test-go:
 	go test -race -count=1 ./go/internal/...
 	go vet ./pkg/... ./go/...
 
+test-go-embedded:
+	CGO_ENABLED=0 go build -tags embedded_node ./pkg/... ./go/internal/...
+	CGO_ENABLED=0 go test -tags embedded_node -count=1 ./go/internal/...
+	go test -race -tags embedded_node -count=1 ./go/internal/...
+	go vet -tags embedded_node ./pkg/... ./go/...
+
 test-ui: build-ui
 	QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --output-on-failure
 
-check: proto test-go core-lib build-ui test-ui
+validate-packaging: build-ui
+	@if command -v desktop-file-validate >/dev/null 2>&1; then \
+		desktop-file-validate packaging/linux/org.peerpolis.music.desktop; \
+	fi
+	@if command -v appstreamcli >/dev/null 2>&1; then \
+		appstreamcli validate --no-net packaging/linux/org.peerpolis.music.metainfo.xml; \
+	fi
+	rm -rf build/stage
+	cmake --install build/ui --prefix build/stage
+
+check: proto test-go test-go-embedded core-lib build-ui test-ui validate-packaging
 
 clean:
 	rm -rf build

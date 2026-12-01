@@ -49,11 +49,15 @@ QtObject {
     readonly property int fontXl: 28
 
     // Responsive layout dimensions
+    readonly property int compactBreakpoint: 720
     readonly property int sidebarExpandedWidth: 232
     readonly property int sidebarCollapsedWidth: 72
     readonly property int drawerWidth: 300
     readonly property int topBarHeight: 60
     readonly property int playerBarHeight: 84
+    readonly property int miniPlayerHeight: 64
+    readonly property int bottomNavHeight: 60
+    readonly property int touchTargetMin: 44
     readonly property int mediaCardWidth: 168
     readonly property int mediaCardHeight: 236
 

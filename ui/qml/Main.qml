@@ -8,7 +8,7 @@ ApplicationWindow {
 
     width: 1280
     height: 820
-    minimumWidth: 420
+    minimumWidth: 360
     minimumHeight: 560
     visible: true
     title: qsTr("PeerPolis Music")
@@ -16,7 +16,15 @@ ApplicationWindow {
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
-    readonly property bool compactLayout: width < 760
+    readonly property bool compactLayout: width < Theme.compactBreakpoint
+    readonly property bool textInputFocused: {
+        var item = root.activeFocusItem
+        if (!item) return false
+        return (typeof item.cursorPosition === "number") && (item.readOnly !== true)
+    }
+    readonly property bool nowPlayingOpen: nowPlayingSheet.opened
+    readonly property bool shortcutsDialogOpen: shortcutsDialog.opened
+
     property bool sidebarCollapsed: false
     property bool rightDrawerOpen: true
     property string activeDrawerTab: "Queue"
@@ -65,9 +73,76 @@ ApplicationWindow {
 
     function openSourcesForTrack(track) {
         activeDrawerTab = "Sources"
-        rightDrawerOpen = true
+        if (compactLayout) {
+            nowPlayingSheet.openTab("Sources")
+        } else {
+            rightDrawerOpen = true
+        }
         if (hasCtrl && track) {
             audioController.resolveSourcesForTrack(track, false)
+        }
+    }
+
+    function focusSearchBar() {
+        if (nowPlayingSheet.opened) {
+            nowPlayingSheet.close()
+        }
+        topBar.focusSearch()
+    }
+
+    function toggleDrawerTab(tabName) {
+        if (compactLayout) {
+            if (nowPlayingSheet.opened && nowPlayingSheet.activeTab === tabName) {
+                nowPlayingSheet.close()
+            } else {
+                activeDrawerTab = tabName
+                nowPlayingSheet.openTab(tabName)
+            }
+            return
+        }
+        if (rightDrawerOpen && activeDrawerTab === tabName) {
+            rightDrawerOpen = false
+        } else {
+            activeDrawerTab = tabName
+            rightDrawerOpen = true
+        }
+    }
+
+    function openNowPlaying(tabName) {
+        nowPlayingSheet.openTab(tabName && tabName.length > 0 ? tabName : "Player")
+    }
+
+    function openShortcutsDialog() {
+        shortcutsDialog.open()
+    }
+
+    function adjustVolume(delta) {
+        if (!hasCtrl) return
+        if (delta > 0 && audioController.muted) {
+            audioController.setMuted(false)
+        }
+        audioController.setVolume(audioController.volume + delta)
+    }
+
+    function handleEscape() {
+        if (shortcutsDialog.opened) {
+            shortcutsDialog.close()
+            return
+        }
+        if (addToPlaylistDialog.opened) {
+            addToPlaylistDialog.close()
+            return
+        }
+        if (nowPlayingSheet.opened) {
+            nowPlayingSheet.close()
+            return
+        }
+        if (textInputFocused) {
+            root.contentItem.forceActiveFocus()
+            return
+        }
+        if (rightDrawerOpen && !compactLayout) {
+            rightDrawerOpen = false
         }
     }
 
@@ -137,6 +212,106 @@ ApplicationWindow {
     }
 
     Component.onCompleted: refreshSharedLibraryState()
+
+    // -----------------------------------------------------------------------
+    // Centralized Focus-Safe Keyboard Shortcuts
+    // -----------------------------------------------------------------------
+    Shortcut {
+        sequence: "Space"
+        enabled: !root.textInputFocused && !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        onActivated: if (root.hasCtrl) audioController.togglePlayPause()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        onActivated: root.focusSearchBar()
+    }
+
+    Shortcut {
+        sequence: "/"
+        enabled: !root.textInputFocused && !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        onActivated: root.focusSearchBar()
+    }
+
+    Shortcut {
+        sequence: "Alt+Left"
+        enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        onActivated: root.goBack()
+    }
+
+    Shortcut {
+        sequence: "Alt+Right"
+        enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        onActivated: root.goForward()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Left"
+        enabled: !root.textInputFocused
+        onActivated: if (root.hasCtrl) audioController.previous()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Right"
+        enabled: !root.textInputFocused
+        onActivated: if (root.hasCtrl) audioController.next()
+    }
+
+    Shortcut {
+        sequence: "Shift+Left"
+        enabled: !root.textInputFocused
+        onActivated: if (root.hasCtrl) audioController.seekRelativeMs(-10000)
+    }
+
+    Shortcut {
+        sequence: "Shift+Right"
+        enabled: !root.textInputFocused
+        onActivated: if (root.hasCtrl) audioController.seekRelativeMs(10000)
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Up"
+        onActivated: root.adjustVolume(0.05)
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Down"
+        onActivated: root.adjustVolume(-0.05)
+    }
+
+    Shortcut {
+        sequence: "M"
+        enabled: !root.textInputFocused
+        onActivated: if (root.hasCtrl) audioController.toggleMute()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+L"
+        onActivated: root.toggleDrawerTab("Lyrics")
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+Q", "Ctrl+Shift+Q"]
+        onActivated: root.toggleDrawerTab("Queue")
+    }
+
+    Shortcut {
+        sequences: ["?", "Shift+/"]
+        enabled: !root.textInputFocused
+        onActivated: {
+            if (shortcutsDialog.opened) {
+                shortcutsDialog.close()
+            } else {
+                shortcutsDialog.open()
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        onActivated: root.handleEscape()
+    }
 
     Connections {
         target: root.hasBridge ? coreBridge : null
@@ -214,8 +389,30 @@ ApplicationWindow {
 
         function onExternalFallbackRequested(track) {
             root.activeDrawerTab = "Sources"
-            root.rightDrawerOpen = true
+            if (root.compactLayout) {
+                nowPlayingSheet.openTab("Sources")
+            } else {
+                root.rightDrawerOpen = true
+            }
         }
+    }
+
+    // Keyboard Shortcuts Reference Modal
+    KeyboardShortcutsDialog {
+        id: shortcutsDialog
+        parent: Overlay.overlay
+    }
+
+    // Mobile Full-Screen Now Playing Sheet
+    NowPlayingSheet {
+        id: nowPlayingSheet
+        parent: Overlay.overlay
+        accentHex: root.ambientAccentHex
+        likedKeys: root.likedKeys
+        onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+        onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+        onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+        onOpenAddons: root.navigateTo("Addons", {})
     }
 
     // Shared Add-to-Playlist Dialog
@@ -224,7 +421,7 @@ ApplicationWindow {
         title: qsTr("Add to Playlist")
         modal: true
         anchors.centerIn: Overlay.overlay
-        width: 360
+        width: Math.min(360, root.width - 32)
         standardButtons: Dialog.Cancel
 
         background: Rectangle {
@@ -252,7 +449,7 @@ ApplicationWindow {
                     id: pickPlBtn
                     required property var modelData
                     Layout.fillWidth: true
-                    implicitHeight: 36
+                    implicitHeight: Theme.touchTargetMin
                     text: modelData.name + " (" + (modelData.track_count ? modelData.track_count : 0) + ")"
                     onClicked: {
                         if (root.hasBridge && root.pendingAddTrack) {
@@ -297,7 +494,7 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: Theme.spaceSm
+            spacing: root.compactLayout ? 0 : Theme.spaceSm
 
             // Left Collapsible Sidebar (Desktop)
             Sidebar {
@@ -324,13 +521,13 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.topMargin: Theme.spaceSm
-                Layout.leftMargin: root.compactLayout ? Theme.spaceSm : 0
-                Layout.rightMargin: (!root.rightDrawerOpen || root.compactLayout) ? Theme.spaceSm : 0
-                radius: Theme.radiusMd
+                Layout.topMargin: root.compactLayout ? 0 : Theme.spaceSm
+                Layout.leftMargin: 0
+                Layout.rightMargin: (!root.rightDrawerOpen && !root.compactLayout) ? Theme.spaceSm : 0
+                radius: root.compactLayout ? 0 : Theme.radiusMd
                 color: Theme.bgSurface
                 border.color: Theme.borderSubtle
-                border.width: 1
+                border.width: root.compactLayout ? 0 : 1
                 clip: true
 
                 // Subtle ambient top gradient matching active view's AccentHex
@@ -463,6 +660,7 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Settings"
                             onOpenAddons: root.navigateTo("Addons", {})
+                            onOpenKeyboardShortcuts: root.openShortcutsDialog()
                         }
 
                         GroupsView {
@@ -484,7 +682,7 @@ ApplicationWindow {
                 }
             }
 
-            // Right Context Drawer (Queue & Synced Lyrics live in M2; Sources picker in M3)
+            // Right Context Drawer (Desktop: Queue / Synced Lyrics / Sources)
             Rectangle {
                 id: rightDrawer
                 visible: root.rightDrawerOpen && !root.compactLayout
@@ -565,28 +763,45 @@ ApplicationWindow {
             }
         }
 
-        // Compact Navigation Strip (Narrow / Mobile Viewports)
+        // Persistent Bottom PlayerBar (Compact Mini-Player sits ABOVE mobile bottom nav bar)
+        PlayerBar {
+            id: playerBar
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.compactLayout ? Theme.miniPlayerHeight : Theme.playerBarHeight
+            compactLayout: root.compactLayout
+            rightDrawerOpen: root.rightDrawerOpen
+            activeDrawerTab: root.activeDrawerTab
+            likedKeys: root.likedKeys
+            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+            onToggleDrawerTab: function(tabName) { root.toggleDrawerTab(tabName) }
+            onExpandNowPlaying: root.openNowPlaying("Player")
+        }
+
+        // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)
         Rectangle {
+            id: mobileBottomNav
             visible: root.compactLayout
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
-            color: Theme.bgSurface
+            Layout.preferredHeight: Theme.bottomNavHeight
+            color: Theme.bgCanvas
             border.color: Theme.borderSubtle
             border.width: 1
 
             RowLayout {
                 anchors.fill: parent
-                anchors.margins: Theme.spaceXs
-                spacing: Theme.spaceXs
+                anchors.leftMargin: Theme.spaceXs
+                anchors.rightMargin: Theme.spaceXs
+                spacing: 2
 
                 Repeater {
                     model: [
-                        { id: "Home", label: qsTr("Home") },
-                        { id: "Search", label: qsTr("Search") },
-                        { id: "Library", label: qsTr("Library") },
-                        { id: "Groups", label: qsTr("Groups") },
-                        { id: "Channels", label: qsTr("Channels") },
-                        { id: "Settings", label: qsTr("Settings") }
+                        { id: "Home", glyph: "⌂", label: qsTr("Home") },
+                        { id: "Search", glyph: "⌕", label: qsTr("Search") },
+                        { id: "Library", glyph: "♪", label: qsTr("Library") },
+                        { id: "Groups", glyph: "◎", label: qsTr("Groups") },
+                        { id: "Channels", glyph: "◈", label: qsTr("Channels") }
                     ]
 
                     delegate: Button {
@@ -595,46 +810,38 @@ ApplicationWindow {
                         readonly property bool isActive: root.activeSection === modelData.id
 
                         Layout.fillWidth: true
+                        Layout.minimumHeight: Theme.touchTargetMin
                         Layout.fillHeight: true
-                        text: modelData.label
                         onClicked: root.navigateTo(modelData.id, {})
 
                         background: Rectangle {
                             radius: Theme.radiusSm
-                            color: mobileNavBtn.isActive ? Theme.bgHover : "transparent"
+                            color: mobileNavBtn.isActive ? Theme.bgSurface : "transparent"
                         }
-                        contentItem: Label {
-                            text: mobileNavBtn.text
-                            color: mobileNavBtn.isActive ? Theme.accent : Theme.textSecondary
-                            font.pixelSize: Theme.fontXs
-                            font.bold: mobileNavBtn.isActive
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
+
+                        contentItem: ColumnLayout {
+                            spacing: 2
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: mobileNavBtn.modelData.glyph
+                                color: mobileNavBtn.isActive ? Theme.accent : Theme.textSecondary
+                                font.pixelSize: Theme.fontMd
+                                font.bold: mobileNavBtn.isActive
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: mobileNavBtn.modelData.label
+                                color: mobileNavBtn.isActive ? Theme.accent : Theme.textSecondary
+                                font.pixelSize: 10
+                                font.bold: mobileNavBtn.isActive
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                            }
                         }
                     }
-                }
-            }
-        }
-
-        // Persistent Bottom PlayerBar
-        PlayerBar {
-            id: playerBar
-            Layout.fillWidth: true
-            Layout.preferredHeight: Theme.playerBarHeight
-            compactLayout: root.compactLayout
-            rightDrawerOpen: root.rightDrawerOpen
-            activeDrawerTab: root.activeDrawerTab
-            likedKeys: root.likedKeys
-            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
-            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
-            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
-            onToggleDrawerTab: function(tabName) {
-                if (root.rightDrawerOpen && root.activeDrawerTab === tabName) {
-                    root.rightDrawerOpen = false
-                } else {
-                    root.activeDrawerTab = tabName
-                    root.rightDrawerOpen = true
                 }
             }
         }

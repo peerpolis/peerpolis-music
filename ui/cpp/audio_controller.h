@@ -145,6 +145,7 @@ public:
     Q_INVOKABLE void togglePlayPause();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void seekToMs(qint64 positionMs);
+    Q_INVOKABLE void seekRelativeMs(qint64 deltaMs);
 
     Q_INVOKABLE void setVolume(qreal volume);
     Q_INVOKABLE void setMuted(bool muted);
@@ -187,6 +188,7 @@ signals:
     void resolvingChanged();
     void errorStringChanged();
     void positionMsChanged();
+    void seeked(qint64 positionMs);
     void durationMsChanged();
     void volumeChanged();
     void mutedChanged();

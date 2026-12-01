@@ -18,6 +18,7 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	"github.com/peerpolis/peerpolis-music/go/internal/embedded"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
@@ -34,15 +35,32 @@ type EventEmitter func(eventType string, payloadJSON string)
 
 // Config holds startup configuration passed from the host UI via MusicCoreStart.
 type Config struct {
-	LogLevel      string             `json:"log_level,omitempty"`
-	ConfigDir     string             `json:"config_dir,omitempty"`
-	CacheDir      string             `json:"cache_dir,omitempty"`
-	DataDir       string             `json:"data_dir,omitempty"`
-	PluginsDir    string             `json:"plugins_dir,omitempty"`
-	OfflineMode   bool               `json:"offline_mode,omitempty"`
-	DaemonAddr    string             `json:"daemon_addr,omitempty"`
-	DisableDaemon bool               `json:"disable_daemon,omitempty"`
-	Endpoints     metadata.Endpoints `json:"endpoints,omitempty"`
+	LogLevel               string             `json:"log_level,omitempty"`
+	ConfigDir              string             `json:"config_dir,omitempty"`
+	CacheDir               string             `json:"cache_dir,omitempty"`
+	DataDir                string             `json:"data_dir,omitempty"`
+	PluginsDir             string             `json:"plugins_dir,omitempty"`
+	OfflineMode            bool               `json:"offline_mode,omitempty"`
+	DaemonAddr             string             `json:"daemon_addr,omitempty"`
+	DisableDaemon          bool               `json:"disable_daemon,omitempty"`
+	EmbeddedMode           bool               `json:"embedded_mode,omitempty"`
+	EmbeddedDataDir        string             `json:"embedded_data_dir,omitempty"`
+	EmbeddedGRPCAddr       string             `json:"embedded_grpc_addr,omitempty"`
+	EmbeddedHTTPStreamAddr string             `json:"embedded_http_stream_addr,omitempty"`
+	EmbeddedDeviceName     string             `json:"embedded_device_name,omitempty"`
+	EmbeddedPassphrase     string             `json:"embedded_passphrase,omitempty"`
+	EmbeddedDisableNetwork bool               `json:"embedded_disable_network,omitempty"`
+	Endpoints              metadata.Endpoints `json:"endpoints,omitempty"`
+}
+
+// EmbeddedStartRequest is the optional payload for embedded.start.
+type EmbeddedStartRequest struct {
+	DataDir        string `json:"data_dir,omitempty"`
+	GRPCAddr       string `json:"grpc_addr,omitempty"`
+	HTTPStreamAddr string `json:"http_stream_addr,omitempty"`
+	DeviceName     string `json:"device_name,omitempty"`
+	Passphrase     string `json:"passphrase,omitempty"`
+	DisableNetwork *bool  `json:"disable_network,omitempty"`
 }
 
 // Envelope is the canonical JSON response wrapper across the C-ABI boundary.
@@ -54,11 +72,13 @@ type Envelope struct {
 
 // StartResult describes the initialized Go core state returned by Start.
 type StartResult struct {
-	App             string `json:"app"`
-	Version         string `json:"version"`
-	GoVersion       string `json:"go_version"`
-	ABIVersion      int    `json:"abi_version"`
-	StartedAtUnixMS int64  `json:"started_at_unix_ms"`
+	App               string `json:"app"`
+	Version           string `json:"version"`
+	GoVersion         string `json:"go_version"`
+	ABIVersion        int    `json:"abi_version"`
+	StartedAtUnixMS   int64  `json:"started_at_unix_ms"`
+	EmbeddedSupported bool   `json:"embedded_supported"`
+	EmbeddedRunning   bool   `json:"embedded_running"`
 }
 
 // PingRequest is the optional request payload for core.ping.
@@ -384,6 +404,7 @@ type Router struct {
 	tier0Sync       *library.Tier0SyncManager
 	addonsStore     *library.AddonsStore
 	addonHTTPClient *http.Client
+	embeddedCtrl    *embedded.Controller
 	daemonClient    *daemon.Client
 	resolver        *resolvers.StreamResolver
 	aggregator      *metadata.MetadataAggregator
@@ -479,7 +500,35 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		_, _ = addonsStore.SyncSubprocessPlugins(rootCtx, discovered)
 	}
 
+	embeddedCtrl := embedded.NewController(r.logger)
+	embeddedRunning := false
 	grpcAddr := strings.TrimSpace(r.cfg.DaemonAddr)
+	streamBaseOverride := curSettings.Daemon.StreamBaseURLOverride
+
+	if r.cfg.EmbeddedMode {
+		embDataDir := strings.TrimSpace(r.cfg.EmbeddedDataDir)
+		if embDataDir == "" {
+			embDataDir = filepath.Join(paths.DataDir, "peerpolis-node")
+		}
+		embStatus, embErr := embeddedCtrl.Start(rootCtx, embedded.Config{
+			DataDir:        embDataDir,
+			GRPCAddr:       r.cfg.EmbeddedGRPCAddr,
+			HTTPStreamAddr: r.cfg.EmbeddedHTTPStreamAddr,
+			DeviceName:     r.cfg.EmbeddedDeviceName,
+			Passphrase:     r.cfg.EmbeddedPassphrase,
+			DisableNetwork: r.cfg.OfflineMode || r.cfg.EmbeddedDisableNetwork,
+			Logger:         r.logger,
+		})
+		if embErr != nil {
+			_ = db.Close()
+			cancel()
+			return StartResult{}, fmt.Errorf("start embedded peerpolis node: %w", embErr)
+		}
+		embeddedRunning = embStatus.Running
+		grpcAddr = embStatus.GRPCAddr
+		streamBaseOverride = ""
+	}
+
 	if grpcAddr == "" && !r.cfg.OfflineMode && !r.cfg.DisableDaemon {
 		grpcAddr = config.EnvDaemonGRPCAddr()
 	}
@@ -489,7 +538,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	daemonClient := daemon.NewClient(daemon.ClientOptions{
 		GRPCAddr:              grpcAddr,
-		StreamBaseURLOverride: curSettings.Daemon.StreamBaseURLOverride,
+		StreamBaseURLOverride: streamBaseOverride,
 		Logger:                r.logger,
 		OnEvent: func(eventType string, payload any) {
 			_ = r.Emit(eventType, payload)
@@ -537,6 +586,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.tier0Sync = tier0Sync
 	r.addonsStore = addonsStore
 	r.addonHTTPClient = addonHTTPClient
+	r.embeddedCtrl = embeddedCtrl
 	r.daemonClient = daemonClient
 	r.resolver = streamResolver
 	r.aggregator = aggregator
@@ -545,17 +595,19 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	// Launch non-blocking background daemon connection unless explicitly disabled
 	// or running in hermetic offline_mode with no explicit daemon address.
-	shouldAutoConnect := !r.cfg.DisableDaemon && (!r.cfg.OfflineMode || strings.TrimSpace(r.cfg.DaemonAddr) != "" || strings.TrimSpace(curSettings.Daemon.GRPCAddr) != "")
+	shouldAutoConnect := embeddedRunning || (!r.cfg.DisableDaemon && (!r.cfg.OfflineMode || strings.TrimSpace(r.cfg.DaemonAddr) != "" || strings.TrimSpace(curSettings.Daemon.GRPCAddr) != ""))
 	if shouldAutoConnect {
 		daemonClient.Start(rootCtx)
 	}
 
 	res := StartResult{
-		App:             AppName,
-		Version:         AppVersion,
-		GoVersion:       runtime.Version(),
-		ABIVersion:      ABIVersion,
-		StartedAtUnixMS: r.startedAt.UnixMilli(),
+		App:               AppName,
+		Version:           AppVersion,
+		GoVersion:         runtime.Version(),
+		ABIVersion:        ABIVersion,
+		StartedAtUnixMS:   r.startedAt.UnixMilli(),
+		EmbeddedSupported: embedded.Supported(),
+		EmbeddedRunning:   embeddedRunning,
 	}
 
 	daemonAddrLog := grpcAddr
@@ -569,6 +621,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		"cache_dir", paths.CacheDir,
 		"daemon_addr", daemonAddrLog,
 		"offline_mode", r.cfg.OfflineMode,
+		"embedded_running", embeddedRunning,
 	)
 
 	return res, nil
@@ -586,6 +639,7 @@ func (r *Router) Stop() {
 	r.mu.Lock()
 	cancel := r.cancel
 	db := r.db
+	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
 	wasStarted := r.started
 	r.started = false
@@ -597,6 +651,7 @@ func (r *Router) Stop() {
 	r.tier0Sync = nil
 	r.addonsStore = nil
 	r.addonHTTPClient = nil
+	r.embeddedCtrl = nil
 	r.daemonClient = nil
 	r.resolver = nil
 	r.aggregator = nil
@@ -606,10 +661,19 @@ func (r *Router) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	// Close daemonClient before stopping the embedded node so gRPC WatchEvents and
+	// client streams drain cleanly before the in-process gRPC server shuts down.
 	if daemonClient != nil {
 		if err := daemonClient.Close(); err != nil {
 			r.logger.Warn("close daemon client", "error", err)
 		}
+	}
+	if embeddedCtrl != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := embeddedCtrl.Stop(stopCtx); err != nil {
+			r.logger.Warn("stop embedded peerpolis node", "error", err)
+		}
+		stopCancel()
 	}
 	if db != nil {
 		if err := db.Close(); err != nil {
@@ -671,6 +735,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	tier0Sync := r.tier0Sync
 	addonsStore := r.addonsStore
 	addonHTTPClient := r.addonHTTPClient
+	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
 	resolver := r.resolver
 	r.mu.RUnlock()
@@ -688,6 +753,12 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		return r.handlePing(callCtx, reqJSON, startedAt)
 	case "core.version":
 		return r.handleVersion(callCtx, reqJSON)
+	case "embedded.status":
+		return r.handleEmbeddedStatus(embeddedCtrl, reqJSON)
+	case "embedded.start":
+		return r.handleEmbeddedStart(callCtx, baseCtx, embeddedCtrl, daemonClient, paths, reqJSON)
+	case "embedded.stop":
+		return r.handleEmbeddedStop(callCtx, embeddedCtrl, reqJSON)
 	case "daemon.status":
 		return r.handleDaemonStatus(daemonClient, reqJSON)
 	case "daemon.reconnect":
@@ -811,7 +882,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	case "settings.get":
 		return r.handleSettingsGet(store, reqJSON)
 	case "settings.update":
-		return r.handleSettingsUpdate(store, agg, daemonClient, resolver, reqJSON)
+		return r.handleSettingsUpdate(store, agg, embeddedCtrl, daemonClient, resolver, reqJSON)
 	case "cache.stats":
 		return r.handleCacheStats(callCtx, agg, reqJSON)
 	case "cache.clear":
@@ -995,7 +1066,7 @@ func (r *Router) handleSettingsGet(store *config.SettingsStore, reqJSON []byte) 
 	return EncodeOK(store.Get())
 }
 
-func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata.MetadataAggregator, daemonClient *daemon.Client, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
+func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata.MetadataAggregator, embeddedCtrl *embedded.Controller, daemonClient *daemon.Client, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
 	if store == nil {
 		return EncodeError(errors.New("settings store is not initialized"))
 	}
@@ -1026,16 +1097,111 @@ func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata
 	}
 	if daemonClient != nil {
 		effectiveGRPCAddr := strings.TrimSpace(updated.Daemon.GRPCAddr)
+		effectiveOverride := updated.Daemon.StreamBaseURLOverride
+		if effectiveGRPCAddr == "" && embeddedCtrl != nil {
+			if embAddr := embeddedCtrl.GRPCAddr(); embAddr != "" {
+				effectiveGRPCAddr = embAddr
+				effectiveOverride = ""
+			}
+		}
 		if effectiveGRPCAddr == "" {
 			effectiveGRPCAddr = strings.TrimSpace(r.cfg.DaemonAddr)
 		}
 		if effectiveGRPCAddr == "" && !r.cfg.OfflineMode && !r.cfg.DisableDaemon {
 			effectiveGRPCAddr = config.EnvDaemonGRPCAddr()
 		}
-		daemonClient.UpdateConfig(effectiveGRPCAddr, updated.Daemon.StreamBaseURLOverride)
+		daemonClient.UpdateConfig(effectiveGRPCAddr, effectiveOverride)
 	}
 	_ = r.Emit("settings.updated", updated)
 	return EncodeOK(updated)
+}
+
+func (r *Router) handleEmbeddedStatus(embeddedCtrl *embedded.Controller, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "embedded.status"); err != nil {
+		return EncodeError(err)
+	}
+	if embeddedCtrl == nil {
+		return EncodeOK(embedded.Status{
+			Supported: embedded.Supported(),
+			Running:   false,
+		})
+	}
+	return EncodeOK(embeddedCtrl.Status())
+}
+
+func (r *Router) handleEmbeddedStart(ctx, baseCtx context.Context, embeddedCtrl *embedded.Controller, daemonClient *daemon.Client, paths config.Paths, reqJSON []byte) []byte {
+	if embeddedCtrl == nil {
+		return EncodeError(errors.New("embedded controller is not initialized"))
+	}
+	var req EmbeddedStartRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid embedded.start request: %w", err))
+		}
+	}
+
+	dataDir := strings.TrimSpace(req.DataDir)
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(r.cfg.EmbeddedDataDir)
+	}
+	if dataDir == "" {
+		dataDir = filepath.Join(paths.DataDir, "peerpolis-node")
+	}
+	disableNet := r.cfg.OfflineMode || r.cfg.EmbeddedDisableNetwork
+	if req.DisableNetwork != nil {
+		disableNet = *req.DisableNetwork
+	}
+
+	st, err := embeddedCtrl.Start(ctx, embedded.Config{
+		DataDir:        dataDir,
+		GRPCAddr:       firstNonEmpty(req.GRPCAddr, r.cfg.EmbeddedGRPCAddr),
+		HTTPStreamAddr: firstNonEmpty(req.HTTPStreamAddr, r.cfg.EmbeddedHTTPStreamAddr),
+		DeviceName:     firstNonEmpty(req.DeviceName, r.cfg.EmbeddedDeviceName),
+		Passphrase:     firstNonEmpty(req.Passphrase, r.cfg.EmbeddedPassphrase),
+		DisableNetwork: disableNet,
+		Logger:         r.logger,
+	})
+	if err != nil {
+		return EncodeError(err)
+	}
+
+	if daemonClient != nil && st.GRPCAddr != "" {
+		addr := st.GRPCAddr
+		emptyOverride := ""
+		daemonClient.Start(baseCtx)
+		daemonClient.ReconnectMode(&addr, &emptyOverride)
+	}
+	_ = r.Emit("embedded.status", st)
+	return EncodeOK(st)
+}
+
+func (r *Router) handleEmbeddedStop(ctx context.Context, embeddedCtrl *embedded.Controller, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "embedded.stop"); err != nil {
+		return EncodeError(err)
+	}
+	if embeddedCtrl == nil {
+		return EncodeOK(embedded.Status{
+			Supported: embedded.Supported(),
+			Running:   false,
+		})
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := embeddedCtrl.Stop(stopCtx); err != nil {
+		return EncodeError(err)
+	}
+	st := embeddedCtrl.Status()
+	_ = r.Emit("embedded.status", st)
+	return EncodeOK(st)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func (r *Router) handleDaemonStatus(daemonClient *daemon.Client, reqJSON []byte) []byte {

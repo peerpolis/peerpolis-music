@@ -58,3 +58,25 @@ set_target_properties(test_audio_controller PROPERTIES
 )
 
 add_test(NAME audio_controller COMMAND test_audio_controller)
+
+if(PEERPOLIS_HAS_DBUS)
+    qt_add_executable(test_mpris_controller
+        test_mpris_controller.cpp
+    )
+
+    target_compile_options(test_mpris_controller PRIVATE
+        -Wall
+        -Wextra
+    )
+
+    target_link_libraries(test_mpris_controller PRIVATE
+        peerpolis_music_ui
+        Qt6::Test
+    )
+
+    set_target_properties(test_mpris_controller PROPERTIES
+        BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+    )
+
+    add_test(NAME mpris_controller COMMAND test_mpris_controller)
+endif()
