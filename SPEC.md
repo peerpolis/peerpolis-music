@@ -1,0 +1,316 @@
+# PeerPolis Music Technical Specification (`SPEC.md`)
+
+**Version:** 0.3.0-draft  
+**Status:** Architecture & Product Baseline  
+**Target Stack:** Go 1.23+ (Application Core compiled as `c-shared` library), Pure-Go gRPC + SQLite (`modernc.org/sqlite`), Thin C++20 Bridge (~10% LOC), Qt 6 (QML / Qt Quick Controls 2 / Qt Multimedia FFmpeg), CMake + Ninja  
+**Core Protocol Contract:** `proto/peerpolis/v1/api.proto` & `core.proto` (mirrored from sibling repo `peerpolis`)
+
+---
+
+## 1. Vision & Product Philosophy
+
+**PeerPolis Music** is a cross-platform, Spotify-grade desktop and mobile music streaming client powered by the decentralized **PeerPolis** protocol (`peerpolisd`) and an extensible **Stremio/qBittorrent-inspired stream resolution engine**.
+
+The project follows two core design commitments:
+1. **Go-First Implementation:** Approximately 90% of the application—gRPC client to `peerpolisd`, music metadata aggregation, rate limiting, artwork/color caching, SQLite local library, Stremio/Torznab/subprocess resolvers, and album-to-track matching—is written in **idiomatic Go** (`go/internal/...`). C++ (`ui/cpp/`) is strictly limited to a thin Qt6 adapter (~10%): calling the exported Go C-ABI (`libmusiccore`), feeding `QAbstractListModel`s to QML, and wrapping `QMediaPlayer`.
+2. **Catalog-First UX:** Users browse canonical Artists, Albums, Singles, Compilations, Tracklists, High-Res Artwork, Bios, Related Artists, and Synced Lyrics sourced from open music metadata APIs—independent of which files exist locally. Pressing *Play* resolves streams across 4 tiers (Local/Pool → Private Groups → Public Group Ultrapeers → User-Installed External Plugins), delegating all BitTorrent transfers exclusively to `peerpolisd`.
+
+### 1.1. Target Platforms
+* **Desktop (Phase 1 — Primary MVP):** Linux (Wayland-first), Windows, and macOS. Connects to local `peerpolisd` via Unix Domain Socket (`unix://$XDG_RUNTIME_DIR/peerpolis.sock`) or loopback TCP (`127.0.0.1:17421`), and streams audio via `http://127.0.0.1:17420/stream/...`.
+* **Android (Phase 2):** Uses the exact same Go core (`libmusiccore.so` cross-compiled for `arm64-v8a` with `-buildmode=c-shared -ldflags="-s -w"`) and QML UI. On Android, `libmusiccore.so` can additionally embed `peerpolis/pkg/node` inside an Android Foreground Service exposing loopback gRPC + HTTP Range endpoints.
+
+### 1.2. Domain Rules Inherited from PeerPolis
+1. **Collective Benefit Principle:** Group storage pools (`local_pool_cap_bytes`) store only readable, group-shared content so peers proactively seed releases for the collective. Never present group pool storage as a private/blind encrypted vault; personal backup belongs exclusively to **Tier 0 (`GROUP_TIER_SELF`)**.
+2. **3-Mode Swarm Visibility Governance:** Clearly display `ISOLATED`, `HYBRID_RECIPROCAL`, and `PUBLIC_OPEN` badges. Disable hybrid/public options whenever a group is `GROUP_TIER_SELF` or has `allow_public_swarm_bridge == false`.
+3. **Public Reciprocity (No Leech-Only Mode):** External public torrents resolved via plugins always stream through `peerpolisd`'s `publicClient` with reciprocal seeding permanently active (`NoUpload: false`).
+4. **Clean Addon Separation:** This repository ships neutral plugin/addon infrastructure and metadata connectors only—never hardcoding third-party torrent tracker domains or copyrighted content lists.
+
+---
+
+## 2. System Architecture & Go/Qt6 Boundary
+
+```text
++------------------------------------------------------------------------------+
+|                      QML Presentation Layer (ui/qml/)                        |
+|  Home | Search | Artist | Album | Library | Groups | Channels | Addons       |
+|  Persistent PlayerBar + Right Context Drawer (Queue / Lyrics / Sources)      |
++--------------------------------------+---------------------------------------+
+                                       | Q_PROPERTY / Signals / QAbstractListModel
++--------------------------------------v---------------------------------------+
+|                Thin C++20 Qt6 Bridge (~10% LOC — ui/cpp/)                    |
+|  - CoreBridge      : Async worker calling libmusiccore C-ABI + Qt signals    |
+|  - JsonListModel   : Thin QAbstractListModel adapters fed by Go JSON         |
+|  - AudioController : Qt Multimedia (QMediaPlayer + QAudioOutput + LRC sync)  |
++--------------------------------------+---------------------------------------+
+                                       | Minimal C-ABI (libmusiccore.so/.dylib/.dll)
++--------------------------------------v---------------------------------------+
+|                  Go Application Core (~90% LOC — go/)                        |
+|  go/capi/bridge.go (ONLY CGo file: //export MusicCoreStart/Call/Stop/Free)   |
+|  go/internal/ (100% pure Go, CGO_ENABLED=0 testable):                        |
+|  +-----------------------+  +-----------------------+  +------------------+  |
+|  | metadata/             |  | resolvers/            |  | library/         |  |
+|  | - MusicBrainz (MBID)  |  | Tier 1: Local/Pool    |  | - modernc/sqlite |  |
+|  | - Cover Art Archive   |  | Tier 2: Private Groups|  | - Liked Songs    |  |
+|  | - ListenBrainz        |  | Tier 3: Public Group  |  | - Playlists      |  |
+|  | - LRCLIB (Lyrics)     |  | Tier 4: External      |  | - Play History   |  |
+|  | - Optional Enrichers  |  |   Stremio / Torznab / |  | - Metadata Cache |  |
+|  | - Artwork & Color     |  |   Subprocess Plugins  |  | - Tier 0 Export  |  |
+|  | - Rate Limiter        |  | + Album TrackMatcher  |  |                  |  |
+|  +-----------------------+  +-----------+-----------+  +------------------+  |
+|                                         |                                    |
+|  +--------------------------------------v---------------------------------+  |
+|  | daemon/ (Native Go gRPC client -> peerpolisd + WatchEvents pump)       |  |
+|  +--------------------------------------+---------------------------------+  |
++-----------------------------------------+------------------------------------+
+                                          | gRPC (Unix Socket / Loopback)
+                                          | + HTTP/1.1 Range URL -> QMediaPlayer
++-----------------------------------------v------------------------------------+
+|                        peerpolisd (External Core Daemon)                     |
+|  Control Plane (Groups/FTS5/Channels/Ultrapeers) | Data Plane (BT v2/v1+v2)  |
++------------------------------------------------------------------------------+
+```
+
+### 2.1. Toolchain Simplicity
+Because gRPC, Protobuf, HTTP metadata clients, XML/JSON parsing, and SQLite live entirely in Go:
+* **No `grpc++`, no C++ Protobuf codegen, no `Qt6::Network`, and no C++ SQLite libraries** are required in `CMakeLists.txt`.
+* CMake links solely against `Qt6::Core`, `Qt6::Gui`, `Qt6::Qml`, `Qt6::Quick`, `Qt6::QuickControls2`, `Qt6::Multimedia`, `Qt6::Test`, and the Go-generated `libmusiccore` shared library.
+
+### 2.2. Minimal C-ABI Contract (`go/capi/bridge.go`)
+`go/capi/bridge.go` is the **only** file in the Go tree permitted to `import "C"`. It exposes a tiny, versioned JSON-RPC-style ABI:
+
+```c
+// Callback invoked from Go goroutines for push events (WatchEvents, download progress,
+// metadata refresh, daemon connection state). C++ MUST copy strings immediately and
+// dispatch to the Qt GUI thread via QMetaObject::invokeMethod(..., Qt::QueuedConnection).
+typedef void (*MusicCoreEventCallback)(
+    const char* event_type,
+    const char* payload_json,
+    void* user_data
+);
+
+// Initializes Go core (SQLite paths, gRPC connection, WatchEvents goroutine).
+// Returns heap-allocated JSON envelope: {"ok":true,"data":{...}} or {"ok":false,"error":"..."}.
+char* MusicCoreStart(const char* config_json, MusicCoreEventCallback cb, void* user_data);
+
+// Dispatches a command (e.g., "catalog.search", "artist.get", "stream.resolve",
+// "groups.list", "channels.publish"). Called from a C++ background worker thread
+// so the Qt GUI thread never blocks.
+char* MusicCoreCall(const char* method, const char* req_json);
+
+// Gracefully cancels Go contexts, closes gRPC streams, and checkpoints SQLite WAL.
+void MusicCoreStop(void);
+
+// Frees any char* returned by MusicCoreStart or MusicCoreCall.
+void MusicCoreFree(char* ptr);
+```
+
+### 2.3. Threading & Audio Playback
+* **Non-Blocking Qt GUI Thread:** `CoreBridge` dispatches every `MusicCoreCall` on a `QThreadPool` worker and emits Qt signals back to QML/models via `Qt::QueuedConnection`.
+* **Audio Playback (`ui/cpp/audio_controller`):** Uses `Qt6::Multimedia` (`QMediaPlayer` + `QAudioOutput`) backed by FFmpeg (`qt6-multimedia-ffmpeg` on Linux) for native FLAC, MP3, Opus, and Ogg Vorbis streaming directly from `peerpolisd`'s loopback HTTP Range URLs (`http://127.0.0.1:17420/stream/...`). Manages playback queue, shuffle/repeat, seeking, volume, and time-synced LRC lyric line tracking.
+
+---
+
+## 3. Music Metadata Aggregation Engine (`go/internal/metadata/`)
+
+`MetadataAggregator` anchors all musical entities on **MusicBrainz IDs (MBIDs)** and combines modular Go providers behind a persistent local SQLite cache (`~/.cache/peerpolis-music/metadata.db`) and disk artwork cache (`~/.cache/peerpolis-music/artwork/`).
+
+### 3.1. Provider Stack
+
+| Provider | Role | Auth / Cost | Rate Limit & Caching Policy |
+| :--- | :--- | :--- | :--- |
+| **MusicBrainz API v2** *(Default, Primary)* | Canonical `ArtistMBID`, `ReleaseGroupMBID`, `ReleaseMBID`, `RecordingMBID`, ISRC, discographies (Albums/EPs/Singles/Compilations), tracklists, durations, genres, artist relations. | Free, no API key required. Requires descriptive `User-Agent`. | Strictly throttled Go token bucket: **max 1 req/sec** (`User-Agent: PeerPolisMusic/<ver> (+https://github.com/peerpolis/peerpolis-music)`). Cached 7–30 days in SQLite. |
+| **Cover Art Archive (CAA)** *(Default)* | High-resolution album & single cover art (`250px`, `500px`, `1200px`) keyed by Release / Release-Group MBID. | Free, no API key required. | Downloaded to local disk cache; Go extracts dominant ambient hex color via standard library `image` package for Spotify-style dynamic gradients. |
+| **ListenBrainz API** *(Default)* | Artist popular tracks, similar artists, community-driven release radar & discovery recommendations (native MBID integration). | Free, open-source, no key needed for public endpoints. | Cached 24 hours per artist/feed. |
+| **LRCLIB API** *(Default)* | Time-synced `.lrc` lyrics and plain lyrics queried by `(artist_name, track_name, album_name, duration_sec)`. | Free, open-source, no API key required. | Cached permanently in SQLite per `(recording_mbid / artist+title)`. |
+| **TheAudioDB / Fanart.tv** *(Optional / Configurable)* | High-res artist banners/backdrops, artist portraits, biographies. | Free tier key or user-supplied API key in Settings. | Cached 30 days; degrades gracefully to album cover mosaic if absent. |
+| **Last.fm API** *(Optional)* | Additional artist bios, similar artists, global track popularity, optional playback scrobbling. | User-supplied API key in Settings. | Cached 7 days. |
+| **Deezer Public Search** *(Optional Enricher)* | Fast instant search autocomplete and fallback artist portrait thumbnails (metadata only; never streams from Deezer). | Public read-only JSON endpoint (toggleable in Settings). | Cached 24 hours. |
+| **PeerPolis Local Tag Fallback** *(Always On)* | Reads `FileEntry.tags` (`artist`, `album`, `title`, `genre`, `track`, `duration_ms`) from `peerpolisd` for indie, private, or unreleased group/channel content absent from MusicBrainz. | Local gRPC. | Synthesizes virtual Artist/Album views seamlessly alongside MBID catalog entries. |
+
+### 3.2. Canonical Go Domain Types (`go/internal/metadata/types.go`)
+* **`ArtistMeta`:** `MBID`, `Name`, `SortName`, `Disambiguation`, `Country`, `Genres`, `Bio`, `AvatarLocalPath`, `BannerLocalPath`, `AccentHex`, `PopularTracks`, `SimilarArtistMBIDs`.
+* **`AlbumMeta`:** `ReleaseGroupMBID`, `PreferredReleaseMBID`, `Title`, `ArtistMBID`, `ArtistName`, `ReleaseType` (`Album`, `Single`, `EP`, `Compilation`, `Live`), `ReleaseDate`, `Label`, `CoverThumbPath`, `CoverFullPath`, `AccentHex`, `Tracks`.
+* **`TrackMeta`:** `RecordingMBID`, `ISRC`, `Title`, `ArtistMBID`, `ArtistName`, `AlbumMBID`, `AlbumTitle`, `DiscNumber`, `TrackNumber`, `DurationMS`, `CoverPath`, `Explicit`, `AvailabilityTier` (`local`, `private_group`, `public_group`, `external`, `unknown`).
+* **`LyricsData`:** `SyncedLines []LyricLine` (`TimestampMS`, `Text`), `PlainText`, `IsInstrumental`.
+
+### 3.3. Rate Limiting & Catalog-to-PeerPolis Binding
+* All outbound metadata HTTP calls pass through `go/internal/metadata/ratelimit.go` enforcing per-host limits, `ETag`/`If-Modified-Since` conditional requests, context cancellation, and exponential backoff on HTTP 429/503.
+* A background Go matcher links tracks discovered in `peerpolisd`'s FTS5 catalog (`files_catalog`) to canonical `TrackMeta` records via normalized `(artist, album, title)` + duration proximity, surfacing instant availability indicators on Artist and Album views.
+
+---
+
+## 4. Multi-Tier Stream Resolution & External Plugin Engine (`go/internal/resolvers/`)
+
+When a user clicks *Play* or opens the Sources drawer for a `TrackMeta`, `StreamResolver` evaluates providers in strict priority order and outputs ranked `StreamCandidate` structs.
+
+### 4.1. Resolution Priority Tiers
+
+| Priority | Source Tier | Mechanism | Swarm Policy |
+| :--- | :--- | :--- | :--- |
+| **1** | **Local / Donated Pool** | Already complete on disk (`ShareMount`, `group_pool`, or `stream_cache`) via `peerpolisd`. | Instant zero-network playback. |
+| **2** | **Joined Private / Dyadic Groups** | `peerpolisd` gRPC `Search` scoped to joined private groups. | `ISOLATED` or `HYBRID_RECIPROCAL` per group contract. |
+| **3** | **PeerPolis Public Group** | `peerpolisd` gRPC `Search` over `GROUP_TIER_PUBLIC` (local + Ultrapeer `/peerpolis/search/1.0.0`). | `PUBLIC_OPEN` (reciprocal). |
+| **4** | **External Search Addons & Plugins** *(Fallback / On-Demand)* | Queried automatically if Tiers 1–3 return no satisfactory match (configurable threshold), or manually via **"Show All Sources"**. | Routed strictly to `peerpolisd`'s `publicClient` (`NoUpload: false`, reciprocal public swarm). |
+
+### 4.2. Three Supported External Plugin Mechanisms (All Implemented in Go)
+
+Users install and configure plugins in **Settings → Addons & Search Plugins** (zero hardcoded third-party tracker domains ship in the repository):
+
+1. **Stremio-Style HTTP JSON Addons (`http_addon.go`):**
+   * Installed via manifest URL (e.g., `https://example.org/addon/manifest.json`).
+   * Supports `GET <base_url>/stream/track/<id>.json` (`mbid:<recording_mbid>`, `isrc:<isrc>`, or URL-encoded `query:<artist> - <title>`), parsing returned `infoHash`, `magnet`, optional `fileIdx`, `codec`, `bitrateKbps`, `seeders`, and `sources`.
+2. **Torznab Indexer Connector (`torznab.go` — Jackett / Prowlarr Compatible):**
+   * Native Go `encoding/xml` client querying configured Torznab endpoints (`?t=music&artist=...&album=...&q=...`, category `3000` Audio / `3040` Lossless).
+3. **qBittorrent-Style Local Search Plugins (`subprocess_plugin.go`):**
+   * User-installed executables/scripts in `~/.local/share/peerpolis-music/plugins/<plugin_id>/` with a `plugin.json` manifest.
+   * Invoked via `exec.CommandContext` with strict timeout (default 10s), JSON query on `stdin`, and JSON array of `StreamCandidate` magnets/torrents on `stdout`.
+
+### 4.3. Smart Album-to-Track Matching (`track_matcher.go`)
+Because public music torrents usually package **complete albums or discographies**:
+1. If a candidate lacks a verified `fileIdx`, Go calls `peerpolisd` (`InspectExternalTorrent`) to retrieve the BEP 9 metainfo file list without downloading payload blocks.
+2. `TrackMatcher` scores every audio file (`.flac`, `.opus`, `.ogg`, `.mp3`, `.m4a`, `.wav`) in the torrent tree:
+   * Normalized string similarity (diacritic-stripped, punctuation-stripped) against `TrackMeta.Title` (+50 pts).
+   * Track number prefix match (`03`, `3.`, `1-03`) against `TrackMeta.TrackNumber` (+25 pts).
+   * Parent directory similarity against `TrackMeta.AlbumTitle` (+15 pts).
+   * Preferred audio codec tie-breaker (user preference: e.g., `FLAC > Opus > MP3`) (+10 pts).
+3. The selected `file_index` is passed to `peerpolisd` (`OpenExternalPublicStream`), which prioritizes Head/Tail + 2 MiB sequential read-ahead for that file on `publicClient` (`NoUpload: false`) and returns the loopback HTTP Range stream URL for `QMediaPlayer`.
+
+### 4.4. Ranking & Auto-Play Preferences
+* **Prefer PeerPolis Groups over External Swarms** (default: `true`).
+* **Quality Profile:** `Lossless First (FLAC)` | `Balanced (Opus/MP3 320k)` | `Fastest Start (Highest Seeds)`.
+* **Fallback Mode:** `Automatic` (silently resolve Tier 4 when Tiers 1–3 miss) | `Ask First` (open Sources Drawer before querying external plugins).
+
+---
+
+## 5. Required Core API Extension (`peerpolis` Repository)
+
+To keep **zero BitTorrent code** inside `peerpolis-music`, two minimal RPCs will be added to `../peerpolis/proto/peerpolis/v1/api.proto` (implemented strictly over `publicClient` with `NoUpload: false` and TTL-managed `stream_cache/`):
+
+```protobuf
+// Proposed extension in peerpolis/proto/peerpolis/v1/api.proto (Core Repo)
+rpc InspectExternalTorrent(InspectExternalTorrentRequest) returns (InspectExternalTorrentResponse);
+rpc OpenExternalPublicStream(OpenExternalPublicStreamRequest) returns (OpenExternalPublicStreamResponse);
+```
+
+* `InspectExternalTorrent`: Accepts `magnet_uri` (or `info_hash` + `trackers[]`) and `timeout_ms`; fetches BEP 9 metainfo on `publicClient` and returns `repeated ExternalTorrentFile { int32 file_index; string path; uint64 size_bytes; }`.
+* `OpenExternalPublicStream`: Accepts `magnet_uri` (or `info_hash` + `trackers[]`) and `file_index`; starts sequential Head/Tail streaming on `publicClient` (`NoUpload: false`) into `stream_cache/` and returns `stream_url` (`http://127.0.0.1:17420/stream/external/{info_hash_hex}/{file_index}`).
+
+*(Until synced into `../peerpolis`, Tiers 1–3 run live against existing RPCs and Tier 4 is unit-tested against Go interfaces/mocks and gracefully feature-gated.)*
+
+---
+
+## 6. Spotify-Grade UI/UX Specification (`ui/qml/`)
+
+### 6.1. Visual Design System (`ui/qml/theme/Theme.qml`)
+* **Theme:** Dark-first modern audio aesthetic (`#121212` canvas, `#181818` elevated cards, `#282828` hover/controls, crisp typography, customizable accent color + **dynamic ambient gradient** fed by Go's `AccentHex` artwork sampler).
+* **Responsive Layout:** Desktop 3-pane shell (Collapsible Left Sidebar + Scrollable Main Viewport with `<` `>` navigation history + Toggleable Right Drawer for Queue / Lyrics / Sources) + Persistent Bottom `PlayerBar`. Automatically adapts to bottom tab navigation + mini-player on Android/narrow screens.
+
+### 6.2. Complete View Inventory
+1. **Home (`HomeView.qml`):** Quick-access recent items grid, **New Releases from Subscribed PeerPolis Channels**, Recently Played, and Recommended / Trending shelf (ListenBrainz + local history).
+2. **Search (`SearchView.qml`):** Instant debounced search merging Metadata Providers + PeerPolis FTS5 Catalog; filter chips (`All`, `Tracks`, `Artists`, `Albums`, `Channels`, `Group Files`); Top Result hero card, Songs list with availability pills, and horizontal carousels.
+3. **Artist Page (`ArtistView.qml`):** Full-bleed banner with dynamic gradient, Play Top Tracks / Follow actions, Popular Tracks list, tabbed Discography (`Albums`, `Singles & EPs`, `Compilations`, `Appears On`), Bio, and Related Artists.
+4. **Album Page (`AlbumView.qml`):** High-res cover art, artist link, year, duration, label, Play/Shuffle/Save buttons, and numbered tracklist with Source Availability Pills and context menu (`Play Now`, `Add to Queue`, `Choose Stream Source...`, `Add to Playlist`).
+5. **Your Library (`LibraryView.qml`):** Liked Songs, Custom Playlists (create, rename, reorder, export M3U/JSON, sync across own devices via **Tier 0 `GROUP_TIER_SELF`** or publish to a Group/Channel), Saved Albums, Followed Artists.
+6. **Right Context Drawer:**
+   * `QueuePanel.qml`: Active queue with reorder/remove.
+   * `LyricsPanel.qml`: Auto-scrolling LRCLIB synced lyrics; clicking any line seeks `QMediaPlayer`.
+   * `SourcesPanel.qml`: Stremio-style stream picker displaying all candidates across Tiers 1–4 with visibility badge, codec/bitrate, seeders, and live swarm telemetry.
+7. **PeerPolis Social & Network Views:**
+   * `GroupsView.qml`: Trust circles (Tier 0/1/N/Public), Create/Invite/Join, **Collective Storage Pool donation slider** (`UpdateGroupPoolCap`), `ShareMounts`, `allow_public_swarm_bridge` lock indicators, contract & reciprocity metrics.
+   * `ChannelsView.qml`: Multi-author Push Channels, Subscribe & **Auto-Seed Supporter Mode** toggles, release timeline, Create Channel & Publish Release dialogs.
+8. **Addons & Settings (`AddonsView.qml` & `SettingsView.qml`):** Metadata provider toggles/API keys + cache stats; Stremio addon URLs, Torznab (Jackett/Prowlarr) indexers, local search plugins + live test button; daemon socket/TCP config, audio quality profile, fallback mode (`Auto` vs `Ask`), audio output device selector.
+
+---
+
+## 7. Repository Directory Structure
+
+```text
+peerpolis-music/
+├── SPEC.md
+├── AGENTS.md
+├── Makefile                          # proto, core-lib, build-ui, test-go, test-ui, check
+├── CMakeLists.txt                    # Minimal Qt6 + libmusiccore link (NO grpc++/Protobuf/SQLite C++)
+├── go.mod
+├── go.sum
+├── .gitignore
+├── scripts/
+│   └── sync-proto.sh                 # Mirrors core.proto & api.proto from ../peerpolis
+├── proto/
+│   └── peerpolis/v1/
+│       ├── core.proto                # Mirrored read-only from core repo
+│       └── api.proto                 # Mirrored read-only from core repo
+├── pkg/
+│   └── protocol/v1/                  # Generated Go Protobuf & gRPC stubs (never hand-edit)
+├── go/
+│   ├── capi/
+│   │   └── bridge.go                 # ONLY CGo file: //export MusicCoreStart/Call/Stop/Free
+│   └── internal/
+│       ├── config/                   # XDG paths & JSON app settings persistence
+│       ├── daemon/                   # Native Go gRPC client -> peerpolisd + WatchEvents pump
+│       ├── library/                  # modernc.org/sqlite (metadata cache, liked songs, playlists, history)
+│       ├── metadata/
+│       │   ├── types.go              # ArtistMeta, AlbumMeta, TrackMeta, LyricsData
+│       │   ├── ratelimit.go          # Per-host token bucket (1 req/s MusicBrainz)
+│       │   ├── artwork.go            # Disk image cache + dominant accent hex extractor
+│       │   ├── musicbrainz.go        # MusicBrainz API v2 + Cover Art Archive
+│       │   ├── listenbrainz.go       # Popular tracks, similar artists, discovery
+│       │   ├── lrclib.go             # Synced .lrc & plain lyrics
+│       │   ├── enrichers.go          # Optional TheAudioDB / Fanart.tv / Last.fm / Deezer
+│       │   └── aggregator.go         # Unified facade + PeerPolis local tag fallback
+│       ├── resolvers/
+│       │   ├── types.go              # StreamCandidate, ResolveOptions
+│       │   ├── track_matcher.go      # Multi-file album/discography scoring
+│       │   ├── http_addon.go         # Stremio-style HTTP JSON addons
+│       │   ├── torznab.go            # Jackett / Prowlarr Torznab XML connector
+│       │   ├── subprocess_plugin.go  # qBittorrent-style local JSON search plugins
+│       │   └── resolver.go           # 4-tier orchestrator & ranking engine
+│       └── app/
+│           └── router.go             # Dispatches JSON commands from C-ABI & emits push events
+└── ui/
+    ├── cpp/
+    │   ├── main.cpp                  # QGuiApplication, Wayland desktopFileName, QML engine
+    │   ├── core_bridge.h/.cpp        # Loads libmusiccore, async QThreadPool calls, Qt signals
+    │   ├── json_list_model.h/.cpp    # Thin QAbstractListModel fed by Go JSON arrays
+    │   └── audio_controller.h/.cpp   # QMediaPlayer, QAudioOutput, queue, shuffle/repeat, LRC sync
+    ├── qml/
+    │   ├── Main.qml
+    │   ├── theme/
+    │   │   └── Theme.qml
+    │   ├── components/
+    │   │   ├── Sidebar.qml
+    │   │   ├── TopBar.qml
+    │   │   ├── PlayerBar.qml
+    │   │   ├── TrackRow.qml
+    │   │   ├── MediaCard.qml
+    │   │   ├── VisibilityBadge.qml
+    │   │   ├── QueuePanel.qml
+    │   │   ├── LyricsPanel.qml
+    │   │   └── SourcesPanel.qml
+    │   └── views/
+    │       ├── HomeView.qml
+    │       ├── SearchView.qml
+    │       ├── ArtistView.qml
+    │       ├── AlbumView.qml
+    │       ├── LibraryView.qml
+    │       ├── GroupsView.qml
+    │       ├── ChannelsView.qml
+    │       ├── AddonsView.qml
+    │       └── SettingsView.qml
+    ├── resources/
+    │   └── icons/
+    └── tests/
+        ├── CMakeLists.txt
+        ├── test_bridge_smoke.cpp     # Verifies libmusiccore C-ABI ping + QML Main.qml offscreen load
+        └── test_audio_controller.cpp # Verifies queue, shuffle/repeat, and LRC cursor sync
+```
+
+---
+
+## 8. Implementation Roadmap (`peerpolis-music`)
+
+* **UI Milestone 0 — Go `c-shared` Bridge, Qt6/QML Shell & Build Pipeline:** Scaffold `go.mod`, `Makefile`, `pkg/protocol/v1` Go proto codegen, `go/capi/bridge.go` + `go/internal/app/router.go` (`core.ping`, `core.version`), minimal `CMakeLists.txt` linking `build/lib/libmusiccore.so` (with proper `BUILD_RPATH`), thin `CoreBridge`, Wayland-ready `Main.qml` + `Theme.qml` 3-pane Spotify shell, and passing Go + offscreen Qt tests.
+* **UI Milestone 1 — Go Metadata Aggregation Engine & Catalog Views (`Home`, `Search`, `Artist`, `Album`):** Implement `go/internal/library` (SQLite cache via `modernc.org/sqlite`), `go/internal/metadata` (rate limiter, MusicBrainz + CAA, ListenBrainz, LRCLIB, artwork/dominant-color cache, optional enrichers), and full QML browsing for Home, Search, Artist (with tabbed discography), and Album views. All Go parsers verified offline with fixture tests.
+* **UI Milestone 2 — Go `PeerPolisClient`, Library Store, Playback & Synced Lyrics:** Implement `go/internal/daemon` (Unix socket / loopback gRPC + `WatchEvents` event pump), Liked Songs/Playlists/History in SQLite, Tiers 1–3 resolution against `peerpolisd`, `AudioController` (`QMediaPlayer` + queue + shuffle/repeat + LRC sync), `PlayerBar`, `QueuePanel`, `LyricsPanel`, and `LibraryView`. Verify live FLAC playback and seeking from `peerpolisd`.
+* **UI Milestone 3 — External Stream Addons, Torznab & `TrackMatcher` (Stremio / qBittorrent Layer):** Implement `go/internal/resolvers` (`TrackMatcher`, `HttpAddonResolver`, `TorznabResolver`, `SubprocessPluginResolver`, 4-tier `StreamResolver`), `SourcesPanel`, and `AddonsView`. Wire Tier 4 playback through `peerpolisd`'s `InspectExternalTorrent` + `OpenExternalPublicStream` RPCs (enforcing public reciprocity).
+* **UI Milestone 4 — PeerPolis Social Layer (`GroupsView` & `ChannelsView`):** Complete Group management (create/join/invite, `allow_public_swarm_bridge` contract enforcement, per-group Collective Storage Pool donation slider, `ShareMounts`), Multi-Author Push Channels (subscribe + Auto-Seed Supporter Mode, publish release dialog), and Tier 0 playlist sync.
+* **UI Milestone 5 — Polish, Desktop Packaging & Android Build:** Keyboard shortcuts, MPRIS2 Linux media keys (KDE/Wayland lock-screen controls), Flatpak/AppImage packaging, and Android CMake + `arm64-v8a` `libmusiccore.so` (embedding `peerpolis/pkg/node`) + Foreground Service integration.

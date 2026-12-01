@@ -1,0 +1,527 @@
+syntax = "proto3";
+
+package peerpolis.v1;
+
+option go_package = "github.com/peerpolis/peerpolis/pkg/protocol/v1;pbv1";
+
+import "peerpolis/v1/core.proto";
+
+// DaemonService defines the local gRPC Control API exposed by peerpolisd.
+// Additional domain RPCs (shares, search, channels, contracts) will be
+// added incrementally in Milestones 2 through 5.
+service DaemonService {
+  rpc Ping(PingRequest) returns (PingResponse);
+  rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
+
+  // Milestone 1: Control Plane — Groups & Merkle-DAG Events
+  rpc CreateGroup(CreateGroupRequest) returns (CreateGroupResponse);
+  rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
+  rpc JoinGroup(JoinGroupRequest) returns (JoinGroupResponse);
+  rpc ListGroups(ListGroupsRequest) returns (ListGroupsResponse);
+  rpc ListGroupEvents(ListGroupEventsRequest) returns (ListGroupEventsResponse);
+  rpc PublishGroupEvent(PublishGroupEventRequest) returns (PublishGroupEventResponse);
+
+  // Milestone 2: Data Plane Bridge — Dual-Mode BitTorrent v2 Transfers
+  rpc AddShare(AddShareRequest) returns (AddShareResponse);
+  rpc ListShares(ListSharesRequest) returns (ListSharesResponse);
+  rpc DownloadContent(DownloadContentRequest) returns (DownloadContentResponse);
+  rpc GetSwarmStatus(GetSwarmStatusRequest) returns (GetSwarmStatusResponse);
+
+  // Milestone 3: Multi-Group Search (Pull) & Multi-Author Channels (Push)
+  rpc Search(SearchRequest) returns (SearchResponse);
+  rpc CreateChannel(CreateChannelRequest) returns (CreateChannelResponse);
+  rpc ListChannels(ListChannelsRequest) returns (ListChannelsResponse);
+  rpc PublishChannelRelease(PublishChannelReleaseRequest) returns (PublishChannelReleaseResponse);
+  rpc ListChannelReleases(ListChannelReleasesRequest) returns (ListChannelReleasesResponse);
+  rpc SetChannelSubscription(SetChannelSubscriptionRequest) returns (SetChannelSubscriptionResponse);
+
+  // Milestone 4: Collective Storage Pool, Proactive Seeding & Contract Engine
+  rpc SetGroupPoolCap(SetGroupPoolCapRequest) returns (SetGroupPoolCapResponse);
+  rpc GetContractStatus(GetContractStatusRequest) returns (GetContractStatusResponse);
+  rpc ListPoolLeases(ListPoolLeasesRequest) returns (ListPoolLeasesResponse);
+  rpc TriggerPoolAudit(TriggerPoolAuditRequest) returns (TriggerPoolAuditResponse);
+
+  // Milestone 5: Local gRPC API Consolidation & Live UI Event Streaming
+  rpc GetNodeStatus(GetNodeStatusRequest) returns (GetNodeStatusResponse);
+  rpc GetGroup(GetGroupRequest) returns (GetGroupResponse);
+  rpc ListGroupMembers(ListGroupMembersRequest) returns (ListGroupMembersResponse);
+  rpc RotateGroupKey(RotateGroupKeyRequest) returns (RotateGroupKeyResponse);
+  rpc UpdateGroupPoolCap(SetGroupPoolCapRequest) returns (SetGroupPoolCapResponse);
+  rpc AddShareMount(AddShareRequest) returns (AddShareResponse);
+  rpc ListShareMounts(ListSharesRequest) returns (ListSharesResponse);
+  rpc RemoveShareMount(RemoveShareMountRequest) returns (RemoveShareMountResponse);
+  rpc ListStorageLeases(ListPoolLeasesRequest) returns (ListPoolLeasesResponse);
+  rpc GetSwarmHealth(GetSwarmStatusRequest) returns (GetSwarmStatusResponse);
+  rpc GetPeerAccounting(GetPeerAccountingRequest) returns (GetPeerAccountingResponse);
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEvent);
+}
+
+message PingRequest {}
+
+message PingResponse {
+  string version = 1;
+  int64 uptime_seconds = 2;
+}
+
+message GetIdentityRequest {}
+
+message GetIdentityResponse {
+  string user_id = 1;
+  string node_peer_id = 2;
+  DeviceCertificate device_certificate = 3;
+  repeated string listen_addrs = 4;
+}
+
+message GroupInvite {
+  uint32 version = 1;
+  string group_id = 2;
+  string group_name = 3;
+  GroupTier tier = 4;
+  uint64 key_epoch = 5;
+  bytes group_secret = 6;
+  repeated string bootstrap_addrs = 7;
+  bytes inviter_user_pub_key = 8;
+  int64 issued_at = 9;
+  int64 expires_at = 10;
+  bytes inviter_signature = 11;
+}
+
+message GroupSummary {
+  string group_id = 1;
+  string name = 2;
+  GroupTier tier = 3;
+  uint64 key_epoch = 4;
+  uint64 local_pool_cap_bytes = 5;
+  uint32 member_count = 6;
+  uint32 event_count = 7;
+  uint32 active_peer_count = 8;
+  int64 created_at = 9;
+  bool allow_public_swarm_bridge = 10;
+  SwarmVisibility default_swarm_visibility = 11;
+}
+
+message GroupEventRecord {
+  GroupEvent event = 1;
+  string author_user_id = 2;
+  bool is_head = 3;
+}
+
+message CreateGroupRequest {
+  string name = 1;
+  GroupTier tier = 2;
+  uint64 local_pool_cap_bytes = 3;
+  bool allow_public_swarm_bridge = 4;
+  SwarmVisibility default_swarm_visibility = 5;
+}
+
+message CreateGroupResponse {
+  GroupSummary group = 1;
+}
+
+message CreateInviteRequest {
+  string group_id = 1;
+  int64 ttl_seconds = 2;
+}
+
+message CreateInviteResponse {
+  string invite_token = 1;
+  int64 expires_at = 2;
+}
+
+message JoinGroupRequest {
+  string invite_token = 1;
+  bool public_group = 2;               // Opt into canonical GROUP_TIER_PUBLIC without an invite token
+  repeated string bootstrap_addrs = 3; // Optional bootstrap / Ultrapeer multiaddrs for public group
+}
+
+message JoinGroupResponse {
+  GroupSummary group = 1;
+}
+
+message ListGroupsRequest {}
+
+message ListGroupsResponse {
+  repeated GroupSummary groups = 1;
+}
+
+message ListGroupEventsRequest {
+  string group_id = 1;
+  bool heads_only = 2;
+  uint32 limit = 3;
+}
+
+message ListGroupEventsResponse {
+  repeated GroupEventRecord events = 1;
+}
+
+message PublishGroupEventRequest {
+  string group_id = 1;
+  string event_type = 2;
+  bytes payload = 3;
+}
+
+message PublishGroupEventResponse {
+  GroupEvent event = 1;
+}
+
+// Milestone 2: Data Plane Bridge messages
+
+message ShareMountInfo {
+  string mount_id = 1;
+  string local_path = 2;
+  string group_id = 3;
+  bool request_proactive_seed = 4;
+  SwarmVisibility swarm_visibility = 5;
+  string info_hash_v2_hex = 6;
+  string info_hash_v1_hex = 7;
+  int64 last_indexed_at = 8;
+}
+
+message CatalogManifestSummary {
+  string manifest_id = 1;
+  string group_id = 2;
+  string owner_user_id = 3;
+  string info_hash_v2_hex = 4;
+  string info_hash_v1_hex = 5;
+  SwarmVisibility swarm_visibility = 6;
+  uint32 file_count = 7;
+  uint64 total_size_bytes = 8;
+  int64 created_at = 9;
+}
+
+message SwarmStatus {
+  string group_id = 1;
+  string info_hash_v2_hex = 2;
+  string info_hash_v1_hex = 3;
+  SwarmVisibility swarm_visibility = 4;
+  string client_plane = 5; // "private" or "public"
+  uint64 total_bytes = 6;
+  uint64 completed_bytes = 7;
+  uint32 active_peers = 8;
+  uint32 connected_seeders = 9;
+  bool is_seeding = 10;
+  bool complete = 11;
+  uint64 bytes_uploaded = 12;
+  uint64 bytes_downloaded = 13;
+}
+
+message AddShareRequest {
+  string group_id = 1;
+  string local_path = 2;
+  string title = 3;
+  SwarmVisibility swarm_visibility = 4;
+  repeated string public_trackers = 5;
+  bool generate_hybrid = 6;
+  bool request_proactive_seed = 7;
+}
+
+message AddShareResponse {
+  ShareMountInfo mount = 1;
+  ContentManifest manifest = 2;
+  GroupEvent event = 3;
+}
+
+message ListSharesRequest {
+  string group_id = 1;
+}
+
+message ListSharesResponse {
+  repeated ShareMountInfo mounts = 1;
+  repeated CatalogManifestSummary manifests = 2;
+}
+
+message DownloadContentRequest {
+  string group_id = 1;
+  string info_hash_v2_hex = 2;
+  string dest_dir = 3;
+  bool wait = 4;
+}
+
+message DownloadContentResponse {
+  SwarmStatus status = 1;
+}
+
+message GetSwarmStatusRequest {
+  string group_id = 1;
+  string info_hash_v2_hex = 2;
+}
+
+message GetSwarmStatusResponse {
+  SwarmStatus status = 1;
+}
+
+// Milestone 3: Multi-Group Search (Pull) & Multi-Author Channels (Push) messages
+
+message SearchRequest {
+  string query = 1;
+  repeated string group_ids = 2;
+  string mime_type_prefix = 3;
+  uint32 limit = 4;
+  uint32 offset = 5;
+}
+
+message SearchHit {
+  string group_id = 1;
+  string group_name = 2;
+  string manifest_id = 3;
+  string owner_user_id = 4;
+  string info_hash_v2_hex = 5;
+  string info_hash_v1_hex = 6;
+  SwarmVisibility swarm_visibility = 7;
+  string pieces_root_hex = 8;
+  string relative_path = 9;
+  string file_name = 10;
+  uint64 size_bytes = 11;
+  string mime_type = 12;
+  map<string, string> tags = 13;
+  int64 created_at = 14;
+  double rank = 15;
+  string stream_url = 16; // Local HTTP Range streaming URL (e.g. http://127.0.0.1:17420/stream/{group_id}/{pieces_root_hex})
+  bool remote = 17;       // True when returned via federated Ultrapeer search
+  string source_peer_id = 18; // Originating/responding peer ID for federated hits
+}
+
+message SearchResponse {
+  repeated SearchHit hits = 1;
+}
+
+message ChannelInfo {
+  Channel channel = 1;
+  bool subscribed = 2;
+  bool auto_seed = 3;
+  uint64 latest_sequence = 4;
+}
+
+message CreateChannelRequest {
+  string name = 1;
+  string description = 2;
+  repeated string bound_group_ids = 3;
+  repeated bytes maintainer_pub_keys = 4;
+}
+
+message CreateChannelResponse {
+  ChannelInfo channel = 1;
+}
+
+message ListChannelsRequest {
+  string group_id = 1;
+}
+
+message ListChannelsResponse {
+  repeated ChannelInfo channels = 1;
+}
+
+message PublishChannelReleaseRequest {
+  string channel_id = 1;
+  string local_path = 2;
+  string release_notes = 3;
+  bool request_proactive_seed = 4;
+  SwarmVisibility swarm_visibility = 5;
+}
+
+message PublishChannelReleaseResponse {
+  ChannelReleaseEvent release = 1;
+}
+
+message ChannelReleaseInfo {
+  ChannelReleaseEvent release = 1;
+  string group_id = 2;
+  int64 expires_at = 3;
+}
+
+message ListChannelReleasesRequest {
+  string channel_id = 1;
+  uint32 limit = 2;
+}
+
+message ListChannelReleasesResponse {
+  repeated ChannelReleaseInfo releases = 1;
+}
+
+message SetChannelSubscriptionRequest {
+  string channel_id = 1;
+  bool subscribed = 2;
+  bool auto_seed = 3;
+}
+
+message SetChannelSubscriptionResponse {
+  ChannelInfo channel = 1;
+}
+
+// Milestone 4: Collective Storage Pool & Contract Engine messages
+
+message SetGroupPoolCapRequest {
+  string group_id = 1;
+  uint64 local_pool_cap_bytes = 2;
+}
+
+message SetGroupPoolCapResponse {
+  GroupSummary group = 1;
+  uint64 reclaimed_bytes = 2;
+}
+
+message PeerAccountingInfo {
+  string group_id = 1;
+  string user_id = 2;
+  uint64 bytes_uploaded = 3;
+  uint64 bytes_downloaded = 4;
+  double gb_hours_seeded = 5;
+  uint32 missed_audits = 6;
+  bool credit_revoked = 7;
+  double effective_ratio = 8;
+  bool download_allowed = 9;
+  int64 updated_at = 10;
+}
+
+message GetContractStatusRequest {
+  string group_id = 1;
+}
+
+message GetContractStatusResponse {
+  string group_id = 1;
+  GroupContract contract = 2;
+  uint64 local_pool_cap_bytes = 3;
+  uint64 pool_used_bytes = 4;
+  uint32 lease_count = 5;
+  repeated PeerAccountingInfo peer_accounting = 6;
+}
+
+message StorageLeaseInfo {
+  string lease_id = 1;
+  string group_id = 2;
+  string info_hash_v2_hex = 3;
+  string pieces_root_hex = 4;
+  uint32 lease_type = 5;
+  uint64 size_bytes = 6;
+  string local_disk_path = 7;
+  int64 created_at = 8;
+  int64 expires_at = 9;
+  int64 last_served_at = 10;
+  string channel_id = 11;
+  uint64 serve_count = 12;
+}
+
+message ListPoolLeasesRequest {
+  string group_id = 1;
+  int32 lease_type = 2; // -1 for all types
+}
+
+message ListPoolLeasesResponse {
+  repeated StorageLeaseInfo leases = 1;
+  uint64 total_pool_bytes = 2;
+}
+
+message TriggerPoolAuditRequest {
+  string group_id = 1;
+}
+
+message TriggerPoolAuditResponse {
+  string group_id = 1;
+  uint32 challenges_sent = 2;
+  uint32 challenges_passed = 3;
+  uint32 challenges_failed = 4;
+  uint32 credits_revoked = 5;
+  uint32 leases_flagged = 6;
+}
+
+// Milestone 5: Consolidated Local gRPC API & Live Event Stream messages
+
+message GetNodeStatusRequest {}
+
+message GetNodeStatusResponse {
+  string version = 1;
+  int64 uptime_seconds = 2;
+  string user_id = 3;
+  string node_peer_id = 4;
+  string device_name = 5;
+  repeated string listen_addrs = 6;
+  string grpc_addr = 7;
+  string http_stream_base_url = 8;
+  string private_bt_addr = 9;
+  string public_bt_addr = 10;
+  uint32 group_count = 11;
+  uint32 active_private_swarms = 12;
+  uint32 active_public_swarms = 13;
+}
+
+message GetGroupRequest {
+  string group_id = 1;
+}
+
+message GetGroupResponse {
+  GroupSummary group = 1;
+  GroupContract contract = 2;
+}
+
+message GroupMemberInfo {
+  string user_id = 1;
+  bytes user_pub_key = 2;
+  string display_name = 3;
+  GroupRole role = 4;
+  bool contract_accepted = 5;
+  int64 joined_at = 6;
+  bool online = 7;
+}
+
+message ListGroupMembersRequest {
+  string group_id = 1;
+}
+
+message ListGroupMembersResponse {
+  repeated GroupMemberInfo members = 1;
+}
+
+message RotateGroupKeyRequest {
+  string group_id = 1;
+  string revoked_user_id = 2; // Optional member UserID to expel on rotation
+}
+
+message RotateGroupKeyResponse {
+  string group_id = 1;
+  uint64 new_key_epoch = 2;
+  uint32 recipients_sealed = 3;
+}
+
+message RemoveShareMountRequest {
+  string group_id = 1;
+  string mount_id = 2;    // Either mount_id or local_path must be set
+  string local_path = 3;
+  bool revoke_manifest = 4;
+}
+
+message RemoveShareMountResponse {
+  ShareMountInfo removed_mount = 1;
+  bool manifest_revoked = 2;
+}
+
+message GetPeerAccountingRequest {
+  string group_id = 1;
+  string user_id = 2; // Optional: filter to a single user_id
+}
+
+message GetPeerAccountingResponse {
+  repeated PeerAccountingInfo records = 1;
+}
+
+enum WatchEventKind {
+  WATCH_EVENT_KIND_UNSPECIFIED = 0;
+  WATCH_EVENT_KIND_GROUP_EVENT = 1;
+  WATCH_EVENT_KIND_CHANNEL_RELEASE = 2;
+  WATCH_EVENT_KIND_SWARM_PROGRESS = 3;
+}
+
+message WatchEventsRequest {
+  repeated string group_ids = 1;      // Empty = watch all joined groups
+  bool include_swarm_progress = 2;    // Emit periodic/state-change swarm telemetry
+  uint32 swarm_poll_interval_ms = 3;  // Optional polling cadence when include_swarm_progress=true (default 1000ms)
+}
+
+message WatchEvent {
+  WatchEventKind kind = 1;
+  string group_id = 2;
+  int64 timestamp = 3;
+  GroupEventRecord group_event = 4;
+  ChannelReleaseInfo channel_release = 5;
+  SwarmStatus swarm_status = 6;
+  repeated string stream_urls = 7; // Ready-to-use local stream URLs for new releases/manifests
+}

@@ -1,0 +1,9 @@
+build/
+build-*/
+CMakeUserPresets.json
+.cache/
+.clangd/
+compile_commands.json
+*.user
+*.autosave
+.DS_Store
