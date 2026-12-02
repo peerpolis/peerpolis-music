@@ -14,7 +14,10 @@ message DeviceCertificate {
   string device_name = 3;
   int64 issued_at = 4;          // Unix timestamp (seconds)
   int64 expires_at = 5;         // 0 = no expiration
-  bytes user_signature = 6;     // Signature by user_pub_key over fields 1-5
+  bytes user_signature = 6;     // Signature by user_pub_key over fields 1-5 (and additive fields when set)
+  // Milestone 7: multi-device identity attribution (additive, preserves fields 1-6)
+  string device_id = 7;         // Canonical device_id = DeriveNodeID(node_pub_key)
+  bytes device_pub_key = 8;     // Optional delegated Ed25519 signing key (defaults to node_pub_key when empty)
 }
 
 // ==========================================
@@ -163,16 +166,21 @@ message ChannelReleaseEvent {
 // ==========================================
 
 message GroupEvent {
-  string event_id = 1;          // SHA-256 of fields 2-8
+  string event_id = 1;          // SHA-256 of canonical fields (excluding event_id, signature, device_signature)
   string group_id = 2;
   uint64 key_epoch = 3;
   repeated string parent_event_ids = 4; // Causal DAG links (CRDT-compatible)
   bytes author_user_key = 5;
   int64 timestamp = 6;
   string event_type = 7;        // "CONTRACT_UPDATE", "MANIFEST_PUBLISH", "MANIFEST_REVOKE",
-                                // "CHANNEL_UPSERT", "CHANNEL_RELEASE", "MEMBER_UPDATE"
+                                // "CHANNEL_UPSERT", "CHANNEL_RELEASE", "MEMBER_UPDATE",
+                                // "DEVICE_REVOKE", "KEY_ROTATION"
   bytes payload = 8;            // Serialized Protobuf corresponding to event_type
   bytes signature = 9;
+  // Milestone 7: multi-device attribution & delegated signing (additive, preserves fields 1-9)
+  string author_device_id = 10;
+  bytes device_signature = 11;
+  DeviceCertificate author_device_cert = 12;
 }
 
 // ==========================================
@@ -244,4 +252,219 @@ message UltrapeerSearchResponse {
   repeated ContentManifest manifests = 3; // Signed ContentManifest stubs
   string responder_peer_id = 4;
   repeated string source_peer_ids = 5;    // Optional source PeerID parallel to manifests
+}
+
+// ==========================================
+// 8. MULTI-DEVICE PAIRING, REVOCATION & KEY RECOVERY (Milestone 7)
+// ==========================================
+
+enum DeviceStatus {
+  DEVICE_STATUS_UNSPECIFIED = 0;
+  DEVICE_STATUS_ACTIVE = 1;
+  DEVICE_STATUS_REVOKED = 2;
+}
+
+message DeviceRecord {
+  string device_id = 1;
+  string user_id = 2;
+  string device_name = 3;
+  bytes node_pub_key = 4;       // Ed25519 32 bytes (libp2p PeerID key)
+  bytes device_pub_key = 5;     // Ed25519 32 bytes (delegated device signing key)
+  DeviceStatus status = 6;
+  int64 issued_at = 7;
+  int64 expires_at = 8;
+  int64 revoked_at = 9;
+  DeviceCertificate certificate = 10;
+}
+
+message DeviceRevocationEvent {
+  string revocation_id = 1;         // SHA-256 of canonical fields 2-8
+  bytes user_pub_key = 2;           // Ed25519 32 bytes (root user identity)
+  string revoked_device_id = 3;     // Canonical device_id being revoked
+  bytes revoked_node_pub_key = 4;   // Ed25519 32 bytes (libp2p PeerID key of revoked device)
+  bytes revoked_device_pub_key = 5; // Ed25519 32 bytes (delegated signing key of revoked device)
+  string reason = 6;
+  int64 revoked_at = 7;             // Unix timestamp (seconds)
+  bytes signer_pub_key = 8;         // Root user_pub_key (or authorized device key)
+  bytes signature = 9;              // Ed25519 signature over fields 1-8
+}
+
+message KeyRotationRecipient {
+  string recipient_id = 1;          // UserID or DeviceID
+  bytes ephemeral_pub_key = 2;      // Ephemeral X25519 public key (32 bytes)
+  bytes nonce = 3;                  // 24-byte XChaCha20-Poly1305 nonce
+  bytes ciphertext = 4;             // Encrypted new GroupSecret (32 + 16 bytes)
+}
+
+message GroupKeyRotationPayload {
+  string group_id = 1;
+  uint64 new_key_epoch = 2;
+  string revoked_user_id = 3;
+  string revoked_device_id = 4;
+  repeated KeyRotationRecipient recipients = 5;
+}
+
+message PairingHello {
+  uint32 version = 1;
+  string session_id = 2;
+  bytes session_token = 3;
+  bytes ephemeral_x25519_pub = 4;   // 32-byte X25519 ephemeral public key
+  bytes node_pub_key = 5;           // 32-byte Ed25519 libp2p NodePubKey
+  bytes user_pub_key = 6;           // 32-byte Ed25519 root UserPubKey (set by Host response)
+  string device_name = 7;
+  int64 expires_at = 8;
+  bool is_host_response = 9;
+}
+
+message PairingConfirm {
+  string session_id = 1;
+  bool accepted = 2;
+  string reason = 3;
+  bytes confirm_mac = 4;            // HMAC-SHA256(confirm_mac_key, role)
+}
+
+message PairingBundlePayload {
+  DeviceCertificate device_certificate = 1;
+  bytes device_key_seed = 2;        // 32-byte Ed25519 delegated device signing seed
+  string self_group_id = 3;         // Tier 0 Self-Group ID
+  bytes self_group_secret = 4;      // 32-byte Tier 0 GroupSecret
+  repeated string host_addrs = 5;   // Host libp2p multiaddrs for Tier 0 bootstrap
+}
+
+message PairingBundle {
+  string session_id = 1;
+  bytes nonce = 2;                  // 24-byte XChaCha20-Poly1305 nonce
+  bytes ciphertext = 3;             // AEAD-encrypted deterministic PairingBundlePayload
+}
+
+message SocialRecoveryShare {
+  uint32 version = 1;
+  string recovery_id = 2;
+  string owner_user_id = 3;
+  bytes owner_pub_key = 4;          // Ed25519 32 bytes
+  string custodian_user_id = 5;
+  bytes custodian_pub_key = 6;      // Ed25519 32 bytes
+  uint32 share_index = 7;           // 1..255 (GF(256) x-coordinate)
+  uint32 threshold = 8;             // M
+  uint32 total_shares = 9;          // N
+  bytes ephemeral_x25519_pub = 10;  // 32-byte X25519 ephemeral public key
+  bytes nonce = 11;                 // 24-byte XChaCha20-Poly1305 nonce
+  bytes encrypted_share = 12;       // AEAD ciphertext encrypting 48-byte GF(256) share (32B secret + 16B tag)
+  int64 created_at = 13;
+  bytes auth_commitment = 14;       // Optional SHA-256(recovery_passphrase) gating remote release
+  bytes owner_signature = 15;       // Ed25519 signature by owner_pub_key over fields 1-14
+}
+
+message SocialRecoveryFetchRequest {
+  string owner_user_id = 1;
+  string recovery_id = 2;                   // Optional; empty selects latest share for owner_user_id
+  bytes requester_ephemeral_x25519_pub = 3; // 32-byte X25519 pubkey for re-encrypted share response
+  bytes auth_proof = 4;                     // Optional passphrase verified against auth_commitment
+}
+
+message SocialRecoveryFetchResponse {
+  bool accepted = 1;
+  string error = 2;
+  uint32 version = 3;
+  string recovery_id = 4;
+  string owner_user_id = 5;
+  string custodian_user_id = 6;
+  uint32 share_index = 7;
+  uint32 threshold = 8;
+  uint32 total_shares = 9;
+  bytes ephemeral_x25519_pub = 10;  // Custodian ephemeral X25519 pubkey
+  bytes nonce = 11;                 // 24-byte XChaCha20-Poly1305 nonce
+  bytes reencrypted_share = 12;     // Share re-encrypted to requester_ephemeral_x25519_pub
+  bytes custodian_pub_key = 13;     // Ed25519 32 bytes
+  bytes custodian_signature = 14;   // Ed25519 signature by custodian_pub_key over fields 1-13
+}
+
+// ==========================================
+// 9. EPHEMERAL GROUP SESSIONS / LISTENING PARTIES (Milestone 9)
+// ==========================================
+
+message SessionTrackRef {
+  string group_id = 1;
+  string manifest_id = 2;
+  bytes pieces_root = 3;            // BEP 52 SHA-256 Merkle root (32 bytes)
+  string title = 4;
+  string artist = 5;
+  string album = 6;
+  int64 duration_ms = 7;
+  string recording_mbid = 8;
+  string added_by_user_id = 9;
+}
+
+message SessionParticipant {
+  string user_id = 1;
+  string peer_id = 2;               // libp2p PeerID string
+  string device_id = 3;             // Canonical device_id = DeriveNodeID(node_pub_key)
+  string display_name = 4;
+  int64 last_seen_ms = 5;           // Unix epoch milliseconds
+}
+
+message SessionState {
+  string session_id = 1;
+  string group_id = 2;
+  string host_peer_id = 3;
+  uint64 version = 4;
+  int64 updated_at_ms = 5;
+  bool is_playing = 6;
+  int64 reference_wall_ms = 7;      // Wall-clock reference timestamp (ms) for drift calculation
+  int64 reference_pos_ms = 8;       // Playback offset (ms) at reference_wall_ms
+  SessionTrackRef active_track = 9;
+  repeated SessionTrackRef queue = 10;
+  repeated SessionParticipant participants = 11;
+  string last_writer_peer_id = 12;  // Deterministic LWW tie-breaker on equal (version, updated_at_ms)
+}
+
+enum SessionCommandType {
+  SESSION_COMMAND_TYPE_UNSPECIFIED = 0;
+  SESSION_COMMAND_TYPE_PLAY = 1;
+  SESSION_COMMAND_TYPE_PAUSE = 2;
+  SESSION_COMMAND_TYPE_SEEK = 3;
+  SESSION_COMMAND_TYPE_SET_TRACK = 4;
+  SESSION_COMMAND_TYPE_QUEUE_ADD = 5;
+  SESSION_COMMAND_TYPE_QUEUE_REMOVE = 6;
+  SESSION_COMMAND_TYPE_QUEUE_REORDER = 7;
+  SESSION_COMMAND_TYPE_QUEUE_NEXT = 8;
+  SESSION_COMMAND_TYPE_REACTION = 9;
+  SESSION_COMMAND_TYPE_TRANSFER_HOST = 10;
+}
+
+message SessionCommand {
+  SessionCommandType type = 1;
+  int64 position_ms = 2;            // PLAY / PAUSE / SEEK playback position in milliseconds
+  SessionTrackRef track = 3;        // SET_TRACK / QUEUE_ADD track reference
+  uint32 queue_index = 4;           // QUEUE_REMOVE / QUEUE_REORDER source index
+  uint32 target_index = 5;          // QUEUE_REORDER destination index
+  string reaction_emoji = 6;        // REACTION emoji/code
+  string reaction_text = 7;         // Optional short ephemeral reaction message
+  string target_host_peer_id = 8;   // TRANSFER_HOST target active peer_id
+  int64 issued_at_ms = 9;           // Sender wall-clock timestamp (ms)
+}
+
+enum SessionFrameKind {
+  SESSION_FRAME_KIND_UNSPECIFIED = 0;
+  SESSION_FRAME_KIND_STATE_SYNC = 1;
+  SESSION_FRAME_KIND_COMMAND = 2;
+  SESSION_FRAME_KIND_HEARTBEAT = 3;
+  SESSION_FRAME_KIND_LEAVE = 4;
+}
+
+message SessionEnvelope {
+  string group_id = 1;
+  string session_id = 2;
+  uint64 key_epoch = 3;
+  SessionFrameKind kind = 4;
+  string sender_user_id = 5;
+  string sender_peer_id = 6;
+  string sender_device_id = 7;
+  bytes sender_user_pub_key = 8;    // Ed25519 32 bytes (root user identity)
+  DeviceCertificate sender_device_cert = 9; // Root-signed cert binding node/device key -> user_pub_key
+  int64 sent_at_ms = 10;
+  SessionState state = 11;
+  SessionCommand command = 12;
+  SessionParticipant participant = 13;
+  bytes signature = 14;             // Ed25519 signature by EffectiveDevicePubKey(sender_device_cert)
 }

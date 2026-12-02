@@ -19,42 +19,63 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	DaemonService_Ping_FullMethodName                     = "/peerpolis.v1.DaemonService/Ping"
-	DaemonService_GetIdentity_FullMethodName              = "/peerpolis.v1.DaemonService/GetIdentity"
-	DaemonService_CreateGroup_FullMethodName              = "/peerpolis.v1.DaemonService/CreateGroup"
-	DaemonService_CreateInvite_FullMethodName             = "/peerpolis.v1.DaemonService/CreateInvite"
-	DaemonService_JoinGroup_FullMethodName                = "/peerpolis.v1.DaemonService/JoinGroup"
-	DaemonService_ListGroups_FullMethodName               = "/peerpolis.v1.DaemonService/ListGroups"
-	DaemonService_ListGroupEvents_FullMethodName          = "/peerpolis.v1.DaemonService/ListGroupEvents"
-	DaemonService_PublishGroupEvent_FullMethodName        = "/peerpolis.v1.DaemonService/PublishGroupEvent"
-	DaemonService_AddShare_FullMethodName                 = "/peerpolis.v1.DaemonService/AddShare"
-	DaemonService_ListShares_FullMethodName               = "/peerpolis.v1.DaemonService/ListShares"
-	DaemonService_DownloadContent_FullMethodName          = "/peerpolis.v1.DaemonService/DownloadContent"
-	DaemonService_GetSwarmStatus_FullMethodName           = "/peerpolis.v1.DaemonService/GetSwarmStatus"
-	DaemonService_Search_FullMethodName                   = "/peerpolis.v1.DaemonService/Search"
-	DaemonService_CreateChannel_FullMethodName            = "/peerpolis.v1.DaemonService/CreateChannel"
-	DaemonService_ListChannels_FullMethodName             = "/peerpolis.v1.DaemonService/ListChannels"
-	DaemonService_PublishChannelRelease_FullMethodName    = "/peerpolis.v1.DaemonService/PublishChannelRelease"
-	DaemonService_ListChannelReleases_FullMethodName      = "/peerpolis.v1.DaemonService/ListChannelReleases"
-	DaemonService_SetChannelSubscription_FullMethodName   = "/peerpolis.v1.DaemonService/SetChannelSubscription"
-	DaemonService_SetGroupPoolCap_FullMethodName          = "/peerpolis.v1.DaemonService/SetGroupPoolCap"
-	DaemonService_GetContractStatus_FullMethodName        = "/peerpolis.v1.DaemonService/GetContractStatus"
-	DaemonService_ListPoolLeases_FullMethodName           = "/peerpolis.v1.DaemonService/ListPoolLeases"
-	DaemonService_TriggerPoolAudit_FullMethodName         = "/peerpolis.v1.DaemonService/TriggerPoolAudit"
-	DaemonService_GetNodeStatus_FullMethodName            = "/peerpolis.v1.DaemonService/GetNodeStatus"
-	DaemonService_GetGroup_FullMethodName                 = "/peerpolis.v1.DaemonService/GetGroup"
-	DaemonService_ListGroupMembers_FullMethodName         = "/peerpolis.v1.DaemonService/ListGroupMembers"
-	DaemonService_RotateGroupKey_FullMethodName           = "/peerpolis.v1.DaemonService/RotateGroupKey"
-	DaemonService_UpdateGroupPoolCap_FullMethodName       = "/peerpolis.v1.DaemonService/UpdateGroupPoolCap"
-	DaemonService_AddShareMount_FullMethodName            = "/peerpolis.v1.DaemonService/AddShareMount"
-	DaemonService_ListShareMounts_FullMethodName          = "/peerpolis.v1.DaemonService/ListShareMounts"
-	DaemonService_RemoveShareMount_FullMethodName         = "/peerpolis.v1.DaemonService/RemoveShareMount"
-	DaemonService_ListStorageLeases_FullMethodName        = "/peerpolis.v1.DaemonService/ListStorageLeases"
-	DaemonService_GetSwarmHealth_FullMethodName           = "/peerpolis.v1.DaemonService/GetSwarmHealth"
-	DaemonService_GetPeerAccounting_FullMethodName        = "/peerpolis.v1.DaemonService/GetPeerAccounting"
-	DaemonService_WatchEvents_FullMethodName              = "/peerpolis.v1.DaemonService/WatchEvents"
-	DaemonService_InspectExternalTorrent_FullMethodName   = "/peerpolis.v1.DaemonService/InspectExternalTorrent"
-	DaemonService_OpenExternalPublicStream_FullMethodName = "/peerpolis.v1.DaemonService/OpenExternalPublicStream"
+	DaemonService_Ping_FullMethodName                       = "/peerpolis.v1.DaemonService/Ping"
+	DaemonService_GetIdentity_FullMethodName                = "/peerpolis.v1.DaemonService/GetIdentity"
+	DaemonService_CreateGroup_FullMethodName                = "/peerpolis.v1.DaemonService/CreateGroup"
+	DaemonService_CreateInvite_FullMethodName               = "/peerpolis.v1.DaemonService/CreateInvite"
+	DaemonService_JoinGroup_FullMethodName                  = "/peerpolis.v1.DaemonService/JoinGroup"
+	DaemonService_ListGroups_FullMethodName                 = "/peerpolis.v1.DaemonService/ListGroups"
+	DaemonService_ListGroupEvents_FullMethodName            = "/peerpolis.v1.DaemonService/ListGroupEvents"
+	DaemonService_PublishGroupEvent_FullMethodName          = "/peerpolis.v1.DaemonService/PublishGroupEvent"
+	DaemonService_AddShare_FullMethodName                   = "/peerpolis.v1.DaemonService/AddShare"
+	DaemonService_ListShares_FullMethodName                 = "/peerpolis.v1.DaemonService/ListShares"
+	DaemonService_DownloadContent_FullMethodName            = "/peerpolis.v1.DaemonService/DownloadContent"
+	DaemonService_GetSwarmStatus_FullMethodName             = "/peerpolis.v1.DaemonService/GetSwarmStatus"
+	DaemonService_Search_FullMethodName                     = "/peerpolis.v1.DaemonService/Search"
+	DaemonService_CreateChannel_FullMethodName              = "/peerpolis.v1.DaemonService/CreateChannel"
+	DaemonService_ListChannels_FullMethodName               = "/peerpolis.v1.DaemonService/ListChannels"
+	DaemonService_PublishChannelRelease_FullMethodName      = "/peerpolis.v1.DaemonService/PublishChannelRelease"
+	DaemonService_ListChannelReleases_FullMethodName        = "/peerpolis.v1.DaemonService/ListChannelReleases"
+	DaemonService_SetChannelSubscription_FullMethodName     = "/peerpolis.v1.DaemonService/SetChannelSubscription"
+	DaemonService_SetGroupPoolCap_FullMethodName            = "/peerpolis.v1.DaemonService/SetGroupPoolCap"
+	DaemonService_GetContractStatus_FullMethodName          = "/peerpolis.v1.DaemonService/GetContractStatus"
+	DaemonService_ListPoolLeases_FullMethodName             = "/peerpolis.v1.DaemonService/ListPoolLeases"
+	DaemonService_TriggerPoolAudit_FullMethodName           = "/peerpolis.v1.DaemonService/TriggerPoolAudit"
+	DaemonService_GetNodeStatus_FullMethodName              = "/peerpolis.v1.DaemonService/GetNodeStatus"
+	DaemonService_GetGroup_FullMethodName                   = "/peerpolis.v1.DaemonService/GetGroup"
+	DaemonService_ListGroupMembers_FullMethodName           = "/peerpolis.v1.DaemonService/ListGroupMembers"
+	DaemonService_RotateGroupKey_FullMethodName             = "/peerpolis.v1.DaemonService/RotateGroupKey"
+	DaemonService_UpdateGroupPoolCap_FullMethodName         = "/peerpolis.v1.DaemonService/UpdateGroupPoolCap"
+	DaemonService_AddShareMount_FullMethodName              = "/peerpolis.v1.DaemonService/AddShareMount"
+	DaemonService_ListShareMounts_FullMethodName            = "/peerpolis.v1.DaemonService/ListShareMounts"
+	DaemonService_RemoveShareMount_FullMethodName           = "/peerpolis.v1.DaemonService/RemoveShareMount"
+	DaemonService_ListStorageLeases_FullMethodName          = "/peerpolis.v1.DaemonService/ListStorageLeases"
+	DaemonService_GetSwarmHealth_FullMethodName             = "/peerpolis.v1.DaemonService/GetSwarmHealth"
+	DaemonService_GetPeerAccounting_FullMethodName          = "/peerpolis.v1.DaemonService/GetPeerAccounting"
+	DaemonService_WatchEvents_FullMethodName                = "/peerpolis.v1.DaemonService/WatchEvents"
+	DaemonService_InspectExternalTorrent_FullMethodName     = "/peerpolis.v1.DaemonService/InspectExternalTorrent"
+	DaemonService_OpenExternalPublicStream_FullMethodName   = "/peerpolis.v1.DaemonService/OpenExternalPublicStream"
+	DaemonService_CreatePairingSession_FullMethodName       = "/peerpolis.v1.DaemonService/CreatePairingSession"
+	DaemonService_JoinPairingSession_FullMethodName         = "/peerpolis.v1.DaemonService/JoinPairingSession"
+	DaemonService_ConfirmPairingSAS_FullMethodName          = "/peerpolis.v1.DaemonService/ConfirmPairingSAS"
+	DaemonService_GetPairingSession_FullMethodName          = "/peerpolis.v1.DaemonService/GetPairingSession"
+	DaemonService_ListDevices_FullMethodName                = "/peerpolis.v1.DaemonService/ListDevices"
+	DaemonService_RevokeDevice_FullMethodName               = "/peerpolis.v1.DaemonService/RevokeDevice"
+	DaemonService_ExportMnemonic_FullMethodName             = "/peerpolis.v1.DaemonService/ExportMnemonic"
+	DaemonService_RecoverFromMnemonic_FullMethodName        = "/peerpolis.v1.DaemonService/RecoverFromMnemonic"
+	DaemonService_CreateSocialRecoveryShares_FullMethodName = "/peerpolis.v1.DaemonService/CreateSocialRecoveryShares"
+	DaemonService_RecoverFromSocialShares_FullMethodName    = "/peerpolis.v1.DaemonService/RecoverFromSocialShares"
+	DaemonService_GetBandwidthPolicy_FullMethodName         = "/peerpolis.v1.DaemonService/GetBandwidthPolicy"
+	DaemonService_SetBandwidthPolicy_FullMethodName         = "/peerpolis.v1.DaemonService/SetBandwidthPolicy"
+	DaemonService_GetDiagnostics_FullMethodName             = "/peerpolis.v1.DaemonService/GetDiagnostics"
+	DaemonService_RunStorageGC_FullMethodName               = "/peerpolis.v1.DaemonService/RunStorageGC"
+	DaemonService_RunIntegrityAudit_FullMethodName          = "/peerpolis.v1.DaemonService/RunIntegrityAudit"
+	DaemonService_JoinGroupSession_FullMethodName           = "/peerpolis.v1.DaemonService/JoinGroupSession"
+	DaemonService_LeaveGroupSession_FullMethodName          = "/peerpolis.v1.DaemonService/LeaveGroupSession"
+	DaemonService_SendSessionCommand_FullMethodName         = "/peerpolis.v1.DaemonService/SendSessionCommand"
+	DaemonService_GetGroupSession_FullMethodName            = "/peerpolis.v1.DaemonService/GetGroupSession"
+	DaemonService_WatchGroupSession_FullMethodName          = "/peerpolis.v1.DaemonService/WatchGroupSession"
+	DaemonService_GetStremioBridgeInfo_FullMethodName       = "/peerpolis.v1.DaemonService/GetStremioBridgeInfo"
 )
 
 // DaemonServiceClient is the client API for DaemonService service.
@@ -107,6 +128,30 @@ type DaemonServiceClient interface {
 	// External Public Swarms (Tier 4 resolvers — strictly publicClient, NoUpload=false)
 	InspectExternalTorrent(ctx context.Context, in *InspectExternalTorrentRequest, opts ...grpc.CallOption) (*InspectExternalTorrentResponse, error)
 	OpenExternalPublicStream(ctx context.Context, in *OpenExternalPublicStreamRequest, opts ...grpc.CallOption) (*OpenExternalPublicStreamResponse, error)
+	// Milestone 7: Multi-Device Identity, Pairing (QR/SAS) & Key Recovery
+	CreatePairingSession(ctx context.Context, in *CreatePairingSessionRequest, opts ...grpc.CallOption) (*CreatePairingSessionResponse, error)
+	JoinPairingSession(ctx context.Context, in *JoinPairingSessionRequest, opts ...grpc.CallOption) (*JoinPairingSessionResponse, error)
+	ConfirmPairingSAS(ctx context.Context, in *ConfirmPairingSASRequest, opts ...grpc.CallOption) (*ConfirmPairingSASResponse, error)
+	GetPairingSession(ctx context.Context, in *GetPairingSessionRequest, opts ...grpc.CallOption) (*GetPairingSessionResponse, error)
+	ListDevices(ctx context.Context, in *ListDevicesRequest, opts ...grpc.CallOption) (*ListDevicesResponse, error)
+	RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error)
+	ExportMnemonic(ctx context.Context, in *ExportMnemonicRequest, opts ...grpc.CallOption) (*ExportMnemonicResponse, error)
+	RecoverFromMnemonic(ctx context.Context, in *RecoverFromMnemonicRequest, opts ...grpc.CallOption) (*RecoverFromMnemonicResponse, error)
+	CreateSocialRecoveryShares(ctx context.Context, in *CreateSocialRecoverySharesRequest, opts ...grpc.CallOption) (*CreateSocialRecoverySharesResponse, error)
+	RecoverFromSocialShares(ctx context.Context, in *RecoverFromSocialSharesRequest, opts ...grpc.CallOption) (*RecoverFromSocialSharesResponse, error)
+	// Milestone 8: Production NAT Traversal, Bandwidth Governance, Storage Hygiene & Diagnostics
+	GetBandwidthPolicy(ctx context.Context, in *GetBandwidthPolicyRequest, opts ...grpc.CallOption) (*GetBandwidthPolicyResponse, error)
+	SetBandwidthPolicy(ctx context.Context, in *SetBandwidthPolicyRequest, opts ...grpc.CallOption) (*SetBandwidthPolicyResponse, error)
+	GetDiagnostics(ctx context.Context, in *GetDiagnosticsRequest, opts ...grpc.CallOption) (*GetDiagnosticsResponse, error)
+	RunStorageGC(ctx context.Context, in *RunStorageGCRequest, opts ...grpc.CallOption) (*RunStorageGCResponse, error)
+	RunIntegrityAudit(ctx context.Context, in *RunIntegrityAuditRequest, opts ...grpc.CallOption) (*RunIntegrityAuditResponse, error)
+	// Milestone 9: Ephemeral Group Sessions (Listening Parties) & Local Stremio Addon Bridge
+	JoinGroupSession(ctx context.Context, in *JoinGroupSessionRequest, opts ...grpc.CallOption) (*JoinGroupSessionResponse, error)
+	LeaveGroupSession(ctx context.Context, in *LeaveGroupSessionRequest, opts ...grpc.CallOption) (*LeaveGroupSessionResponse, error)
+	SendSessionCommand(ctx context.Context, in *SendSessionCommandRequest, opts ...grpc.CallOption) (*SendSessionCommandResponse, error)
+	GetGroupSession(ctx context.Context, in *GetGroupSessionRequest, opts ...grpc.CallOption) (*GetGroupSessionResponse, error)
+	WatchGroupSession(ctx context.Context, in *WatchGroupSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchGroupSessionEvent], error)
+	GetStremioBridgeInfo(ctx context.Context, in *GetStremioBridgeInfoRequest, opts ...grpc.CallOption) (*GetStremioBridgeInfoResponse, error)
 }
 
 type daemonServiceClient struct {
@@ -486,6 +531,225 @@ func (c *daemonServiceClient) OpenExternalPublicStream(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *daemonServiceClient) CreatePairingSession(ctx context.Context, in *CreatePairingSessionRequest, opts ...grpc.CallOption) (*CreatePairingSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreatePairingSessionResponse)
+	err := c.cc.Invoke(ctx, DaemonService_CreatePairingSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) JoinPairingSession(ctx context.Context, in *JoinPairingSessionRequest, opts ...grpc.CallOption) (*JoinPairingSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JoinPairingSessionResponse)
+	err := c.cc.Invoke(ctx, DaemonService_JoinPairingSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) ConfirmPairingSAS(ctx context.Context, in *ConfirmPairingSASRequest, opts ...grpc.CallOption) (*ConfirmPairingSASResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ConfirmPairingSASResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ConfirmPairingSAS_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) GetPairingSession(ctx context.Context, in *GetPairingSessionRequest, opts ...grpc.CallOption) (*GetPairingSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetPairingSessionResponse)
+	err := c.cc.Invoke(ctx, DaemonService_GetPairingSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) ListDevices(ctx context.Context, in *ListDevicesRequest, opts ...grpc.CallOption) (*ListDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListDevicesResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ListDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeDeviceResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RevokeDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) ExportMnemonic(ctx context.Context, in *ExportMnemonicRequest, opts ...grpc.CallOption) (*ExportMnemonicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExportMnemonicResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ExportMnemonic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RecoverFromMnemonic(ctx context.Context, in *RecoverFromMnemonicRequest, opts ...grpc.CallOption) (*RecoverFromMnemonicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecoverFromMnemonicResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RecoverFromMnemonic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) CreateSocialRecoveryShares(ctx context.Context, in *CreateSocialRecoverySharesRequest, opts ...grpc.CallOption) (*CreateSocialRecoverySharesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreateSocialRecoverySharesResponse)
+	err := c.cc.Invoke(ctx, DaemonService_CreateSocialRecoveryShares_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RecoverFromSocialShares(ctx context.Context, in *RecoverFromSocialSharesRequest, opts ...grpc.CallOption) (*RecoverFromSocialSharesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecoverFromSocialSharesResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RecoverFromSocialShares_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) GetBandwidthPolicy(ctx context.Context, in *GetBandwidthPolicyRequest, opts ...grpc.CallOption) (*GetBandwidthPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetBandwidthPolicyResponse)
+	err := c.cc.Invoke(ctx, DaemonService_GetBandwidthPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) SetBandwidthPolicy(ctx context.Context, in *SetBandwidthPolicyRequest, opts ...grpc.CallOption) (*SetBandwidthPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetBandwidthPolicyResponse)
+	err := c.cc.Invoke(ctx, DaemonService_SetBandwidthPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) GetDiagnostics(ctx context.Context, in *GetDiagnosticsRequest, opts ...grpc.CallOption) (*GetDiagnosticsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDiagnosticsResponse)
+	err := c.cc.Invoke(ctx, DaemonService_GetDiagnostics_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RunStorageGC(ctx context.Context, in *RunStorageGCRequest, opts ...grpc.CallOption) (*RunStorageGCResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunStorageGCResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RunStorageGC_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RunIntegrityAudit(ctx context.Context, in *RunIntegrityAuditRequest, opts ...grpc.CallOption) (*RunIntegrityAuditResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunIntegrityAuditResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RunIntegrityAudit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) JoinGroupSession(ctx context.Context, in *JoinGroupSessionRequest, opts ...grpc.CallOption) (*JoinGroupSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JoinGroupSessionResponse)
+	err := c.cc.Invoke(ctx, DaemonService_JoinGroupSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) LeaveGroupSession(ctx context.Context, in *LeaveGroupSessionRequest, opts ...grpc.CallOption) (*LeaveGroupSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LeaveGroupSessionResponse)
+	err := c.cc.Invoke(ctx, DaemonService_LeaveGroupSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) SendSessionCommand(ctx context.Context, in *SendSessionCommandRequest, opts ...grpc.CallOption) (*SendSessionCommandResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SendSessionCommandResponse)
+	err := c.cc.Invoke(ctx, DaemonService_SendSessionCommand_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) GetGroupSession(ctx context.Context, in *GetGroupSessionRequest, opts ...grpc.CallOption) (*GetGroupSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetGroupSessionResponse)
+	err := c.cc.Invoke(ctx, DaemonService_GetGroupSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) WatchGroupSession(ctx context.Context, in *WatchGroupSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchGroupSessionEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &DaemonService_ServiceDesc.Streams[1], DaemonService_WatchGroupSession_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchGroupSessionRequest, WatchGroupSessionEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type DaemonService_WatchGroupSessionClient = grpc.ServerStreamingClient[WatchGroupSessionEvent]
+
+func (c *daemonServiceClient) GetStremioBridgeInfo(ctx context.Context, in *GetStremioBridgeInfoRequest, opts ...grpc.CallOption) (*GetStremioBridgeInfoResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetStremioBridgeInfoResponse)
+	err := c.cc.Invoke(ctx, DaemonService_GetStremioBridgeInfo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DaemonServiceServer is the server API for DaemonService service.
 // All implementations must embed UnimplementedDaemonServiceServer
 // for forward compatibility.
@@ -536,6 +800,30 @@ type DaemonServiceServer interface {
 	// External Public Swarms (Tier 4 resolvers — strictly publicClient, NoUpload=false)
 	InspectExternalTorrent(context.Context, *InspectExternalTorrentRequest) (*InspectExternalTorrentResponse, error)
 	OpenExternalPublicStream(context.Context, *OpenExternalPublicStreamRequest) (*OpenExternalPublicStreamResponse, error)
+	// Milestone 7: Multi-Device Identity, Pairing (QR/SAS) & Key Recovery
+	CreatePairingSession(context.Context, *CreatePairingSessionRequest) (*CreatePairingSessionResponse, error)
+	JoinPairingSession(context.Context, *JoinPairingSessionRequest) (*JoinPairingSessionResponse, error)
+	ConfirmPairingSAS(context.Context, *ConfirmPairingSASRequest) (*ConfirmPairingSASResponse, error)
+	GetPairingSession(context.Context, *GetPairingSessionRequest) (*GetPairingSessionResponse, error)
+	ListDevices(context.Context, *ListDevicesRequest) (*ListDevicesResponse, error)
+	RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error)
+	ExportMnemonic(context.Context, *ExportMnemonicRequest) (*ExportMnemonicResponse, error)
+	RecoverFromMnemonic(context.Context, *RecoverFromMnemonicRequest) (*RecoverFromMnemonicResponse, error)
+	CreateSocialRecoveryShares(context.Context, *CreateSocialRecoverySharesRequest) (*CreateSocialRecoverySharesResponse, error)
+	RecoverFromSocialShares(context.Context, *RecoverFromSocialSharesRequest) (*RecoverFromSocialSharesResponse, error)
+	// Milestone 8: Production NAT Traversal, Bandwidth Governance, Storage Hygiene & Diagnostics
+	GetBandwidthPolicy(context.Context, *GetBandwidthPolicyRequest) (*GetBandwidthPolicyResponse, error)
+	SetBandwidthPolicy(context.Context, *SetBandwidthPolicyRequest) (*SetBandwidthPolicyResponse, error)
+	GetDiagnostics(context.Context, *GetDiagnosticsRequest) (*GetDiagnosticsResponse, error)
+	RunStorageGC(context.Context, *RunStorageGCRequest) (*RunStorageGCResponse, error)
+	RunIntegrityAudit(context.Context, *RunIntegrityAuditRequest) (*RunIntegrityAuditResponse, error)
+	// Milestone 9: Ephemeral Group Sessions (Listening Parties) & Local Stremio Addon Bridge
+	JoinGroupSession(context.Context, *JoinGroupSessionRequest) (*JoinGroupSessionResponse, error)
+	LeaveGroupSession(context.Context, *LeaveGroupSessionRequest) (*LeaveGroupSessionResponse, error)
+	SendSessionCommand(context.Context, *SendSessionCommandRequest) (*SendSessionCommandResponse, error)
+	GetGroupSession(context.Context, *GetGroupSessionRequest) (*GetGroupSessionResponse, error)
+	WatchGroupSession(*WatchGroupSessionRequest, grpc.ServerStreamingServer[WatchGroupSessionEvent]) error
+	GetStremioBridgeInfo(context.Context, *GetStremioBridgeInfoRequest) (*GetStremioBridgeInfoResponse, error)
 	mustEmbedUnimplementedDaemonServiceServer()
 }
 
@@ -653,6 +941,69 @@ func (UnimplementedDaemonServiceServer) InspectExternalTorrent(context.Context, 
 }
 func (UnimplementedDaemonServiceServer) OpenExternalPublicStream(context.Context, *OpenExternalPublicStreamRequest) (*OpenExternalPublicStreamResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method OpenExternalPublicStream not implemented")
+}
+func (UnimplementedDaemonServiceServer) CreatePairingSession(context.Context, *CreatePairingSessionRequest) (*CreatePairingSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreatePairingSession not implemented")
+}
+func (UnimplementedDaemonServiceServer) JoinPairingSession(context.Context, *JoinPairingSessionRequest) (*JoinPairingSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method JoinPairingSession not implemented")
+}
+func (UnimplementedDaemonServiceServer) ConfirmPairingSAS(context.Context, *ConfirmPairingSASRequest) (*ConfirmPairingSASResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ConfirmPairingSAS not implemented")
+}
+func (UnimplementedDaemonServiceServer) GetPairingSession(context.Context, *GetPairingSessionRequest) (*GetPairingSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPairingSession not implemented")
+}
+func (UnimplementedDaemonServiceServer) ListDevices(context.Context, *ListDevicesRequest) (*ListDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListDevices not implemented")
+}
+func (UnimplementedDaemonServiceServer) RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeDevice not implemented")
+}
+func (UnimplementedDaemonServiceServer) ExportMnemonic(context.Context, *ExportMnemonicRequest) (*ExportMnemonicResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExportMnemonic not implemented")
+}
+func (UnimplementedDaemonServiceServer) RecoverFromMnemonic(context.Context, *RecoverFromMnemonicRequest) (*RecoverFromMnemonicResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoverFromMnemonic not implemented")
+}
+func (UnimplementedDaemonServiceServer) CreateSocialRecoveryShares(context.Context, *CreateSocialRecoverySharesRequest) (*CreateSocialRecoverySharesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateSocialRecoveryShares not implemented")
+}
+func (UnimplementedDaemonServiceServer) RecoverFromSocialShares(context.Context, *RecoverFromSocialSharesRequest) (*RecoverFromSocialSharesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoverFromSocialShares not implemented")
+}
+func (UnimplementedDaemonServiceServer) GetBandwidthPolicy(context.Context, *GetBandwidthPolicyRequest) (*GetBandwidthPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetBandwidthPolicy not implemented")
+}
+func (UnimplementedDaemonServiceServer) SetBandwidthPolicy(context.Context, *SetBandwidthPolicyRequest) (*SetBandwidthPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetBandwidthPolicy not implemented")
+}
+func (UnimplementedDaemonServiceServer) GetDiagnostics(context.Context, *GetDiagnosticsRequest) (*GetDiagnosticsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDiagnostics not implemented")
+}
+func (UnimplementedDaemonServiceServer) RunStorageGC(context.Context, *RunStorageGCRequest) (*RunStorageGCResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RunStorageGC not implemented")
+}
+func (UnimplementedDaemonServiceServer) RunIntegrityAudit(context.Context, *RunIntegrityAuditRequest) (*RunIntegrityAuditResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RunIntegrityAudit not implemented")
+}
+func (UnimplementedDaemonServiceServer) JoinGroupSession(context.Context, *JoinGroupSessionRequest) (*JoinGroupSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method JoinGroupSession not implemented")
+}
+func (UnimplementedDaemonServiceServer) LeaveGroupSession(context.Context, *LeaveGroupSessionRequest) (*LeaveGroupSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LeaveGroupSession not implemented")
+}
+func (UnimplementedDaemonServiceServer) SendSessionCommand(context.Context, *SendSessionCommandRequest) (*SendSessionCommandResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SendSessionCommand not implemented")
+}
+func (UnimplementedDaemonServiceServer) GetGroupSession(context.Context, *GetGroupSessionRequest) (*GetGroupSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetGroupSession not implemented")
+}
+func (UnimplementedDaemonServiceServer) WatchGroupSession(*WatchGroupSessionRequest, grpc.ServerStreamingServer[WatchGroupSessionEvent]) error {
+	return status.Error(codes.Unimplemented, "method WatchGroupSession not implemented")
+}
+func (UnimplementedDaemonServiceServer) GetStremioBridgeInfo(context.Context, *GetStremioBridgeInfoRequest) (*GetStremioBridgeInfoResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetStremioBridgeInfo not implemented")
 }
 func (UnimplementedDaemonServiceServer) mustEmbedUnimplementedDaemonServiceServer() {}
 func (UnimplementedDaemonServiceServer) testEmbeddedByValue()                       {}
@@ -1316,6 +1667,377 @@ func _DaemonService_OpenExternalPublicStream_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_CreatePairingSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreatePairingSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).CreatePairingSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_CreatePairingSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).CreatePairingSession(ctx, req.(*CreatePairingSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_JoinPairingSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(JoinPairingSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).JoinPairingSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_JoinPairingSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).JoinPairingSession(ctx, req.(*JoinPairingSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_ConfirmPairingSAS_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmPairingSASRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ConfirmPairingSAS(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ConfirmPairingSAS_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ConfirmPairingSAS(ctx, req.(*ConfirmPairingSASRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_GetPairingSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPairingSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).GetPairingSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_GetPairingSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).GetPairingSession(ctx, req.(*GetPairingSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_ListDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ListDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ListDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ListDevices(ctx, req.(*ListDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RevokeDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RevokeDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RevokeDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RevokeDevice(ctx, req.(*RevokeDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_ExportMnemonic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExportMnemonicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ExportMnemonic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ExportMnemonic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ExportMnemonic(ctx, req.(*ExportMnemonicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RecoverFromMnemonic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecoverFromMnemonicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RecoverFromMnemonic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RecoverFromMnemonic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RecoverFromMnemonic(ctx, req.(*RecoverFromMnemonicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_CreateSocialRecoveryShares_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateSocialRecoverySharesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).CreateSocialRecoveryShares(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_CreateSocialRecoveryShares_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).CreateSocialRecoveryShares(ctx, req.(*CreateSocialRecoverySharesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RecoverFromSocialShares_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecoverFromSocialSharesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RecoverFromSocialShares(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RecoverFromSocialShares_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RecoverFromSocialShares(ctx, req.(*RecoverFromSocialSharesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_GetBandwidthPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetBandwidthPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).GetBandwidthPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_GetBandwidthPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).GetBandwidthPolicy(ctx, req.(*GetBandwidthPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_SetBandwidthPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetBandwidthPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).SetBandwidthPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_SetBandwidthPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).SetBandwidthPolicy(ctx, req.(*SetBandwidthPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_GetDiagnostics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDiagnosticsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).GetDiagnostics(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_GetDiagnostics_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).GetDiagnostics(ctx, req.(*GetDiagnosticsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RunStorageGC_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RunStorageGCRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RunStorageGC(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RunStorageGC_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RunStorageGC(ctx, req.(*RunStorageGCRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RunIntegrityAudit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RunIntegrityAuditRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RunIntegrityAudit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RunIntegrityAudit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RunIntegrityAudit(ctx, req.(*RunIntegrityAuditRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_JoinGroupSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(JoinGroupSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).JoinGroupSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_JoinGroupSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).JoinGroupSession(ctx, req.(*JoinGroupSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_LeaveGroupSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LeaveGroupSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).LeaveGroupSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_LeaveGroupSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).LeaveGroupSession(ctx, req.(*LeaveGroupSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_SendSessionCommand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendSessionCommandRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).SendSessionCommand(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_SendSessionCommand_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).SendSessionCommand(ctx, req.(*SendSessionCommandRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_GetGroupSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGroupSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).GetGroupSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_GetGroupSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).GetGroupSession(ctx, req.(*GetGroupSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_WatchGroupSession_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchGroupSessionRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(DaemonServiceServer).WatchGroupSession(m, &grpc.GenericServerStream[WatchGroupSessionRequest, WatchGroupSessionEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type DaemonService_WatchGroupSessionServer = grpc.ServerStreamingServer[WatchGroupSessionEvent]
+
+func _DaemonService_GetStremioBridgeInfo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetStremioBridgeInfoRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).GetStremioBridgeInfo(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_GetStremioBridgeInfo_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).GetStremioBridgeInfo(ctx, req.(*GetStremioBridgeInfoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DaemonService_ServiceDesc is the grpc.ServiceDesc for DaemonService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1463,11 +2185,96 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "OpenExternalPublicStream",
 			Handler:    _DaemonService_OpenExternalPublicStream_Handler,
 		},
+		{
+			MethodName: "CreatePairingSession",
+			Handler:    _DaemonService_CreatePairingSession_Handler,
+		},
+		{
+			MethodName: "JoinPairingSession",
+			Handler:    _DaemonService_JoinPairingSession_Handler,
+		},
+		{
+			MethodName: "ConfirmPairingSAS",
+			Handler:    _DaemonService_ConfirmPairingSAS_Handler,
+		},
+		{
+			MethodName: "GetPairingSession",
+			Handler:    _DaemonService_GetPairingSession_Handler,
+		},
+		{
+			MethodName: "ListDevices",
+			Handler:    _DaemonService_ListDevices_Handler,
+		},
+		{
+			MethodName: "RevokeDevice",
+			Handler:    _DaemonService_RevokeDevice_Handler,
+		},
+		{
+			MethodName: "ExportMnemonic",
+			Handler:    _DaemonService_ExportMnemonic_Handler,
+		},
+		{
+			MethodName: "RecoverFromMnemonic",
+			Handler:    _DaemonService_RecoverFromMnemonic_Handler,
+		},
+		{
+			MethodName: "CreateSocialRecoveryShares",
+			Handler:    _DaemonService_CreateSocialRecoveryShares_Handler,
+		},
+		{
+			MethodName: "RecoverFromSocialShares",
+			Handler:    _DaemonService_RecoverFromSocialShares_Handler,
+		},
+		{
+			MethodName: "GetBandwidthPolicy",
+			Handler:    _DaemonService_GetBandwidthPolicy_Handler,
+		},
+		{
+			MethodName: "SetBandwidthPolicy",
+			Handler:    _DaemonService_SetBandwidthPolicy_Handler,
+		},
+		{
+			MethodName: "GetDiagnostics",
+			Handler:    _DaemonService_GetDiagnostics_Handler,
+		},
+		{
+			MethodName: "RunStorageGC",
+			Handler:    _DaemonService_RunStorageGC_Handler,
+		},
+		{
+			MethodName: "RunIntegrityAudit",
+			Handler:    _DaemonService_RunIntegrityAudit_Handler,
+		},
+		{
+			MethodName: "JoinGroupSession",
+			Handler:    _DaemonService_JoinGroupSession_Handler,
+		},
+		{
+			MethodName: "LeaveGroupSession",
+			Handler:    _DaemonService_LeaveGroupSession_Handler,
+		},
+		{
+			MethodName: "SendSessionCommand",
+			Handler:    _DaemonService_SendSessionCommand_Handler,
+		},
+		{
+			MethodName: "GetGroupSession",
+			Handler:    _DaemonService_GetGroupSession_Handler,
+		},
+		{
+			MethodName: "GetStremioBridgeInfo",
+			Handler:    _DaemonService_GetStremioBridgeInfo_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "WatchEvents",
 			Handler:       _DaemonService_WatchEvents_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "WatchGroupSession",
+			Handler:       _DaemonService_WatchGroupSession_Handler,
 			ServerStreams: true,
 		},
 	},
