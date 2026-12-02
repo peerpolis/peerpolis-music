@@ -11,6 +11,7 @@ Rectangle {
     property bool coreConnected: false
     property bool daemonConnected: false
     property string daemonState: "disconnected"
+    property bool partyActive: false
 
     signal sectionSelected(string sectionId)
     signal toggleCollapsed()
@@ -21,6 +22,7 @@ Rectangle {
         { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
         { id: "Stats", shortLabel: "R", label: qsTr("Stats"), ready: true },
         { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
+        { id: "Party", shortLabel: "♫", label: qsTr("Party"), ready: true },
         { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: true },
         { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: true },
         { id: "Diagnostics", shortLabel: "D", label: qsTr("Diagnostics"), ready: true },
@@ -127,6 +129,21 @@ Rectangle {
                             font.pixelSize: Theme.fontXs
                             font.bold: true
                         }
+
+                        // Live dot on collapsed Party icon
+                        Rectangle {
+                            visible: sidebar.collapsed && navBtn.modelData.id === "Party" && sidebar.partyActive
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.topMargin: -2
+                            anchors.rightMargin: -2
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: Theme.accent
+                            border.color: Theme.bgSurface
+                            border.width: 1
+                        }
                     }
 
                     Label {
@@ -139,6 +156,15 @@ Rectangle {
                         font.pixelSize: Theme.fontSm
                         font.bold: navBtn.isActive
                         elide: Text.ElideRight
+                    }
+
+                    // Live indicator dot when a Listening Party is active
+                    Rectangle {
+                        visible: !sidebar.collapsed && navBtn.modelData.id === "Party" && sidebar.partyActive
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: Theme.accent
                     }
 
                     Label {

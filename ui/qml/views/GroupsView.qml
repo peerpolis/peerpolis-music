@@ -12,6 +12,10 @@ Item {
     readonly property bool narrowLayout: width < 820
 
     signal openSettings()
+    signal joinPartyRequested(string groupId)
+
+    property bool partyActive: false
+    property string activePartyGroupId: ""
 
     property bool loading: false
     property string statusMessage: ""
@@ -1128,12 +1132,22 @@ Item {
                                 id: grpRowCard
                                 required property var modelData
                                 readonly property bool isSelected: modelData && modelData.group_id === groupsView.selectedGroupId
+                                readonly property bool isPartyGroup: groupsView.partyActive && modelData && modelData.group_id === groupsView.activePartyGroupId
+                                readonly property bool supportsParty: modelData && modelData.tier !== "GROUP_TIER_SELF"
 
                                 Layout.fillWidth: true
                                 implicitHeight: grpItemCol.implicitHeight + Theme.spaceSm * 2
                                 radius: Theme.radiusSm
                                 color: isSelected ? Theme.bgHover : (grpRowMouse.containsMouse ? Theme.bgSurface : "transparent")
                                 border.color: isSelected ? Theme.accent : Theme.borderSubtle
+
+                                MouseArea {
+                                    id: grpRowMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: groupsView.selectGroup(grpRowCard.modelData)
+                                }
 
                                 ColumnLayout {
                                     id: grpItemCol
@@ -1190,15 +1204,34 @@ Item {
                                             font.pixelSize: 10
                                             elide: Text.ElideRight
                                         }
-                                    }
-                                }
 
-                                MouseArea {
-                                    id: grpRowMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: groupsView.selectGroup(grpRowCard.modelData)
+                                        Button {
+                                            id: grpCardPartyBtn
+                                            visible: grpRowCard.supportsParty
+                                            enabled: groupsView.daemonOnline
+                                            implicitHeight: 22
+                                            text: grpRowCard.isPartyGroup ? qsTr("♫ Live") : qsTr("♫ Party")
+                                            onClicked: groupsView.joinPartyRequested(grpRowCard.modelData.group_id)
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: grpRowCard.isPartyGroup ? qsTr("Open active Listening Party") : qsTr("Start / Join Listening Party")
+                                            background: Rectangle {
+                                                radius: Theme.radiusPill
+                                                color: grpRowCard.isPartyGroup
+                                                    ? Theme.accent
+                                                    : (grpCardPartyBtn.hovered ? Theme.bgHover : Theme.bgSurface)
+                                                border.color: grpRowCard.isPartyGroup ? Theme.accent : Theme.borderSubtle
+                                            }
+                                            contentItem: Label {
+                                                text: grpCardPartyBtn.text
+                                                color: grpRowCard.isPartyGroup ? Theme.bgCanvas : Theme.textPrimary
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                leftPadding: 8
+                                                rightPadding: 8
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1269,6 +1302,35 @@ Item {
                                     visibilityMode: groupsView.selectedGroup && groupsView.selectedGroup.default_swarm_visibility
                                         ? groupsView.selectedGroup.default_swarm_visibility
                                         : "ISOLATED"
+                                }
+
+                                Button {
+                                    id: startPartyHdrBtn
+                                    visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_SELF"
+                                    enabled: groupsView.daemonOnline
+                                    readonly property bool isCurrentParty: groupsView.partyActive && groupsView.selectedGroupId === groupsView.activePartyGroupId
+                                    text: isCurrentParty ? qsTr("♫ Open Listening Party") : qsTr("♫ Start / Join Listening Party")
+                                    onClicked: {
+                                        if (groupsView.selectedGroupId.length > 0) {
+                                            groupsView.joinPartyRequested(groupsView.selectedGroupId)
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: Theme.radiusPill
+                                        color: startPartyHdrBtn.isCurrentParty
+                                            ? Theme.accent
+                                            : (startPartyHdrBtn.hovered ? Theme.bgHover : Theme.bgSurface)
+                                        border.color: Theme.accent
+                                        border.width: 1
+                                    }
+                                    contentItem: Label {
+                                        text: startPartyHdrBtn.text
+                                        color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontXs
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                    }
                                 }
 
                                 Button {

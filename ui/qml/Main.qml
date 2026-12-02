@@ -49,6 +49,30 @@ ApplicationWindow {
     property string reqNetStateId: ""
     property string reqRadioStartId: ""
 
+    // UI Milestone 9: Reactive Group Listening Party state (ephemeral, never persisted)
+    property bool partyActive: false
+    property var partyState: null
+    property var partyReactions: []
+    property string partyNotice: ""
+    property string partyError: ""
+    property double partySnapshotRecvMs: 0
+    property var partyJoinedGroups: []
+    property string lastSyncedPartyTrackKey: ""
+    property string lastSyncedPartyStreamUrl: ""
+    property string reqPartyStatusId: ""
+    property string reqPartyJoinId: ""
+    property string reqPartyGroupsId: ""
+
+    readonly property bool partyIsHost: partyActive && partyState && !!partyState.is_local_host
+    readonly property string partyGroupId: partyActive && partyState && partyState.group_id ? partyState.group_id : ""
+    readonly property string partyGroupName: partyActive && partyState && partyState.group_name ? partyState.group_name : ""
+    readonly property string partyHostDisplayName: partyActive && partyState && partyState.host_display_name ? partyState.host_display_name : ""
+    readonly property int partyListenerCount: {
+        if (!partyActive || !partyState) return 0
+        if (partyState.participants && partyState.participants.length > 0) return partyState.participants.length
+        return partyState.participant_count ? Number(partyState.participant_count) : 0
+    }
+
     // Navigation history stack
     property var backStack: []
     property var forwardStack: []
@@ -78,6 +102,168 @@ ApplicationWindow {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqOfflineListId = coreBridge.callAsyncParams("offline.list", {})
         reqNetStateId = coreBridge.callAsyncParams("network.state.get", {})
+    }
+
+    function refreshPartyStatus() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqPartyStatusId = coreBridge.callAsyncParams("party.status", {})
+    }
+
+    function refreshPartyEligibleGroups() {
+        if (!hasBridge || !coreBridge.coreConnected || !coreBridge.daemonConnected) return
+        reqPartyGroupsId = coreBridge.callAsyncParams("groups.list", {})
+    }
+
+    function partyTrackIdentity(tr) {
+        if (!tr) return ""
+        return [
+            tr.group_id || "",
+            tr.manifest_id || "",
+            tr.pieces_root_hex || "",
+            tr.recording_mbid || "",
+            (tr.artist || tr.artist_name || "").toLowerCase(),
+            (tr.title || "").toLowerCase()
+        ].join("|")
+    }
+
+    function applyPartyStateSnapshot(st) {
+        if (!st || !st.active) {
+            clearLocalPartyState()
+            return
+        }
+        partyActive = true
+        partyState = st
+        partySnapshotRecvMs = Date.now()
+        if ((!partyReactions || partyReactions.length === 0) && st.recent_reactions && st.recent_reactions.length > 0) {
+            partyReactions = st.recent_reactions.slice(-50)
+        }
+        if (hasCtrl) {
+            audioController.setPartyMode(true, !!st.is_local_host)
+            var tr = st.active_track ? st.active_track : null
+            var targetPos = st.target_pos_ms ? Number(st.target_pos_ms) : 0
+            var isPlay = !!st.is_playing
+            if (!tr) {
+                if (lastSyncedPartyTrackKey.length > 0 || lastSyncedPartyStreamUrl.length > 0) {
+                    lastSyncedPartyTrackKey = ""
+                    lastSyncedPartyStreamUrl = ""
+                    audioController.applyPartyTrack(({}), ({}), false, 0, 400)
+                }
+            } else {
+                var key = partyTrackIdentity(tr)
+                var url = tr.stream_url ? String(tr.stream_url) : ""
+                var cand = tr.resolved_candidate ? Object.assign({}, tr.resolved_candidate) : ({})
+                if (url.length > 0 && !cand.stream_url) {
+                    cand.stream_url = url
+                }
+                if (key !== lastSyncedPartyTrackKey || url !== lastSyncedPartyStreamUrl) {
+                    lastSyncedPartyTrackKey = key
+                    lastSyncedPartyStreamUrl = url
+                    audioController.applyPartyTrack(tr, cand, isPlay, targetPos, 400)
+                } else {
+                    audioController.syncToPartyState(isPlay, targetPos, 400)
+                }
+            }
+        }
+    }
+
+    function clearLocalPartyState() {
+        partyActive = false
+        partyState = null
+        partyReactions = []
+        partyNotice = ""
+        partyError = ""
+        partySnapshotRecvMs = 0
+        lastSyncedPartyTrackKey = ""
+        lastSyncedPartyStreamUrl = ""
+        if (hasCtrl) {
+            audioController.clearPartyMode()
+        }
+    }
+
+    function joinGroupParty(groupId) {
+        if (!hasBridge || !coreBridge.coreConnected || !groupId || groupId.length === 0) return
+        partyError = ""
+        partyNotice = ""
+        reqPartyJoinId = coreBridge.callAsyncParams("party.join", { group_id: groupId })
+        navigateTo("Party", {})
+    }
+
+    function leaveParty() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            clearLocalPartyState()
+            return
+        }
+        coreBridge.callAsyncParams("party.leave", {})
+        clearLocalPartyState()
+    }
+
+    function partyPlay() {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive || !partyIsHost) return
+        var params = {}
+        if (hasCtrl && audioController.positionMs > 0) {
+            params.position_ms = Math.round(audioController.positionMs)
+        }
+        coreBridge.callAsyncParams("party.play", params)
+    }
+
+    function partyPause() {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive || !partyIsHost) return
+        var params = {}
+        if (hasCtrl && audioController.positionMs > 0) {
+            params.position_ms = Math.round(audioController.positionMs)
+        }
+        coreBridge.callAsyncParams("party.pause", params)
+    }
+
+    function partyTogglePlayPause() {
+        if (!partyActive || !partyIsHost) return
+        if (partyState && partyState.is_playing) partyPause()
+        else partyPlay()
+    }
+
+    function partySeekToMs(posMs) {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive || !partyIsHost) return
+        coreBridge.callAsyncParams("party.seek", { position_ms: Math.max(0, Math.round(posMs)) })
+    }
+
+    function partySeekRelativeMs(deltaMs) {
+        if (!hasCtrl || !partyActive || !partyIsHost) return
+        partySeekToMs(Math.max(0, audioController.positionMs + deltaMs))
+    }
+
+    function partyNext() {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive || !partyIsHost) return
+        coreBridge.callAsyncParams("party.queue.next", {})
+    }
+
+    function partySetTrack(track) {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive || !partyIsHost || !track) return
+        coreBridge.callAsyncParams("party.setTrack", { track: track, position_ms: 0 })
+    }
+
+    function partyAddToQueue(track) {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive || !track) return
+        coreBridge.callAsyncParams("party.queue.add", { track: track })
+    }
+
+    function partyRemoveQueueItem(idx) {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive) return
+        coreBridge.callAsyncParams("party.queue.remove", { queue_index: idx })
+    }
+
+    function partyReorderQueueItem(fromIdx, toIdx) {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive) return
+        coreBridge.callAsyncParams("party.queue.reorder", { queue_index: fromIdx, target_index: toIdx })
+    }
+
+    function partySendReaction(emoji, text) {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive) return
+        coreBridge.callAsyncParams("party.react", { emoji: emoji || "", text: text || "" })
+    }
+
+    function partyTransferHost(targetPeerId) {
+        if (!hasBridge || !coreBridge.coreConnected || !partyActive || !partyIsHost || !targetPeerId) return
+        coreBridge.callAsyncParams("party.transferHost", { target_peer_id: targetPeerId })
     }
 
     function pinOffline(scopeType, scopeId, tracks) {
@@ -243,6 +429,9 @@ ApplicationWindow {
             statsView.loadStats(statsView.selectedPeriod)
         } else if (route.view === "Groups") {
             groupsView.loadAll()
+        } else if (route.view === "Party") {
+            refreshPartyStatus()
+            refreshPartyEligibleGroups()
         } else if (route.view === "Channels") {
             channelsView.loadAll()
         } else if (route.view === "Addons") {
@@ -297,7 +486,25 @@ ApplicationWindow {
         applyRoute(next)
     }
 
-    Component.onCompleted: refreshSharedLibraryState()
+    Component.onCompleted: {
+        refreshSharedLibraryState()
+        refreshPartyStatus()
+    }
+
+    // Periodic soft drift reconciliation while a Listening Party is playing
+    Timer {
+        id: partyDriftTimer
+        interval: 2000
+        repeat: true
+        running: root.partyActive && root.partyState && !!root.partyState.is_playing &&
+                 root.hasCtrl && !audioController.buffering && !audioController.resolving
+        onTriggered: {
+            if (!root.partyState || !root.hasCtrl) return
+            var basePos = root.partyState.target_pos_ms ? Number(root.partyState.target_pos_ms) : 0
+            var elapsed = root.partySnapshotRecvMs > 0 ? Math.max(0, Date.now() - root.partySnapshotRecvMs) : 0
+            audioController.syncToPartyState(true, Math.round(basePos + elapsed), 400)
+        }
+    }
 
     // -----------------------------------------------------------------------
     // Centralized Focus-Safe Keyboard Shortcuts
@@ -305,7 +512,10 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
-        onActivated: if (root.hasCtrl) audioController.togglePlayPause()
+        onActivated: {
+            if (root.partyActive) root.partyTogglePlayPause()
+            else if (root.hasCtrl) audioController.togglePlayPause()
+        }
     }
 
     Shortcut {
@@ -341,19 +551,28 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Right"
         enabled: !root.textInputFocused
-        onActivated: if (root.hasCtrl) audioController.next()
+        onActivated: {
+            if (root.partyActive) root.partyNext()
+            else if (root.hasCtrl) audioController.next()
+        }
     }
 
     Shortcut {
         sequence: "Shift+Left"
         enabled: !root.textInputFocused
-        onActivated: if (root.hasCtrl) audioController.seekRelativeMs(-10000)
+        onActivated: {
+            if (root.partyActive) root.partySeekRelativeMs(-10000)
+            else if (root.hasCtrl) audioController.seekRelativeMs(-10000)
+        }
     }
 
     Shortcut {
         sequence: "Shift+Right"
         enabled: !root.textInputFocused
-        onActivated: if (root.hasCtrl) audioController.seekRelativeMs(10000)
+        onActivated: {
+            if (root.partyActive) root.partySeekRelativeMs(10000)
+            else if (root.hasCtrl) audioController.seekRelativeMs(10000)
+        }
     }
 
     Shortcut {
@@ -403,7 +622,36 @@ ApplicationWindow {
         target: root.hasBridge ? coreBridge : null
 
         function onCallCompleted(requestId, method, ok, data, error) {
-            if (!ok) return
+            if (!ok) {
+                if (method.indexOf("party.") === 0 && error && error.length > 0) {
+                    root.partyError = error
+                }
+                return
+            }
+            if (requestId === root.reqPartyStatusId && method === "party.status") {
+                root.reqPartyStatusId = ""
+                if (data && data.active) {
+                    root.applyPartyStateSnapshot(data)
+                } else if (root.partyActive) {
+                    root.clearLocalPartyState()
+                }
+                return
+            } else if (requestId === root.reqPartyJoinId && method === "party.join") {
+                root.reqPartyJoinId = ""
+                root.partyError = ""
+                if (data && data.active) {
+                    root.applyPartyStateSnapshot(data)
+                }
+                return
+            } else if (requestId === root.reqPartyGroupsId && method === "groups.list") {
+                root.reqPartyGroupsId = ""
+                root.partyJoinedGroups = data && data.groups ? data.groups : []
+                return
+            } else if (method.indexOf("party.") === 0 && method !== "party.leave" && data && data.active) {
+                root.partyError = ""
+                root.applyPartyStateSnapshot(data)
+                return
+            }
             if (requestId === root.reqLikedKeysId && method === "library.liked.list") {
                 var nextMap = {}
                 var keys = data && data.liked_keys ? data.liked_keys : []
@@ -477,10 +725,43 @@ ApplicationWindow {
                 }
             } else if (eventType === "bandwidth.updated") {
                 if (root.currentRoute.view === "Diagnostics") diagnosticsView.refresh()
+            } else if (eventType === "party.state") {
+                var pst = null
+                try { pst = JSON.parse(payloadJson) } catch (e) { return }
+                if (pst) root.applyPartyStateSnapshot(pst)
+            } else if (eventType === "party.reaction") {
+                var preact = null
+                try { preact = JSON.parse(payloadJson) } catch (e) { return }
+                if (preact) {
+                    var nextReacts = (root.partyReactions || []).slice()
+                    nextReacts.push(preact)
+                    if (nextReacts.length > 50) {
+                        nextReacts = nextReacts.slice(nextReacts.length - 50)
+                    }
+                    root.partyReactions = nextReacts
+                }
+            } else if (eventType === "party.hostChanged") {
+                var phc = null
+                try { phc = JSON.parse(payloadJson) } catch (e) { return }
+                if (phc) {
+                    root.partyNotice = phc.is_local_host
+                        ? qsTr("Host handoff: you are now the Listening Party host.")
+                        : qsTr("Host handoff: %1 is now the host.").arg(phc.host_display_name || qsTr("another listener"))
+                }
+            } else if (eventType === "party.ended") {
+                root.clearLocalPartyState()
+            } else if (eventType === "party.error") {
+                var perr = null
+                try { perr = JSON.parse(payloadJson) } catch (e) { return }
+                if (perr && perr.error) {
+                    root.partyError = perr.error
+                }
             } else if (eventType === "daemon.status") {
                 if (root.hasBridge && coreBridge.daemonConnected) {
                     homeView.refreshChannelReleases()
+                    root.refreshPartyStatus()
                     if (root.currentRoute.view === "Groups") groupsView.loadAll()
+                    else if (root.currentRoute.view === "Party") root.refreshPartyEligibleGroups()
                     else if (root.currentRoute.view === "Channels") channelsView.loadAll()
                     else if (root.currentRoute.view === "Library") libraryView.refreshSyncStatus()
                     else if (root.currentRoute.view === "Diagnostics") diagnosticsView.refresh()
@@ -520,6 +801,20 @@ ApplicationWindow {
             } else {
                 root.rightDrawerOpen = true
             }
+        }
+
+        function onPartyTrackEnded() {
+            if (root.partyActive && root.partyIsHost) {
+                root.partyNext()
+            }
+        }
+
+        function onPartyTransportRequested(action, positionMs) {
+            if (!root.partyActive || !root.partyIsHost) return
+            if (action === "play") root.partyPlay()
+            else if (action === "pause") root.partyPause()
+            else if (action === "seek") root.partySeekToMs(positionMs)
+            else if (action === "next") root.partyNext()
         }
     }
 
@@ -655,6 +950,7 @@ ApplicationWindow {
                 coreConnected: root.hasBridge ? coreBridge.coreConnected : false
                 daemonConnected: root.hasBridge ? coreBridge.daemonConnected : false
                 daemonState: root.hasBridge ? coreBridge.daemonState : "disconnected"
+                partyActive: root.partyActive
                 onSectionSelected: function(sectionId) {
                     root.navigateTo(sectionId, {})
                 }
@@ -778,6 +1074,8 @@ ApplicationWindow {
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
                             pinnedScopes: root.pinnedScopes
+                            partyModeActive: root.partyActive
+                            partyIsHost: root.partyIsHost
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
@@ -788,6 +1086,8 @@ ApplicationWindow {
                             onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
+                            onAddToPartyQueueRequested: function(track) { root.partyAddToQueue(track) }
+                            onPlayInPartyRequested: function(track) { root.partySetTrack(track) }
                         }
 
                         LibraryView {
@@ -851,7 +1151,40 @@ ApplicationWindow {
                             id: groupsView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Groups"
+                            partyActive: root.partyActive
+                            activePartyGroupId: root.partyGroupId
                             onOpenSettings: root.navigateTo("Settings", {})
+                            onJoinPartyRequested: function(groupId) { root.joinGroupParty(groupId) }
+                        }
+
+                        PartyView {
+                            id: partyView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Party"
+                            partyActive: root.partyActive
+                            partyState: root.partyState
+                            partyReactions: root.partyReactions
+                            partyNotice: root.partyNotice
+                            partyError: root.partyError
+                            joinedGroups: root.partyJoinedGroups
+                            compactLayout: root.compactLayout
+                            onJoinGroupPartyRequested: function(groupId) { root.joinGroupParty(groupId) }
+                            onLeavePartyRequested: root.leaveParty()
+                            onPlayRequested: root.partyPlay()
+                            onPauseRequested: root.partyPause()
+                            onSeekRequested: function(posMs) { root.partySeekToMs(posMs) }
+                            onNextRequested: root.partyNext()
+                            onSetTrackRequested: function(track) { root.partySetTrack(track) }
+                            onAddTrackToQueueRequested: function(track) { root.partyAddToQueue(track) }
+                            onRemoveQueueItemRequested: function(idx) { root.partyRemoveQueueItem(idx) }
+                            onReorderQueueItemRequested: function(fromIdx, toIdx) { root.partyReorderQueueItem(fromIdx, toIdx) }
+                            onSendReactionRequested: function(emoji, text) { root.partySendReaction(emoji, text) }
+                            onTransferHostRequested: function(peerId) { root.partyTransferHost(peerId) }
+                            onOpenGroupsRequested: root.navigateTo("Groups", {})
+                            onClearNoticeRequested: {
+                                root.partyNotice = ""
+                                root.partyError = ""
+                            }
                         }
 
                         ChannelsView {
@@ -947,6 +1280,24 @@ ApplicationWindow {
             }
         }
 
+        // Global Listening Party Banner (visible across all views except PartyView)
+        PartyBanner {
+            id: partyBanner
+            visible: root.partyActive && root.currentRoute.view !== "Party"
+            Layout.fillWidth: true
+            partyActive: root.partyActive
+            groupName: root.partyGroupName
+            listenerCount: root.partyListenerCount
+            isLocalHost: root.partyIsHost
+            hostDisplayName: root.partyHostDisplayName
+            isPlaying: root.partyState && !!root.partyState.is_playing
+            driftMs: root.hasCtrl ? audioController.partyDriftMs : 0
+            resyncing: root.hasCtrl && audioController.resolving
+            compactLayout: root.compactLayout
+            onOpenRoomClicked: root.navigateTo("Party", {})
+            onLeaveClicked: root.leaveParty()
+        }
+
         // Persistent Bottom PlayerBar (Compact Mini-Player sits ABOVE mobile bottom nav bar)
         PlayerBar {
             id: playerBar
@@ -957,12 +1308,19 @@ ApplicationWindow {
             activeDrawerTab: root.activeDrawerTab
             likedKeys: root.likedKeys
             offlineModeActive: root.offlineModeForced || root.networkConnectionType === "offline"
+            partyActive: root.partyActive
+            partyIsHost: root.partyIsHost
+            partyGroupName: root.partyGroupName
             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
             onToggleDrawerTab: function(tabName) { root.toggleDrawerTab(tabName) }
             onExpandNowPlaying: root.openNowPlaying("Player")
             onOpenEqualizer: root.openEqualizerDialog()
+            onOpenPartyView: root.navigateTo("Party", {})
+            onPartyTogglePlayPause: root.partyTogglePlayPause()
+            onPartySeekToMs: function(posMs) { root.partySeekToMs(posMs) }
+            onPartyNext: root.partyNext()
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)

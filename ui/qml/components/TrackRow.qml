@@ -18,6 +18,8 @@ Rectangle {
     property bool isPlaying: false
     property bool isLiked: false
     property bool isPinned: false
+    property bool partyModeActive: false
+    property bool partyIsHost: false
 
     signal clicked()
     signal playRequested()
@@ -30,6 +32,8 @@ Rectangle {
     signal pinOfflineRequested()
     signal unpinOfflineRequested()
     signal startRadioRequested()
+    signal addToPartyQueueRequested()
+    signal playInPartyRequested()
 
     implicitHeight: 54
     radius: Theme.radiusSm
@@ -89,6 +93,25 @@ Rectangle {
             text: qsTr("Add to Playlist...")
             onTriggered: row.addToPlaylistRequested()
             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuSeparator {
+            visible: row.partyModeActive
+            height: visible ? implicitHeight : 0
+        }
+        MenuItem {
+            visible: row.partyModeActive
+            height: visible ? implicitHeight : 0
+            text: qsTr("Add to Party Queue")
+            onTriggered: row.addToPartyQueueRequested()
+            contentItem: Label { text: parent.text; color: Theme.accent; font.pixelSize: Theme.fontXs; font.bold: true; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuItem {
+            visible: row.partyModeActive
+            height: visible ? implicitHeight : 0
+            enabled: row.partyIsHost
+            text: row.partyIsHost ? qsTr("Play in Party") : qsTr("Play in Party (Host only)")
+            onTriggered: row.playInPartyRequested()
+            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
         }
     }
 

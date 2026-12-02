@@ -161,6 +161,12 @@ void AudioController::bindBackendSignals() {
     });
 
     connect(m_backend.get(), &AudioBackend::endOfMedia, this, [this]() {
+        if (m_partyModeActive) {
+            if (m_partyIsHost) {
+                emit partyTrackEnded();
+            }
+            return;
+        }
         advanceNext(true);
     });
 
@@ -333,6 +339,12 @@ bool AudioController::canGoPrevious() const {
 }
 
 void AudioController::play() {
+    if (m_partyModeActive && !m_partySyncInProgress) {
+        if (m_partyIsHost) {
+            emit partyTransportRequested(QStringLiteral("play"), m_positionMs);
+        }
+        return;
+    }
     if (!hasCurrentTrack()) {
         return;
     }
@@ -346,6 +358,12 @@ void AudioController::play() {
 }
 
 void AudioController::pause() {
+    if (m_partyModeActive && !m_partySyncInProgress) {
+        if (m_partyIsHost) {
+            emit partyTransportRequested(QStringLiteral("pause"), m_positionMs);
+        }
+        return;
+    }
     if (m_backend) {
         m_backend->pause();
     }
@@ -378,6 +396,21 @@ void AudioController::stop() {
 }
 
 void AudioController::seekToMs(qint64 posMs) {
+    if (m_partyModeActive && !m_partySyncInProgress) {
+        const qint64 dur = durationMs();
+        qint64 clamped = std::max<qint64>(0, posMs);
+        if (dur > 0) {
+            clamped = std::min(clamped, dur);
+        }
+        if (m_partyIsHost) {
+            emit partyTransportRequested(QStringLiteral("seek"), clamped);
+        }
+        return;
+    }
+    seekToMsInternal(posMs);
+}
+
+void AudioController::seekToMsInternal(qint64 posMs) {
     cancelCrossfade();
     const qint64 dur = durationMs();
     qint64 clamped = std::max<qint64>(0, posMs);
@@ -738,6 +771,198 @@ void AudioController::stopRadio() {
     }
 }
 
+void AudioController::setPartyMode(bool active, bool isHost) {
+    const bool effectiveHost = active && isHost;
+    if (active && !m_partyModeActive) {
+        stopRadio();
+        cancelCrossfade();
+        invalidatePreload();
+    }
+    const bool changed = (m_partyModeActive != active) || (m_partyIsHost != effectiveHost);
+    m_partyModeActive = active;
+    m_partyIsHost = effectiveHost;
+    if (!active && m_partyDriftMs != 0) {
+        m_partyDriftMs = 0;
+        emit partyDriftMsChanged();
+    }
+    if (changed) {
+        emit partyStateChanged();
+    }
+}
+
+void AudioController::clearPartyMode() {
+    const bool stateChanged = m_partyModeActive || m_partyIsHost || m_partySyncInProgress;
+    const bool driftChanged = (m_partyDriftMs != 0);
+    m_partyModeActive = false;
+    m_partyIsHost = false;
+    m_partySyncInProgress = false;
+    m_partyDriftMs = 0;
+    if (driftChanged) {
+        emit partyDriftMsChanged();
+    }
+    if (stateChanged) {
+        emit partyStateChanged();
+    }
+}
+
+bool AudioController::syncToPartyState(bool isPlaying, qint64 targetPosMs, qint64 toleranceMs) {
+    struct SyncGuard {
+        AudioController* self;
+        bool prev;
+        explicit SyncGuard(AudioController* c)
+            : self(c)
+            , prev(c->m_partySyncInProgress) {
+            if (!prev) {
+                self->m_partySyncInProgress = true;
+                emit self->partyStateChanged();
+            }
+        }
+        ~SyncGuard() {
+            if (self->m_partySyncInProgress != prev) {
+                self->m_partySyncInProgress = prev;
+                emit self->partyStateChanged();
+            }
+        }
+    } guard(this);
+
+    const qint64 safeTolerance = std::max<qint64>(0, toleranceMs);
+    const qint64 dur = durationMs();
+    qint64 clampedTarget = std::max<qint64>(0, targetPosMs);
+    if (dur > 0) {
+        clampedTarget = std::min(clampedTarget, dur);
+    }
+
+    const qint64 driftMs = std::abs(m_positionMs - clampedTarget);
+    if (m_partyDriftMs != driftMs) {
+        m_partyDriftMs = driftMs;
+        emit partyDriftMsChanged();
+    }
+
+    bool didSeek = false;
+    if (driftMs >= safeTolerance) {
+        seekToMsInternal(clampedTarget);
+        didSeek = true;
+        emit partySyncAdjusted(driftMs, clampedTarget);
+    }
+
+    if (m_backend) {
+        if (isPlaying && !playing() && !m_currentStreamUrl.isEmpty()) {
+            m_backend->play();
+        } else if (!isPlaying && playing()) {
+            m_backend->pause();
+        }
+    }
+    return didSeek;
+}
+
+void AudioController::applyPartyTrack(
+    const QVariantMap& track,
+    const QVariantMap& resolvedCandidate,
+    bool isPlaying,
+    qint64 targetPosMs,
+    qint64 toleranceMs
+) {
+    struct SyncGuard {
+        AudioController* self;
+        bool prev;
+        explicit SyncGuard(AudioController* c)
+            : self(c)
+            , prev(c->m_partySyncInProgress) {
+            if (!prev) {
+                self->m_partySyncInProgress = true;
+                emit self->partyStateChanged();
+            }
+        }
+        ~SyncGuard() {
+            if (self->m_partySyncInProgress != prev) {
+                self->m_partySyncInProgress = prev;
+                emit self->partyStateChanged();
+            }
+        }
+    } guard(this);
+
+    cancelCrossfade();
+    invalidatePreload();
+
+    const QVariantMap cleanTrack = sanitizeTrackMap(track);
+    if (cleanTrack.isEmpty()) {
+        resetScrobbleTracker();
+        setResolving(false);
+        setOpeningCandidate(false);
+        setBuffering(false);
+        setErrorString(QString());
+        if (m_backend) {
+            m_backend->stop();
+        }
+        m_playerDurationMs = 0;
+        m_positionMs = 0;
+        m_currentTrack.clear();
+        m_currentStreamUrl.clear();
+        if (m_partyDriftMs != 0) {
+            m_partyDriftMs = 0;
+            emit partyDriftMsChanged();
+        }
+        emit currentTrackChanged();
+        emit currentStreamChanged();
+        emit positionMsChanged();
+        emit durationMsChanged();
+        clearLyrics();
+        return;
+    }
+
+    const bool sameTrack = tracksMatch(cleanTrack, m_currentTrack);
+    const QString nextUrlStr = resolvedCandidate.value(QStringLiteral("stream_url")).toString().trimmed();
+    const QUrl nextUrl(nextUrlStr);
+
+    if (!sameTrack) {
+        resetScrobbleTracker();
+        if (m_backend) {
+            m_backend->stop();
+        }
+        m_playerDurationMs = 0;
+        m_positionMs = 0;
+        m_currentTrack = cleanTrack;
+        m_inspectedTrack = m_currentTrack;
+        m_currentStreamUrl.clear();
+        emit currentTrackChanged();
+        emit currentStreamChanged();
+        emit positionMsChanged();
+        emit durationMsChanged();
+        clearLyrics();
+        requestLyricsForTrack(m_currentTrack);
+    } else if (m_currentTrack != cleanTrack) {
+        m_currentTrack = cleanTrack;
+        emit currentTrackChanged();
+    }
+
+    if (nextUrlStr.isEmpty()) {
+        const bool isResolvingStream = cleanTrack.value(QStringLiteral("stream_resolving")).toBool();
+        const QString streamErr = cleanTrack.value(QStringLiteral("stream_error")).toString().trimmed();
+        setResolving(isResolvingStream);
+        setErrorString(streamErr);
+        if (m_backend && playing()) {
+            m_backend->pause();
+        }
+        return;
+    }
+
+    if (nextUrl != m_currentStreamUrl) {
+        setResolving(false);
+        setOpeningCandidate(false);
+        setErrorString(QString());
+        applyCandidateMetadata(resolvedCandidate);
+        recomputeAndApplyReplayGain();
+        if (m_backend) {
+            m_backend->setCrossfadeGain(1.0);
+            m_backend->setSource(m_currentStreamUrl);
+        }
+        recordCurrentPlayHistory();
+        sendScrobbleNowPlaying();
+    }
+
+    syncToPartyState(isPlaying, targetPosMs, toleranceMs);
+}
+
 void AudioController::playNext(const QVariantMap& track) {
     if (track.isEmpty()) {
         return;
@@ -801,6 +1026,12 @@ void AudioController::jumpToUpNext(int upNextIndex) {
 }
 
 void AudioController::next() {
+    if (m_partyModeActive && !m_partySyncInProgress) {
+        if (m_partyIsHost) {
+            emit partyTransportRequested(QStringLiteral("next"), m_positionMs);
+        }
+        return;
+    }
     cancelCrossfade();
     invalidatePreload();
     advanceNext(false);
@@ -1294,6 +1525,9 @@ bool AudioController::canAutoAdvance() const {
 }
 
 void AudioController::maybeTriggerGaplessPreload(qint64 posMs) {
+    if (m_partyModeActive) {
+        return;
+    }
     if (m_preloadState != PreloadState::Idle || !hasCurrentTrack() || m_currentStreamUrl.isEmpty()) {
         return;
     }
@@ -1420,6 +1654,9 @@ void AudioController::onBackendGaplessTransitioned(const QUrl& newUrl) {
 }
 
 void AudioController::updateCrossfadeForPosition(qint64 posMs) {
+    if (m_partyModeActive) {
+        return;
+    }
     if (m_crossfadeSec <= 0.0 || !m_backend || !m_backend->supportsCrossfade()) {
         return;
     }

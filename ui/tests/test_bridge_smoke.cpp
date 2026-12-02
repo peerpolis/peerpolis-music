@@ -150,8 +150,9 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     const QString localStatsReq = bridge.callAsyncParams(QStringLiteral("stats.summary"), QVariantMap{
         {QStringLiteral("period"), QStringLiteral("30d")}
     });
+    const QString partyStatusReq = bridge.callAsyncParams(QStringLiteral("party.status"));
 
-    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 13, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 14, 5000);
 
     bool sawHome = false;
     bool sawSettings = false;
@@ -166,6 +167,7 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     bool sawAcoustidStatus = false;
     bool sawScrobbleStatus = false;
     bool sawLocalStats = false;
+    bool sawPartyStatus = false;
     for (const QList<QVariant>& args : completedSpy) {
         const QString reqId = args.at(0).toString();
         const bool ok = args.at(2).toBool();
@@ -229,6 +231,9 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
             QCOMPARE(data.value(QStringLiteral("period")).toString(), QStringLiteral("30d"));
             QCOMPARE(data.value(QStringLiteral("peak_hours")).toList().size(), 24);
             sawLocalStats = true;
+        } else if (reqId == partyStatusReq) {
+            QCOMPARE(data.value(QStringLiteral("active")).toBool(), false);
+            sawPartyStatus = true;
         }
     }
 
@@ -245,6 +250,7 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     QVERIFY(sawAcoustidStatus);
     QVERIFY(sawScrobbleStatus);
     QVERIFY(sawLocalStats);
+    QVERIFY(sawPartyStatus);
 
     QCOMPARE(bridge.toLocalPath(QUrl::fromLocalFile(QStringLiteral("/tmp/music"))), QStringLiteral("/tmp/music"));
     QCOMPARE(bridge.formatUnixTimestamp(0), QStringLiteral("Never"));
@@ -319,6 +325,11 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Party")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Channels")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
     QCoreApplication::processEvents();
@@ -356,6 +367,8 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QStringLiteral("AlbumView"),
         QStringLiteral("LibraryView"),
         QStringLiteral("GroupsView"),
+        QStringLiteral("PartyView"),
+        QStringLiteral("PartyBanner"),
         QStringLiteral("ChannelsView"),
         QStringLiteral("AddonsView"),
         QStringLiteral("StatsView"),
@@ -534,7 +547,12 @@ void TestBridgeSmoke::mobileCompactLayoutAndKeyboardShortcutsOffscreen() {
     QCoreApplication::processEvents();
     QCOMPARE(window->property("nowPlayingOpen").toBool(), false);
 
-    // Exercise SettingsView and DiagnosticsView at narrow phone width to ensure zero layout warnings
+    // Exercise PartyView, SettingsView, and DiagnosticsView at narrow phone width to ensure zero layout warnings
+    QVERIFY(QMetaObject::invokeMethod(window, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Party")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
     QVERIFY(QMetaObject::invokeMethod(window, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Diagnostics")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));

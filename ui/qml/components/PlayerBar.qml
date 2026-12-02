@@ -11,6 +11,9 @@ Rectangle {
     property string activeDrawerTab: "Queue"
     property var likedKeys: ({})
     property bool offlineModeActive: false
+    property bool partyActive: false
+    property bool partyIsHost: false
+    property string partyGroupName: ""
 
     signal openArtist(string mbid)
     signal openAlbum(string mbid)
@@ -18,6 +21,14 @@ Rectangle {
     signal toggleDrawerTab(string tabName)
     signal expandNowPlaying()
     signal openEqualizer()
+    signal openPartyView()
+    signal partyTogglePlayPause()
+    signal partySeekToMs(double posMs)
+    signal partyNext()
+
+    readonly property bool isPartyMode: partyActive || (hasCtrl && audioController.partyModeActive)
+    readonly property bool isPartyHost: isPartyMode && (partyIsHost || (hasCtrl && audioController.partyIsHost))
+    readonly property bool canControlTransport: !isPartyMode || isPartyHost
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -157,10 +168,13 @@ Rectangle {
         // Touch-friendly Play / Pause (>= 44px)
         Button {
             id: miniPlayBtn
-            enabled: playerBar.hasTrack
+            enabled: playerBar.hasTrack && playerBar.canControlTransport
             implicitWidth: Theme.touchTargetMin
             implicitHeight: Theme.touchTargetMin
-            onClicked: if (playerBar.hasCtrl) audioController.togglePlayPause()
+            onClicked: {
+                if (playerBar.isPartyMode) playerBar.partyTogglePlayPause()
+                else if (playerBar.hasCtrl) audioController.togglePlayPause()
+            }
 
             background: Rectangle {
                 radius: Theme.radiusPill
@@ -192,11 +206,14 @@ Rectangle {
         // Touch-friendly Next (>= 44px)
         ToolButton {
             id: miniNextBtn
-            enabled: playerBar.hasCtrl && audioController.canGoNext
+            enabled: playerBar.isPartyMode ? playerBar.isPartyHost : (playerBar.hasCtrl && audioController.canGoNext)
             implicitWidth: Theme.touchTargetMin
             implicitHeight: Theme.touchTargetMin
             text: ">|"
-            onClicked: if (playerBar.hasCtrl) audioController.next()
+            onClicked: {
+                if (playerBar.isPartyMode) playerBar.partyNext()
+                else if (playerBar.hasCtrl) audioController.next()
+            }
             background: Rectangle {
                 radius: Theme.radiusPill
                 color: miniNextBtn.hovered && miniNextBtn.enabled ? Theme.bgHover : "transparent"
@@ -362,7 +379,7 @@ Rectangle {
                 // Previous
                 ToolButton {
                     id: prevBtn
-                    enabled: playerBar.hasCtrl && audioController.canGoPrevious
+                    enabled: !playerBar.isPartyMode && playerBar.hasCtrl && audioController.canGoPrevious
                     implicitWidth: 32
                     implicitHeight: 28
                     text: "|<"
@@ -384,10 +401,13 @@ Rectangle {
                 // Play / Pause primary pill
                 Button {
                     id: playPauseBtn
-                    enabled: playerBar.hasTrack
+                    enabled: playerBar.hasTrack && playerBar.canControlTransport
                     implicitWidth: 36
                     implicitHeight: 36
-                    onClicked: if (playerBar.hasCtrl) audioController.togglePlayPause()
+                    onClicked: {
+                        if (playerBar.isPartyMode) playerBar.partyTogglePlayPause()
+                        else if (playerBar.hasCtrl) audioController.togglePlayPause()
+                    }
 
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -419,11 +439,14 @@ Rectangle {
                 // Next
                 ToolButton {
                     id: nextBtn
-                    enabled: playerBar.hasCtrl && audioController.canGoNext
+                    enabled: playerBar.isPartyMode ? playerBar.isPartyHost : (playerBar.hasCtrl && audioController.canGoNext)
                     implicitWidth: 32
                     implicitHeight: 28
                     text: ">|"
-                    onClicked: if (playerBar.hasCtrl) audioController.next()
+                    onClicked: {
+                        if (playerBar.isPartyMode) playerBar.partyNext()
+                        else if (playerBar.hasCtrl) audioController.next()
+                    }
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: nextBtn.hovered && nextBtn.enabled ? Theme.bgHover : "transparent"
@@ -481,12 +504,13 @@ Rectangle {
                 Slider {
                     id: seekSlider
                     Layout.fillWidth: true
-                    enabled: playerBar.hasTrack && (playerBar.hasCtrl ? audioController.durationMs > 0 : false)
+                    enabled: playerBar.hasTrack && playerBar.canControlTransport && (playerBar.hasCtrl ? audioController.durationMs > 0 : false)
                     from: 0
                     to: (playerBar.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
                     onPressedChanged: {
                         if (!pressed && playerBar.hasCtrl && enabled) {
-                            audioController.seekToMs(Math.round(value))
+                            if (playerBar.isPartyMode) playerBar.partySeekToMs(Math.round(value))
+                            else audioController.seekToMs(Math.round(value))
                         }
                     }
 
@@ -514,6 +538,35 @@ Rectangle {
             spacing: Theme.spaceXs
 
             Item { Layout.fillWidth: true }
+
+            // Live Listening Party Pill
+            Button {
+                id: partyPillBtn
+                visible: playerBar.isPartyMode
+                implicitHeight: 22
+                onClicked: playerBar.openPartyView()
+                ToolTip.visible: hovered
+                ToolTip.text: {
+                    var g = playerBar.partyGroupName.length > 0 ? playerBar.partyGroupName : qsTr("Listening Party")
+                    var d = playerBar.hasCtrl ? Math.round(audioController.partyDriftMs) : 0
+                    return qsTr("%1 • Drift: %2 ms — click to open room").arg(g).arg(d)
+                }
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: Theme.tintColor(Theme.accent, 0.22)
+                    border.color: Theme.accent
+                    border.width: 1
+                }
+                contentItem: Label {
+                    text: playerBar.isPartyHost ? qsTr("♫ Party Host") : qsTr("♫ Live Sync")
+                    color: Theme.accent
+                    font.pixelSize: 10
+                    font.bold: true
+                    leftPadding: 8
+                    rightPadding: 8
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
 
             // Subtle Auto-Radio badge (with quick stop button)
             Rectangle {

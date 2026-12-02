@@ -105,6 +105,12 @@ class AudioController : public QObject {
     Q_PROPERTY(bool radioActive READ radioActive NOTIFY radioStateChanged)
     Q_PROPERTY(QString radioSeedLabel READ radioSeedLabel NOTIFY radioStateChanged)
 
+    // UI Milestone 9: Group Listening Parties (Soft Drift-Corrected Sync)
+    Q_PROPERTY(bool partyModeActive READ partyModeActive NOTIFY partyStateChanged)
+    Q_PROPERTY(bool partyIsHost READ partyIsHost NOTIFY partyStateChanged)
+    Q_PROPERTY(qint64 partyDriftMs READ partyDriftMs NOTIFY partyDriftMsChanged)
+    Q_PROPERTY(bool partySyncInProgress READ partySyncInProgress NOTIFY partyStateChanged)
+
 public:
     explicit AudioController(QObject* parent = nullptr);
     explicit AudioController(std::unique_ptr<AudioBackend> customBackend, QObject* parent = nullptr);
@@ -193,6 +199,11 @@ public:
     bool radioActive() const { return m_radioActive; }
     QString radioSeedLabel() const { return m_radioSeedLabel; }
 
+    bool partyModeActive() const { return m_partyModeActive; }
+    bool partyIsHost() const { return m_partyIsHost; }
+    qint64 partyDriftMs() const { return m_partyDriftMs; }
+    bool partySyncInProgress() const { return m_partySyncInProgress; }
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
@@ -250,6 +261,12 @@ public:
     Q_INVOKABLE void appendRadioTracks(const QVariantList& moreTracks);
     Q_INVOKABLE void stopRadio();
 
+    // UI Milestone 9: Group Listening Parties drift-corrected sync hooks
+    Q_INVOKABLE void setPartyMode(bool active, bool isHost = false);
+    Q_INVOKABLE void clearPartyMode();
+    Q_INVOKABLE bool syncToPartyState(bool isPlaying, qint64 targetPosMs, qint64 toleranceMs = 400);
+    Q_INVOKABLE void applyPartyTrack(const QVariantMap& track, const QVariantMap& resolvedCandidate, bool isPlaying, qint64 targetPosMs, qint64 toleranceMs = 400);
+
     // Gapless preload & deterministic offline test hooks.
     Q_INVOKABLE void applyPreloadedStream(quint64 token, const QVariantMap& candidate);
     Q_INVOKABLE void setSimulatedPositionMs(qint64 positionMs);
@@ -295,6 +312,12 @@ signals:
     void scrobbleThresholdReached(const QVariantMap& track, qint64 playedMs, qint64 listenedAtUnix);
     void radioStateChanged();
     void radioRefillNeeded(const QVariantMap& seed, const QStringList& recentTrackKeys);
+
+    void partyStateChanged();
+    void partyDriftMsChanged();
+    void partySyncAdjusted(qint64 driftMs, qint64 targetPosMs);
+    void partyTrackEnded();
+    void partyTransportRequested(const QString& action, qint64 positionMs);
 
 private:
     enum class PreloadState {
@@ -361,6 +384,7 @@ private:
     void setOpeningCandidate(bool opening);
     void requestLyricsForTrack(const QVariantMap& track);
     void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track);
+    void seekToMsInternal(qint64 positionMs);
     static bool tracksMatch(const QVariantMap& a, const QVariantMap& b);
 
     void onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
@@ -488,4 +512,10 @@ private:
     QVariantMap m_radioSeed;
     bool m_radioRefillInFlight{false};
     QString m_pendingRadioRefillReqId;
+
+    // UI Milestone 9: Group Listening Parties sync state
+    bool m_partyModeActive{false};
+    bool m_partyIsHost{false};
+    bool m_partySyncInProgress{false};
+    qint64 m_partyDriftMs{0};
 };

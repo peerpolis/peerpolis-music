@@ -26,6 +26,8 @@ ScrollView {
     property var pinnedTrackKeys: ({})
     property var pinnedScopes: ({})
     property bool isSaved: false
+    property bool partyModeActive: false
+    property bool partyIsHost: false
 
     signal openArtist(string mbid)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
@@ -37,6 +39,8 @@ ScrollView {
     signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
     signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
     signal startRadioFromTrack(var track)
+    signal addToPartyQueueRequested(var track)
+    signal playInPartyRequested(var track)
 
     function isTrackLiked(item) {
         if (!item || !likedKeys) return false
@@ -458,6 +462,8 @@ ScrollView {
                     showAlbum: false
                     isLiked: albumView.isTrackLiked(item)
                     isPinned: albumView.isTrackPinned(item)
+                    partyModeActive: albumView.partyModeActive
+                    partyIsHost: albumView.partyIsHost
                     onClicked: albumView.playTrackList(albumView.tracksList(), index, false)
                     onPlayRequested: albumView.playTrackList(albumView.tracksList(), index, false)
                     onArtistClicked: {
@@ -473,6 +479,8 @@ ScrollView {
                     onPinOfflineRequested: albumView.pinOfflineRequested("track", albumView.canonicalTrackKey(item), [item])
                     onUnpinOfflineRequested: albumView.unpinOfflineRequested("track", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
                     onStartRadioRequested: albumView.startRadioFromTrack(item)
+                    onAddToPartyQueueRequested: albumView.addToPartyQueueRequested(item)
+                    onPlayInPartyRequested: albumView.playInPartyRequested(item)
                 }
             }
         }

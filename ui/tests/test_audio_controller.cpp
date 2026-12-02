@@ -58,6 +58,7 @@ public:
         emit playbackStateChanged(QStringLiteral("playing"));
     }
     void pause() override {
+        ++pauseCalls;
         emit playbackStateChanged(QStringLiteral("paused"));
     }
     void stop() override {
@@ -65,6 +66,7 @@ public:
         emit playbackStateChanged(QStringLiteral("stopped"));
     }
     void seekToMs(qint64 positionMs) override {
+        ++seekCalls;
         lastSeekMs = positionMs;
     }
     void setVolume(qreal volume) override {
@@ -106,6 +108,10 @@ public:
         emit gaplessTransitioned(url);
     }
 
+    void triggerEndOfMedia() {
+        emit endOfMedia();
+    }
+
     bool m_gapless{true};
     bool m_crossfade{true};
     bool m_eq{true};
@@ -114,7 +120,9 @@ public:
     QUrl nextSource;
     int setSourceCalls{0};
     int playCalls{0};
+    int pauseCalls{0};
     int stopCalls{0};
+    int seekCalls{0};
     int setNextSourceCalls{0};
     int clearNextSourceCalls{0};
     qint64 lastSeekMs{-1};
@@ -151,6 +159,7 @@ private slots:
     void eqClampingReplayGainScalingAndLocaleSafeLavfi();
     void scrobbleThresholdSingleFireAndScrubProtection();
     void radioModeQueueRefillThreshold();
+    void partyDriftToleranceAndFeedbackLoopGuard();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -701,6 +710,98 @@ void TestAudioController::radioModeQueueRefillThreshold() {
     ctrl.stopRadio();
     QCOMPARE(ctrl.radioActive(), false);
     QVERIFY(ctrl.radioSeedLabel().isEmpty());
+}
+
+void TestAudioController::partyDriftToleranceAndFeedbackLoopGuard() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QSignalSpy partyStateSpy(&ctrl, &AudioController::partyStateChanged);
+    QSignalSpy driftSpy(&ctrl, &AudioController::partyDriftMsChanged);
+    QSignalSpy syncAdjSpy(&ctrl, &AudioController::partySyncAdjusted);
+    QSignalSpy transportSpy(&ctrl, &AudioController::partyTransportRequested);
+    QSignalSpy trackEndedSpy(&ctrl, &AudioController::partyTrackEnded);
+
+    // Prepare a private queue first to confirm party mode isolates endOfMedia from local queue.
+    ctrl.addToQueue(makeTrack(QStringLiteral("local-q1"), QStringLiteral("Private Queued"), QStringLiteral("Local Artist")));
+
+    // 1. Enter follower party mode and apply a resolved party track at 10,000 ms playing.
+    ctrl.setPartyMode(true, false);
+    QCOMPARE(ctrl.partyModeActive(), true);
+    QCOMPARE(ctrl.partyIsHost(), false);
+    QVERIFY(partyStateSpy.count() >= 1);
+
+    const QVariantMap pTrack = makeTrack(QStringLiteral("party-t1"), QStringLiteral("Harder Better"), QStringLiteral("Daft Punk"), 224000);
+    const QVariantMap pCand = makeCandidate(QStringLiteral("pp:grp:abc"), QStringLiteral("http://127.0.0.1:17420/stream/grp/abc"));
+    ctrl.applyPartyTrack(pTrack, pCand, true, 10000, 400);
+
+    QCOMPARE(ctrl.playing(), true);
+    QCOMPARE(ctrl.positionMs(), 10000LL);
+    QCOMPARE(mock->lastSeekMs, 10000LL);
+    QCOMPARE(transportSpy.count(), 0); // Sync guard prevented any bounce-back command
+
+    const int seeksAfterLoad = mock->seekCalls;
+
+    // 2. Minor jitter < 400 ms (drift = 250 ms) -> MUST NOT seek (zero stutter).
+    ctrl.setSimulatedPositionMs(10250);
+    const bool didSeekMinor = ctrl.syncToPartyState(true, 10000, 400);
+    QCOMPARE(didSeekMinor, false);
+    QCOMPARE(mock->seekCalls, seeksAfterLoad);
+    QCOMPARE(ctrl.partyDriftMs(), 250LL);
+    QCOMPARE(transportSpy.count(), 0);
+
+    // 3. Larger drift >= 400 ms (drift = 450 ms) -> MUST hard-seek to targetPosMs.
+    ctrl.setSimulatedPositionMs(10450);
+    const bool didSeekLarge = ctrl.syncToPartyState(true, 10000, 400);
+    QCOMPARE(didSeekLarge, true);
+    QCOMPARE(mock->seekCalls, seeksAfterLoad + 1);
+    QCOMPARE(mock->lastSeekMs, 10000LL);
+    QCOMPARE(ctrl.positionMs(), 10000LL);
+    QCOMPARE(ctrl.partyDriftMs(), 450LL);
+    QVERIFY(syncAdjSpy.count() >= 1);
+    QCOMPARE(transportSpy.count(), 0);
+
+    // 4. Remote pause aligns playback state cleanly without feedback loop.
+    const int pausesBefore = mock->pauseCalls;
+    ctrl.syncToPartyState(false, 10000, 400);
+    QCOMPARE(mock->pauseCalls, pausesBefore + 1);
+    QCOMPARE(ctrl.playing(), false);
+    QCOMPARE(transportSpy.count(), 0);
+
+    // 5. Follower cannot locally diverge or emit transport commands.
+    ctrl.play();
+    ctrl.seekToMs(50000);
+    QCOMPARE(ctrl.playing(), false);
+    QCOMPARE(transportSpy.count(), 0);
+
+    // Follower endOfMedia must NOT advance private queue or emit partyTrackEnded.
+    mock->triggerEndOfMedia();
+    QCOMPARE(trackEndedSpy.count(), 0);
+    QCOMPARE(ctrl.manualQueueCount(), 1);
+
+    // 6. Promote to host -> user transport actions emit partyTransportRequested; endOfMedia emits partyTrackEnded.
+    ctrl.setPartyMode(true, true);
+    QCOMPARE(ctrl.partyIsHost(), true);
+    ctrl.play();
+    ctrl.seekToMs(25000);
+    ctrl.next();
+    QCOMPARE(transportSpy.count(), 3);
+    QCOMPARE(transportSpy.at(0).at(0).toString(), QStringLiteral("play"));
+    QCOMPARE(transportSpy.at(1).at(0).toString(), QStringLiteral("seek"));
+    QCOMPARE(transportSpy.at(1).at(1).toLongLong(), 25000LL);
+    QCOMPARE(transportSpy.at(2).at(0).toString(), QStringLiteral("next"));
+
+    mock->triggerEndOfMedia();
+    QCOMPARE(trackEndedSpy.count(), 1);
+    QCOMPARE(ctrl.manualQueueCount(), 1); // Private queue remains untouched
+
+    // 7. Leaving party mode restores normal local playback state.
+    ctrl.clearPartyMode();
+    QCOMPARE(ctrl.partyModeActive(), false);
+    QCOMPARE(ctrl.partyIsHost(), false);
+    QCOMPARE(ctrl.partyDriftMs(), 0LL);
+    QVERIFY(driftSpy.count() >= 1);
 }
 
 QTEST_MAIN(TestAudioController)

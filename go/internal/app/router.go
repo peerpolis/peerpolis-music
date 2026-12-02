@@ -410,6 +410,7 @@ type Router struct {
 	addonHTTPClient *http.Client
 	embeddedCtrl    *embedded.Controller
 	daemonClient    *daemon.Client
+	partyMgr        *daemon.PartySessionManager
 	resolver        *resolvers.StreamResolver
 	aggregator      *metadata.MetadataAggregator
 	acoustidClient  *metadata.AcoustIDClient
@@ -567,6 +568,14 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	)
 	streamResolver.SetOfflinePinLookup(offlineStore)
 	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent).WithLogger(r.logger))
+	partyMgr := daemon.NewPartySessionManager(
+		daemonClient,
+		newPartyStreamAdapter(streamResolver, daemonClient),
+		func(eventType string, payload any) {
+			_ = r.Emit(eventType, payload)
+		},
+		r.logger,
+	)
 	localFallback := metadata.NewPeerPolisLocalFallback(daemonClient)
 
 	httpClient := metadata.NewRateLimitedHTTPClient(AppVersion, nil)
@@ -653,6 +662,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.addonHTTPClient = addonHTTPClient
 	r.embeddedCtrl = embeddedCtrl
 	r.daemonClient = daemonClient
+	r.partyMgr = partyMgr
 	r.resolver = streamResolver
 	r.aggregator = aggregator
 	r.acoustidClient = acoustidClient
@@ -709,6 +719,7 @@ func (r *Router) Stop() {
 	db := r.db
 	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
+	partyMgr := r.partyMgr
 	wasStarted := r.started
 	r.started = false
 	r.cancel = nil
@@ -725,6 +736,7 @@ func (r *Router) Stop() {
 	r.addonHTTPClient = nil
 	r.embeddedCtrl = nil
 	r.daemonClient = nil
+	r.partyMgr = nil
 	r.resolver = nil
 	r.aggregator = nil
 	r.acoustidClient = nil
@@ -736,6 +748,11 @@ func (r *Router) Stop() {
 
 	if cancel != nil {
 		cancel()
+	}
+	// Close party session manager before daemonClient so WatchGroupSession drains and
+	// best-effort LeaveGroupSession completes while the gRPC connection is still open.
+	if partyMgr != nil {
+		partyMgr.Close()
 	}
 	// Close daemonClient before stopping the embedded node so gRPC WatchEvents and
 	// client streams drain cleanly before the in-process gRPC server shuts down.
@@ -817,6 +834,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	addonHTTPClient := r.addonHTTPClient
 	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
+	partyMgr := r.partyMgr
 	resolver := r.resolver
 	acoustidClient := r.acoustidClient
 	scrobbler := r.scrobbler
@@ -1044,6 +1062,32 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		return r.handleDiagnosticsRunGC(callCtx, daemonClient, reqJSON)
 	case "diagnostics.runAudit":
 		return r.handleDiagnosticsRunAudit(callCtx, daemonClient, reqJSON)
+	case "party.join":
+		return r.handlePartyJoin(callCtx, partyMgr, reqJSON)
+	case "party.leave":
+		return r.handlePartyLeave(callCtx, partyMgr, reqJSON)
+	case "party.status":
+		return r.handlePartyStatus(callCtx, partyMgr, reqJSON)
+	case "party.play":
+		return r.handlePartyPlay(callCtx, partyMgr, reqJSON)
+	case "party.pause":
+		return r.handlePartyPause(callCtx, partyMgr, reqJSON)
+	case "party.seek":
+		return r.handlePartySeek(callCtx, partyMgr, reqJSON)
+	case "party.setTrack":
+		return r.handlePartySetTrack(callCtx, partyMgr, daemonClient, resolver, reqJSON)
+	case "party.queue.add":
+		return r.handlePartyQueueAdd(callCtx, partyMgr, daemonClient, resolver, reqJSON)
+	case "party.queue.remove":
+		return r.handlePartyQueueRemove(callCtx, partyMgr, reqJSON)
+	case "party.queue.reorder":
+		return r.handlePartyQueueReorder(callCtx, partyMgr, reqJSON)
+	case "party.queue.next":
+		return r.handlePartyQueueNext(callCtx, partyMgr, reqJSON)
+	case "party.react":
+		return r.handlePartyReact(callCtx, partyMgr, reqJSON)
+	case "party.transferHost":
+		return r.handlePartyTransferHost(callCtx, partyMgr, reqJSON)
 	case "settings.get":
 		return r.handleSettingsGet(store, reqJSON)
 	case "settings.update":
