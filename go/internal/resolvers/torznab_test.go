@@ -600,3 +600,308 @@ func TestTorznabResolverAlbumAndDiscographyFallbackCascade(t *testing.T) {
 		t.Fatalf("unexpected NormalizeTorznabConfig result: url=%q key=%q err=%v", normURL, effKey, err)
 	}
 }
+
+func TestSanitizeTorznabXML(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "unescaped jackett download query params",
+			in:   `<link>http://127.0.0.1:9117/dl/indexer/?jackett_apikey=k123&path=abc&file=Nirvana.torrent</link>`,
+			want: `<link>http://127.0.0.1:9117/dl/indexer/?jackett_apikey=k123&amp;path=abc&amp;file=Nirvana.torrent</link>`,
+		},
+		{
+			name: "already escaped amp is not double escaped",
+			in:   `<link>http://127.0.0.1:9117/dl/indexer/?jackett_apikey=k123&amp;path=abc&amp;file=Nirvana.torrent</link>`,
+			want: `<link>http://127.0.0.1:9117/dl/indexer/?jackett_apikey=k123&amp;path=abc&amp;file=Nirvana.torrent</link>`,
+		},
+		{
+			name: "preserves valid xml numeric and html entities",
+			in:   `<title>Bj&ouml;rk &amp; Friends &lt;Live&gt; &quot;1&quot; &apos;99&apos; &#38; &#x26; &#x1F3B5; &ndash; FLAC</title>`,
+			want: `<title>Bj&ouml;rk &amp; Friends &lt;Live&gt; &quot;1&quot; &apos;99&apos; &#38; &#x26; &#x1F3B5; &ndash; FLAC</title>`,
+		},
+		{
+			name: "escapes unknown semicolon tokens and query semicolons",
+			in:   `<link>http://127.0.0.1:9117/dl/?a=1&path;x&unknown;&&#xZZ;&#;&path=abc;def</link>`,
+			want: `<link>http://127.0.0.1:9117/dl/?a=1&amp;path;x&amp;unknown;&amp;&amp;#xZZ;&amp;#;&amp;path=abc;def</link>`,
+		},
+		{
+			name: "preserves cdata verbatim",
+			in:   `<link><![CDATA[http://127.0.0.1:9117/dl/indexer/?jackett_apikey=k123&path=abc&file=Nirvana.torrent]]></link>`,
+			want: `<link><![CDATA[http://127.0.0.1:9117/dl/indexer/?jackett_apikey=k123&path=abc&file=Nirvana.torrent]]></link>`,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := string(sanitizeTorznabXML([]byte(tc.in)))
+			if got != tc.want {
+				t.Fatalf("sanitizeTorznabXML mismatch:\n got: %s\nwant: %s", got, tc.want)
+			}
+			if strings.Contains(got, "&amp;amp;") {
+				t.Fatalf("detected double-escaped ampersand in %s", got)
+			}
+		})
+	}
+}
+
+func TestTorznabResolverUnescapedAmpersandsAndJackettPaths(t *testing.T) {
+	t.Parallel()
+
+	// Verify NormalizeTorznabConfig preserves both canonical Jackett paths and cleans redundant slashes.
+	normCases := []struct {
+		rawURL string
+		apiKey string
+		wantU  string
+		wantK  string
+	}{
+		{
+			rawURL: "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/",
+			apiKey: "k1",
+			wantU:  "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/",
+			wantK:  "k1",
+		},
+		{
+			rawURL: "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api",
+			apiKey: "k2",
+			wantU:  "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api",
+			wantK:  "k2",
+		},
+		{
+			rawURL: "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab//api/?apikey=embedded-key&t=caps",
+			apiKey: "",
+			wantU:  "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api",
+			wantK:  "embedded-key",
+		},
+	}
+	for _, nc := range normCases {
+		gotU, gotK, err := NormalizeTorznabConfig(nc.rawURL, nc.apiKey)
+		if err != nil || gotU != nc.wantU || gotK != nc.wantK {
+			t.Fatalf("NormalizeTorznabConfig(%q, %q) = (%q, %q, %v), want (%q, %q, nil)",
+				nc.rawURL, nc.apiKey, gotU, gotK, err, nc.wantU, nc.wantK)
+		}
+	}
+
+	const (
+		hashUnescaped = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		hashEscaped   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		hashGUID      = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+
+	var (
+		mu            sync.Mutex
+		seenFeedPaths = make(map[string]int)
+		seenDLParams  = make(map[string]string)
+		srv           *httptest.Server
+	)
+
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2.0/indexers/all/results/torznab/", "/api/v2.0/indexers/all/results/torznab/api":
+			mu.Lock()
+			seenFeedPaths[r.URL.Path]++
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+			// Single-line minified Jackett RSS XML containing unescaped &path=...&file=...
+			// alongside already-escaped &amp;path=... and bare '&' / HTML entity in titles.
+			rawDLUnescaped := srv.URL + "/dl/indexer/?jackett_apikey=secret-dl-key&path=abc&file=Nirvana.torrent"
+			rawDLEscaped := srv.URL + "/dl/indexer/?jackett_apikey=secret-dl-key&amp;path=def&amp;file=InUtero.torrent"
+			rawDLGUID := srv.URL + "/dl/indexer/?jackett_apikey=secret-dl-key&path=ghi&file=Bleach.torrent"
+			singleLineXML := fmt.Sprintf(
+				`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><title>Local Jackett</title><item><title>Nirvana - Nevermind (1991) [FLAC]</title><link>%s</link><enclosure url="%s" length="350000000" type="application/x-bittorrent"/><torznab:attr name="seeders" value="42"/><torznab:attr name="peers" value="50"/><torznab:attr name="size" value="350000000"/></item><item><title>Nirvana - In Utero (1993) [FLAC]</title><link>%s</link><torznab:attr name="seeders" value="30"/><torznab:attr name="size" value="320000000"/></item><item><title>Nirvana & Friends &ndash; Bj&ouml;rk Tribute [FLAC]</title><guid>%s</guid><torznab:attr name="seeders" value="18"/><torznab:attr name="size" value="280000000"/></item></channel></rss>`,
+				rawDLUnescaped, rawDLUnescaped, rawDLEscaped, rawDLGUID,
+			)
+			_, _ = w.Write([]byte(singleLineXML))
+
+		case "/dl/indexer/":
+			q := r.URL.Query()
+			if q.Get("jackett_apikey") != "secret-dl-key" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			pathVal := q.Get("path")
+			fileVal := q.Get("file")
+			mu.Lock()
+			seenDLParams[pathVal] = fileVal
+			mu.Unlock()
+
+			switch pathVal {
+			case "abc":
+				if fileVal != "Nirvana.torrent" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Location", "magnet:?xt=urn:btih:"+hashUnescaped+"&tr=udp%3A%2F%2Ftracker.local%3A6969%2Fannounce")
+				w.WriteHeader(http.StatusFound)
+			case "def":
+				if fileVal != "InUtero.torrent" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Location", "magnet:?xt=urn:btih:"+hashEscaped)
+				w.WriteHeader(http.StatusFound)
+			case "ghi":
+				if fileVal != "Bleach.torrent" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Location", "magnet:?xt=urn:btih:"+hashGUID)
+				w.WriteHeader(http.StatusFound)
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	wantUnescapedURL := srv.URL + "/dl/indexer/?jackett_apikey=secret-dl-key&path=abc&file=Nirvana.torrent"
+	wantEscapedURL := srv.URL + "/dl/indexer/?jackett_apikey=secret-dl-key&path=def&file=InUtero.torrent"
+	wantGUIDURL := srv.URL + "/dl/indexer/?jackett_apikey=secret-dl-key&path=ghi&file=Bleach.torrent"
+
+	for _, suffix := range []string{
+		"/api/v2.0/indexers/all/results/torznab/",
+		"/api/v2.0/indexers/all/results/torznab/api",
+	} {
+		resolver := NewTorznabResolver(library.TorznabIndexerRecord{
+			ID:         "tz-jackett-" + suffix,
+			Name:       "Local Jackett",
+			BaseURL:    srv.URL + suffix,
+			APIKey:     "test-api-key",
+			Categories: "3000,3040",
+		}, srv.Client(), "")
+
+		cands, err := resolver.Resolve(context.Background(), metadata.TrackMeta{
+			Title:      "Smells Like Teen Spirit",
+			ArtistName: "Nirvana",
+			AlbumTitle: "Nevermind",
+		}, ResolveOptions{})
+		if err != nil {
+			t.Fatalf("Resolve(%s) failed: %v", suffix, err)
+		}
+		if len(cands) != 3 {
+			t.Fatalf("Resolve(%s) expected 3 candidates, got %d: %+v", suffix, len(cands), cands)
+		}
+
+		byHash := make(map[string]StreamCandidate, len(cands))
+		for _, c := range cands {
+			byHash[c.InfoHash] = c
+		}
+
+		if c, ok := byHash[hashUnescaped]; !ok || c.DownloadURL != wantUnescapedURL {
+			t.Fatalf("Resolve(%s) unescaped candidate mismatch: ok=%v got=%q want=%q", suffix, ok, c.DownloadURL, wantUnescapedURL)
+		}
+		if c, ok := byHash[hashEscaped]; !ok || c.DownloadURL != wantEscapedURL {
+			t.Fatalf("Resolve(%s) already-escaped candidate mismatch (possible double-escape): ok=%v got=%q want=%q", suffix, ok, c.DownloadURL, wantEscapedURL)
+		}
+		if c, ok := byHash[hashGUID]; !ok || c.DownloadURL != wantGUIDURL || !strings.Contains(c.ReleaseTitle, "Nirvana & Friends") || !strings.Contains(c.ReleaseTitle, "Björk") {
+			t.Fatalf("Resolve(%s) guid/html-entity candidate mismatch: ok=%v cand=%+v", suffix, ok, c)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if seenFeedPaths["/api/v2.0/indexers/all/results/torznab/"] == 0 {
+		t.Fatal("expected request to /api/v2.0/indexers/all/results/torznab/")
+	}
+	if seenFeedPaths["/api/v2.0/indexers/all/results/torznab/api"] == 0 {
+		t.Fatal("expected request to /api/v2.0/indexers/all/results/torznab/api")
+	}
+	if seenDLParams["abc"] != "Nirvana.torrent" || seenDLParams["def"] != "InUtero.torrent" || seenDLParams["ghi"] != "Bleach.torrent" {
+		t.Fatalf("unexpected download query params received by server: %+v", seenDLParams)
+	}
+}
+
+func TestTorznabResolverHTMLResponseErrorAndRedaction(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "doctype html with text/html content-type",
+			contentType: "text/html; charset=utf-8",
+			body:        `<!DOCTYPE html><html><head><title>Jackett Login</title></head><body><a href="/api?apikey=super-secret-api-key&jackett_apikey=secret-dl-key">Sign in</a></body></html>`,
+		},
+		{
+			name:        "html tag with text/plain content-type",
+			contentType: "text/plain",
+			body:        `<html><body>Login required for key super-secret-api-key (jackett_apikey=secret-dl-key)</body></html>`,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu       sync.Mutex
+				requests int
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests++
+				mu.Unlock()
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			resolver := NewTorznabResolver(library.TorznabIndexerRecord{
+				ID:         "tz-html",
+				Name:       "Local Jackett",
+				BaseURL:    srv.URL + "/api/v2.0/indexers/all/results/torznab/",
+				APIKey:     "super-secret-api-key",
+				Categories: "3000,3040",
+			}, srv.Client(), "").WithLogger(logger)
+
+			_, err := resolver.Resolve(context.Background(), metadata.TrackMeta{
+				Title:      "Smells Like Teen Spirit",
+				ArtistName: "Nirvana",
+				AlbumTitle: "Nevermind",
+			}, ResolveOptions{})
+			if err == nil {
+				t.Fatal("expected error for HTML response, got nil")
+			}
+			if !strings.Contains(err.Error(), "HTML instead of XML") {
+				t.Fatalf("expected clear HTML diagnostic error, got: %v", err)
+			}
+			if strings.Contains(err.Error(), "XML syntax error") {
+				t.Fatalf("error should not be a raw XML syntax error, got: %v", err)
+			}
+
+			mu.Lock()
+			reqCount := requests
+			mu.Unlock()
+			if reqCount != 1 {
+				t.Fatalf("expected HTML response to fail fast on 1 request, got %d requests", reqCount)
+			}
+
+			logs := logBuf.String()
+			if !strings.Contains(logs, "body_prefix=") {
+				t.Fatalf("expected body_prefix in structured logs:\n%s", logs)
+			}
+			if !strings.Contains(logs, "REDACTED") {
+				t.Fatalf("expected REDACTED marker in structured logs:\n%s", logs)
+			}
+			if strings.Contains(logs, "super-secret-api-key") || strings.Contains(logs, "secret-dl-key") {
+				t.Fatalf("API key leaked into structured logs:\n%s", logs)
+			}
+		})
+	}
+}

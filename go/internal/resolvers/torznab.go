@@ -1,8 +1,10 @@
 package resolvers
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -27,9 +29,13 @@ const (
 	maxTorznabDownloadResolvesTotal     = 12
 	maxTorznabDownloadConcurrency       = 4
 	torznabSatisfactorySeededCandidates = 3
+	torznabLogBodyPrefixMaxChars        = 240
+	torznabLogBodyScanWindow            = 2048
 )
 
 var (
+	errTorznabHTMLResponse = errors.New("torznab endpoint returned HTML instead of XML — check base URL and API key")
+	reTorznabBodySecret    = regexp.MustCompile(`(?i)((?:jackett_)?api_?key|passkey|token|secret)(["']?\s*(?:=|%3d|:)\s*["']?)([^&"'<>\s;,}]+)`)
 	reTorznabEditionSuffix = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?|deluxe(?:\s+edition)?|super\s+deluxe(?:\s+edition)?|expanded(?:\s+edition)?|special(?:\s+edition)?|anniversary(?:\s+edition)?|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?|bonus\s+track(?:s)?(?:\s+version|\s+edition)?|collector'?s\s+edition|explicit|clean)\s*[\)\]]\s*$`)
 	reTorznabSpaceReplacer = strings.NewReplacer(
 		"\u2019", "'",
@@ -136,8 +142,13 @@ func NormalizeTorznabConfig(rawBaseURL, apiKey string) (string, string, error) {
 
 	u := *parsed
 	u.Fragment = ""
-	if strings.HasSuffix(u.Path, "//") {
-		u.Path = strings.TrimRight(u.Path, "/") + "/"
+	for strings.Contains(u.Path, "//") {
+		u.Path = strings.ReplaceAll(u.Path, "//", "/")
+		u.RawPath = ""
+	}
+	if strings.HasSuffix(strings.ToLower(u.Path), "/api/") {
+		u.Path = strings.TrimSuffix(u.Path, "/")
+		u.RawPath = ""
 	}
 
 	effectiveKey := strings.TrimSpace(apiKey)
@@ -389,8 +400,35 @@ func (r *TorznabResolver) executeQuery(
 		return nil, 0, resp.StatusCode, "", fmt.Errorf("read torznab %s response: %w", r.record.Name, err)
 	}
 
-	var apiErr torznabErrorXML
-	if xml.Unmarshal(body, &apiErr) == nil && apiErr.XMLName.Local == "error" && (apiErr.Code != "" || apiErr.Description != "") {
+	parsedResp, parseErr := parseTorznabResponse(resp.Header.Get("Content-Type"), body)
+	if parseErr != nil {
+		bodyPrefix := redactTorznabBodyPrefix(body, torznabLogBodyPrefixMaxChars, params.Get("apikey"))
+		if parsedResp.isHTML {
+			r.log().Warn("torznab endpoint returned html instead of xml",
+				"indexer", r.record.Name,
+				"query_type", queryType,
+				"url", redactedURL,
+				"http_status", resp.StatusCode,
+				"content_type", resp.Header.Get("Content-Type"),
+				"body_prefix", bodyPrefix,
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+			return nil, 0, resp.StatusCode, "html_response", fmt.Errorf("torznab %s: %w", r.record.Name, parseErr)
+		}
+		r.log().Warn("torznab xml parse error",
+			"indexer", r.record.Name,
+			"query_type", queryType,
+			"url", redactedURL,
+			"http_status", resp.StatusCode,
+			"content_type", resp.Header.Get("Content-Type"),
+			"body_prefix", bodyPrefix,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"error", parseErr,
+		)
+		return nil, 0, resp.StatusCode, "xml_parse", fmt.Errorf("parse torznab %s xml: %w", r.record.Name, parseErr)
+	}
+	if parsedResp.apiErr != nil {
+		apiErr := parsedResp.apiErr
 		r.log().Info("torznab query returned api error",
 			"indexer", r.record.Name,
 			"query_type", queryType,
@@ -403,18 +441,7 @@ func (r *TorznabResolver) executeQuery(
 		)
 		return nil, 0, resp.StatusCode, apiErr.Code, fmt.Errorf("torznab %s error %s: %s", r.record.Name, apiErr.Code, apiErr.Description)
 	}
-
-	var feed torznabRSS
-	if err := xml.Unmarshal(body, &feed); err != nil {
-		r.log().Warn("torznab xml parse error",
-			"indexer", r.record.Name,
-			"query_type", queryType,
-			"url", redactedURL,
-			"http_status", resp.StatusCode,
-			"error", err,
-		)
-		return nil, 0, resp.StatusCode, "xml_parse", fmt.Errorf("parse torznab %s xml: %w", r.record.Name, err)
-	}
+	feed := parsedResp.feed
 
 	inlineCandidates := make([]StreamCandidate, 0, len(feed.Channel.Items))
 	pendingDownloads := make([]parsedTorznabItem, 0)
@@ -759,7 +786,7 @@ func isTorznabFatalError(statusCode int, torznabCode string, err error) bool {
 	if err == nil {
 		return false
 	}
-	if torznabCode == "xml_parse" {
+	if torznabCode == "xml_parse" || torznabCode == "html_response" {
 		return true
 	}
 	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode >= 500 {
@@ -815,4 +842,189 @@ func sliceContains(items []string, target string) bool {
 		}
 	}
 	return false
+}
+
+type torznabParsedResponse struct {
+	feed   torznabRSS
+	apiErr *torznabErrorXML
+	isHTML bool
+}
+
+func parseTorznabResponse(contentType string, body []byte) (torznabParsedResponse, error) {
+	if isHTMLTorznabResponse(contentType, body) {
+		return torznabParsedResponse{isHTML: true}, errTorznabHTMLResponse
+	}
+
+	sanitized := sanitizeTorznabXML(body)
+
+	var apiErr torznabErrorXML
+	if err := decodeTorznabXMLValue(sanitized, &apiErr); err == nil &&
+		strings.EqualFold(apiErr.XMLName.Local, "error") &&
+		(apiErr.Code != "" || apiErr.Description != "") {
+		return torznabParsedResponse{apiErr: &apiErr}, nil
+	}
+
+	var feed torznabRSS
+	if err := decodeTorznabXMLValue(sanitized, &feed); err != nil {
+		return torznabParsedResponse{}, err
+	}
+	return torznabParsedResponse{feed: feed}, nil
+}
+
+func decodeTorznabXMLValue(sanitized []byte, dst any) error {
+	dec := xml.NewDecoder(bytes.NewReader(sanitized))
+	dec.Strict = false
+	dec.Entity = xml.HTMLEntity
+	return dec.Decode(dst)
+}
+
+func stripUTF8BOM(b []byte) []byte {
+	return bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
+}
+
+func isHTMLTorznabResponse(contentType string, body []byte) bool {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml") {
+		return true
+	}
+	trimmed := bytes.TrimSpace(stripUTF8BOM(body))
+	if len(trimmed) == 0 {
+		return false
+	}
+	prefix := trimmed
+	if len(prefix) > 512 {
+		prefix = prefix[:512]
+	}
+	lower := strings.ToLower(string(prefix))
+	if strings.HasPrefix(lower, "<!doctype html") ||
+		strings.HasPrefix(lower, "<html") ||
+		strings.HasPrefix(lower, "<head") ||
+		strings.HasPrefix(lower, "<body") {
+		return true
+	}
+	if strings.HasPrefix(lower, "<?xml") &&
+		(strings.Contains(lower, "<!doctype html") || strings.Contains(lower, "<html")) {
+		return true
+	}
+	return false
+}
+
+func redactTorznabBodyPrefix(body []byte, maxLen int, extraSecrets ...string) string {
+	if maxLen <= 0 {
+		maxLen = torznabLogBodyPrefixMaxChars
+	}
+	trimmed := bytes.TrimSpace(stripUTF8BOM(body))
+	if len(trimmed) == 0 {
+		return ""
+	}
+	window := trimmed
+	if len(window) > torznabLogBodyScanWindow {
+		window = window[:torznabLogBodyScanWindow]
+	}
+	redacted := reTorznabBodySecret.ReplaceAllString(string(window), "${1}${2}REDACTED")
+	for _, secret := range extraSecrets {
+		if s := strings.TrimSpace(secret); len(s) >= 4 {
+			redacted = strings.ReplaceAll(redacted, s, "REDACTED")
+		}
+	}
+	compact := strings.Join(strings.Fields(redacted), " ")
+	if len(compact) <= maxLen {
+		return compact
+	}
+	var b strings.Builder
+	b.Grow(maxLen + 3)
+	n := 0
+	for _, r := range compact {
+		rl := len(string(r))
+		if n+rl > maxLen {
+			break
+		}
+		b.WriteRune(r)
+		n += rl
+	}
+	b.WriteString("...")
+	return b.String()
+}
+
+// sanitizeTorznabXML escapes bare '&' characters outside valid XML/HTML entities
+// and <![CDATA[...]]> sections so Jackett download URLs containing unescaped query
+// separators (&path=...&file=...) parse cleanly without mangling parameters.
+func sanitizeTorznabXML(raw []byte) []byte {
+	data := stripUTF8BOM(raw)
+	if bytes.IndexByte(data, '&') == -1 {
+		return data
+	}
+
+	out := make([]byte, 0, len(data)+32)
+	for i := 0; i < len(data); {
+		if data[i] == '<' && bytes.HasPrefix(data[i:], []byte("<![CDATA[")) {
+			end := bytes.Index(data[i+9:], []byte("]]>"))
+			if end < 0 {
+				out = append(out, data[i:]...)
+				break
+			}
+			next := i + 9 + end + 3
+			out = append(out, data[i:next]...)
+			i = next
+			continue
+		}
+
+		if data[i] != '&' {
+			out = append(out, data[i])
+			i++
+			continue
+		}
+
+		if isValidXMLEntityPrefix(data[i:]) {
+			out = append(out, '&')
+			i++
+			continue
+		}
+
+		out = append(out, "&amp;"...)
+		i++
+	}
+	return out
+}
+
+func isValidXMLEntityPrefix(s []byte) bool {
+	if len(s) < 3 || s[0] != '&' {
+		return false
+	}
+	limit := min(len(s), 16)
+	semiRel := bytes.IndexByte(s[1:limit], ';')
+	if semiRel <= 0 {
+		return false
+	}
+	name := s[1 : 1+semiRel]
+
+	if name[0] == '#' {
+		if len(name) < 2 {
+			return false
+		}
+		if name[1] == 'x' {
+			if len(name) < 3 {
+				return false
+			}
+			for _, b := range name[2:] {
+				if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) {
+					return false
+				}
+			}
+			return true
+		}
+		for _, b := range name[1:] {
+			if b < '0' || b > '9' {
+				return false
+			}
+		}
+		return true
+	}
+
+	switch string(name) {
+	case "amp", "lt", "gt", "quot", "apos":
+		return true
+	}
+	_, ok := xml.HTMLEntity[string(name)]
+	return ok
 }
