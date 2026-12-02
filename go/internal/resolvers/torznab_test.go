@@ -679,6 +679,24 @@ func TestTorznabResolverUnescapedAmpersandsAndJackettPaths(t *testing.T) {
 			wantU:  "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api",
 			wantK:  "embedded-key",
 		},
+		{
+			rawURL: "http://127.0.0.1:9117/api/v2.0/indexers/all/results/",
+			apiKey: "k3",
+			wantU:  "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api",
+			wantK:  "k3",
+		},
+		{
+			rawURL: "http://127.0.0.1:9117/api/v2.0/indexers/all/results",
+			apiKey: "k4",
+			wantU:  "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api",
+			wantK:  "k4",
+		},
+		{
+			rawURL: "http://127.0.0.1:9117/jackett/api/v2.0/indexers/tag:music/results/?apikey=k5&Query=nirvana&Category[]=3000",
+			apiKey: "",
+			wantU:  "http://127.0.0.1:9117/jackett/api/v2.0/indexers/tag:music/results/torznab/api",
+			wantK:  "k5",
+		},
 	}
 	for _, nc := range normCases {
 		gotU, gotK, err := NormalizeTorznabConfig(nc.rawURL, nc.apiKey)
@@ -901,6 +919,164 @@ func TestTorznabResolverHTMLResponseErrorAndRedaction(t *testing.T) {
 			}
 			if strings.Contains(logs, "super-secret-api-key") || strings.Contains(logs, "secret-dl-key") {
 				t.Fatalf("API key leaked into structured logs:\n%s", logs)
+			}
+		})
+	}
+}
+
+func TestTorznabResolverAutoUpgradesJackettJSONResultsURL(t *testing.T) {
+	t.Parallel()
+
+	const wantHash = "dddddddddddddddddddddddddddddddddddddddd"
+
+	var (
+		mu             sync.Mutex
+		hitJSONPath    int
+		hitTorznabPath int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2.0/indexers/all/results/", "/api/v2.0/indexers/all/results":
+			mu.Lock()
+			hitJSONPath++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write([]byte(`{"Results":[{"Title":"Wrong JSON Endpoint"}],"Indexers":[{"Error":"at Foo.<SendAsync>d__1"}]}`))
+		case "/api/v2.0/indexers/all/results/torznab/api":
+			mu.Lock()
+			hitTorznabPath++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="1.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><title>Local Jackett</title><item><title>Nirvana - Nevermind (1991) [FLAC]</title><torznab:attr name="infohash" value="%s"/><torznab:attr name="seeders" value="44"/><torznab:attr name="peers" value="50"/><torznab:attr name="size" value="350000000"/></item></channel></rss>`, wantHash)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// Configure the exact Jackett JSON results URL that users accidentally save.
+	resolver := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:         "tz-jackett-json-url",
+		Name:       "Local Jackett",
+		BaseURL:    srv.URL + "/api/v2.0/indexers/all/results/",
+		APIKey:     "super-secret-jackett-key",
+		Categories: "3000,3040",
+	}, srv.Client(), "").WithLogger(logger)
+
+	cands, err := resolver.Resolve(context.Background(), metadata.TrackMeta{
+		Title:      "Smells Like Teen Spirit",
+		ArtistName: "Nirvana",
+		AlbumTitle: "Nevermind",
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if len(cands) != 1 || cands[0].InfoHash != wantHash {
+		t.Fatalf("expected upgraded Torznab candidate %s, got %+v", wantHash, cands)
+	}
+
+	mu.Lock()
+	gotJSON, gotTorznab := hitJSONPath, hitTorznabPath
+	mu.Unlock()
+	if gotJSON != 0 {
+		t.Fatalf("expected 0 requests to Jackett JSON /results/ path, got %d", gotJSON)
+	}
+	if gotTorznab == 0 {
+		t.Fatal("expected request to upgraded /results/torznab/api path")
+	}
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "normalized jackett json results url to torznab endpoint") {
+		t.Fatalf("expected normalization log entry, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "super-secret-jackett-key") {
+		t.Fatalf("API key leaked into logs:\n%s", logs)
+	}
+}
+
+func TestTorznabResolverJSONAndNonXMLResponseErrors(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+		wantSubstr  string
+	}{
+		{
+			name:        "json response containing SendAsync stack trace",
+			contentType: "application/json; charset=utf-8",
+			body:        `{"Results":[{"Title":"Unfiltered Book","Link":"http://127.0.0.1:9117/dl/?jackett_apikey=secret-dl-key&path=abc"}],"Indexers":[{"Error":"System.Exception at Foo.<SendAsync>d__1"}]}`,
+			wantSubstr:  "JSON instead of XML",
+		},
+		{
+			name:        "plain text non-xml response containing angle brackets",
+			contentType: "text/plain; charset=utf-8",
+			body:        `Failure in <SendAsync> for apikey=super-secret-api-key`,
+			wantSubstr:  "non-XML response",
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu       sync.Mutex
+				requests int
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests++
+				mu.Unlock()
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			resolver := NewTorznabResolver(library.TorznabIndexerRecord{
+				ID:         "tz-nonxml",
+				Name:       "Custom Endpoint",
+				BaseURL:    srv.URL + "/custom-endpoint",
+				APIKey:     "super-secret-api-key",
+				Categories: "3000,3040",
+			}, srv.Client(), "").WithLogger(logger)
+
+			_, err := resolver.Resolve(context.Background(), metadata.TrackMeta{
+				Title:      "Smells Like Teen Spirit",
+				ArtistName: "Nirvana",
+				AlbumTitle: "Nevermind",
+			}, ResolveOptions{})
+			if err == nil {
+				t.Fatal("expected error for non-XML response, got nil")
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("expected error containing %q, got: %v", tc.wantSubstr, err)
+			}
+			if strings.Contains(err.Error(), "SendAsync") {
+				t.Fatalf("error should not leak raw <SendAsync> XML mismatch, got: %v", err)
+			}
+
+			mu.Lock()
+			reqCount := requests
+			mu.Unlock()
+			if reqCount != 1 {
+				t.Fatalf("expected non-XML response to fail fast on 1 request, got %d requests", reqCount)
+			}
+
+			logs := logBuf.String()
+			if !strings.Contains(logs, "body_prefix=") || !strings.Contains(logs, "REDACTED") {
+				t.Fatalf("expected redacted body_prefix in logs:\n%s", logs)
+			}
+			if strings.Contains(logs, "super-secret-api-key") || strings.Contains(logs, "secret-dl-key") {
+				t.Fatalf("API key leaked into logs:\n%s", logs)
 			}
 		})
 	}

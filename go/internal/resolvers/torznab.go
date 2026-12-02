@@ -34,10 +34,12 @@ const (
 )
 
 var (
-	errTorznabHTMLResponse = errors.New("torznab endpoint returned HTML instead of XML — check base URL and API key")
-	reTorznabBodySecret    = regexp.MustCompile(`(?i)((?:jackett_)?api_?key|passkey|token|secret)(["']?\s*(?:=|%3d|:)\s*["']?)([^&"'<>\s;,}]+)`)
-	reTorznabEditionSuffix = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?|deluxe(?:\s+edition)?|super\s+deluxe(?:\s+edition)?|expanded(?:\s+edition)?|special(?:\s+edition)?|anniversary(?:\s+edition)?|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?|bonus\s+track(?:s)?(?:\s+version|\s+edition)?|collector'?s\s+edition|explicit|clean)\s*[\)\]]\s*$`)
-	reTorznabSpaceReplacer = strings.NewReplacer(
+	errTorznabHTMLResponse   = errors.New("torznab endpoint returned HTML instead of XML — check base URL and API key")
+	errTorznabJSONResponse   = errors.New("torznab endpoint returned JSON instead of XML — for Jackett use .../api/v2.0/indexers/all/results/torznab/api")
+	reJackettJSONResultsPath = regexp.MustCompile(`(?i)^(.*/api/v2\.0/indexers/[^/]+/results)/?$`)
+	reTorznabBodySecret      = regexp.MustCompile(`(?i)((?:jackett_)?api_?key|passkey|token|secret)(["']?\s*(?:=|%3d|:)\s*["']?)([^&"'<>\s;,}]+)`)
+	reTorznabEditionSuffix   = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?|deluxe(?:\s+edition)?|super\s+deluxe(?:\s+edition)?|expanded(?:\s+edition)?|special(?:\s+edition)?|anniversary(?:\s+edition)?|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?|bonus\s+track(?:s)?(?:\s+version|\s+edition)?|collector'?s\s+edition|explicit|clean)\s*[\)\]]\s*$`)
+	reTorznabSpaceReplacer   = strings.NewReplacer(
 		"\u2019", "'",
 		"\u2018", "'",
 		"\u00b4", "'",
@@ -150,6 +152,14 @@ func NormalizeTorznabConfig(rawBaseURL, apiKey string) (string, string, error) {
 		u.Path = strings.TrimSuffix(u.Path, "/")
 		u.RawPath = ""
 	}
+	rewrittenJackettJSON := false
+	if m := reJackettJSONResultsPath.FindStringSubmatch(u.Path); len(m) == 2 {
+		// Jackett's /api/v2.0/indexers/<id>/results endpoint returns JSON and ignores Torznab
+		// query params; automatically upgrade it to Jackett's Torznab XML endpoint.
+		u.Path = m[1] + "/torznab/api"
+		u.RawPath = ""
+		rewrittenJackettJSON = true
+	}
 
 	effectiveKey := strings.TrimSpace(apiKey)
 	origQuery := u.Query()
@@ -163,6 +173,12 @@ func NormalizeTorznabConfig(rawBaseURL, apiKey string) (string, string, error) {
 			}
 		case "t", "q", "cat", "artist", "album":
 			// Strip stale query params so live queries never duplicate them.
+		case "query", "category[]", "tracker[]":
+			if !rewrittenJackettJSON {
+				for _, v := range vals {
+					cleanQuery.Add(k, v)
+				}
+			}
 		default:
 			for _, v := range vals {
 				cleanQuery.Add(k, v)
@@ -183,6 +199,19 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 	normURLStr, effectiveAPIKey, err := NormalizeTorznabConfig(r.record.BaseURL, r.record.APIKey)
 	if err != nil {
 		return nil, fmt.Errorf("torznab %q invalid base URL: %w", r.record.Name, err)
+	}
+	if rawParsed, parseErr := url.Parse(strings.TrimSpace(r.record.BaseURL)); parseErr == nil {
+		rawPath := rawParsed.Path
+		for strings.Contains(rawPath, "//") {
+			rawPath = strings.ReplaceAll(rawPath, "//", "/")
+		}
+		if reJackettJSONResultsPath.MatchString(rawPath) {
+			r.log().Info("normalized jackett json results url to torznab endpoint",
+				"indexer", r.record.Name,
+				"from_url", redactURLForLog(r.record.BaseURL),
+				"to_url", redactURLForLog(normURLStr),
+			)
+		}
 	}
 	baseURL, err := url.Parse(normURLStr)
 	if err != nil {
@@ -403,7 +432,8 @@ func (r *TorznabResolver) executeQuery(
 	parsedResp, parseErr := parseTorznabResponse(resp.Header.Get("Content-Type"), body)
 	if parseErr != nil {
 		bodyPrefix := redactTorznabBodyPrefix(body, torznabLogBodyPrefixMaxChars, params.Get("apikey"))
-		if parsedResp.isHTML {
+		switch parsedResp.nonXMLKind {
+		case "html_response":
 			r.log().Warn("torznab endpoint returned html instead of xml",
 				"indexer", r.record.Name,
 				"query_type", queryType,
@@ -414,18 +444,41 @@ func (r *TorznabResolver) executeQuery(
 				"duration_ms", time.Since(start).Milliseconds(),
 			)
 			return nil, 0, resp.StatusCode, "html_response", fmt.Errorf("torznab %s: %w", r.record.Name, parseErr)
+		case "json_response":
+			r.log().Warn("torznab endpoint returned json instead of xml",
+				"indexer", r.record.Name,
+				"query_type", queryType,
+				"url", redactedURL,
+				"http_status", resp.StatusCode,
+				"content_type", resp.Header.Get("Content-Type"),
+				"body_prefix", bodyPrefix,
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+			return nil, 0, resp.StatusCode, "json_response", fmt.Errorf("torznab %s: %w", r.record.Name, parseErr)
+		case "non_xml_response":
+			r.log().Warn("torznab endpoint returned non-xml response",
+				"indexer", r.record.Name,
+				"query_type", queryType,
+				"url", redactedURL,
+				"http_status", resp.StatusCode,
+				"content_type", resp.Header.Get("Content-Type"),
+				"body_prefix", bodyPrefix,
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+			return nil, 0, resp.StatusCode, "non_xml_response", fmt.Errorf("torznab %s: %w", r.record.Name, parseErr)
+		default:
+			r.log().Warn("torznab xml parse error",
+				"indexer", r.record.Name,
+				"query_type", queryType,
+				"url", redactedURL,
+				"http_status", resp.StatusCode,
+				"content_type", resp.Header.Get("Content-Type"),
+				"body_prefix", bodyPrefix,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"error", parseErr,
+			)
+			return nil, 0, resp.StatusCode, "xml_parse", fmt.Errorf("parse torznab %s xml: %w", r.record.Name, parseErr)
 		}
-		r.log().Warn("torznab xml parse error",
-			"indexer", r.record.Name,
-			"query_type", queryType,
-			"url", redactedURL,
-			"http_status", resp.StatusCode,
-			"content_type", resp.Header.Get("Content-Type"),
-			"body_prefix", bodyPrefix,
-			"duration_ms", time.Since(start).Milliseconds(),
-			"error", parseErr,
-		)
-		return nil, 0, resp.StatusCode, "xml_parse", fmt.Errorf("parse torznab %s xml: %w", r.record.Name, parseErr)
 	}
 	if parsedResp.apiErr != nil {
 		apiErr := parsedResp.apiErr
@@ -786,7 +839,8 @@ func isTorznabFatalError(statusCode int, torznabCode string, err error) bool {
 	if err == nil {
 		return false
 	}
-	if torznabCode == "xml_parse" || torznabCode == "html_response" {
+	switch torznabCode {
+	case "xml_parse", "html_response", "json_response", "non_xml_response":
 		return true
 	}
 	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode >= 500 {
@@ -845,14 +899,23 @@ func sliceContains(items []string, target string) bool {
 }
 
 type torznabParsedResponse struct {
-	feed   torznabRSS
-	apiErr *torznabErrorXML
-	isHTML bool
+	feed       torznabRSS
+	apiErr     *torznabErrorXML
+	nonXMLKind string
 }
 
 func parseTorznabResponse(contentType string, body []byte) (torznabParsedResponse, error) {
 	if isHTMLTorznabResponse(contentType, body) {
-		return torznabParsedResponse{isHTML: true}, errTorznabHTMLResponse
+		return torznabParsedResponse{nonXMLKind: "html_response"}, errTorznabHTMLResponse
+	}
+	if isJSONTorznabResponse(contentType, body) {
+		return torznabParsedResponse{nonXMLKind: "json_response"}, errTorznabJSONResponse
+	}
+	if trimmed := bytes.TrimSpace(stripUTF8BOM(body)); len(trimmed) > 0 && trimmed[0] != '<' {
+		return torznabParsedResponse{nonXMLKind: "non_xml_response"}, fmt.Errorf(
+			"torznab endpoint returned non-XML response (content-type %q) — check base URL and API key",
+			strings.TrimSpace(contentType),
+		)
 	}
 
 	sanitized := sanitizeTorznabXML(body)
@@ -869,6 +932,20 @@ func parseTorznabResponse(contentType string, body []byte) (torznabParsedRespons
 		return torznabParsedResponse{}, err
 	}
 	return torznabParsedResponse{feed: feed}, nil
+}
+
+func isJSONTorznabResponse(contentType string, body []byte) bool {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.Contains(ct, "application/json") ||
+		strings.Contains(ct, "text/json") ||
+		strings.Contains(ct, "+json") {
+		return true
+	}
+	trimmed := bytes.TrimSpace(stripUTF8BOM(body))
+	if len(trimmed) == 0 {
+		return false
+	}
+	return trimmed[0] == '{' || trimmed[0] == '['
 }
 
 func decodeTorznabXMLValue(sanitized []byte, dst any) error {

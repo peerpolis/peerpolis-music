@@ -544,7 +544,7 @@ ScrollView {
                         Layout.fillWidth: true
                         text: addonsView.torznabUrlInput
                         onTextEdited: addonsView.torznabUrlInput = text
-                        placeholderText: qsTr("Torznab Base URL (http://127.0.0.1:9117/...)")
+                        placeholderText: qsTr("Torznab Base URL (e.g. http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api)")
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
