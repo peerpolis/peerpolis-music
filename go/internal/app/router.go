@@ -1014,6 +1014,36 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		return r.handleRadioNextBatch(callCtx, radioGen, reqJSON)
 	case "stats.summary":
 		return r.handleStatsSummary(callCtx, libStore, reqJSON)
+	case "identity.pairing.create":
+		return r.handleIdentityPairingCreate(callCtx, daemonClient, reqJSON)
+	case "identity.pairing.join":
+		return r.handleIdentityPairingJoin(callCtx, daemonClient, reqJSON)
+	case "identity.pairing.confirm":
+		return r.handleIdentityPairingConfirm(callCtx, daemonClient, reqJSON)
+	case "identity.pairing.status":
+		return r.handleIdentityPairingStatus(callCtx, daemonClient, reqJSON)
+	case "identity.devices.list":
+		return r.handleIdentityDevicesList(callCtx, daemonClient, reqJSON)
+	case "identity.devices.revoke":
+		return r.handleIdentityDevicesRevoke(callCtx, daemonClient, reqJSON)
+	case "identity.recovery.exportMnemonic":
+		return r.handleIdentityRecoveryExportMnemonic(callCtx, daemonClient, reqJSON)
+	case "identity.recovery.recoverMnemonic":
+		return r.handleIdentityRecoveryRecoverMnemonic(callCtx, daemonClient, reqJSON)
+	case "identity.recovery.createSocialShares":
+		return r.handleIdentityRecoveryCreateSocialShares(callCtx, daemonClient, reqJSON)
+	case "identity.recovery.recoverSocialShares":
+		return r.handleIdentityRecoveryRecoverSocialShares(callCtx, daemonClient, reqJSON)
+	case "network.bandwidth.get":
+		return r.handleNetworkBandwidthGet(callCtx, daemonClient, reqJSON)
+	case "network.bandwidth.set":
+		return r.handleNetworkBandwidthSet(callCtx, daemonClient, reqJSON)
+	case "diagnostics.get":
+		return r.handleDiagnosticsGet(callCtx, daemonClient, reqJSON)
+	case "diagnostics.runGC":
+		return r.handleDiagnosticsRunGC(callCtx, daemonClient, reqJSON)
+	case "diagnostics.runAudit":
+		return r.handleDiagnosticsRunAudit(callCtx, daemonClient, reqJSON)
 	case "settings.get":
 		return r.handleSettingsGet(store, reqJSON)
 	case "settings.update":

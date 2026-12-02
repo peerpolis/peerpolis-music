@@ -1,12 +1,15 @@
 #include "audio_controller.h"
 #include "core_bridge.h"
 
+#include <QBuffer>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlError>
+#include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSignalSpy>
@@ -246,6 +249,7 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     QCOMPARE(bridge.toLocalPath(QUrl::fromLocalFile(QStringLiteral("/tmp/music"))), QStringLiteral("/tmp/music"));
     QCOMPARE(bridge.formatUnixTimestamp(0), QStringLiteral("Never"));
     QVERIFY(!bridge.formatUnixTimestamp(1700000000).isEmpty());
+    bridge.clearClipboard();
 
     bridge.stop();
 }
@@ -325,12 +329,17 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Diagnostics")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Settings")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "goBack"));
-    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Addons"));
+    QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Diagnostics"));
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "goForward"));
     QCOMPARE(rootObj->property("currentRoute").toMap().value(QStringLiteral("view")).toString(), QStringLiteral("Settings"));
@@ -339,7 +348,7 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     rootObj->setProperty("activeDrawerTab", QStringLiteral("Sources"));
     QCoreApplication::processEvents();
 
-    // Verify standalone instantiation of all Milestone 1-4 QML views/components with zero warnings
+    // Verify standalone instantiation of all Milestone 1-8 QML views/components with zero warnings
     const QStringList views = {
         QStringLiteral("HomeView"),
         QStringLiteral("SearchView"),
@@ -350,6 +359,9 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QStringLiteral("ChannelsView"),
         QStringLiteral("AddonsView"),
         QStringLiteral("StatsView"),
+        QStringLiteral("DiagnosticsView"),
+        QStringLiteral("PairingWizard"),
+        QStringLiteral("RecoveryDialog"),
         QStringLiteral("SettingsView"),
         QStringLiteral("PlayerBar"),
         QStringLiteral("NowPlayingSheet"),
@@ -368,6 +380,29 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         std::unique_ptr<QObject> instance(comp.create(engine.rootContext()));
         QVERIFY2(instance != nullptr, qPrintable(viewName + QStringLiteral(" failed to instantiate")));
     }
+
+    // Verify QML Image decodes a data:image/png;base64,... QR PNG URI cleanly offscreen without Qt6::Svg
+    QImage sampleQr(24, 24, QImage::Format_RGB32);
+    sampleQr.fill(Qt::white);
+    sampleQr.setPixelColor(6, 6, Qt::black);
+    QByteArray pngBytes;
+    QBuffer pngBuf(&pngBytes);
+    QVERIFY(pngBuf.open(QIODevice::WriteOnly));
+    QVERIFY(sampleQr.save(&pngBuf, "PNG"));
+    const QString dataUri = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngBytes.toBase64());
+
+    QQmlComponent imgComp(&engine);
+    imgComp.setData(
+        "import QtQuick\nImage { asynchronous: false; smooth: false }\n",
+        QUrl(QStringLiteral("qrc:/test_qr_png.qml"))
+    );
+    QVERIFY2(imgComp.status() == QQmlComponent::Ready, qPrintable(imgComp.errorString()));
+    std::unique_ptr<QObject> imgObj(imgComp.create(engine.rootContext()));
+    QVERIFY(imgObj != nullptr);
+    imgObj->setProperty("source", dataUri);
+    QTRY_COMPARE_WITH_TIMEOUT(imgObj->property("status").toInt(), 1, 3000); // Image.Ready == 1
+    QCOMPARE(imgObj->property("implicitWidth").toInt(), 24);
+    QCOMPARE(imgObj->property("implicitHeight").toInt(), 24);
 
     QCoreApplication::processEvents();
 
@@ -443,6 +478,22 @@ void TestBridgeSmoke::mobileCompactLayoutAndKeyboardShortcutsOffscreen() {
     QCoreApplication::processEvents();
     QCOMPARE(window->property("equalizerDialogOpen").toBool(), false);
 
+    // Multi-Device Pairing Wizard modal open & Escape close (UI Milestone 8)
+    QVERIFY(QMetaObject::invokeMethod(window, "openPairingWizard"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("pairingWizardOpen").toBool(), true);
+    QVERIFY(QMetaObject::invokeMethod(window, "handleEscape"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("pairingWizardOpen").toBool(), false);
+
+    // Identity Backup & Recovery modal open & Escape close (UI Milestone 8)
+    QVERIFY(QMetaObject::invokeMethod(window, "openRecoveryDialog"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("recoveryDialogOpen").toBool(), true);
+    QVERIFY(QMetaObject::invokeMethod(window, "handleEscape"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("recoveryDialogOpen").toBool(), false);
+
     // Focus-safety guard when focusing TopBar search field
     QVERIFY(QMetaObject::invokeMethod(window, "focusSearchBar"));
     QCoreApplication::processEvents();
@@ -483,7 +534,12 @@ void TestBridgeSmoke::mobileCompactLayoutAndKeyboardShortcutsOffscreen() {
     QCoreApplication::processEvents();
     QCOMPARE(window->property("nowPlayingOpen").toBool(), false);
 
-    // Exercise SettingsView at narrow phone width to ensure zero layout warnings
+    // Exercise SettingsView and DiagnosticsView at narrow phone width to ensure zero layout warnings
+    QVERIFY(QMetaObject::invokeMethod(window, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Diagnostics")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
     QVERIFY(QMetaObject::invokeMethod(window, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Settings")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));

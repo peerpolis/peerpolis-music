@@ -14,6 +14,8 @@ ScrollView {
     property string pendingAcoustidStatusReqId: ""
     property string pendingScrobbleStatusReqId: ""
     property string pendingScrobbleFlushReqId: ""
+    property string pendingBwGetReqId: ""
+    property string pendingBwSetReqId: ""
     property string statusMessage: ""
     property bool statusIsError: false
     property bool reconnectAfterSave: false
@@ -72,9 +74,22 @@ ScrollView {
     property int scrobbleSentCount: 0
     property int scrobbleFailedCount: 0
 
+    // UI Milestone 8: Bandwidth Governance & Day/Night Schedules
+    property int bwUploadKib: 0
+    property int bwDownloadKib: 0
+    property var bwSchedules: []
+    property double bwEffectiveUploadBps: 0
+    property double bwEffectiveDownloadBps: 0
+    property string bwActiveWindowLabel: "global"
+    property bool bwSaving: false
+    readonly property var weekdayLabels: [qsTr("Sun"), qsTr("Mon"), qsTr("Tue"), qsTr("Wed"), qsTr("Thu"), qsTr("Fri"), qsTr("Sat")]
+
     signal openAddons()
     signal openKeyboardShortcuts()
     signal openEqualizer()
+    signal openPairingWizard()
+    signal openRecoveryDialog()
+    signal openDiagnostics()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -100,7 +115,156 @@ ScrollView {
         pendingNetStateReqId = coreBridge.callAsyncParams("network.state.get", {})
         pendingAcoustidStatusReqId = coreBridge.callAsyncParams("acoustid.status", {})
         pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
+        pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
         coreBridge.fetchDaemonStatus()
+    }
+
+    function formatBandwidthRate(bps) {
+        var n = Number(bps || 0)
+        if (n <= 0) return qsTr("Unlimited")
+        if (hasBridge) return coreBridge.formatBytes(n) + "/s"
+        return Math.round(n / 1024) + " KiB/s"
+    }
+
+    function parseHHMMToMinutes(str) {
+        var parts = String(str || "").trim().split(":")
+        if (parts.length !== 2) return -1
+        var h = parseInt(parts[0], 10)
+        var m = parseInt(parts[1], 10)
+        if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return -1
+        return h * 60 + m
+    }
+
+    function isWindowOvernight(startStr, endStr) {
+        var s = parseHHMMToMinutes(startStr)
+        var e = parseHHMMToMinutes(endStr)
+        return s >= 0 && e >= 0 && s > e
+    }
+
+    function applyBandwidthPolicyData(data) {
+        if (!data || !data.policy) return
+        var p = data.policy
+        bwUploadKib = Math.round(Number(p.upload_bps || 0) / 1024)
+        bwDownloadKib = Math.round(Number(p.download_bps || 0) / 1024)
+        bwEffectiveUploadBps = Number(p.effective_upload_bps || 0)
+        bwEffectiveDownloadBps = Number(p.effective_download_bps || 0)
+        bwActiveWindowLabel = p.active_window_label || "global"
+        var list = []
+        var rawSched = p.schedules || []
+        for (var i = 0; i < rawSched.length; ++i) {
+            var w = rawSched[i]
+            list.push({
+                label: w.label || "",
+                days_of_week: (w.days_of_week || []).slice(),
+                start_hhmm: w.start_hhmm || "09:00",
+                end_hhmm: w.end_hhmm || "18:00",
+                use_utc: !!w.use_utc,
+                upload_kib: Math.round(Number(w.upload_bps || 0) / 1024),
+                download_kib: Math.round(Number(w.download_bps || 0) / 1024)
+            })
+        }
+        bwSchedules = list
+    }
+
+    function addBandwidthSchedule(isOvernightPreset) {
+        var copy = bwSchedules.slice()
+        if (isOvernightPreset) {
+            copy.push({
+                label: qsTr("Overnight"),
+                days_of_week: [],
+                start_hhmm: "23:00",
+                end_hhmm: "06:00",
+                use_utc: false,
+                upload_kib: 0,
+                download_kib: 0
+            })
+        } else {
+            copy.push({
+                label: qsTr("Work Hours"),
+                days_of_week: [1, 2, 3, 4, 5],
+                start_hhmm: "09:00",
+                end_hhmm: "18:00",
+                use_utc: false,
+                upload_kib: 128,
+                download_kib: 512
+            })
+        }
+        bwSchedules = copy
+    }
+
+    function removeBandwidthSchedule(idx) {
+        if (idx < 0 || idx >= bwSchedules.length) return
+        var copy = bwSchedules.slice()
+        copy.splice(idx, 1)
+        bwSchedules = copy
+    }
+
+    function updateBandwidthScheduleField(idx, field, val) {
+        if (idx < 0 || idx >= bwSchedules.length) return
+        var copy = bwSchedules.slice()
+        var item = Object.assign({}, copy[idx])
+        item[field] = val
+        copy[idx] = item
+        bwSchedules = copy
+    }
+
+    function toggleBandwidthScheduleDay(idx, dayNum) {
+        if (idx < 0 || idx >= bwSchedules.length) return
+        var copy = bwSchedules.slice()
+        var item = Object.assign({}, copy[idx])
+        var days = (item.days_of_week || []).slice()
+        var pos = days.indexOf(dayNum)
+        if (pos >= 0) {
+            days.splice(pos, 1)
+        } else {
+            days.push(dayNum)
+            days.sort(function(a, b) { return a - b })
+        }
+        item.days_of_week = days
+        copy[idx] = item
+        bwSchedules = copy
+    }
+
+    function saveBandwidthPolicy() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (!coreBridge.daemonConnected) {
+            statusMessage = qsTr("Connect to peerpolisd before applying bandwidth limits.")
+            statusIsError = true
+            return
+        }
+        if (bwUploadKib > 0 && bwUploadKib < 16) {
+            statusMessage = qsTr("Public Reciprocity Floor: non-zero Upload Cap must be at least 16 KiB/s (or 0 for Unlimited).")
+            statusIsError = true
+            return
+        }
+        var schedulesPayload = []
+        for (var i = 0; i < bwSchedules.length; ++i) {
+            var w = bwSchedules[i]
+            if (w.upload_kib > 0 && w.upload_kib < 16) {
+                statusMessage = qsTr("Schedule #%1 upload cap must be 0 (Unlimited) or >= 16 KiB/s.").arg(i + 1)
+                statusIsError = true
+                return
+            }
+            schedulesPayload.push({
+                label: String(w.label || "").trim(),
+                days_of_week: w.days_of_week || [],
+                start_hhmm: String(w.start_hhmm || "").trim(),
+                end_hhmm: String(w.end_hhmm || "").trim(),
+                use_utc: !!w.use_utc,
+                upload_bps: Math.max(0, Number(w.upload_kib || 0)) * 1024,
+                download_bps: Math.max(0, Number(w.download_kib || 0)) * 1024
+            })
+        }
+        bwSaving = true
+        statusMessage = qsTr("Applying bandwidth policy to peerpolisd...")
+        statusIsError = false
+        pendingBwSetReqId = coreBridge.callAsyncParams("network.bandwidth.set", {
+            policy: {
+                upload_bps: Math.max(0, Number(bwUploadKib || 0)) * 1024,
+                download_bps: Math.max(0, Number(bwDownloadKib || 0)) * 1024,
+                schedules: schedulesPayload
+            }
+        })
     }
 
     function updateSimulatedNetwork(connType, charging) {
@@ -280,6 +444,11 @@ ScrollView {
 
     Connections {
         target: settingsView.hasBridge ? coreBridge : null
+        function onDaemonStatusChanged() {
+            if (coreBridge.daemonConnected && settingsView.visible) {
+                settingsView.pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
+            }
+        }
         function onCallCompleted(requestId, method, ok, data, error) {
             if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
@@ -357,6 +526,22 @@ ScrollView {
                     settingsView.statusIsError = false
                 } else {
                     settingsView.statusMessage = error
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingBwGetReqId && method === "network.bandwidth.get") {
+                settingsView.pendingBwGetReqId = ""
+                if (ok && data) {
+                    settingsView.applyBandwidthPolicyData(data)
+                }
+            } else if (requestId === settingsView.pendingBwSetReqId && method === "network.bandwidth.set") {
+                settingsView.pendingBwSetReqId = ""
+                settingsView.bwSaving = false
+                if (ok && data) {
+                    settingsView.applyBandwidthPolicyData(data)
+                    settingsView.statusMessage = qsTr("Bandwidth policy and schedules applied to peerpolisd.")
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.statusMessage = error || qsTr("Failed to apply bandwidth policy.")
                     settingsView.statusIsError = true
                 }
             }
@@ -556,6 +741,470 @@ ScrollView {
                         onClicked: settingsView.saveAndReconnectDaemon()
                         background: Rectangle { radius: Theme.radiusPill; color: saveDaemonBtn.hovered ? Theme.accentHover : Theme.accent }
                         contentItem: Label { text: saveDaemonBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+            }
+        }
+
+        // Identity, Multi-Device Pairing & Recovery Card (UI Milestone 8)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: identityCardCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: identityCardCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Identity & Linked Devices")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: (settingsView.hasBridge && coreBridge.daemonConnected && coreBridge.daemonUserId.length > 0)
+                        ? qsTr("Root User ID: %1  •  Device: %2").arg(coreBridge.daemonUserId).arg(coreBridge.daemonDeviceName.length > 0 ? coreBridge.daemonDeviceName : qsTr("Active"))
+                        : qsTr("Pair additional devices via QR + SAS verification, revoke lost devices with automatic group key rotation, or back up your identity with a 24-word BIP-39 phrase or Tier 1 Shamir social custodians.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        id: openPairBtn
+                        text: qsTr("Pair / Manage Devices...")
+                        onClicked: settingsView.openPairingWizard()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: openPairBtn.hovered ? Theme.accentHover : Theme.accent
+                        }
+                        contentItem: Label {
+                            text: openPairBtn.text
+                            color: Theme.bgCanvas
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+
+                    Button {
+                        id: openRecBtn
+                        text: qsTr("Backup & Recover Identity...")
+                        onClicked: settingsView.openRecoveryDialog()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: openRecBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: openRecBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+
+                    Button {
+                        id: openDiagBtn
+                        text: qsTr("Open Network Diagnostics")
+                        onClicked: settingsView.openDiagnostics()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: openDiagBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: openDiagBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bandwidth Governance & Day/Night Schedules Card (UI Milestone 8)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: bwGovCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: bwGovCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Bandwidth Governance & Schedules")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        implicitHeight: 22
+                        implicitWidth: bwWinLbl.implicitWidth + 14
+                        radius: Theme.radiusPill
+                        color: Theme.tintColor(Theme.accent, 0.16)
+                        border.color: Theme.accent
+
+                        Label {
+                            id: bwWinLbl
+                            anchors.centerIn: parent
+                            text: qsTr("Active: %1").arg(settingsView.bwActiveWindowLabel)
+                            color: Theme.accent
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Effective limits: Upload %1 • Download %2. Set 0 for Unlimited. Public Reciprocity enforces a minimum 16 KiB/s floor on any non-zero upload cap (leech-only mode is disabled by design).")
+                        .arg(settingsView.formatBandwidthRate(settingsView.bwEffectiveUploadBps))
+                        .arg(settingsView.formatBandwidthRate(settingsView.bwEffectiveDownloadBps))
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: settingsView.narrowLayout ? 1 : 2
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceXs
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 200
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Global Upload Cap (KiB/s, 0=Unlimited):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    SpinBox {
+                        id: globalUpSpin
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 1048576
+                        stepSize: 16
+                        editable: true
+                        value: settingsView.bwUploadKib
+                        onValueModified: settingsView.bwUploadKib = value
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 200
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Global Download Cap (KiB/s, 0=Unlimited):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    SpinBox {
+                        id: globalDownSpin
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 1048576
+                        stepSize: 64
+                        editable: true
+                        value: settingsView.bwDownloadKib
+                        onValueModified: settingsView.bwDownloadKib = value
+                    }
+                }
+
+                Label {
+                    visible: settingsView.bwUploadKib > 0 && settingsView.bwUploadKib < 16
+                    Layout.fillWidth: true
+                    text: qsTr("Upload reciprocity floor: non-zero upload caps must be at least 16 KiB/s (or set to 0 for Unlimited).")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.borderSubtle
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Day / Night Schedule Windows (%1)").arg(settingsView.bwSchedules.length)
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+
+                    Button {
+                        text: qsTr("+ Add Schedule")
+                        onClicked: settingsView.addBandwidthSchedule(false)
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
+                    }
+
+                    Button {
+                        text: qsTr("+ Overnight (23:00–06:00)")
+                        onClicked: settingsView.addBandwidthSchedule(true)
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
+                    }
+                }
+
+                Label {
+                    visible: settingsView.bwSchedules.length === 0
+                    Layout.fillWidth: true
+                    text: qsTr("No schedule windows configured. Global caps apply 24/7.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+
+                Repeater {
+                    model: settingsView.bwSchedules
+
+                    delegate: Rectangle {
+                        id: schedCard
+                        required property var modelData
+                        required property int index
+                        readonly property bool overnightFlag: settingsView.isWindowOvernight(modelData.start_hhmm, modelData.end_hhmm)
+
+                        Layout.fillWidth: true
+                        implicitHeight: schedCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: schedCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                TextField {
+                                    Layout.fillWidth: true
+                                    text: schedCard.modelData.label || ""
+                                    onTextEdited: settingsView.updateBandwidthScheduleField(schedCard.index, "label", text)
+                                    placeholderText: qsTr("Window label (e.g. Work Hours, Overnight)")
+                                    placeholderTextColor: Theme.textMuted
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontXs
+                                    background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                }
+
+                                Rectangle {
+                                    visible: schedCard.overnightFlag
+                                    implicitHeight: 22
+                                    implicitWidth: ovLbl.implicitWidth + 12
+                                    radius: Theme.radiusPill
+                                    color: Theme.tintColor(Theme.tierPublicGroup, 0.22)
+                                    border.color: Theme.tierPublicGroup
+
+                                    Label {
+                                        id: ovLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("Overnight (+1d)")
+                                        color: Theme.textPrimary
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                    }
+                                }
+
+                                CheckBox {
+                                    text: qsTr("UTC")
+                                    checked: !!schedCard.modelData.use_utc
+                                    onToggled: settingsView.updateBandwidthScheduleField(schedCard.index, "use_utc", checked)
+                                    contentItem: Label {
+                                        text: parent.text
+                                        color: Theme.textSecondary
+                                        font.pixelSize: 11
+                                        leftPadding: parent.indicator.width + parent.spacing
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+
+                                Button {
+                                    text: qsTr("Remove")
+                                    onClicked: settingsView.removeBandwidthSchedule(schedCard.index)
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                                    contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: 11; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
+                                }
+                            }
+
+                            // Weekday pills (empty = Every Day)
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Repeater {
+                                    model: settingsView.weekdayLabels.length
+
+                                    delegate: Button {
+                                        id: dayPill
+                                        required property int index
+                                        readonly property bool activeDay: (schedCard.modelData.days_of_week || []).indexOf(index) >= 0
+
+                                        implicitHeight: 26
+                                        text: settingsView.weekdayLabels[index]
+                                        onClicked: settingsView.toggleBandwidthScheduleDay(schedCard.index, index)
+                                        background: Rectangle {
+                                            radius: Theme.radiusPill
+                                            color: dayPill.activeDay ? Theme.accent : Theme.bgElevated
+                                            border.color: dayPill.activeDay ? Theme.accent : Theme.borderSubtle
+                                        }
+                                        contentItem: Label {
+                                            text: dayPill.text
+                                            color: dayPill.activeDay ? Theme.bgCanvas : Theme.textSecondary
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                            leftPadding: 10
+                                            rightPadding: 10
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    visible: (schedCard.modelData.days_of_week || []).length === 0
+                                    text: qsTr("(Every Day)")
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                    topPadding: 5
+                                }
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: settingsView.narrowLayout ? 2 : 4
+                                columnSpacing: Theme.spaceSm
+                                rowSpacing: Theme.spaceXs
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { text: qsTr("Start (HH:MM)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    TextField {
+                                        Layout.fillWidth: true
+                                        text: schedCard.modelData.start_hhmm || "09:00"
+                                        onTextEdited: settingsView.updateBandwidthScheduleField(schedCard.index, "start_hhmm", text)
+                                        placeholderText: "23:00"
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontXs
+                                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { text: qsTr("End (HH:MM)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    TextField {
+                                        Layout.fillWidth: true
+                                        text: schedCard.modelData.end_hhmm || "18:00"
+                                        onTextEdited: settingsView.updateBandwidthScheduleField(schedCard.index, "end_hhmm", text)
+                                        placeholderText: "06:00"
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontXs
+                                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { text: qsTr("Upload KiB/s (0 or >=16)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    SpinBox {
+                                        Layout.fillWidth: true
+                                        from: 0
+                                        to: 1048576
+                                        stepSize: 16
+                                        editable: true
+                                        value: Number(schedCard.modelData.upload_kib || 0)
+                                        onValueModified: settingsView.updateBandwidthScheduleField(schedCard.index, "upload_kib", value)
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { text: qsTr("Download KiB/s (0=Unl)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    SpinBox {
+                                        Layout.fillWidth: true
+                                        from: 0
+                                        to: 1048576
+                                        stepSize: 64
+                                        editable: true
+                                        value: Number(schedCard.modelData.download_kib || 0)
+                                        onValueModified: settingsView.updateBandwidthScheduleField(schedCard.index, "download_kib", value)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: applyBwBtn
+                        enabled: !settingsView.bwSaving
+                        text: settingsView.bwSaving ? qsTr("Applying...") : qsTr("Apply Bandwidth Policy")
+                        onClicked: settingsView.saveBandwidthPolicy()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: applyBwBtn.hovered ? Theme.accentHover : Theme.accent
+                        }
+                        contentItem: Label {
+                            text: applyBwBtn.text
+                            color: Theme.bgCanvas
+                            font.bold: true
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
                     }
                 }
             }

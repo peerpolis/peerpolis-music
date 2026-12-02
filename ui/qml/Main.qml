@@ -25,6 +25,8 @@ ApplicationWindow {
     readonly property bool nowPlayingOpen: nowPlayingSheet.opened
     readonly property bool shortcutsDialogOpen: shortcutsDialog.opened
     readonly property bool equalizerDialogOpen: equalizerDialog.opened
+    readonly property bool pairingWizardOpen: pairingWizard.opened
+    readonly property bool recoveryDialogOpen: recoveryDialog.opened
 
     property bool sidebarCollapsed: false
     property bool rightDrawerOpen: true
@@ -176,6 +178,14 @@ ApplicationWindow {
         equalizerDialog.open()
     }
 
+    function openPairingWizard() {
+        pairingWizard.open()
+    }
+
+    function openRecoveryDialog() {
+        recoveryDialog.open()
+    }
+
     function adjustVolume(delta) {
         if (!hasCtrl) return
         if (delta > 0 && audioController.muted) {
@@ -185,6 +195,14 @@ ApplicationWindow {
     }
 
     function handleEscape() {
+        if (pairingWizard.opened) {
+            pairingWizard.close()
+            return
+        }
+        if (recoveryDialog.opened) {
+            recoveryDialog.close()
+            return
+        }
         if (equalizerDialog.opened) {
             equalizerDialog.close()
             return
@@ -229,6 +247,8 @@ ApplicationWindow {
             channelsView.loadAll()
         } else if (route.view === "Addons") {
             addonsView.loadAll()
+        } else if (route.view === "Diagnostics") {
+            diagnosticsView.refresh()
         } else if (route.view === "Settings") {
             settingsView.loadAll()
         } else if (route.view === "Home") {
@@ -284,19 +304,19 @@ ApplicationWindow {
     // -----------------------------------------------------------------------
     Shortcut {
         sequence: "Space"
-        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened
+        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
         onActivated: if (root.hasCtrl) audioController.togglePlayPause()
     }
 
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened
+        enabled: !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
         onActivated: root.focusSearchBar()
     }
 
     Shortcut {
         sequence: "/"
-        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened
+        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
         onActivated: root.focusSearchBar()
     }
 
@@ -455,12 +475,15 @@ ApplicationWindow {
                 if (root.currentRoute.view === "Channels") {
                     channelsView.loadAll()
                 }
+            } else if (eventType === "bandwidth.updated") {
+                if (root.currentRoute.view === "Diagnostics") diagnosticsView.refresh()
             } else if (eventType === "daemon.status") {
                 if (root.hasBridge && coreBridge.daemonConnected) {
                     homeView.refreshChannelReleases()
                     if (root.currentRoute.view === "Groups") groupsView.loadAll()
                     else if (root.currentRoute.view === "Channels") channelsView.loadAll()
                     else if (root.currentRoute.view === "Library") libraryView.refreshSyncStatus()
+                    else if (root.currentRoute.view === "Diagnostics") diagnosticsView.refresh()
                 }
             } else if (eventType === "daemon.event") {
                 var ev = null
@@ -509,6 +532,18 @@ ApplicationWindow {
     // 10-Band Graphic Equalizer Modal (UI Milestone 6)
     EqualizerDialog {
         id: equalizerDialog
+        parent: Overlay.overlay
+    }
+
+    // Multi-Device Pairing & Linked Devices Modal (UI Milestone 8)
+    PairingWizard {
+        id: pairingWizard
+        parent: Overlay.overlay
+    }
+
+    // Identity Backup & Recovery Modal (UI Milestone 8)
+    RecoveryDialog {
+        id: recoveryDialog
         parent: Overlay.overlay
     }
 
@@ -671,7 +706,7 @@ ApplicationWindow {
                         onBackClicked: root.goBack()
                         onForwardClicked: root.goForward()
                         onDrawerToggleClicked: root.rightDrawerOpen = !root.rightDrawerOpen
-                        onDaemonStatusClicked: root.navigateTo("Settings", {})
+                        onDaemonStatusClicked: root.navigateTo((root.hasBridge && coreBridge.daemonConnected) ? "Diagnostics" : "Settings", {})
                         onNetworkBadgeClicked: root.navigateTo("Settings", {})
                         onSearchSubmitted: function(q) {
                             if (root.currentRoute.view === "Search") {
@@ -793,6 +828,13 @@ ApplicationWindow {
                             visible: root.currentRoute.view === "Addons"
                         }
 
+                        DiagnosticsView {
+                            id: diagnosticsView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Diagnostics"
+                            onOpenSettings: root.navigateTo("Settings", {})
+                        }
+
                         SettingsView {
                             id: settingsView
                             anchors.fill: parent
@@ -800,6 +842,9 @@ ApplicationWindow {
                             onOpenAddons: root.navigateTo("Addons", {})
                             onOpenKeyboardShortcuts: root.openShortcutsDialog()
                             onOpenEqualizer: root.openEqualizerDialog()
+                            onOpenPairingWizard: root.openPairingWizard()
+                            onOpenRecoveryDialog: root.openRecoveryDialog()
+                            onOpenDiagnostics: root.navigateTo("Diagnostics", {})
                         }
 
                         GroupsView {

@@ -174,6 +174,13 @@ bool CoreBridge::copyToClipboard(const QString& text) const {
     return true;
 }
 
+void CoreBridge::clearClipboard() const {
+    QClipboard* cb = QGuiApplication::clipboard();
+    if (cb != nullptr) {
+        cb->clear();
+    }
+}
+
 QString CoreBridge::formatDurationMs(qint64 ms) const {
     return JsonListModel::formatDurationMs(ms);
 }
@@ -280,6 +287,7 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
     const QString nextState = obj.value(QStringLiteral("state")).toString(QStringLiteral("disconnected"));
     const QString nextAddr = obj.value(QStringLiteral("grpc_addr")).toString();
     const QString nextVersion = obj.value(QStringLiteral("version")).toString();
+    const QString nextUserId = obj.value(QStringLiteral("user_id")).toString();
     const QString nextPeerId = obj.value(QStringLiteral("node_peer_id")).toString();
     const QString nextDeviceName = obj.value(QStringLiteral("device_name")).toString();
     const QString nextStreamBaseUrl = obj.value(QStringLiteral("http_stream_base_url")).toString();
@@ -292,6 +300,7 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
         m_daemonState == nextState &&
         m_daemonAddr == nextAddr &&
         m_daemonVersion == nextVersion &&
+        m_daemonUserId == nextUserId &&
         m_daemonNodePeerId == nextPeerId &&
         m_daemonDeviceName == nextDeviceName &&
         m_daemonStreamBaseUrl == nextStreamBaseUrl &&
@@ -305,6 +314,7 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
     m_daemonState = nextState;
     m_daemonAddr = nextAddr;
     m_daemonVersion = nextVersion;
+    m_daemonUserId = nextUserId;
     m_daemonNodePeerId = nextPeerId;
     m_daemonDeviceName = nextDeviceName;
     m_daemonStreamBaseUrl = nextStreamBaseUrl;

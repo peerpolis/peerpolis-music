@@ -1,0 +1,811 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+Item {
+    id: diagnosticsView
+
+    signal openSettings()
+
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool daemonOnline: hasBridge && coreBridge.coreConnected && coreBridge.daemonConnected
+    readonly property bool narrowLayout: width < 720
+
+    property bool autoRefreshEnabled: true
+    property bool loading: false
+    property bool gcRunning: false
+    property bool auditRunning: false
+    property string errorText: ""
+    property string actionBanner: ""
+    property bool actionBannerIsError: false
+
+    property string reqDiagId: ""
+    property string reqGCId: ""
+    property string reqAuditId: ""
+
+    // Live diagnostics state
+    property string natReachability: "UNKNOWN"
+    property var activeRelayAddrs: []
+    property double dcutrUpgradesTotal: 0
+    property int dhtRoutingTableSize: 0
+    property double dhtAvgLookupMs: 0
+    property double ultrapeerHitRatePct: 0
+    property double streamCacheBytes: 0
+    property double groupPoolBytes: 0
+    property double lastGcAt: 0
+    property double lastGcReclaimedBytes: 0
+    property double lastAuditAt: 0
+    property double lastAuditCorruptedChunks: 0
+    property double lastAuditRepairedChunks: 0
+    property var activeSwarms: []
+    property var bandwidthPolicy: null
+    property bool headlessSeedbox: false
+    property string metricsAddr: ""
+
+    function natBadgeColor(nat) {
+        switch (nat) {
+        case "PUBLIC": return Theme.accent
+        case "PRIVATE": return Theme.statusWarning
+        case "RELAYED": return Theme.tierPublicGroup
+        default: return Theme.textMuted
+        }
+    }
+
+    function bottleneckColor(b) {
+        if (b === "healthy") return Theme.accent
+        if (b === "upload_throttled" || b === "download_throttled") return Theme.statusWarning
+        if (b === "no_seeders" || b === "no_peers" || b === "stalled") return Theme.statusError
+        return Theme.textSecondary
+    }
+
+    function formatRate(bps) {
+        var n = Number(bps || 0)
+        if (n <= 0) return qsTr("Unlimited")
+        if (hasBridge) return coreBridge.formatBytes(n) + "/s"
+        return Math.round(n / 1024) + " KiB/s"
+    }
+
+    function formatLiveSpeed(bps) {
+        var n = Number(bps || 0)
+        if (n <= 0) return "0 B/s"
+        if (hasBridge) return coreBridge.formatBytes(n) + "/s"
+        return Math.round(n / 1024) + " KiB/s"
+    }
+
+    function refresh() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        loading = true
+        errorText = ""
+        reqDiagId = coreBridge.callAsyncParams("diagnostics.get", {})
+    }
+
+    function runStorageGC() {
+        if (!daemonOnline || gcRunning) return
+        gcRunning = true
+        actionBanner = ""
+        actionBannerIsError = false
+        reqGCId = coreBridge.callAsyncParams("diagnostics.runGC", { dry_run: false })
+    }
+
+    function runIntegrityAudit() {
+        if (!daemonOnline || auditRunning) return
+        auditRunning = true
+        actionBanner = ""
+        actionBannerIsError = false
+        reqAuditId = coreBridge.callAsyncParams("diagnostics.runAudit", { group_id: "", skip_repair: false })
+    }
+
+    function applyDiagnostics(data) {
+        if (!data) return
+        natReachability = data.nat_reachability || "UNKNOWN"
+        activeRelayAddrs = data.active_relay_addrs || []
+        dcutrUpgradesTotal = Number(data.dcutr_upgrades_total || 0)
+        dhtRoutingTableSize = Number(data.dht_routing_table_size || 0)
+        dhtAvgLookupMs = Number(data.dht_avg_lookup_ms || 0)
+        ultrapeerHitRatePct = Number(data.ultrapeer_hit_rate_pct !== undefined
+            ? data.ultrapeer_hit_rate_pct
+            : Number(data.ultrapeer_hit_rate || 0) * 100.0)
+        streamCacheBytes = Number(data.stream_cache_bytes || 0)
+        groupPoolBytes = Number(data.group_pool_bytes || 0)
+        lastGcAt = Number(data.last_gc_at || 0)
+        lastGcReclaimedBytes = Number(data.last_gc_reclaimed_bytes || 0)
+        lastAuditAt = Number(data.last_audit_at || 0)
+        lastAuditCorruptedChunks = Number(data.last_audit_corrupted_chunks || 0)
+        lastAuditRepairedChunks = Number(data.last_audit_repaired_chunks || 0)
+        activeSwarms = data.active_swarms || []
+        bandwidthPolicy = data.bandwidth_policy || null
+        headlessSeedbox = !!data.headless_seedbox
+        metricsAddr = data.metrics_addr || ""
+    }
+
+    onVisibleChanged: {
+        if (visible && hasBridge && coreBridge.coreConnected) {
+            refresh()
+        }
+    }
+
+    Timer {
+        id: autoRefreshTimer
+        interval: 5000
+        repeat: true
+        running: diagnosticsView.visible && diagnosticsView.autoRefreshEnabled && diagnosticsView.daemonOnline
+        onTriggered: diagnosticsView.refresh()
+    }
+
+    Connections {
+        target: diagnosticsView.hasBridge ? coreBridge : null
+
+        function onDaemonStatusChanged() {
+            if (diagnosticsView.visible && coreBridge.daemonConnected) {
+                diagnosticsView.refresh()
+            }
+        }
+
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === diagnosticsView.reqDiagId && method === "diagnostics.get") {
+                diagnosticsView.reqDiagId = ""
+                diagnosticsView.loading = false
+                if (!ok) {
+                    diagnosticsView.errorText = error || qsTr("Failed to load daemon diagnostics.")
+                    return
+                }
+                diagnosticsView.applyDiagnostics(data)
+            } else if (requestId === diagnosticsView.reqGCId && method === "diagnostics.runGC") {
+                diagnosticsView.reqGCId = ""
+                diagnosticsView.gcRunning = false
+                if (!ok) {
+                    diagnosticsView.actionBanner = error || qsTr("Storage GC failed.")
+                    diagnosticsView.actionBannerIsError = true
+                    return
+                }
+                var reclaimed = diagnosticsView.hasBridge
+                    ? coreBridge.formatBytes(Number(data && data.reclaimed_bytes ? data.reclaimed_bytes : 0))
+                    : "0 B"
+                var files = Number(data && data.reclaimed_files ? data.reclaimed_files : 0)
+                diagnosticsView.actionBanner = qsTr("Storage GC complete: reclaimed %1 across %2 file(s).").arg(reclaimed).arg(files)
+                diagnosticsView.actionBannerIsError = false
+                diagnosticsView.refresh()
+            } else if (requestId === diagnosticsView.reqAuditId && method === "diagnostics.runAudit") {
+                diagnosticsView.reqAuditId = ""
+                diagnosticsView.auditRunning = false
+                if (!ok) {
+                    diagnosticsView.actionBanner = error || qsTr("Integrity Audit failed.")
+                    diagnosticsView.actionBannerIsError = true
+                    return
+                }
+                diagnosticsView.actionBanner = qsTr("Integrity Audit complete: %1 files, %2 chunks checked • %3 corrupted, %4 repaired.")
+                    .arg(Number(data && data.files_checked ? data.files_checked : 0))
+                    .arg(Number(data && data.chunks_checked ? data.chunks_checked : 0))
+                    .arg(Number(data && data.corrupted_chunks ? data.corrupted_chunks : 0))
+                    .arg(Number(data && data.repaired_chunks ? data.repaired_chunks : 0))
+                diagnosticsView.actionBannerIsError = false
+                diagnosticsView.refresh()
+            }
+        }
+    }
+
+    ScrollView {
+        id: diagScroll
+        anchors.fill: parent
+        contentWidth: availableWidth
+        clip: true
+
+        ColumnLayout {
+            width: diagScroll.availableWidth
+            spacing: Theme.spaceLg
+
+            // Header Row
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spaceLg
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Label {
+                        text: qsTr("Network & Storage Diagnostics")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXl
+                        font.bold: true
+                    }
+
+                    Label {
+                        text: qsTr("Live peerpolisd NAT traversal, DHT/Ultrapeer telemetry, storage hygiene, and active swarm bottlenecks.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+
+                Switch {
+                    id: autoRefreshSwitch
+                    text: qsTr("Auto-Refresh (5s)")
+                    checked: diagnosticsView.autoRefreshEnabled
+                    onToggled: diagnosticsView.autoRefreshEnabled = checked
+                    contentItem: Label {
+                        text: autoRefreshSwitch.text
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        leftPadding: autoRefreshSwitch.indicator.width + autoRefreshSwitch.spacing
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                Button {
+                    id: manualRefreshBtn
+                    enabled: !diagnosticsView.loading
+                    text: diagnosticsView.loading ? qsTr("Refreshing...") : qsTr("Refresh")
+                    onClicked: diagnosticsView.refresh()
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: manualRefreshBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: manualRefreshBtn.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
+                    }
+                }
+            }
+
+            // Disconnected Notice Banner
+            Rectangle {
+                visible: !diagnosticsView.daemonOnline
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                implicitHeight: offRow.implicitHeight + Theme.spaceMd * 2
+                radius: Theme.radiusMd
+                color: Theme.tintColor(Theme.statusWarning, 0.16)
+                border.color: Theme.statusWarning
+                border.width: 1
+
+                RowLayout {
+                    id: offRow
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceMd
+                    spacing: Theme.spaceMd
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("peerpolisd is currently offline. Connect your daemon in Settings to inspect live NAT, DHT, storage pool hygiene, and swarm telemetry.")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        wrapMode: Text.Wrap
+                    }
+
+                    Button {
+                        text: qsTr("Open Settings")
+                        onClicked: diagnosticsView.openSettings()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                        contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; font.bold: true; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+            }
+
+            // Error / Action Result Banners
+            Rectangle {
+                visible: diagnosticsView.errorText.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                implicitHeight: diagErrLbl.implicitHeight + Theme.spaceSm * 2
+                radius: Theme.radiusSm
+                color: Theme.tintColor(Theme.statusError, 0.18)
+                border.color: Theme.statusError
+
+                Label {
+                    id: diagErrLbl
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceSm
+                    text: diagnosticsView.errorText
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Rectangle {
+                visible: diagnosticsView.actionBanner.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                implicitHeight: diagActLbl.implicitHeight + Theme.spaceSm * 2
+                radius: Theme.radiusSm
+                color: diagnosticsView.actionBannerIsError
+                    ? Theme.tintColor(Theme.statusError, 0.18)
+                    : Theme.tintColor(Theme.accent, 0.16)
+                border.color: diagnosticsView.actionBannerIsError ? Theme.statusError : Theme.accent
+
+                Label {
+                    id: diagActLbl
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceSm
+                    text: diagnosticsView.actionBanner
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            // 2x2 Responsive Telemetry Card Grid
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                columns: diagnosticsView.narrowLayout ? 1 : 2
+                columnSpacing: Theme.spaceMd
+                rowSpacing: Theme.spaceMd
+
+                // Card 1: NAT & Relay Card
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: natCol.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+
+                    ColumnLayout {
+                        id: natCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        RowLayout {
+                            Layout.fillWidth: true
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("NAT & Relay Traversal")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontMd
+                                font.bold: true
+                            }
+
+                            Rectangle {
+                                implicitHeight: 24
+                                implicitWidth: natBadgeLbl.implicitWidth + 16
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(diagnosticsView.natBadgeColor(diagnosticsView.natReachability), 0.22)
+                                border.color: diagnosticsView.natBadgeColor(diagnosticsView.natReachability)
+
+                                Label {
+                                    id: natBadgeLbl
+                                    anchors.centerIn: parent
+                                    text: diagnosticsView.natReachability
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: qsTr("DCUtR Hole-Punch Upgrades:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs; Layout.fillWidth: true }
+                            Label { text: String(diagnosticsView.dcutrUpgradesTotal); color: Theme.accent; font.pixelSize: Theme.fontSm; font.bold: true }
+                        }
+
+                        Label {
+                            text: qsTr("Active Relay Multiaddrs (%1):").arg(diagnosticsView.activeRelayAddrs.length)
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                        }
+
+                        Label {
+                            visible: diagnosticsView.activeRelayAddrs.length === 0
+                            Layout.fillWidth: true
+                            text: qsTr("None (direct connectivity or no active circuit relays)")
+                            color: Theme.textMuted
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+
+                        Repeater {
+                            model: diagnosticsView.activeRelayAddrs
+
+                            delegate: Label {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                text: String(modelData)
+                                color: Theme.textPrimary
+                                font.pixelSize: 11
+                                font.family: "monospace"
+                                elide: Text.ElideMiddle
+                            }
+                        }
+                    }
+                }
+
+                // Card 2: DHT & Ultrapeer Card
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: dhtCol.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+
+                    ColumnLayout {
+                        id: dhtCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("DHT & Ultrapeer Health")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: Theme.spaceMd
+                            rowSpacing: Theme.spaceXs
+
+                            Label { text: qsTr("DHT Routing Table Size:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label { text: qsTr("%1 peers").arg(diagnosticsView.dhtRoutingTableSize); color: Theme.textPrimary; font.pixelSize: Theme.fontSm; font.bold: true }
+
+                            Label { text: qsTr("Avg DHT Lookup Latency:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label { text: diagnosticsView.dhtAvgLookupMs.toFixed(1) + " ms"; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; font.bold: true }
+
+                            Label { text: qsTr("Ultrapeer Hit Rate:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label { text: diagnosticsView.ultrapeerHitRatePct.toFixed(1) + "%"; color: Theme.accent; font.pixelSize: Theme.fontSm; font.bold: true }
+
+                            Label {
+                                visible: diagnosticsView.metricsAddr.length > 0
+                                text: qsTr("Metrics Endpoint:")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                            }
+                            Label {
+                                visible: diagnosticsView.metricsAddr.length > 0
+                                text: diagnosticsView.metricsAddr
+                                color: Theme.textPrimary
+                                font.pixelSize: 11
+                                font.family: "monospace"
+                            }
+                        }
+                    }
+                }
+
+                // Card 3: Storage Pool & Hygiene Card
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: storageCol.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+
+                    ColumnLayout {
+                        id: storageCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Storage Pool & Hygiene")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: Theme.spaceMd
+                            rowSpacing: Theme.spaceXs
+
+                            Label { text: qsTr("Stream Cache Usage:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label { text: diagnosticsView.hasBridge ? coreBridge.formatBytes(diagnosticsView.streamCacheBytes) : "0 B"; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; font.bold: true }
+
+                            Label { text: qsTr("Collective Group Pool Usage:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label { text: diagnosticsView.hasBridge ? coreBridge.formatBytes(diagnosticsView.groupPoolBytes) : "0 B"; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; font.bold: true }
+
+                            Label { text: qsTr("Last Storage GC:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label {
+                                text: (diagnosticsView.hasBridge ? coreBridge.formatUnixTimestamp(diagnosticsView.lastGcAt) : "Never")
+                                    + " (" + (diagnosticsView.hasBridge ? coreBridge.formatBytes(diagnosticsView.lastGcReclaimedBytes) : "0 B") + " reclaimed)"
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Label { text: qsTr("Last Integrity Audit:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label {
+                                text: (diagnosticsView.hasBridge ? coreBridge.formatUnixTimestamp(diagnosticsView.lastAuditAt) : "Never")
+                                    + " • " + qsTr("%1 corrupted / %2 repaired").arg(diagnosticsView.lastAuditCorruptedChunks).arg(diagnosticsView.lastAuditRepairedChunks)
+                                color: diagnosticsView.lastAuditCorruptedChunks > diagnosticsView.lastAuditRepairedChunks ? Theme.statusWarning : Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+
+                            Button {
+                                id: runGcBtn
+                                enabled: diagnosticsView.daemonOnline && !diagnosticsView.gcRunning
+                                text: diagnosticsView.gcRunning ? qsTr("Running GC...") : qsTr("Run Storage GC")
+                                onClicked: diagnosticsView.runStorageGC()
+                                background: Rectangle {
+                                    radius: Theme.radiusPill
+                                    color: runGcBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                                    border.color: Theme.borderSubtle
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 6
+                                    BusyIndicator {
+                                        visible: diagnosticsView.gcRunning
+                                        running: diagnosticsView.gcRunning
+                                        implicitWidth: 14
+                                        implicitHeight: 14
+                                    }
+                                    Label {
+                                        text: runGcBtn.text
+                                        color: runGcBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                        font.pixelSize: Theme.fontXs
+                                        font.bold: true
+                                        leftPadding: Theme.spaceSm
+                                        rightPadding: Theme.spaceSm
+                                    }
+                                }
+                            }
+
+                            Button {
+                                id: runAuditBtn
+                                enabled: diagnosticsView.daemonOnline && !diagnosticsView.auditRunning
+                                text: diagnosticsView.auditRunning ? qsTr("Auditing...") : qsTr("Run Integrity Audit")
+                                onClicked: diagnosticsView.runIntegrityAudit()
+                                background: Rectangle {
+                                    radius: Theme.radiusPill
+                                    color: runAuditBtn.enabled ? (runAuditBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 6
+                                    BusyIndicator {
+                                        visible: diagnosticsView.auditRunning
+                                        running: diagnosticsView.auditRunning
+                                        implicitWidth: 14
+                                        implicitHeight: 14
+                                    }
+                                    Label {
+                                        text: runAuditBtn.text
+                                        color: runAuditBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                        font.pixelSize: Theme.fontXs
+                                        font.bold: true
+                                        leftPadding: Theme.spaceSm
+                                        rightPadding: Theme.spaceSm
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Card 4: Active Bandwidth Governance Summary
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: bwSnapCol.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+
+                    ColumnLayout {
+                        id: bwSnapCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Active Bandwidth Policy")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: Theme.spaceMd
+                            rowSpacing: Theme.spaceXs
+
+                            Label { text: qsTr("Active Schedule Window:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label {
+                                text: diagnosticsView.bandwidthPolicy ? (diagnosticsView.bandwidthPolicy.active_window_label || "global") : "global"
+                                color: Theme.accent
+                                font.pixelSize: Theme.fontSm
+                                font.bold: true
+                            }
+
+                            Label { text: qsTr("Effective Upload Cap:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label {
+                                text: diagnosticsView.formatRate(diagnosticsView.bandwidthPolicy ? diagnosticsView.bandwidthPolicy.effective_upload_bps : 0)
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                font.bold: true
+                            }
+
+                            Label { text: qsTr("Effective Download Cap:"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                            Label {
+                                text: diagnosticsView.formatRate(diagnosticsView.bandwidthPolicy ? diagnosticsView.bandwidthPolicy.effective_download_bps : 0)
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                font.bold: true
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Item { Layout.fillWidth: true }
+
+                            Button {
+                                text: qsTr("Configure Limits & Schedules...")
+                                onClicked: diagnosticsView.openSettings()
+                                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Active Swarms Bottleneck Table Card
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                Layout.bottomMargin: Theme.spaceLg
+                implicitHeight: swarmsCol.implicitHeight + Theme.spaceLg * 2
+                radius: Theme.radiusMd
+                color: Theme.bgElevated
+                border.color: Theme.borderSubtle
+                border.width: 1
+
+                ColumnLayout {
+                    id: swarmsCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Active Swarms & Bottlenecks (%1)").arg(diagnosticsView.activeSwarms.length)
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Label {
+                        visible: diagnosticsView.activeSwarms.length === 0
+                        Layout.fillWidth: true
+                        text: qsTr("No active swarms right now. Start playing or seeding a release to inspect per-swarm throughput and bottlenecks.")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Repeater {
+                        model: diagnosticsView.activeSwarms
+
+                        delegate: Rectangle {
+                            id: swRowCard
+                            required property var modelData
+
+                            Layout.fillWidth: true
+                            implicitHeight: swRowLayout.implicitHeight + Theme.spaceSm * 2
+                            radius: Theme.radiusSm
+                            color: Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: swRowLayout
+                                anchors.fill: parent
+                                anchors.margins: Theme.spaceSm
+                                spacing: 4
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceSm
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: (swRowCard.modelData.group_id || qsTr("public")) + "  •  " + String(swRowCard.modelData.info_hash_v2_hex || "").slice(0, 16)
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontXs
+                                        font.bold: true
+                                        font.family: "monospace"
+                                        elide: Text.ElideRight
+                                    }
+
+                                    VisibilityBadge {
+                                        visibilityMode: swRowCard.modelData.swarm_visibility || ""
+                                    }
+
+                                    Rectangle {
+                                        implicitHeight: 20
+                                        implicitWidth: bnLbl.implicitWidth + 12
+                                        radius: Theme.radiusPill
+                                        color: Theme.tintColor(diagnosticsView.bottleneckColor(swRowCard.modelData.bottleneck || ""), 0.2)
+                                        border.color: diagnosticsView.bottleneckColor(swRowCard.modelData.bottleneck || "")
+
+                                        Label {
+                                            id: bnLbl
+                                            anchors.centerIn: parent
+                                            text: swRowCard.modelData.bottleneck || "healthy"
+                                            color: Theme.textPrimary
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceMd
+
+                                    Label {
+                                        text: qsTr("Plane: %1").arg(swRowCard.modelData.client_plane || "private")
+                                        color: Theme.textSecondary
+                                        font.pixelSize: 11
+                                    }
+
+                                    Label {
+                                        text: qsTr("Peers: %1 (%2 seeders)")
+                                            .arg(swRowCard.modelData.active_peers || 0)
+                                            .arg(swRowCard.modelData.connected_seeders || 0)
+                                        color: Theme.textSecondary
+                                        font.pixelSize: 11
+                                    }
+
+                                    Label {
+                                        text: "↑ " + diagnosticsView.formatLiveSpeed(swRowCard.modelData.upload_rate_bps)
+                                            + "  •  ↓ " + diagnosticsView.formatLiveSpeed(swRowCard.modelData.download_rate_bps)
+                                        color: Theme.accent
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Label {
+                                        text: diagnosticsView.hasBridge
+                                            ? (coreBridge.formatBytes(swRowCard.modelData.completed_bytes || 0) + " / " + coreBridge.formatBytes(swRowCard.modelData.total_bytes || 0))
+                                            : ""
+                                        color: Theme.textMuted
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

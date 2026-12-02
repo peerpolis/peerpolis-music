@@ -23,6 +23,7 @@ class CoreBridge : public QObject {
     Q_PROPERTY(QString daemonState READ daemonState NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonAddr READ daemonAddr NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonVersion READ daemonVersion NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonUserId READ daemonUserId NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonNodePeerId READ daemonNodePeerId NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonDeviceName READ daemonDeviceName NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonStreamBaseUrl READ daemonStreamBaseUrl NOTIFY daemonStatusChanged)
@@ -51,6 +52,7 @@ public:
     QString daemonState() const { return m_daemonState; }
     QString daemonAddr() const { return m_daemonAddr; }
     QString daemonVersion() const { return m_daemonVersion; }
+    QString daemonUserId() const { return m_daemonUserId; }
     QString daemonNodePeerId() const { return m_daemonNodePeerId; }
     QString daemonDeviceName() const { return m_daemonDeviceName; }
     QString daemonStreamBaseUrl() const { return m_daemonStreamBaseUrl; }
@@ -67,6 +69,7 @@ public:
     Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const;
     Q_INVOKABLE QString toLocalPath(const QUrl& url) const;
     Q_INVOKABLE bool copyToClipboard(const QString& text) const;
+    Q_INVOKABLE void clearClipboard() const;
     Q_INVOKABLE QString formatDurationMs(qint64 ms) const;
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE QString formatUnixTimestamp(qint64 unixSeconds) const;
@@ -113,6 +116,7 @@ private:
     QString m_daemonState{QStringLiteral("disconnected")};
     QString m_daemonAddr;
     QString m_daemonVersion;
+    QString m_daemonUserId;
     QString m_daemonNodePeerId;
     QString m_daemonDeviceName;
     QString m_daemonStreamBaseUrl;

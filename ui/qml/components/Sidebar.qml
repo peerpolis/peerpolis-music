@@ -23,6 +23,7 @@ Rectangle {
         { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
         { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: true },
         { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: true },
+        { id: "Diagnostics", shortLabel: "D", label: qsTr("Diagnostics"), ready: true },
         { id: "Settings", shortLabel: "P", label: qsTr("Settings"), ready: true }
     ]
 
@@ -152,12 +153,21 @@ Rectangle {
 
         Item { Layout.fillHeight: true }
 
-        // Go Core & peerpolisd status footer
+        // Go Core & peerpolisd status footer (click opens Diagnostics)
         Rectangle {
+            id: daemonFooterRect
             Layout.fillWidth: true
             implicitHeight: sidebar.collapsed ? 36 : 52
             radius: Theme.radiusSm
-            color: Theme.bgElevated
+            color: daemonFooterArea.containsMouse ? Theme.bgHover : Theme.bgElevated
+
+            MouseArea {
+                id: daemonFooterArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: sidebar.sectionSelected("Diagnostics")
+            }
 
             ColumnLayout {
                 anchors.fill: parent
