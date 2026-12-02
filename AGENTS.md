@@ -10,7 +10,7 @@ This document governs AI coding agents (including Antigravity) developing **Peer
 * **Core Protocol Contract:** `proto/peerpolis/v1/api.proto` and `proto/peerpolis/v1/core.proto` are mirrored from the sibling core repository (`../peerpolis`).
 * **Read-Only Reference:** You may read `../peerpolis/SPEC.md` and `../peerpolis/proto/peerpolis/v1/*.proto` to verify daemon behavior, **but NEVER edit files inside `../peerpolis/` from this repository session**.
 * **API Gap Rule:** Never invent gRPC RPCs or fields that do not exist in `proto/peerpolis/v1/api.proto`. When implementing Tier 4 external torrent streaming (UI Milestone 3), if `InspectExternalTorrent` / `OpenExternalPublicStream` are not yet present in `proto/peerpolis/v1/api.proto`, stop and report the exact proto diff needed in `../peerpolis` (or keep Tier 4 cleanly interface-gated and unit-tested with Go mocks until synced).
-* **Language:** All code, QML, CMake, comments, tests, commit messages, and docs must be written in **English**.
+* **Language (Strict English Output):** All source code, QML, CMake, comments, log/error messages, tests, commit messages, and docs must be written strictly in **English**, regardless of the language used in user prompts.
 
 ---
 
