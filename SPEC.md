@@ -362,3 +362,43 @@ peerpolis-music/
   * **Doze Mode & Battery Tuning:** Adaptive wake-lock / Foreground Service lifecycle tied to active playback or Wi-Fi+charging proactive seeding, pausing background DHT/swarm chatter cleanly when idle on battery.
   * **Automated Multi-Platform Release CI/CD:** GitHub Actions building and attaching release artifacts for Linux (`Flatpak`, `AppImage`, AUR `PKGBUILD`), Windows (`.zip`/installer), macOS (`.dmg`), and Android (`arm64-v8a` signed/unsigned `.apk` embedding `libmusiccore.so` + `peerpolis/pkg/node`).
   * **Verification:** Automated CI build & test matrix (Go `CGO_ENABLED=0`, Go `-race`, `-tags embedded_node`, desktop offscreen `ctest`, staged install checks, and reproducible Android `arm64-v8a` APK build job).
+
+### UI Milestone 11: Debrid Providers, Smart Prefetch Cache, Full-Album Auto-Cache & Global Shares
+* **Goal:** Integrate Debrid providers (TorBox, Real-Debrid, AllDebrid) with reciprocal PeerPolis swarm seeding, eliminate track-transition delays via proactive next-track caching, support optional full-album auto-caching, and expose Global Shared Folders + storage directory controls.
+* **Dependency:** Sync Core Milestones 11 & 12 RPCs via `./scripts/sync-proto.sh ../peerpolis`.
+* **Packages:** `go/internal/resolvers/` (`debrid.go`, `prefetch.go`, `resolver.go`), `go/internal/library/` (new sequential migration for Debrid providers & prefetch state + `offline.go`), `go/internal/daemon/` (`global_shares.go`, `storage_config.go`), `go/internal/config/`, `go/internal/app/router.go`, `ui/cpp/audio_controller.h/.cpp`, `ui/qml/` (`views/AddonsView.qml`, `views/GroupsView.qml`, `views/SettingsView.qml`).
+* **Deliverables:**
+  * **Debrid Resolver Layer (`debrid.go` — 100% pure Go, `CGO_ENABLED=0`):**
+    - Native REST clients (injectable base URLs for offline tests, strict secret redaction in logs) for **Real-Debrid**, **TorBox**, and **AllDebrid** (plus generic compatible Debrid adapter).
+    - Checks instant-availability cache for Tier 4 torrent/magnet candidates (`info_hash`), resolves the exact track file via `TrackMatcher`, obtains the direct HTTPS stream link, and invokes `peerpolisd`'s `OpenDebridPublicStream` so playback starts immediately while `peerpolisd` seeds the pieces back to the community swarm.
+    - Configurable in `AddonsView.qml` (provider selector, API token, enable/disable, priority order, and Live Test check).
+  * **Proactive Next-Track Pre-Cache (`prefetch.go`):**
+    - Whenever a queue sequence is active (album, playlist, radio, channel, or custom queue), automatically resolves and warms the stream/cache for the upcoming track (`nextIndex`) ~20 seconds before current EOF (working across BOTH `libmpv` and `QtMultimedia` backends, and respecting `NetworkState` / offline rules).
+  * **Optional Full-Album Auto-Cache:**
+    - Configurable setting **"Auto-cache full album on track play"** (default `false`; respects Wi-Fi-only policy when enabled): when playing any track belonging to an album, queues low-priority background caching of the remaining album tracks so subsequent tracks play instantaneously.
+  * **Global Shared Folders & Storage Settings:**
+    - `GroupsView.qml` / `SettingsView.qml`: manage **Global Shared Folders** (shared across all private groups by default, with per-group enable/disable checkboxes inside each group's detail view).
+    - `SettingsView.qml`: configure both **Daemon Pool/Cache Directory** (via `GetStorageConfig`/`SetStorageConfig`, showing free disk space and remote-daemon guard) and **Local Offline Music Directory**.
+  * **Verification:** Hermetic Go tests (`httptest.NewServer` + mock gRPC server) for Real-Debrid/TorBox/AllDebrid instant-cache resolution + `OpenDebridPublicStream` handoff, next-track prefetch cancellation on skip, full-album auto-cache queueing, global share overrides, and storage path validation (`CGO_ENABLED=0` + `-race`), plus offscreen QML tests.
+
+### UI Milestone 12: Offline Download Feedback, Buffering Telemetry, Now-Playing Indicators, Context Menus & Tooltips
+* **Goal:** Polish daily desktop/mobile usability with unmistakable offline download & buffering progress feedback, active-track highlights across all lists, rich context menus, and comprehensive UI tooltips.
+* **Packages:** `go/internal/library/offline.go`, `go/internal/daemon/transfers.go`, `go/internal/app/router.go`, `ui/cpp/audio_controller.h/.cpp`, `ui/qml/` (`components/TrackRow.qml`, `components/ContextMenuHelper.qml`, `components/TransferStatusPopover.qml`, `components/PlayerBar.qml`, `components/SourcesPanel.qml`, `views/AlbumView.qml`, `views/ArtistView.qml`, `views/SearchView.qml`, `views/LibraryView.qml`, `views/PartyView.qml`).
+* **Deliverables:**
+  * **Album & Track Offline Download Fix + Live Progress Feedback:**
+    - Diagnose and fix `AlbumView.qml` **"Download Offline"** action end-to-end (`offline.pin` resolving album tracks across Tiers 1–4, downloading into the managed offline folder, and updating SQLite `offline_pins`).
+    - Provide immediate visual & written feedback upon clicking "Download Offline": instant status toast/banner (`"Downloading album (0/12 tracks)..."`), inline progress bar + percentage + track count (`4/12 • 38%`) on `AlbumView.qml` and `LibraryView.qml`, per-track download badges on `TrackRow.qml`, and a **"Retry Failed / Cancel"** action.
+  * **Visual & Written Buffering & Download Telemetry:**
+    - Expose real-time `bufferPercent`, `isBuffering`, `downloadSpeedText`, and `activeDownloadsCount` on `AudioController` / `CoreBridge` (backed by `QMediaPlayer::bufferProgress` / `mpv` `cache-buffering-state` + `peerpolisd` `GetTransferStatus`).
+    - Render clear visual + text status in `PlayerBar.qml` (e.g., `"Buffering 64% • 2.4 MB/s"`), `SourcesPanel.qml`, and a clickable **Transfers / Downloads Popover** listing active track/album downloads with byte progress and speeds.
+  * **"Now Playing" Visual Indicator Across All Track Lists:**
+    - Highlight the currently loaded/playing track across `SearchView`, `AlbumView`, `ArtistView`, `LibraryView`, `ChannelsView`, and `PartyView` with accent typography, subtle row highlight, and an animated playing indicator icon (replacing the track number when active, pausing animation when paused).
+  * **Comprehensive Context Menus (`ContextMenuHelper.qml`):**
+    - Right-click (and `...` action button) context menus across:
+      * **Track Rows (`TrackRow.qml`):** Play Now, Play Next, Add to Queue, Add to Party Queue (when active), Download Offline / Remove Offline, Add to Playlist, Start Radio, Go to Album, Go to Artist, Copy `"Artist - Title"`, Copy MusicBrainz ID (`MBID`).
+      * **Albums & Artists (`AlbumView`, `ArtistView`, `SearchView`):** Play All, Play Next, Add All to Queue, Download Album Offline, Start Radio, Copy Title / MBID.
+      * **Queue (`QueuePanel.qml`):** Play Now, Move to Top, Remove from Queue, Download Offline, Copy Track Info.
+      * **Sources (`SourcesPanel.qml`):** Play This Source, Download Offline from This Source, Copy Magnet / InfoHash, Copy Stream URL, Copy Source Details.
+  * **Consistent Tooltips / Hints Across All Controls:**
+    - Add accessible, concise `ToolTip` hints (with keyboard shortcut labels where applicable) to all icon buttons, transport controls, `VisibilityBadge` pills (`ISOLATED`, `HYBRID_RECIPROCAL`, `PUBLIC_OPEN`), EQ/Sources/Lyrics/Queue/Transfers buttons, Offline buttons, and Settings controls.
+  * **Verification:** Go tests for album multi-track offline download progress events and transfer telemetry (`CGO_ENABLED=0` + `-race`); C++ tests for buffering telemetry properties; offscreen QML tests (`QT_QPA_PLATFORM=offscreen`) verifying active-track highlighting, context menu instantiation, tooltip bindings, and `AlbumView` offline download progress states with zero QML errors.
