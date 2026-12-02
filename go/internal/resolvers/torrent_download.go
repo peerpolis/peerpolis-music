@@ -1,0 +1,572 @@
+package resolvers
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultDownloadResolveTimeout = 5 * time.Second
+	maxTorrentFileBytes           = 4 << 20 // 4 MiB
+	maxDownloadRedirects          = 6
+	maxBencodeDepth               = 64
+)
+
+type resolvedDownload struct {
+	MagnetURI     string
+	InfoHash      string
+	InfoHashV2Hex string
+	Trackers      []string
+	DisplayName   string
+	Method        string // "redirect_magnet" or "torrent_file"
+}
+
+// resolveDownloadURL fetches a Jackett/Torznab HTTP download URL (e.g. /dl/...),
+// handling 301/302 Location: magnet:... redirects manually without letting net/http
+// fail on the magnet scheme, and parsing raw bencoded .torrent responses in pure Go.
+func resolveDownloadURL(ctx context.Context, baseClient *http.Client, userAgent, downloadURL, fallbackName string) (resolvedDownload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := validateHTTPURL(downloadURL); err != nil {
+		return resolvedDownload{}, fmt.Errorf("invalid download URL: %w", err)
+	}
+	if strings.TrimSpace(userAgent) == "" {
+		userAgent = defaultUserAgentBase
+	}
+
+	dlCtx, cancel := context.WithTimeout(ctx, defaultDownloadResolveTimeout)
+	defer cancel()
+
+	client := cloneHTTPClientNoRedirect(baseClient)
+	currentURL := strings.TrimSpace(downloadURL)
+
+	for hop := 0; hop <= maxDownloadRedirects; hop++ {
+		req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, currentURL, nil)
+		if err != nil {
+			return resolvedDownload{}, fmt.Errorf("build download request: %w", err)
+		}
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Accept", "application/x-bittorrent, application/octet-stream, */*")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return resolvedDownload{}, fmt.Errorf("fetch download URL: %w", err)
+		}
+
+		if isRedirectStatus(resp.StatusCode) {
+			loc := strings.TrimSpace(resp.Header.Get("Location"))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+
+			if loc == "" {
+				return resolvedDownload{}, fmt.Errorf("redirect HTTP %d missing Location header", resp.StatusCode)
+			}
+			if strings.HasPrefix(strings.ToLower(loc), "magnet:") {
+				return parseResolvedMagnet(loc, fallbackName)
+			}
+			nextURL, err := req.URL.Parse(loc)
+			if err != nil {
+				return resolvedDownload{}, fmt.Errorf("invalid redirect location: %w", err)
+			}
+			scheme := strings.ToLower(nextURL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return resolvedDownload{}, fmt.Errorf("unsupported redirect scheme %q", nextURL.Scheme)
+			}
+			currentURL = nextURL.String()
+			continue
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return resolvedDownload{}, fmt.Errorf("download endpoint returned HTTP %d", resp.StatusCode)
+		}
+
+		body, readErr := readBoundedBody(resp.Body, maxTorrentFileBytes)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return resolvedDownload{}, fmt.Errorf("read download response: %w", readErr)
+		}
+
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) == 0 {
+			return resolvedDownload{}, errors.New("empty download response")
+		}
+		if len(trimmed) >= len("magnet:?") && strings.EqualFold(string(trimmed[:len("magnet:?")]), "magnet:?") {
+			return parseResolvedMagnet(string(trimmed), fallbackName)
+		}
+
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if strings.Contains(ct, "bittorrent") || body[0] == 'd' {
+			res, err := parseTorrentMetainfo(body, fallbackName)
+			if err != nil {
+				return resolvedDownload{}, err
+			}
+			return res, nil
+		}
+
+		return resolvedDownload{}, fmt.Errorf("response (content-type %q) is not a magnet redirect or bencoded .torrent file", resp.Header.Get("Content-Type"))
+	}
+
+	return resolvedDownload{}, fmt.Errorf("exceeded %d redirects resolving download URL", maxDownloadRedirects)
+}
+
+func cloneHTTPClientNoRedirect(baseClient *http.Client) *http.Client {
+	cloned := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	if baseClient != nil {
+		cloned.Transport = baseClient.Transport
+		cloned.Jar = baseClient.Jar
+	}
+	return cloned
+}
+
+func isRedirectStatus(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
+}
+
+func parseResolvedMagnet(rawMagnet, fallbackName string) (resolvedDownload, error) {
+	cleaned := strings.TrimSpace(rawMagnet)
+	if !strings.HasPrefix(strings.ToLower(cleaned), "magnet:") {
+		return resolvedDownload{}, errors.New("not a magnet URI")
+	}
+	// Some Jackett indexers emit unescaped spaces in Location: magnet:?...&dn=... headers.
+	sanitized := strings.ReplaceAll(cleaned, " ", "%20")
+
+	var v1Hash, v2Hash string
+	if m := reBTIHHex.FindStringSubmatch(cleaned); len(m) == 2 {
+		v1Hash = strings.ToLower(m[1])
+	} else if m := reBTIHB32.FindStringSubmatch(cleaned); len(m) == 2 {
+		v1Hash = normalizeInfoHash(m[1])
+	}
+	if m := reBTMHHex.FindStringSubmatch(cleaned); len(m) == 2 {
+		v2Hash = strings.ToLower(m[1])
+	}
+
+	primaryHash := v1Hash
+	if primaryHash == "" {
+		primaryHash = v2Hash
+	}
+	if primaryHash == "" {
+		return resolvedDownload{}, errors.New("magnet redirect missing valid btih or btmh infohash")
+	}
+
+	trackers := collectTrackers(nil, nil, sanitized)
+	displayName := strings.TrimSpace(fallbackName)
+	if parsed, err := url.Parse(sanitized); err == nil {
+		if dn := strings.TrimSpace(parsed.Query().Get("dn")); dn != "" {
+			displayName = dn
+		}
+	}
+
+	// Ensure magnet URI has normalized infohash/encoding if original had raw spaces.
+	magnetURI := sanitized
+	if _, err := url.Parse(magnetURI); err != nil {
+		magnetURI = buildHybridMagnetURI(v1Hash, v2Hash, displayName, trackers)
+	}
+
+	return resolvedDownload{
+		MagnetURI:     magnetURI,
+		InfoHash:      primaryHash,
+		InfoHashV2Hex: v2Hash,
+		Trackers:      trackers,
+		DisplayName:   displayName,
+		Method:        "redirect_magnet",
+	}, nil
+}
+
+// parseTorrentMetainfo parses a raw bencoded .torrent payload in pure Go,
+// hashing the exact raw byte slice of the "info" dictionary to compute SHA-1 (v1)
+// and/or SHA-256 (v2) infohashes and extracting announce/announce-list trackers.
+func parseTorrentMetainfo(raw []byte, fallbackName string) (resolvedDownload, error) {
+	if len(raw) < 2 || raw[0] != 'd' {
+		return resolvedDownload{}, errors.New("invalid .torrent file: expected bencoded dictionary")
+	}
+
+	p := &bencodeParser{data: raw}
+	p.pos = 1 // consume opening 'd'
+
+	var (
+		trackers     []string
+		infoStart    = -1
+		infoEnd      = -1
+		infoName     string
+		infoNameUTF8 string
+		hasPieces    bool
+		hasFileTree  bool
+		metaVersion  int64
+	)
+
+	for {
+		if p.pos >= len(p.data) {
+			return resolvedDownload{}, errors.New("invalid .torrent file: unexpected EOF in root dictionary")
+		}
+		if p.data[p.pos] == 'e' {
+			p.pos++
+			break
+		}
+
+		keyBytes, err := p.readString()
+		if err != nil {
+			return resolvedDownload{}, fmt.Errorf("invalid .torrent root key: %w", err)
+		}
+		key := string(keyBytes)
+
+		switch key {
+		case "announce":
+			val, err := p.readString()
+			if err != nil {
+				return resolvedDownload{}, fmt.Errorf("invalid .torrent announce: %w", err)
+			}
+			if tr := strings.TrimSpace(string(val)); tr != "" {
+				trackers = append(trackers, tr)
+			}
+		case "announce-list":
+			listTrackers, err := p.readAnnounceList()
+			if err != nil {
+				return resolvedDownload{}, fmt.Errorf("invalid .torrent announce-list: %w", err)
+			}
+			trackers = append(trackers, listTrackers...)
+		case "info":
+			infoStart = p.pos
+			infoMeta, err := p.readInfoDict()
+			if err != nil {
+				return resolvedDownload{}, fmt.Errorf("invalid .torrent info dictionary: %w", err)
+			}
+			infoEnd = p.pos
+			infoName = infoMeta.name
+			infoNameUTF8 = infoMeta.nameUTF8
+			hasPieces = infoMeta.hasPieces
+			hasFileTree = infoMeta.hasFileTree
+			metaVersion = infoMeta.metaVersion
+		default:
+			if err := p.skipValue(0); err != nil {
+				return resolvedDownload{}, fmt.Errorf("invalid .torrent field %q: %w", key, err)
+			}
+		}
+	}
+
+	if infoStart < 0 || infoEnd <= infoStart || infoEnd > len(raw) {
+		return resolvedDownload{}, errors.New("invalid .torrent file: missing info dictionary")
+	}
+
+	rawInfo := raw[infoStart:infoEnd]
+	hasV1 := hasPieces
+	hasV2 := metaVersion == 2 || hasFileTree
+	if !hasV1 && !hasV2 {
+		hasV1 = true
+	}
+
+	var v1Hex, v2Hex string
+	if hasV1 {
+		sum := sha1.Sum(rawInfo)
+		v1Hex = hex.EncodeToString(sum[:])
+	}
+	if hasV2 {
+		sum := sha256.Sum256(rawInfo)
+		v2Hex = hex.EncodeToString(sum[:])
+	}
+
+	primaryHash := v1Hex
+	if primaryHash == "" {
+		primaryHash = v2Hex
+	}
+	cleanTrackers := dedupNonEmptyStrings(trackers)
+	displayName := firstNonEmpty(infoNameUTF8, infoName, fallbackName)
+	magnet := buildHybridMagnetURI(v1Hex, v2Hex, displayName, cleanTrackers)
+
+	return resolvedDownload{
+		MagnetURI:     magnet,
+		InfoHash:      primaryHash,
+		InfoHashV2Hex: v2Hex,
+		Trackers:      cleanTrackers,
+		DisplayName:   displayName,
+		Method:        "torrent_file",
+	}, nil
+}
+
+type parsedInfoMeta struct {
+	name        string
+	nameUTF8    string
+	hasPieces   bool
+	hasFileTree bool
+	metaVersion int64
+}
+
+type bencodeParser struct {
+	data []byte
+	pos  int
+}
+
+func (p *bencodeParser) readString() ([]byte, error) {
+	if p.pos >= len(p.data) {
+		return nil, errors.New("unexpected EOF reading string length")
+	}
+	if p.data[p.pos] < '0' || p.data[p.pos] > '9' {
+		return nil, fmt.Errorf("expected string length digit at offset %d", p.pos)
+	}
+	colon := bytes.IndexByte(p.data[p.pos:], ':')
+	if colon <= 0 {
+		return nil, fmt.Errorf("missing colon in byte string at offset %d", p.pos)
+	}
+	lenStr := string(p.data[p.pos : p.pos+colon])
+	strLen, err := strconv.Atoi(lenStr)
+	if err != nil || strLen < 0 {
+		return nil, fmt.Errorf("invalid string length %q", lenStr)
+	}
+	start := p.pos + colon + 1
+	end := start + strLen
+	if end < start || end > len(p.data) {
+		return nil, fmt.Errorf("byte string length %d exceeds input bounds", strLen)
+	}
+	p.pos = end
+	return p.data[start:end], nil
+}
+
+func (p *bencodeParser) readInt() (int64, error) {
+	if p.pos >= len(p.data) || p.data[p.pos] != 'i' {
+		return 0, fmt.Errorf("expected integer 'i' at offset %d", p.pos)
+	}
+	end := bytes.IndexByte(p.data[p.pos+1:], 'e')
+	if end <= 0 {
+		return 0, fmt.Errorf("unterminated integer at offset %d", p.pos)
+	}
+	rawNum := string(p.data[p.pos+1 : p.pos+1+end])
+	val, err := strconv.ParseInt(rawNum, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid bencode integer %q: %w", rawNum, err)
+	}
+	p.pos = p.pos + 1 + end + 1
+	return val, nil
+}
+
+func (p *bencodeParser) readAnnounceList() ([]string, error) {
+	if p.pos >= len(p.data) || p.data[p.pos] != 'l' {
+		return nil, p.skipValue(0)
+	}
+	p.pos++ // consume 'l'
+	var out []string
+	for {
+		if p.pos >= len(p.data) {
+			return nil, errors.New("unterminated announce-list")
+		}
+		if p.data[p.pos] == 'e' {
+			p.pos++
+			return out, nil
+		}
+		if p.data[p.pos] == 'l' {
+			p.pos++ // consume inner tier 'l'
+			for {
+				if p.pos >= len(p.data) {
+					return nil, errors.New("unterminated announce-list tier")
+				}
+				if p.data[p.pos] == 'e' {
+					p.pos++
+					break
+				}
+				if p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+					b, err := p.readString()
+					if err != nil {
+						return nil, err
+					}
+					if tr := strings.TrimSpace(string(b)); tr != "" {
+						out = append(out, tr)
+					}
+				} else if err := p.skipValue(1); err != nil {
+					return nil, err
+				}
+			}
+		} else if p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+			// Be tolerant of flat announce-list encodings.
+			b, err := p.readString()
+			if err != nil {
+				return nil, err
+			}
+			if tr := strings.TrimSpace(string(b)); tr != "" {
+				out = append(out, tr)
+			}
+		} else if err := p.skipValue(1); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (p *bencodeParser) readInfoDict() (parsedInfoMeta, error) {
+	if p.pos >= len(p.data) || p.data[p.pos] != 'd' {
+		return parsedInfoMeta{}, fmt.Errorf("expected info dictionary at offset %d", p.pos)
+	}
+	p.pos++ // consume 'd'
+
+	var meta parsedInfoMeta
+	for {
+		if p.pos >= len(p.data) {
+			return parsedInfoMeta{}, errors.New("unexpected EOF in info dictionary")
+		}
+		if p.data[p.pos] == 'e' {
+			p.pos++
+			return meta, nil
+		}
+
+		keyBytes, err := p.readString()
+		if err != nil {
+			return parsedInfoMeta{}, err
+		}
+		key := string(keyBytes)
+
+		switch key {
+		case "name":
+			if p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+				val, err := p.readString()
+				if err != nil {
+					return parsedInfoMeta{}, err
+				}
+				meta.name = strings.TrimSpace(string(val))
+			} else if err := p.skipValue(1); err != nil {
+				return parsedInfoMeta{}, err
+			}
+		case "name.utf-8":
+			if p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+				val, err := p.readString()
+				if err != nil {
+					return parsedInfoMeta{}, err
+				}
+				meta.nameUTF8 = strings.TrimSpace(string(val))
+			} else if err := p.skipValue(1); err != nil {
+				return parsedInfoMeta{}, err
+			}
+		case "pieces":
+			meta.hasPieces = true
+			if err := p.skipValue(1); err != nil {
+				return parsedInfoMeta{}, err
+			}
+		case "file tree":
+			meta.hasFileTree = true
+			if err := p.skipValue(1); err != nil {
+				return parsedInfoMeta{}, err
+			}
+		case "meta version":
+			if p.pos < len(p.data) && p.data[p.pos] == 'i' {
+				v, err := p.readInt()
+				if err != nil {
+					return parsedInfoMeta{}, err
+				}
+				meta.metaVersion = v
+			} else if err := p.skipValue(1); err != nil {
+				return parsedInfoMeta{}, err
+			}
+		default:
+			if err := p.skipValue(1); err != nil {
+				return parsedInfoMeta{}, err
+			}
+		}
+	}
+}
+
+func (p *bencodeParser) skipValue(depth int) error {
+	if depth > maxBencodeDepth {
+		return errors.New("bencode nesting depth exceeded")
+	}
+	if p.pos >= len(p.data) {
+		return errors.New("unexpected EOF in bencode value")
+	}
+	switch p.data[p.pos] {
+	case 'i':
+		_, err := p.readInt()
+		return err
+	case 'l':
+		p.pos++
+		for {
+			if p.pos >= len(p.data) {
+				return errors.New("unterminated bencode list")
+			}
+			if p.data[p.pos] == 'e' {
+				p.pos++
+				return nil
+			}
+			if err := p.skipValue(depth + 1); err != nil {
+				return err
+			}
+		}
+	case 'd':
+		p.pos++
+		for {
+			if p.pos >= len(p.data) {
+				return errors.New("unterminated bencode dictionary")
+			}
+			if p.data[p.pos] == 'e' {
+				p.pos++
+				return nil
+			}
+			if _, err := p.readString(); err != nil {
+				return err
+			}
+			if err := p.skipValue(depth + 1); err != nil {
+				return err
+			}
+		}
+	default:
+		if p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+			_, err := p.readString()
+			return err
+		}
+		return fmt.Errorf("unexpected bencode token %q at offset %d", p.data[p.pos], p.pos)
+	}
+}
+
+// redactURLForLog masks API keys, tokens, passkeys, and credentials in URLs before logging.
+func redactURLForLog(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "[invalid-url]"
+	}
+	if parsed.User != nil {
+		if _, hasPass := parsed.User.Password(); hasPass {
+			parsed.User = url.UserPassword(parsed.User.Username(), "REDACTED")
+		}
+	}
+	q := parsed.Query()
+	changed := false
+	for k := range q {
+		lower := strings.ToLower(k)
+		if strings.Contains(lower, "key") ||
+			strings.Contains(lower, "token") ||
+			strings.Contains(lower, "pass") ||
+			strings.Contains(lower, "secret") ||
+			strings.Contains(lower, "auth") {
+			q.Set(k, "REDACTED")
+			changed = true
+		}
+	}
+	if changed {
+		parsed.RawQuery = q.Encode()
+	}
+	return parsed.String()
+}

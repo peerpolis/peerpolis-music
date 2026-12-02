@@ -51,6 +51,7 @@ type StreamCandidate struct {
 	InfoHashV2Hex    string                    `json:"info_hash_v2_hex,omitempty"`
 	PiecesRoot       string                    `json:"pieces_root,omitempty"`
 	MagnetURI        string                    `json:"magnet_uri,omitempty"`
+	DownloadURL      string                    `json:"download_url,omitempty"`
 	Trackers         []string                  `json:"trackers,omitempty"`
 	FileIndex        *int32                    `json:"file_index,omitempty"`
 	StreamURL        string                    `json:"stream_url,omitempty"`

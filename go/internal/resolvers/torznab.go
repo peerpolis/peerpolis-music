@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
@@ -15,9 +19,27 @@ import (
 )
 
 const (
-	defaultTorznabTimeout  = 8 * time.Second
-	maxTorznabBodyBytes    = 4 << 20 // 4 MiB
-	defaultTorznabMusicCat = "3000,3040"
+	defaultTorznabTimeout               = 12 * time.Second
+	perTorznabQueryTimeout              = 10 * time.Second
+	maxTorznabBodyBytes                 = 4 << 20 // 4 MiB
+	defaultTorznabMusicCat              = "3000,3040"
+	maxTorznabDownloadResolvesPerQuery  = 8
+	maxTorznabDownloadResolvesTotal     = 12
+	maxTorznabDownloadConcurrency       = 4
+	torznabSatisfactorySeededCandidates = 3
+)
+
+var (
+	reTorznabEditionSuffix = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?|deluxe(?:\s+edition)?|super\s+deluxe(?:\s+edition)?|expanded(?:\s+edition)?|special(?:\s+edition)?|anniversary(?:\s+edition)?|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?|bonus\s+track(?:s)?(?:\s+version|\s+edition)?|collector'?s\s+edition|explicit|clean)\s*[\)\]]\s*$`)
+	reTorznabSpaceReplacer = strings.NewReplacer(
+		"\u2019", "'",
+		"\u2018", "'",
+		"\u00b4", "'",
+		"\u201c", `"`,
+		"\u201d", `"`,
+		"\u2013", "-",
+		"\u2014", "-",
+	)
 )
 
 type torznabRSS struct {
@@ -63,6 +85,7 @@ type TorznabResolver struct {
 	record     library.TorznabIndexerRecord
 	httpClient *http.Client
 	userAgent  string
+	logger     *slog.Logger
 }
 
 // NewTorznabResolver constructs a native Go encoding/xml Torznab resolver.
@@ -77,7 +100,23 @@ func NewTorznabResolver(rec library.TorznabIndexerRecord, httpClient *http.Clien
 		record:     rec,
 		httpClient: httpClient,
 		userAgent:  userAgent,
+		logger:     slog.Default(),
 	}
+}
+
+// WithLogger attaches a structured logger to the Torznab resolver.
+func (r *TorznabResolver) WithLogger(logger *slog.Logger) *TorznabResolver {
+	if logger != nil {
+		r.logger = logger
+	}
+	return r
+}
+
+func (r *TorznabResolver) log() *slog.Logger {
+	if r != nil && r.logger != nil {
+		return r.logger
+	}
+	return slog.Default()
 }
 
 func (r *TorznabResolver) ID() string    { return r.record.ID }
@@ -85,14 +124,58 @@ func (r *TorznabResolver) Kind() string  { return ProviderKindTorznab }
 func (r *TorznabResolver) Name() string  { return r.record.Name }
 func (r *TorznabResolver) Priority() int { return r.record.PriorityOrder }
 
-// Resolve queries ?t=music&artist=...&album=...&q=... (categories 3000/3040) on the Torznab indexer.
-func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta, _ ResolveOptions) ([]StreamCandidate, error) {
+// NormalizeTorznabConfig validates and normalizes a Torznab base URL and API key.
+// Repeated trailing slashes are collapsed (preserving a single trailing slash if present),
+// stale query params (t, q, cat, artist, album, apikey) are stripped cleanly without
+// case-variant duplication, and an apikey embedded in the URL is extracted when apiKey is empty.
+func NormalizeTorznabConfig(rawBaseURL, apiKey string) (string, string, error) {
+	parsed, err := validateHTTPURL(rawBaseURL)
+	if err != nil {
+		return "", "", err
+	}
+
+	u := *parsed
+	u.Fragment = ""
+	if strings.HasSuffix(u.Path, "//") {
+		u.Path = strings.TrimRight(u.Path, "/") + "/"
+	}
+
+	effectiveKey := strings.TrimSpace(apiKey)
+	origQuery := u.Query()
+	cleanQuery := url.Values{}
+	for k, vals := range origQuery {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		switch lower {
+		case "apikey":
+			if effectiveKey == "" && len(vals) > 0 {
+				effectiveKey = strings.TrimSpace(vals[0])
+			}
+		case "t", "q", "cat", "artist", "album":
+			// Strip stale query params so live queries never duplicate them.
+		default:
+			for _, v := range vals {
+				cleanQuery.Add(k, v)
+			}
+		}
+	}
+	u.RawQuery = cleanQuery.Encode()
+	return u.String(), effectiveKey, nil
+}
+
+// Resolve executes an album & discography-aware multi-query Torznab cascade
+// (t=music -> t=search album -> t=search track -> t=search discography -> t=search artist),
+// deduplicating items and resolving Jackett /dl/ redirects & bencoded .torrent files.
+func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta, opts ResolveOptions) ([]StreamCandidate, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	baseURL, err := validateHTTPURL(r.record.BaseURL)
+	normURLStr, effectiveAPIKey, err := NormalizeTorznabConfig(r.record.BaseURL, r.record.APIKey)
 	if err != nil {
 		return nil, fmt.Errorf("torznab %q invalid base URL: %w", r.record.Name, err)
+	}
+	baseURL, err := url.Parse(normURLStr)
+	if err != nil {
+		return nil, fmt.Errorf("torznab %q invalid normalized URL: %w", r.record.Name, err)
 	}
 
 	cats := strings.TrimSpace(r.record.Categories)
@@ -100,55 +183,155 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		cats = defaultTorznabMusicCat
 	}
 
+	artist := cleanTorznabTerm(track.ArtistName)
+	album := cleanTorznabAlbumTerm(track.AlbumTitle)
+	title := cleanTorznabTerm(track.Title)
+	if artist == "" && album == "" && title == "" {
+		return nil, nil
+	}
+
+	var (
+		allCandidates      []StreamCandidate
+		seenSearchQueries  = make(map[string]bool)
+		seenDownloadURLs   = make(map[string]bool)
+		remainingDLBudget  = maxTorznabDownloadResolvesTotal
+		firstNonFatalError error
+	)
+
+	runStep := func(queryType string, params url.Values) (fatalErr error) {
+		if ctx.Err() != nil {
+			if len(allCandidates) > 0 {
+				return nil
+			}
+			return ctx.Err()
+		}
+
+		params.Set("cat", cats)
+		if effectiveAPIKey != "" {
+			params.Set("apikey", effectiveAPIKey)
+		}
+
+		cands, dlUsed, statusCode, errCode, qErr := r.executeQuery(
+			ctx,
+			baseURL,
+			queryType,
+			params,
+			track,
+			seenDownloadURLs,
+			min(maxTorznabDownloadResolvesPerQuery, remainingDLBudget),
+			opts.ProviderTimeout,
+		)
+		remainingDLBudget = max(0, remainingDLBudget-dlUsed)
+
+		if qErr != nil {
+			if isTorznabFatalError(statusCode, errCode, qErr) {
+				if len(allCandidates) > 0 {
+					r.log().Warn("torznab fallback query failed after prior hits; keeping existing candidates",
+						"indexer", r.record.Name,
+						"query_type", queryType,
+						"error", qErr,
+					)
+					return nil
+				}
+				return qErr
+			}
+			if !isTorznabUnsupportedError(errCode) && firstNonFatalError == nil {
+				firstNonFatalError = qErr
+			}
+			return nil
+		}
+
+		if len(cands) > 0 {
+			allCandidates = deduplicateExternalCandidates(append(allCandidates, cands...))
+		}
+		return nil
+	}
+
+	runSearchStep := func(queryType, q string) error {
+		trimmedQ := strings.TrimSpace(q)
+		if trimmedQ == "" {
+			return nil
+		}
+		normKey := strings.ToLower(trimmedQ)
+		if seenSearchQueries[normKey] {
+			return nil
+		}
+		seenSearchQueries[normKey] = true
+
+		params := url.Values{}
+		params.Set("t", "search")
+		params.Set("q", trimmedQ)
+		return runStep(queryType, params)
+	}
+
+	// Step 1: Structured t=music query (album-focused when album is known, avoiding track-title pollution).
 	musicParams := url.Values{}
 	musicParams.Set("t", "music")
-	musicParams.Set("cat", cats)
-	if r.record.APIKey != "" {
-		musicParams.Set("apikey", r.record.APIKey)
-	}
-	if artist := strings.TrimSpace(track.ArtistName); artist != "" {
+	if artist != "" {
 		musicParams.Set("artist", artist)
 	}
-	if album := strings.TrimSpace(track.AlbumTitle); album != "" {
+	if album != "" {
 		musicParams.Set("album", album)
+	} else if title != "" {
+		musicParams.Set("q", title)
 	}
-	q := strings.TrimSpace(track.Title)
-	if q == "" {
-		q = buildTrackQueryString(track)
-	}
-	if q != "" {
-		musicParams.Set("q", q)
+	if err := runStep("music", musicParams); err != nil {
+		return nil, err
 	}
 
-	candidates, errCode, err := r.executeQuery(ctx, baseURL, musicParams)
-	if err == nil && len(candidates) > 0 {
-		return candidates, nil
-	}
-
-	// Fallback to standard t=search when an indexer does not support t=music (code 202)
-	// or returned zero results for structured music parameters.
-	if (err == nil && len(candidates) == 0) || errCode == "202" {
-		fallbackQ := buildTrackQueryString(track)
-		if fallbackQ != "" {
-			searchParams := url.Values{}
-			searchParams.Set("t", "search")
-			searchParams.Set("cat", cats)
-			if r.record.APIKey != "" {
-				searchParams.Set("apikey", r.record.APIKey)
-			}
-			searchParams.Set("q", fallbackQ)
-			if fbCandidates, _, fbErr := r.executeQuery(ctx, baseURL, searchParams); fbErr == nil {
-				return fbCandidates, nil
-			} else if err == nil {
-				return nil, fbErr
-			}
+	// Step 2: Album search via t=search&q=<artist> <album> (primary real-world Jackett hit path).
+	if album != "" && countSeededCandidates(allCandidates) < torznabSatisfactorySeededCandidates {
+		albumQ := joinSpaceNonEmpty(artist, album)
+		if err := runSearchStep("search_album", albumQ); err != nil {
+			return nil, err
 		}
 	}
 
-	return candidates, err
+	// Step 3: Track / single search via t=search&q=<artist> <title>.
+	if title != "" && (len(allCandidates) == 0 || (album == "" && countSeededCandidates(allCandidates) < torznabSatisfactorySeededCandidates)) {
+		trackQ := joinSpaceNonEmpty(artist, title)
+		if err := runSearchStep("search_track", trackQ); err != nil {
+			return nil, err
+		}
+	}
+
+	// Step 4: Discography fallback when still empty and artist is known.
+	if len(allCandidates) == 0 && artist != "" {
+		if err := runSearchStep("search_discography", artist+" discography"); err != nil {
+			return nil, err
+		}
+	}
+
+	// Step 5: Broad artist fallback (catches non-English discographies / complete collections).
+	if len(allCandidates) == 0 && artist != "" {
+		if err := runSearchStep("search_artist", artist); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(allCandidates) == 0 && firstNonFatalError != nil {
+		return nil, firstNonFatalError
+	}
+	return allCandidates, nil
 }
 
-func (r *TorznabResolver) executeQuery(ctx context.Context, baseURL *url.URL, params url.Values) ([]StreamCandidate, string, error) {
+type parsedTorznabItem struct {
+	candidate   StreamCandidate
+	downloadURL string
+	hasDirect   bool
+}
+
+func (r *TorznabResolver) executeQuery(
+	ctx context.Context,
+	baseURL *url.URL,
+	queryType string,
+	params url.Values,
+	track metadata.TrackMeta,
+	seenDownloadURLs map[string]bool,
+	maxDownloadResolves int,
+	providerTimeout time.Duration,
+) ([]StreamCandidate, int, int, string, error) {
+	start := time.Now()
 	u := *baseURL
 	merged := u.Query()
 	for k, vals := range params {
@@ -158,77 +341,303 @@ func (r *TorznabResolver) executeQuery(ctx context.Context, baseURL *url.URL, pa
 	}
 	u.RawQuery = merged.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	queryLabel := firstNonEmpty(params.Get("q"), joinSpaceNonEmpty(params.Get("artist"), params.Get("album")))
+	redactedURL := redactURLForLog(u.String())
+
+	stepTimeout := perTorznabQueryTimeout
+	if providerTimeout > 0 && providerTimeout < stepTimeout {
+		stepTimeout = providerTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, stepTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("build torznab request: %w", err)
+		return nil, 0, 0, "", fmt.Errorf("build torznab request: %w", err)
 	}
 	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml")
 	req.Header.Set("User-Agent", r.userAgent)
 
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("torznab %s request failed: %w", r.record.Name, err)
+		r.log().Warn("torznab query failed",
+			"indexer", r.record.Name,
+			"query_type", queryType,
+			"query", queryLabel,
+			"url", redactedURL,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"error", err,
+		)
+		return nil, 0, 0, "", fmt.Errorf("torznab %s request failed: %w", r.record.Name, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("torznab %s returned HTTP %d", r.record.Name, resp.StatusCode)
+		r.log().Warn("torznab query http error",
+			"indexer", r.record.Name,
+			"query_type", queryType,
+			"query", queryLabel,
+			"url", redactedURL,
+			"http_status", resp.StatusCode,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+		return nil, 0, resp.StatusCode, "", fmt.Errorf("torznab %s returned HTTP %d", r.record.Name, resp.StatusCode)
 	}
 
 	body, err := readBoundedBody(resp.Body, maxTorznabBodyBytes)
 	if err != nil {
-		return nil, "", fmt.Errorf("read torznab %s response: %w", r.record.Name, err)
+		return nil, 0, resp.StatusCode, "", fmt.Errorf("read torznab %s response: %w", r.record.Name, err)
 	}
 
 	var apiErr torznabErrorXML
 	if xml.Unmarshal(body, &apiErr) == nil && apiErr.XMLName.Local == "error" && (apiErr.Code != "" || apiErr.Description != "") {
-		return nil, apiErr.Code, fmt.Errorf("torznab %s error %s: %s", r.record.Name, apiErr.Code, apiErr.Description)
+		r.log().Info("torznab query returned api error",
+			"indexer", r.record.Name,
+			"query_type", queryType,
+			"query", queryLabel,
+			"url", redactedURL,
+			"http_status", resp.StatusCode,
+			"torznab_code", apiErr.Code,
+			"description", apiErr.Description,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+		return nil, 0, resp.StatusCode, apiErr.Code, fmt.Errorf("torznab %s error %s: %s", r.record.Name, apiErr.Code, apiErr.Description)
 	}
 
 	var feed torznabRSS
 	if err := xml.Unmarshal(body, &feed); err != nil {
-		return nil, "", fmt.Errorf("parse torznab %s xml: %w", r.record.Name, err)
+		r.log().Warn("torznab xml parse error",
+			"indexer", r.record.Name,
+			"query_type", queryType,
+			"url", redactedURL,
+			"http_status", resp.StatusCode,
+			"error", err,
+		)
+		return nil, 0, resp.StatusCode, "xml_parse", fmt.Errorf("parse torznab %s xml: %w", r.record.Name, err)
 	}
 
-	candidates := make([]StreamCandidate, 0, len(feed.Channel.Items))
+	inlineCandidates := make([]StreamCandidate, 0, len(feed.Channel.Items))
+	pendingDownloads := make([]parsedTorznabItem, 0)
+
 	for _, item := range feed.Channel.Items {
-		if cand, ok := r.itemToCandidate(item); ok {
-			candidates = append(candidates, cand)
+		parsed, ok := r.parseRSSItem(item)
+		if !ok {
+			continue
+		}
+		if parsed.hasDirect {
+			inlineCandidates = append(inlineCandidates, parsed.candidate)
+		} else if parsed.downloadURL != "" {
+			if seenDownloadURLs[parsed.downloadURL] {
+				continue
+			}
+			seenDownloadURLs[parsed.downloadURL] = true
+			pendingDownloads = append(pendingDownloads, parsed)
 		}
 	}
-	return candidates, "", nil
+
+	r.log().Info("torznab query completed",
+		"indexer", r.record.Name,
+		"query_type", queryType,
+		"query", queryLabel,
+		"url", redactedURL,
+		"http_status", resp.StatusCode,
+		"rss_items", len(feed.Channel.Items),
+		"inline_candidates", len(inlineCandidates),
+		"download_links", len(pendingDownloads),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
+
+	resolvedFromDL, attemptedDL := r.resolvePendingDownloads(ctx, pendingDownloads, track, maxDownloadResolves)
+	combined := append(inlineCandidates, resolvedFromDL...)
+	return deduplicateExternalCandidates(combined), attemptedDL, resp.StatusCode, "", nil
 }
 
-func (r *TorznabResolver) itemToCandidate(item torznabItem) (StreamCandidate, bool) {
+func (r *TorznabResolver) resolvePendingDownloads(
+	ctx context.Context,
+	pending []parsedTorznabItem,
+	track metadata.TrackMeta,
+	limit int,
+) ([]StreamCandidate, int) {
+	if len(pending) == 0 || limit <= 0 || ctx.Err() != nil {
+		return nil, 0
+	}
+
+	sort.SliceStable(pending, func(i, j int) bool {
+		si := scorePendingDownloadItem(track, pending[i].candidate)
+		sj := scorePendingDownloadItem(track, pending[j].candidate)
+		if si != sj {
+			return si > sj
+		}
+		return pending[i].candidate.Seeders > pending[j].candidate.Seeders
+	})
+
+	if len(pending) > limit {
+		pending = pending[:limit]
+	}
+
+	type dlOutcome struct {
+		cand   StreamCandidate
+		ok     bool
+		method string
+	}
+	outcomes := make([]dlOutcome, len(pending))
+	sem := make(chan struct{}, maxTorznabDownloadConcurrency)
+	var wg sync.WaitGroup
+
+	for i, item := range pending {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(idx int, pItem parsedTorznabItem) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+
+			resolved, err := resolveDownloadURL(ctx, r.httpClient, r.userAgent, pItem.downloadURL, pItem.candidate.ReleaseTitle)
+			if err != nil {
+				r.log().Debug("torznab download url resolution skipped",
+					"indexer", r.record.Name,
+					"title", pItem.candidate.ReleaseTitle,
+					"url", redactURLForLog(pItem.downloadURL),
+					"error", err,
+				)
+				return
+			}
+
+			cand := pItem.candidate
+			cand.InfoHash = resolved.InfoHash
+			if resolved.InfoHashV2Hex != "" {
+				cand.InfoHashV2Hex = resolved.InfoHashV2Hex
+			}
+			cand.MagnetURI = resolved.MagnetURI
+			cand.Trackers = dedupNonEmptyStrings(append(cand.Trackers, resolved.Trackers...))
+			if cand.ReleaseTitle == "" {
+				cand.ReleaseTitle = resolved.DisplayName
+			}
+			cand.DownloadURL = pItem.downloadURL
+			cand.CandidateID = buildExternalCandidateID(cand)
+
+			r.log().Debug("torznab resolved download url",
+				"indexer", r.record.Name,
+				"title", cand.ReleaseTitle,
+				"url", redactURLForLog(pItem.downloadURL),
+				"method", resolved.Method,
+				"info_hash", cand.InfoHash,
+				"trackers", len(cand.Trackers),
+			)
+			outcomes[idx] = dlOutcome{cand: cand, ok: true, method: resolved.Method}
+		}(i, item)
+	}
+	wg.Wait()
+
+	var (
+		out               []StreamCandidate
+		viaMagnetRedirect int
+		viaTorrentFile    int
+		failed            int
+	)
+	for _, o := range outcomes {
+		if !o.ok {
+			failed++
+			continue
+		}
+		out = append(out, o.cand)
+		switch o.method {
+		case "redirect_magnet":
+			viaMagnetRedirect++
+		case "torrent_file":
+			viaTorrentFile++
+		}
+	}
+
+	r.log().Info("torznab download resolution completed",
+		"indexer", r.record.Name,
+		"attempted", len(pending),
+		"resolved", len(out),
+		"failed", failed,
+		"via_magnet_redirect", viaMagnetRedirect,
+		"via_torrent_file", viaTorrentFile,
+	)
+
+	return out, len(pending)
+}
+
+func (r *TorznabResolver) parseRSSItem(item torznabItem) (parsedTorznabItem, bool) {
 	attrs := make(map[string]string)
+	attrCategories := make([]string, 0, 2)
 	for _, a := range append(append([]torznabAttr(nil), item.Attrs...), item.OtherAttrs...) {
 		k := strings.ToLower(strings.TrimSpace(a.Name))
-		if k != "" {
-			if _, exists := attrs[k]; !exists || k == "magneturl" || k == "infohash" {
-				attrs[k] = strings.TrimSpace(a.Value)
+		v := strings.TrimSpace(a.Value)
+		if k == "" {
+			continue
+		}
+		if k == "category" && v != "" {
+			attrCategories = append(attrCategories, v)
+		}
+		if v == "" {
+			continue
+		}
+		if _, exists := attrs[k]; !exists || k == "magneturl" || k == "infohash" {
+			attrs[k] = v
+		}
+	}
+
+	magnet := firstMagnetURI(
+		attrs["magneturl"],
+		item.Enclosure.URL,
+		item.Link,
+		item.GUID,
+	)
+
+	var v1Hash, v2Hash string
+	if ih := normalizeInfoHash(attrs["infohash"]); isValidInfoHash(ih) {
+		if len(ih) == 64 {
+			v2Hash = ih
+		} else {
+			v1Hash = ih
+		}
+	}
+	if magnet != "" {
+		if m := reBTIHHex.FindStringSubmatch(magnet); len(m) == 2 && v1Hash == "" {
+			v1Hash = strings.ToLower(m[1])
+		} else if m := reBTIHB32.FindStringSubmatch(magnet); len(m) == 2 && v1Hash == "" {
+			v1Hash = normalizeInfoHash(m[1])
+		}
+		if m := reBTMHHex.FindStringSubmatch(magnet); len(m) == 2 && v2Hash == "" {
+			v2Hash = strings.ToLower(m[1])
+		}
+	}
+	if v1Hash == "" && v2Hash == "" {
+		if guidHash := extractInfoHashFromGUID(item.GUID); guidHash != "" {
+			if len(guidHash) == 64 {
+				v2Hash = guidHash
+			} else {
+				v1Hash = guidHash
 			}
 		}
 	}
 
-	magnet := attrs["magneturl"]
-	if magnet == "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(item.Link)), "magnet:?") {
-		magnet = strings.TrimSpace(item.Link)
-	}
-	if magnet == "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(item.Enclosure.URL)), "magnet:?") {
-		magnet = strings.TrimSpace(item.Enclosure.URL)
+	infoHash := v1Hash
+	if infoHash == "" {
+		infoHash = v2Hash
 	}
 
-	infoHash := normalizeInfoHash(attrs["infohash"])
-	if infoHash == "" && magnet != "" {
-		infoHash = extractInfoHashFromMagnet(magnet)
-	}
+	downloadURL := ""
 	if infoHash == "" && magnet == "" {
-		return StreamCandidate{}, false
+		downloadURL = firstDownloadHTTPURL(item.Enclosure.URL, item.Link, item.GUID)
+		if downloadURL == "" {
+			return parsedTorznabItem{}, false
+		}
 	}
 
 	trackers := collectTrackers(nil, nil, magnet)
 	if magnet == "" && infoHash != "" {
-		magnet = buildMagnetURI(infoHash, item.Title, trackers)
+		magnet = buildHybridMagnetURI(v1Hash, v2Hash, item.Title, trackers)
 	}
 
 	seeders, _ := strconv.Atoi(attrs["seeders"])
@@ -243,7 +652,7 @@ func (r *TorznabResolver) itemToCandidate(item torznabItem) (StreamCandidate, bo
 
 	sizeBytes := parseUint64Attr(firstNonEmpty(attrs["size"], item.Size, item.Enclosure.Length))
 	codec, bitrate := inferCodecAndBitrateFromText(strings.TrimSpace(item.Title + " " + attrs["codec"] + " " + attrs["format"]))
-	if codec == "" && (attrs["category"] == "3040" || sliceContains(item.Category, "3040")) {
+	if codec == "" && (sliceContains(attrCategories, "3040") || sliceContains(item.Category, "3040")) {
 		codec = "FLAC"
 	}
 
@@ -257,7 +666,9 @@ func (r *TorznabResolver) itemToCandidate(item torznabItem) (StreamCandidate, bo
 		ProviderPriority: r.record.PriorityOrder,
 		Visibility:       "PUBLIC_OPEN",
 		InfoHash:         infoHash,
+		InfoHashV2Hex:    v2Hash,
 		MagnetURI:        magnet,
+		DownloadURL:      downloadURL,
 		Trackers:         trackers,
 		ReleaseTitle:     strings.TrimSpace(item.Title),
 		Codec:            codec,
@@ -269,7 +680,124 @@ func (r *TorznabResolver) itemToCandidate(item torznabItem) (StreamCandidate, bo
 		RequiresInspect:  true,
 	}
 	cand.CandidateID = buildExternalCandidateID(cand)
-	return cand, true
+
+	return parsedTorznabItem{
+		candidate:   cand,
+		downloadURL: downloadURL,
+		hasDirect:   infoHash != "" || magnet != "",
+	}, true
+}
+
+func firstMagnetURI(values ...string) string {
+	for _, v := range values {
+		trimmed := strings.TrimSpace(v)
+		if strings.HasPrefix(strings.ToLower(trimmed), "magnet:?") {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func extractInfoHashFromGUID(guid string) string {
+	trimmed := strings.TrimSpace(guid)
+	if trimmed == "" {
+		return ""
+	}
+	if h := extractInfoHashFromMagnet(trimmed); isValidInfoHash(h) {
+		return h
+	}
+	if isValidInfoHash(trimmed) {
+		return normalizeInfoHash(trimmed)
+	}
+	return ""
+}
+
+func firstDownloadHTTPURL(enclosureURL, linkURL, guidURL string) string {
+	for _, raw := range []string{enclosureURL, linkURL} {
+		if _, err := validateHTTPURL(raw); err == nil {
+			return strings.TrimSpace(raw)
+		}
+	}
+	trimmedGUID := strings.TrimSpace(guidURL)
+	if _, err := validateHTTPURL(trimmedGUID); err == nil {
+		lower := strings.ToLower(trimmedGUID)
+		if strings.Contains(lower, "/dl/") || strings.Contains(lower, ".torrent") || strings.Contains(lower, "download") {
+			return trimmedGUID
+		}
+	}
+	return ""
+}
+
+func scorePendingDownloadItem(track metadata.TrackMeta, c StreamCandidate) float64 {
+	score := scoreExternalCandidate(track, c, QualityLossless)
+	if c.Seeders == 0 {
+		score -= 10
+	}
+	return score
+}
+
+func countSeededCandidates(candidates []StreamCandidate) int {
+	n := 0
+	for _, c := range candidates {
+		if c.Seeders > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func isTorznabUnsupportedError(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "200", "201", "202", "203":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTorznabFatalError(statusCode int, torznabCode string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if torznabCode == "xml_parse" {
+		return true
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode >= 500 {
+		return true
+	}
+	trimmedCode := strings.TrimSpace(torznabCode)
+	if len(trimmedCode) == 3 && trimmedCode[0] == '1' {
+		// Torznab 1xx codes are authentication/account errors.
+		return true
+	}
+	return statusCode == 0 && trimmedCode == ""
+}
+
+func cleanTorznabTerm(s string) string {
+	replaced := reTorznabSpaceReplacer.Replace(strings.TrimSpace(s))
+	return strings.Join(strings.Fields(replaced), " ")
+}
+
+func cleanTorznabAlbumTerm(album string) string {
+	cleaned := cleanTorznabTerm(album)
+	if cleaned == "" {
+		return ""
+	}
+	stripped := strings.TrimSpace(reTorznabEditionSuffix.ReplaceAllString(cleaned, ""))
+	if stripped != "" {
+		return stripped
+	}
+	return cleaned
+}
+
+func joinSpaceNonEmpty(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 func parseUint64Attr(s string) uint64 {

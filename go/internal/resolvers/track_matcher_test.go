@@ -161,6 +161,41 @@ func TestTrackMatcherTableDriven(t *testing.T) {
 			},
 			wantErr: ErrNoTrackMatch,
 		},
+		{
+			name: "deeply nested discography selects exact studio album and disc without root folder penalty",
+			track: metadata.TrackMeta{
+				Title:       "Track Name",
+				ArtistName:  "Example Artist",
+				AlbumTitle:  "Album Name",
+				TrackNumber: 3,
+				DiscNumber:  1,
+			},
+			qualityProfile: QualityLossless,
+			files: []*pbv1.ExternalTorrentFile{
+				{FileIndex: 0, Path: "Example Artist - Complete Discography (1990-2020) [FLAC 16-44]/Compilations/2005 - Greatest Hits [FLAC]/CD1/03. Track Name.flac", SizeBytes: 31000000},
+				{FileIndex: 1, Path: "Example Artist - Complete Discography (1990-2020) [FLAC 16-44]/Studio Albums/1995 - Album Name (Remastered) [24bit FLAC]/CD2/03. Track Name.flac", SizeBytes: 32000000},
+				{FileIndex: 2, Path: "Example Artist - Complete Discography (1990-2020) [FLAC 16-44]/Studio Albums/1995 - Album Name (Remastered) [24bit FLAC]/CD1/03. Track Name.flac", SizeBytes: 30000000},
+			},
+			wantIndex: 2,
+			wantCodec: "FLAC",
+		},
+		{
+			name: "artist prefix before track number and intermediate FLAC folder",
+			track: metadata.TrackMeta{
+				Title:       "Digital Love",
+				ArtistName:  "Daft Punk",
+				AlbumTitle:  "Discovery",
+				TrackNumber: 3,
+				DiscNumber:  1,
+			},
+			qualityProfile: QualityLossless,
+			files: []*pbv1.ExternalTorrentFile{
+				{FileIndex: 0, Path: "Daft Punk - Discography/2001 - Discovery [WEB]/FLAC/CD1/Daft Punk - 02 - Aerodynamic.flac", SizeBytes: 25000000},
+				{FileIndex: 1, Path: "Daft Punk - Discography/2001 - Discovery [WEB]/FLAC/CD1/Daft Punk - 03 - Digital Love (2011 Remaster) [FLAC].flac", SizeBytes: 34000000},
+			},
+			wantIndex: 1,
+			wantCodec: "FLAC",
+		},
 	}
 
 	for _, tc := range tests {

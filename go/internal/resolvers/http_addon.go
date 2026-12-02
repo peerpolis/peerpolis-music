@@ -2,6 +2,8 @@ package resolvers
 
 import (
 	"context"
+	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -430,7 +432,22 @@ func normalizeInfoHash(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.TrimPrefix(s, "urn:btih:")
 	s = strings.TrimPrefix(s, "urn:btmh:1220")
+	s = strings.TrimSpace(s)
+	if len(s) == 32 {
+		if decoded, err := base32.StdEncoding.DecodeString(strings.ToUpper(s)); err == nil && len(decoded) == 20 {
+			return hex.EncodeToString(decoded)
+		}
+	}
 	return s
+}
+
+func isValidInfoHash(raw string) bool {
+	h := normalizeInfoHash(raw)
+	if len(h) != 40 && len(h) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(h)
+	return err == nil
 }
 
 func extractInfoHashFromMagnet(magnet string) string {
@@ -441,7 +458,7 @@ func extractInfoHashFromMagnet(magnet string) string {
 		return strings.ToLower(m[1])
 	}
 	if m := reBTIHB32.FindStringSubmatch(magnet); len(m) == 2 {
-		return strings.ToLower(m[1])
+		return normalizeInfoHash(m[1])
 	}
 	return ""
 }
@@ -494,6 +511,34 @@ func buildMagnetURI(infoHash, displayName string, trackers []string) string {
 	return b.String()
 }
 
+func buildHybridMagnetURI(v1Hash, v2Hash, displayName string, trackers []string) string {
+	v1 := normalizeInfoHash(v1Hash)
+	v2 := normalizeInfoHash(v2Hash)
+	if v1 == "" && v2 == "" {
+		return ""
+	}
+	if v1 == "" {
+		return buildMagnetURI(v2, displayName, trackers)
+	}
+	if v2 == "" {
+		return buildMagnetURI(v1, displayName, trackers)
+	}
+	var b strings.Builder
+	b.WriteString("magnet:?xt=urn:btih:")
+	b.WriteString(v1)
+	b.WriteString("&xt=urn:btmh:1220")
+	b.WriteString(v2)
+	if dn := strings.TrimSpace(displayName); dn != "" {
+		b.WriteString("&dn=")
+		b.WriteString(url.QueryEscape(dn))
+	}
+	for _, tr := range trackers {
+		b.WriteString("&tr=")
+		b.WriteString(url.QueryEscape(tr))
+	}
+	return b.String()
+}
+
 func inferCodecAndBitrateFromText(text string) (string, int) {
 	lower := strings.ToLower(text)
 	codec := ""
@@ -529,6 +574,9 @@ func buildExternalCandidateID(c StreamCandidate) string {
 	key := c.InfoHash
 	if key == "" {
 		key = c.MagnetURI
+	}
+	if key == "" {
+		key = c.DownloadURL
 	}
 	return fmt.Sprintf("ext:%s:%s:%d", c.ProviderID, key, idx)
 }

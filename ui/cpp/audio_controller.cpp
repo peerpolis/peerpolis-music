@@ -1037,13 +1037,28 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
     if (best.isEmpty()) {
         if (m_externalFallbackNeeded) {
             setResolving(false);
-            setErrorString(QStringLiteral("No PeerPolis group sources found — choose an external addon in Sources."));
+            setErrorString(QStringLiteral("Not in PeerPolis groups — click Sources to search configured addons."));
             emit externalFallbackRequested(m_currentTrack);
             return;
         }
-        applyResolveError(m_sourcesWarning.isEmpty()
-            ? QStringLiteral("No peers or addons currently host this track.")
-            : m_sourcesWarning);
+        QString errMsg = m_sourcesWarning;
+        if (errMsg.isEmpty() && !m_providerErrors.isEmpty()) {
+            const QVariantMap firstErr = m_providerErrors.first().toMap();
+            const QString provName = firstErr.value(QStringLiteral("provider_name")).toString().trimmed();
+            const QString provErr = firstErr.value(QStringLiteral("error")).toString().trimmed();
+            if (!provErr.isEmpty()) {
+                errMsg = provName.isEmpty()
+                    ? QStringLiteral("External addon error: %1").arg(provErr)
+                    : QStringLiteral("External addon error (%1): %2").arg(provName, provErr);
+            }
+        }
+        if (errMsg.isEmpty() && m_externalAvailable && !m_externalQueried) {
+            errMsg = QStringLiteral("Not in PeerPolis groups — open Sources to search configured addons.");
+        }
+        if (errMsg.isEmpty()) {
+            errMsg = QStringLiteral("No peers or addons currently host this track.");
+        }
+        applyResolveError(errMsg);
         return;
     }
 

@@ -3,6 +3,9 @@ package resolvers
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -545,5 +548,101 @@ func TestStreamResolverOpenCandidateEndToEnd(t *testing.T) {
 	resolver.SetExternalBridge(&mockExternalBridge{supported: false})
 	if _, err := resolver.OpenCandidate(context.Background(), cand, track, QualityLossless); err == nil {
 		t.Fatal("expected error when ExternalTorrentBridge is unsupported")
+	}
+}
+
+func TestStreamResolverLazyDownloadURLDiscographyScoringAndProviderWarning(t *testing.T) {
+	t.Parallel()
+
+	const lazyHash = "ffffffffffffffffffffffffffffffffffffffff"
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dl/lazy" {
+			w.Header().Set("Location", "magnet:?xt=urn:btih:"+lazyHash+"&tr=http%3A%2F%2Ftracker.local%2Fannounce")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer dlSrv.Close()
+
+	fake := &fakeDaemonClient{connected: true}
+	bridge := &mockExternalBridge{
+		supported: true,
+		inspectResp: &pbv1.InspectExternalTorrentResponse{
+			InfoHash:    lazyHash,
+			TorrentName: "Artist - Discography",
+			Files: []*pbv1.ExternalTorrentFile{
+				{FileIndex: 0, Path: "Artist - Discography/1995 - Album Name/CD1/03. Track Name.flac", SizeBytes: 30000000},
+			},
+		},
+		openResp: &pbv1.OpenExternalPublicStreamResponse{
+			InfoHash:  lazyHash,
+			FileIndex: 0,
+			FilePath:  "Artist - Discography/1995 - Album Name/CD1/03. Track Name.flac",
+			SizeBytes: 30000000,
+			MimeType:  "audio/flac",
+			StreamUrl: "http://127.0.0.1:17420/stream/external/" + lazyHash + "/0",
+		},
+	}
+
+	resolver := NewStreamResolver(fake, QualityLossless)
+	resolver.SetExternalBridge(bridge)
+	resolver.SetDownloadHTTPClient(dlSrv.Client(), "")
+
+	track := metadata.TrackMeta{
+		Title:       "Track Name",
+		ArtistName:  "Artist",
+		AlbumTitle:  "Album Name",
+		TrackNumber: 3,
+		DiscNumber:  1,
+	}
+
+	// 1. Lazy DownloadURL resolution inside OpenCandidate.
+	opened, err := resolver.OpenCandidate(context.Background(), StreamCandidate{
+		Tier:            TierExternal,
+		ProviderID:      "tz-1",
+		ProviderKind:    ProviderKindTorznab,
+		ProviderName:    "Jackett",
+		DownloadURL:     dlSrv.URL + "/dl/lazy",
+		ReleaseTitle:    "Artist - Discography [FLAC]",
+		RequiresInspect: true,
+	}, track, QualityLossless)
+	if err != nil {
+		t.Fatalf("lazy DownloadURL OpenCandidate failed: %v", err)
+	}
+	if opened.Candidate.InfoHash != lazyHash || opened.Candidate.StreamURL != "http://127.0.0.1:17420/stream/external/"+lazyHash+"/0" {
+		t.Fatalf("unexpected opened lazy candidate: %+v", opened)
+	}
+
+	// 2. Discography outranks unrelated album by the same artist when exact album is absent.
+	discScore := scoreExternalCandidate(track, StreamCandidate{
+		ReleaseTitle: "Artist - Complete Discography [FLAC]",
+		Codec:        "FLAC",
+		Seeders:      20,
+	}, QualityLossless)
+	otherAlbumScore := scoreExternalCandidate(track, StreamCandidate{
+		ReleaseTitle: "Artist - Different Album [FLAC]",
+		Codec:        "FLAC",
+		Seeders:      20,
+	}, QualityLossless)
+	if discScore <= otherAlbumScore {
+		t.Fatalf("expected discography score (%.1f) > unrelated album score (%.1f)", discScore, otherAlbumScore)
+	}
+
+	// 3. When Tiers 1-3 miss and external providers error, Warning surfaces the provider failure.
+	errResolver := NewStreamResolver(fake, QualityLossless)
+	errResolver.RegisterExternalResolver(&stubExternalResolver{
+		id:       "bad-tz",
+		kind:     ProviderKindTorznab,
+		name:     "Local Jackett",
+		priority: 1,
+		err:      errors.New("torznab Local Jackett returned HTTP 401"),
+	})
+	res, err := errResolver.Resolve(context.Background(), track, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if len(res.Candidates) != 0 || len(res.ProviderErrors) != 1 || !strings.Contains(res.Warning, "Local Jackett") || !strings.Contains(res.Warning, "401") {
+		t.Fatalf("expected provider error warning to surface, got res=%+v", res)
 	}
 }

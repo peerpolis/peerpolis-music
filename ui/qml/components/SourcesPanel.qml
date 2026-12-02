@@ -99,7 +99,10 @@ ScrollView {
                 text: "↻"
                 onClicked: {
                     if (sourcesPanel.hasCtrl) {
-                        audioController.resolveSourcesForTrack(sourcesPanel.targetTrack, audioController.externalQueried)
+                        audioController.resolveSourcesForTrack(
+                            sourcesPanel.targetTrack,
+                            audioController.externalQueried || audioController.externalFallbackNeeded || audioController.externalAvailable
+                        )
                     }
                 }
                 ToolTip.visible: hovered
@@ -476,16 +479,18 @@ ScrollView {
 
         // Empty state + Manage Addons shortcut
         ColumnLayout {
-            visible: !sourcesPanel.hasTargetTrack || (sourcesPanel.candidatesList.length === 0 && !(sourcesPanel.hasCtrl && audioController.sourcesLoading))
+            visible: !sourcesPanel.hasTargetTrack || (sourcesPanel.candidatesList.length === 0 && !(sourcesPanel.hasCtrl && (audioController.sourcesLoading || audioController.externalFallbackNeeded)))
             Layout.fillWidth: true
             Layout.topMargin: Theme.spaceSm
             spacing: Theme.spaceXs
 
             Label {
                 Layout.fillWidth: true
-                text: sourcesPanel.hasTargetTrack
-                    ? qsTr("No stream sources listed yet")
-                    : qsTr("Sources & Swarm Telemetry")
+                text: !sourcesPanel.hasTargetTrack
+                    ? qsTr("Sources & Swarm Telemetry")
+                    : ((sourcesPanel.hasCtrl && audioController.externalQueried)
+                        ? qsTr("No matching stream sources found")
+                        : qsTr("No stream sources listed yet"))
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSm
                 font.bold: true
@@ -493,9 +498,11 @@ ScrollView {
 
             Label {
                 Layout.fillWidth: true
-                text: sourcesPanel.hasTargetTrack
-                    ? qsTr("PeerPolis searches Local/Pool, Private Groups, Public Group, and any External Addons you configure.")
-                    : qsTr("Play any track or open its ⋯ menu and pick 'Choose Stream Source...' to compare PeerPolis and External Addon streams.")
+                text: !sourcesPanel.hasTargetTrack
+                    ? qsTr("Play any track or open its ⋯ menu and pick 'Choose Stream Source...' to compare PeerPolis and External Addon streams.")
+                    : ((sourcesPanel.hasCtrl && audioController.externalQueried)
+                        ? qsTr("No PeerPolis groups or configured addons returned playable sources for this track. Check Provider Notices above or configure additional indexers in Addons.")
+                        : qsTr("PeerPolis searches Local/Pool, Private Groups, Public Group, and any External Addons you configure."))
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontXs
                 wrapMode: Text.Wrap

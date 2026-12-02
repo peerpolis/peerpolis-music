@@ -941,3 +941,175 @@ func TestRouterEnvDaemonOverrideAndHermeticOfflineMode(t *testing.T) {
 		t.Fatalf("router did not connect via PEERPOLIS_GRPC_ADDR: %s", string(router.Call(context.Background(), "daemon.status", nil)))
 	}
 }
+
+type emptyPeerPolisDaemon struct {
+	pbv1.UnimplementedDaemonServiceServer
+	wantHash string
+}
+
+func (m *emptyPeerPolisDaemon) GetNodeStatus(context.Context, *pbv1.GetNodeStatusRequest) (*pbv1.GetNodeStatusResponse, error) {
+	return &pbv1.GetNodeStatusResponse{
+		Version:           "0.5.0-empty-pp",
+		UserId:            "user-empty-pp",
+		NodePeerId:        "12D3KooWEmpty",
+		HttpStreamBaseUrl: "http://127.0.0.1:17420",
+	}, nil
+}
+
+func (m *emptyPeerPolisDaemon) ListGroups(context.Context, *pbv1.ListGroupsRequest) (*pbv1.ListGroupsResponse, error) {
+	return &pbv1.ListGroupsResponse{}, nil
+}
+
+func (m *emptyPeerPolisDaemon) Search(context.Context, *pbv1.SearchRequest) (*pbv1.SearchResponse, error) {
+	return &pbv1.SearchResponse{}, nil
+}
+
+func (m *emptyPeerPolisDaemon) WatchEvents(_ *pbv1.WatchEventsRequest, stream grpc.ServerStreamingServer[pbv1.WatchEvent]) error {
+	<-stream.Context().Done()
+	return stream.Context().Err()
+}
+
+func (m *emptyPeerPolisDaemon) InspectExternalTorrent(_ context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+	return &pbv1.InspectExternalTorrentResponse{
+		InfoHash:    req.GetInfoHash(),
+		TorrentName: "Artist - Complete Discography [FLAC]",
+		Files: []*pbv1.ExternalTorrentFile{
+			{FileIndex: 0, Path: "Artist - Discography/1995 - Album Name/cover.jpg", SizeBytes: 120000},
+			{FileIndex: 1, Path: "Artist - Discography/2005 - Other Album/CD1/03. Track Name.flac", SizeBytes: 28000000},
+			{FileIndex: 2, Path: "Artist - Discography/1995 - Album Name/CD1/03. Track Name.flac", SizeBytes: 34000000},
+		},
+	}, nil
+}
+
+func (m *emptyPeerPolisDaemon) OpenExternalPublicStream(_ context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+	return &pbv1.OpenExternalPublicStreamResponse{
+		InfoHash:  req.GetInfoHash(),
+		FileIndex: req.GetFileIndex(),
+		FilePath:  "Artist - Discography/1995 - Album Name/CD1/03. Track Name.flac",
+		SizeBytes: 34000000,
+		MimeType:  "audio/flac",
+		StreamUrl: "http://127.0.0.1:17420/stream/external/" + req.GetInfoHash() + "/2",
+		SwarmStats: &pbv1.SwarmStats{
+			Seeders:  27,
+			Leechers: 3,
+			Peers:    30,
+		},
+	}, nil
+}
+
+func TestRouterPlayFlowAutoFallbackJackettDownloadRedirectAndNestedDiscography(t *testing.T) {
+	t.Parallel()
+
+	const expectedHash = "9999999999999999999999999999999999999999"
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gSrv := grpc.NewServer()
+	pbv1.RegisterDaemonServiceServer(gSrv, &emptyPeerPolisDaemon{wantHash: expectedHash})
+	go func() { _ = gSrv.Serve(lis) }()
+	defer gSrv.Stop()
+
+	var jackettSrv *httptest.Server
+	jackettSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2.0/indexers/all/results/torznab/":
+			q := r.URL.Query()
+			w.Header().Set("Content-Type", "application/rss+xml")
+			if q.Get("t") == "music" {
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Jackett</title></channel></rss>`))
+				return
+			}
+			if q.Get("t") == "search" && strings.EqualFold(q.Get("q"), "Artist Album Name") {
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Jackett All</title>
+    <item>
+      <title>Artist - Complete Discography [FLAC]</title>
+      <link>` + jackettSrv.URL + `/dl/123?jackett_apikey=test-key</link>
+      <torznab:attr name="category" value="3040"/>
+      <torznab:attr name="seeders" value="27"/>
+      <torznab:attr name="peers" value="30"/>
+      <torznab:attr name="size" value="2400000000"/>
+    </item>
+  </channel>
+</rss>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Jackett</title></channel></rss>`))
+		case "/dl/123":
+			w.Header().Set("Location", "magnet:?xt=urn:btih:"+expectedHash+"&dn=Artist+Discography&tr=http%3A%2F%2Ftracker.local%2Fannounce")
+			w.WriteHeader(http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer jackettSrv.Close()
+
+	base := t.TempDir()
+	router := NewRouter(Config{
+		LogLevel:    "warn",
+		ConfigDir:   filepath.Join(base, "config"),
+		CacheDir:    filepath.Join(base, "cache"),
+		OfflineMode: true,
+		DaemonAddr:  lis.Addr().String(),
+	}, nil)
+	if _, err := router.Start(context.Background()); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer router.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(string(router.Call(context.Background(), "daemon.status", nil)), `"connected":true`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Configure Jackett Torznab indexer via addons.torznab.add (same shape as AddonsView).
+	rawAdd := router.Call(context.Background(), "addons.torznab.add", []byte(`{"name":"Local Jackett","base_url":"`+jackettSrv.URL+`/api/v2.0/indexers/all/results/torznab/","api_key":"test-key","categories":"3000,3040"}`))
+	if !strings.Contains(string(rawAdd), `"ok":true`) {
+		t.Fatalf("addons.torznab.add failed: %s", string(rawAdd))
+	}
+
+	// Default external_fallback_mode is "auto": Play invokes stream.resolve WITHOUT include_external.
+	rawResolve := router.Call(context.Background(), "stream.resolve", []byte(`{"track":{"recording_mbid":"rec-nested-3","title":"Track Name","artist_name":"Artist","album_title":"Album Name","track_number":3,"disc_number":1}}`))
+	var resEnv struct {
+		OK   bool                    `json:"ok"`
+		Data resolvers.ResolveResult `json:"data"`
+	}
+	if err := json.Unmarshal(rawResolve, &resEnv); err != nil || !resEnv.OK {
+		t.Fatalf("stream.resolve failed: %s (err=%v)", string(rawResolve), err)
+	}
+	if !resEnv.Data.ExternalQueried || resEnv.Data.Best == nil || resEnv.Data.Best.Tier != resolvers.TierExternal || resEnv.Data.Best.InfoHash != expectedHash {
+		t.Fatalf("expected auto Tier 4 Jackett candidate as Best, got: %s", string(rawResolve))
+	}
+
+	// Open the returned best candidate -> InspectExternalTorrent -> TrackMatcher selects index 2 -> OpenExternalPublicStream.
+	openPayload, _ := json.Marshal(StreamOpenCandidateRequest{
+		Candidate: *resEnv.Data.Best,
+		Track: metadata.TrackMeta{
+			RecordingMBID: "rec-nested-3",
+			Title:         "Track Name",
+			ArtistName:    "Artist",
+			AlbumTitle:    "Album Name",
+			TrackNumber:   3,
+			DiscNumber:    1,
+		},
+	})
+	rawOpen := router.Call(context.Background(), "stream.openCandidate", openPayload)
+	var openEnv struct {
+		OK   bool                          `json:"ok"`
+		Data resolvers.OpenCandidateResult `json:"data"`
+	}
+	if err := json.Unmarshal(rawOpen, &openEnv); err != nil || !openEnv.OK {
+		t.Fatalf("stream.openCandidate failed: %s (err=%v)", string(rawOpen), err)
+	}
+	if openEnv.Data.Candidate.StreamURL != "http://127.0.0.1:17420/stream/external/"+expectedHash+"/2" ||
+		openEnv.Data.Candidate.FileIndex == nil || *openEnv.Data.Candidate.FileIndex != 2 {
+		t.Fatalf("unexpected openCandidate result: %+v", openEnv.Data)
+	}
+}

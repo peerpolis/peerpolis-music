@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -556,16 +555,18 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			_ = r.Emit(eventType, payload)
 		},
 	})
-	addonHTTPClient := &http.Client{Timeout: 8 * time.Second}
+	addonHTTPClient := &http.Client{Timeout: 20 * time.Second}
 	addonUserAgent := fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)
 	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
+	streamResolver.SetLogger(r.logger)
+	streamResolver.SetDownloadHTTPClient(addonHTTPClient, addonUserAgent)
 	streamResolver.SetPreferences(
 		curSettings.Playback.QualityProfile,
 		curSettings.Playback.PreferPeerPolisGroups,
 		curSettings.Playback.ExternalFallbackMode,
 	)
 	streamResolver.SetOfflinePinLookup(offlineStore)
-	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent))
+	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent).WithLogger(r.logger))
 	localFallback := metadata.NewPeerPolisLocalFallback(daemonClient)
 
 	httpClient := metadata.NewRateLimitedHTTPClient(AppVersion, nil)
@@ -1578,15 +1579,15 @@ func (r *Router) handleAddonsTorznabAdd(ctx context.Context, store *library.Addo
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
 		return EncodeError(fmt.Errorf("invalid addons.torznab.add request: %w", err))
 	}
-	parsed, err := url.Parse(strings.TrimSpace(req.BaseURL))
-	if err != nil || (strings.ToLower(parsed.Scheme) != "http" && strings.ToLower(parsed.Scheme) != "https") || parsed.Host == "" {
+	normURL, effectiveKey, err := resolvers.NormalizeTorznabConfig(req.BaseURL, req.APIKey)
+	if err != nil {
 		return EncodeError(errors.New("addons.torznab.add requires a valid http or https base_url"))
 	}
 	rec, err := store.UpsertTorznabIndexer(ctx, library.TorznabIndexerRecord{
 		ID:         req.ID,
 		Name:       req.Name,
-		BaseURL:    parsed.String(),
-		APIKey:     req.APIKey,
+		BaseURL:    normURL,
+		APIKey:     effectiveKey,
 		Categories: req.Categories,
 	})
 	if err != nil {

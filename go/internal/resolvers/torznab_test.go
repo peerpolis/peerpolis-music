@@ -1,9 +1,17 @@
 package resolvers
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
@@ -130,5 +138,465 @@ func TestTorznabResolverXMLParsingAndErrors(t *testing.T) {
 	}, srv.Client(), "")
 	if _, err := badXMLResolver.Resolve(context.Background(), metadata.TrackMeta{Title: "Song"}, ResolveOptions{}); err == nil {
 		t.Fatal("expected error for malformed XML")
+	}
+}
+
+func bencodeBytes(b []byte) []byte {
+	return append([]byte(fmt.Sprintf("%d:", len(b))), b...)
+}
+
+func bencodeStr(s string) []byte {
+	return bencodeBytes([]byte(s))
+}
+
+func bencodeInt(v int64) []byte {
+	return []byte(fmt.Sprintf("i%de", v))
+}
+
+func bencodeList(items ...[]byte) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte('l')
+	for _, it := range items {
+		buf.Write(it)
+	}
+	buf.WriteByte('e')
+	return buf.Bytes()
+}
+
+type bencodeKV struct {
+	key string
+	val []byte
+}
+
+func bencodeDict(pairs ...bencodeKV) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte('d')
+	for _, kv := range pairs {
+		buf.Write(bencodeStr(kv.key))
+		buf.Write(kv.val)
+	}
+	buf.WriteByte('e')
+	return buf.Bytes()
+}
+
+func TestTorznabResolverDownloadURL302MagnetRedirect(t *testing.T) {
+	t.Parallel()
+
+	const (
+		hash1 = "1111111111111111111111111111111111111111"
+		hash2 = "2222222222222222222222222222222222222222"
+		hash3 = "3333333333333333333333333333333333333333"
+		hash4 = "4444444444444444444444444444444444444444"
+	)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2.0/indexers/all/results/torznab/":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Local Jackett</title>
+    <item>
+      <title>Daft Punk - Discovery (2001) [FLAC]</title>
+      <link>%s/dl/123?jackett_apikey=secret-dl-key&amp;file=discovery</link>
+      <torznab:attr name="category" value="3000"/>
+      <torznab:attr name="category" value="3040"/>
+      <torznab:attr name="seeders" value="42"/>
+      <torznab:attr name="peers" value="50"/>
+      <torznab:attr name="size" value="410000000"/>
+    </item>
+    <item>
+      <title>Daft Punk - Discovery (2001) [MP3 320]</title>
+      <enclosure url="%s/dl/hop1?jackett_apikey=secret-dl-key" length="140000000" type="application/x-bittorrent"/>
+      <torznab:attr name="seeders" value="18"/>
+    </item>
+    <item>
+      <title>Daft Punk - Discovery [GUID Magnet]</title>
+      <guid>magnet:?xt=urn:btih:%s&amp;dn=GUIDMagnet</guid>
+      <torznab:attr name="seeders" value="12"/>
+    </item>
+    <item>
+      <title>Daft Punk - Discovery [GUID Bare Hash]</title>
+      <guid>%s</guid>
+      <torznab:attr name="seeders" value="9"/>
+    </item>
+  </channel>
+</rss>`, srv.URL, srv.URL, hash3, hash4)
+		case "/dl/123":
+			// Deliberately include unescaped spaces in dn= to verify manual redirect handling.
+			w.Header().Set("Location", "magnet:?xt=urn:btih:"+hash1+"&dn=Daft Punk Discovery&tr=udp%3A%2F%2Ftracker.local%3A6969%2Fannounce")
+			w.WriteHeader(http.StatusFound)
+		case "/dl/hop1":
+			w.Header().Set("Location", "/dl/hop2")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/dl/hop2":
+			w.Header().Set("Location", "magnet:?xt=urn:btih:"+hash2+"&tr=http%3A%2F%2Ftracker2.local%2Fannounce")
+			w.WriteHeader(http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	resolver := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:         "tz-jackett",
+		Name:       "Local Jackett",
+		BaseURL:    srv.URL + "/api/v2.0/indexers/all/results/torznab/",
+		APIKey:     "super-secret-api-key",
+		Categories: "3000,3040",
+	}, srv.Client(), "").WithLogger(logger)
+
+	cands, err := resolver.Resolve(context.Background(), metadata.TrackMeta{
+		Title:      "Digital Love",
+		ArtistName: "Daft Punk",
+		AlbumTitle: "Discovery",
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if len(cands) != 4 {
+		t.Fatalf("expected 4 resolved candidates, got %d: %+v", len(cands), cands)
+	}
+
+	byHash := make(map[string]StreamCandidate, len(cands))
+	for _, c := range cands {
+		byHash[c.InfoHash] = c
+	}
+
+	c1, ok := byHash[hash1]
+	if !ok {
+		t.Fatalf("missing 302 magnet redirect candidate %s in %+v", hash1, cands)
+	}
+	if !strings.HasPrefix(c1.MagnetURI, "magnet:?xt=urn:btih:"+hash1) || len(c1.Trackers) != 1 || c1.Codec != "FLAC" || c1.Seeders != 42 || !c1.RequiresInspect {
+		t.Fatalf("unexpected c1: %+v", c1)
+	}
+	if c2, ok := byHash[hash2]; !ok || len(c2.Trackers) != 1 || c2.Codec != "MP3" {
+		t.Fatalf("unexpected multi-hop redirect candidate c2: %+v (ok=%v)", c2, ok)
+	}
+	if _, ok := byHash[hash3]; !ok {
+		t.Fatalf("missing GUID magnet candidate %s", hash3)
+	}
+	if c4, ok := byHash[hash4]; !ok || !strings.HasPrefix(c4.MagnetURI, "magnet:?xt=urn:btih:"+hash4) {
+		t.Fatalf("unexpected GUID bare-hash candidate c4: %+v (ok=%v)", c4, ok)
+	}
+
+	// Verify API keys are redacted from all structured logs.
+	logs := logBuf.String()
+	if strings.Contains(logs, "super-secret-api-key") || strings.Contains(logs, "secret-dl-key") {
+		t.Fatalf("API key leaked into logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "REDACTED") {
+		t.Fatalf("expected REDACTED marker in logs:\n%s", logs)
+	}
+}
+
+func TestTorznabResolverDownloadURLBencodedTorrent(t *testing.T) {
+	t.Parallel()
+
+	// 1. Synthetic BitTorrent v1 .torrent
+	infoV1 := bencodeDict(
+		bencodeKV{"files", bencodeList(
+			bencodeDict(
+				bencodeKV{"length", bencodeInt(34000000)},
+				bencodeKV{"path", bencodeList(bencodeStr("03. Digital Love.flac"))},
+			),
+		)},
+		bencodeKV{"name", bencodeStr("Daft Punk - Discovery (2001) [FLAC]")},
+		bencodeKV{"piece length", bencodeInt(262144)},
+		bencodeKV{"pieces", bencodeBytes(bytes.Repeat([]byte{0xab}, 20))},
+	)
+	sumV1 := sha1.Sum(infoV1)
+	wantV1Hex := hex.EncodeToString(sumV1[:])
+	torrentV1 := bencodeDict(
+		bencodeKV{"announce", bencodeStr("http://tracker1.local/announce")},
+		bencodeKV{"announce-list", bencodeList(
+			bencodeList(bencodeStr("http://tracker1.local/announce"), bencodeStr("udp://tracker2.local:6969/announce")),
+			bencodeList(bencodeStr("http://tracker3.local/announce")),
+		)},
+		bencodeKV{"info", infoV1},
+	)
+
+	// 2. Synthetic BitTorrent v2 (pure v2) .torrent
+	infoV2 := bencodeDict(
+		bencodeKV{"file tree", bencodeDict(
+			bencodeKV{"03. Digital Love.flac", bencodeDict(
+				bencodeKV{"", bencodeDict(bencodeKV{"length", bencodeInt(34000000)})},
+			)},
+		)},
+		bencodeKV{"meta version", bencodeInt(2)},
+		bencodeKV{"name", bencodeStr("Discovery v2")},
+		bencodeKV{"piece length", bencodeInt(262144)},
+	)
+	sumV2 := sha256.Sum256(infoV2)
+	wantV2Hex := hex.EncodeToString(sumV2[:])
+	torrentV2 := bencodeDict(
+		bencodeKV{"announce", bencodeStr("http://v2tracker.local/announce")},
+		bencodeKV{"info", infoV2},
+	)
+
+	// 3. Synthetic Hybrid v1+v2 .torrent
+	infoHybrid := bencodeDict(
+		bencodeKV{"file tree", bencodeDict()},
+		bencodeKV{"meta version", bencodeInt(2)},
+		bencodeKV{"name", bencodeStr("Discovery Hybrid")},
+		bencodeKV{"piece length", bencodeInt(262144)},
+		bencodeKV{"pieces", bencodeBytes(bytes.Repeat([]byte{0xcd}, 20))},
+	)
+	sumHybV1 := sha1.Sum(infoHybrid)
+	wantHybV1Hex := hex.EncodeToString(sumHybV1[:])
+	sumHybV2 := sha256.Sum256(infoHybrid)
+	wantHybV2Hex := hex.EncodeToString(sumHybV2[:])
+	torrentHybrid := bencodeDict(
+		bencodeKV{"announce", bencodeStr("http://hybrid.local/announce")},
+		bencodeKV{"info", infoHybrid},
+	)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/torznab":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Bencode Jackett</title>
+    <item>
+      <title>Daft Punk - Discovery [FLAC v1]</title>
+      <link>%s/dl/v1.torrent</link>
+      <torznab:attr name="seeders" value="55"/>
+    </item>
+    <item>
+      <title>Daft Punk - Discovery [FLAC v2]</title>
+      <enclosure url="%s/dl/v2.torrent" type="application/x-bittorrent" length="300000000"/>
+      <torznab:attr name="seeders" value="25"/>
+    </item>
+    <item>
+      <title>Daft Punk - Discovery [FLAC Hybrid]</title>
+      <link>%s/dl/hybrid.torrent</link>
+      <torznab:attr name="seeders" value="35"/>
+    </item>
+    <item>
+      <title>Broken HTML Login Page</title>
+      <link>%s/dl/html</link>
+      <torznab:attr name="seeders" value="99"/>
+    </item>
+  </channel>
+</rss>`, srv.URL, srv.URL, srv.URL, srv.URL)
+		case "/dl/v1.torrent":
+			w.Header().Set("Content-Type", "application/x-bittorrent")
+			_, _ = w.Write(torrentV1)
+		case "/dl/v2.torrent":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(torrentV2)
+		case "/dl/hybrid.torrent":
+			w.Header().Set("Content-Type", "application/x-bittorrent")
+			_, _ = w.Write(torrentHybrid)
+		case "/dl/html":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html><body>Login required</body></html>"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	resolver := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:      "tz-bencode",
+		Name:    "Bencode Jackett",
+		BaseURL: srv.URL + "/torznab",
+	}, srv.Client(), "")
+
+	cands, err := resolver.Resolve(context.Background(), metadata.TrackMeta{
+		Title:      "Digital Love",
+		ArtistName: "Daft Punk",
+		AlbumTitle: "Discovery",
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if len(cands) != 3 {
+		t.Fatalf("expected 3 valid .torrent candidates (skipping HTML page), got %d: %+v", len(cands), cands)
+	}
+
+	byHash := make(map[string]StreamCandidate, len(cands))
+	for _, c := range cands {
+		byHash[c.InfoHash] = c
+	}
+
+	cV1, ok := byHash[wantV1Hex]
+	if !ok {
+		t.Fatalf("expected v1 infohash %s, got %+v", wantV1Hex, cands)
+	}
+	if len(cV1.Trackers) != 3 || !strings.Contains(cV1.MagnetURI, "urn:btih:"+wantV1Hex) {
+		t.Fatalf("unexpected v1 candidate: %+v", cV1)
+	}
+
+	cV2, ok := byHash[wantV2Hex]
+	if !ok {
+		t.Fatalf("expected v2 infohash %s, got %+v", wantV2Hex, cands)
+	}
+	if cV2.InfoHashV2Hex != wantV2Hex || !strings.Contains(cV2.MagnetURI, "urn:btmh:1220"+wantV2Hex) || len(cV2.Trackers) != 1 {
+		t.Fatalf("unexpected v2 candidate: %+v", cV2)
+	}
+
+	cHyb, ok := byHash[wantHybV1Hex]
+	if !ok {
+		t.Fatalf("expected hybrid v1 infohash %s, got %+v", wantHybV1Hex, cands)
+	}
+	if cHyb.InfoHashV2Hex != wantHybV2Hex ||
+		!strings.Contains(cHyb.MagnetURI, "urn:btih:"+wantHybV1Hex) ||
+		!strings.Contains(cHyb.MagnetURI, "urn:btmh:1220"+wantHybV2Hex) {
+		t.Fatalf("unexpected hybrid candidate: %+v", cHyb)
+	}
+}
+
+func TestTorznabResolverAlbumAndDiscographyFallbackCascade(t *testing.T) {
+	t.Parallel()
+
+	const (
+		albumHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		discHash  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		broadHash = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+
+	var (
+		mu      sync.Mutex
+		queries []string
+	)
+	emptyRSS := `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Empty</title></channel></rss>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		mu.Lock()
+		queries = append(queries, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+
+		// Verify apikey is never duplicated.
+		if len(q["apikey"]) != 1 || q.Get("apikey") != "clean-key" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if q.Get("cat") != "3000,3040" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/rss+xml")
+		switch r.URL.Path {
+		case "/album-fallback/":
+			if q.Get("t") == "music" {
+				_, _ = w.Write([]byte(emptyRSS))
+				return
+			}
+			if q.Get("t") == "search" && q.Get("q") == "Daft Punk Discovery" {
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel><item>
+    <title>Daft Punk - Discovery (2001) [FLAC]</title>
+    <torznab:attr name="infohash" value="%s"/>
+    <torznab:attr name="seeders" value="40"/>
+  </item></channel>
+</rss>`, albumHash)
+				return
+			}
+			_, _ = w.Write([]byte(emptyRSS))
+
+		case "/discography-fallback/":
+			if q.Get("t") == "search" && strings.EqualFold(q.Get("q"), "Pink Floyd discography") {
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel><item>
+    <title>Pink Floyd - Complete Discography (1967-2014) [FLAC]</title>
+    <torznab:attr name="infohash" value="%s"/>
+    <torznab:attr name="seeders" value="88"/>
+  </item></channel>
+</rss>`, discHash)
+				return
+			}
+			_, _ = w.Write([]byte(emptyRSS))
+
+		case "/artist-fallback/":
+			if q.Get("t") == "search" && strings.EqualFold(q.Get("q"), "Radiohead") {
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel><item>
+    <title>Radiohead - Complete Studio Works [FLAC]</title>
+    <torznab:attr name="infohash" value="%s"/>
+    <torznab:attr name="seeders" value="31"/>
+  </item></channel>
+</rss>`, broadHash)
+				return
+			}
+			_, _ = w.Write([]byte(emptyRSS))
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Base URL normalization + fallback from t=music (0 results) to t=search "Artist Album"
+	//    (stripping "(Deluxe Edition)" from album name, collapsing /// and deduplicating ?APIKEY=).
+	albumResolver := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:         "tz-alb",
+		Name:       "Album Fallback",
+		BaseURL:    srv.URL + "/album-fallback///?APIKEY=stale-key&t=caps",
+		APIKey:     "clean-key",
+		Categories: "3000,3040",
+	}, srv.Client(), "")
+
+	cands, err := albumResolver.Resolve(context.Background(), metadata.TrackMeta{
+		Title:      "Digital Love",
+		ArtistName: "Daft Punk",
+		AlbumTitle: "Discovery (Deluxe Edition)",
+	}, ResolveOptions{})
+	if err != nil || len(cands) != 1 || cands[0].InfoHash != albumHash {
+		t.Fatalf("expected album fallback candidate %s, got cands=%+v err=%v", albumHash, cands, err)
+	}
+
+	// 2. Discography fallback (with apikey embedded in URL only, empty record.APIKey).
+	discResolver := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:         "tz-disc",
+		Name:       "Discography Fallback",
+		BaseURL:    srv.URL + "/discography-fallback/?apikey=clean-key",
+		Categories: "3000,3040",
+	}, srv.Client(), "")
+
+	discCands, err := discResolver.Resolve(context.Background(), metadata.TrackMeta{
+		Title:      "Time",
+		ArtistName: "Pink Floyd",
+		AlbumTitle: "The Dark Side of the Moon",
+	}, ResolveOptions{})
+	if err != nil || len(discCands) != 1 || discCands[0].InfoHash != discHash {
+		t.Fatalf("expected discography fallback candidate %s, got cands=%+v err=%v", discHash, discCands, err)
+	}
+
+	// 3. Broad artist fallback when discography query also returns 0.
+	artistResolver := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:         "tz-art",
+		Name:       "Artist Fallback",
+		BaseURL:    srv.URL + "/artist-fallback/",
+		APIKey:     "clean-key",
+		Categories: "3000,3040",
+	}, srv.Client(), "")
+
+	artCands, err := artistResolver.Resolve(context.Background(), metadata.TrackMeta{
+		Title:      "Paranoid Android",
+		ArtistName: "Radiohead",
+		AlbumTitle: "OK Computer",
+	}, ResolveOptions{})
+	if err != nil || len(artCands) != 1 || artCands[0].InfoHash != broadHash {
+		t.Fatalf("expected broad artist fallback candidate %s, got cands=%+v err=%v", broadHash, artCands, err)
+	}
+
+	// Verify NormalizeTorznabConfig preserves custom query params without duplicating apikey/t.
+	normURL, effKey, err := NormalizeTorznabConfig("http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab///?apikey=abc123&t=caps&extended=1", "")
+	if err != nil || effKey != "abc123" || normURL != "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/?extended=1" {
+		t.Fatalf("unexpected NormalizeTorznabConfig result: url=%q key=%q err=%v", normURL, effKey, err)
 	}
 }

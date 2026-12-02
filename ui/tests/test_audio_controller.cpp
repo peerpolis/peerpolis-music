@@ -336,6 +336,21 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
     QVERIFY(ctrl.externalAvailable());
     QVERIFY(ctrl.externalFallbackNeeded());
     QVERIFY(!ctrl.resolving());
+    QVERIFY(ctrl.errorString().contains(QStringLiteral("Sources")));
+
+    // Provider error fallback surfaces actionable error instead of generic message.
+    QVariantMap errItem;
+    errItem.insert(QStringLiteral("provider_name"), QStringLiteral("Local Jackett"));
+    errItem.insert(QStringLiteral("error"), QStringLiteral("HTTP 401"));
+    QVariantMap errRes;
+    errRes.insert(QStringLiteral("candidates"), QVariantList{});
+    errRes.insert(QStringLiteral("external_available"), true);
+    errRes.insert(QStringLiteral("external_queried"), true);
+    errRes.insert(QStringLiteral("external_fallback_needed"), false);
+    errRes.insert(QStringLiteral("provider_errors"), QVariantList{errItem});
+    ctrl.applyResolveResult(errRes, true);
+    QVERIFY(ctrl.errorString().contains(QStringLiteral("Local Jackett")));
+    QVERIFY(ctrl.errorString().contains(QStringLiteral("HTTP 401")));
 
     QVariantMap cand;
     cand.insert(QStringLiteral("candidate_id"), QStringLiteral("ext:addon-1:abc123:2"));
