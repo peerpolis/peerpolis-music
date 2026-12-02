@@ -10,6 +10,10 @@ ScrollView {
     property string pendingSaveReqId: ""
     property string pendingStatsReqId: ""
     property string pendingClearReqId: ""
+    property string pendingNetStateReqId: ""
+    property string pendingAcoustidStatusReqId: ""
+    property string pendingScrobbleStatusReqId: ""
+    property string pendingScrobbleFlushReqId: ""
     property string statusMessage: ""
     property bool statusIsError: false
     property bool reconnectAfterSave: false
@@ -41,6 +45,33 @@ ScrollView {
     property double replayGainPreampDb: 0.0
     property bool replayGainPreventClipping: true
 
+    // UI Milestone 7: Network Profiles, AcoustID & Scrobbling
+    property string wifiQualityProfile: "lossless"
+    property string meteredQualityProfile: "balanced"
+    property bool wifiOnlyTier0Sync: true
+    property bool wifiOnlyProactiveSeeding: true
+    property bool chargingOnlySync: false
+    property bool offlineModeForced: false
+    property string simConnectionType: "wifi"
+    property bool simIsCharging: true
+    property string effectiveQualityProfile: "lossless"
+
+    property string acoustidApiKey: ""
+    property string acoustidFpcalcPath: ""
+    property bool acoustidAvailable: false
+    property string acoustidResolvedPath: ""
+    property string acoustidHint: ""
+
+    property bool scrobbleLbEnabled: false
+    property string scrobbleLbToken: ""
+    property bool scrobbleLfmEnabled: false
+    property string scrobbleLfmApiKey: ""
+    property string scrobbleLfmApiSecret: ""
+    property string scrobbleLfmSessionKey: ""
+    property int scrobblePendingCount: 0
+    property int scrobbleSentCount: 0
+    property int scrobbleFailedCount: 0
+
     signal openAddons()
     signal openKeyboardShortcuts()
     signal openEqualizer()
@@ -66,7 +97,35 @@ ScrollView {
         }
         pendingSettingsReqId = coreBridge.callAsyncParams("settings.get", {})
         pendingStatsReqId = coreBridge.callAsyncParams("cache.stats", {})
+        pendingNetStateReqId = coreBridge.callAsyncParams("network.state.get", {})
+        pendingAcoustidStatusReqId = coreBridge.callAsyncParams("acoustid.status", {})
+        pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
         coreBridge.fetchDaemonStatus()
+    }
+
+    function updateSimulatedNetwork(connType, charging) {
+        simConnectionType = connType
+        simIsCharging = charging
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingNetStateReqId = coreBridge.callAsyncParams("network.state.update", {
+            connection_type: connType,
+            is_charging: charging
+        })
+    }
+
+    function setOfflineMode(forced) {
+        offlineModeForced = forced
+        if (!hasBridge || !coreBridge.coreConnected) return
+        coreBridge.callAsyncParams("offline.setMode", {
+            offline_mode_forced: forced
+        })
+    }
+
+    function flushScrobbleQueue() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        statusMessage = qsTr("Flushing pending scrobble queue...")
+        statusIsError = false
+        pendingScrobbleFlushReqId = coreBridge.callAsyncParams("scrobble.flush", {})
     }
 
     function saveSettings() {
@@ -104,6 +163,26 @@ ScrollView {
                 replaygain_mode: replayGainMode,
                 replaygain_preamp_db: replayGainPreampDb,
                 replaygain_prevent_clipping: replayGainPreventClipping
+            },
+            network: {
+                wifi_quality_profile: wifiQualityProfile,
+                metered_quality_profile: meteredQualityProfile,
+                wifi_only_tier0_sync: wifiOnlyTier0Sync,
+                wifi_only_proactive_seeding: wifiOnlyProactiveSeeding,
+                charging_only_sync: chargingOnlySync,
+                offline_mode_forced: offlineModeForced
+            },
+            acoustid: {
+                api_key: acoustidApiKey,
+                fpcalc_path: acoustidFpcalcPath
+            },
+            scrobble: {
+                listenbrainz_enabled: scrobbleLbEnabled,
+                listenbrainz_token: scrobbleLbToken,
+                lastfm_enabled: scrobbleLfmEnabled,
+                lastfm_api_key: scrobbleLfmApiKey,
+                lastfm_api_secret: scrobbleLfmApiSecret,
+                lastfm_session_key: scrobbleLfmSessionKey
             }
         })
     }
@@ -163,6 +242,28 @@ ScrollView {
             replayGainPreampDb = data.playback.replaygain_preamp_db !== undefined ? Number(data.playback.replaygain_preamp_db) : 0.0
             replayGainPreventClipping = data.playback.replaygain_prevent_clipping !== undefined ? !!data.playback.replaygain_prevent_clipping : true
         }
+        if (data.network) {
+            var n = data.network
+            wifiQualityProfile = n.wifi_quality_profile ? n.wifi_quality_profile : "lossless"
+            meteredQualityProfile = n.metered_quality_profile ? n.metered_quality_profile : "balanced"
+            wifiOnlyTier0Sync = n.wifi_only_tier0_sync !== undefined ? !!n.wifi_only_tier0_sync : true
+            wifiOnlyProactiveSeeding = n.wifi_only_proactive_seeding !== undefined ? !!n.wifi_only_proactive_seeding : true
+            chargingOnlySync = !!n.charging_only_sync
+            offlineModeForced = !!n.offline_mode_forced
+        }
+        if (data.acoustid) {
+            acoustidApiKey = data.acoustid.api_key ? data.acoustid.api_key : ""
+            acoustidFpcalcPath = data.acoustid.fpcalc_path ? data.acoustid.fpcalc_path : ""
+        }
+        if (data.scrobble) {
+            var s = data.scrobble
+            scrobbleLbEnabled = !!s.listenbrainz_enabled
+            scrobbleLbToken = s.listenbrainz_token ? s.listenbrainz_token : ""
+            scrobbleLfmEnabled = !!s.lastfm_enabled
+            scrobbleLfmApiKey = s.lastfm_api_key ? s.lastfm_api_key : ""
+            scrobbleLfmApiSecret = s.lastfm_api_secret ? s.lastfm_api_secret : ""
+            scrobbleLfmSessionKey = s.lastfm_session_key ? s.lastfm_session_key : ""
+        }
     }
 
     function applyCacheStats(stats) {
@@ -187,6 +288,11 @@ ScrollView {
                 settingsView.reconnectAfterSave = false
                 if (ok) {
                     settingsView.applySettingsData(data)
+                    if (settingsView.hasBridge && coreBridge.coreConnected) {
+                        settingsView.pendingAcoustidStatusReqId = coreBridge.callAsyncParams("acoustid.status", {})
+                        settingsView.pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
+                        settingsView.pendingNetStateReqId = coreBridge.callAsyncParams("network.state.get", {})
+                    }
                     if (shouldReconnect) {
                         settingsView.statusMessage = qsTr("Daemon settings saved. Reconnecting...")
                         settingsView.triggerDaemonReconnect()
@@ -200,6 +306,48 @@ ScrollView {
                 }
             } else if (requestId === settingsView.pendingStatsReqId && method === "cache.stats") {
                 if (ok) settingsView.applyCacheStats(data)
+            } else if (requestId === settingsView.pendingNetStateReqId && (method === "network.state.get" || method === "network.state.update")) {
+                if (ok && data) {
+                    if (data.state) {
+                        settingsView.simConnectionType = data.state.connection_type || "wifi"
+                        settingsView.simIsCharging = !!data.state.is_charging
+                    }
+                    if (data.policy) {
+                        settingsView.effectiveQualityProfile = data.policy.effective_quality_profile || "lossless"
+                    }
+                    if (data.offline_mode_forced !== undefined) {
+                        settingsView.offlineModeForced = !!data.offline_mode_forced
+                    }
+                }
+            } else if (requestId === settingsView.pendingAcoustidStatusReqId && method === "acoustid.status") {
+                if (ok && data) {
+                    settingsView.acoustidAvailable = !!data.available
+                    settingsView.acoustidResolvedPath = data.fpcalc_path || ""
+                    settingsView.acoustidHint = data.message || ""
+                }
+            } else if (requestId === settingsView.pendingScrobbleStatusReqId && method === "scrobble.status") {
+                if (ok && data && data.queue) {
+                    settingsView.scrobblePendingCount = Number(data.queue.pending_count || 0)
+                    settingsView.scrobbleSentCount = Number(data.queue.sent_count || 0)
+                    settingsView.scrobbleFailedCount = Number(data.queue.failed_count || 0)
+                }
+            } else if (requestId === settingsView.pendingScrobbleFlushReqId && method === "scrobble.flush") {
+                if (ok && data) {
+                    if (data.stats) {
+                        settingsView.scrobblePendingCount = Number(data.stats.pending_count || 0)
+                        settingsView.scrobbleSentCount = Number(data.stats.sent_count || 0)
+                        settingsView.scrobbleFailedCount = Number(data.stats.failed_count || 0)
+                    }
+                    settingsView.statusMessage = data.deferred_offline
+                        ? qsTr("Offline — scrobbles remain safely queued in SQLite.")
+                        : qsTr("Scrobble flush complete: %1 sent, %2 pending.")
+                            .arg(Number(data.sent || 0))
+                            .arg(settingsView.scrobblePendingCount)
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.statusMessage = error || qsTr("Scrobble flush failed.")
+                    settingsView.statusIsError = true
+                }
             } else if (requestId === settingsView.pendingClearReqId && method === "cache.clear") {
                 if (ok) {
                     if (data && data.stats) {
@@ -845,6 +993,460 @@ ScrollView {
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
+                    }
+                }
+            }
+        }
+
+        // Offline & Network Profiles Card (UI Milestone 7)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: networkCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: networkCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Offline Mode & Network Profiles")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        implicitHeight: 24
+                        implicitWidth: netProfileBadge.implicitWidth + 16
+                        radius: Theme.radiusPill
+                        color: settingsView.offlineModeForced || settingsView.simConnectionType === "offline"
+                            ? Theme.tintColor(Theme.statusWarning, 0.22)
+                            : Theme.tintColor(Theme.accent, 0.20)
+                        border.color: settingsView.offlineModeForced || settingsView.simConnectionType === "offline"
+                            ? Theme.statusWarning
+                            : Theme.accent
+
+                        Label {
+                            id: netProfileBadge
+                            anchors.centerIn: parent
+                            text: (settingsView.offlineModeForced || settingsView.simConnectionType === "offline")
+                                ? qsTr("OFFLINE ONLY")
+                                : qsTr("%1 • %2").arg(settingsView.simConnectionType.toUpperCase()).arg(settingsView.effectiveQualityProfile.toUpperCase())
+                            color: Theme.textPrimary
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                    }
+                }
+
+                Switch {
+                    id: offlineModeSwitch
+                    checked: settingsView.offlineModeForced
+                    text: checked ? qsTr("Offline Mode Forced (play pinned local files only; skip remote queries)") : qsTr("Online (resolve local pins + PeerPolis groups)")
+                    onToggled: settingsView.setOfflineMode(checked)
+                    contentItem: Label {
+                        text: offlineModeSwitch.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: offlineModeSwitch.indicator.width + offlineModeSwitch.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: settingsView.narrowLayout ? 1 : 2
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceXs
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        text: qsTr("Wi-Fi Quality Profile:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: [
+                            { key: "lossless", label: qsTr("Lossless First (FLAC / WAV)") },
+                            { key: "balanced", label: qsTr("Balanced (Opus / MP3 320k)") },
+                            { key: "fastest", label: qsTr("Fastest Start (Highest Seeds)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: settingsView.wifiQualityProfile === "balanced" ? 1 : (settingsView.wifiQualityProfile === "fastest" ? 2 : 0)
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                settingsView.wifiQualityProfile = model[idx].key
+                                settingsView.saveSettings()
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        text: qsTr("Metered / Cellular Profile:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: [
+                            { key: "lossless", label: qsTr("Lossless First (FLAC / WAV)") },
+                            { key: "balanced", label: qsTr("Balanced (Opus / MP3 320k)") },
+                            { key: "fastest", label: qsTr("Fastest Start (Highest Seeds)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: settingsView.meteredQualityProfile === "lossless" ? 0 : (settingsView.meteredQualityProfile === "fastest" ? 2 : 1)
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                settingsView.meteredQualityProfile = model[idx].key
+                                settingsView.saveSettings()
+                            }
+                        }
+                    }
+                }
+
+                CheckBox {
+                    text: qsTr("Wi-Fi only for background Tier 0 Self-Group library sync")
+                    checked: settingsView.wifiOnlyTier0Sync
+                    onToggled: { settingsView.wifiOnlyTier0Sync = checked; settingsView.saveSettings() }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+
+                CheckBox {
+                    text: qsTr("Wi-Fi only for proactive group/channel pool seeding")
+                    checked: settingsView.wifiOnlyProactiveSeeding
+                    onToggled: { settingsView.wifiOnlyProactiveSeeding = checked; settingsView.saveSettings() }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+
+                CheckBox {
+                    text: qsTr("Only run background sync while device is charging")
+                    checked: settingsView.chargingOnlySync
+                    onToggled: { settingsView.chargingOnlySync = checked; settingsView.saveSettings() }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        text: qsTr("Network State Control:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                    }
+
+                    Repeater {
+                        model: [
+                            { key: "wifi", label: qsTr("Wi-Fi") },
+                            { key: "metered", label: qsTr("Metered") },
+                            { key: "offline", label: qsTr("Offline") }
+                        ]
+                        delegate: Button {
+                            id: simNetBtn
+                            required property var modelData
+                            readonly property bool active: settingsView.simConnectionType === modelData.key
+                            text: modelData.label
+                            implicitHeight: 28
+                            onClicked: settingsView.updateSimulatedNetwork(modelData.key, settingsView.simIsCharging)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: simNetBtn.active ? Theme.accent : (simNetBtn.hovered ? Theme.bgHover : Theme.bgSurface)
+                                border.color: simNetBtn.active ? Theme.accent : Theme.borderSubtle
+                            }
+                            contentItem: Label {
+                                text: simNetBtn.text
+                                color: simNetBtn.active ? Theme.bgCanvas : Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                font.bold: simNetBtn.active
+                                leftPadding: 10; rightPadding: 10
+                            }
+                        }
+                    }
+
+                    CheckBox {
+                        text: qsTr("Charging")
+                        checked: settingsView.simIsCharging
+                        onToggled: settingsView.updateSimulatedNetwork(settingsView.simConnectionType, checked)
+                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontXs; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter }
+                    }
+                }
+            }
+        }
+
+        // AcoustID / Chromaprint Enricher Card (UI Milestone 7)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: acoustidCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: acoustidCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("AcoustID / Chromaprint Tag Enricher")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        implicitHeight: 24
+                        implicitWidth: fpcalcBadgeLbl.implicitWidth + 16
+                        radius: Theme.radiusPill
+                        color: settingsView.acoustidAvailable ? Theme.tintColor(Theme.accent, 0.22) : Theme.bgSurface
+                        border.color: settingsView.acoustidAvailable ? Theme.accent : Theme.borderSubtle
+
+                        Label {
+                            id: fpcalcBadgeLbl
+                            anchors.centerIn: parent
+                            text: settingsView.acoustidAvailable ? qsTr("fpcalc Ready") : qsTr("fpcalc Not Found")
+                            color: settingsView.acoustidAvailable ? Theme.accent : Theme.textMuted
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                    }
+                }
+
+                Label {
+                    visible: settingsView.acoustidHint.length > 0
+                    Layout.fillWidth: true
+                    text: settingsView.acoustidHint
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: settingsView.narrowLayout ? 1 : 2
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceXs
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        text: qsTr("AcoustID API Key:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: settingsView.acoustidApiKey
+                        onTextEdited: settingsView.acoustidApiKey = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Optional AcoustID application key (required for online lookup)")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        text: qsTr("fpcalc Path Override:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        text: settingsView.acoustidFpcalcPath
+                        onTextEdited: settingsView.acoustidFpcalcPath = text
+                        placeholderText: settingsView.acoustidResolvedPath.length > 0
+                            ? settingsView.acoustidResolvedPath
+                            : qsTr("Auto-detect fpcalc in PATH")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        text: qsTr("Save AcoustID Settings")
+                        onClicked: settingsView.saveSettings()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                        contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+            }
+        }
+
+        // Scrobbling (ListenBrainz & Last.fm) Card (UI Milestone 7)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: scrobbleCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: scrobbleCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Scrobbling (ListenBrainz & Last.fm)")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        implicitHeight: 24
+                        implicitWidth: scrobQueueLbl.implicitWidth + 16
+                        radius: Theme.radiusPill
+                        color: Theme.bgSurface
+                        border.color: settingsView.scrobblePendingCount > 0 ? Theme.statusWarning : Theme.borderSubtle
+
+                        Label {
+                            id: scrobQueueLbl
+                            anchors.centerIn: parent
+                            text: qsTr("Queue: %1 pending • %2 sent").arg(settingsView.scrobblePendingCount).arg(settingsView.scrobbleSentCount)
+                            color: settingsView.scrobblePendingCount > 0 ? Theme.statusWarning : Theme.textSecondary
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Scrobbles are persisted in SQLite first and retried automatically when back online. Tokens are never logged.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                CheckBox {
+                    text: qsTr("Enable ListenBrainz Scrobbling (with MusicBrainz Recording MBIDs)")
+                    checked: settingsView.scrobbleLbEnabled
+                    onToggled: settingsView.scrobbleLbEnabled = checked
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+
+                TextField {
+                    Layout.fillWidth: true
+                    enabled: settingsView.scrobbleLbEnabled
+                    text: settingsView.scrobbleLbToken
+                    onTextEdited: settingsView.scrobbleLbToken = text
+                    echoMode: TextInput.Password
+                    placeholderText: qsTr("ListenBrainz User Token")
+                    placeholderTextColor: Theme.textMuted
+                    color: Theme.textPrimary
+                    background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                }
+
+                CheckBox {
+                    text: qsTr("Enable Last.fm Scrobbling (MD5 signed track.scrobble)")
+                    checked: settingsView.scrobbleLfmEnabled
+                    onToggled: settingsView.scrobbleLfmEnabled = checked
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: settingsView.narrowLayout ? 1 : 3
+                    columnSpacing: Theme.spaceSm
+                    rowSpacing: Theme.spaceXs
+
+                    TextField {
+                        Layout.fillWidth: true
+                        enabled: settingsView.scrobbleLfmEnabled
+                        text: settingsView.scrobbleLfmApiKey
+                        onTextEdited: settingsView.scrobbleLfmApiKey = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Last.fm API Key")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        enabled: settingsView.scrobbleLfmEnabled
+                        text: settingsView.scrobbleLfmApiSecret
+                        onTextEdited: settingsView.scrobbleLfmApiSecret = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Last.fm API Secret")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        enabled: settingsView.scrobbleLfmEnabled
+                        text: settingsView.scrobbleLfmSessionKey
+                        onTextEdited: settingsView.scrobbleLfmSessionKey = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Last.fm Session Key")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        text: qsTr("Flush Queue Now")
+                        onClicked: settingsView.flushScrobbleQueue()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        text: qsTr("Save Scrobble Settings")
+                        onClicked: settingsView.saveSettings()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                        contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
                 }
             }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
@@ -109,6 +112,10 @@ type StreamResolver struct {
 	externalFallbackMode  string
 	providerLoader        ExternalProviderLoader
 	externalResolvers     []ExternalResolver
+	offlinePins           OfflinePinLookup
+	networkPolicyActive   bool
+	networkState          config.NetworkState
+	networkCfg            config.NetworkSettings
 }
 
 // NewStreamResolver constructs a 4-tier StreamResolver backed by daemonClient.
@@ -157,6 +164,31 @@ func (r *StreamResolver) SetPreferences(qualityProfile string, preferPeerPolisGr
 	r.mu.Unlock()
 }
 
+// SetOfflinePinLookup attaches the SQLite offline_pins lookup for zero-network Tier 1 playback.
+func (r *StreamResolver) SetOfflinePinLookup(lookup OfflinePinLookup) {
+	r.mu.Lock()
+	r.offlinePins = lookup
+	r.mu.Unlock()
+}
+
+// SetNetworkPolicy attaches live NetworkState and persisted NetworkSettings so StreamResolver
+// automatically switches Wi-Fi vs. metered quality profiles and enforces offline mode.
+func (r *StreamResolver) SetNetworkPolicy(state config.NetworkState, netCfg config.NetworkSettings) {
+	r.mu.Lock()
+	r.networkPolicyActive = true
+	r.networkState = state
+	r.networkCfg = netCfg
+	r.mu.Unlock()
+}
+
+func (r *StreamResolver) effectiveNetworkPolicyLocked() (effectiveOffline bool, effectiveQuality string) {
+	if !r.networkPolicyActive {
+		return false, r.defaultQuality
+	}
+	dec := config.EvaluateNetworkPolicy(r.networkState, r.networkCfg, r.defaultQuality)
+	return dec.EffectiveOffline, normalizeQuality(dec.EffectiveQualityProfile)
+}
+
 // RegisterExternalResolver registers a static Tier 4 provider (used by unit tests or extensions).
 func (r *StreamResolver) RegisterExternalResolver(ext ExternalResolver) {
 	if ext == nil {
@@ -174,10 +206,11 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	}
 
 	r.mu.RLock()
-	quality := r.defaultQuality
+	effectiveOffline, quality := r.effectiveNetworkPolicyLocked()
 	preferPeerPolis := r.preferPeerPolisGroups
 	fallbackMode := r.externalFallbackMode
 	bridge := r.externalBridge
+	offlinePins := r.offlinePins
 	r.mu.RUnlock()
 
 	if strings.TrimSpace(opts.QualityProfile) != "" {
@@ -195,12 +228,44 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	}
 
 	res := ResolveResult{
-		Candidates: make([]StreamCandidate, 0),
+		Candidates:              make([]StreamCandidate, 0),
+		OfflineMode:             effectiveOffline,
+		EffectiveQualityProfile: quality,
+	}
+
+	var candidates []StreamCandidate
+	if pinnedCand, ok := resolveOfflinePinnedCandidate(ctx, offlinePins, track); ok {
+		candidates = append(candidates, pinnedCand)
 	}
 
 	daemonConnected := r.daemon != nil && r.daemon.IsConnected()
 	res.DaemonConnected = daemonConnected
-	res.ExternalSupportsLiveOpen = daemonConnected && bridge != nil && bridge.SupportsExternalStreams()
+	res.ExternalSupportsLiveOpen = !effectiveOffline && daemonConnected && bridge != nil && bridge.SupportsExternalStreams()
+
+	if effectiveOffline {
+		// In offline mode, strictly resolve only local/pinned Tier 1 files and skip all remote/external queries.
+		if daemonConnected {
+			if ppCandidates, err := r.resolvePeerPolisTiers(ctx, track, opts, quality); err == nil {
+				for _, c := range ppCandidates {
+					if c.Tier == TierLocal && c.IsLocal {
+						candidates = append(candidates, c)
+					}
+				}
+			}
+		}
+		rankCandidates(candidates, preferPeerPolis)
+		if len(candidates) > maxCandidates {
+			candidates = candidates[:maxCandidates]
+		}
+		res.Candidates = candidates
+		if len(candidates) > 0 {
+			best := candidates[0]
+			res.Best = &best
+		} else {
+			res.Warning = "Offline mode active; track is not pinned for offline playback."
+		}
+		return res, nil
+	}
 
 	providers, loadErr := r.activeExternalResolvers(ctx)
 	if loadErr != nil {
@@ -213,14 +278,17 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	}
 	res.ExternalAvailable = len(providers) > 0
 
-	var candidates []StreamCandidate
 	if daemonConnected {
 		ppCandidates, err := r.resolvePeerPolisTiers(ctx, track, opts, quality)
 		if err != nil {
-			return res, err
+			if len(candidates) == 0 {
+				return res, err
+			}
+			res.Warning = err.Error()
+		} else {
+			candidates = append(candidates, ppCandidates...)
 		}
-		candidates = append(candidates, ppCandidates...)
-	} else {
+	} else if len(candidates) == 0 {
 		res.Warning = "peerpolisd is offline; start peerpolisd or check Settings to stream audio."
 	}
 
@@ -275,14 +343,23 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 		if strings.TrimSpace(candidate.StreamURL) == "" {
 			return OpenCandidateResult{}, errors.New("peerpolis candidate missing stream_url")
 		}
+		r.mu.RLock()
+		effectiveOffline, _ := r.effectiveNetworkPolicyLocked()
+		r.mu.RUnlock()
+		if effectiveOffline && candidate.Tier != TierLocal {
+			return OpenCandidateResult{}, errors.New("offline mode active: remote stream playback is disabled")
+		}
 		return OpenCandidateResult{Candidate: candidate}, nil
 	}
 
 	// Tier 4 external public torrent streaming via peerpolisd.
 	r.mu.RLock()
 	bridge := r.externalBridge
-	quality := r.defaultQuality
+	effectiveOffline, quality := r.effectiveNetworkPolicyLocked()
 	r.mu.RUnlock()
+	if effectiveOffline {
+		return OpenCandidateResult{}, errors.New("offline mode active: external stream playback is disabled")
+	}
 	if strings.TrimSpace(qualityOverride) != "" {
 		quality = normalizeQuality(qualityOverride)
 	}
@@ -902,13 +979,30 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 	return candidates, nil
 }
 
-// AnnotateTracks populates AvailabilityTier on catalog TrackMeta slices using PeerPolis search hits.
+// AnnotateTracks populates AvailabilityTier on catalog TrackMeta slices using offline pins and PeerPolis search hits.
 func (r *StreamResolver) AnnotateTracks(ctx context.Context, tracks []metadata.TrackMeta) {
-	if len(tracks) == 0 || r.daemon == nil || !r.daemon.IsConnected() {
+	if len(tracks) == 0 {
 		return
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	r.mu.RLock()
+	offlinePins := r.offlinePins
+	effectiveOffline, _ := r.effectiveNetworkPolicyLocked()
+	r.mu.RUnlock()
+
+	if offlinePins != nil {
+		for i := range tracks {
+			if _, ok := resolveOfflinePinnedCandidate(ctx, offlinePins, tracks[i]); ok {
+				tracks[i].AvailabilityTier = metadata.AvailabilityLocal
+			}
+		}
+	}
+
+	if effectiveOffline || r.daemon == nil || !r.daemon.IsConnected() {
+		return
 	}
 
 	groups, _ := r.daemon.ListGroups(ctx)
@@ -1395,4 +1489,50 @@ func availabilityPriority(tier string) int {
 	default:
 		return 0
 	}
+}
+
+func resolveOfflinePinnedCandidate(ctx context.Context, lookup OfflinePinLookup, track metadata.TrackMeta) (StreamCandidate, bool) {
+	if lookup == nil {
+		return StreamCandidate{}, false
+	}
+	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+	pin, found, err := lookup.FindPinnedTrack(ctx, trackKey, track.RecordingMBID, track.ArtistName, track.Title)
+	if err != nil || !found || pin == nil || strings.TrimSpace(pin.LocalPath) == "" {
+		return StreamCandidate{}, false
+	}
+	info, statErr := os.Stat(pin.LocalPath)
+	if statErr != nil || info.IsDir() || info.Size() <= 0 {
+		return StreamCandidate{}, false
+	}
+	absPath, absErr := filepath.Abs(pin.LocalPath)
+	if absErr != nil {
+		absPath = pin.LocalPath
+	}
+	fileURL := (&url.URL{
+		Scheme: "file",
+		Path:   filepath.ToSlash(absPath),
+	}).String()
+	baseName := filepath.Base(absPath)
+	codec, bitrate := inferCodecAndBitrateFromText(baseName)
+	return StreamCandidate{
+		CandidateID:      "offline:" + pin.PinID,
+		Tier:             TierLocal,
+		AvailabilityTier: metadata.AvailabilityLocal,
+		SourceLabel:      "Offline Pinned",
+		ProviderID:       pin.PinID,
+		ProviderKind:     "offline_pin",
+		ProviderName:     "Offline Library",
+		GroupID:          pin.GroupID,
+		Visibility:       "ISOLATED",
+		PiecesRoot:       pin.PiecesRoot,
+		StreamURL:        fileURL,
+		FileName:         baseName,
+		Codec:            codec,
+		BitrateKbps:      bitrate,
+		SizeBytes:        uint64(info.Size()),
+		Seeders:          1,
+		Complete:         true,
+		IsLocal:          true,
+		Score:            1200,
+	}, true
 }

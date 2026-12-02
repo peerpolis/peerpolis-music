@@ -32,6 +32,9 @@ Item {
     property string publishReleaseNotes: ""
     property bool publishProactiveSeed: true
     property string publishVisibility: "ISOLATED"
+    property bool acoustidScanning: false
+    property var acoustidScanResult: null
+    property string acoustidError: ""
 
     // Request IDs
     property string reqGroupsId: ""
@@ -40,6 +43,7 @@ Item {
     property string reqCreateChannelId: ""
     property string reqSubscribeId: ""
     property string reqPublishId: ""
+    property string reqAcoustidScanId: ""
 
     readonly property var publishTargetChannel: {
         for (var i = 0; i < channelsList.length; ++i) {
@@ -124,9 +128,21 @@ Item {
         publishLocalPath = ""
         publishReleaseNotes = ""
         publishProactiveSeed = true
+        acoustidScanning = false
+        acoustidScanResult = null
+        acoustidError = ""
         var allowed = publishAllowedVisibilities
         publishVisibility = allowed.length > 0 ? allowed[0] : "ISOLATED"
         publishReleaseDialog.open()
+    }
+
+    function scanReleaseFolderAcoustID() {
+        var dir = publishLocalPath.trim()
+        if (!hasBridge || !coreBridge.coreConnected || dir.length === 0 || acoustidScanning) return
+        acoustidScanning = true
+        acoustidError = ""
+        acoustidScanResult = null
+        reqAcoustidScanId = coreBridge.callAsyncParams("acoustid.scanFolder", { dir_path: dir })
     }
 
     function toggleSubscription(chObj, nextSub, nextAutoSeed) {
@@ -228,6 +244,16 @@ Item {
                     channelsView.statusMessage = error
                     channelsView.statusIsError = true
                 }
+                return
+            }
+
+            if (requestId === channelsView.reqAcoustidScanId && method === "acoustid.scanFolder") {
+                channelsView.acoustidScanning = false
+                if (!ok) {
+                    channelsView.acoustidError = error || qsTr("AcoustID scan failed.")
+                    return
+                }
+                channelsView.acoustidScanResult = data
             }
         }
     }
@@ -437,6 +463,88 @@ Item {
                     onClicked: releaseFolderDialog.open()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                }
+            }
+
+            // Optional AcoustID / Chromaprint Tag Enricher Preview
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Button {
+                    id: chAcoustidBtn
+                    enabled: channelsView.publishLocalPath.trim().length > 0 && !channelsView.acoustidScanning && channelsView.hasBridge && coreBridge.coreConnected
+                    text: channelsView.acoustidScanning ? qsTr("Scanning Audio...") : qsTr("Identify Tags (AcoustID)")
+                    onClicked: channelsView.scanReleaseFolderAcoustID()
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: chAcoustidBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                        border.color: chAcoustidBtn.enabled ? Theme.accent : Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: chAcoustidBtn.text
+                        color: chAcoustidBtn.enabled ? Theme.accent : Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                        leftPadding: 12; rightPadding: 12
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: channelsView.acoustidScanResult !== null || channelsView.acoustidError.length > 0
+                    text: {
+                        if (channelsView.acoustidError.length > 0) return channelsView.acoustidError
+                        var r = channelsView.acoustidScanResult
+                        if (!r) return ""
+                        if (r.warning && r.warning.length > 0) return r.warning
+                        if (r.message && r.message.length > 0 && Number(r.total_files || 0) === 0) return r.message
+                        return qsTr("Matched %1 / %2 audio files").arg(Number(r.matched_count || 0)).arg(Number(r.total_files || 0))
+                    }
+                    color: channelsView.acoustidError.length > 0 ? Theme.statusError : Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Rectangle {
+                visible: channelsView.acoustidScanResult && channelsView.acoustidScanResult.files && channelsView.acoustidScanResult.files.length > 0
+                Layout.fillWidth: true
+                implicitHeight: Math.min(130, chAcoustidCol.implicitHeight + 12)
+                radius: Theme.radiusSm
+                color: Theme.bgSurface
+                border.color: Theme.borderSubtle
+                clip: true
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    contentWidth: availableWidth
+
+                    ColumnLayout {
+                        id: chAcoustidCol
+                        width: parent.width
+                        spacing: 4
+
+                        Repeater {
+                            model: channelsView.acoustidScanResult && channelsView.acoustidScanResult.files ? channelsView.acoustidScanResult.files : []
+                            delegate: Label {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                text: modelData.matched
+                                    ? qsTr("✓ %1 → %2 — %3 (MBID %4 • %5%)")
+                                        .arg(modelData.relative_path || modelData.file_path || "")
+                                        .arg(modelData.artist_name || "")
+                                        .arg(modelData.title || "")
+                                        .arg((modelData.recording_mbid || "").slice(0, 8))
+                                        .arg(Math.round(Number(modelData.confidence || 0) * 100))
+                                    : qsTr("• %1: %2").arg(modelData.relative_path || modelData.file_path || "").arg(modelData.error || qsTr("no match"))
+                                color: modelData.matched ? Theme.accent : Theme.textMuted
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
                 }
             }
 

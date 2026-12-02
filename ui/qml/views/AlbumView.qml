@@ -23,6 +23,8 @@ ScrollView {
     property string coverThumbPath: ""
     property string accentHex: "#1DB954"
     property var likedKeys: ({})
+    property var pinnedTrackKeys: ({})
+    property var pinnedScopes: ({})
     property bool isSaved: false
 
     signal openArtist(string mbid)
@@ -32,6 +34,9 @@ ScrollView {
     signal addToQueueTrack(var track)
     signal chooseStreamSourceRequested(var track)
     signal addToPlaylistRequested(var track)
+    signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
+    signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
+    signal startRadioFromTrack(var track)
 
     function isTrackLiked(item) {
         if (!item || !likedKeys) return false
@@ -41,6 +46,27 @@ ScrollView {
         var t = item.title ? item.title.toLowerCase().trim() : ""
         return likedKeys["track:" + a + "|" + t] === true
     }
+
+    function canonicalTrackKey(item) {
+        if (!item) return ""
+        if (item.track_key && item.track_key.length > 0) return item.track_key
+        if (item.recording_mbid && item.recording_mbid.length > 0) return item.recording_mbid
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return "track:" + a + "|" + t
+    }
+
+    function isTrackPinned(item) {
+        if (!item || !pinnedTrackKeys) return false
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && pinnedTrackKeys[key] === true) return true
+        if (item.recording_mbid && pinnedTrackKeys[item.recording_mbid] === true) return true
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return pinnedTrackKeys["track:" + a + "|" + t] === true
+    }
+
+    readonly property bool isAlbumPinned: albumMbid.length > 0 && pinnedScopes && pinnedScopes["album:" + albumMbid] === true
 
     function tracksList() {
         var list = []
@@ -308,6 +334,33 @@ ScrollView {
                                 rightPadding: Theme.spaceMd
                             }
                         }
+
+                        Button {
+                            id: pinAlbumBtn
+                            enabled: albumView.albumMbid.length > 0 && tracklistModel.count > 0
+                            text: albumView.isAlbumPinned ? qsTr("↓ Pinned Offline ✓") : qsTr("↓ Download for Offline")
+                            onClicked: {
+                                if (albumView.isAlbumPinned) {
+                                    albumView.unpinOfflineRequested("album", albumView.albumMbid, "")
+                                } else {
+                                    albumView.pinOfflineRequested("album", albumView.albumMbid, albumView.tracksList())
+                                }
+                            }
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: albumView.isAlbumPinned ? Theme.tintColor(Theme.accent, 0.22) : (pinAlbumBtn.hovered ? Theme.bgHover : Theme.bgSurface)
+                                border.color: albumView.isAlbumPinned ? Theme.accent : Theme.borderSubtle
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: pinAlbumBtn.text
+                                color: albumView.isAlbumPinned ? Theme.accent : Theme.textPrimary
+                                font.bold: albumView.isAlbumPinned
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                        }
                     }
                 }
 
@@ -404,6 +457,7 @@ ScrollView {
                     showCover: false
                     showAlbum: false
                     isLiked: albumView.isTrackLiked(item)
+                    isPinned: albumView.isTrackPinned(item)
                     onClicked: albumView.playTrackList(albumView.tracksList(), index, false)
                     onPlayRequested: albumView.playTrackList(albumView.tracksList(), index, false)
                     onArtistClicked: {
@@ -416,6 +470,9 @@ ScrollView {
                     onAddToQueueRequested: albumView.addToQueueTrack(item)
                     onChooseStreamSourceRequested: albumView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: albumView.addToPlaylistRequested(item)
+                    onPinOfflineRequested: albumView.pinOfflineRequested("track", albumView.canonicalTrackKey(item), [item])
+                    onUnpinOfflineRequested: albumView.unpinOfflineRequested("track", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
+                    onStartRadioRequested: albumView.startRadioFromTrack(item)
                 }
             }
         }

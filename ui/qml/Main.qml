@@ -37,6 +37,16 @@ ApplicationWindow {
     property string reqLikedKeysId: ""
     property string reqPlaylistsListId: ""
 
+    // UI Milestone 7: Reactive Offline, Network Profile & Auto-Radio state
+    property bool offlineModeForced: false
+    property string networkConnectionType: "wifi"
+    property var pinnedTrackKeys: ({})
+    property var pinnedScopes: ({})
+    property var offlineStats: null
+    property string reqOfflineListId: ""
+    property string reqNetStateId: ""
+    property string reqRadioStartId: ""
+
     // Navigation history stack
     property var backStack: []
     property var forwardStack: []
@@ -59,6 +69,51 @@ ApplicationWindow {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqLikedKeysId = coreBridge.callAsyncParams("library.liked.list", { limit: 1 })
         reqPlaylistsListId = coreBridge.callAsyncParams("library.playlists.list", {})
+        refreshOfflineAndNetworkState()
+    }
+
+    function refreshOfflineAndNetworkState() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqOfflineListId = coreBridge.callAsyncParams("offline.list", {})
+        reqNetStateId = coreBridge.callAsyncParams("network.state.get", {})
+    }
+
+    function pinOffline(scopeType, scopeId, tracks) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        coreBridge.callAsyncParams("offline.pin", {
+            scope_type: scopeType,
+            scope_id: scopeId,
+            tracks: tracks || []
+        })
+    }
+
+    function unpinOffline(scopeType, scopeId, trackKey) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var params = { scope_type: scopeType, scope_id: scopeId }
+        if (trackKey && trackKey.length > 0) {
+            params.track_key = trackKey
+        }
+        coreBridge.callAsyncParams("offline.unpin", params)
+    }
+
+    function startRadioFromTrack(track) {
+        if (!hasBridge || !coreBridge.coreConnected || !track) return
+        reqRadioStartId = coreBridge.callAsyncParams("radio.start", {
+            seed_type: "track",
+            track: track,
+            count: 18
+        })
+    }
+
+    function startRadioFromArtist(artistMbid, artistName) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if ((!artistMbid || artistMbid.length === 0) && (!artistName || artistName.length === 0)) return
+        reqRadioStartId = coreBridge.callAsyncParams("radio.start", {
+            seed_type: "artist",
+            artist_mbid: artistMbid || "",
+            artist_name: artistName || "",
+            count: 18
+        })
     }
 
     function toggleLikeTrack(track) {
@@ -166,6 +221,8 @@ ApplicationWindow {
             albumView.loadAlbum(route.id ? route.id : "")
         } else if (route.view === "Library") {
             libraryView.refreshAll()
+        } else if (route.view === "Stats") {
+            statsView.loadStats(statsView.selectedPeriod)
         } else if (route.view === "Groups") {
             groupsView.loadAll()
         } else if (route.view === "Channels") {
@@ -344,12 +401,49 @@ ApplicationWindow {
                     delete copy[data.track_key]
                 }
                 root.likedKeys = copy
+            } else if (requestId === root.reqOfflineListId && method === "offline.list") {
+                var nextTrackPins = {}
+                var tKeys = data && data.pinned_track_keys ? data.pinned_track_keys : []
+                for (var ti = 0; ti < tKeys.length; ++ti) {
+                    nextTrackPins[tKeys[ti]] = true
+                }
+                var nextScopePins = {}
+                var sKeys = data && data.pinned_scopes ? data.pinned_scopes : []
+                for (var si = 0; si < sKeys.length; ++si) {
+                    nextScopePins[sKeys[si]] = true
+                }
+                root.pinnedTrackKeys = nextTrackPins
+                root.pinnedScopes = nextScopePins
+                root.offlineStats = data && data.stats ? data.stats : null
+            } else if (requestId === root.reqNetStateId && method === "network.state.get") {
+                if (data) {
+                    if (data.state && data.state.connection_type) {
+                        root.networkConnectionType = data.state.connection_type
+                    }
+                    if (data.offline_mode_forced !== undefined) {
+                        root.offlineModeForced = !!data.offline_mode_forced
+                    }
+                }
+            } else if (requestId === root.reqRadioStartId && method === "radio.start") {
+                root.reqRadioStartId = ""
+                if (root.hasCtrl && data && data.tracks && data.tracks.length > 0) {
+                    audioController.startRadioQueue(
+                        data.seed || ({}),
+                        data.seed_label || qsTr("Auto-Radio"),
+                        data.tracks,
+                        data.session_id || ""
+                    )
+                }
             }
         }
 
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "library.updated") {
                 root.refreshSharedLibraryState()
+            } else if (eventType === "offline.updated" || eventType === "offline.progress") {
+                root.refreshOfflineAndNetworkState()
+            } else if (eventType === "network.state.updated" || eventType === "settings.updated") {
+                root.refreshOfflineAndNetworkState()
             } else if (eventType === "library.sync.updated") {
                 libraryView.refreshSyncStatus()
             } else if (eventType === "groups.updated") {
@@ -572,10 +666,13 @@ ApplicationWindow {
                         coreConnected: root.hasBridge ? coreBridge.coreConnected : false
                         daemonConnected: root.hasBridge ? coreBridge.daemonConnected : false
                         daemonState: root.hasBridge ? coreBridge.daemonState : "disconnected"
+                        offlineModeActive: root.offlineModeForced
+                        networkConnectionType: root.networkConnectionType
                         onBackClicked: root.goBack()
                         onForwardClicked: root.goForward()
                         onDrawerToggleClicked: root.rightDrawerOpen = !root.rightDrawerOpen
                         onDaemonStatusClicked: root.navigateTo("Settings", {})
+                        onNetworkBadgeClicked: root.navigateTo("Settings", {})
                         onSearchSubmitted: function(q) {
                             if (root.currentRoute.view === "Search") {
                                 root.currentRoute = { view: "Search", id: "", query: q }
@@ -624,6 +721,7 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Artist"
                             likedKeys: root.likedKeys
+                            pinnedTrackKeys: root.pinnedTrackKeys
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
@@ -632,6 +730,10 @@ ApplicationWindow {
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
                             onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
+                            onStartRadioFromArtist: function(mbid, name) { root.startRadioFromArtist(mbid, name) }
+                            onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
+                            onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
+                            onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                         }
 
                         AlbumView {
@@ -639,6 +741,8 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Album"
                             likedKeys: root.likedKeys
+                            pinnedTrackKeys: root.pinnedTrackKeys
+                            pinnedScopes: root.pinnedScopes
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
@@ -646,6 +750,9 @@ ApplicationWindow {
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
                             onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
+                            onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
+                            onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
+                            onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                         }
 
                         LibraryView {
@@ -653,6 +760,9 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Library"
                             likedKeys: root.likedKeys
+                            pinnedTrackKeys: root.pinnedTrackKeys
+                            pinnedScopes: root.pinnedScopes
+                            offlineStats: root.offlineStats
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
@@ -662,6 +772,19 @@ ApplicationWindow {
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
                             onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
+                            onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
+                            onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
+                            onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
+                        }
+
+                        StatsView {
+                            id: statsView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Stats"
+                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
+                            onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                         }
 
                         AddonsView {
@@ -788,6 +911,7 @@ ApplicationWindow {
             rightDrawerOpen: root.rightDrawerOpen
             activeDrawerTab: root.activeDrawerTab
             likedKeys: root.likedKeys
+            offlineModeActive: root.offlineModeForced || root.networkConnectionType === "offline"
             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }

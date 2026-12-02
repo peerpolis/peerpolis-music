@@ -399,9 +399,13 @@ type Router struct {
 
 	paths           config.Paths
 	settingsStore   *config.SettingsStore
+	netTracker      *config.NetworkStateTracker
 	db              *library.DB
 	libraryStore    *library.LibraryStore
 	audioPrefsStore *library.AudioPrefsStore
+	offlineStore    *library.OfflinePinStore
+	offlineMgr      *library.OfflinePinManager
+	scrobbleStore   *library.ScrobbleStore
 	tier0Sync       *library.Tier0SyncManager
 	addonsStore     *library.AddonsStore
 	addonHTTPClient *http.Client
@@ -409,6 +413,9 @@ type Router struct {
 	daemonClient    *daemon.Client
 	resolver        *resolvers.StreamResolver
 	aggregator      *metadata.MetadataAggregator
+	acoustidClient  *metadata.AcoustIDClient
+	scrobbler       *metadata.Scrobbler
+	radioGen        *metadata.RadioGenerator
 
 	searchMu           sync.Mutex
 	activeSearchSeq    uint64
@@ -494,8 +501,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	metaCache := library.NewMetadataCache(db)
 	libStore := library.NewLibraryStore(db)
 	audioPrefsStore := library.NewAudioPrefsStore(db)
+	offlineStore := library.NewOfflinePinStore(db)
+	scrobbleStore := library.NewScrobbleStore(db)
 	addonsStore := library.NewAddonsStore(db)
 	curSettings := settingsStore.Get()
+	netTracker := config.NewNetworkStateTracker(false)
 
 	// Sync any already-installed local subprocess search plugins on startup.
 	if discovered, _, scanErr := resolvers.ScanSubprocessPlugins(paths.PluginsDir); scanErr == nil {
@@ -554,11 +564,13 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		curSettings.Playback.PreferPeerPolisGroups,
 		curSettings.Playback.ExternalFallbackMode,
 	)
+	streamResolver.SetOfflinePinLookup(offlineStore)
 	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent))
 	localFallback := metadata.NewPeerPolisLocalFallback(daemonClient)
 
 	httpClient := metadata.NewRateLimitedHTTPClient(AppVersion, nil)
 	artworkCache := metadata.NewArtworkCache(paths.ArtworkDir, httpClient)
+	initialOffline := r.cfg.OfflineMode || curSettings.Network.OfflineModeForced
 	aggregator := metadata.NewAggregator(metadata.AggregatorOptions{
 		Version:               AppVersion,
 		Endpoints:             r.cfg.Endpoints,
@@ -568,24 +580,73 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		HTTPClient:            httpClient,
 		LocalFallback:         localFallback,
 		AvailabilityAnnotator: streamResolver,
-		OfflineMode:           r.cfg.OfflineMode,
+		OfflineMode:           initialOffline,
 		Logger:                r.logger,
 	})
+
+	endpoints := r.cfg.Endpoints.MergeDefaults()
+	acoustidClient := metadata.NewAcoustIDClient(endpoints.AcoustID, curSettings.AcoustID.APIKey, curSettings.AcoustID.FpcalcPath, httpClient)
+
+	isOfflineFn := func() bool {
+		_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+		return dec.EffectiveOffline
+	}
+	scrobbler := metadata.NewScrobbler(metadata.ScrobblerOptions{
+		ListenBrainzBaseURL: endpoints.ListenBrainz,
+		LastFMBaseURL:       endpoints.LastFM,
+		HTTPClient:          httpClient,
+		Store:               scrobbleStore,
+		Settings:            curSettings.Scrobble,
+		IsOffline:           isOfflineFn,
+	})
+	radioGen := metadata.NewRadioGenerator(metadata.RadioOptions{
+		ListenBrainz:  aggregator.ListenBrainzClient(),
+		MusicBrainz:   aggregator.MusicBrainzClient(),
+		LocalFallback: localFallback,
+		History:       libStore,
+		Annotator:     streamResolver,
+		IsOffline: func() bool {
+			_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+			if dec.EffectiveOffline {
+				return true
+			}
+			return r.cfg.OfflineMode && strings.TrimSpace(r.cfg.Endpoints.ListenBrainz) == ""
+		},
+	})
+
+	offlineMgr := library.NewOfflinePinManager(
+		offlineStore,
+		paths.OfflineDir,
+		&resolverOfflineAdapter{resolver: streamResolver},
+		daemonClient,
+		func(eventType string, payload any) {
+			_ = r.Emit(eventType, payload)
+		},
+	)
 
 	tier0Sync := library.NewTier0SyncManager(
 		libStore,
 		daemonClient,
 		paths.Tier0SyncDir,
 		filepath.Join(paths.CacheDir, "tier0-remote"),
-	)
+	).WithNetworkPolicy(func() config.NetworkPolicyDecision {
+		_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+		return dec
+	})
+
+	r.applyEffectiveNetworkPolicy(settingsStore, netTracker, streamResolver, aggregator)
 
 	r.ctx = rootCtx
 	r.cancel = cancel
 	r.paths = paths
 	r.settingsStore = settingsStore
+	r.netTracker = netTracker
 	r.db = db
 	r.libraryStore = libStore
 	r.audioPrefsStore = audioPrefsStore
+	r.offlineStore = offlineStore
+	r.offlineMgr = offlineMgr
+	r.scrobbleStore = scrobbleStore
 	r.tier0Sync = tier0Sync
 	r.addonsStore = addonsStore
 	r.addonHTTPClient = addonHTTPClient
@@ -593,6 +654,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.daemonClient = daemonClient
 	r.resolver = streamResolver
 	r.aggregator = aggregator
+	r.acoustidClient = acoustidClient
+	r.scrobbler = scrobbler
+	r.radioGen = radioGen
 	r.startedAt = time.Now().UTC()
 	r.started = true
 
@@ -652,6 +716,9 @@ func (r *Router) Stop() {
 	r.db = nil
 	r.libraryStore = nil
 	r.audioPrefsStore = nil
+	r.offlineStore = nil
+	r.offlineMgr = nil
+	r.scrobbleStore = nil
 	r.tier0Sync = nil
 	r.addonsStore = nil
 	r.addonHTTPClient = nil
@@ -659,6 +726,10 @@ func (r *Router) Stop() {
 	r.daemonClient = nil
 	r.resolver = nil
 	r.aggregator = nil
+	r.acoustidClient = nil
+	r.scrobbler = nil
+	r.radioGen = nil
+	r.netTracker = nil
 	r.settingsStore = nil
 	r.mu.Unlock()
 
@@ -735,14 +806,20 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	paths := r.paths
 	agg := r.aggregator
 	store := r.settingsStore
+	netTracker := r.netTracker
 	libStore := r.libraryStore
 	audioPrefsStore := r.audioPrefsStore
+	offlineStore := r.offlineStore
+	offlineMgr := r.offlineMgr
 	tier0Sync := r.tier0Sync
 	addonsStore := r.addonsStore
 	addonHTTPClient := r.addonHTTPClient
 	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
 	resolver := r.resolver
+	acoustidClient := r.acoustidClient
+	scrobbler := r.scrobbler
+	radioGen := r.radioGen
 	r.mu.RUnlock()
 
 	if !started {
@@ -863,7 +940,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	case "library.sync.run":
 		return r.handleLibrarySyncRun(callCtx, tier0Sync, reqJSON)
 	case "library.playlists.shareToGroup":
-		return r.handleLibraryPlaylistsShareToGroup(callCtx, libStore, daemonClient, paths, reqJSON)
+		return r.handleLibraryPlaylistsShareToGroup(callCtx, libStore, daemonClient, store, netTracker, paths, reqJSON)
 	case "groups.list":
 		return r.handleGroupsList(callCtx, daemonClient, reqJSON)
 	case "groups.get":
@@ -889,7 +966,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	case "shares.list":
 		return r.handleSharesList(callCtx, daemonClient, reqJSON)
 	case "shares.add":
-		return r.handleSharesAdd(callCtx, daemonClient, reqJSON)
+		return r.handleSharesAdd(callCtx, daemonClient, store, netTracker, reqJSON)
 	case "shares.remove":
 		return r.handleSharesRemove(callCtx, daemonClient, reqJSON)
 	case "channels.list":
@@ -899,15 +976,47 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	case "channels.releases":
 		return r.handleChannelsReleases(callCtx, daemonClient, reqJSON)
 	case "channels.subscribe":
-		return r.handleChannelsSubscribe(callCtx, daemonClient, reqJSON)
+		return r.handleChannelsSubscribe(callCtx, daemonClient, store, netTracker, reqJSON)
 	case "channels.publishRelease":
-		return r.handleChannelsPublishRelease(callCtx, daemonClient, reqJSON)
+		return r.handleChannelsPublishRelease(callCtx, daemonClient, store, netTracker, reqJSON)
 	case "channels.recentReleases":
 		return r.handleChannelsRecentReleases(callCtx, daemonClient, reqJSON)
+	case "offline.pin":
+		return r.handleOfflinePin(callCtx, offlineMgr, libStore, agg, reqJSON)
+	case "offline.unpin":
+		return r.handleOfflineUnpin(callCtx, offlineMgr, reqJSON)
+	case "offline.list":
+		return r.handleOfflineList(callCtx, offlineStore, reqJSON)
+	case "offline.stats":
+		return r.handleOfflineStats(callCtx, offlineStore, store, netTracker, paths, reqJSON)
+	case "offline.setMode":
+		return r.handleOfflineSetMode(store, netTracker, resolver, agg, reqJSON)
+	case "network.state.get":
+		return r.handleNetworkStateGet(store, netTracker, reqJSON)
+	case "network.state.update":
+		return r.handleNetworkStateUpdate(baseCtx, store, netTracker, resolver, agg, scrobbler, reqJSON)
+	case "acoustid.status":
+		return r.handleAcoustIDStatus(acoustidClient, reqJSON)
+	case "acoustid.scanFolder":
+		return r.handleAcoustIDScanFolder(callCtx, acoustidClient, reqJSON)
+	case "scrobble.nowPlaying":
+		return r.handleScrobbleNowPlaying(callCtx, scrobbler, reqJSON)
+	case "scrobble.recordPlay":
+		return r.handleScrobbleRecordPlay(callCtx, scrobbler, reqJSON)
+	case "scrobble.flush":
+		return r.handleScrobbleFlush(callCtx, scrobbler, reqJSON)
+	case "scrobble.status":
+		return r.handleScrobbleStatus(callCtx, scrobbler, reqJSON)
+	case "radio.start":
+		return r.handleRadioStart(callCtx, radioGen, reqJSON)
+	case "radio.nextBatch":
+		return r.handleRadioNextBatch(callCtx, radioGen, reqJSON)
+	case "stats.summary":
+		return r.handleStatsSummary(callCtx, libStore, reqJSON)
 	case "settings.get":
 		return r.handleSettingsGet(store, reqJSON)
 	case "settings.update":
-		return r.handleSettingsUpdate(store, agg, embeddedCtrl, daemonClient, resolver, reqJSON)
+		return r.handleSettingsUpdate(store, netTracker, agg, embeddedCtrl, daemonClient, resolver, acoustidClient, scrobbler, reqJSON)
 	case "cache.stats":
 		return r.handleCacheStats(callCtx, agg, reqJSON)
 	case "cache.clear":
@@ -1091,7 +1200,17 @@ func (r *Router) handleSettingsGet(store *config.SettingsStore, reqJSON []byte) 
 	return EncodeOK(store.Get())
 }
 
-func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata.MetadataAggregator, embeddedCtrl *embedded.Controller, daemonClient *daemon.Client, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
+func (r *Router) handleSettingsUpdate(
+	store *config.SettingsStore,
+	netTracker *config.NetworkStateTracker,
+	agg *metadata.MetadataAggregator,
+	embeddedCtrl *embedded.Controller,
+	daemonClient *daemon.Client,
+	resolver *resolvers.StreamResolver,
+	acoustidClient *metadata.AcoustIDClient,
+	scrobbler *metadata.Scrobbler,
+	reqJSON []byte,
+) []byte {
 	if store == nil {
 		return EncodeError(errors.New("settings store is not initialized"))
 	}
@@ -1120,6 +1239,13 @@ func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata
 			updated.Playback.ExternalFallbackMode,
 		)
 	}
+	if acoustidClient != nil {
+		acoustidClient.UpdateConfig(updated.AcoustID.APIKey, updated.AcoustID.FpcalcPath)
+	}
+	if scrobbler != nil {
+		scrobbler.UpdateSettings(updated.Scrobble)
+	}
+	state, dec := r.applyEffectiveNetworkPolicy(store, netTracker, resolver, agg)
 	if daemonClient != nil {
 		effectiveGRPCAddr := strings.TrimSpace(updated.Daemon.GRPCAddr)
 		effectiveOverride := updated.Daemon.StreamBaseURLOverride
@@ -1137,7 +1263,21 @@ func (r *Router) handleSettingsUpdate(store *config.SettingsStore, agg *metadata
 		}
 		daemonClient.UpdateConfig(effectiveGRPCAddr, effectiveOverride)
 	}
+	redacted := updated.RedactedForLog()
+	r.logger.Debug("settings updated",
+		"offline_mode_forced", redacted.Network.OfflineModeForced,
+		"wifi_quality", redacted.Network.WiFiQualityProfile,
+		"metered_quality", redacted.Network.MeteredQualityProfile,
+		"acoustid_key_set", redacted.AcoustID.APIKey != "",
+		"listenbrainz_scrobble", redacted.Scrobble.ListenBrainzEnabled,
+		"lastfm_scrobble", redacted.Scrobble.LastFMEnabled,
+	)
 	_ = r.Emit("settings.updated", updated)
+	_ = r.Emit("network.state.updated", map[string]any{
+		"state":               state,
+		"policy":              dec,
+		"offline_mode_forced": updated.Network.OfflineModeForced,
+	})
 	return EncodeOK(updated)
 }
 

@@ -251,6 +251,7 @@ type SharesAddRequest struct {
 	PublicTrackers       []string `json:"public_trackers,omitempty"`
 	GenerateHybrid       bool     `json:"generate_hybrid,omitempty"`
 	RequestProactiveSeed bool     `json:"request_proactive_seed,omitempty"`
+	Force                bool     `json:"force,omitempty"`
 }
 
 type SharesRemoveRequest struct {
@@ -280,6 +281,7 @@ type ChannelsSubscribeRequest struct {
 	ChannelID  string `json:"channel_id"`
 	Subscribed bool   `json:"subscribed"`
 	AutoSeed   bool   `json:"auto_seed"`
+	Force      bool   `json:"force,omitempty"`
 }
 
 type ChannelsPublishReleaseRequest struct {
@@ -288,10 +290,15 @@ type ChannelsPublishReleaseRequest struct {
 	ReleaseNotes         string `json:"release_notes,omitempty"`
 	RequestProactiveSeed bool   `json:"request_proactive_seed,omitempty"`
 	SwarmVisibility      string `json:"swarm_visibility,omitempty"`
+	Force                bool   `json:"force,omitempty"`
 }
 
 type ChannelsRecentReleasesRequest struct {
 	Limit uint32 `json:"limit,omitempty"`
+}
+
+type LibrarySyncRunRequest struct {
+	Force bool `json:"force,omitempty"`
 }
 
 type PlaylistShareToGroupRequest struct {
@@ -301,6 +308,7 @@ type PlaylistShareToGroupRequest struct {
 	SwarmVisibility      string `json:"swarm_visibility,omitempty"`
 	RequestProactiveSeed bool   `json:"request_proactive_seed,omitempty"`
 	ReleaseNotes         string `json:"release_notes,omitempty"`
+	Force                bool   `json:"force,omitempty"`
 }
 
 // ==========================================
@@ -854,7 +862,13 @@ func (r *Router) handleSharesList(ctx context.Context, client *daemon.Client, re
 	})
 }
 
-func (r *Router) handleSharesAdd(ctx context.Context, client *daemon.Client, reqJSON []byte) []byte {
+func (r *Router) handleSharesAdd(
+	ctx context.Context,
+	client *daemon.Client,
+	settingsStore *config.SettingsStore,
+	netTracker *config.NetworkStateTracker,
+	reqJSON []byte,
+) []byte {
 	if client == nil || !client.IsConnected() {
 		return EncodeError(daemon.ErrNotConnected)
 	}
@@ -900,6 +914,20 @@ func (r *Router) handleSharesAdd(ctx context.Context, client *daemon.Client, req
 		trackers = cleanNonEmptyStrings(req.PublicTrackers)
 	}
 
+	proactiveSeed := req.RequestProactiveSeed
+	var (
+		proactiveDeferred bool
+		deferReason       string
+	)
+	if proactiveSeed && !req.Force {
+		_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+		if !dec.ProactiveSeedingAllowed {
+			proactiveSeed = false
+			proactiveDeferred = true
+			deferReason = dec.ProactiveSeedingReason
+		}
+	}
+
 	resp, err := client.AddShareMount(ctx, &pbv1.AddShareRequest{
 		GroupId:              groupID,
 		LocalPath:            localPath,
@@ -907,15 +935,20 @@ func (r *Router) handleSharesAdd(ctx context.Context, client *daemon.Client, req
 		SwarmVisibility:      vis,
 		PublicTrackers:       trackers,
 		GenerateHybrid:       generateHybrid,
-		RequestProactiveSeed: req.RequestProactiveSeed,
+		RequestProactiveSeed: proactiveSeed,
 	})
 	if err != nil {
 		return EncodeError(fmt.Errorf("shares.add: %w", err))
 	}
 	_ = r.Emit("groups.updated", map[string]any{"action": "share_add", "group_id": groupID})
-	return EncodeOK(map[string]any{
+	out := map[string]any{
 		"mount": toShareMountDTO(resp.GetMount()),
-	})
+	}
+	if proactiveDeferred {
+		out["proactive_seed_deferred"] = true
+		out["defer_reason"] = deferReason
+	}
+	return EncodeOK(out)
 }
 
 func (r *Router) handleSharesRemove(ctx context.Context, client *daemon.Client, reqJSON []byte) []byte {
@@ -1089,7 +1122,13 @@ func (r *Router) handleChannelsReleases(ctx context.Context, client *daemon.Clie
 	})
 }
 
-func (r *Router) handleChannelsSubscribe(ctx context.Context, client *daemon.Client, reqJSON []byte) []byte {
+func (r *Router) handleChannelsSubscribe(
+	ctx context.Context,
+	client *daemon.Client,
+	settingsStore *config.SettingsStore,
+	netTracker *config.NetworkStateTracker,
+	reqJSON []byte,
+) []byte {
 	if client == nil || !client.IsConnected() {
 		return EncodeError(daemon.ErrNotConnected)
 	}
@@ -1107,6 +1146,16 @@ func (r *Router) handleChannelsSubscribe(ctx context.Context, client *daemon.Cli
 	if autoSeed && !subscribed {
 		subscribed = true
 	}
+	if autoSeed && !req.Force {
+		_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+		if !dec.ProactiveSeedingAllowed {
+			return EncodeOK(map[string]any{
+				"deferred":     true,
+				"defer_reason": dec.ProactiveSeedingReason,
+				"warning":      "Proactive Auto-Seed Supporter Mode deferred by network policy (" + dec.ProactiveSeedingReason + "). Pass force=true to override.",
+			})
+		}
+	}
 	resp, err := client.SetChannelSubscription(ctx, chID, subscribed, autoSeed)
 	if err != nil {
 		return EncodeError(fmt.Errorf("channels.subscribe: %w", err))
@@ -1117,7 +1166,13 @@ func (r *Router) handleChannelsSubscribe(ctx context.Context, client *daemon.Cli
 	return EncodeOK(map[string]any{"channel": dto})
 }
 
-func (r *Router) handleChannelsPublishRelease(ctx context.Context, client *daemon.Client, reqJSON []byte) []byte {
+func (r *Router) handleChannelsPublishRelease(
+	ctx context.Context,
+	client *daemon.Client,
+	settingsStore *config.SettingsStore,
+	netTracker *config.NetworkStateTracker,
+	reqJSON []byte,
+) []byte {
 	if client == nil || !client.IsConnected() {
 		return EncodeError(daemon.ErrNotConnected)
 	}
@@ -1159,11 +1214,25 @@ func (r *Router) handleChannelsPublishRelease(ctx context.Context, client *daemo
 		return EncodeError(errors.New(msg))
 	}
 
+	proactiveSeed := req.RequestProactiveSeed
+	var (
+		proactiveDeferred bool
+		deferReason       string
+	)
+	if proactiveSeed && !req.Force {
+		_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+		if !dec.ProactiveSeedingAllowed {
+			proactiveSeed = false
+			proactiveDeferred = true
+			deferReason = dec.ProactiveSeedingReason
+		}
+	}
+
 	resp, err := client.PublishChannelRelease(ctx, &pbv1.PublishChannelReleaseRequest{
 		ChannelId:            chID,
 		LocalPath:            localPath,
 		ReleaseNotes:         strings.TrimSpace(req.ReleaseNotes),
-		RequestProactiveSeed: req.RequestProactiveSeed,
+		RequestProactiveSeed: proactiveSeed,
 		SwarmVisibility:      vis,
 	})
 	if err != nil {
@@ -1183,7 +1252,12 @@ func (r *Router) handleChannelsPublishRelease(ctx context.Context, client *daemo
 		GroupId: primaryGroupID,
 	}, chInfo.GetChannel().GetName(), groupName)
 	_ = r.Emit("channels.updated", map[string]any{"action": "publish_release", "channel_id": chID, "release_id": dto.ReleaseID})
-	return EncodeOK(map[string]any{"release": dto})
+	out := map[string]any{"release": dto}
+	if proactiveDeferred {
+		out["proactive_seed_deferred"] = true
+		out["defer_reason"] = deferReason
+	}
+	return EncodeOK(out)
 }
 
 func (r *Router) handleChannelsRecentReleases(ctx context.Context, client *daemon.Client, reqJSON []byte) []byte {
@@ -1288,13 +1362,16 @@ func (r *Router) handleLibrarySyncStatus(ctx context.Context, syncMgr *library.T
 }
 
 func (r *Router) handleLibrarySyncRun(ctx context.Context, syncMgr *library.Tier0SyncManager, reqJSON []byte) []byte {
-	if err := validateOptionalObject(reqJSON, "library.sync.run"); err != nil {
-		return EncodeError(err)
+	var req LibrarySyncRunRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid library.sync.run request: %w", err))
+		}
 	}
 	if syncMgr == nil {
 		return EncodeError(errors.New("tier 0 sync manager is not initialized"))
 	}
-	res, err := syncMgr.RunSync(ctx)
+	res, err := syncMgr.RunSyncWithOptions(ctx, req.Force)
 	if err != nil {
 		return EncodeError(fmt.Errorf("library.sync.run: %w", err))
 	}
@@ -1309,6 +1386,8 @@ func (r *Router) handleLibraryPlaylistsShareToGroup(
 	ctx context.Context,
 	libStore *library.LibraryStore,
 	client *daemon.Client,
+	settingsStore *config.SettingsStore,
+	netTracker *config.NetworkStateTracker,
 	paths config.Paths,
 	reqJSON []byte,
 ) []byte {
@@ -1335,6 +1414,14 @@ func (r *Router) handleLibraryPlaylistsShareToGroup(
 	vis, err := daemon.ParseSwarmVisibility(req.SwarmVisibility)
 	if err != nil {
 		return EncodeError(fmt.Errorf("library.playlists.shareToGroup: %w", err))
+	}
+
+	proactiveSeed := req.RequestProactiveSeed
+	if proactiveSeed && !req.Force {
+		_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+		if !dec.ProactiveSeedingAllowed {
+			proactiveSeed = false
+		}
 	}
 
 	// Validate visibility governance BEFORE writing or mounting/publishing anything.
@@ -1365,7 +1452,7 @@ func (r *Router) handleLibraryPlaylistsShareToGroup(
 			ChannelId:            channelID,
 			LocalPath:            exported.Directory,
 			ReleaseNotes:         notes,
-			RequestProactiveSeed: req.RequestProactiveSeed,
+			RequestProactiveSeed: proactiveSeed,
 			SwarmVisibility:      vis,
 		})
 		if pubErr != nil {
@@ -1406,7 +1493,7 @@ func (r *Router) handleLibraryPlaylistsShareToGroup(
 		SwarmVisibility:      vis,
 		PublicTrackers:       nil,
 		GenerateHybrid:       false,
-		RequestProactiveSeed: req.RequestProactiveSeed,
+		RequestProactiveSeed: proactiveSeed,
 	})
 	if addErr != nil {
 		return EncodeError(fmt.Errorf("library.playlists.shareToGroup mount: %w", addErr))

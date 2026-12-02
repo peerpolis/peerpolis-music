@@ -19,6 +19,7 @@ Rectangle {
         { id: "Home", shortLabel: "H", label: qsTr("Home"), ready: true },
         { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
         { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
+        { id: "Stats", shortLabel: "R", label: qsTr("Stats"), ready: true },
         { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
         { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: true },
         { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: true },

@@ -17,6 +17,7 @@ Rectangle {
     property bool showAlbum: true
     property bool isPlaying: false
     property bool isLiked: false
+    property bool isPinned: false
 
     signal clicked()
     signal playRequested()
@@ -26,6 +27,9 @@ Rectangle {
     signal addToQueueRequested()
     signal chooseStreamSourceRequested()
     signal addToPlaylistRequested()
+    signal pinOfflineRequested()
+    signal unpinOfflineRequested()
+    signal startRadioRequested()
 
     implicitHeight: 54
     radius: Theme.radiusSm
@@ -68,6 +72,16 @@ Rectangle {
         MenuItem {
             text: qsTr("Choose Stream Source...")
             onTriggered: row.chooseStreamSourceRequested()
+            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuItem {
+            text: qsTr("Start Radio")
+            onTriggered: row.startRadioRequested()
+            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        }
+        MenuItem {
+            text: row.isPinned ? qsTr("Remove Offline Download") : qsTr("Download for Offline")
+            onTriggered: row.isPinned ? row.unpinOfflineRequested() : row.pinOfflineRequested()
             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
         }
         MenuSeparator {}
@@ -168,6 +182,25 @@ Rectangle {
             color: Theme.textSecondary
             font.pixelSize: Theme.fontXs
             elide: Text.ElideRight
+        }
+
+        // Pinned-for-offline indicator badge
+        Rectangle {
+            visible: row.isPinned
+            implicitHeight: 20
+            implicitWidth: 20
+            radius: Theme.radiusPill
+            color: Theme.tintColor(Theme.accent, 0.22)
+            border.color: Theme.accent
+            border.width: 1
+
+            Label {
+                anchors.centerIn: parent
+                text: "↓"
+                color: Theme.accent
+                font.pixelSize: 10
+                font.bold: true
+            }
         }
 
         // Source availability pill

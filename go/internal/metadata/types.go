@@ -28,6 +28,7 @@ type Endpoints struct {
 	FanartTV        string `json:"fanarttv,omitempty"`
 	LastFM          string `json:"lastfm,omitempty"`
 	Deezer          string `json:"deezer,omitempty"`
+	AcoustID        string `json:"acoustid,omitempty"`
 }
 
 // DefaultEndpoints returns the canonical public API endpoints.
@@ -41,6 +42,7 @@ func DefaultEndpoints() Endpoints {
 		FanartTV:        "https://webservice.fanart.tv/v3/music",
 		LastFM:          "https://ws.audioscrobbler.com/2.0",
 		Deezer:          "https://api.deezer.com",
+		AcoustID:        "https://api.acoustid.org/v2/lookup",
 	}
 }
 
@@ -70,6 +72,9 @@ func (e Endpoints) MergeDefaults() Endpoints {
 	}
 	if e.Deezer == "" {
 		e.Deezer = def.Deezer
+	}
+	if e.AcoustID == "" {
+		e.AcoustID = def.AcoustID
 	}
 	return e
 }

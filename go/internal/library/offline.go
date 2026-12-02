@@ -1,0 +1,1175 @@
+package library
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+)
+
+const (
+	OfflineScopeTrack    = "track"
+	OfflineScopeAlbum    = "album"
+	OfflineScopePlaylist = "playlist"
+	OfflineScopeLiked    = "liked"
+
+	OfflineStatusPending     = "pending"
+	OfflineStatusDownloading = "downloading"
+	OfflineStatusPinned      = "pinned"
+	OfflineStatusError       = "error"
+)
+
+// OfflinePin represents a track explicitly pinned for offline playback outside stream_cache TTL.
+type OfflinePin struct {
+	PinID         string `json:"pin_id"`
+	ScopeType     string `json:"scope_type"`
+	ScopeID       string `json:"scope_id"`
+	TrackKey      string `json:"track_key"`
+	RecordingMBID string `json:"recording_mbid,omitempty"`
+	Title         string `json:"title"`
+	Artist        string `json:"artist"`
+	Album         string `json:"album,omitempty"`
+	GroupID       string `json:"group_id,omitempty"`
+	PiecesRoot    string `json:"pieces_root,omitempty"`
+	LocalPath     string `json:"local_path,omitempty"`
+	SizeBytes     int64  `json:"size_bytes"`
+	Status        string `json:"status"`
+	LastError     string `json:"last_error,omitempty"`
+	PinnedAt      int64  `json:"pinned_at"`
+}
+
+// OfflineScopeSummary reports aggregate pin counts for a single scope (album/playlist/liked/track).
+type OfflineScopeSummary struct {
+	ScopeType        string `json:"scope_type"`
+	ScopeID          string `json:"scope_id"`
+	TotalCount       int    `json:"total_count"`
+	PinnedCount      int    `json:"pinned_count"`
+	DownloadingCount int    `json:"downloading_count"`
+	ErrorCount       int    `json:"error_count"`
+	TotalBytes       int64  `json:"total_bytes"`
+	IsPinned         bool   `json:"is_pinned"`
+}
+
+// OfflineStats summarizes all offline pins and physical disk usage inside OfflineDir.
+type OfflineStats struct {
+	TotalPins        int   `json:"total_pins"`
+	PinnedCount      int   `json:"pinned_count"`
+	DownloadingCount int   `json:"downloading_count"`
+	PendingCount     int   `json:"pending_count"`
+	ErrorCount       int   `json:"error_count"`
+	UniqueFiles      int   `json:"unique_files"`
+	TotalBytes       int64 `json:"total_bytes"`
+}
+
+// OfflineProgressEvent is emitted non-blockingly as "offline.progress" during pinning.
+type OfflineProgressEvent struct {
+	ScopeType       string `json:"scope_type"`
+	ScopeID         string `json:"scope_id"`
+	PinID           string `json:"pin_id"`
+	TrackKey        string `json:"track_key"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	BytesDone       int64  `json:"bytes_done"`
+	TotalBytes      int64  `json:"total_bytes,omitempty"`
+	CompletedTracks int    `json:"completed_tracks"`
+	TotalTracks     int    `json:"total_tracks"`
+	Error           string `json:"error,omitempty"`
+}
+
+// OfflineTrackSpec describes a track to be pinned offline.
+type OfflineTrackSpec struct {
+	TrackKey      string `json:"track_key,omitempty"`
+	RecordingMBID string `json:"recording_mbid,omitempty"`
+	Title         string `json:"title"`
+	ArtistName    string `json:"artist_name"`
+	AlbumTitle    string `json:"album_title,omitempty"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+}
+
+// OfflineResolvedSource is the Tier 1-3 source returned by OfflineSourceResolver.
+type OfflineResolvedSource struct {
+	Tier          int
+	GroupID       string
+	InfoHashV2Hex string
+	PiecesRoot    string
+	StreamURL     string
+	FileName      string
+	SizeBytes     uint64
+}
+
+// OfflineSourceResolver abstracts Tier 1-3 stream resolution to avoid circular imports with resolvers/.
+type OfflineSourceResolver interface {
+	ResolveOfflineSource(ctx context.Context, track OfflineTrackSpec) (*OfflineResolvedSource, error)
+}
+
+// OfflineDaemonDownloader is the narrow peerpolisd RPC surface used when only group/infohash are available.
+type OfflineDaemonDownloader interface {
+	IsConnected() bool
+	DownloadContent(ctx context.Context, req *pbv1.DownloadContentRequest) (*pbv1.DownloadContentResponse, error)
+}
+
+// PinResult summarizes a batch offline pinning request.
+type PinResult struct {
+	ScopeType   string       `json:"scope_type"`
+	ScopeID     string       `json:"scope_id"`
+	PinnedCount int          `json:"pinned_count"`
+	ErrorCount  int          `json:"error_count"`
+	TotalBytes  int64        `json:"total_bytes"`
+	Pins        []OfflinePin `json:"pins"`
+	Stats       OfflineStats `json:"stats"`
+}
+
+// UnpinResult summarizes an offline unpin operation.
+type UnpinResult struct {
+	RemovedPins  int          `json:"removed_pins"`
+	RemovedFiles int          `json:"removed_files"`
+	Stats        OfflineStats `json:"stats"`
+}
+
+// OfflinePinStore manages pure-Go SQLite persistence for offline_pins.
+type OfflinePinStore struct {
+	db  *DB
+	now func() time.Time
+}
+
+// NewOfflinePinStore creates an OfflinePinStore backed by db.
+func NewOfflinePinStore(db *DB) *OfflinePinStore {
+	return &OfflinePinStore{
+		db:  db,
+		now: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// WithClock overrides the clock for deterministic tests.
+func (s *OfflinePinStore) WithClock(fn func() time.Time) *OfflinePinStore {
+	if fn != nil {
+		s.now = fn
+	}
+	return s
+}
+
+func normalizeOfflineScopeType(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case OfflineScopeTrack:
+		return OfflineScopeTrack, nil
+	case OfflineScopeAlbum:
+		return OfflineScopeAlbum, nil
+	case OfflineScopePlaylist:
+		return OfflineScopePlaylist, nil
+	case OfflineScopeLiked:
+		return OfflineScopeLiked, nil
+	default:
+		return "", fmt.Errorf("unsupported offline scope_type %q", raw)
+	}
+}
+
+func normalizeOfflineStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case OfflineStatusDownloading, OfflineStatusPinned, OfflineStatusError:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return OfflineStatusPending
+	}
+}
+
+// UpsertPin inserts or updates an offline pin keyed by (scope_type, scope_id, track_key).
+func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (OfflinePin, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return OfflinePin{}, errors.New("offline pin store is not initialized")
+	}
+
+	scopeType, err := normalizeOfflineScopeType(pin.ScopeType)
+	if err != nil {
+		return OfflinePin{}, err
+	}
+	pin.ScopeType = scopeType
+	pin.ScopeID = strings.TrimSpace(pin.ScopeID)
+	pin.RecordingMBID = strings.TrimSpace(pin.RecordingMBID)
+	pin.Title = strings.TrimSpace(pin.Title)
+	pin.Artist = strings.TrimSpace(pin.Artist)
+	pin.Album = strings.TrimSpace(pin.Album)
+	pin.GroupID = strings.TrimSpace(pin.GroupID)
+	pin.PiecesRoot = strings.TrimSpace(pin.PiecesRoot)
+	pin.LocalPath = strings.TrimSpace(pin.LocalPath)
+	pin.LastError = strings.TrimSpace(pin.LastError)
+	pin.Status = normalizeOfflineStatus(pin.Status)
+	pin.TrackKey = strings.TrimSpace(pin.TrackKey)
+	if pin.TrackKey == "" {
+		pin.TrackKey = CanonicalTrackKey(pin.RecordingMBID, pin.Artist, pin.Title)
+	}
+	if pin.TrackKey == "track:|" {
+		return OfflinePin{}, errors.New("offline pin requires track_key, recording_mbid, or title")
+	}
+	if pin.ScopeID == "" {
+		if scopeType == OfflineScopeLiked {
+			pin.ScopeID = OfflineScopeLiked
+		} else if scopeType == OfflineScopeTrack {
+			pin.ScopeID = pin.TrackKey
+		}
+	}
+	if pin.PinnedAt <= 0 && pin.Status == OfflineStatusPinned {
+		pin.PinnedAt = s.now().UTC().Unix()
+	}
+
+	var existingID string
+	err = s.db.SQL().QueryRowContext(ctx,
+		`SELECT pin_id FROM offline_pins WHERE scope_type = ? AND scope_id = ? AND track_key = ? LIMIT 1`,
+		pin.ScopeType, pin.ScopeID, pin.TrackKey,
+	).Scan(&existingID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return OfflinePin{}, fmt.Errorf("check existing offline pin: %w", err)
+	}
+	if existingID != "" {
+		pin.PinID = existingID
+	} else if strings.TrimSpace(pin.PinID) == "" {
+		pin.PinID = newUUID()
+	}
+
+	_, err = s.db.SQL().ExecContext(ctx,
+		`INSERT INTO offline_pins (
+			pin_id, scope_type, scope_id, track_key, recording_mbid,
+			title, artist, album, group_id, pieces_root,
+			local_path, size_bytes, status, last_error, pinned_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(scope_type, scope_id, track_key) DO UPDATE SET
+			recording_mbid = CASE WHEN excluded.recording_mbid != '' THEN excluded.recording_mbid ELSE offline_pins.recording_mbid END,
+			title          = CASE WHEN excluded.title != '' THEN excluded.title ELSE offline_pins.title END,
+			artist         = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE offline_pins.artist END,
+			album          = CASE WHEN excluded.album != '' THEN excluded.album ELSE offline_pins.album END,
+			group_id       = CASE WHEN excluded.group_id != '' THEN excluded.group_id ELSE offline_pins.group_id END,
+			pieces_root    = CASE WHEN excluded.pieces_root != '' THEN excluded.pieces_root ELSE offline_pins.pieces_root END,
+			local_path     = CASE WHEN excluded.local_path != '' THEN excluded.local_path ELSE offline_pins.local_path END,
+			size_bytes     = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE offline_pins.size_bytes END,
+			status         = excluded.status,
+			last_error     = excluded.last_error,
+			pinned_at      = CASE WHEN excluded.pinned_at > 0 THEN excluded.pinned_at ELSE offline_pins.pinned_at END`,
+		pin.PinID, pin.ScopeType, pin.ScopeID, pin.TrackKey, pin.RecordingMBID,
+		pin.Title, pin.Artist, pin.Album, pin.GroupID, pin.PiecesRoot,
+		pin.LocalPath, pin.SizeBytes, pin.Status, pin.LastError, pin.PinnedAt,
+	)
+	if err != nil {
+		return OfflinePin{}, fmt.Errorf("upsert offline pin: %w", err)
+	}
+	return pin, nil
+}
+
+// UpdatePinState updates status, local path, size, source metadata, and error for an existing pin_id.
+func (s *OfflinePinStore) UpdatePinState(
+	ctx context.Context,
+	pinID, status, localPath string,
+	sizeBytes int64,
+	groupID, piecesRoot, lastErr string,
+) error {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return errors.New("offline pin store is not initialized")
+	}
+	normStatus := normalizeOfflineStatus(status)
+	var pinnedAt int64
+	if normStatus == OfflineStatusPinned {
+		pinnedAt = s.now().UTC().Unix()
+	}
+	_, err := s.db.SQL().ExecContext(ctx,
+		`UPDATE offline_pins
+		 SET status = ?,
+		     local_path = CASE WHEN ? != '' THEN ? ELSE local_path END,
+		     size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END,
+		     group_id = CASE WHEN ? != '' THEN ? ELSE group_id END,
+		     pieces_root = CASE WHEN ? != '' THEN ? ELSE pieces_root END,
+		     last_error = ?,
+		     pinned_at = CASE WHEN ? > 0 THEN ? ELSE pinned_at END
+		 WHERE pin_id = ?`,
+		normStatus,
+		localPath, localPath,
+		sizeBytes, sizeBytes,
+		groupID, groupID,
+		piecesRoot, piecesRoot,
+		strings.TrimSpace(lastErr),
+		pinnedAt, pinnedAt,
+		strings.TrimSpace(pinID),
+	)
+	if err != nil {
+		return fmt.Errorf("update offline pin %q: %w", pinID, err)
+	}
+	return nil
+}
+
+// ListPins returns offline pins filtered by optional scope_type, scope_id, and status.
+func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, status string) ([]OfflinePin, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return nil, errors.New("offline pin store is not initialized")
+	}
+
+	var (
+		clauses []string
+		args    []any
+	)
+	if st := strings.ToLower(strings.TrimSpace(scopeType)); st != "" {
+		clauses = append(clauses, "scope_type = ?")
+		args = append(args, st)
+	}
+	if sid := strings.TrimSpace(scopeID); sid != "" {
+		clauses = append(clauses, "scope_id = ?")
+		args = append(args, sid)
+	}
+	if st := strings.ToLower(strings.TrimSpace(status)); st != "" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, st)
+	}
+
+	query := `SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
+	                 title, artist, album, group_id, pieces_root,
+	                 local_path, size_bytes, status, last_error, pinned_at
+	          FROM offline_pins`
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	query += " ORDER BY pinned_at DESC, rowid DESC"
+
+	rows, err := s.db.SQL().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list offline pins: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]OfflinePin, 0)
+	for rows.Next() {
+		var p OfflinePin
+		if err := rows.Scan(
+			&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
+			&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
+			&p.LocalPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan offline pin: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// IsScopePinned aggregates pin status for a single scope (album, playlist, liked, or track).
+func (s *OfflinePinStore) IsScopePinned(ctx context.Context, scopeType, scopeID string) (OfflineScopeSummary, error) {
+	ctx = defaultCtx(ctx)
+	st, err := normalizeOfflineScopeType(scopeType)
+	if err != nil {
+		return OfflineScopeSummary{}, err
+	}
+	sid := strings.TrimSpace(scopeID)
+	if sid == "" && st == OfflineScopeLiked {
+		sid = OfflineScopeLiked
+	}
+	summary := OfflineScopeSummary{
+		ScopeType: st,
+		ScopeID:   sid,
+	}
+
+	err = s.db.SQL().QueryRowContext(ctx,
+		`SELECT COUNT(1),
+		        COALESCE(SUM(CASE WHEN status = 'pinned' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN status = 'downloading' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN status = 'pinned' THEN size_bytes ELSE 0 END), 0)
+		 FROM offline_pins
+		 WHERE scope_type = ? AND scope_id = ?`,
+		st, sid,
+	).Scan(&summary.TotalCount, &summary.PinnedCount, &summary.DownloadingCount, &summary.ErrorCount, &summary.TotalBytes)
+	if err != nil {
+		return summary, fmt.Errorf("aggregate offline scope %s:%s: %w", st, sid, err)
+	}
+	summary.IsPinned = summary.PinnedCount > 0
+	return summary, nil
+}
+
+// PinnedLookupMaps returns all pinned track keys/MBIDs and pinned scope keys ("<scope_type>:<scope_id>").
+func (s *OfflinePinStore) PinnedLookupMaps(ctx context.Context) ([]string, []string, error) {
+	ctx = defaultCtx(ctx)
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT scope_type, scope_id, track_key, recording_mbid
+		 FROM offline_pins
+		 WHERE status = 'pinned' AND local_path != ''`,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query pinned lookup maps: %w", err)
+	}
+	defer rows.Close()
+
+	trackSet := make(map[string]struct{})
+	scopeSet := make(map[string]struct{})
+	for rows.Next() {
+		var st, sid, tk, mbid string
+		if err := rows.Scan(&st, &sid, &tk, &mbid); err != nil {
+			return nil, nil, err
+		}
+		if tk != "" {
+			trackSet[tk] = struct{}{}
+		}
+		if mbid != "" {
+			trackSet[mbid] = struct{}{}
+		}
+		if st != "" && sid != "" {
+			scopeSet[st+":"+sid] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	tracks := make([]string, 0, len(trackSet))
+	for k := range trackSet {
+		tracks = append(tracks, k)
+	}
+	sort.Strings(tracks)
+
+	scopes := make([]string, 0, len(scopeSet))
+	for k := range scopeSet {
+		scopes = append(scopes, k)
+	}
+	sort.Strings(scopes)
+	return tracks, scopes, nil
+}
+
+// Stats returns aggregate offline pin counts and deduplicated physical bytes.
+func (s *OfflinePinStore) Stats(ctx context.Context) (OfflineStats, error) {
+	ctx = defaultCtx(ctx)
+	var st OfflineStats
+	if err := s.db.SQL().QueryRowContext(ctx,
+		`SELECT COUNT(1),
+		        COALESCE(SUM(CASE WHEN status = 'pinned' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN status = 'downloading' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0)
+		 FROM offline_pins`,
+	).Scan(&st.TotalPins, &st.PinnedCount, &st.DownloadingCount, &st.PendingCount, &st.ErrorCount); err != nil {
+		return st, fmt.Errorf("query offline stats: %w", err)
+	}
+
+	if err := s.db.SQL().QueryRowContext(ctx,
+		`SELECT COUNT(1), COALESCE(SUM(max_size), 0)
+		 FROM (
+		     SELECT local_path, MAX(size_bytes) AS max_size
+		     FROM offline_pins
+		     WHERE status = 'pinned' AND local_path != ''
+		     GROUP BY local_path
+		 )`,
+	).Scan(&st.UniqueFiles, &st.TotalBytes); err != nil {
+		return st, fmt.Errorf("query offline unique bytes: %w", err)
+	}
+	return st, nil
+}
+
+// FindPinnedTrack looks up a pinned offline track by track_key, recording_mbid, or normalized (artist, title).
+func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordingMBID, artist, title string) (*OfflinePin, bool, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return nil, false, nil
+	}
+
+	tk := strings.TrimSpace(trackKey)
+	mbid := strings.TrimSpace(recordingMBID)
+	canon := CanonicalTrackKey(mbid, artist, title)
+	if tk == "" {
+		tk = canon
+	}
+	nameKey := CanonicalTrackKey("", artist, title)
+
+	var p OfflinePin
+	err := s.db.SQL().QueryRowContext(ctx,
+		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
+		        title, artist, album, group_id, pieces_root,
+		        local_path, size_bytes, status, last_error, pinned_at
+		 FROM offline_pins
+		 WHERE status = 'pinned' AND local_path != ''
+		   AND (
+		        track_key = ?
+		     OR (? != '' AND recording_mbid = ?)
+		     OR (? != 'track:|' AND track_key = ?)
+		     OR (? != 'track:|' AND ('track:' || LOWER(TRIM(artist)) || '|' || LOWER(TRIM(title))) = ?)
+		   )
+		 ORDER BY pinned_at DESC, rowid DESC
+		 LIMIT 1`,
+		tk, mbid, mbid, nameKey, nameKey, nameKey, nameKey,
+	).Scan(
+		&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
+		&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
+		&p.LocalPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("find pinned track: %w", err)
+	}
+	return &p, true, nil
+}
+
+// CountReferencesToLocalPath returns how many offline_pins rows still reference localPath.
+func (s *OfflinePinStore) CountReferencesToLocalPath(ctx context.Context, localPath string) (int, error) {
+	ctx = defaultCtx(ctx)
+	var count int
+	if err := s.db.SQL().QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM offline_pins WHERE local_path = ?`,
+		strings.TrimSpace(localPath),
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count local_path refs: %w", err)
+	}
+	return count, nil
+}
+
+// DeletePins deletes rows matching pinID (if set) or (scopeType, scopeID, optional trackKey)
+// and returns the removed row count and deduplicated local paths that were referenced.
+func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scopeID, trackKey string) (int, []string, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return 0, nil, errors.New("offline pin store is not initialized")
+	}
+
+	var (
+		clauses []string
+		args    []any
+	)
+	if id := strings.TrimSpace(pinID); id != "" {
+		clauses = append(clauses, "pin_id = ?")
+		args = append(args, id)
+	} else {
+		if st := strings.ToLower(strings.TrimSpace(scopeType)); st != "" {
+			normST, err := normalizeOfflineScopeType(st)
+			if err != nil {
+				return 0, nil, err
+			}
+			clauses = append(clauses, "scope_type = ?")
+			args = append(args, normST)
+		}
+		if sid := strings.TrimSpace(scopeID); sid != "" {
+			clauses = append(clauses, "scope_id = ?")
+			args = append(args, sid)
+		}
+		if tk := strings.TrimSpace(trackKey); tk != "" {
+			clauses = append(clauses, "(track_key = ? OR recording_mbid = ?)")
+			args = append(args, tk, tk)
+		}
+	}
+	if len(clauses) == 0 {
+		return 0, nil, errors.New("offline unpin requires pin_id, scope_type/scope_id, or track_key")
+	}
+	where := strings.Join(clauses, " AND ")
+
+	tx, err := s.db.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT local_path FROM offline_pins WHERE local_path != '' AND `+where, args...)
+	if err != nil {
+		return 0, nil, fmt.Errorf("query paths for unpin: %w", err)
+	}
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			_ = rows.Close()
+			return 0, nil, err
+		}
+		if strings.TrimSpace(p) != "" {
+			paths = append(paths, p)
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM offline_pins WHERE `+where, args...)
+	if err != nil {
+		return 0, nil, fmt.Errorf("delete offline pins: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return 0, nil, err
+	}
+	return int(affected), paths, nil
+}
+
+// OfflinePinManager coordinates pinning complete audio files into OfflineDir outside stream_cache TTL
+// and safely unpinning without ever touching user ShareMount source files.
+type OfflinePinManager struct {
+	mu         sync.Mutex
+	store      *OfflinePinStore
+	offlineDir string
+	resolver   OfflineSourceResolver
+	daemon     OfflineDaemonDownloader
+	httpClient *http.Client
+	emit       func(eventType string, payload any)
+	now        func() time.Time
+}
+
+// NewOfflinePinManager constructs an OfflinePinManager targeting offlineDir.
+func NewOfflinePinManager(
+	store *OfflinePinStore,
+	offlineDir string,
+	resolver OfflineSourceResolver,
+	daemon OfflineDaemonDownloader,
+	emit func(eventType string, payload any),
+) *OfflinePinManager {
+	return &OfflinePinManager{
+		store:      store,
+		offlineDir: filepath.Clean(strings.TrimSpace(offlineDir)),
+		resolver:   resolver,
+		daemon:     daemon,
+		httpClient: &http.Client{Timeout: 5 * time.Minute},
+		emit:       emit,
+		now:        func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// WithHTTPClient overrides the HTTP client (useful for tests).
+func (m *OfflinePinManager) WithHTTPClient(c *http.Client) *OfflinePinManager {
+	if c != nil {
+		m.httpClient = c
+	}
+	return m
+}
+
+// OfflineDir returns the managed offline storage directory path.
+func (m *OfflinePinManager) OfflineDir() string {
+	return m.offlineDir
+}
+
+// Store returns the underlying OfflinePinStore.
+func (m *OfflinePinManager) Store() *OfflinePinStore {
+	return m.store
+}
+
+// PinTracks pins one or more tracks for a scope into OfflineDir, emitting non-blocking offline.progress events.
+func (m *OfflinePinManager) PinTracks(ctx context.Context, scopeType, scopeID string, tracks []OfflineTrackSpec) (PinResult, error) {
+	ctx = defaultCtx(ctx)
+	if m == nil || m.store == nil {
+		return PinResult{}, errors.New("offline pin manager is not initialized")
+	}
+	if m.offlineDir == "" || m.offlineDir == "." {
+		return PinResult{}, errors.New("offline directory is not configured")
+	}
+	normScope, err := normalizeOfflineScopeType(scopeType)
+	if err != nil {
+		return PinResult{}, err
+	}
+	if len(tracks) == 0 {
+		return PinResult{}, errors.New("offline.pin requires at least one track")
+	}
+	if err := os.MkdirAll(m.offlineDir, 0o755); err != nil {
+		return PinResult{}, fmt.Errorf("create offline dir: %w", err)
+	}
+
+	sid := strings.TrimSpace(scopeID)
+	if sid == "" && normScope == OfflineScopeLiked {
+		sid = OfflineScopeLiked
+	}
+
+	result := PinResult{
+		ScopeType: normScope,
+		ScopeID:   sid,
+		Pins:      make([]OfflinePin, 0, len(tracks)),
+	}
+
+	totalTracks := len(tracks)
+	completedTracks := 0
+
+	for _, tr := range tracks {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+
+		tk := strings.TrimSpace(tr.TrackKey)
+		if tk == "" {
+			tk = CanonicalTrackKey(tr.RecordingMBID, tr.ArtistName, tr.Title)
+		}
+		itemScopeID := sid
+		if itemScopeID == "" && normScope == OfflineScopeTrack {
+			itemScopeID = tk
+		}
+
+		pin, err := m.store.UpsertPin(ctx, OfflinePin{
+			ScopeType:     normScope,
+			ScopeID:       itemScopeID,
+			TrackKey:      tk,
+			RecordingMBID: tr.RecordingMBID,
+			Title:         tr.Title,
+			Artist:        tr.ArtistName,
+			Album:         tr.AlbumTitle,
+			Status:        OfflineStatusPending,
+		})
+		if err != nil {
+			result.ErrorCount++
+			continue
+		}
+
+		m.emitProgress(OfflineProgressEvent{
+			ScopeType:       normScope,
+			ScopeID:         itemScopeID,
+			PinID:           pin.PinID,
+			TrackKey:        pin.TrackKey,
+			Title:           pin.Title,
+			Status:          OfflineStatusPending,
+			CompletedTracks: completedTracks,
+			TotalTracks:     totalTracks,
+		})
+
+		// Fast path: reuse an already-pinned physical copy inside OfflineDir if valid.
+		if existing, found, fErr := m.store.FindPinnedTrack(ctx, pin.TrackKey, pin.RecordingMBID, pin.Artist, pin.Title); fErr == nil && found && existing != nil {
+			if info, statErr := os.Stat(existing.LocalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && isPathWithinDir(m.offlineDir, existing.LocalPath) {
+				_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusPinned, existing.LocalPath, info.Size(), existing.GroupID, existing.PiecesRoot, "")
+				pin.Status = OfflineStatusPinned
+				pin.LocalPath = existing.LocalPath
+				pin.SizeBytes = info.Size()
+				pin.GroupID = existing.GroupID
+				pin.PiecesRoot = existing.PiecesRoot
+				pin.PinnedAt = m.now().UTC().Unix()
+				completedTracks++
+				result.PinnedCount++
+				result.TotalBytes += info.Size()
+				result.Pins = append(result.Pins, pin)
+				m.emitProgress(OfflineProgressEvent{
+					ScopeType:       normScope,
+					ScopeID:         itemScopeID,
+					PinID:           pin.PinID,
+					TrackKey:        pin.TrackKey,
+					Title:           pin.Title,
+					Status:          OfflineStatusPinned,
+					BytesDone:       info.Size(),
+					TotalBytes:      info.Size(),
+					CompletedTracks: completedTracks,
+					TotalTracks:     totalTracks,
+				})
+				continue
+			}
+		}
+
+		_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusDownloading, "", 0, "", "", "")
+		m.emitProgress(OfflineProgressEvent{
+			ScopeType:       normScope,
+			ScopeID:         itemScopeID,
+			PinID:           pin.PinID,
+			TrackKey:        pin.TrackKey,
+			Title:           pin.Title,
+			Status:          OfflineStatusDownloading,
+			CompletedTracks: completedTracks,
+			TotalTracks:     totalTracks,
+		})
+
+		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrack(ctx, pin, tr, completedTracks, totalTracks)
+		if matErr != nil {
+			_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusError, "", 0, groupID, piecesRoot, matErr.Error())
+			pin.Status = OfflineStatusError
+			pin.LastError = matErr.Error()
+			result.ErrorCount++
+			result.Pins = append(result.Pins, pin)
+			m.emitProgress(OfflineProgressEvent{
+				ScopeType:       normScope,
+				ScopeID:         itemScopeID,
+				PinID:           pin.PinID,
+				TrackKey:        pin.TrackKey,
+				Title:           pin.Title,
+				Status:          OfflineStatusError,
+				CompletedTracks: completedTracks,
+				TotalTracks:     totalTracks,
+				Error:           matErr.Error(),
+			})
+			continue
+		}
+
+		_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusPinned, localPath, sizeBytes, groupID, piecesRoot, "")
+		pin.Status = OfflineStatusPinned
+		pin.LocalPath = localPath
+		pin.SizeBytes = sizeBytes
+		pin.GroupID = groupID
+		pin.PiecesRoot = piecesRoot
+		pin.LastError = ""
+		pin.PinnedAt = m.now().UTC().Unix()
+		completedTracks++
+		result.PinnedCount++
+		result.TotalBytes += sizeBytes
+		result.Pins = append(result.Pins, pin)
+		m.emitProgress(OfflineProgressEvent{
+			ScopeType:       normScope,
+			ScopeID:         itemScopeID,
+			PinID:           pin.PinID,
+			TrackKey:        pin.TrackKey,
+			Title:           pin.Title,
+			Status:          OfflineStatusPinned,
+			BytesDone:       sizeBytes,
+			TotalBytes:      sizeBytes,
+			CompletedTracks: completedTracks,
+			TotalTracks:     totalTracks,
+		})
+	}
+
+	if stats, sErr := m.store.Stats(ctx); sErr == nil {
+		result.Stats = stats
+	}
+	return result, nil
+}
+
+// Unpin removes matching offline pin records and safely removes unreferenced managed files
+// strictly inside OfflineDir, never touching external user ShareMount files.
+func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID, trackKey string) (UnpinResult, error) {
+	ctx = defaultCtx(ctx)
+	if m == nil || m.store == nil {
+		return UnpinResult{}, errors.New("offline pin manager is not initialized")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	removedPins, candidatePaths, err := m.store.DeletePins(ctx, pinID, scopeType, scopeID, trackKey)
+	if err != nil {
+		return UnpinResult{}, err
+	}
+
+	removedFiles := 0
+	for _, p := range candidatePaths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		refs, refErr := m.store.CountReferencesToLocalPath(ctx, p)
+		if refErr != nil || refs > 0 {
+			continue
+		}
+		if !isPathWithinDir(m.offlineDir, p) {
+			// Safety invariant: NEVER delete files outside the managed offline directory.
+			continue
+		}
+		if rmErr := os.Remove(p); rmErr == nil {
+			removedFiles++
+		}
+	}
+
+	stats, _ := m.store.Stats(ctx)
+	return UnpinResult{
+		RemovedPins:  removedPins,
+		RemovedFiles: removedFiles,
+		Stats:        stats,
+	}, nil
+}
+
+func (m *OfflinePinManager) materializeTrack(
+	ctx context.Context,
+	pin OfflinePin,
+	spec OfflineTrackSpec,
+	completedTracks, totalTracks int,
+) (localPath string, sizeBytes int64, groupID string, piecesRoot string, err error) {
+	if m.resolver == nil {
+		return "", 0, "", "", errors.New("no offline source resolver configured")
+	}
+	src, err := m.resolver.ResolveOfflineSource(ctx, spec)
+	if err != nil {
+		return "", 0, "", "", fmt.Errorf("resolve source: %w", err)
+	}
+	if src == nil {
+		return "", 0, "", "", errors.New("no Tier 1-3 stream source available for offline download")
+	}
+
+	groupID = src.GroupID
+	piecesRoot = src.PiecesRoot
+
+	ext := inferAudioExt(src.FileName, src.StreamURL)
+	destPath := filepath.Join(m.offlineDir, offlineSafeFilename(pin.TrackKey)+ext)
+
+	streamURL := strings.TrimSpace(src.StreamURL)
+	if strings.HasPrefix(strings.ToLower(streamURL), "file://") {
+		parsed, pErr := url.Parse(streamURL)
+		if pErr != nil {
+			return "", 0, groupID, piecesRoot, fmt.Errorf("parse file url: %w", pErr)
+		}
+		srcPath := parsed.Path
+		written, copyErr := copyFileAtomic(srcPath, destPath)
+		if copyErr != nil {
+			return "", 0, groupID, piecesRoot, copyErr
+		}
+		return destPath, written, groupID, piecesRoot, nil
+	}
+
+	if strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://") {
+		written, dlErr := m.downloadHTTPToFile(ctx, streamURL, destPath, pin, int64(src.SizeBytes), completedTracks, totalTracks)
+		if dlErr != nil {
+			return "", 0, groupID, piecesRoot, dlErr
+		}
+		return destPath, written, groupID, piecesRoot, nil
+	}
+
+	if streamURL != "" {
+		// Treat bare existing filesystem path as a local copy source (never move user file).
+		if info, stErr := os.Stat(streamURL); stErr == nil && !info.IsDir() {
+			written, copyErr := copyFileAtomic(streamURL, destPath)
+			if copyErr != nil {
+				return "", 0, groupID, piecesRoot, copyErr
+			}
+			return destPath, written, groupID, piecesRoot, nil
+		}
+	}
+
+	// Fallback: invoke peerpolisd's existing DownloadContent RPC if group_id & info_hash_v2_hex are known.
+	if src.GroupID != "" && src.InfoHashV2Hex != "" && m.daemon != nil && m.daemon.IsConnected() {
+		stagingDir := filepath.Join(m.offlineDir, ".staging", sanitizeFilename(pin.PinID))
+		if mkErr := os.MkdirAll(stagingDir, 0o755); mkErr != nil {
+			return "", 0, groupID, piecesRoot, fmt.Errorf("create staging dir: %w", mkErr)
+		}
+		defer func() { _ = os.RemoveAll(stagingDir) }()
+
+		if _, dlErr := m.daemon.DownloadContent(ctx, &pbv1.DownloadContentRequest{
+			GroupId:       src.GroupID,
+			InfoHashV2Hex: src.InfoHashV2Hex,
+			DestDir:       stagingDir,
+			Wait:          true,
+		}); dlErr != nil {
+			return "", 0, groupID, piecesRoot, fmt.Errorf("daemon DownloadContent: %w", dlErr)
+		}
+
+		matchedFile := findBestStagedAudioFile(stagingDir, src.FileName, spec.Title)
+		if matchedFile == "" {
+			return "", 0, groupID, piecesRoot, errors.New("downloaded content contained no matching audio file")
+		}
+		finalExt := inferAudioExt(matchedFile, "")
+		destPath = filepath.Join(m.offlineDir, offlineSafeFilename(pin.TrackKey)+finalExt)
+		written, copyErr := copyFileAtomic(matchedFile, destPath)
+		if copyErr != nil {
+			return "", 0, groupID, piecesRoot, copyErr
+		}
+		return destPath, written, groupID, piecesRoot, nil
+	}
+
+	return "", 0, groupID, piecesRoot, errors.New("resolved source had no downloadable stream_url or daemon content hash")
+}
+
+func (m *OfflinePinManager) downloadHTTPToFile(
+	ctx context.Context,
+	rawURL, destPath string,
+	pin OfflinePin,
+	expectedBytes int64,
+	completedTracks, totalTracks int,
+) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, fmt.Errorf("create download request: %w", err)
+	}
+	client := m.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("download offline stream: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("download offline stream returned HTTP %d", resp.StatusCode)
+	}
+
+	totalBytes := expectedBytes
+	if resp.ContentLength > 0 {
+		totalBytes = resp.ContentLength
+	}
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(destPath), "offline-*.tmp")
+	if err != nil {
+		return 0, fmt.Errorf("create temp offline file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	buf := make([]byte, 64*1024)
+	var written int64
+	lastEmit := time.Now()
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			wn, writeErr := tmpFile.Write(buf[:n])
+			written += int64(wn)
+			if writeErr != nil {
+				cleanup()
+				return 0, fmt.Errorf("write offline file: %w", writeErr)
+			}
+			if time.Since(lastEmit) >= 250*time.Millisecond {
+				lastEmit = time.Now()
+				m.emitProgress(OfflineProgressEvent{
+					ScopeType:       pin.ScopeType,
+					ScopeID:         pin.ScopeID,
+					PinID:           pin.PinID,
+					TrackKey:        pin.TrackKey,
+					Title:           pin.Title,
+					Status:          OfflineStatusDownloading,
+					BytesDone:       written,
+					TotalBytes:      totalBytes,
+					CompletedTracks: completedTracks,
+					TotalTracks:     totalTracks,
+				})
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			cleanup()
+			return 0, fmt.Errorf("read offline stream: %w", readErr)
+		}
+	}
+	if written == 0 {
+		cleanup()
+		return 0, errors.New("downloaded offline audio file was empty")
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("close temp offline file: %w", err)
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("finalize offline file: %w", err)
+	}
+	return written, nil
+}
+
+func (m *OfflinePinManager) emitProgress(ev OfflineProgressEvent) {
+	if m.emit == nil {
+		return
+	}
+	// Non-blocking best-effort delivery.
+	m.emit("offline.progress", ev)
+}
+
+func copyFileAtomic(srcPath, destPath string) (int64, error) {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return 0, fmt.Errorf("open source file: %w", err)
+	}
+	defer in.Close()
+
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return 0, fmt.Errorf("create destination dir: %w", err)
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(destPath), "offline-*.tmp")
+	if err != nil {
+		return 0, fmt.Errorf("create temp copy file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+
+	written, err := io.Copy(tmpFile, in)
+	if err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("copy offline audio: %w", err)
+	}
+	if written == 0 {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return 0, errors.New("source audio file was empty")
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("close copied offline audio: %w", err)
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("rename copied offline audio: %w", err)
+	}
+	return written, nil
+}
+
+func offlineSafeFilename(trackKey string) string {
+	sum := sha256.Sum256([]byte(trackKey))
+	prefix := sanitizeFilename(trackKey)
+	if len(prefix) > 32 {
+		prefix = prefix[:32]
+	}
+	return fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(sum[:8]))
+}
+
+func inferAudioExt(fileName, streamURL string) string {
+	for _, candidate := range []string{fileName, streamURL} {
+		ext := strings.ToLower(filepath.Ext(strings.TrimSpace(candidate)))
+		switch ext {
+		case ".flac", ".opus", ".ogg", ".mp3", ".m4a", ".aac", ".wav":
+			return ext
+		}
+	}
+	return ".audio"
+}
+
+func findBestStagedAudioFile(dir, wantFileName, wantTitle string) string {
+	var best string
+	wantBase := strings.ToLower(strings.TrimSpace(filepath.Base(wantFileName)))
+	wantTitleLow := strings.ToLower(strings.TrimSpace(wantTitle))
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		switch ext {
+		case ".flac", ".opus", ".ogg", ".mp3", ".m4a", ".aac", ".wav":
+		default:
+			return nil
+		}
+		if best == "" {
+			best = path
+		}
+		lowName := strings.ToLower(d.Name())
+		if wantBase != "" && lowName == wantBase {
+			best = path
+			return filepath.SkipAll
+		}
+		if wantTitleLow != "" && strings.Contains(lowName, wantTitleLow) {
+			best = path
+		}
+		return nil
+	})
+	return best
+}
+
+// isPathWithinDir verifies targetPath strictly resides inside baseDir (after resolving symlinks on existing paths).
+func isPathWithinDir(baseDir, targetPath string) bool {
+	if strings.TrimSpace(baseDir) == "" || strings.TrimSpace(targetPath) == "" {
+		return false
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false
+	}
+	if realBase, err := filepath.EvalSymlinks(absBase); err == nil {
+		absBase = realBase
+	}
+	if realTarget, err := filepath.EvalSymlinks(absTarget); err == nil {
+		absTarget = realTarget
+	} else if realParent, pErr := filepath.EvalSymlinks(filepath.Dir(absTarget)); pErr == nil {
+		absTarget = filepath.Join(realParent, filepath.Base(absTarget))
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}

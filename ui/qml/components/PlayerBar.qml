@@ -10,6 +10,7 @@ Rectangle {
     property bool rightDrawerOpen: false
     property string activeDrawerTab: "Queue"
     property var likedKeys: ({})
+    property bool offlineModeActive: false
 
     signal openArtist(string mbid)
     signal openAlbum(string mbid)
@@ -513,6 +514,69 @@ Rectangle {
             spacing: Theme.spaceXs
 
             Item { Layout.fillWidth: true }
+
+            // Subtle Auto-Radio badge (with quick stop button)
+            Rectangle {
+                visible: playerBar.hasCtrl && audioController.radioActive
+                implicitHeight: 22
+                implicitWidth: radioBadgeRow.implicitWidth + 12
+                radius: Theme.radiusPill
+                color: Theme.tintColor(Theme.accent, 0.22)
+                border.color: Theme.accent
+                border.width: 1
+
+                RowLayout {
+                    id: radioBadgeRow
+                    anchors.centerIn: parent
+                    spacing: 4
+
+                    Label {
+                        text: "◉ " + (playerBar.hasCtrl && audioController.radioSeedLabel.length > 0
+                            ? audioController.radioSeedLabel
+                            : qsTr("Radio"))
+                        color: Theme.textPrimary
+                        font.pixelSize: 10
+                        font.bold: true
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: 110
+                    }
+
+                    Label {
+                        text: "×"
+                        color: Theme.textSecondary
+                        font.pixelSize: 11
+                        font.bold: true
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (playerBar.hasCtrl) audioController.stopRadio()
+                        }
+                    }
+                }
+            }
+
+            // Subtle Offline indicator pill when offline mode active or playing a pinned track
+            Rectangle {
+                visible: playerBar.offlineModeActive || (playerBar.hasCtrl && audioController.streamSourceLabel === "Offline Pinned")
+                implicitHeight: 22
+                implicitWidth: offlinePillLbl.implicitWidth + 12
+                radius: Theme.radiusPill
+                color: Theme.tintColor(Theme.statusWarning, 0.20)
+                border.color: Theme.statusWarning
+                border.width: 1
+
+                Label {
+                    id: offlinePillLbl
+                    anchors.centerIn: parent
+                    text: (playerBar.hasCtrl && audioController.streamSourceLabel === "Offline Pinned")
+                        ? qsTr("Offline Pin")
+                        : qsTr("Offline")
+                    color: Theme.textPrimary
+                    font.pixelSize: 10
+                    font.bold: true
+                }
+            }
 
             // Active Source / Codec Pill (opens Sources & Swarm Telemetry drawer)
             Button {

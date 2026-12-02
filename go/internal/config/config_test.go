@@ -40,11 +40,15 @@ func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 	if paths.DataDir != wantDataDir || paths.PluginsDir != wantPluginsDir {
 		t.Fatalf("DataDir=%q PluginsDir=%q, want %q / %q", paths.DataDir, paths.PluginsDir, wantDataDir, wantPluginsDir)
 	}
+	wantOfflineDir := filepath.Join(wantDataDir, "offline")
+	if paths.OfflineDir != wantOfflineDir {
+		t.Fatalf("OfflineDir = %q, want %q", paths.OfflineDir, wantOfflineDir)
+	}
 
 	if err := paths.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs failed: %v", err)
 	}
-	for _, dir := range []string{paths.ConfigDir, paths.CacheDir, paths.ArtworkDir, paths.PluginsDir} {
+	for _, dir := range []string{paths.ConfigDir, paths.CacheDir, paths.ArtworkDir, paths.PluginsDir, paths.OfflineDir} {
 		info, statErr := os.Stat(dir)
 		if statErr != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist", dir)
@@ -222,5 +226,82 @@ func TestEnvDaemonGRPCAddr(t *testing.T) {
 	t.Setenv("PEERPOLIS_GRPC_ADDR", "  unix:///tmp/pp-node-a/peerpolis.sock  ")
 	if got := EnvDaemonGRPCAddr(); got != "unix:///tmp/pp-node-a/peerpolis.sock" {
 		t.Fatalf("EnvDaemonGRPCAddr() primary = %q, want unix:///tmp/pp-node-a/peerpolis.sock", got)
+	}
+}
+
+func TestM7SettingsRedactionAndNetworkPolicy(t *testing.T) {
+	t.Parallel()
+
+	settingsPath := filepath.Join(t.TempDir(), "settings-m7.json")
+	store, err := NewSettingsStore(settingsPath)
+	if err != nil {
+		t.Fatalf("NewSettingsStore failed: %v", err)
+	}
+
+	def := store.Get()
+	if def.Network.WiFiQualityProfile != "lossless" || def.Network.MeteredQualityProfile != "balanced" ||
+		!def.Network.WiFiOnlyTier0Sync || !def.Network.WiFiOnlyProactiveSeeding ||
+		def.Network.ChargingOnlySync || def.Network.OfflineModeForced {
+		t.Fatalf("unexpected M7 network defaults: %+v", def.Network)
+	}
+
+	next := def
+	next.Network.WiFiQualityProfile = "FASTEST"
+	next.Network.MeteredQualityProfile = "BALANCED"
+	next.Network.ChargingOnlySync = true
+	next.Network.OfflineModeForced = false
+	next.AcoustID.APIKey = "  acoust-secret  "
+	next.AcoustID.FpcalcPath = "  /usr/bin/fpcalc  "
+	next.Scrobble.ListenBrainzEnabled = true
+	next.Scrobble.ListenBrainzToken = "  lb-token-xyz  "
+	next.Scrobble.LastFMEnabled = true
+	next.Scrobble.LastFMAPIKey = " lfm-key "
+	next.Scrobble.LastFMAPISecret = " lfm-sec "
+	next.Scrobble.LastFMSessionKey = " lfm-sk "
+
+	updated, err := store.Update(next)
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if updated.Network.WiFiQualityProfile != "fastest" || updated.AcoustID.APIKey != "acoust-secret" ||
+		updated.AcoustID.FpcalcPath != "/usr/bin/fpcalc" || updated.Scrobble.ListenBrainzToken != "lb-token-xyz" ||
+		updated.Scrobble.LastFMSessionKey != "lfm-sk" {
+		t.Fatalf("unexpected normalized M7 settings: %+v", updated)
+	}
+
+	redacted := updated.RedactedForLog()
+	if redacted.AcoustID.APIKey != "[REDACTED]" ||
+		redacted.Scrobble.ListenBrainzToken != "[REDACTED]" ||
+		redacted.Scrobble.LastFMAPIKey != "[REDACTED]" ||
+		redacted.Scrobble.LastFMAPISecret != "[REDACTED]" ||
+		redacted.Scrobble.LastFMSessionKey != "[REDACTED]" {
+		t.Fatalf("expected secrets redacted: %+v", redacted)
+	}
+
+	// Policy evaluation tests
+	netCfg := DefaultSettings().Network
+	wifiDec := EvaluateNetworkPolicy(NetworkState{ConnectionType: ConnWiFi, IsCharging: true}, netCfg, "lossless")
+	if wifiDec.EffectiveOffline || wifiDec.EffectiveQualityProfile != "lossless" || !wifiDec.Tier0SyncAllowed || !wifiDec.ProactiveSeedingAllowed {
+		t.Fatalf("unexpected Wi-Fi decision: %+v", wifiDec)
+	}
+
+	meteredDec := EvaluateNetworkPolicy(NetworkState{ConnectionType: ConnMetered, IsCharging: true}, netCfg, "lossless")
+	if meteredDec.EffectiveOffline || meteredDec.EffectiveQualityProfile != "balanced" ||
+		meteredDec.Tier0SyncAllowed || meteredDec.Tier0SyncDeferReason != DeferReasonMetered ||
+		meteredDec.ProactiveSeedingAllowed || meteredDec.ProactiveSeedingReason != DeferReasonMetered {
+		t.Fatalf("unexpected metered decision: %+v", meteredDec)
+	}
+
+	netCfg.ChargingOnlySync = true
+	notChargingDec := EvaluateNetworkPolicy(NetworkState{ConnectionType: ConnWiFi, IsCharging: false}, netCfg, "lossless")
+	if notChargingDec.Tier0SyncAllowed || notChargingDec.Tier0SyncDeferReason != DeferReasonNotCharging ||
+		notChargingDec.ProactiveSeedingAllowed || notChargingDec.ProactiveSeedingReason != DeferReasonNotCharging {
+		t.Fatalf("unexpected not-charging decision: %+v", notChargingDec)
+	}
+
+	netCfg.OfflineModeForced = true
+	offlineDec := EvaluateNetworkPolicy(NetworkState{ConnectionType: ConnWiFi, IsCharging: true}, netCfg, "lossless")
+	if !offlineDec.EffectiveOffline || offlineDec.Tier0SyncAllowed || offlineDec.Tier0SyncDeferReason != DeferReasonOffline {
+		t.Fatalf("unexpected forced offline decision: %+v", offlineDec)
 	}
 }

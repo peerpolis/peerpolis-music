@@ -101,6 +101,10 @@ class AudioController : public QObject {
     Q_PROPERTY(bool hasLyrics READ hasLyrics NOTIFY lyricsChanged)
     Q_PROPERTY(int activeLyricIndex READ activeLyricIndex NOTIFY activeLyricIndexChanged)
 
+    // UI Milestone 7: Auto-Radio Queue Mode
+    Q_PROPERTY(bool radioActive READ radioActive NOTIFY radioStateChanged)
+    Q_PROPERTY(QString radioSeedLabel READ radioSeedLabel NOTIFY radioStateChanged)
+
 public:
     explicit AudioController(QObject* parent = nullptr);
     explicit AudioController(std::unique_ptr<AudioBackend> customBackend, QObject* parent = nullptr);
@@ -186,6 +190,9 @@ public:
     bool hasLyrics() const { return !m_syncedLines.isEmpty() || !m_plainLyrics.isEmpty() || m_isInstrumental; }
     int activeLyricIndex() const { return m_activeLyricIndex; }
 
+    bool radioActive() const { return m_radioActive; }
+    QString radioSeedLabel() const { return m_radioSeedLabel; }
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
@@ -238,10 +245,16 @@ public:
     Q_INVOKABLE void searchExternalSources();
     Q_INVOKABLE void selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack = QVariantMap());
 
+    // UI Milestone 7: Auto-Radio queue controls
+    Q_INVOKABLE void startRadioQueue(const QVariantMap& seed, const QString& seedLabel, const QVariantList& initialTracks, const QString& sessionId = QString());
+    Q_INVOKABLE void appendRadioTracks(const QVariantList& moreTracks);
+    Q_INVOKABLE void stopRadio();
+
     // Gapless preload & deterministic offline test hooks.
     Q_INVOKABLE void applyPreloadedStream(quint64 token, const QVariantMap& candidate);
     Q_INVOKABLE void setSimulatedPositionMs(qint64 positionMs);
     Q_INVOKABLE void setSimulatedDurationMs(qint64 durationMs);
+    Q_INVOKABLE void advanceSimulatedPlaybackMs(qint64 deltaMs);
 
     quint64 currentPreloadToken() const { return m_preloadToken; }
 
@@ -279,6 +292,9 @@ signals:
     void lyricsRequested(const QVariantMap& track);
     void recordPlayRequested(const QVariantMap& track, const QString& groupId, const QString& visibility);
     void externalFallbackRequested(const QVariantMap& track);
+    void scrobbleThresholdReached(const QVariantMap& track, qint64 playedMs, qint64 listenedAtUnix);
+    void radioStateChanged();
+    void radioRefillNeeded(const QVariantMap& seed, const QStringList& recentTrackKeys);
 
 private:
     enum class PreloadState {
@@ -306,12 +322,20 @@ private:
     void applyPlaybackSettingsMap(const QVariantMap& pb);
 
     void activateTrack(const QVariantMap& track);
+    void startContextTracks(const QVariantList& tracks, int startIndex, bool enableShuffle);
     void advanceNext(bool autoAdvance);
     QVariantMap peekNextTrack() const;
     bool canAutoAdvance() const;
     void maybeTriggerGaplessPreload(qint64 posMs);
     void invalidatePreload();
     void onBackendGaplessTransitioned(const QUrl& newUrl);
+
+    void resetScrobbleTracker();
+    void updateScrobbleProgress(qint64 posMs);
+    void checkScrobbleThreshold();
+    void sendScrobbleNowPlaying();
+    void maybeRequestRadioRefill();
+    QStringList collectRecentRadioTrackKeys() const;
 
     void updateCrossfadeForPosition(qint64 posMs);
     void startCrossfadeFadeIn(qint64 fadeDurationMs);
@@ -328,7 +352,7 @@ private:
     void applyResolvedDeviceEq(const QVariantMap& resolved);
 
     void rebuildPlayOrder(int anchorContextIndex);
-    void syncQueueModels();
+    void syncQueueModels(bool checkRadioRefill = true);
     void refreshAudioDevices();
     void updateActiveLyricForPosition(qint64 posMs);
     void setErrorString(const QString& err);
@@ -450,4 +474,18 @@ private:
     QString m_pendingSettingsReqId;
     QString m_pendingResolveEqReqId;
     QString m_pendingReplayGainReqId;
+
+    // UI Milestone 7: Scrub-proof scrobble accumulator & Auto-Radio state
+    qint64 m_scrobbleAccumulatedMs{0};
+    qint64 m_scrobbleLastPosMs{0};
+    bool m_scrobbleTrackingActive{false};
+    bool m_scrobbleFiredForCurrentTrack{false};
+    qint64 m_scrobbleStartedAtUnix{0};
+
+    bool m_radioActive{false};
+    QString m_radioSeedLabel;
+    QString m_radioSessionId;
+    QVariantMap m_radioSeed;
+    bool m_radioRefillInFlight{false};
+    QString m_pendingRadioRefillReqId;
 };

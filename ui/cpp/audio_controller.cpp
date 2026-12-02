@@ -6,8 +6,10 @@
 #include "mpv_backend.h"
 #endif
 
+#include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 #include <algorithm>
 #include <cmath>
@@ -123,6 +125,15 @@ void AudioController::bindBackendSignals() {
     connect(m_backend.get(), &AudioBackend::playbackStateChanged, this, [this](const QString& next) {
         if (m_playbackState != next) {
             m_playbackState = next;
+            if (m_playbackState == QStringLiteral("playing")) {
+                m_scrobbleTrackingActive = true;
+                m_scrobbleLastPosMs = m_positionMs;
+                if (m_scrobbleStartedAtUnix <= 0) {
+                    m_scrobbleStartedAtUnix = QDateTime::currentSecsSinceEpoch();
+                }
+            } else {
+                m_scrobbleTrackingActive = false;
+            }
             emit playbackStateChanged();
         }
     });
@@ -137,6 +148,7 @@ void AudioController::bindBackendSignals() {
             emit positionMsChanged();
             updateActiveLyricForPosition(pos);
         }
+        updateScrobbleProgress(pos);
         maybeTriggerGaplessPreload(pos);
         updateCrossfadeForPosition(pos);
     });
@@ -350,6 +362,7 @@ void AudioController::togglePlayPause() {
 void AudioController::stop() {
     cancelCrossfade();
     invalidatePreload();
+    resetScrobbleTracker();
     m_pendingResolveReqId.clear();
     m_pendingOpenCandidateReqId.clear();
     m_pendingLyricsReqId.clear();
@@ -371,6 +384,8 @@ void AudioController::seekToMs(qint64 posMs) {
     if (dur > 0) {
         clamped = std::min(clamped, dur);
     }
+    // Re-anchor scrobble tracker so seeking forward never adds unplayed time.
+    m_scrobbleLastPosMs = clamped;
     if (m_backend) {
         m_backend->seekToMs(clamped);
     }
@@ -629,6 +644,11 @@ void AudioController::playTrack(const QVariantMap& track) {
 }
 
 void AudioController::playTrackList(const QVariantList& tracks, int startIndex, bool enableShuffle) {
+    stopRadio();
+    startContextTracks(tracks, startIndex, enableShuffle);
+}
+
+void AudioController::startContextTracks(const QVariantList& tracks, int startIndex, bool enableShuffle) {
     cancelCrossfade();
     invalidatePreload();
 
@@ -664,6 +684,58 @@ void AudioController::playTrackList(const QVariantList& tracks, int startIndex, 
 
     syncQueueModels();
     activateTrack(m_contextTracks.at(m_playOrder.at(m_orderCursor)));
+}
+
+void AudioController::startRadioQueue(const QVariantMap& seed, const QString& seedLabel, const QVariantList& initialTracks, const QString& sessionId) {
+    if (initialTracks.isEmpty()) {
+        return;
+    }
+    m_radioActive = true;
+    m_radioSeed = seed;
+    m_radioSeedLabel = seedLabel.trimmed().isEmpty() ? QStringLiteral("Auto-Radio") : seedLabel.trimmed();
+    m_radioSessionId = sessionId.trimmed();
+    m_radioRefillInFlight = false;
+    m_pendingRadioRefillReqId.clear();
+    emit radioStateChanged();
+
+    startContextTracks(initialTracks, 0, false);
+}
+
+void AudioController::appendRadioTracks(const QVariantList& moreTracks) {
+    m_radioRefillInFlight = false;
+    if (moreTracks.isEmpty()) {
+        return;
+    }
+    int appended = 0;
+    for (const QVariant& v : moreTracks) {
+        if (!v.canConvert<QVariantMap>()) {
+            continue;
+        }
+        const QVariantMap m = sanitizeTrackMap(v.toMap());
+        if (m.isEmpty()) {
+            continue;
+        }
+        const int nextIdx = static_cast<int>(m_contextTracks.size());
+        m_contextTracks.append(m);
+        m_playOrder.append(nextIdx);
+        ++appended;
+    }
+    if (appended > 0) {
+        invalidatePreload();
+        syncQueueModels(false);
+    }
+}
+
+void AudioController::stopRadio() {
+    m_radioRefillInFlight = false;
+    m_pendingRadioRefillReqId.clear();
+    if (m_radioActive || !m_radioSeedLabel.isEmpty() || !m_radioSessionId.isEmpty() || !m_radioSeed.isEmpty()) {
+        m_radioActive = false;
+        m_radioSeedLabel.clear();
+        m_radioSessionId.clear();
+        m_radioSeed.clear();
+        emit radioStateChanged();
+    }
 }
 
 void AudioController::playNext(const QVariantMap& track) {
@@ -936,6 +1008,7 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     }
 
     recordCurrentPlayHistory();
+    sendScrobbleNowPlaying();
 }
 
 void AudioController::applyResolveError(const QString& errorMessage) {
@@ -1032,6 +1105,7 @@ void AudioController::selectStreamCandidate(const QVariantMap& candidate, const 
     if (!effectiveTrack.isEmpty() && !tracksMatch(effectiveTrack, m_currentTrack)) {
         cancelCrossfade();
         invalidatePreload();
+        resetScrobbleTracker();
         if (m_backend) {
             m_backend->stop();
         }
@@ -1084,6 +1158,7 @@ void AudioController::setSimulatedPositionMs(qint64 posMs) {
         emit positionMsChanged();
     }
     updateActiveLyricForPosition(clamped);
+    updateScrobbleProgress(clamped);
     maybeTriggerGaplessPreload(clamped);
     updateCrossfadeForPosition(clamped);
 }
@@ -1096,8 +1171,35 @@ void AudioController::setSimulatedDurationMs(qint64 durMs) {
     }
 }
 
+void AudioController::advanceSimulatedPlaybackMs(qint64 deltaMs) {
+    if (deltaMs <= 0 || !hasCurrentTrack()) {
+        return;
+    }
+    const qint64 dur = durationMs();
+    qint64 nextPos = m_positionMs + deltaMs;
+    if (dur > 0) {
+        nextPos = std::min(nextPos, dur);
+    }
+    if (m_positionMs != nextPos) {
+        m_positionMs = nextPos;
+        emit positionMsChanged();
+    }
+    m_scrobbleLastPosMs = nextPos;
+    if (!m_scrobbleFiredForCurrentTrack) {
+        if (m_scrobbleStartedAtUnix <= 0) {
+            m_scrobbleStartedAtUnix = QDateTime::currentSecsSinceEpoch();
+        }
+        m_scrobbleAccumulatedMs += deltaMs;
+        checkScrobbleThreshold();
+    }
+    updateActiveLyricForPosition(nextPos);
+    maybeTriggerGaplessPreload(nextPos);
+    updateCrossfadeForPosition(nextPos);
+}
+
 void AudioController::activateTrack(const QVariantMap& track) {
     invalidatePreload();
+    resetScrobbleTracker();
     if (m_backend) {
         m_backend->stop();
     }
@@ -1280,6 +1382,7 @@ void AudioController::onBackendGaplessTransitioned(const QUrl& newUrl) {
 
     m_playerDurationMs = 0;
     m_positionMs = 0;
+    resetScrobbleTracker();
     m_currentTrack = sanitizeTrackMap(committedTrack);
     m_inspectedTrack = m_currentTrack;
     setErrorString(QString());
@@ -1294,6 +1397,11 @@ void AudioController::onBackendGaplessTransitioned(const QUrl& newUrl) {
     clearLyrics();
     requestLyricsForTrack(m_currentTrack);
     recordCurrentPlayHistory();
+    sendScrobbleNowPlaying();
+    if (playing()) {
+        m_scrobbleTrackingActive = true;
+        m_scrobbleLastPosMs = 0;
+    }
 }
 
 void AudioController::updateCrossfadeForPosition(qint64 posMs) {
@@ -1573,6 +1681,7 @@ void AudioController::advanceNext(bool autoAdvance) {
     const bool enableFadeIn = autoAdvance && m_crossfadeSec > 0.0 && supportsCrossfade();
 
     if (autoAdvance && m_repeatMode == QStringLiteral("one") && hasCurrentTrack()) {
+        resetScrobbleTracker();
         if (enableFadeIn) {
             const qint64 dur = durationMs();
             const qint64 reqMs = static_cast<qint64>(std::llround(m_crossfadeSec * 1000.0));
@@ -1583,9 +1692,14 @@ void AudioController::advanceNext(bool autoAdvance) {
             m_backend->play();
         }
         m_positionMs = 0;
+        if (playing()) {
+            m_scrobbleTrackingActive = true;
+            m_scrobbleLastPosMs = 0;
+        }
         emit positionMsChanged();
         emit seeked(0);
         updateActiveLyricForPosition(0);
+        sendScrobbleNowPlaying();
         return;
     }
 
@@ -1626,6 +1740,7 @@ void AudioController::advanceNext(bool autoAdvance) {
 
     if (reusePreloaded) {
         invalidatePreload();
+        resetScrobbleTracker();
         if (m_backend) {
             m_backend->stop();
         }
@@ -1679,7 +1794,7 @@ void AudioController::rebuildPlayOrder(int anchorContextIndex) {
     }
 }
 
-void AudioController::syncQueueModels() {
+void AudioController::syncQueueModels(bool checkRadioRefill) {
     QVariantList manualList;
     manualList.reserve(m_manualQueue.size());
     for (const QVariantMap& t : m_manualQueue) {
@@ -1696,6 +1811,170 @@ void AudioController::syncQueueModels() {
     }
     m_upNextModel.setItems(upNextList);
     emit queueChanged();
+
+    if (checkRadioRefill) {
+        maybeRequestRadioRefill();
+    }
+}
+
+void AudioController::resetScrobbleTracker() {
+    m_scrobbleAccumulatedMs = 0;
+    m_scrobbleLastPosMs = 0;
+    m_scrobbleTrackingActive = false;
+    m_scrobbleFiredForCurrentTrack = false;
+    m_scrobbleStartedAtUnix = QDateTime::currentSecsSinceEpoch();
+}
+
+void AudioController::updateScrobbleProgress(qint64 posMs) {
+    if (!hasCurrentTrack() || m_scrobbleFiredForCurrentTrack) {
+        m_scrobbleLastPosMs = posMs;
+        return;
+    }
+    if (!playing()) {
+        m_scrobbleTrackingActive = false;
+        m_scrobbleLastPosMs = posMs;
+        return;
+    }
+    if (!m_scrobbleTrackingActive) {
+        m_scrobbleTrackingActive = true;
+        m_scrobbleLastPosMs = posMs;
+        if (m_scrobbleStartedAtUnix <= 0) {
+            m_scrobbleStartedAtUnix = QDateTime::currentSecsSinceEpoch();
+        }
+        return;
+    }
+    const qint64 delta = posMs - m_scrobbleLastPosMs;
+    m_scrobbleLastPosMs = posMs;
+    if (delta > 0 && delta <= 5000) {
+        m_scrobbleAccumulatedMs += delta;
+        checkScrobbleThreshold();
+    }
+}
+
+void AudioController::checkScrobbleThreshold() {
+    if (m_scrobbleFiredForCurrentTrack || !hasCurrentTrack()) {
+        return;
+    }
+    const qint64 dur = durationMs();
+    if (dur < 30000) {
+        return;
+    }
+    const qint64 requiredMs = std::min<qint64>(dur / 2, 240000);
+    if (m_scrobbleAccumulatedMs < requiredMs) {
+        return;
+    }
+    m_scrobbleFiredForCurrentTrack = true;
+    const qint64 listenedAt = m_scrobbleStartedAtUnix > 0
+        ? m_scrobbleStartedAtUnix
+        : QDateTime::currentSecsSinceEpoch();
+    emit scrobbleThresholdReached(m_currentTrack, m_scrobbleAccumulatedMs, listenedAt);
+
+    if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        QVariantMap req;
+        req.insert(QStringLiteral("recording_mbid"), m_currentTrack.value(QStringLiteral("recording_mbid")).toString());
+        req.insert(QStringLiteral("artist_name"), m_currentTrack.value(QStringLiteral("artist_name")).toString());
+        req.insert(QStringLiteral("title"), m_currentTrack.value(QStringLiteral("title")).toString());
+        req.insert(QStringLiteral("album_title"), m_currentTrack.value(QStringLiteral("album_title")).toString());
+        req.insert(QStringLiteral("duration_ms"), dur);
+        req.insert(QStringLiteral("played_ms"), m_scrobbleAccumulatedMs);
+        req.insert(QStringLiteral("listened_at"), listenedAt);
+        m_coreBridge->callAsyncParams(QStringLiteral("scrobble.recordPlay"), req);
+    }
+}
+
+void AudioController::sendScrobbleNowPlaying() {
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected() || !hasCurrentTrack()) {
+        return;
+    }
+    const QString artist = m_currentTrack.value(QStringLiteral("artist_name")).toString().trimmed();
+    const QString title = m_currentTrack.value(QStringLiteral("title")).toString().trimmed();
+    if (artist.isEmpty() || title.isEmpty()) {
+        return;
+    }
+    QVariantMap req;
+    req.insert(QStringLiteral("recording_mbid"), m_currentTrack.value(QStringLiteral("recording_mbid")).toString());
+    req.insert(QStringLiteral("artist_name"), artist);
+    req.insert(QStringLiteral("title"), title);
+    req.insert(QStringLiteral("album_title"), m_currentTrack.value(QStringLiteral("album_title")).toString());
+    const qint64 dur = durationMs();
+    if (dur > 0) {
+        req.insert(QStringLiteral("duration_ms"), dur);
+    }
+    m_coreBridge->callAsyncParams(QStringLiteral("scrobble.nowPlaying"), req);
+}
+
+QStringList AudioController::collectRecentRadioTrackKeys() const {
+    QSet<QString> seen;
+    QStringList keys;
+    auto collectOne = [&seen, &keys](const QVariantMap& tr) {
+        const QString mbid = tr.value(QStringLiteral("recording_mbid")).toString().trimmed().toLower();
+        if (!mbid.isEmpty() && !seen.contains(mbid)) {
+            seen.insert(mbid);
+            keys.append(mbid);
+        }
+        const QString artist = tr.value(QStringLiteral("artist_name")).toString().trimmed().toLower();
+        const QString title = tr.value(QStringLiteral("title")).toString().trimmed().toLower();
+        if (!artist.isEmpty() || !title.isEmpty()) {
+            const QString canon = QStringLiteral("track:") + artist + QStringLiteral("|") + title;
+            if (!seen.contains(canon)) {
+                seen.insert(canon);
+                keys.append(canon);
+            }
+        }
+    };
+
+    for (const QVariantMap& t : m_history) {
+        collectOne(t);
+    }
+    if (!m_currentTrack.isEmpty()) {
+        collectOne(m_currentTrack);
+    }
+    for (const QVariantMap& t : m_manualQueue) {
+        collectOne(t);
+    }
+    for (const QVariantMap& t : m_contextTracks) {
+        collectOne(t);
+    }
+    return keys;
+}
+
+void AudioController::maybeRequestRadioRefill() {
+    if (!m_radioActive || m_radioRefillInFlight) {
+        return;
+    }
+    if (queueCount() >= 3) {
+        return;
+    }
+    m_radioRefillInFlight = true;
+    const QStringList recentKeys = collectRecentRadioTrackKeys();
+    emit radioRefillNeeded(m_radioSeed, recentKeys);
+
+    if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        QVariantMap req;
+        if (!m_radioSessionId.isEmpty()) {
+            req.insert(QStringLiteral("session_id"), m_radioSessionId);
+        }
+        if (m_radioSeed.contains(QStringLiteral("seed_type"))) {
+            req.insert(QStringLiteral("seed_type"), m_radioSeed.value(QStringLiteral("seed_type")));
+        }
+        if (m_radioSeed.contains(QStringLiteral("track"))) {
+            req.insert(QStringLiteral("track"), m_radioSeed.value(QStringLiteral("track")));
+        }
+        if (m_radioSeed.contains(QStringLiteral("artist_mbid"))) {
+            req.insert(QStringLiteral("artist_mbid"), m_radioSeed.value(QStringLiteral("artist_mbid")));
+        }
+        if (m_radioSeed.contains(QStringLiteral("artist_name"))) {
+            req.insert(QStringLiteral("artist_name"), m_radioSeed.value(QStringLiteral("artist_name")));
+        }
+        QVariantList excludeList;
+        excludeList.reserve(recentKeys.size());
+        for (const QString& k : recentKeys) {
+            excludeList.append(k);
+        }
+        req.insert(QStringLiteral("exclude_track_keys"), excludeList);
+        req.insert(QStringLiteral("count"), 12);
+        m_pendingRadioRefillReqId = m_coreBridge->callAsyncParams(QStringLiteral("radio.nextBatch"), req);
+    }
 }
 
 void AudioController::refreshAudioDevices() {
@@ -1905,6 +2184,21 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
             return;
         }
         setLyricsData(data.toMap());
+        return;
+    }
+
+    if (method == QStringLiteral("radio.nextBatch") && requestId == m_pendingRadioRefillReqId) {
+        m_pendingRadioRefillReqId.clear();
+        if (!ok || !m_radioActive) {
+            m_radioRefillInFlight = false;
+            return;
+        }
+        const QVariantMap batch = data.toMap();
+        const QString nextSessionId = batch.value(QStringLiteral("session_id")).toString().trimmed();
+        if (!nextSessionId.isEmpty()) {
+            m_radioSessionId = nextSessionId;
+        }
+        appendRadioTracks(batch.value(QStringLiteral("tracks")).toList());
     }
 }
 

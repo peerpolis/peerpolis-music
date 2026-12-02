@@ -14,12 +14,15 @@ Rectangle {
     property bool coreConnected: false
     property bool daemonConnected: false
     property string daemonState: "disconnected"
+    property bool offlineModeActive: false
+    property string networkConnectionType: "wifi"
 
     signal backClicked()
     signal forwardClicked()
     signal searchSubmitted(string query)
     signal drawerToggleClicked()
     signal daemonStatusClicked()
+    signal networkBadgeClicked()
 
     color: "transparent"
     implicitHeight: Theme.topBarHeight
@@ -207,6 +210,51 @@ Rectangle {
                         : (topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting"
                             ? Theme.statusWarning
                             : (topBar.coreConnected ? Theme.textMuted : Theme.statusError))
+                }
+            }
+        }
+
+        // Subtle Offline / Metered network indicator pill
+        Rectangle {
+            visible: !topBar.compactLayout && (topBar.offlineModeActive || topBar.networkConnectionType === "metered" || topBar.networkConnectionType === "offline")
+            implicitHeight: 30
+            implicitWidth: netPillRow.implicitWidth + Theme.spaceMd
+            radius: Theme.radiusPill
+            color: topBar.offlineModeActive || topBar.networkConnectionType === "offline"
+                ? Theme.tintColor(Theme.statusWarning, 0.22)
+                : Theme.tintColor(Theme.tierPrivateGroup, 0.22)
+            border.color: topBar.offlineModeActive || topBar.networkConnectionType === "offline"
+                ? Theme.statusWarning
+                : Theme.tierPrivateGroup
+            border.width: 1
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: topBar.networkBadgeClicked()
+            }
+
+            RowLayout {
+                id: netPillRow
+                anchors.centerIn: parent
+                spacing: 6
+
+                Rectangle {
+                    width: 7
+                    height: 7
+                    radius: 4
+                    color: topBar.offlineModeActive || topBar.networkConnectionType === "offline"
+                        ? Theme.statusWarning
+                        : Theme.tierPrivateGroup
+                }
+
+                Label {
+                    text: topBar.offlineModeActive || topBar.networkConnectionType === "offline"
+                        ? qsTr("Offline Mode")
+                        : qsTr("Metered • Balanced")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
                 }
             }
         }

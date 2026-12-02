@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
@@ -96,6 +97,8 @@ type Tier0SyncStatus struct {
 	PlaylistCount       int    `json:"playlist_count"`
 	SavedAlbumCount     int    `json:"saved_album_count"`
 	FollowedArtistCount int    `json:"followed_artist_count"`
+	Deferred            bool   `json:"deferred,omitempty"`
+	DeferReason         string `json:"defer_reason,omitempty"`
 }
 
 // Tier0SyncResult is returned by library.sync.run.
@@ -105,6 +108,8 @@ type Tier0SyncResult struct {
 	Mounted      bool            `json:"mounted"`
 	CreatedGroup bool            `json:"created_group"`
 	Merge        Tier0MergeStats `json:"merge"`
+	Deferred     bool            `json:"deferred,omitempty"`
+	DeferReason  string          `json:"defer_reason,omitempty"`
 	Warning      string          `json:"warning,omitempty"`
 }
 
@@ -138,6 +143,7 @@ type Tier0SyncManager struct {
 	remoteWorkDir string
 	deviceID      string
 	now           func() time.Time
+	policyFn      func() config.NetworkPolicyDecision
 }
 
 // NewTier0SyncManager constructs a Tier 0 Self-Group library sync manager.
@@ -162,6 +168,15 @@ func (m *Tier0SyncManager) WithClock(fn func() time.Time) *Tier0SyncManager {
 // WithDeviceID pins an explicit device_id (primarily for deterministic multi-device tests).
 func (m *Tier0SyncManager) WithDeviceID(deviceID string) *Tier0SyncManager {
 	m.deviceID = strings.TrimSpace(deviceID)
+	return m
+}
+
+// WithNetworkPolicy attaches a runtime network policy evaluator so Tier 0 sync
+// can defer cleanly on metered, non-charging, or offline states unless forced.
+func (m *Tier0SyncManager) WithNetworkPolicy(fn func() config.NetworkPolicyDecision) *Tier0SyncManager {
+	m.mu.Lock()
+	m.policyFn = fn
+	m.mu.Unlock()
 	return m
 }
 
@@ -237,13 +252,14 @@ func (m *Tier0SyncManager) MountToSelfGroup(ctx context.Context, group *pbv1.Gro
 	})
 }
 
-// RunSync performs a complete Tier 0 bidirectional sync cycle:
-// 1. Export local library deterministically into syncDir.
-// 2. If peerpolisd is online, locate or create the user's GROUP_TIER_SELF group.
-// 3. Discover & download remote Tier 0 sync manifests from other devices in GROUP_TIER_SELF and merge them.
-// 4. Re-export local state if remote edits were merged.
-// 5. Mount syncDir strictly onto GROUP_TIER_SELF with SWARM_VISIBILITY_ISOLATED.
+// RunSync performs a complete Tier 0 bidirectional sync cycle respecting network policy.
 func (m *Tier0SyncManager) RunSync(ctx context.Context) (Tier0SyncResult, error) {
+	return m.RunSyncWithOptions(ctx, false)
+}
+
+// RunSyncWithOptions performs a Tier 0 bidirectional sync cycle. When force is false,
+// sync defers cleanly with a descriptive reason if blocked by active NetworkPolicy.
+func (m *Tier0SyncManager) RunSyncWithOptions(ctx context.Context, force bool) (Tier0SyncResult, error) {
 	ctx = defaultCtx(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -258,6 +274,31 @@ func (m *Tier0SyncManager) RunSync(ctx context.Context) (Tier0SyncResult, error)
 	state, err := m.loadStatusLocked(ctx)
 	if err != nil {
 		return Tier0SyncResult{}, err
+	}
+
+	if !force && m.policyFn != nil {
+		dec := m.policyFn()
+		if !dec.Tier0SyncAllowed {
+			state.Deferred = true
+			state.DeferReason = dec.Tier0SyncDeferReason
+			var warning string
+			switch dec.Tier0SyncDeferReason {
+			case config.DeferReasonMetered:
+				warning = "Tier 0 sync deferred: metered network (Wi-Fi-only sync is enabled)."
+			case config.DeferReasonNotCharging:
+				warning = "Tier 0 sync deferred: device is not charging (charging-only sync is enabled)."
+			case config.DeferReasonOffline:
+				warning = "Tier 0 sync deferred: offline mode is active."
+			default:
+				warning = "Tier 0 sync deferred by network policy."
+			}
+			return Tier0SyncResult{
+				Status:      state,
+				Deferred:    true,
+				DeferReason: dec.Tier0SyncDeferReason,
+				Warning:     warning,
+			}, nil
+		}
 	}
 
 	snap, err := m.exportLocalSnapshotLocked(ctx)
@@ -614,6 +655,14 @@ func (m *Tier0SyncManager) loadStatusLocked(ctx context.Context) (Tier0SyncStatu
 	_ = m.store.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM playlists`).Scan(&st.PlaylistCount)
 	_ = m.store.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM saved_albums`).Scan(&st.SavedAlbumCount)
 	_ = m.store.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM followed_artists`).Scan(&st.FollowedArtistCount)
+
+	if m.policyFn != nil {
+		dec := m.policyFn()
+		if !dec.Tier0SyncAllowed {
+			st.Deferred = true
+			st.DeferReason = dec.Tier0SyncDeferReason
+		}
+	}
 
 	return st, nil
 }

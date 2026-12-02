@@ -149,6 +149,8 @@ private slots:
     void gaplessShortTrack80PercentTriggerAndSeamlessCommit();
     void crossfadeClampingStateTransitionsAndCancellation();
     void eqClampingReplayGainScalingAndLocaleSafeLavfi();
+    void scrobbleThresholdSingleFireAndScrubProtection();
+    void radioModeQueueRefillThreshold();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -582,6 +584,108 @@ void TestAudioController::eqClampingReplayGainScalingAndLocaleSafeLavfi() {
     const std::array<double, 10> flat{};
     const QString bypass = peerpolis::audio::buildLavfiAudioFilterGraph(false, flat, 0.0, 0.0, 1.0, true);
     QVERIFY(bypass.isEmpty());
+}
+
+void TestAudioController::scrobbleThresholdSingleFireAndScrubProtection() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    AudioController ctrl(std::move(mockOwner));
+
+    QSignalSpy scrobbleSpy(&ctrl, &AudioController::scrobbleThresholdReached);
+
+    // 1. Short track (< 30s) MUST NEVER emit scrobbleThresholdReached.
+    ctrl.playTrack(makeTrack(QStringLiteral("short-1"), QStringLiteral("Interlude"), QStringLiteral("Artist"), 20000));
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c-short"), QStringLiteral("file:///tmp/short.flac")));
+    ctrl.setSimulatedDurationMs(20000);
+    ctrl.advanceSimulatedPlaybackMs(19000);
+    QCOMPARE(scrobbleSpy.count(), 0);
+
+    // 2. Standard 200s track -> scrubbing past 50% (100s) MUST add 0ms and NOT emit!
+    ctrl.playTrack(makeTrack(QStringLiteral("std-1"), QStringLiteral("One More Time"), QStringLiteral("Daft Punk"), 200000));
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c-std"), QStringLiteral("file:///tmp/std.flac")));
+    ctrl.setSimulatedDurationMs(200000);
+    ctrl.seekToMs(150000);
+    QCOMPARE(scrobbleSpy.count(), 0);
+
+    // Continuous playback < 100s still does not emit.
+    ctrl.advanceSimulatedPlaybackMs(40000);
+    QCOMPARE(scrobbleSpy.count(), 0);
+
+    // Crossing 100s accumulated continuous playback emits EXACTLY ONCE.
+    ctrl.advanceSimulatedPlaybackMs(60000);
+    QCOMPARE(scrobbleSpy.count(), 1);
+    const QList<QVariant> firstArgs = scrobbleSpy.at(0);
+    QCOMPARE(firstArgs.at(0).toMap().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("std-1"));
+    QVERIFY(firstArgs.at(1).toLongLong() >= 100000);
+
+    // Further playback, pause/resume, and seeks MUST NOT double-fire for the same track.
+    ctrl.pause();
+    ctrl.play();
+    ctrl.seekToMs(50000);
+    ctrl.advanceSimulatedPlaybackMs(80000);
+    QCOMPARE(scrobbleSpy.count(), 1);
+
+    // 3. Long 600s track resets latch and fires at 240s (< 50% of 600s).
+    ctrl.playTrack(makeTrack(QStringLiteral("long-1"), QStringLiteral("Echoes"), QStringLiteral("Pink Floyd"), 600000));
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c-long"), QStringLiteral("file:///tmp/long.flac")));
+    ctrl.setSimulatedDurationMs(600000);
+    ctrl.advanceSimulatedPlaybackMs(230000);
+    QCOMPARE(scrobbleSpy.count(), 1);
+    ctrl.advanceSimulatedPlaybackMs(15000);
+    QCOMPARE(scrobbleSpy.count(), 2);
+    QCOMPARE(scrobbleSpy.at(1).at(0).toMap().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("long-1"));
+}
+
+void TestAudioController::radioModeQueueRefillThreshold() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    AudioController ctrl(std::move(mockOwner));
+
+    QSignalSpy radioStateSpy(&ctrl, &AudioController::radioStateChanged);
+    QSignalSpy refillSpy(&ctrl, &AudioController::radioRefillNeeded);
+
+    QVariantMap seed;
+    seed.insert(QStringLiteral("seed_type"), QStringLiteral("artist"));
+    seed.insert(QStringLiteral("artist_mbid"), QStringLiteral("art-seed"));
+    seed.insert(QStringLiteral("artist_name"), QStringLiteral("Daft Punk"));
+
+    QVariantList initial;
+    initial.append(makeTrack(QStringLiteral("r1"), QStringLiteral("Radio 1"), QStringLiteral("Daft Punk")));
+    initial.append(makeTrack(QStringLiteral("r2"), QStringLiteral("Radio 2"), QStringLiteral("Justice")));
+    initial.append(makeTrack(QStringLiteral("r3"), QStringLiteral("Radio 3"), QStringLiteral("Air")));
+    initial.append(makeTrack(QStringLiteral("r4"), QStringLiteral("Radio 4"), QStringLiteral("Kavinsky")));
+
+    // Starting with 4 tracks -> current=r1, upNextCount=3 -> refill NOT triggered yet.
+    ctrl.startRadioQueue(seed, QStringLiteral("Daft Punk Radio"), initial, QStringLiteral("sess-1"));
+    QCOMPARE(ctrl.radioActive(), true);
+    QCOMPARE(ctrl.radioSeedLabel(), QStringLiteral("Daft Punk Radio"));
+    QVERIFY(radioStateSpy.count() >= 1);
+    QCOMPARE(ctrl.upNextCount(), 3);
+    QCOMPARE(refillSpy.count(), 0);
+
+    // Advance once -> upNextCount drops to 2 (< 3) -> emits radioRefillNeeded ONCE!
+    ctrl.next();
+    QCOMPARE(ctrl.upNextCount(), 2);
+    QCOMPARE(refillSpy.count(), 1);
+    const QStringList recentKeys = refillSpy.at(0).at(1).toStringList();
+    QVERIFY(recentKeys.contains(QStringLiteral("r1")));
+    QVERIFY(recentKeys.contains(QStringLiteral("r2")));
+
+    // Advancing again while refill is already in flight MUST NOT double-emit.
+    ctrl.next();
+    QCOMPARE(ctrl.upNextCount(), 1);
+    QCOMPARE(refillSpy.count(), 1);
+
+    // Appending a new radio batch grows Up Next and clears the in-flight latch.
+    QVariantList more;
+    more.append(makeTrack(QStringLiteral("r5"), QStringLiteral("Radio 5"), QStringLiteral("Phoenix")));
+    more.append(makeTrack(QStringLiteral("r6"), QStringLiteral("Radio 6"), QStringLiteral("SebastiAn")));
+    more.append(makeTrack(QStringLiteral("r7"), QStringLiteral("Radio 7"), QStringLiteral("Breakbot")));
+    ctrl.appendRadioTracks(more);
+    QCOMPARE(ctrl.upNextCount(), 4);
+
+    // Stopping radio clears active state & label cleanly.
+    ctrl.stopRadio();
+    QCOMPARE(ctrl.radioActive(), false);
+    QVERIFY(ctrl.radioSeedLabel().isEmpty());
 }
 
 QTEST_MAIN(TestAudioController)

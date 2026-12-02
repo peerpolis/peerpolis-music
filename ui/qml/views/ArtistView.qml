@@ -22,6 +22,7 @@ ScrollView {
     property string accentHex: "#1DB954"
     property string activeDiscographyTab: "Albums"
     property var likedKeys: ({})
+    property var pinnedTrackKeys: ({})
     property bool isFollowed: false
 
     signal openArtist(string mbid)
@@ -32,6 +33,10 @@ ScrollView {
     signal addToQueueTrack(var track)
     signal chooseStreamSourceRequested(var track)
     signal addToPlaylistRequested(var track)
+    signal startRadioFromArtist(string artistMbid, string artistName)
+    signal startRadioFromTrack(var track)
+    signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
+    signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
 
     function isTrackLiked(item) {
         if (!item || !likedKeys) return false
@@ -40,6 +45,25 @@ ScrollView {
         var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
         var t = item.title ? item.title.toLowerCase().trim() : ""
         return likedKeys["track:" + a + "|" + t] === true
+    }
+
+    function canonicalTrackKey(item) {
+        if (!item) return ""
+        if (item.track_key && item.track_key.length > 0) return item.track_key
+        if (item.recording_mbid && item.recording_mbid.length > 0) return item.recording_mbid
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return "track:" + a + "|" + t
+    }
+
+    function isTrackPinned(item) {
+        if (!item || !pinnedTrackKeys) return false
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && pinnedTrackKeys[key] === true) return true
+        if (item.recording_mbid && pinnedTrackKeys[item.recording_mbid] === true) return true
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return pinnedTrackKeys["track:" + a + "|" + t] === true
     }
 
     function popularTracksList() {
@@ -339,6 +363,27 @@ ScrollView {
                                 rightPadding: Theme.spaceMd
                             }
                         }
+
+                        Button {
+                            id: startArtistRadioBtn
+                            enabled: artistView.artistName.length > 0 || artistView.artistMbid.length > 0
+                            text: qsTr("◉ Start Radio")
+                            onClicked: artistView.startRadioFromArtist(artistView.artistMbid, artistView.artistName)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: startArtistRadioBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                                border.color: Theme.accent
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: startArtistRadioBtn.text
+                                color: Theme.accent
+                                font.bold: true
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                        }
                     }
                 }
 
@@ -395,6 +440,7 @@ ScrollView {
                     showCover: false
                     showAlbum: true
                     isLiked: artistView.isTrackLiked(item)
+                    isPinned: artistView.isTrackPinned(item)
                     onClicked: artistView.playTrackList(artistView.popularTracksList(), index, false)
                     onPlayRequested: artistView.playTrackList(artistView.popularTracksList(), index, false)
                     onLikeToggled: artistView.toggleLikeTrack(item)
@@ -402,6 +448,9 @@ ScrollView {
                     onAddToQueueRequested: artistView.addToQueueTrack(item)
                     onChooseStreamSourceRequested: artistView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: artistView.addToPlaylistRequested(item)
+                    onPinOfflineRequested: artistView.pinOfflineRequested("track", artistView.canonicalTrackKey(item), [item])
+                    onUnpinOfflineRequested: artistView.unpinOfflineRequested("track", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
+                    onStartRadioRequested: artistView.startRadioFromTrack(item)
                 }
             }
         }

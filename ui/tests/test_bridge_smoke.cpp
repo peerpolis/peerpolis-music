@@ -140,8 +140,15 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
             {QStringLiteral("replaygain_track_peak"), QStringLiteral("0.92")}
         }}
     });
+    const QString offlineStatsReq = bridge.callAsyncParams(QStringLiteral("offline.stats"));
+    const QString netStateReq = bridge.callAsyncParams(QStringLiteral("network.state.get"));
+    const QString acoustidStatusReq = bridge.callAsyncParams(QStringLiteral("acoustid.status"));
+    const QString scrobbleStatusReq = bridge.callAsyncParams(QStringLiteral("scrobble.status"));
+    const QString localStatsReq = bridge.callAsyncParams(QStringLiteral("stats.summary"), QVariantMap{
+        {QStringLiteral("period"), QStringLiteral("30d")}
+    });
 
-    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 8, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 13, 5000);
 
     bool sawHome = false;
     bool sawSettings = false;
@@ -151,6 +158,11 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     bool sawRecentRel = false;
     bool sawEqPresets = false;
     bool sawRgCompute = false;
+    bool sawOfflineStats = false;
+    bool sawNetState = false;
+    bool sawAcoustidStatus = false;
+    bool sawScrobbleStatus = false;
+    bool sawLocalStats = false;
     for (const QList<QVariant>& args : completedSpy) {
         const QString reqId = args.at(0).toString();
         const bool ok = args.at(2).toBool();
@@ -196,6 +208,24 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
             QCOMPARE(data.value(QStringLiteral("applied")).toBool(), true);
             QVERIFY(std::abs(data.value(QStringLiteral("effective_gain_db")).toDouble() - (-5.0)) < 1e-3);
             sawRgCompute = true;
+        } else if (reqId == offlineStatsReq) {
+            QVERIFY(data.contains(QStringLiteral("pinned_count")));
+            QVERIFY(!data.value(QStringLiteral("offline_dir")).toString().isEmpty());
+            sawOfflineStats = true;
+        } else if (reqId == netStateReq) {
+            QVERIFY(data.contains(QStringLiteral("state")));
+            QVERIFY(data.contains(QStringLiteral("policy")));
+            sawNetState = true;
+        } else if (reqId == acoustidStatusReq) {
+            QVERIFY(data.contains(QStringLiteral("available")));
+            sawAcoustidStatus = true;
+        } else if (reqId == scrobbleStatusReq) {
+            QVERIFY(data.contains(QStringLiteral("queue")));
+            sawScrobbleStatus = true;
+        } else if (reqId == localStatsReq) {
+            QCOMPARE(data.value(QStringLiteral("period")).toString(), QStringLiteral("30d"));
+            QCOMPARE(data.value(QStringLiteral("peak_hours")).toList().size(), 24);
+            sawLocalStats = true;
         }
     }
 
@@ -207,6 +237,11 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     QVERIFY(sawRecentRel);
     QVERIFY(sawEqPresets);
     QVERIFY(sawRgCompute);
+    QVERIFY(sawOfflineStats);
+    QVERIFY(sawNetState);
+    QVERIFY(sawAcoustidStatus);
+    QVERIFY(sawScrobbleStatus);
+    QVERIFY(sawLocalStats);
 
     QCOMPARE(bridge.toLocalPath(QUrl::fromLocalFile(QStringLiteral("/tmp/music"))), QStringLiteral("/tmp/music"));
     QCOMPARE(bridge.formatUnixTimestamp(0), QStringLiteral("Never"));
@@ -270,6 +305,11 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
+        Q_ARG(QVariant, QStringLiteral("Stats")),
+        Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Groups")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
     QCoreApplication::processEvents();
@@ -309,6 +349,7 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QStringLiteral("GroupsView"),
         QStringLiteral("ChannelsView"),
         QStringLiteral("AddonsView"),
+        QStringLiteral("StatsView"),
         QStringLiteral("SettingsView"),
         QStringLiteral("PlayerBar"),
         QStringLiteral("NowPlayingSheet"),

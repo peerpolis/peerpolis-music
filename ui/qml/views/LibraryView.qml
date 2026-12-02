@@ -8,6 +8,10 @@ ScrollView {
 
     property string activeTab: "liked" // "liked", "playlists", "albums", "artists"
     property var likedKeys: ({})
+    property var pinnedTrackKeys: ({})
+    property var pinnedScopes: ({})
+    property var offlineStats: null
+    property bool offlineOnlyFilter: false
     property string likedFilter: ""
     property string selectedPlaylistId: ""
     property string selectedPlaylistName: ""
@@ -82,6 +86,9 @@ ScrollView {
     signal addToQueueTrack(var track)
     signal chooseStreamSourceRequested(var track)
     signal addToPlaylistRequested(var track)
+    signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
+    signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
+    signal startRadioFromTrack(var track)
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -105,7 +112,7 @@ ScrollView {
         syncRunning = true
         statusMessage = qsTr("Syncing library manifests with Tier 0 Self-Group...")
         statusIsError = false
-        reqSyncRunId = coreBridge.callAsyncParams("library.sync.run", {})
+        reqSyncRunId = coreBridge.callAsyncParams("library.sync.run", { force: true })
     }
 
     function openSharePlaylistDialog() {
@@ -156,6 +163,38 @@ ScrollView {
         var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
         var t = item.title ? item.title.toLowerCase().trim() : ""
         return likedKeys["track:" + a + "|" + t] === true
+    }
+
+    function canonicalTrackKey(item) {
+        if (!item) return ""
+        if (item.track_key && item.track_key.length > 0) return item.track_key
+        if (item.recording_mbid && item.recording_mbid.length > 0) return item.recording_mbid
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return "track:" + a + "|" + t
+    }
+
+    function isTrackPinned(item) {
+        if (!item || !pinnedTrackKeys) return false
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && pinnedTrackKeys[key] === true) return true
+        if (item.recording_mbid && pinnedTrackKeys[item.recording_mbid] === true) return true
+        var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
+        var t = item.title ? item.title.toLowerCase().trim() : ""
+        return pinnedTrackKeys["track:" + a + "|" + t] === true
+    }
+
+    function isScopePinned(scopeType, scopeId) {
+        if (!pinnedScopes) return false
+        return pinnedScopes[scopeType + ":" + scopeId] === true
+    }
+
+    function formatBytes(bytes) {
+        var b = Number(bytes || 0)
+        if (b <= 0) return "0 MB"
+        if (b < 1024 * 1024) return Math.max(1, Math.round(b / 1024)) + " KB"
+        if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " MB"
+        return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB"
     }
 
     Component.onCompleted: refreshAll()
@@ -546,6 +585,7 @@ ScrollView {
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: Theme.spaceSm
 
                 Label {
                     Layout.fillWidth: true
@@ -553,6 +593,51 @@ ScrollView {
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontXl
                     font.bold: true
+                }
+
+                // Offline Storage Stats Pill
+                Rectangle {
+                    visible: libraryView.offlineStats && Number(libraryView.offlineStats.pinned_count || 0) > 0
+                    implicitHeight: 30
+                    implicitWidth: offStatsLbl.implicitWidth + 16
+                    radius: Theme.radiusPill
+                    color: Theme.bgElevated
+                    border.color: Theme.accent
+                    border.width: 1
+
+                    Label {
+                        id: offStatsLbl
+                        anchors.centerIn: parent
+                        text: qsTr("↓ %1 pinned • %2")
+                            .arg(libraryView.offlineStats ? Number(libraryView.offlineStats.pinned_count || 0) : 0)
+                            .arg(libraryView.formatBytes(libraryView.offlineStats ? libraryView.offlineStats.total_bytes : 0))
+                        color: Theme.accent
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                    }
+                }
+
+                // Offline-Only Filter Toggle
+                Button {
+                    id: offlineOnlyBtn
+                    text: libraryView.offlineOnlyFilter ? qsTr("Offline Only ✓") : qsTr("Offline Only")
+                    onClicked: libraryView.offlineOnlyFilter = !libraryView.offlineOnlyFilter
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: libraryView.offlineOnlyFilter
+                            ? Theme.tintColor(Theme.accent, 0.24)
+                            : (offlineOnlyBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: Label {
+                        text: offlineOnlyBtn.text
+                        color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: libraryView.offlineOnlyFilter
+                        leftPadding: 12
+                        rightPadding: 12
+                    }
                 }
 
                 Button {
@@ -770,6 +855,33 @@ ScrollView {
                     background: Rectangle { radius: Theme.radiusPill; color: shuffleLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
                     contentItem: Label { text: shuffleLikedBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                 }
+
+                Button {
+                    id: offlineLikedBtn
+                    enabled: likedSongsModel.count > 0
+                    readonly property bool pinned: libraryView.isScopePinned("liked", "liked")
+                    text: pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Download for Offline")
+                    onClicked: {
+                        if (pinned) {
+                            libraryView.unpinOfflineRequested("liked", "liked", "")
+                        } else {
+                            libraryView.pinOfflineRequested("liked", "liked", libraryView.modelToTrackList(likedSongsModel))
+                        }
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: offlineLikedBtn.pinned ? Theme.tintColor(Theme.accent, 0.22) : (offlineLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: offlineLikedBtn.pinned ? Theme.accent : Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: offlineLikedBtn.text
+                        color: offlineLikedBtn.pinned ? Theme.accent : Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: offlineLikedBtn.pinned
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
+                    }
+                }
             }
 
             Repeater {
@@ -785,11 +897,13 @@ ScrollView {
                     required property string durationText
                     required property string availabilityTier
 
+                    visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(item)
                     Layout.fillWidth: true
                     trackNumber: index + 1
                     showCover: true
                     showAlbum: true
                     isLiked: true
+                    isPinned: libraryView.isTrackPinned(item)
                     onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
                     onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
                     onArtistClicked: if (artistMbid.length > 0) libraryView.openArtist(artistMbid)
@@ -798,6 +912,9 @@ ScrollView {
                     onAddToQueueRequested: libraryView.addToQueueTrack(item)
                     onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: libraryView.addToPlaylistRequested(item)
+                    onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(item), [item])
+                    onUnpinOfflineRequested: libraryView.unpinOfflineRequested("track", libraryView.canonicalTrackKey(item), libraryView.canonicalTrackKey(item))
+                    onStartRadioRequested: libraryView.startRadioFromTrack(item)
                 }
             }
 
@@ -890,6 +1007,33 @@ ScrollView {
                     }
 
                     Button {
+                        id: offlinePlaylistBtn
+                        enabled: playlistTracksModel.count > 0 && libraryView.selectedPlaylistId.length > 0
+                        readonly property bool pinned: libraryView.isScopePinned("playlist", libraryView.selectedPlaylistId)
+                        text: pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Offline")
+                        onClicked: {
+                            if (pinned) {
+                                libraryView.unpinOfflineRequested("playlist", libraryView.selectedPlaylistId, "")
+                            } else {
+                                libraryView.pinOfflineRequested("playlist", libraryView.selectedPlaylistId, libraryView.modelToTrackList(playlistTracksModel))
+                            }
+                        }
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: offlinePlaylistBtn.pinned ? Theme.tintColor(Theme.accent, 0.22) : Theme.bgSurface
+                            border.color: offlinePlaylistBtn.pinned ? Theme.accent : Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: offlinePlaylistBtn.text
+                            color: offlinePlaylistBtn.pinned ? Theme.accent : Theme.textPrimary
+                            font.bold: offlinePlaylistBtn.pinned
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 10
+                            rightPadding: 10
+                        }
+                    }
+
+                    Button {
                         text: qsTr("Rename")
                         onClicked: {
                             renamePlNameField.text = libraryView.selectedPlaylistName
@@ -950,6 +1094,7 @@ ScrollView {
                     required property string durationText
                     required property string availabilityTier
 
+                    visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(plTrackRow.item)
                     Layout.fillWidth: true
                     spacing: 4
 
@@ -963,6 +1108,7 @@ ScrollView {
                         durationText: plTrackRow.durationText
                         availabilityTier: plTrackRow.availabilityTier
                         isLiked: libraryView.isTrackLiked(plTrackRow.item)
+                        isPinned: libraryView.isTrackPinned(plTrackRow.item)
                         onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
                         onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid)
@@ -971,6 +1117,9 @@ ScrollView {
                         onAddToQueueRequested: libraryView.addToQueueTrack(plTrackRow.item)
                         onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(plTrackRow.item)
                         onAddToPlaylistRequested: libraryView.addToPlaylistRequested(plTrackRow.item)
+                        onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), [plTrackRow.item])
+                        onUnpinOfflineRequested: libraryView.unpinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), libraryView.canonicalTrackKey(plTrackRow.item))
+                        onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
                     }
 
                     ToolButton {
@@ -1047,11 +1196,12 @@ ScrollView {
                         required property url coverUrl
                         required property string accentHex
 
+                        visible: !libraryView.offlineOnlyFilter || libraryView.isScopePinned("album", itemId)
                         subtitle: releaseDate.length >= 4 && artistName.length > 0
                             ? releaseDate.slice(0, 4) + " • " + artistName
                             : artistName
                         imageSource: coverUrl
-                        badgeText: releaseType
+                        badgeText: libraryView.isScopePinned("album", itemId) ? qsTr("Offline ✓") : releaseType
                         onClicked: libraryView.openAlbum(itemId)
                     }
                 }

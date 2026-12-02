@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,10 +17,12 @@ import (
 const (
 	// MusicBrainzMinInterval enforces MusicBrainz's strict <= 1 req/sec rule.
 	MusicBrainzMinInterval = time.Second
-	defaultHTTPTimeout     = 15 * time.Second
-	defaultMaxRetries      = 3
-	defaultBaseBackoff     = 250 * time.Millisecond
-	maxResponseBodyBytes   = 16 << 20 // 16 MiB safety cap
+	// AcoustIDMinInterval enforces AcoustID's strict <= 3 req/sec rule (340ms >= 333.3ms).
+	AcoustIDMinInterval  = 340 * time.Millisecond
+	defaultHTTPTimeout   = 15 * time.Second
+	defaultMaxRetries    = 3
+	defaultBaseBackoff   = 250 * time.Millisecond
+	maxResponseBodyBytes = 16 << 20 // 16 MiB safety cap
 )
 
 // DefaultUserAgent builds the mandatory descriptive User-Agent header per AGENTS.md §2.7.
@@ -94,6 +97,7 @@ func NewRateLimitedHTTPClient(version string, httpClient *http.Client) *RateLimi
 			"coverartarchive.org":  100 * time.Millisecond,
 			"api.listenbrainz.org": 150 * time.Millisecond,
 			"lrclib.net":           100 * time.Millisecond,
+			"api.acoustid.org":     AcoustIDMinInterval,
 		},
 		limiters: make(map[string]*hostLimiter),
 	}
@@ -230,6 +234,121 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 		return nil, lastErr
 	}
 	return nil, errors.New("http request failed after retries")
+}
+
+// Post performs a rate-limited HTTP POST request with mandatory User-Agent,
+// optional headers, bounded response reading, and retry/backoff on 429/503.
+// Sensitive headers/bodies are never included in returned error strings.
+func (c *RateLimitedHTTPClient) Post(
+	ctx context.Context,
+	rawURL string,
+	contentType string,
+	body []byte,
+	extraHeaders map[string]string,
+) (*HTTPResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse url: %w", err)
+	}
+	safeURL := redactURLForError(parsedURL)
+
+	c.mu.Lock()
+	maxRetries := c.maxRetries
+	baseBackoff := c.baseBackoff
+	c.mu.Unlock()
+
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if err := c.waitSlot(ctx, parsedURL); err != nil {
+			return nil, err
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("create post request %q: %w", safeURL, err)
+		}
+		req.Header.Set("User-Agent", c.userAgent)
+		req.Header.Set("Accept", "application/json")
+		if strings.TrimSpace(contentType) != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		for k, v := range extraHeaders {
+			if strings.TrimSpace(k) != "" {
+				req.Header.Set(k, v)
+			}
+		}
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			lastErr = fmt.Errorf("http post %q: %w", safeURL, err)
+			if attempt < maxRetries {
+				if sleepErr := sleepContext(ctx, backoffDuration(baseBackoff, attempt)); sleepErr != nil {
+					return nil, sleepErr
+				}
+				continue
+			}
+			return nil, lastErr
+		}
+
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("read response body %q: %w", safeURL, readErr)
+		}
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return &HTTPResponse{
+				StatusCode:   resp.StatusCode,
+				Body:         respBody,
+				ETag:         resp.Header.Get("ETag"),
+				LastModified: resp.Header.Get("Last-Modified"),
+				ContentType:  resp.Header.Get("Content-Type"),
+			}, nil
+		}
+
+		statusErr := &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			URL:        safeURL,
+			Body:       strings.TrimSpace(string(respBody)),
+		}
+		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) && attempt < maxRetries {
+			delay := parseRetryAfter(resp.Header.Get("Retry-After"), c.now())
+			if delay <= 0 {
+				delay = backoffDuration(baseBackoff, attempt)
+			}
+			if sleepErr := sleepContext(ctx, delay); sleepErr != nil {
+				return nil, sleepErr
+			}
+			lastErr = statusErr
+			continue
+		}
+
+		return nil, statusErr
+	}
+
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, errors.New("http post failed after retries")
+}
+
+func redactURLForError(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	clone := *u
+	clone.RawQuery = ""
+	clone.User = nil
+	return clone.String()
 }
 
 func (c *RateLimitedHTTPClient) getLimiter(u *url.URL) (*hostLimiter, time.Duration) {

@@ -143,6 +143,33 @@ func (a *MetadataAggregator) isOffline() bool {
 	return a.offline
 }
 
+// SetOfflineMode dynamically toggles offline mode on the metadata aggregator.
+func (a *MetadataAggregator) SetOfflineMode(offline bool) {
+	a.mu.Lock()
+	a.offline = offline
+	a.mu.Unlock()
+}
+
+// IsOffline reports whether remote metadata lookups are currently paused.
+func (a *MetadataAggregator) IsOffline() bool {
+	return a.isOffline()
+}
+
+// ListenBrainzClient exposes the underlying ListenBrainz client for Auto-Radio.
+func (a *MetadataAggregator) ListenBrainzClient() *ListenBrainzClient {
+	return a.lb
+}
+
+// MusicBrainzClient exposes the underlying MusicBrainz client for Auto-Radio.
+func (a *MetadataAggregator) MusicBrainzClient() *MusicBrainzClient {
+	return a.mb
+}
+
+// HTTPClient exposes the shared rate-limited HTTP client.
+func (a *MetadataAggregator) HTTPClient() *RateLimitedHTTPClient {
+	return a.http
+}
+
 // GetHome builds discovery shelves for HomeView from ListenBrainz (with graceful offline handling).
 func (a *MetadataAggregator) GetHome(ctx context.Context) (HomeFeed, error) {
 	if ctx == nil {

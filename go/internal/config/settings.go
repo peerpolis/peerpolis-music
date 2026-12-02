@@ -69,11 +69,61 @@ type PlaybackSettings struct {
 	EQActivePresetID          string  `json:"eq_active_preset_id"`         // default "flat"
 }
 
+// NetworkSettings configures Wi-Fi vs. metered quality profiles, sync/seeding constraints,
+// and explicit offline mode.
+type NetworkSettings struct {
+	WiFiQualityProfile       string `json:"wifi_quality_profile"`        // "lossless", "balanced", or "fastest"
+	MeteredQualityProfile    string `json:"metered_quality_profile"`     // "lossless", "balanced", or "fastest"
+	WiFiOnlyTier0Sync        bool   `json:"wifi_only_tier0_sync"`        // default true
+	WiFiOnlyProactiveSeeding bool   `json:"wifi_only_proactive_seeding"` // default true
+	ChargingOnlySync         bool   `json:"charging_only_sync"`          // default false
+	OfflineModeForced        bool   `json:"offline_mode_forced"`         // default false
+}
+
+// AcoustIDSettings configures optional Chromaprint/AcoustID audio fingerprinting.
+type AcoustIDSettings struct {
+	APIKey     string `json:"api_key"`
+	FpcalcPath string `json:"fpcalc_path"`
+}
+
+// ScrobbleSettings configures ListenBrainz and optional Last.fm scrobbling credentials.
+// Tokens and secrets must NEVER be written to application logs.
+type ScrobbleSettings struct {
+	ListenBrainzEnabled bool   `json:"listenbrainz_enabled"`
+	ListenBrainzToken   string `json:"listenbrainz_token"`
+	LastFMEnabled       bool   `json:"lastfm_enabled"`
+	LastFMAPIKey        string `json:"lastfm_api_key"`
+	LastFMAPISecret     string `json:"lastfm_api_secret"`
+	LastFMSessionKey    string `json:"lastfm_session_key"`
+}
+
 // Settings is the persisted JSON application configuration.
 type Settings struct {
 	Metadata MetadataSettings `json:"metadata"`
 	Daemon   DaemonSettings   `json:"daemon"`
 	Playback PlaybackSettings `json:"playback"`
+	Network  NetworkSettings  `json:"network"`
+	AcoustID AcoustIDSettings `json:"acoustid"`
+	Scrobble ScrobbleSettings `json:"scrobble"`
+}
+
+// RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
+func (s Settings) RedactedForLog() Settings {
+	redact := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return ""
+		}
+		return "[REDACTED]"
+	}
+	s.Metadata.TheAudioDBAPIKey = redact(s.Metadata.TheAudioDBAPIKey)
+	s.Metadata.FanartTVAPIKey = redact(s.Metadata.FanartTVAPIKey)
+	s.Metadata.LastFMAPIKey = redact(s.Metadata.LastFMAPIKey)
+	s.AcoustID.APIKey = redact(s.AcoustID.APIKey)
+	s.Scrobble.ListenBrainzToken = redact(s.Scrobble.ListenBrainzToken)
+	s.Scrobble.LastFMAPIKey = redact(s.Scrobble.LastFMAPIKey)
+	s.Scrobble.LastFMAPISecret = redact(s.Scrobble.LastFMAPISecret)
+	s.Scrobble.LastFMSessionKey = redact(s.Scrobble.LastFMSessionKey)
+	return s
 }
 
 // DefaultSettings returns the out-of-the-box PeerPolis Music configuration.
@@ -108,6 +158,35 @@ func DefaultSettings() Settings {
 			EQEnabled:                 false,
 			EQActivePresetID:          "flat",
 		},
+		Network: NetworkSettings{
+			WiFiQualityProfile:       "lossless",
+			MeteredQualityProfile:    "balanced",
+			WiFiOnlyTier0Sync:        true,
+			WiFiOnlyProactiveSeeding: true,
+			ChargingOnlySync:         false,
+			OfflineModeForced:        false,
+		},
+		AcoustID: AcoustIDSettings{
+			APIKey:     "",
+			FpcalcPath: "",
+		},
+		Scrobble: ScrobbleSettings{
+			ListenBrainzEnabled: false,
+			ListenBrainzToken:   "",
+			LastFMEnabled:       false,
+			LastFMAPIKey:        "",
+			LastFMAPISecret:     "",
+			LastFMSessionKey:    "",
+		},
+	}
+}
+
+func normalizeQualityProfile(raw, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "lossless", "balanced", "fastest":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return fallback
 	}
 }
 
@@ -119,12 +198,7 @@ func normalizeSettings(s Settings) Settings {
 	s.Daemon.GRPCAddr = strings.TrimSpace(s.Daemon.GRPCAddr)
 	s.Daemon.StreamBaseURLOverride = strings.TrimRight(strings.TrimSpace(s.Daemon.StreamBaseURLOverride), "/")
 
-	switch strings.ToLower(strings.TrimSpace(s.Playback.QualityProfile)) {
-	case "lossless", "balanced", "fastest":
-		s.Playback.QualityProfile = strings.ToLower(strings.TrimSpace(s.Playback.QualityProfile))
-	default:
-		s.Playback.QualityProfile = "lossless"
-	}
+	s.Playback.QualityProfile = normalizeQualityProfile(s.Playback.QualityProfile, "lossless")
 	switch strings.ToLower(strings.TrimSpace(s.Playback.ExternalFallbackMode)) {
 	case ExternalFallbackAsk:
 		s.Playback.ExternalFallbackMode = ExternalFallbackAsk
@@ -174,6 +248,17 @@ func normalizeSettings(s Settings) Settings {
 	if s.Playback.EQActivePresetID == "" {
 		s.Playback.EQActivePresetID = "flat"
 	}
+
+	s.Network.WiFiQualityProfile = normalizeQualityProfile(s.Network.WiFiQualityProfile, "lossless")
+	s.Network.MeteredQualityProfile = normalizeQualityProfile(s.Network.MeteredQualityProfile, "balanced")
+
+	s.AcoustID.APIKey = strings.TrimSpace(s.AcoustID.APIKey)
+	s.AcoustID.FpcalcPath = strings.TrimSpace(s.AcoustID.FpcalcPath)
+
+	s.Scrobble.ListenBrainzToken = strings.TrimSpace(s.Scrobble.ListenBrainzToken)
+	s.Scrobble.LastFMAPIKey = strings.TrimSpace(s.Scrobble.LastFMAPIKey)
+	s.Scrobble.LastFMAPISecret = strings.TrimSpace(s.Scrobble.LastFMAPISecret)
+	s.Scrobble.LastFMSessionKey = strings.TrimSpace(s.Scrobble.LastFMSessionKey)
 	return s
 }
 

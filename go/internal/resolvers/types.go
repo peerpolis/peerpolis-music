@@ -108,8 +108,15 @@ type ResolveResult struct {
 	ExternalQueried          bool              `json:"external_queried"`
 	ExternalFallbackNeeded   bool              `json:"external_fallback_needed"`
 	ExternalSupportsLiveOpen bool              `json:"external_supports_live_open"`
+	OfflineMode              bool              `json:"offline_mode,omitempty"`
+	EffectiveQualityProfile  string            `json:"effective_quality_profile,omitempty"`
 	ProviderErrors           []ProviderError   `json:"provider_errors,omitempty"`
 	Warning                  string            `json:"warning,omitempty"`
+}
+
+// OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.
+type OfflinePinLookup interface {
+	FindPinnedTrack(ctx context.Context, trackKey, recordingMBID, artist, title string) (*library.OfflinePin, bool, error)
 }
 
 // OpenCandidateResult is returned by stream.openCandidate once a stream URL is ready.

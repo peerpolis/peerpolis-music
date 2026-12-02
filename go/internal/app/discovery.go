@@ -1,0 +1,674 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+)
+
+// resolverOfflineAdapter bridges resolvers.StreamResolver to library.OfflineSourceResolver
+// without creating an import cycle between library/ and resolvers/.
+type resolverOfflineAdapter struct {
+	resolver *resolvers.StreamResolver
+}
+
+func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track library.OfflineTrackSpec) (*library.OfflineResolvedSource, error) {
+	if a == nil || a.resolver == nil {
+		return nil, errors.New("stream resolver is not initialized")
+	}
+	incExt := false
+	res, err := a.resolver.Resolve(ctx, metadata.TrackMeta{
+		RecordingMBID: track.RecordingMBID,
+		Title:         track.Title,
+		ArtistName:    track.ArtistName,
+		AlbumTitle:    track.AlbumTitle,
+		DurationMS:    track.DurationMS,
+	}, resolvers.ResolveOptions{
+		IncludeExternal: &incExt,
+		MaxCandidates:   10,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range res.Candidates {
+		if c.Tier <= resolvers.TierPublicGroup && (strings.TrimSpace(c.StreamURL) != "" || (c.GroupID != "" && c.InfoHashV2Hex != "")) {
+			return &library.OfflineResolvedSource{
+				Tier:          c.Tier,
+				GroupID:       c.GroupID,
+				InfoHashV2Hex: c.InfoHashV2Hex,
+				PiecesRoot:    c.PiecesRoot,
+				StreamURL:     c.StreamURL,
+				FileName:      c.FileName,
+				SizeBytes:     c.SizeBytes,
+			}, nil
+		}
+	}
+	if res.Warning != "" {
+		return nil, errors.New(res.Warning)
+	}
+	return nil, errors.New("no PeerPolis Tier 1-3 source found for track")
+}
+
+// ==========================================
+// UI Milestone 7 Request / Response DTOs
+// ==========================================
+
+type OfflinePinTrackInput struct {
+	TrackKey      string `json:"track_key,omitempty"`
+	RecordingMBID string `json:"recording_mbid,omitempty"`
+	Title         string `json:"title"`
+	ArtistName    string `json:"artist_name"`
+	Artist        string `json:"artist,omitempty"`
+	AlbumTitle    string `json:"album_title,omitempty"`
+	Album         string `json:"album,omitempty"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+}
+
+func (t OfflinePinTrackInput) toSpec() library.OfflineTrackSpec {
+	artist := strings.TrimSpace(t.ArtistName)
+	if artist == "" {
+		artist = strings.TrimSpace(t.Artist)
+	}
+	album := strings.TrimSpace(t.AlbumTitle)
+	if album == "" {
+		album = strings.TrimSpace(t.Album)
+	}
+	return library.OfflineTrackSpec{
+		TrackKey:      strings.TrimSpace(t.TrackKey),
+		RecordingMBID: strings.TrimSpace(t.RecordingMBID),
+		Title:         strings.TrimSpace(t.Title),
+		ArtistName:    artist,
+		AlbumTitle:    album,
+		DurationMS:    t.DurationMS,
+	}
+}
+
+type OfflinePinRequest struct {
+	ScopeType string                 `json:"scope_type"`
+	ScopeID   string                 `json:"scope_id,omitempty"`
+	Track     *OfflinePinTrackInput  `json:"track,omitempty"`
+	Tracks    []OfflinePinTrackInput `json:"tracks,omitempty"`
+}
+
+type OfflineUnpinRequest struct {
+	PinID     string `json:"pin_id,omitempty"`
+	ScopeType string `json:"scope_type,omitempty"`
+	ScopeID   string `json:"scope_id,omitempty"`
+	TrackKey  string `json:"track_key,omitempty"`
+}
+
+type OfflineListRequest struct {
+	ScopeType string `json:"scope_type,omitempty"`
+	ScopeID   string `json:"scope_id,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+type OfflineSetModeRequest struct {
+	OfflineModeForced bool `json:"offline_mode_forced"`
+}
+
+type NetworkStateUpdateRequest struct {
+	ConnectionType string `json:"connection_type,omitempty"`
+	IsCharging     *bool  `json:"is_charging,omitempty"`
+}
+
+type AcoustIDScanFolderRequest struct {
+	DirPath   string `json:"dir_path,omitempty"`
+	LocalPath string `json:"local_path,omitempty"`
+}
+
+type ScrobbleNowPlayingRequest struct {
+	RecordingMBID string `json:"recording_mbid,omitempty"`
+	Artist        string `json:"artist,omitempty"`
+	ArtistName    string `json:"artist_name,omitempty"`
+	Track         string `json:"track,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Album         string `json:"album,omitempty"`
+	AlbumTitle    string `json:"album_title,omitempty"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+}
+
+func (r ScrobbleNowPlayingRequest) toTrack() metadata.ScrobbleTrack {
+	return metadata.ScrobbleTrack{
+		RecordingMBID: strings.TrimSpace(r.RecordingMBID),
+		Artist:        firstNonEmpty(r.Artist, r.ArtistName),
+		Track:         firstNonEmpty(r.Track, r.Title),
+		Album:         firstNonEmpty(r.Album, r.AlbumTitle),
+		DurationMS:    r.DurationMS,
+	}
+}
+
+type ScrobbleRecordPlayRequest struct {
+	RecordingMBID string `json:"recording_mbid,omitempty"`
+	Artist        string `json:"artist,omitempty"`
+	ArtistName    string `json:"artist_name,omitempty"`
+	Track         string `json:"track,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Album         string `json:"album,omitempty"`
+	AlbumTitle    string `json:"album_title,omitempty"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+	PlayedMS      int64  `json:"played_ms,omitempty"`
+	ListenedAt    int64  `json:"listened_at,omitempty"`
+}
+
+func (r ScrobbleRecordPlayRequest) toTrack() metadata.ScrobbleTrack {
+	return metadata.ScrobbleTrack{
+		RecordingMBID: strings.TrimSpace(r.RecordingMBID),
+		Artist:        firstNonEmpty(r.Artist, r.ArtistName),
+		Track:         firstNonEmpty(r.Track, r.Title),
+		Album:         firstNonEmpty(r.Album, r.AlbumTitle),
+		DurationMS:    r.DurationMS,
+	}
+}
+
+type RadioStartRequest struct {
+	SeedType   string              `json:"seed_type,omitempty"`
+	Track      *metadata.TrackMeta `json:"track,omitempty"`
+	ArtistMBID string              `json:"artist_mbid,omitempty"`
+	ArtistName string              `json:"artist_name,omitempty"`
+	Count      int                 `json:"count,omitempty"`
+}
+
+type RadioNextBatchRequest struct {
+	SessionID        string              `json:"session_id,omitempty"`
+	SeedType         string              `json:"seed_type,omitempty"`
+	Track            *metadata.TrackMeta `json:"track,omitempty"`
+	ArtistMBID       string              `json:"artist_mbid,omitempty"`
+	ArtistName       string              `json:"artist_name,omitempty"`
+	ExcludeTrackKeys []string            `json:"exclude_track_keys,omitempty"`
+	Count            int                 `json:"count,omitempty"`
+}
+
+type StatsSummaryRequest struct {
+	Period string `json:"period,omitempty"`
+}
+
+// ==========================================
+// Offline & Network Policy Handlers
+// ==========================================
+
+func (r *Router) currentNetworkDecision(store *config.SettingsStore, tracker *config.NetworkStateTracker) (config.NetworkState, config.NetworkPolicyDecision, bool) {
+	var netState config.NetworkState
+	if tracker != nil {
+		netState = tracker.Get()
+	} else {
+		netState = config.NetworkState{ConnectionType: config.ConnWiFi, IsCharging: true}
+	}
+	netCfg := config.DefaultSettings().Network
+	fallbackQuality := "lossless"
+	if store != nil {
+		cur := store.Get()
+		netCfg = cur.Network
+		fallbackQuality = cur.Playback.QualityProfile
+	}
+	dec := config.EvaluateNetworkPolicy(netState, netCfg, fallbackQuality)
+	return netState, dec, netCfg.OfflineModeForced
+}
+
+func (r *Router) applyEffectiveNetworkPolicy(
+	store *config.SettingsStore,
+	tracker *config.NetworkStateTracker,
+	resolver *resolvers.StreamResolver,
+	agg *metadata.MetadataAggregator,
+) (config.NetworkState, config.NetworkPolicyDecision) {
+	state, dec, _ := r.currentNetworkDecision(store, tracker)
+	netCfg := config.DefaultSettings().Network
+	if store != nil {
+		netCfg = store.Get().Network
+	}
+	if resolver != nil {
+		resolver.SetNetworkPolicy(state, netCfg)
+	}
+	if agg != nil {
+		agg.SetOfflineMode(r.cfg.OfflineMode || dec.EffectiveOffline)
+	}
+	return state, dec
+}
+
+func (r *Router) handleOfflinePin(
+	ctx context.Context,
+	mgr *library.OfflinePinManager,
+	libStore *library.LibraryStore,
+	agg *metadata.MetadataAggregator,
+	reqJSON []byte,
+) []byte {
+	if mgr == nil {
+		return EncodeError(errors.New("offline pin manager is not initialized"))
+	}
+	var req OfflinePinRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid offline.pin request: %w", err))
+	}
+
+	scopeType := strings.ToLower(strings.TrimSpace(req.ScopeType))
+	if scopeType == "" {
+		if req.Track != nil {
+			scopeType = library.OfflineScopeTrack
+		} else {
+			return EncodeError(errors.New("offline.pin requires scope_type (track, album, playlist, or liked)"))
+		}
+	}
+
+	specs := make([]library.OfflineTrackSpec, 0, len(req.Tracks)+1)
+	if req.Track != nil {
+		specs = append(specs, req.Track.toSpec())
+	}
+	for _, tr := range req.Tracks {
+		specs = append(specs, tr.toSpec())
+	}
+
+	// Automatically expand Liked Songs, Playlist, or Album tracks from local stores/catalog when omitted.
+	if len(specs) == 0 {
+		switch scopeType {
+		case library.OfflineScopeLiked:
+			if libStore != nil {
+				liked, err := libStore.ListLikedSongs(ctx, "", 1000, 0)
+				if err != nil {
+					return EncodeError(fmt.Errorf("offline.pin load liked songs: %w", err))
+				}
+				for _, ls := range liked {
+					specs = append(specs, library.OfflineTrackSpec{
+						TrackKey:      ls.TrackKey,
+						RecordingMBID: ls.RecordingMBID,
+						Title:         ls.Title,
+						ArtistName:    ls.ArtistName,
+						AlbumTitle:    ls.AlbumTitle,
+						DurationMS:    ls.DurationMS,
+					})
+				}
+			}
+		case library.OfflineScopePlaylist:
+			if libStore != nil && strings.TrimSpace(req.ScopeID) != "" {
+				plTracks, err := libStore.GetPlaylistTracks(ctx, req.ScopeID)
+				if err != nil {
+					return EncodeError(fmt.Errorf("offline.pin load playlist tracks: %w", err))
+				}
+				for _, pt := range plTracks {
+					specs = append(specs, library.OfflineTrackSpec{
+						TrackKey:      pt.TrackKey,
+						RecordingMBID: pt.RecordingMBID,
+						Title:         pt.Title,
+						ArtistName:    pt.ArtistName,
+						AlbumTitle:    pt.AlbumTitle,
+						DurationMS:    pt.DurationMS,
+					})
+				}
+			}
+		case library.OfflineScopeAlbum:
+			if agg != nil && strings.TrimSpace(req.ScopeID) != "" {
+				if alb, err := agg.GetAlbum(ctx, req.ScopeID); err == nil && alb != nil {
+					for _, tr := range alb.Tracks {
+						specs = append(specs, library.OfflineTrackSpec{
+							RecordingMBID: tr.RecordingMBID,
+							Title:         tr.Title,
+							ArtistName:    firstNonEmpty(tr.ArtistName, alb.ArtistName),
+							AlbumTitle:    firstNonEmpty(tr.AlbumTitle, alb.Title),
+							DurationMS:    tr.DurationMS,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	res, err := mgr.PinTracks(ctx, scopeType, req.ScopeID, specs)
+	if err != nil {
+		return EncodeError(fmt.Errorf("offline.pin: %w", err))
+	}
+	_ = r.Emit("offline.updated", map[string]any{
+		"action":     "pin",
+		"scope_type": res.ScopeType,
+		"scope_id":   res.ScopeID,
+		"stats":      res.Stats,
+	})
+	return EncodeOK(res)
+}
+
+func (r *Router) handleOfflineUnpin(ctx context.Context, mgr *library.OfflinePinManager, reqJSON []byte) []byte {
+	if mgr == nil {
+		return EncodeError(errors.New("offline pin manager is not initialized"))
+	}
+	var req OfflineUnpinRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid offline.unpin request: %w", err))
+	}
+	res, err := mgr.Unpin(ctx, req.PinID, req.ScopeType, req.ScopeID, req.TrackKey)
+	if err != nil {
+		return EncodeError(fmt.Errorf("offline.unpin: %w", err))
+	}
+	_ = r.Emit("offline.updated", map[string]any{
+		"action":        "unpin",
+		"removed_pins":  res.RemovedPins,
+		"removed_files": res.RemovedFiles,
+		"stats":         res.Stats,
+	})
+	return EncodeOK(res)
+}
+
+func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePinStore, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(errors.New("offline pin store is not initialized"))
+	}
+	var req OfflineListRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid offline.list request: %w", err))
+		}
+	}
+	pins, err := store.ListPins(ctx, req.ScopeType, req.ScopeID, req.Status)
+	if err != nil {
+		return EncodeError(fmt.Errorf("offline.list: %w", err))
+	}
+	pinnedTracks, pinnedScopes, _ := store.PinnedLookupMaps(ctx)
+	stats, _ := store.Stats(ctx)
+	return EncodeOK(map[string]any{
+		"pins":              pins,
+		"pinned_track_keys": pinnedTracks,
+		"pinned_scopes":     pinnedScopes,
+		"stats":             stats,
+	})
+}
+
+func (r *Router) handleOfflineStats(
+	ctx context.Context,
+	store *library.OfflinePinStore,
+	settingsStore *config.SettingsStore,
+	tracker *config.NetworkStateTracker,
+	paths config.Paths,
+	reqJSON []byte,
+) []byte {
+	if err := validateOptionalObject(reqJSON, "offline.stats"); err != nil {
+		return EncodeError(err)
+	}
+	if store == nil {
+		return EncodeError(errors.New("offline pin store is not initialized"))
+	}
+	stats, err := store.Stats(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("offline.stats: %w", err))
+	}
+	state, dec, forced := r.currentNetworkDecision(settingsStore, tracker)
+	return EncodeOK(map[string]any{
+		"total_pins":          stats.TotalPins,
+		"pinned_count":        stats.PinnedCount,
+		"downloading_count":   stats.DownloadingCount,
+		"pending_count":       stats.PendingCount,
+		"error_count":         stats.ErrorCount,
+		"unique_files":        stats.UniqueFiles,
+		"total_bytes":         stats.TotalBytes,
+		"offline_dir":         paths.OfflineDir,
+		"offline_mode_forced": forced,
+		"effective_offline":   dec.EffectiveOffline,
+		"connection_type":     state.ConnectionType,
+	})
+}
+
+func (r *Router) handleOfflineSetMode(
+	settingsStore *config.SettingsStore,
+	tracker *config.NetworkStateTracker,
+	resolver *resolvers.StreamResolver,
+	agg *metadata.MetadataAggregator,
+	reqJSON []byte,
+) []byte {
+	if settingsStore == nil {
+		return EncodeError(errors.New("settings store is not initialized"))
+	}
+	var req OfflineSetModeRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid offline.setMode request: %w", err))
+	}
+
+	cur := settingsStore.Get()
+	cur.Network.OfflineModeForced = req.OfflineModeForced
+	updated, err := settingsStore.Update(cur)
+	if err != nil {
+		return EncodeError(fmt.Errorf("offline.setMode persist: %w", err))
+	}
+	state, dec := r.applyEffectiveNetworkPolicy(settingsStore, tracker, resolver, agg)
+	_ = r.Emit("settings.updated", updated)
+	_ = r.Emit("network.state.updated", map[string]any{
+		"state":               state,
+		"policy":              dec,
+		"offline_mode_forced": updated.Network.OfflineModeForced,
+	})
+	return EncodeOK(map[string]any{
+		"offline_mode_forced": updated.Network.OfflineModeForced,
+		"effective_offline":   dec.EffectiveOffline,
+		"state":               state,
+		"policy":              dec,
+	})
+}
+
+func (r *Router) handleNetworkStateGet(
+	settingsStore *config.SettingsStore,
+	tracker *config.NetworkStateTracker,
+	reqJSON []byte,
+) []byte {
+	if err := validateOptionalObject(reqJSON, "network.state.get"); err != nil {
+		return EncodeError(err)
+	}
+	state, dec, forced := r.currentNetworkDecision(settingsStore, tracker)
+	return EncodeOK(map[string]any{
+		"state":               state,
+		"policy":              dec,
+		"offline_mode_forced": forced,
+	})
+}
+
+func (r *Router) handleNetworkStateUpdate(
+	ctx context.Context,
+	settingsStore *config.SettingsStore,
+	tracker *config.NetworkStateTracker,
+	resolver *resolvers.StreamResolver,
+	agg *metadata.MetadataAggregator,
+	scrobbler *metadata.Scrobbler,
+	reqJSON []byte,
+) []byte {
+	if tracker == nil {
+		return EncodeError(errors.New("network state tracker is not initialized"))
+	}
+	var req NetworkStateUpdateRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid network.state.update request: %w", err))
+	}
+	tracker.Update(req.ConnectionType, req.IsCharging)
+	state, dec := r.applyEffectiveNetworkPolicy(settingsStore, tracker, resolver, agg)
+	forced := false
+	if settingsStore != nil {
+		forced = settingsStore.Get().Network.OfflineModeForced
+	}
+
+	// Best-effort flush of queued offline scrobbles when network becomes online.
+	if !dec.EffectiveOffline && scrobbler != nil {
+		go func() {
+			_, _ = scrobbler.Flush(ctx)
+		}()
+	}
+
+	payload := map[string]any{
+		"state":               state,
+		"policy":              dec,
+		"offline_mode_forced": forced,
+	}
+	_ = r.Emit("network.state.updated", payload)
+	return EncodeOK(payload)
+}
+
+// ==========================================
+// AcoustID Handlers
+// ==========================================
+
+func (r *Router) handleAcoustIDStatus(client *metadata.AcoustIDClient, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "acoustid.status"); err != nil {
+		return EncodeError(err)
+	}
+	if client == nil {
+		return EncodeError(errors.New("acoustid client is not initialized"))
+	}
+	return EncodeOK(client.Status())
+}
+
+func (r *Router) handleAcoustIDScanFolder(ctx context.Context, client *metadata.AcoustIDClient, reqJSON []byte) []byte {
+	if client == nil {
+		return EncodeError(errors.New("acoustid client is not initialized"))
+	}
+	var req AcoustIDScanFolderRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid acoustid.scanFolder request: %w", err))
+	}
+	dirPath := firstNonEmpty(req.DirPath, req.LocalPath)
+	res, err := client.ScanFolder(ctx, dirPath)
+	if err != nil {
+		return EncodeError(fmt.Errorf("acoustid.scanFolder: %w", err))
+	}
+	return EncodeOK(res)
+}
+
+// ==========================================
+// Scrobbling Handlers
+// ==========================================
+
+func (r *Router) handleScrobbleNowPlaying(ctx context.Context, scrobbler *metadata.Scrobbler, reqJSON []byte) []byte {
+	if scrobbler == nil {
+		return EncodeError(errors.New("scrobbler is not initialized"))
+	}
+	var req ScrobbleNowPlayingRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid scrobble.nowPlaying request: %w", err))
+	}
+	tr := req.toTrack()
+	if tr.Artist == "" || tr.Track == "" {
+		return EncodeError(errors.New("scrobble.nowPlaying requires artist and track"))
+	}
+	err := scrobbler.NowPlaying(ctx, tr)
+	resp := map[string]any{
+		"sent": err == nil,
+	}
+	if err != nil {
+		resp["warning"] = err.Error()
+	}
+	return EncodeOK(resp)
+}
+
+func (r *Router) handleScrobbleRecordPlay(ctx context.Context, scrobbler *metadata.Scrobbler, reqJSON []byte) []byte {
+	if scrobbler == nil {
+		return EncodeError(errors.New("scrobbler is not initialized"))
+	}
+	var req ScrobbleRecordPlayRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid scrobble.recordPlay request: %w", err))
+	}
+	tr := req.toTrack()
+	playedMS := req.PlayedMS
+	if playedMS <= 0 {
+		playedMS = tr.DurationMS
+	}
+	res, err := scrobbler.RecordPlay(ctx, tr, playedMS, req.ListenedAt)
+	if err != nil {
+		return EncodeError(fmt.Errorf("scrobble.recordPlay: %w", err))
+	}
+	_ = r.Emit("scrobble.updated", res.Stats)
+	return EncodeOK(res)
+}
+
+func (r *Router) handleScrobbleFlush(ctx context.Context, scrobbler *metadata.Scrobbler, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "scrobble.flush"); err != nil {
+		return EncodeError(err)
+	}
+	if scrobbler == nil {
+		return EncodeError(errors.New("scrobbler is not initialized"))
+	}
+	res, err := scrobbler.Flush(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("scrobble.flush: %w", err))
+	}
+	_ = r.Emit("scrobble.updated", res.Stats)
+	return EncodeOK(res)
+}
+
+func (r *Router) handleScrobbleStatus(ctx context.Context, scrobbler *metadata.Scrobbler, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "scrobble.status"); err != nil {
+		return EncodeError(err)
+	}
+	if scrobbler == nil {
+		return EncodeError(errors.New("scrobbler is not initialized"))
+	}
+	st, err := scrobbler.Status(ctx)
+	if err != nil {
+		return EncodeError(fmt.Errorf("scrobble.status: %w", err))
+	}
+	return EncodeOK(st)
+}
+
+// ==========================================
+// Auto-Radio & Local Stats Handlers
+// ==========================================
+
+func (r *Router) handleRadioStart(ctx context.Context, radio *metadata.RadioGenerator, reqJSON []byte) []byte {
+	if radio == nil {
+		return EncodeError(errors.New("radio generator is not initialized"))
+	}
+	var req RadioStartRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid radio.start request: %w", err))
+	}
+	batch, err := radio.StartRadio(ctx, metadata.RadioSeed{
+		SeedType:   req.SeedType,
+		Track:      req.Track,
+		ArtistMBID: req.ArtistMBID,
+		ArtistName: req.ArtistName,
+	}, req.Count)
+	if err != nil {
+		return EncodeError(fmt.Errorf("radio.start: %w", err))
+	}
+	return EncodeOK(batch)
+}
+
+func (r *Router) handleRadioNextBatch(ctx context.Context, radio *metadata.RadioGenerator, reqJSON []byte) []byte {
+	if radio == nil {
+		return EncodeError(errors.New("radio generator is not initialized"))
+	}
+	var req RadioNextBatchRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid radio.nextBatch request: %w", err))
+	}
+	var seedOverride *metadata.RadioSeed
+	if req.Track != nil || strings.TrimSpace(req.ArtistMBID) != "" || strings.TrimSpace(req.ArtistName) != "" {
+		seedOverride = &metadata.RadioSeed{
+			SeedType:   req.SeedType,
+			Track:      req.Track,
+			ArtistMBID: req.ArtistMBID,
+			ArtistName: req.ArtistName,
+		}
+	}
+	batch, err := radio.NextBatch(ctx, req.SessionID, seedOverride, req.ExcludeTrackKeys, req.Count)
+	if err != nil {
+		return EncodeError(fmt.Errorf("radio.nextBatch: %w", err))
+	}
+	return EncodeOK(batch)
+}
+
+func (r *Router) handleStatsSummary(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+	if libStore == nil {
+		return EncodeError(errors.New("library store is not initialized"))
+	}
+	var req StatsSummaryRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid stats.summary request: %w", err))
+		}
+	}
+	summary, err := libStore.ComputeListeningStats(ctx, req.Period)
+	if err != nil {
+		return EncodeError(fmt.Errorf("stats.summary: %w", err))
+	}
+	return EncodeOK(summary)
+}

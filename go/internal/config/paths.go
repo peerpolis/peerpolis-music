@@ -47,6 +47,7 @@ type Paths struct {
 	ArtworkDir         string
 	DataDir            string
 	PluginsDir         string
+	OfflineDir         string
 	Tier0SyncDir       string
 	SharedPlaylistsDir string
 }
@@ -111,14 +112,15 @@ func ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, dataDirOverr
 		ArtworkDir:         filepath.Join(cacheDir, "artwork"),
 		DataDir:            dataDir,
 		PluginsDir:         pluginsDir,
+		OfflineDir:         filepath.Join(dataDir, "offline"),
 		Tier0SyncDir:       filepath.Join(dataDir, "tier0-sync"),
 		SharedPlaylistsDir: filepath.Join(dataDir, "shared-playlists"),
 	}, nil
 }
 
-// EnsureDirs creates the config, cache, artwork, plugins, and sync directories if absent.
+// EnsureDirs creates the config, cache, artwork, plugins, offline, and sync directories if absent.
 func (p Paths) EnsureDirs() error {
-	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir, p.Tier0SyncDir, p.SharedPlaylistsDir} {
+	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir, p.OfflineDir, p.Tier0SyncDir, p.SharedPlaylistsDir} {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
