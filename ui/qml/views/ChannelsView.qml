@@ -1141,24 +1141,34 @@ Item {
                                             spacing: Theme.spaceSm
 
                                             Label {
-                                                Layout.preferredWidth: 22
-                                                text: String(trRow.index + 1)
+                                                Layout.preferredWidth: 24
+                                                text: String(trRow.modelData.track_number > 0 ? trRow.modelData.track_number : (trRow.index + 1))
                                                 color: Theme.textMuted
                                                 font.pixelSize: Theme.fontXs
                                             }
 
                                             Label {
                                                 Layout.fillWidth: true
-                                                text: trRow.modelData.title + (trRow.modelData.artist_name ? " — " + trRow.modelData.artist_name : "")
+                                                Layout.minimumWidth: 60
+                                                text: (trRow.modelData.title || qsTr("Untitled")) + (trRow.modelData.artist_name ? " — " + trRow.modelData.artist_name : "")
                                                 color: Theme.textPrimary
                                                 font.pixelSize: Theme.fontSm
                                                 elide: Text.ElideRight
+                                                maximumLineCount: 1
                                             }
 
                                             Label {
-                                                text: channelsView.hasBridge && trRow.modelData.duration_ms > 0
-                                                    ? coreBridge.formatDurationMs(trRow.modelData.duration_ms)
-                                                    : (channelsView.hasBridge ? coreBridge.formatBytes(trRow.modelData.size_bytes) : "")
+                                                Layout.minimumWidth: 36
+                                                horizontalAlignment: Text.AlignRight
+                                                text: {
+                                                    var dur = Number(trRow.modelData.duration_ms || 0)
+                                                    if (dur > 0) {
+                                                        return channelsView.hasBridge ? coreBridge.formatDurationMs(dur) : "--:--"
+                                                    }
+                                                    return channelsView.hasBridge && trRow.modelData.size_bytes > 0
+                                                        ? coreBridge.formatBytes(trRow.modelData.size_bytes)
+                                                        : "--:--"
+                                                }
                                                 color: Theme.textMuted
                                                 font.pixelSize: Theme.fontXs
                                             }

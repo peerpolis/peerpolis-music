@@ -6,12 +6,14 @@ import PeerPolis.Music
 Rectangle {
     id: row
 
+    property int rowIndex: -1
     property int trackNumber: 0
     property string title: ""
     property string artistName: ""
     property string albumTitle: ""
     property url coverUrl: ""
-    property string durationText: "--:--"
+    property double durationMs: 0
+    property string durationText: ""
     property string availabilityTier: "unknown"
     property bool showCover: false
     property bool showAlbum: true
@@ -20,6 +22,33 @@ Rectangle {
     property bool isPinned: false
     property bool partyModeActive: false
     property bool partyIsHost: false
+
+    readonly property int effectiveTrackNumber: trackNumber > 0 ? trackNumber : (rowIndex >= 0 ? rowIndex + 1 : 0)
+    readonly property string effectiveDurationText: {
+        if (durationText && durationText.length > 0 && durationText !== "--:--") {
+            return durationText
+        }
+        if (durationMs > 0) {
+            var totalSec = Math.floor(durationMs / 1000)
+            var hours = Math.floor(totalSec / 3600)
+            var mins = Math.floor((totalSec % 3600) / 60)
+            var secs = totalSec % 60
+            var secStr = secs < 10 ? ("0" + secs) : String(secs)
+            if (hours > 0) {
+                var minStr = mins < 10 ? ("0" + mins) : String(mins)
+                return hours + ":" + minStr + ":" + secStr
+            }
+            return mins + ":" + secStr
+        }
+        return "--:--"
+    }
+    readonly property bool showAlbumColumn: row.showAlbum && row.albumTitle.length > 0 && row.width > 560
+    readonly property string effectiveSubtitle: {
+        if (!row.showAlbumColumn && row.showAlbum && row.albumTitle.length > 0) {
+            return row.artistName.length > 0 ? (row.artistName + " • " + row.albumTitle) : row.albumTitle
+        }
+        return row.artistName
+    }
 
     signal clicked()
     signal playRequested()
@@ -35,6 +64,7 @@ Rectangle {
     signal addToPartyQueueRequested()
     signal playInPartyRequested()
 
+    implicitWidth: 320
     implicitHeight: 54
     radius: Theme.radiusSm
     color: rowHover.containsMouse ? Theme.bgHover : (row.isPlaying ? Theme.tintColor(Theme.accent, 0.08) : "transparent")
@@ -152,9 +182,10 @@ Rectangle {
             }
 
             Label {
+                objectName: "trackNumberLabel"
                 visible: !row.showCover
                 anchors.centerIn: parent
-                text: rowHover.containsMouse ? "▶" : (row.isPlaying ? "♪" : (row.trackNumber > 0 ? String(row.trackNumber) : "•"))
+                text: rowHover.containsMouse ? "▶" : (row.isPlaying ? "♪" : (row.effectiveTrackNumber > 0 ? String(row.effectiveTrackNumber) : "•"))
                 color: (row.isPlaying || rowHover.containsMouse) ? Theme.accent : Theme.textMuted
                 font.pixelSize: Theme.fontSm
                 font.bold: row.isPlaying || rowHover.containsMouse
@@ -164,34 +195,45 @@ Rectangle {
         // Title + clickable artist name
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 60
             spacing: 2
 
             Label {
+                objectName: "trackTitleLabel"
                 Layout.fillWidth: true
+                Layout.minimumWidth: 40
                 text: row.title
                 color: row.isPlaying ? Theme.accent : Theme.textPrimary
                 font.pixelSize: Theme.fontSm
                 font.bold: true
                 elide: Text.ElideRight
+                maximumLineCount: 1
             }
 
             Label {
+                objectName: "trackSubtitleLabel"
                 Layout.fillWidth: true
-                visible: row.artistName.length > 0
-                text: row.artistName
+                Layout.minimumWidth: 40
+                visible: row.effectiveSubtitle.length > 0
+                text: row.effectiveSubtitle
                 color: artistArea.containsMouse ? Theme.textPrimary : Theme.textSecondary
                 font.pixelSize: Theme.fontXs
-                font.underline: artistArea.containsMouse
+                font.underline: artistArea.containsMouse && row.artistName.length > 0
                 elide: Text.ElideRight
+                maximumLineCount: 1
 
                 MouseArea {
                     id: artistArea
                     anchors.fill: parent
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: row.artistName.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: function(mouse) {
-                        mouse.accepted = true
-                        row.artistClicked()
+                        if (row.artistName.length > 0) {
+                            mouse.accepted = true
+                            row.artistClicked()
+                        } else {
+                            mouse.accepted = false
+                        }
                     }
                 }
             }
@@ -199,19 +241,22 @@ Rectangle {
 
         // Optional album title column
         Label {
-            visible: row.showAlbum && row.albumTitle.length > 0 && row.width > 560
-            Layout.preferredWidth: 168
+            objectName: "trackAlbumLabel"
+            visible: row.showAlbumColumn
+            Layout.preferredWidth: Math.min(180, Math.max(100, row.width * 0.22))
+            Layout.minimumWidth: 80
             text: row.albumTitle
             color: Theme.textSecondary
             font.pixelSize: Theme.fontXs
             elide: Text.ElideRight
+            maximumLineCount: 1
         }
 
         // Pinned-for-offline indicator badge
         Rectangle {
             visible: row.isPinned
-            implicitHeight: 20
-            implicitWidth: 20
+            Layout.preferredWidth: 20
+            Layout.preferredHeight: 20
             radius: Theme.radiusPill
             color: Theme.tintColor(Theme.accent, 0.22)
             border.color: Theme.accent
@@ -228,8 +273,8 @@ Rectangle {
 
         // Source availability pill
         Rectangle {
-            implicitHeight: 20
-            implicitWidth: tierLbl.implicitWidth + 12
+            Layout.preferredHeight: 20
+            Layout.preferredWidth: tierLbl.implicitWidth + 10
             radius: Theme.radiusPill
             color: Theme.tintColor(Theme.availabilityColor(row.availabilityTier), 0.22)
             border.color: Theme.availabilityColor(row.availabilityTier)
@@ -237,6 +282,7 @@ Rectangle {
 
             Label {
                 id: tierLbl
+                objectName: "trackAvailabilityLabel"
                 anchors.centerIn: parent
                 text: Theme.availabilityLabel(row.availabilityTier)
                 color: Theme.textPrimary
@@ -248,8 +294,8 @@ Rectangle {
         // Heart / Like toggle
         ToolButton {
             id: heartBtn
-            implicitWidth: 28
-            implicitHeight: 28
+            Layout.preferredWidth: 28
+            Layout.preferredHeight: 28
             text: row.isLiked ? "♥" : "♡"
             onClicked: row.likeToggled()
             background: Rectangle {
@@ -267,9 +313,11 @@ Rectangle {
 
         // Duration
         Label {
+            objectName: "trackDurationLabel"
             Layout.preferredWidth: 42
+            Layout.minimumWidth: 36
             horizontalAlignment: Text.AlignRight
-            text: row.durationText
+            text: row.effectiveDurationText
             color: Theme.textMuted
             font.pixelSize: Theme.fontXs
         }
@@ -277,8 +325,8 @@ Rectangle {
         // Overflow menu (Play Next / Add to Queue / Add to Playlist)
         ToolButton {
             id: moreBtn
-            implicitWidth: 26
-            implicitHeight: 26
+            Layout.preferredWidth: 26
+            Layout.preferredHeight: 26
             text: "⋯"
             onClicked: trackMenu.popup(moreBtn, 0, moreBtn.height)
             background: Rectangle {

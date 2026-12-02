@@ -450,14 +450,16 @@ ScrollView {
                 delegate: TrackRow {
                     required property int index
                     required property var item
-                    required property int trackNumber
-                    required property string title
-                    required property string artistName
+                    required trackNumber
+                    required title
+                    required artistName
                     required property string artistMbid
-                    required property string durationText
-                    required property string availabilityTier
+                    required durationMs
+                    required durationText
+                    required availabilityTier
 
                     Layout.fillWidth: true
+                    rowIndex: index
                     showCover: false
                     showAlbum: false
                     isLiked: albumView.isTrackLiked(item)

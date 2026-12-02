@@ -5,6 +5,8 @@
 
 #include <QClipboard>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -37,6 +39,7 @@ QString takeCoreString(char* raw) {
 CoreBridge::CoreBridge(QObject* parent)
     : QObject(parent) {
     m_workerPool.setMaxThreadCount(4);
+    m_logPool.setMaxThreadCount(1);
 }
 
 CoreBridge::~CoreBridge() {
@@ -66,6 +69,16 @@ bool CoreBridge::start(const QString& configJson) {
     const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
     setCoreVersion(data.value(QStringLiteral("version")).toString(QStringLiteral("unknown")));
     setGoVersion(data.value(QStringLiteral("go_version")).toString(QStringLiteral("unknown")));
+    if (data.contains(QStringLiteral("debug_mode")) || data.contains(QStringLiteral("debug_log_file"))) {
+        QJsonObject dbg;
+        dbg.insert(QStringLiteral("enabled"), data.value(QStringLiteral("debug_mode")).toBool(false));
+        const QString logFile = data.value(QStringLiteral("debug_log_file")).toString();
+        dbg.insert(QStringLiteral("log_file_path"), logFile);
+        if (!logFile.isEmpty()) {
+            dbg.insert(QStringLiteral("log_dir"), QFileInfo(logFile).absolutePath());
+        }
+        applyDebugStatusObject(dbg);
+    }
     setLastError(QString());
     setCoreConnected(true);
     return true;
@@ -73,6 +86,7 @@ bool CoreBridge::start(const QString& configJson) {
 
 void CoreBridge::stop() {
     const bool wasStarted = m_started.exchange(false, std::memory_order_acq_rel);
+    m_logPool.waitForDone();
     m_workerPool.waitForDone();
     if (wasStarted) {
         MusicCoreStop();
@@ -143,6 +157,57 @@ void CoreBridge::reconnectDaemon(const QString& grpcAddr, const QString& streamB
         params.insert(QStringLiteral("stream_base_url_override"), streamBaseOverride.trimmed());
     }
     callAsyncParams(QStringLiteral("daemon.reconnect"), params);
+}
+
+void CoreBridge::fetchDebugStatus() {
+    callAsync(QStringLiteral("debug.status"), QStringLiteral("{}"));
+}
+
+void CoreBridge::setDebugMode(bool enabled) {
+    QVariantMap params;
+    params.insert(QStringLiteral("enabled"), enabled);
+    params.insert(QStringLiteral("persist"), true);
+    callAsyncParams(QStringLiteral("debug.setEnabled"), params);
+}
+
+void CoreBridge::appendClientLog(const QString& level, const QString& source, const QString& component, const QString& message) {
+    if (!m_started.load(std::memory_order_acquire) || message.trimmed().isEmpty()) {
+        return;
+    }
+    if (m_pendingLogCount.fetch_add(1, std::memory_order_relaxed) >= 64) {
+        m_pendingLogCount.fetch_sub(1, std::memory_order_relaxed);
+        return;
+    }
+
+    QJsonObject obj;
+    obj.insert(QStringLiteral("level"), level);
+    obj.insert(QStringLiteral("source"), source);
+    obj.insert(QStringLiteral("component"), component);
+    obj.insert(QStringLiteral("message"), message);
+    const QByteArray payloadUtf8 = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+
+    m_logPool.start([this, payloadUtf8]() {
+        struct PendingGuard {
+            std::atomic<int>& counter;
+            ~PendingGuard() { counter.fetch_sub(1, std::memory_order_relaxed); }
+        } guard{m_pendingLogCount};
+
+        if (!m_started.load(std::memory_order_acquire)) {
+            return;
+        }
+        char* raw = MusicCoreCall("debug.appendClientLog", payloadUtf8.constData());
+        if (raw != nullptr) {
+            MusicCoreFree(raw);
+        }
+    });
+}
+
+bool CoreBridge::openLocalPath(const QString& localPath) const {
+    const QString trimmed = localPath.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(trimmed));
 }
 
 QUrl CoreBridge::toFileUrl(const QString& localPath) const {
@@ -264,6 +329,8 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
             setLastPingStatus(QStringLiteral("PONG • %1 • uptime %2 ms").arg(version).arg(uptimeMs));
         } else if (method == QStringLiteral("daemon.status") || method == QStringLiteral("daemon.reconnect")) {
             applyDaemonStatusObject(data);
+        } else if (method == QStringLiteral("debug.status") || method == QStringLiteral("debug.setEnabled") || method == QStringLiteral("debug.clear")) {
+            applyDebugStatusObject(data);
         }
     }
 
@@ -272,14 +339,56 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
 }
 
 void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloadJson) {
-    setLastEventSummary(QStringLiteral("%1 • %2").arg(eventType, payloadJson));
+    if (eventType != QStringLiteral("debug.updated")) {
+        setLastEventSummary(QStringLiteral("%1 • %2").arg(eventType, payloadJson));
+    }
     if (eventType == QStringLiteral("daemon.status")) {
         const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
         if (doc.isObject()) {
             applyDaemonStatusObject(doc.object());
         }
+    } else if (eventType == QStringLiteral("debug.updated")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        if (doc.isObject()) {
+            const QJsonObject root = doc.object();
+            if (root.value(QStringLiteral("status")).isObject()) {
+                applyDebugStatusObject(root.value(QStringLiteral("status")).toObject());
+            } else {
+                applyDebugStatusObject(root);
+            }
+        }
     }
     emit coreEvent(eventType, payloadJson);
+}
+
+void CoreBridge::applyDebugStatusObject(const QJsonObject& obj) {
+    const bool nextEnabled = obj.value(QStringLiteral("enabled")).toBool(m_debugMode.load(std::memory_order_acquire));
+    const QString nextPath = obj.contains(QStringLiteral("log_file_path"))
+        ? obj.value(QStringLiteral("log_file_path")).toString()
+        : m_debugLogFilePath;
+    QString nextDir = obj.contains(QStringLiteral("log_dir"))
+        ? obj.value(QStringLiteral("log_dir")).toString()
+        : m_debugLogDir;
+    if (nextDir.isEmpty() && !nextPath.isEmpty()) {
+        nextDir = QFileInfo(nextPath).absolutePath();
+    }
+    const qint64 nextSize = obj.contains(QStringLiteral("log_file_size_bytes"))
+        ? static_cast<qint64>(obj.value(QStringLiteral("log_file_size_bytes")).toDouble(0))
+        : m_debugLogFileSizeBytes;
+
+    const bool prevEnabled = m_debugMode.load(std::memory_order_acquire);
+    if (prevEnabled == nextEnabled &&
+        m_debugLogFilePath == nextPath &&
+        m_debugLogDir == nextDir &&
+        m_debugLogFileSizeBytes == nextSize) {
+        return;
+    }
+
+    m_debugMode.store(nextEnabled, std::memory_order_release);
+    m_debugLogFilePath = nextPath;
+    m_debugLogDir = nextDir;
+    m_debugLogFileSizeBytes = nextSize;
+    emit debugStatusChanged();
 }
 
 void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {

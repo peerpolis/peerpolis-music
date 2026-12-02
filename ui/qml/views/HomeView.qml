@@ -254,7 +254,7 @@ ScrollView {
 
                 delegate: MediaCard {
                     required property var item
-                    required property string title
+                    required title
 
                     subtitle: {
                         var ch = item && item.channel_name ? item.channel_name : qsTr("PeerPolis Channel")
@@ -299,7 +299,7 @@ ScrollView {
 
                 delegate: MediaCard {
                     required property var item
-                    required property string title
+                    required title
                     required property string artistName
                     required property url coverUrl
 
@@ -358,10 +358,10 @@ ScrollView {
                     delegate: MediaCard {
                         required property string itemId
                         required property string entityType
-                        required property string title
+                        required title
                         required property var item
                         required property url coverUrl
-                        required property string accentHex
+                        required accentHex
                         required property string releaseDate
 
                         subtitle: {

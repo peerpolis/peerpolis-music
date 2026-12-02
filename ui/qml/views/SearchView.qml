@@ -369,17 +369,19 @@ ScrollView {
                     delegate: TrackRow {
                         required property int index
                         required property var item
-                        required property string title
-                        required property string artistName
+                        required title
+                        required artistName
                         required property string artistMbid
-                        required property string albumTitle
+                        required albumTitle
                         required property string albumMbid
-                        required property url coverUrl
-                        required property string durationText
-                        required property string availabilityTier
+                        required coverUrl
+                        required durationMs
+                        required durationText
+                        required availabilityTier
 
                         visible: searchView.activeFilter === "tracks" || index < 5
                         Layout.fillWidth: true
+                        rowIndex: index
                         trackNumber: index + 1
                         showCover: true
                         showAlbum: searchView.activeFilter === "tracks"
@@ -426,10 +428,10 @@ ScrollView {
 
                 delegate: MediaCard {
                     required property string itemId
-                    required property string title
+                    required title
                     required property var item
                     required property url coverUrl
-                    required property string accentHex
+                    required accentHex
 
                     subtitle: item && item.disambiguation ? item.disambiguation : qsTr("Artist")
                     imageSource: coverUrl
@@ -464,12 +466,12 @@ ScrollView {
 
                 delegate: MediaCard {
                     required property string itemId
-                    required property string title
+                    required title
                     required property string artistName
                     required property string releaseDate
                     required property string releaseType
                     required property url coverUrl
-                    required property string accentHex
+                    required accentHex
 
                     subtitle: releaseDate.length >= 4 && artistName.length > 0
                         ? releaseDate.slice(0, 4) + " • " + artistName

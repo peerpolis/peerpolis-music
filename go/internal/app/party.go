@@ -115,7 +115,11 @@ func (a *partyStreamAdapter) ResolvePartyTrack(
 
 	best := *res.Best
 	if strings.TrimSpace(best.StreamURL) == "" || best.Tier >= resolvers.TierExternal {
-		opened, openErr := a.resolver.OpenCandidate(ctx, best, metaTrack, "")
+		queue := res.Candidates
+		if len(queue) == 0 {
+			queue = []resolvers.StreamCandidate{best}
+		}
+		opened, openErr := a.resolver.OpenBestCandidate(ctx, queue, metaTrack, "", 3)
 		if openErr != nil {
 			return nil, openErr
 		}

@@ -5,6 +5,7 @@ import (
 	"math"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -65,6 +66,13 @@ func NewTrackMatcher() *TrackMatcher {
 
 // Match scores pbv1.ExternalTorrentFile entries against track using qualityProfile.
 func (m *TrackMatcher) Match(files []*pbv1.ExternalTorrentFile, track metadata.TrackMeta, qualityProfile string) (TrackMatchResult, error) {
+	best, _, err := m.MatchDetailed(files, track, qualityProfile, 0)
+	return best, err
+}
+
+// MatchDetailed scores pbv1.ExternalTorrentFile entries against track and also
+// returns the topN highest-scoring audio files for diagnostic traces.
+func (m *TrackMatcher) MatchDetailed(files []*pbv1.ExternalTorrentFile, track metadata.TrackMeta, qualityProfile string, topN int) (TrackMatchResult, []TrackMatchResult, error) {
 	converted := make([]TorrentFile, 0, len(files))
 	for _, f := range files {
 		if f == nil {
@@ -76,13 +84,20 @@ func (m *TrackMatcher) Match(files []*pbv1.ExternalTorrentFile, track metadata.T
 			SizeBytes: f.GetSizeBytes(),
 		})
 	}
-	return m.MatchFiles(converted, track, qualityProfile)
+	return m.MatchFilesDetailed(converted, track, qualityProfile, topN)
 }
 
 // MatchFiles scores pure-Go TorrentFile entries against track using qualityProfile.
 func (m *TrackMatcher) MatchFiles(files []TorrentFile, track metadata.TrackMeta, qualityProfile string) (TrackMatchResult, error) {
+	best, _, err := m.MatchFilesDetailed(files, track, qualityProfile, 0)
+	return best, err
+}
+
+// MatchFilesDetailed scores pure-Go TorrentFile entries against track and returns
+// the winning match (or ErrNoTrackMatch) alongside up to topN top-scored audio files.
+func (m *TrackMatcher) MatchFilesDetailed(files []TorrentFile, track metadata.TrackMeta, qualityProfile string, topN int) (TrackMatchResult, []TrackMatchResult, error) {
 	if len(files) == 0 {
-		return TrackMatchResult{}, ErrNoTrackMatch
+		return TrackMatchResult{}, nil, ErrNoTrackMatch
 	}
 	minScore := m.MinConfidence
 	if minScore <= 0 {
@@ -94,7 +109,11 @@ func (m *TrackMatcher) MatchFiles(files []TorrentFile, track metadata.TrackMeta,
 	var (
 		best    TrackMatchResult
 		hasBest bool
+		scored  []TrackMatchResult
 	)
+	if topN > 0 {
+		scored = make([]TrackMatchResult, 0, len(files))
+	}
 
 	for _, f := range files {
 		cleanPath := strings.ReplaceAll(strings.TrimSpace(f.Path), "\\", "/")
@@ -108,6 +127,9 @@ func (m *TrackMatcher) MatchFiles(files []TorrentFile, track metadata.TrackMeta,
 		}
 
 		res := scoreTorrentAudioFile(cleanPath, f.FileIndex, f.SizeBytes, codec, track, profile)
+		if topN > 0 {
+			scored = append(scored, res)
+		}
 		if res.Score < minScore {
 			continue
 		}
@@ -121,10 +143,19 @@ func (m *TrackMatcher) MatchFiles(files []TorrentFile, track metadata.TrackMeta,
 		}
 	}
 
-	if !hasBest {
-		return TrackMatchResult{}, ErrNoTrackMatch
+	if topN > 0 && len(scored) > 0 {
+		sort.SliceStable(scored, func(i, j int) bool {
+			return isBetterTrackMatch(scored[i], scored[j], profile)
+		})
+		if len(scored) > topN {
+			scored = scored[:topN]
+		}
 	}
-	return best, nil
+
+	if !hasBest {
+		return TrackMatchResult{}, scored, ErrNoTrackMatch
+	}
+	return best, scored, nil
 }
 
 func scoreTorrentAudioFile(cleanPath string, fileIndex int32, sizeBytes uint64, codec string, track metadata.TrackMeta, profile string) TrackMatchResult {

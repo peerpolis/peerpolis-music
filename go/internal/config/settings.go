@@ -97,6 +97,11 @@ type ScrobbleSettings struct {
 	LastFMSessionKey    string `json:"lastfm_session_key"`
 }
 
+// DebugSettings configures persistent verbose debug logging and in-app diagnostics.
+type DebugSettings struct {
+	Enabled bool `json:"enabled"`
+}
+
 // Settings is the persisted JSON application configuration.
 type Settings struct {
 	Metadata MetadataSettings `json:"metadata"`
@@ -105,6 +110,7 @@ type Settings struct {
 	Network  NetworkSettings  `json:"network"`
 	AcoustID AcoustIDSettings `json:"acoustid"`
 	Scrobble ScrobbleSettings `json:"scrobble"`
+	Debug    DebugSettings    `json:"debug"`
 }
 
 // RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
@@ -177,6 +183,9 @@ func DefaultSettings() Settings {
 			LastFMAPIKey:        "",
 			LastFMAPISecret:     "",
 			LastFMSessionKey:    "",
+		},
+		Debug: DebugSettings{
+			Enabled: false,
 		},
 	}
 }

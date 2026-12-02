@@ -6,6 +6,7 @@
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDateTime>
 #include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
@@ -17,11 +18,94 @@
 #include <QStandardPaths>
 #include <QWindow>
 
+#include <atomic>
 #include <clocale>
+#include <cstdio>
 
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #endif
+
+namespace {
+
+std::atomic<CoreBridge*> g_logBridge{nullptr};
+std::atomic<bool> g_cliDebugEnabled{false};
+
+void peerpolisQtMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& msg) {
+    thread_local bool inHandler = false;
+    if (inHandler) {
+        return;
+    }
+    inHandler = true;
+    struct ReentrancyReset {
+        bool& flag;
+        ~ReentrancyReset() { flag = false; }
+    } reset{inHandler};
+
+    QString level = QStringLiteral("INFO");
+    bool isWarnOrErr = false;
+    switch (type) {
+    case QtDebugMsg:
+        level = QStringLiteral("DEBUG");
+        break;
+    case QtInfoMsg:
+        level = QStringLiteral("INFO");
+        break;
+    case QtWarningMsg:
+        level = QStringLiteral("WARN");
+        isWarnOrErr = true;
+        break;
+    case QtCriticalMsg:
+    case QtFatalMsg:
+        level = QStringLiteral("ERROR");
+        isWarnOrErr = true;
+        break;
+    }
+
+    const QString category = (context.category != nullptr && context.category[0] != '\0')
+        ? QString::fromUtf8(context.category)
+        : QStringLiteral("default");
+
+    QString source = QStringLiteral("qt");
+    QString component = QStringLiteral("QML/Qt");
+    if (category.startsWith(QStringLiteral("peerpolis.audio"))) {
+        source = QStringLiteral("audio");
+        component = QStringLiteral("Audio");
+    } else if (category.contains(QStringLiteral("qml"), Qt::CaseInsensitive) ||
+               (context.file != nullptr && QString::fromUtf8(context.file).endsWith(QStringLiteral(".qml")))) {
+        source = QStringLiteral("qml");
+        component = QStringLiteral("QML/Qt");
+    }
+
+    QString fullMsg = msg;
+    if (context.file != nullptr && context.line > 0 && isWarnOrErr) {
+        fullMsg += QStringLiteral(" (%1:%2)").arg(QString::fromUtf8(context.file)).arg(context.line);
+    }
+
+    CoreBridge* bridge = g_logBridge.load(std::memory_order_acquire);
+    const bool debugActive = g_cliDebugEnabled.load(std::memory_order_acquire) ||
+                             (bridge != nullptr && bridge->debugMode());
+
+    if (debugActive || isWarnOrErr) {
+        const QString ts = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        const QByteArray line = QStringLiteral("%1 [%2] [%3/%4] %5\n")
+            .arg(ts, level, source, component, fullMsg)
+            .toUtf8();
+        std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stderr);
+        std::fflush(stderr);
+    }
+
+    if (bridge != nullptr && bridge->coreConnected() && (debugActive || type != QtDebugMsg)) {
+        bridge->appendClientLog(level, source, component, fullMsg);
+    }
+}
+
+bool envFlagEnabled(const char* name) {
+    const QString v = qEnvironmentVariable(name).trimmed().toLower();
+    return v == QStringLiteral("1") || v == QStringLiteral("true") || v == QStringLiteral("yes") || v == QStringLiteral("on");
+}
+
+} // namespace
 
 int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
@@ -47,6 +131,10 @@ int main(int argc, char* argv[]) {
         QStringLiteral("Go core log level (debug, info, warn, error)."),
         QStringLiteral("level")
     );
+    const QCommandLineOption debugOpt(
+        QStringLiteral("debug"),
+        QStringLiteral("Enable verbose Debug Mode (stderr DEBUG output, rotated log file, and in-app Debug screen).")
+    );
     const QCommandLineOption offlineOpt(
         QStringLiteral("offline"),
         QStringLiteral("Start in offline metadata mode.")
@@ -57,6 +145,7 @@ int main(int argc, char* argv[]) {
     );
     parser.addOption(grpcAddrOpt);
     parser.addOption(logLevelOpt);
+    parser.addOption(debugOpt);
     parser.addOption(offlineOpt);
     parser.addOption(embeddedOpt);
     parser.process(app);
@@ -91,6 +180,14 @@ int main(int argc, char* argv[]) {
             startupCfg.insert(QStringLiteral("log_level"), level);
         }
     }
+    const bool debugFlag = parser.isSet(debugOpt) ||
+                           envFlagEnabled("PEERPOLIS_DEBUG") ||
+                           (parser.isSet(logLevelOpt) && parser.value(logLevelOpt).trimmed().compare(QStringLiteral("debug"), Qt::CaseInsensitive) == 0);
+    if (debugFlag) {
+        g_cliDebugEnabled.store(true, std::memory_order_release);
+        startupCfg.insert(QStringLiteral("debug_mode"), true);
+        startupCfg.insert(QStringLiteral("log_level"), QStringLiteral("debug"));
+    }
     if (parser.isSet(offlineOpt)) {
         startupCfg.insert(QStringLiteral("offline_mode"), true);
     }
@@ -101,6 +198,15 @@ int main(int argc, char* argv[]) {
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     CoreBridge coreBridge;
+    g_logBridge.store(&coreBridge, std::memory_order_release);
+    qInstallMessageHandler(&peerpolisQtMessageHandler);
+    struct MessageHandlerCleanup {
+        ~MessageHandlerCleanup() {
+            g_logBridge.store(nullptr, std::memory_order_release);
+            qInstallMessageHandler(nullptr);
+        }
+    } msgHandlerCleanup;
+
     AudioController audioController;
     audioController.attachCoreBridge(&coreBridge);
 
@@ -109,6 +215,7 @@ int main(int argc, char* argv[]) {
         coreBridge.fetchVersion();
         coreBridge.ping(true);
         coreBridge.fetchDaemonStatus();
+        coreBridge.fetchDebugStatus();
     }
 
 #ifdef Q_OS_ANDROID

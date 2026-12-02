@@ -12,6 +12,7 @@ Item {
     readonly property bool daemonOnline: hasBridge && coreBridge.coreConnected && coreBridge.daemonConnected
     readonly property bool narrowLayout: width < 720
 
+    property string activeSectionTab: "network" // "network" or "debug"
     property bool autoRefreshEnabled: true
     property bool loading: false
     property bool gcRunning: false
@@ -185,11 +186,70 @@ Item {
         }
     }
 
-    ScrollView {
-        id: diagScroll
+    ColumnLayout {
         anchors.fill: parent
-        contentWidth: availableWidth
-        clip: true
+        spacing: 0
+
+        // Top View Mode Selector: Network & Storage | Debug Console
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spaceMd
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceXs
+            spacing: Theme.spaceSm
+
+            Repeater {
+                model: [
+                    { key: "network", label: qsTr("Network & Storage") },
+                    { key: "debug", label: qsTr("Debug Console") }
+                ]
+
+                delegate: Button {
+                    id: diagTabBtn
+                    required property var modelData
+                    readonly property bool selected: diagnosticsView.activeSectionTab === modelData.key
+
+                    implicitHeight: 32
+                    text: modelData.label
+                    onClicked: diagnosticsView.activeSectionTab = modelData.key
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: diagTabBtn.selected ? Theme.textPrimary : (diagTabBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: diagTabBtn.text
+                        color: diagTabBtn.selected ? Theme.bgCanvas : Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: diagTabBtn.selected
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+        }
+
+        DebugView {
+            visible: diagnosticsView.activeSectionTab === "debug"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceMd
+            embedded: true
+        }
+
+        ScrollView {
+            id: diagScroll
+            visible: diagnosticsView.activeSectionTab === "network"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
 
         ColumnLayout {
             width: diagScroll.availableWidth
@@ -806,6 +866,7 @@ Item {
                     }
                 }
             }
+        }
         }
     }
 }

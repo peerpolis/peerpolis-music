@@ -1,8 +1,12 @@
 #include "qt_multimedia_backend.h"
 
+#include <QLoggingCategory>
+
 #include <algorithm>
 
 namespace {
+
+Q_LOGGING_CATEGORY(lcPeerPolisAudioQt, "peerpolis.audio")
 
 QString qtPlaybackStateToString(QMediaPlayer::PlaybackState st) {
     switch (st) {
@@ -25,7 +29,9 @@ QtMultimediaBackend::QtMultimediaBackend(QObject* parent)
     m_player.setAudioOutput(&m_audioOutput);
 
     connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState st) {
-        emit playbackStateChanged(qtPlaybackStateToString(st));
+        const QString s = qtPlaybackStateToString(st);
+        qCDebug(lcPeerPolisAudioQt) << "qtmultimedia playback state ->" << s;
+        emit playbackStateChanged(s);
     });
 
     connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus st) {
@@ -49,6 +55,7 @@ QtMultimediaBackend::QtMultimediaBackend(QObject* parent)
     connect(&m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& errStr) {
         emit bufferingChanged(false);
         if (!errStr.isEmpty()) {
+            qCWarning(lcPeerPolisAudioQt) << "qtmultimedia error:" << errStr;
             emit errorOccurred(errStr);
         }
     });

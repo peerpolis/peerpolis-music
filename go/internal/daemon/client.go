@@ -443,7 +443,9 @@ func (c *Client) InspectExternalTorrent(ctx context.Context, req *pbv1.InspectEx
 	resp, err := svc.InspectExternalTorrent(ctx, req)
 	if err != nil {
 		if status.Code(err) == codes.Unimplemented {
-			return nil, fmt.Errorf("%w: %v", ErrExternalStreamsUnsupported, err)
+			st := c.Status()
+			return nil, fmt.Errorf("%w (connected daemon version=%q at %s; rebuild/restart peerpolisd from latest main): %v",
+				ErrExternalStreamsUnsupported, st.Version, st.GRPCAddr, err)
 		}
 		return nil, err
 	}
@@ -463,7 +465,9 @@ func (c *Client) OpenExternalPublicStream(ctx context.Context, req *pbv1.OpenExt
 	resp, err := svc.OpenExternalPublicStream(ctx, req)
 	if err != nil {
 		if status.Code(err) == codes.Unimplemented {
-			return nil, fmt.Errorf("%w: %v", ErrExternalStreamsUnsupported, err)
+			st := c.Status()
+			return nil, fmt.Errorf("%w (connected daemon version=%q at %s; rebuild/restart peerpolisd from latest main): %v",
+				ErrExternalStreamsUnsupported, st.Version, st.GRPCAddr, err)
 		}
 		return nil, err
 	}

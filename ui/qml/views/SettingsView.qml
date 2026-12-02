@@ -90,6 +90,7 @@ ScrollView {
     signal openPairingWizard()
     signal openRecoveryDialog()
     signal openDiagnostics()
+    signal openDebug()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -2514,7 +2515,7 @@ ScrollView {
             }
         }
 
-        // Core Runtime Diagnostics Card
+        // Core Runtime & Debug Mode Card
         Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
@@ -2530,24 +2531,100 @@ ScrollView {
                 id: diagCol
                 anchors.fill: parent
                 anchors.margins: Theme.spaceLg
-                spacing: Theme.spaceXs
+                spacing: Theme.spaceSm
 
-                Label {
-                    text: qsTr("Go Core Runtime")
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontMd
-                    font.bold: true
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Label {
+                            text: qsTr("Diagnostics & Debug Mode")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Applies immediately without restart: raises log level to DEBUG on stderr, writes a rotated 0600 log file, and enables the Debug sidebar view.")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Switch {
+                        id: settingsDebugSwitch
+                        objectName: "settingsDebugModeSwitch"
+                        text: qsTr("Debug Mode")
+                        checked: settingsView.hasBridge ? coreBridge.debugMode : false
+                        onToggled: {
+                            if (settingsView.hasBridge) {
+                                coreBridge.setDebugMode(checked)
+                            }
+                        }
+                        contentItem: Label {
+                            text: settingsDebugSwitch.text
+                            color: settingsDebugSwitch.checked ? Theme.accent : Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: settingsDebugSwitch.indicator.width + settingsDebugSwitch.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
                 }
 
                 Label {
-                    text: qsTr("Version: %1  •  Go: %2  •  Status: %3")
-                        .arg(settingsView.hasBridge ? coreBridge.coreVersion : "unknown")
-                        .arg(settingsView.hasBridge ? coreBridge.goVersion : "unknown")
-                        .arg(settingsView.hasBridge ? coreBridge.lastPingStatus : "offline")
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontXs
-                    wrapMode: Text.Wrap
+                    visible: settingsView.hasBridge && coreBridge.debugLogFilePath.length > 0
                     Layout.fillWidth: true
+                    text: qsTr("Debug log file: %1 (%2)")
+                        .arg(settingsView.hasBridge ? coreBridge.debugLogFilePath : "")
+                        .arg(settingsView.hasBridge ? coreBridge.formatBytes(coreBridge.debugLogFileSizeBytes) : "0 B")
+                    color: Theme.textMuted
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    elide: Text.ElideMiddle
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Version: %1  •  Go: %2  •  Status: %3")
+                            .arg(settingsView.hasBridge ? coreBridge.coreVersion : "unknown")
+                            .arg(settingsView.hasBridge ? coreBridge.goVersion : "unknown")
+                            .arg(settingsView.hasBridge ? coreBridge.lastPingStatus : "offline")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Button {
+                        id: openDebugBtn
+                        implicitHeight: 32
+                        text: qsTr("Open Debug Console")
+                        onClicked: settingsView.openDebug()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: openDebugBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: openDebugBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
                 }
             }
         }

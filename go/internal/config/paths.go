@@ -50,6 +50,8 @@ type Paths struct {
 	OfflineDir         string
 	Tier0SyncDir       string
 	SharedPlaylistsDir string
+	LogsDir            string
+	DebugLogFile       string
 }
 
 // ResolvePaths computes XDG-compliant config, cache, and data/plugins paths.
@@ -104,6 +106,8 @@ func ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, dataDirOverr
 	cfgDir = filepath.Clean(cfgDir)
 	cacheDir = filepath.Clean(cacheDir)
 
+	logsDir := filepath.Join(dataDir, "logs")
+
 	return Paths{
 		ConfigDir:          cfgDir,
 		SettingsFile:       filepath.Join(cfgDir, "settings.json"),
@@ -115,12 +119,14 @@ func ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, dataDirOverr
 		OfflineDir:         filepath.Join(dataDir, "offline"),
 		Tier0SyncDir:       filepath.Join(dataDir, "tier0-sync"),
 		SharedPlaylistsDir: filepath.Join(dataDir, "shared-playlists"),
+		LogsDir:            logsDir,
+		DebugLogFile:       filepath.Join(logsDir, "peerpolis-music-debug.log"),
 	}, nil
 }
 
-// EnsureDirs creates the config, cache, artwork, plugins, offline, and sync directories if absent.
+// EnsureDirs creates the config, cache, artwork, plugins, offline, sync, and logs directories if absent.
 func (p Paths) EnsureDirs() error {
-	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir, p.OfflineDir, p.Tier0SyncDir, p.SharedPlaylistsDir} {
+	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir, p.OfflineDir, p.Tier0SyncDir, p.SharedPlaylistsDir, p.LogsDir} {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}

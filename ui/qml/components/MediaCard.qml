@@ -79,6 +79,7 @@ Rectangle {
         }
 
         Label {
+            objectName: "mediaCardTitleLabel"
             Layout.fillWidth: true
             text: card.title
             color: Theme.textPrimary
@@ -89,6 +90,7 @@ Rectangle {
         }
 
         Label {
+            objectName: "mediaCardSubtitleLabel"
             Layout.fillWidth: true
             text: card.subtitle
             color: Theme.textSecondary

@@ -1014,19 +1014,23 @@ Item {
 
                                             ColumnLayout {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 60
                                                 spacing: 1
 
                                                 Label {
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 40
                                                     text: qItemCard.modelData.title || qsTr("Untitled")
                                                     color: Theme.textPrimary
                                                     font.pixelSize: Theme.fontSm
                                                     font.bold: true
                                                     elide: Text.ElideRight
+                                                    maximumLineCount: 1
                                                 }
 
                                                 Label {
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 40
                                                     text: {
                                                         var artist = qItemCard.modelData.artist || qItemCard.modelData.artist_name || ""
                                                         var addedBy = qItemCard.modelData.added_by_name || qItemCard.modelData.added_by_user_id || ""
@@ -1039,12 +1043,16 @@ Item {
                                                     color: Theme.textSecondary
                                                     font.pixelSize: 11
                                                     elide: Text.ElideRight
+                                                    maximumLineCount: 1
                                                 }
                                             }
 
                                             Label {
-                                                visible: qItemCard.modelData.duration_ms > 0 && partyView.hasBridge
-                                                text: partyView.hasBridge ? coreBridge.formatDurationMs(qItemCard.modelData.duration_ms || 0) : ""
+                                                Layout.minimumWidth: 36
+                                                horizontalAlignment: Text.AlignRight
+                                                text: (qItemCard.modelData.duration_ms > 0 && partyView.hasBridge)
+                                                    ? coreBridge.formatDurationMs(qItemCard.modelData.duration_ms)
+                                                    : "--:--"
                                                 color: Theme.textMuted
                                                 font.pixelSize: 11
                                             }

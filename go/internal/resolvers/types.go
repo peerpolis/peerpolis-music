@@ -68,6 +68,9 @@ type StreamCandidate struct {
 	IsLocal          bool                      `json:"is_local"`
 	RequiresInspect  bool                      `json:"requires_inspect,omitempty"`
 	ReplayGain       *library.ReplayGainRecord `json:"replaygain,omitempty"`
+	RelevanceTier    int                       `json:"relevance_tier,omitempty"`
+	RelevanceScore   int                       `json:"relevance_score,omitempty"`
+	RelevanceReason  string                    `json:"relevance_reason,omitempty"`
 	Score            float64                   `json:"score"`
 }
 
@@ -126,6 +129,7 @@ type OpenCandidateResult struct {
 	TorrentName     string          `json:"torrent_name,omitempty"`
 	MatchedFilePath string          `json:"matched_file_path,omitempty"`
 	MatchedScore    float64         `json:"matched_score,omitempty"`
+	AttemptedCount  int             `json:"attempted_count,omitempty"`
 }
 
 // ExternalTorrentBridge abstracts peerpolisd's external public BitTorrent RPCs

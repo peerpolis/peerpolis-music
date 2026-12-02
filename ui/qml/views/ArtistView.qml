@@ -428,14 +428,16 @@ ScrollView {
                 delegate: TrackRow {
                     required property int index
                     required property var item
-                    required property string title
-                    required property string artistName
-                    required property string albumTitle
+                    required title
+                    required artistName
+                    required albumTitle
                     required property string albumMbid
-                    required property string durationText
-                    required property string availabilityTier
+                    required durationMs
+                    required durationText
+                    required availabilityTier
 
                     Layout.fillWidth: true
+                    rowIndex: index
                     trackNumber: index + 1
                     showCover: false
                     showAlbum: true
@@ -519,11 +521,11 @@ ScrollView {
 
                     delegate: MediaCard {
                         required property string itemId
-                        required property string title
+                        required title
                         required property string releaseDate
                         required property string releaseType
                         required property url coverUrl
-                        required property string accentHex
+                        required accentHex
 
                         subtitle: releaseDate.length >= 4 ? releaseDate.slice(0, 4) + " • " + releaseType : releaseType
                         imageSource: coverUrl
@@ -594,9 +596,9 @@ ScrollView {
 
                 delegate: MediaCard {
                     required property string itemId
-                    required property string title
+                    required title
                     required property url coverUrl
-                    required property string accentHex
+                    required accentHex
 
                     subtitle: qsTr("Artist")
                     imageSource: coverUrl

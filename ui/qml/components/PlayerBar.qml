@@ -25,6 +25,7 @@ Rectangle {
     signal partyTogglePlayPause()
     signal partySeekToMs(double posMs)
     signal partyNext()
+    signal openDebugTraceRequested()
 
     readonly property bool isPartyMode: partyActive || (hasCtrl && audioController.partyModeActive)
     readonly property bool isPartyHost: isPartyMode && (partyIsHost || (hasCtrl && audioController.partyIsHost))
@@ -145,6 +146,7 @@ Rectangle {
                     }
 
                     Label {
+                        objectName: "miniPlayerSubtitleLabel"
                         Layout.fillWidth: true
                         text: {
                             if (playerBar.hasCtrl && audioController.errorString.length > 0) {
@@ -160,6 +162,21 @@ Rectangle {
                             : Theme.textSecondary
                         font.pixelSize: Theme.fontXs
                         elide: Text.ElideRight
+
+                        ToolTip.visible: miniErrHover.containsMouse && playerBar.hasCtrl && audioController.errorString.length > 0
+                        ToolTip.text: playerBar.hasCtrl ? (audioController.errorString + "\n\n" + qsTr("Click to open Resolver & Playback Trace")) : ""
+
+                        MouseArea {
+                            id: miniErrHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: playerBar.hasCtrl && audioController.errorString.length > 0
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: function(mouse) {
+                                mouse.accepted = true
+                                playerBar.openDebugTraceRequested()
+                            }
+                        }
                     }
                 }
             }
@@ -297,9 +314,12 @@ Rectangle {
                 }
 
                 Label {
+                    id: desktopSubLbl
+                    objectName: "playerBarSubtitleLabel"
+                    readonly property bool hasError: playerBar.hasCtrl && audioController.errorString.length > 0
                     Layout.fillWidth: true
                     text: {
-                        if (playerBar.hasCtrl && audioController.errorString.length > 0) {
+                        if (hasError) {
                             return audioController.errorString
                         }
                         if (playerBar.hasTrack && playerBar.currentTrack.artist_name) {
@@ -307,20 +327,29 @@ Rectangle {
                         }
                         return qsTr("Select a track to start streaming")
                     }
-                    color: (playerBar.hasCtrl && audioController.errorString.length > 0)
+                    color: hasError
                         ? Theme.statusError
                         : (artistMouse.containsMouse && playerBar.hasTrack ? Theme.textPrimary : Theme.textSecondary)
                     font.pixelSize: Theme.fontXs
-                    font.underline: artistMouse.containsMouse && playerBar.hasTrack && !(playerBar.hasCtrl && audioController.errorString.length > 0)
+                    font.underline: artistMouse.containsMouse && (hasError || (playerBar.hasTrack && !!(playerBar.currentTrack.artist_mbid)))
                     elide: Text.ElideRight
+
+                    ToolTip.visible: artistMouse.containsMouse && desktopSubLbl.hasError
+                    ToolTip.text: playerBar.hasCtrl ? (audioController.errorString + "\n\n" + qsTr("Click to open Resolver & Playback Trace")) : ""
 
                     MouseArea {
                         id: artistMouse
                         anchors.fill: parent
                         hoverEnabled: true
-                        enabled: playerBar.hasTrack && !!(playerBar.currentTrack.artist_mbid)
+                        enabled: desktopSubLbl.hasError || (playerBar.hasTrack && !!(playerBar.currentTrack.artist_mbid))
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: playerBar.openArtist(playerBar.currentTrack.artist_mbid)
+                        onClicked: {
+                            if (desktopSubLbl.hasError) {
+                                playerBar.openDebugTraceRequested()
+                            } else if (playerBar.hasTrack && playerBar.currentTrack.artist_mbid) {
+                                playerBar.openArtist(playerBar.currentTrack.artist_mbid)
+                            }
+                        }
                     }
                 }
             }

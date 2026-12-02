@@ -12,22 +12,29 @@ Rectangle {
     property bool daemonConnected: false
     property string daemonState: "disconnected"
     property bool partyActive: false
+    property bool debugMode: false
 
     signal sectionSelected(string sectionId)
     signal toggleCollapsed()
 
-    readonly property var navItems: [
-        { id: "Home", shortLabel: "H", label: qsTr("Home"), ready: true },
-        { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
-        { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
-        { id: "Stats", shortLabel: "R", label: qsTr("Stats"), ready: true },
-        { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
-        { id: "Party", shortLabel: "♫", label: qsTr("Party"), ready: true },
-        { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: true },
-        { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: true },
-        { id: "Diagnostics", shortLabel: "D", label: qsTr("Diagnostics"), ready: true },
-        { id: "Settings", shortLabel: "P", label: qsTr("Settings"), ready: true }
-    ]
+    readonly property var navItems: {
+        var items = [
+            { id: "Home", shortLabel: "H", label: qsTr("Home"), ready: true },
+            { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
+            { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
+            { id: "Stats", shortLabel: "R", label: qsTr("Stats"), ready: true },
+            { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
+            { id: "Party", shortLabel: "♫", label: qsTr("Party"), ready: true },
+            { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: true },
+            { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: true },
+            { id: "Diagnostics", shortLabel: "D", label: qsTr("Diagnostics"), ready: true }
+        ]
+        if (sidebar.debugMode) {
+            items.push({ id: "Debug", shortLabel: "B", label: qsTr("Debug"), ready: true })
+        }
+        items.push({ id: "Settings", shortLabel: "P", label: qsTr("Settings"), ready: true })
+        return items
+    }
 
     radius: Theme.radiusMd
     color: Theme.bgSurface

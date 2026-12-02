@@ -17,6 +17,7 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
 	"github.com/peerpolis/peerpolis-music/go/internal/embedded"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
@@ -35,6 +36,7 @@ type EventEmitter func(eventType string, payloadJSON string)
 // Config holds startup configuration passed from the host UI via MusicCoreStart.
 type Config struct {
 	LogLevel               string             `json:"log_level,omitempty"`
+	DebugMode              bool               `json:"debug_mode,omitempty"`
 	ConfigDir              string             `json:"config_dir,omitempty"`
 	CacheDir               string             `json:"cache_dir,omitempty"`
 	DataDir                string             `json:"data_dir,omitempty"`
@@ -78,6 +80,8 @@ type StartResult struct {
 	StartedAtUnixMS   int64  `json:"started_at_unix_ms"`
 	EmbeddedSupported bool   `json:"embedded_supported"`
 	EmbeddedRunning   bool   `json:"embedded_running"`
+	DebugMode         bool   `json:"debug_mode"`
+	DebugLogFile      string `json:"debug_log_file,omitempty"`
 }
 
 // PingRequest is the optional request payload for core.ping.
@@ -205,9 +209,11 @@ func (r StreamResolveRequest) resolvedOptions() resolvers.ResolveOptions {
 
 // StreamOpenCandidateRequest is the payload for stream.openCandidate.
 type StreamOpenCandidateRequest struct {
-	Candidate      resolvers.StreamCandidate `json:"candidate"`
-	Track          metadata.TrackMeta        `json:"track"`
-	QualityProfile string                    `json:"quality_profile,omitempty"`
+	Candidate          resolvers.StreamCandidate   `json:"candidate"`
+	FallbackCandidates []resolvers.StreamCandidate `json:"fallback_candidates,omitempty"`
+	MaxAttempts        int                         `json:"max_attempts,omitempty"`
+	Track              metadata.TrackMeta          `json:"track"`
+	QualityProfile     string                      `json:"quality_profile,omitempty"`
 }
 
 type AddonsListResponse struct {
@@ -399,6 +405,8 @@ type Router struct {
 	paths           config.Paths
 	settingsStore   *config.SettingsStore
 	netTracker      *config.NetworkStateTracker
+	debugMgr        *debuglog.Manager
+	defaultLogger   *slog.Logger
 	db              *library.DB
 	libraryStore    *library.LibraryStore
 	audioPrefsStore *library.AudioPrefsStore
@@ -424,10 +432,12 @@ type Router struct {
 
 // NewRouter creates a new pure-Go command router.
 func NewRouter(cfg Config, emitter EventEmitter) *Router {
+	defLogger := newLogger(cfg.LogLevel)
 	return &Router{
-		cfg:     cfg,
-		emitter: emitter,
-		logger:  newLogger(cfg.LogLevel),
+		cfg:           cfg,
+		emitter:       emitter,
+		logger:        defLogger,
+		defaultLogger: defLogger,
 	}
 }
 
@@ -507,6 +517,23 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	curSettings := settingsStore.Get()
 	netTracker := config.NewNetworkStateTracker(false)
 
+	var extraHandler slog.Handler
+	if r.logger != nil && r.logger != r.defaultLogger {
+		extraHandler = r.logger.Handler()
+	}
+	debugEnabled := r.cfg.DebugMode || strings.EqualFold(strings.TrimSpace(r.cfg.LogLevel), "debug") || envDebugEnabled() || curSettings.Debug.Enabled
+	debugMgr := debuglog.NewManager(debuglog.Options{
+		Enabled:      debugEnabled,
+		LogFilePath:  paths.DebugLogFile,
+		Stderr:       os.Stderr,
+		ExtraHandler: extraHandler,
+		Emit: func(eventType string, payload any) {
+			_ = r.Emit(eventType, payload)
+		},
+	})
+	r.debugMgr = debugMgr
+	r.logger = debugMgr.Logger()
+
 	// Sync any already-installed local subprocess search plugins on startup.
 	if discovered, _, scanErr := resolvers.ScanSubprocessPlugins(paths.PluginsDir); scanErr == nil {
 		_, _ = addonsStore.SyncSubprocessPlugins(rootCtx, discovered)
@@ -560,6 +587,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	addonUserAgent := fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)
 	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
 	streamResolver.SetLogger(r.logger)
+	streamResolver.SetDebugManager(debugMgr)
 	streamResolver.SetDownloadHTTPClient(addonHTTPClient, addonUserAgent)
 	streamResolver.SetPreferences(
 		curSettings.Playback.QualityProfile,
@@ -686,6 +714,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		StartedAtUnixMS:   r.startedAt.UnixMilli(),
 		EmbeddedSupported: embedded.Supported(),
 		EmbeddedRunning:   embeddedRunning,
+		DebugMode:         debugMgr.IsEnabled(),
+		DebugLogFile:      paths.DebugLogFile,
 	}
 
 	daemonAddrLog := grpcAddr
@@ -700,6 +730,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		"daemon_addr", daemonAddrLog,
 		"offline_mode", r.cfg.OfflineMode,
 		"embedded_running", embeddedRunning,
+		"debug_mode", res.DebugMode,
+		"debug_log_file", res.DebugLogFile,
 	)
 
 	return res, nil
@@ -720,12 +752,14 @@ func (r *Router) Stop() {
 	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
 	partyMgr := r.partyMgr
+	debugMgr := r.debugMgr
 	wasStarted := r.started
 	r.started = false
 	r.cancel = nil
 	r.ctx = nil
 	r.emitter = nil
 	r.db = nil
+	r.debugMgr = nil
 	r.libraryStore = nil
 	r.audioPrefsStore = nil
 	r.offlineStore = nil
@@ -775,6 +809,9 @@ func (r *Router) Stop() {
 	}
 	if wasStarted {
 		r.logger.Info("peerpolis music core stopped")
+	}
+	if debugMgr != nil {
+		_ = debugMgr.Close()
 	}
 }
 
@@ -839,6 +876,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	acoustidClient := r.acoustidClient
 	scrobbler := r.scrobbler
 	radioGen := r.radioGen
+	debugMgr := r.debugMgr
 	r.mu.RUnlock()
 
 	if !started {
@@ -849,256 +887,286 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	defer cancelCall()
 
 	trimmedMethod := strings.TrimSpace(method)
-	switch trimmedMethod {
-	case "core.ping":
-		return r.handlePing(callCtx, reqJSON, startedAt)
-	case "core.version":
-		return r.handleVersion(callCtx, reqJSON)
-	case "embedded.status":
-		return r.handleEmbeddedStatus(embeddedCtrl, reqJSON)
-	case "embedded.start":
-		return r.handleEmbeddedStart(callCtx, baseCtx, embeddedCtrl, daemonClient, paths, reqJSON)
-	case "embedded.stop":
-		return r.handleEmbeddedStop(callCtx, embeddedCtrl, reqJSON)
-	case "daemon.status":
-		return r.handleDaemonStatus(daemonClient, reqJSON)
-	case "daemon.reconnect":
-		return r.handleDaemonReconnect(baseCtx, daemonClient, store, reqJSON)
-	case "stream.resolve":
-		return r.handleStreamResolve(callCtx, resolver, audioPrefsStore, reqJSON)
-	case "stream.openCandidate":
-		return r.handleStreamOpenCandidate(callCtx, resolver, reqJSON)
-	case "audio.eq.presets.list":
-		return r.handleAudioEQPresetsList(callCtx, audioPrefsStore, reqJSON)
-	case "audio.eq.presets.save":
-		return r.handleAudioEQPresetsSave(callCtx, audioPrefsStore, reqJSON)
-	case "audio.eq.presets.delete":
-		return r.handleAudioEQPresetsDelete(callCtx, audioPrefsStore, store, reqJSON)
-	case "audio.eq.deviceBindings.list":
-		return r.handleAudioEQDeviceBindingsList(callCtx, audioPrefsStore, reqJSON)
-	case "audio.eq.deviceBindings.set":
-		return r.handleAudioEQDeviceBindingsSet(callCtx, audioPrefsStore, reqJSON)
-	case "audio.eq.deviceBindings.remove":
-		return r.handleAudioEQDeviceBindingsRemove(callCtx, audioPrefsStore, reqJSON)
-	case "audio.eq.resolveForDevice":
-		return r.handleAudioEQResolveForDevice(callCtx, audioPrefsStore, store, reqJSON)
-	case "audio.replaygain.get":
-		return r.handleAudioReplayGainGet(callCtx, audioPrefsStore, reqJSON)
-	case "audio.replaygain.save":
-		return r.handleAudioReplayGainSave(callCtx, audioPrefsStore, reqJSON)
-	case "audio.replaygain.computeEffective":
-		return r.handleAudioReplayGainComputeEffective(callCtx, audioPrefsStore, store, reqJSON)
-	case "addons.list":
-		return r.handleAddonsList(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.http.install":
-		return r.handleAddonsHTTPInstall(callCtx, addonsStore, addonHTTPClient, daemonClient, paths, reqJSON)
-	case "addons.http.remove":
-		return r.handleAddonsHTTPRemove(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.http.toggle":
-		return r.handleAddonsHTTPToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.torznab.add":
-		return r.handleAddonsTorznabAdd(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.torznab.remove":
-		return r.handleAddonsTorznabRemove(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.torznab.toggle":
-		return r.handleAddonsTorznabToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.plugins.scan":
-		return r.handleAddonsPluginsScan(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.plugins.toggle":
-		return r.handleAddonsPluginsToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.reorder":
-		return r.handleAddonsReorder(callCtx, addonsStore, daemonClient, paths, reqJSON)
-	case "addons.test":
-		return r.handleAddonsTest(callCtx, resolver, reqJSON)
-	case "catalog.home":
-		return r.handleCatalogHome(callCtx, agg, reqJSON)
-	case "catalog.search":
-		return r.handleCatalogSearch(callCtx, agg, reqJSON)
-	case "catalog.artist":
-		return r.handleCatalogArtist(callCtx, agg, reqJSON)
-	case "catalog.album":
-		return r.handleCatalogAlbum(callCtx, agg, reqJSON)
-	case "catalog.lyrics":
-		return r.handleCatalogLyrics(callCtx, agg, reqJSON)
-	case "library.liked.list":
-		return r.handleLibraryLikedList(callCtx, libStore, reqJSON)
-	case "library.liked.toggle":
-		return r.handleLibraryLikedToggle(callCtx, libStore, reqJSON)
-	case "library.playlists.list":
-		return r.handleLibraryPlaylistsList(callCtx, libStore, reqJSON)
-	case "library.playlists.create":
-		return r.handleLibraryPlaylistsCreate(callCtx, libStore, reqJSON)
-	case "library.playlists.rename":
-		return r.handleLibraryPlaylistsRename(callCtx, libStore, reqJSON)
-	case "library.playlists.delete":
-		return r.handleLibraryPlaylistsDelete(callCtx, libStore, reqJSON)
-	case "library.playlists.tracks":
-		return r.handleLibraryPlaylistsTracks(callCtx, libStore, reqJSON)
-	case "library.playlists.addTrack":
-		return r.handleLibraryPlaylistsAddTrack(callCtx, libStore, reqJSON)
-	case "library.playlists.removeTrack":
-		return r.handleLibraryPlaylistsRemoveTrack(callCtx, libStore, reqJSON)
-	case "library.playlists.reorder":
-		return r.handleLibraryPlaylistsReorder(callCtx, libStore, reqJSON)
-	case "library.playlists.export":
-		return r.handleLibraryPlaylistsExport(callCtx, libStore, reqJSON)
-	case "library.savedAlbums.list":
-		return r.handleLibrarySavedAlbumsList(callCtx, libStore, reqJSON)
-	case "library.savedAlbums.toggle":
-		return r.handleLibrarySavedAlbumsToggle(callCtx, libStore, reqJSON)
-	case "library.followedArtists.list":
-		return r.handleLibraryFollowedArtistsList(callCtx, libStore, reqJSON)
-	case "library.followedArtists.toggle":
-		return r.handleLibraryFollowedArtistsToggle(callCtx, libStore, reqJSON)
-	case "library.history.record":
-		return r.handleLibraryHistoryRecord(callCtx, libStore, reqJSON)
-	case "library.history.list":
-		return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
-	case "library.sync.status":
-		return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
-	case "library.sync.run":
-		return r.handleLibrarySyncRun(callCtx, tier0Sync, reqJSON)
-	case "library.playlists.shareToGroup":
-		return r.handleLibraryPlaylistsShareToGroup(callCtx, libStore, daemonClient, store, netTracker, paths, reqJSON)
-	case "groups.list":
-		return r.handleGroupsList(callCtx, daemonClient, reqJSON)
-	case "groups.get":
-		return r.handleGroupsGet(callCtx, daemonClient, reqJSON)
-	case "groups.create":
-		return r.handleGroupsCreate(callCtx, daemonClient, reqJSON)
-	case "groups.invite":
-		return r.handleGroupsInvite(callCtx, daemonClient, reqJSON)
-	case "groups.join":
-		return r.handleGroupsJoin(callCtx, daemonClient, reqJSON)
-	case "groups.members":
-		return r.handleGroupsMembers(callCtx, daemonClient, reqJSON)
-	case "groups.rotateKey":
-		return r.handleGroupsRotateKey(callCtx, daemonClient, reqJSON)
-	case "groups.setPoolCap":
-		return r.handleGroupsSetPoolCap(callCtx, daemonClient, reqJSON)
-	case "groups.contractStatus":
-		return r.handleGroupsContractStatus(callCtx, daemonClient, reqJSON)
-	case "groups.leases":
-		return r.handleGroupsLeases(callCtx, daemonClient, reqJSON)
-	case "groups.accounting":
-		return r.handleGroupsAccounting(callCtx, daemonClient, reqJSON)
-	case "shares.list":
-		return r.handleSharesList(callCtx, daemonClient, reqJSON)
-	case "shares.add":
-		return r.handleSharesAdd(callCtx, daemonClient, store, netTracker, reqJSON)
-	case "shares.remove":
-		return r.handleSharesRemove(callCtx, daemonClient, reqJSON)
-	case "channels.list":
-		return r.handleChannelsList(callCtx, daemonClient, reqJSON)
-	case "channels.create":
-		return r.handleChannelsCreate(callCtx, daemonClient, reqJSON)
-	case "channels.releases":
-		return r.handleChannelsReleases(callCtx, daemonClient, reqJSON)
-	case "channels.subscribe":
-		return r.handleChannelsSubscribe(callCtx, daemonClient, store, netTracker, reqJSON)
-	case "channels.publishRelease":
-		return r.handleChannelsPublishRelease(callCtx, daemonClient, store, netTracker, reqJSON)
-	case "channels.recentReleases":
-		return r.handleChannelsRecentReleases(callCtx, daemonClient, reqJSON)
-	case "offline.pin":
-		return r.handleOfflinePin(callCtx, offlineMgr, libStore, agg, reqJSON)
-	case "offline.unpin":
-		return r.handleOfflineUnpin(callCtx, offlineMgr, reqJSON)
-	case "offline.list":
-		return r.handleOfflineList(callCtx, offlineStore, reqJSON)
-	case "offline.stats":
-		return r.handleOfflineStats(callCtx, offlineStore, store, netTracker, paths, reqJSON)
-	case "offline.setMode":
-		return r.handleOfflineSetMode(store, netTracker, resolver, agg, reqJSON)
-	case "network.state.get":
-		return r.handleNetworkStateGet(store, netTracker, reqJSON)
-	case "network.state.update":
-		return r.handleNetworkStateUpdate(baseCtx, store, netTracker, resolver, agg, scrobbler, reqJSON)
-	case "acoustid.status":
-		return r.handleAcoustIDStatus(acoustidClient, reqJSON)
-	case "acoustid.scanFolder":
-		return r.handleAcoustIDScanFolder(callCtx, acoustidClient, reqJSON)
-	case "scrobble.nowPlaying":
-		return r.handleScrobbleNowPlaying(callCtx, scrobbler, reqJSON)
-	case "scrobble.recordPlay":
-		return r.handleScrobbleRecordPlay(callCtx, scrobbler, reqJSON)
-	case "scrobble.flush":
-		return r.handleScrobbleFlush(callCtx, scrobbler, reqJSON)
-	case "scrobble.status":
-		return r.handleScrobbleStatus(callCtx, scrobbler, reqJSON)
-	case "radio.start":
-		return r.handleRadioStart(callCtx, radioGen, reqJSON)
-	case "radio.nextBatch":
-		return r.handleRadioNextBatch(callCtx, radioGen, reqJSON)
-	case "stats.summary":
-		return r.handleStatsSummary(callCtx, libStore, reqJSON)
-	case "identity.pairing.create":
-		return r.handleIdentityPairingCreate(callCtx, daemonClient, reqJSON)
-	case "identity.pairing.join":
-		return r.handleIdentityPairingJoin(callCtx, daemonClient, reqJSON)
-	case "identity.pairing.confirm":
-		return r.handleIdentityPairingConfirm(callCtx, daemonClient, reqJSON)
-	case "identity.pairing.status":
-		return r.handleIdentityPairingStatus(callCtx, daemonClient, reqJSON)
-	case "identity.devices.list":
-		return r.handleIdentityDevicesList(callCtx, daemonClient, reqJSON)
-	case "identity.devices.revoke":
-		return r.handleIdentityDevicesRevoke(callCtx, daemonClient, reqJSON)
-	case "identity.recovery.exportMnemonic":
-		return r.handleIdentityRecoveryExportMnemonic(callCtx, daemonClient, reqJSON)
-	case "identity.recovery.recoverMnemonic":
-		return r.handleIdentityRecoveryRecoverMnemonic(callCtx, daemonClient, reqJSON)
-	case "identity.recovery.createSocialShares":
-		return r.handleIdentityRecoveryCreateSocialShares(callCtx, daemonClient, reqJSON)
-	case "identity.recovery.recoverSocialShares":
-		return r.handleIdentityRecoveryRecoverSocialShares(callCtx, daemonClient, reqJSON)
-	case "network.bandwidth.get":
-		return r.handleNetworkBandwidthGet(callCtx, daemonClient, reqJSON)
-	case "network.bandwidth.set":
-		return r.handleNetworkBandwidthSet(callCtx, daemonClient, reqJSON)
-	case "diagnostics.get":
-		return r.handleDiagnosticsGet(callCtx, daemonClient, reqJSON)
-	case "diagnostics.runGC":
-		return r.handleDiagnosticsRunGC(callCtx, daemonClient, reqJSON)
-	case "diagnostics.runAudit":
-		return r.handleDiagnosticsRunAudit(callCtx, daemonClient, reqJSON)
-	case "party.join":
-		return r.handlePartyJoin(callCtx, partyMgr, reqJSON)
-	case "party.leave":
-		return r.handlePartyLeave(callCtx, partyMgr, reqJSON)
-	case "party.status":
-		return r.handlePartyStatus(callCtx, partyMgr, reqJSON)
-	case "party.play":
-		return r.handlePartyPlay(callCtx, partyMgr, reqJSON)
-	case "party.pause":
-		return r.handlePartyPause(callCtx, partyMgr, reqJSON)
-	case "party.seek":
-		return r.handlePartySeek(callCtx, partyMgr, reqJSON)
-	case "party.setTrack":
-		return r.handlePartySetTrack(callCtx, partyMgr, daemonClient, resolver, reqJSON)
-	case "party.queue.add":
-		return r.handlePartyQueueAdd(callCtx, partyMgr, daemonClient, resolver, reqJSON)
-	case "party.queue.remove":
-		return r.handlePartyQueueRemove(callCtx, partyMgr, reqJSON)
-	case "party.queue.reorder":
-		return r.handlePartyQueueReorder(callCtx, partyMgr, reqJSON)
-	case "party.queue.next":
-		return r.handlePartyQueueNext(callCtx, partyMgr, reqJSON)
-	case "party.react":
-		return r.handlePartyReact(callCtx, partyMgr, reqJSON)
-	case "party.transferHost":
-		return r.handlePartyTransferHost(callCtx, partyMgr, reqJSON)
-	case "settings.get":
-		return r.handleSettingsGet(store, reqJSON)
-	case "settings.update":
-		return r.handleSettingsUpdate(store, netTracker, agg, embeddedCtrl, daemonClient, resolver, acoustidClient, scrobbler, reqJSON)
-	case "cache.stats":
-		return r.handleCacheStats(callCtx, agg, reqJSON)
-	case "cache.clear":
-		return r.handleCacheClear(callCtx, agg, reqJSON)
-	default:
-		return EncodeError(fmt.Errorf("unknown method: %s", trimmedMethod))
+	callStart := time.Now()
+	respBytes := func() []byte {
+		switch trimmedMethod {
+		case "core.ping":
+			return r.handlePing(callCtx, reqJSON, startedAt)
+		case "core.version":
+			return r.handleVersion(callCtx, reqJSON)
+		case "embedded.status":
+			return r.handleEmbeddedStatus(embeddedCtrl, reqJSON)
+		case "embedded.start":
+			return r.handleEmbeddedStart(callCtx, baseCtx, embeddedCtrl, daemonClient, paths, reqJSON)
+		case "embedded.stop":
+			return r.handleEmbeddedStop(callCtx, embeddedCtrl, reqJSON)
+		case "daemon.status":
+			return r.handleDaemonStatus(daemonClient, reqJSON)
+		case "daemon.reconnect":
+			return r.handleDaemonReconnect(baseCtx, daemonClient, store, reqJSON)
+		case "stream.resolve":
+			return r.handleStreamResolve(callCtx, resolver, audioPrefsStore, reqJSON)
+		case "stream.openCandidate":
+			return r.handleStreamOpenCandidate(callCtx, resolver, reqJSON)
+		case "audio.eq.presets.list":
+			return r.handleAudioEQPresetsList(callCtx, audioPrefsStore, reqJSON)
+		case "audio.eq.presets.save":
+			return r.handleAudioEQPresetsSave(callCtx, audioPrefsStore, reqJSON)
+		case "audio.eq.presets.delete":
+			return r.handleAudioEQPresetsDelete(callCtx, audioPrefsStore, store, reqJSON)
+		case "audio.eq.deviceBindings.list":
+			return r.handleAudioEQDeviceBindingsList(callCtx, audioPrefsStore, reqJSON)
+		case "audio.eq.deviceBindings.set":
+			return r.handleAudioEQDeviceBindingsSet(callCtx, audioPrefsStore, reqJSON)
+		case "audio.eq.deviceBindings.remove":
+			return r.handleAudioEQDeviceBindingsRemove(callCtx, audioPrefsStore, reqJSON)
+		case "audio.eq.resolveForDevice":
+			return r.handleAudioEQResolveForDevice(callCtx, audioPrefsStore, store, reqJSON)
+		case "audio.replaygain.get":
+			return r.handleAudioReplayGainGet(callCtx, audioPrefsStore, reqJSON)
+		case "audio.replaygain.save":
+			return r.handleAudioReplayGainSave(callCtx, audioPrefsStore, reqJSON)
+		case "audio.replaygain.computeEffective":
+			return r.handleAudioReplayGainComputeEffective(callCtx, audioPrefsStore, store, reqJSON)
+		case "addons.list":
+			return r.handleAddonsList(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.http.install":
+			return r.handleAddonsHTTPInstall(callCtx, addonsStore, addonHTTPClient, daemonClient, paths, reqJSON)
+		case "addons.http.remove":
+			return r.handleAddonsHTTPRemove(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.http.toggle":
+			return r.handleAddonsHTTPToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.torznab.add":
+			return r.handleAddonsTorznabAdd(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.torznab.remove":
+			return r.handleAddonsTorznabRemove(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.torznab.toggle":
+			return r.handleAddonsTorznabToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.plugins.scan":
+			return r.handleAddonsPluginsScan(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.plugins.toggle":
+			return r.handleAddonsPluginsToggle(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.reorder":
+			return r.handleAddonsReorder(callCtx, addonsStore, daemonClient, paths, reqJSON)
+		case "addons.test":
+			return r.handleAddonsTest(callCtx, resolver, reqJSON)
+		case "catalog.home":
+			return r.handleCatalogHome(callCtx, agg, reqJSON)
+		case "catalog.search":
+			return r.handleCatalogSearch(callCtx, agg, reqJSON)
+		case "catalog.artist":
+			return r.handleCatalogArtist(callCtx, agg, reqJSON)
+		case "catalog.album":
+			return r.handleCatalogAlbum(callCtx, agg, reqJSON)
+		case "catalog.lyrics":
+			return r.handleCatalogLyrics(callCtx, agg, reqJSON)
+		case "library.liked.list":
+			return r.handleLibraryLikedList(callCtx, libStore, reqJSON)
+		case "library.liked.toggle":
+			return r.handleLibraryLikedToggle(callCtx, libStore, reqJSON)
+		case "library.playlists.list":
+			return r.handleLibraryPlaylistsList(callCtx, libStore, reqJSON)
+		case "library.playlists.create":
+			return r.handleLibraryPlaylistsCreate(callCtx, libStore, reqJSON)
+		case "library.playlists.rename":
+			return r.handleLibraryPlaylistsRename(callCtx, libStore, reqJSON)
+		case "library.playlists.delete":
+			return r.handleLibraryPlaylistsDelete(callCtx, libStore, reqJSON)
+		case "library.playlists.tracks":
+			return r.handleLibraryPlaylistsTracks(callCtx, libStore, reqJSON)
+		case "library.playlists.addTrack":
+			return r.handleLibraryPlaylistsAddTrack(callCtx, libStore, reqJSON)
+		case "library.playlists.removeTrack":
+			return r.handleLibraryPlaylistsRemoveTrack(callCtx, libStore, reqJSON)
+		case "library.playlists.reorder":
+			return r.handleLibraryPlaylistsReorder(callCtx, libStore, reqJSON)
+		case "library.playlists.export":
+			return r.handleLibraryPlaylistsExport(callCtx, libStore, reqJSON)
+		case "library.savedAlbums.list":
+			return r.handleLibrarySavedAlbumsList(callCtx, libStore, reqJSON)
+		case "library.savedAlbums.toggle":
+			return r.handleLibrarySavedAlbumsToggle(callCtx, libStore, reqJSON)
+		case "library.followedArtists.list":
+			return r.handleLibraryFollowedArtistsList(callCtx, libStore, reqJSON)
+		case "library.followedArtists.toggle":
+			return r.handleLibraryFollowedArtistsToggle(callCtx, libStore, reqJSON)
+		case "library.history.record":
+			return r.handleLibraryHistoryRecord(callCtx, libStore, reqJSON)
+		case "library.history.list":
+			return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
+		case "library.sync.status":
+			return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
+		case "library.sync.run":
+			return r.handleLibrarySyncRun(callCtx, tier0Sync, reqJSON)
+		case "library.playlists.shareToGroup":
+			return r.handleLibraryPlaylistsShareToGroup(callCtx, libStore, daemonClient, store, netTracker, paths, reqJSON)
+		case "groups.list":
+			return r.handleGroupsList(callCtx, daemonClient, reqJSON)
+		case "groups.get":
+			return r.handleGroupsGet(callCtx, daemonClient, reqJSON)
+		case "groups.create":
+			return r.handleGroupsCreate(callCtx, daemonClient, reqJSON)
+		case "groups.invite":
+			return r.handleGroupsInvite(callCtx, daemonClient, reqJSON)
+		case "groups.join":
+			return r.handleGroupsJoin(callCtx, daemonClient, reqJSON)
+		case "groups.members":
+			return r.handleGroupsMembers(callCtx, daemonClient, reqJSON)
+		case "groups.rotateKey":
+			return r.handleGroupsRotateKey(callCtx, daemonClient, reqJSON)
+		case "groups.setPoolCap":
+			return r.handleGroupsSetPoolCap(callCtx, daemonClient, reqJSON)
+		case "groups.contractStatus":
+			return r.handleGroupsContractStatus(callCtx, daemonClient, reqJSON)
+		case "groups.leases":
+			return r.handleGroupsLeases(callCtx, daemonClient, reqJSON)
+		case "groups.accounting":
+			return r.handleGroupsAccounting(callCtx, daemonClient, reqJSON)
+		case "shares.list":
+			return r.handleSharesList(callCtx, daemonClient, reqJSON)
+		case "shares.add":
+			return r.handleSharesAdd(callCtx, daemonClient, store, netTracker, reqJSON)
+		case "shares.remove":
+			return r.handleSharesRemove(callCtx, daemonClient, reqJSON)
+		case "channels.list":
+			return r.handleChannelsList(callCtx, daemonClient, reqJSON)
+		case "channels.create":
+			return r.handleChannelsCreate(callCtx, daemonClient, reqJSON)
+		case "channels.releases":
+			return r.handleChannelsReleases(callCtx, daemonClient, reqJSON)
+		case "channels.subscribe":
+			return r.handleChannelsSubscribe(callCtx, daemonClient, store, netTracker, reqJSON)
+		case "channels.publishRelease":
+			return r.handleChannelsPublishRelease(callCtx, daemonClient, store, netTracker, reqJSON)
+		case "channels.recentReleases":
+			return r.handleChannelsRecentReleases(callCtx, daemonClient, reqJSON)
+		case "offline.pin":
+			return r.handleOfflinePin(callCtx, offlineMgr, libStore, agg, reqJSON)
+		case "offline.unpin":
+			return r.handleOfflineUnpin(callCtx, offlineMgr, reqJSON)
+		case "offline.list":
+			return r.handleOfflineList(callCtx, offlineStore, reqJSON)
+		case "offline.stats":
+			return r.handleOfflineStats(callCtx, offlineStore, store, netTracker, paths, reqJSON)
+		case "offline.setMode":
+			return r.handleOfflineSetMode(store, netTracker, resolver, agg, reqJSON)
+		case "network.state.get":
+			return r.handleNetworkStateGet(store, netTracker, reqJSON)
+		case "network.state.update":
+			return r.handleNetworkStateUpdate(baseCtx, store, netTracker, resolver, agg, scrobbler, reqJSON)
+		case "acoustid.status":
+			return r.handleAcoustIDStatus(acoustidClient, reqJSON)
+		case "acoustid.scanFolder":
+			return r.handleAcoustIDScanFolder(callCtx, acoustidClient, reqJSON)
+		case "scrobble.nowPlaying":
+			return r.handleScrobbleNowPlaying(callCtx, scrobbler, reqJSON)
+		case "scrobble.recordPlay":
+			return r.handleScrobbleRecordPlay(callCtx, scrobbler, reqJSON)
+		case "scrobble.flush":
+			return r.handleScrobbleFlush(callCtx, scrobbler, reqJSON)
+		case "scrobble.status":
+			return r.handleScrobbleStatus(callCtx, scrobbler, reqJSON)
+		case "radio.start":
+			return r.handleRadioStart(callCtx, radioGen, reqJSON)
+		case "radio.nextBatch":
+			return r.handleRadioNextBatch(callCtx, radioGen, reqJSON)
+		case "stats.summary":
+			return r.handleStatsSummary(callCtx, libStore, reqJSON)
+		case "identity.pairing.create":
+			return r.handleIdentityPairingCreate(callCtx, daemonClient, reqJSON)
+		case "identity.pairing.join":
+			return r.handleIdentityPairingJoin(callCtx, daemonClient, reqJSON)
+		case "identity.pairing.confirm":
+			return r.handleIdentityPairingConfirm(callCtx, daemonClient, reqJSON)
+		case "identity.pairing.status":
+			return r.handleIdentityPairingStatus(callCtx, daemonClient, reqJSON)
+		case "identity.devices.list":
+			return r.handleIdentityDevicesList(callCtx, daemonClient, reqJSON)
+		case "identity.devices.revoke":
+			return r.handleIdentityDevicesRevoke(callCtx, daemonClient, reqJSON)
+		case "identity.recovery.exportMnemonic":
+			return r.handleIdentityRecoveryExportMnemonic(callCtx, daemonClient, reqJSON)
+		case "identity.recovery.recoverMnemonic":
+			return r.handleIdentityRecoveryRecoverMnemonic(callCtx, daemonClient, reqJSON)
+		case "identity.recovery.createSocialShares":
+			return r.handleIdentityRecoveryCreateSocialShares(callCtx, daemonClient, reqJSON)
+		case "identity.recovery.recoverSocialShares":
+			return r.handleIdentityRecoveryRecoverSocialShares(callCtx, daemonClient, reqJSON)
+		case "network.bandwidth.get":
+			return r.handleNetworkBandwidthGet(callCtx, daemonClient, reqJSON)
+		case "network.bandwidth.set":
+			return r.handleNetworkBandwidthSet(callCtx, daemonClient, reqJSON)
+		case "diagnostics.get":
+			return r.handleDiagnosticsGet(callCtx, daemonClient, reqJSON)
+		case "diagnostics.runGC":
+			return r.handleDiagnosticsRunGC(callCtx, daemonClient, reqJSON)
+		case "diagnostics.runAudit":
+			return r.handleDiagnosticsRunAudit(callCtx, daemonClient, reqJSON)
+		case "party.join":
+			return r.handlePartyJoin(callCtx, partyMgr, reqJSON)
+		case "party.leave":
+			return r.handlePartyLeave(callCtx, partyMgr, reqJSON)
+		case "party.status":
+			return r.handlePartyStatus(callCtx, partyMgr, reqJSON)
+		case "party.play":
+			return r.handlePartyPlay(callCtx, partyMgr, reqJSON)
+		case "party.pause":
+			return r.handlePartyPause(callCtx, partyMgr, reqJSON)
+		case "party.seek":
+			return r.handlePartySeek(callCtx, partyMgr, reqJSON)
+		case "party.setTrack":
+			return r.handlePartySetTrack(callCtx, partyMgr, daemonClient, resolver, reqJSON)
+		case "party.queue.add":
+			return r.handlePartyQueueAdd(callCtx, partyMgr, daemonClient, resolver, reqJSON)
+		case "party.queue.remove":
+			return r.handlePartyQueueRemove(callCtx, partyMgr, reqJSON)
+		case "party.queue.reorder":
+			return r.handlePartyQueueReorder(callCtx, partyMgr, reqJSON)
+		case "party.queue.next":
+			return r.handlePartyQueueNext(callCtx, partyMgr, reqJSON)
+		case "party.react":
+			return r.handlePartyReact(callCtx, partyMgr, reqJSON)
+		case "party.transferHost":
+			return r.handlePartyTransferHost(callCtx, partyMgr, reqJSON)
+		case "settings.get":
+			return r.handleSettingsGet(store, reqJSON)
+		case "settings.update":
+			return r.handleSettingsUpdate(store, netTracker, agg, embeddedCtrl, daemonClient, resolver, acoustidClient, scrobbler, debugMgr, reqJSON)
+		case "cache.stats":
+			return r.handleCacheStats(callCtx, agg, reqJSON)
+		case "cache.clear":
+			return r.handleCacheClear(callCtx, agg, reqJSON)
+		case "debug.status":
+			return r.handleDebugStatus(debugMgr, reqJSON)
+		case "debug.setEnabled":
+			return r.handleDebugSetEnabled(debugMgr, store, reqJSON)
+		case "debug.logs":
+			return r.handleDebugLogs(debugMgr, reqJSON)
+		case "debug.traces":
+			return r.handleDebugTraces(debugMgr, reqJSON)
+		case "debug.commands":
+			return r.handleDebugCommands(debugMgr, reqJSON)
+		case "debug.clear":
+			return r.handleDebugClear(debugMgr, reqJSON)
+		case "debug.appendClientLog":
+			return r.handleDebugAppendClientLog(debugMgr, reqJSON)
+		case "debug.export":
+			return r.handleDebugExport(debugMgr, reqJSON)
+		default:
+			return EncodeError(fmt.Errorf("unknown method: %s", trimmedMethod))
+		}
+	}()
+
+	if debugMgr != nil {
+		var env struct {
+			OK    bool            `json:"ok"`
+			Data  json.RawMessage `json:"data,omitempty"`
+			Error string          `json:"error,omitempty"`
+		}
+		_ = json.Unmarshal(respBytes, &env)
+		debugMgr.RecordCommand(trimmedMethod, time.Since(callStart), env.OK, env.Error, reqJSON, env.Data)
 	}
+	return respBytes
 }
 
 func deriveCallContext(callerCtx, routerCtx context.Context) (context.Context, context.CancelFunc) {
@@ -1284,6 +1352,7 @@ func (r *Router) handleSettingsUpdate(
 	resolver *resolvers.StreamResolver,
 	acoustidClient *metadata.AcoustIDClient,
 	scrobbler *metadata.Scrobbler,
+	debugMgr *debuglog.Manager,
 	reqJSON []byte,
 ) []byte {
 	if store == nil {
@@ -1319,6 +1388,9 @@ func (r *Router) handleSettingsUpdate(
 	}
 	if scrobbler != nil {
 		scrobbler.UpdateSettings(updated.Scrobble)
+	}
+	if debugMgr != nil {
+		_ = debugMgr.SetEnabled(updated.Debug.Enabled)
 	}
 	state, dec := r.applyEffectiveNetworkPolicy(store, netTracker, resolver, agg)
 	if daemonClient != nil {
@@ -1529,6 +1601,20 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 	var req StreamOpenCandidateRequest
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
 		return EncodeError(fmt.Errorf("invalid stream.openCandidate request: %w", err))
+	}
+	if len(req.FallbackCandidates) > 0 {
+		queue := make([]resolvers.StreamCandidate, 0, 1+len(req.FallbackCandidates))
+		queue = append(queue, req.Candidate)
+		queue = append(queue, req.FallbackCandidates...)
+		maxAttempts := req.MaxAttempts
+		if maxAttempts <= 0 {
+			maxAttempts = 3
+		}
+		res, err := resolver.OpenBestCandidate(ctx, queue, req.Track, req.QualityProfile, maxAttempts)
+		if err != nil {
+			return EncodeError(fmt.Errorf("stream.openCandidate: %w", err))
+		}
+		return EncodeOK(res)
 	}
 	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
 	if err != nil {

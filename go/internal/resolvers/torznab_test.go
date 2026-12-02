@@ -1081,3 +1081,179 @@ func TestTorznabResolverJSONAndNonXMLResponseErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestTorznabResolverNirvanaRelevanceFilterAndRanking(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nevermindHash = "1111111111111111111111111111111111111111"
+		discogHash    = "2222222222222222222222222222222222222222"
+	)
+
+	var (
+		mu             sync.Mutex
+		observedParams []string
+		emptyQCount    int
+	)
+
+	// Mirrors the live desktop Jackett feed bug where high-seeder unrelated recent uploads
+	// flooded the response alongside lower-seeder exact Nirvana releases.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		mu.Lock()
+		observedParams = append(observedParams, r.URL.RawQuery)
+		if strings.TrimSpace(q.Get("q")) == "" {
+			emptyQCount++
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Local Jackett</title>
+    <item>
+      <title>Eagles - On The Border (1974) [24bit FLAC]</title>
+      <torznab:attr name="infohash" value="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/>
+      <torznab:attr name="seeders" value="540"/>
+    </item>
+    <item>
+      <title>My Chemical Romance - The Black Parade (2006) [FLAC]</title>
+      <torznab:attr name="infohash" value="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"/>
+      <torznab:attr name="seeders" value="490"/>
+    </item>
+    <item>
+      <title>LiSA - LANDER (2022) [24bit WEB FLAC]</title>
+      <torznab:attr name="infohash" value="cccccccccccccccccccccccccccccccccccccccc"/>
+      <torznab:attr name="seeders" value="380"/>
+    </item>
+    <item>
+      <title>The Kinks - Lola Versus Powerman (1970) [FLAC]</title>
+      <torznab:attr name="infohash" value="dddddddddddddddddddddddddddddddddddddddd"/>
+      <torznab:attr name="seeders" value="310"/>
+    </item>
+    <item>
+      <title>Kraftwerk - Trans-Europe Express (1977) [Remastered FLAC]</title>
+      <torznab:attr name="infohash" value="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"/>
+      <torznab:attr name="seeders" value="620"/>
+    </item>
+    <item>
+      <title>The Flower Kings - Look At You Now (2023) [FLAC]</title>
+      <torznab:attr name="infohash" value="ffffffffffffffffffffffffffffffffffffffff"/>
+      <torznab:attr name="seeders" value="275"/>
+    </item>
+    <item>
+      <title>Nirvana - Complete Discography (1989-1994) [FLAC]</title>
+      <torznab:attr name="infohash" value="%s"/>
+      <torznab:attr name="seeders" value="85"/>
+    </item>
+    <item>
+      <title>Nirvana - Nevermind (1991) [FLAC]</title>
+      <torznab:attr name="infohash" value="%s"/>
+      <torznab:attr name="seeders" value="14"/>
+    </item>
+  </channel>
+</rss>`, discogHash, nevermindHash)
+	}))
+	defer srv.Close()
+
+	tz := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:            "tz-jackett",
+		Name:          "Local Jackett",
+		BaseURL:       srv.URL + "/api/v2.0/indexers/all/results/torznab/",
+		APIKey:        "test-key",
+		Categories:    "3000,3040",
+		PriorityOrder: 1,
+	}, srv.Client(), "")
+
+	fakeDaemon := &fakeDaemonClient{connected: true}
+	streamResolver := NewStreamResolver(fakeDaemon, QualityLossless)
+	streamResolver.RegisterExternalResolver(tz)
+
+	res, err := streamResolver.Resolve(context.Background(), metadata.TrackMeta{
+		Title:       "Smells Like Teen Spirit",
+		ArtistName:  "Nirvana",
+		AlbumTitle:  "Nevermind",
+		TrackNumber: 1,
+		DurationMS:  301000,
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+
+	mu.Lock()
+	gotEmptyQ := emptyQCount
+	gotParams := append([]string(nil), observedParams...)
+	mu.Unlock()
+
+	if gotEmptyQ != 0 {
+		t.Fatalf("Torznab sent %d queries with empty q= (queries: %v)", gotEmptyQ, gotParams)
+	}
+	if len(gotParams) == 0 {
+		t.Fatal("expected at least 1 Torznab search query")
+	}
+
+	// All 6 unrelated releases must be completely discarded; only the 2 Nirvana torrents survive.
+	if len(res.Candidates) != 2 {
+		t.Fatalf("expected exactly 2 relevant Nirvana candidates, got %d: %+v", len(res.Candidates), res.Candidates)
+	}
+	if res.Candidates[0].InfoHash != nevermindHash {
+		t.Fatalf("expected exact album match Nevermind (%s, 14 seeds) ranked #1 ahead of higher-seeder Discography (%s, 85 seeds), got #1=%+v",
+			nevermindHash, discogHash, res.Candidates[0])
+	}
+	if res.Candidates[1].InfoHash != discogHash {
+		t.Fatalf("expected Discography (%s) ranked #2, got %+v", discogHash, res.Candidates[1])
+	}
+	if res.Candidates[0].RelevanceTier != RelevanceExactAlbumTrack || res.Candidates[1].RelevanceTier != RelevanceArtistCollection {
+		t.Fatalf("unexpected relevance tiers: #1=%d #2=%d", res.Candidates[0].RelevanceTier, res.Candidates[1].RelevanceTier)
+	}
+}
+
+func TestTorznabResolverCategoryRelaxationFallback(t *testing.T) {
+	t.Parallel()
+
+	const wantHash = "9999999999999999999999999999999999999999"
+	emptyRSS := `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Empty</title></channel></rss>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if strings.TrimSpace(q.Get("q")) == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		// Simulate an indexer that returns 0 results for multi-cat 3000,3040 but returns hits for cat=3000.
+		if q.Get("cat") == "3000" {
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel><item>
+    <title>Nirvana - Nevermind (1991) [FLAC]</title>
+    <torznab:attr name="infohash" value="%s"/>
+    <torznab:attr name="seeders" value="22"/>
+  </item></channel>
+</rss>`, wantHash)
+			return
+		}
+		_, _ = w.Write([]byte(emptyRSS))
+	}))
+	defer srv.Close()
+
+	tz := NewTorznabResolver(library.TorznabIndexerRecord{
+		ID:         "tz-relax",
+		Name:       "Strict Cat Indexer",
+		BaseURL:    srv.URL + "/api",
+		Categories: "3000,3040",
+	}, srv.Client(), "")
+
+	cands, err := tz.Resolve(context.Background(), metadata.TrackMeta{
+		Title:      "Smells Like Teen Spirit",
+		ArtistName: "Nirvana",
+		AlbumTitle: "Nevermind",
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if len(cands) != 1 || cands[0].InfoHash != wantHash {
+		t.Fatalf("expected relaxed cat=3000 fallback candidate %s, got %+v", wantHash, cands)
+	}
+}

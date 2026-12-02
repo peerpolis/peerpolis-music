@@ -3,6 +3,7 @@
 #include "mpv_backend.h"
 
 #include <QByteArray>
+#include <QLoggingCategory>
 #include <QMetaObject>
 #include <QPointer>
 
@@ -12,6 +13,8 @@
 #include <cstring>
 
 namespace {
+
+Q_LOGGING_CATEGORY(lcPeerPolisAudioMpv, "peerpolis.audio")
 
 enum PropertyReplyUserData : uint64_t {
     kPropPause = 1,
@@ -331,6 +334,7 @@ void MpvBackend::updatePlaybackState() {
     }
     if (m_lastState != nextState) {
         m_lastState = nextState;
+        qCDebug(lcPeerPolisAudioMpv) << "mpv playback state ->" << m_lastState;
         emit playbackStateChanged(m_lastState);
     }
 }

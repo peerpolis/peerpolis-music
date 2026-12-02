@@ -9,6 +9,7 @@
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QSet>
 
 #include <algorithm>
@@ -16,6 +17,8 @@
 #include <random>
 
 namespace {
+
+Q_LOGGING_CATEGORY(lcPeerPolisAudio, "peerpolis.audio")
 
 QVariantMap sanitizeTrackMap(const QVariantMap& raw) {
     QVariantMap out = raw;
@@ -1234,6 +1237,8 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
         } else {
             m_backend->setCrossfadeGain(1.0);
         }
+        qCDebug(lcPeerPolisAudio) << "loading resolved stream" << m_currentStreamUrl.toString()
+                                  << "tier=" << m_streamTier << "provider=" << m_streamProviderName;
         m_backend->setSource(m_currentStreamUrl);
         m_backend->play();
     }
@@ -1243,6 +1248,9 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
 }
 
 void AudioController::applyResolveError(const QString& errorMessage) {
+    if (!errorMessage.isEmpty()) {
+        qCWarning(lcPeerPolisAudio) << "stream resolve/open error:" << errorMessage;
+    }
     setResolving(false);
     setOpeningCandidate(false);
     setBuffering(false);
@@ -1296,7 +1304,23 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
     const QString streamUrl = best.value(QStringLiteral("stream_url")).toString().trimmed();
     const int tier = best.value(QStringLiteral("tier")).toInt();
     if (streamUrl.isEmpty() || tier >= 4) {
-        openCandidateViaCore(best, m_currentTrack);
+        QVariantList fallbacks;
+        const QString bestId = best.value(QStringLiteral("candidate_id")).toString();
+        for (const QVariant& item : m_resolvedCandidates) {
+            const QVariantMap candMap = item.toMap();
+            if (candMap.isEmpty()) {
+                continue;
+            }
+            const QString candId = candMap.value(QStringLiteral("candidate_id")).toString();
+            if (!bestId.isEmpty() && candId == bestId) {
+                continue;
+            }
+            fallbacks.append(candMap);
+            if (fallbacks.size() >= 2) {
+                break;
+            }
+        }
+        openCandidateViaCore(best, m_currentTrack, fallbacks);
         return;
     }
     applyResolvedStream(best);
@@ -1899,7 +1923,7 @@ void AudioController::requestLyricsForTrack(const QVariantMap& track) {
     }
 }
 
-void AudioController::openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track) {
+void AudioController::openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track, const QVariantList& fallbackCandidates) {
     if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
         applyResolveError(QStringLiteral("Go core is offline; cannot open external torrent stream."));
         return;
@@ -1911,6 +1935,10 @@ void AudioController::openCandidateViaCore(const QVariantMap& candidate, const Q
     QVariantMap params;
     params.insert(QStringLiteral("candidate"), candidate);
     params.insert(QStringLiteral("track"), track);
+    if (!fallbackCandidates.isEmpty()) {
+        params.insert(QStringLiteral("fallback_candidates"), fallbackCandidates);
+        params.insert(QStringLiteral("max_attempts"), 3);
+    }
     m_pendingOpenCandidateReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.openCandidate"), params);
 }
 
@@ -2369,6 +2397,27 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
             QVariantMap openParams;
             openParams.insert(QStringLiteral("candidate"), best);
             openParams.insert(QStringLiteral("track"), m_preloadedTrack);
+            QVariantList fallbacks;
+            const QVariantList allCands = resMap.value(QStringLiteral("candidates")).toList();
+            const QString bestId = best.value(QStringLiteral("candidate_id")).toString();
+            for (const QVariant& item : allCands) {
+                const QVariantMap candMap = item.toMap();
+                if (candMap.isEmpty()) {
+                    continue;
+                }
+                const QString candId = candMap.value(QStringLiteral("candidate_id")).toString();
+                if (!bestId.isEmpty() && candId == bestId) {
+                    continue;
+                }
+                fallbacks.append(candMap);
+                if (fallbacks.size() >= 2) {
+                    break;
+                }
+            }
+            if (!fallbacks.isEmpty()) {
+                openParams.insert(QStringLiteral("fallback_candidates"), fallbacks);
+                openParams.insert(QStringLiteral("max_attempts"), 3);
+            }
             m_pendingPreloadOpenReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.openCandidate"), openParams);
             return;
         }

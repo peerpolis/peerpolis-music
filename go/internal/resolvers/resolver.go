@@ -19,6 +19,7 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
@@ -28,9 +29,61 @@ import (
 )
 
 const (
-	defaultProviderTimeout = 25 * time.Second
-	defaultInspectTimeout  = 15000 // ms
+	defaultProviderTimeout      = 25 * time.Second
+	defaultInspectTimeout       = 20000 // ms
+	defaultInspectRPCTimeout    = 25 * time.Second
+	defaultOpenFallbackMaxTries = 3
 )
+
+type traceCollectorKey struct{}
+
+type resolverTraceCollector struct {
+	mu             sync.Mutex
+	steps          []debuglog.ResolverQueryStep
+	discarded      int
+	discardSamples []string
+}
+
+func withTraceCollector(ctx context.Context) (context.Context, *resolverTraceCollector) {
+	tc := &resolverTraceCollector{}
+	return context.WithValue(ctx, traceCollectorKey{}, tc), tc
+}
+
+func appendTraceQueryStep(ctx context.Context, step debuglog.ResolverQueryStep) {
+	if ctx == nil {
+		return
+	}
+	tc, ok := ctx.Value(traceCollectorKey{}).(*resolverTraceCollector)
+	if !ok || tc == nil {
+		return
+	}
+	tc.mu.Lock()
+	tc.steps = append(tc.steps, step)
+	tc.discarded += step.DiscardedItems
+	for _, s := range step.DiscardSamples {
+		if len(tc.discardSamples) >= 12 {
+			break
+		}
+		tc.discardSamples = append(tc.discardSamples, s)
+	}
+	tc.mu.Unlock()
+}
+
+func appendTraceDiscard(ctx context.Context, reason string) {
+	if ctx == nil || strings.TrimSpace(reason) == "" {
+		return
+	}
+	tc, ok := ctx.Value(traceCollectorKey{}).(*resolverTraceCollector)
+	if !ok || tc == nil {
+		return
+	}
+	tc.mu.Lock()
+	tc.discarded++
+	if len(tc.discardSamples) < 12 {
+		tc.discardSamples = append(tc.discardSamples, reason)
+	}
+	tc.mu.Unlock()
+}
 
 // DaemonClient defines the narrow peerpolisd RPC surface required by the Tier 1-3 resolver.
 type DaemonClient interface {
@@ -119,6 +172,7 @@ type StreamResolver struct {
 
 	mu                    sync.RWMutex
 	logger                *slog.Logger
+	debugMgr              *debuglog.Manager
 	downloadHTTPClient    *http.Client
 	userAgent             string
 	defaultQuality        string
@@ -158,6 +212,20 @@ func (r *StreamResolver) SetLogger(logger *slog.Logger) {
 	r.mu.Lock()
 	r.logger = logger
 	r.mu.Unlock()
+}
+
+// SetDebugManager attaches the unified Debug Mode manager for resolver/playback trace capture.
+func (r *StreamResolver) SetDebugManager(mgr *debuglog.Manager) {
+	r.mu.Lock()
+	r.debugMgr = mgr
+	r.mu.Unlock()
+}
+
+func (r *StreamResolver) debugManager() *debuglog.Manager {
+	r.mu.RLock()
+	mgr := r.debugMgr
+	r.mu.RUnlock()
+	return mgr
 }
 
 // SetDownloadHTTPClient configures the HTTP client and User-Agent used for lazy download_url resolution.
@@ -356,11 +424,14 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		}
 	}
 
+	resolveStart := time.Now()
+	traceCtx, tc := withTraceCollector(ctx)
+
 	peerPolisCount := len(candidates)
 	externalCount := 0
 	if shouldQueryExternal {
 		res.ExternalQueried = true
-		extCandidates, provErrors := r.queryExternalProviders(ctx, providers, track, opts, quality)
+		extCandidates, provErrors := r.queryExternalProviders(traceCtx, providers, track, opts, quality)
 		res.ProviderErrors = append(res.ProviderErrors, provErrors...)
 		externalCount = len(extCandidates)
 		candidates = append(candidates, extCandidates...)
@@ -380,6 +451,49 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 			res.ProviderErrors[0].ProviderName, res.ProviderErrors[0].Error)
 	}
 
+	if mgr := r.debugManager(); mgr != nil {
+		topSummary := make([]string, 0, min(len(res.Candidates), 5))
+		for i := 0; i < len(res.Candidates) && i < 5; i++ {
+			c := res.Candidates[i]
+			label := firstNonEmpty(c.ReleaseTitle, c.FileName, c.SourceLabel)
+			topSummary = append(topSummary, fmt.Sprintf("[%s rel=%d score=%.1f seeds=%d] %s",
+				c.ProviderName, c.RelevanceTier, c.Score, c.Seeders, label))
+		}
+		tc.mu.Lock()
+		stepsCopy := append([]debuglog.ResolverQueryStep(nil), tc.steps...)
+		discardedCount := tc.discarded
+		discardSamples := append([]string(nil), tc.discardSamples...)
+		tc.mu.Unlock()
+
+		outcome := "ok"
+		finalErr := ""
+		if len(res.Candidates) == 0 {
+			outcome = "empty"
+			if len(res.ProviderErrors) > 0 {
+				outcome = "error"
+				finalErr = res.ProviderErrors[0].Error
+			} else if res.Warning != "" {
+				finalErr = res.Warning
+			}
+		}
+		mgr.RecordTrace(debuglog.ResolverTrace{
+			TrackID:             track.RecordingMBID,
+			Artist:              track.ArtistName,
+			Album:               track.AlbumTitle,
+			Title:               track.Title,
+			DurationMS:          track.DurationMS,
+			Trigger:             "resolve",
+			TotalDurationMS:     time.Since(resolveStart).Milliseconds(),
+			QuerySteps:          stepsCopy,
+			KeptCandidates:      len(res.Candidates),
+			DiscardedCandidates: discardedCount,
+			DiscardSamples:      discardSamples,
+			TopCandidates:       topSummary,
+			FinalOutcome:        outcome,
+			FinalError:          finalErr,
+		})
+	}
+
 	r.log().Info("stream resolve completed",
 		"artist", track.ArtistName,
 		"album", track.AlbumTitle,
@@ -396,26 +510,191 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	return res, nil
 }
 
-// OpenCandidate opens a resolved candidate for playback.
+// OpenCandidate opens a single resolved candidate for playback.
 // For Tiers 1-3 it validates and returns the direct loopback stream_url.
 // For Tier 4 it runs InspectExternalTorrent (when file_index is unknown) -> TrackMatcher -> OpenExternalPublicStream
 // strictly over peerpolisd's publicClient (NoUpload=false, reciprocal seeding).
 func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCandidate, track metadata.TrackMeta, qualityOverride string) (OpenCandidateResult, error) {
+	return r.OpenBestCandidate(ctx, []StreamCandidate{candidate}, track, qualityOverride, 1)
+}
+
+// OpenBestCandidate attempts to open up to maxAttempts relevant candidates in order,
+// automatically falling back to the next candidate on retriable per-torrent failures
+// (such as BEP 9 inspect timeouts or TrackMatcher ErrNoTrackMatch) while failing fast
+// on daemon-wide errors (offline, disconnected, or ErrExternalStreamsUnsupported).
+func (r *StreamResolver) OpenBestCandidate(
+	ctx context.Context,
+	candidates []StreamCandidate,
+	track metadata.TrackMeta,
+	qualityOverride string,
+	maxAttempts int,
+) (OpenCandidateResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if len(candidates) == 0 {
+		return OpenCandidateResult{}, errors.New("no stream candidates provided")
+	}
+	if maxAttempts <= 0 {
+		maxAttempts = defaultOpenFallbackMaxTries
+	}
+	if maxAttempts > 5 {
+		maxAttempts = 5
+	}
+
+	// Deduplicate candidate list while preserving caller order.
+	queue := make([]StreamCandidate, 0, min(len(candidates), maxAttempts))
+	seen := make(map[string]struct{}, len(candidates))
+	for _, c := range candidates {
+		key := candidateAttemptKey(c)
+		if key != "" {
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		queue = append(queue, c)
+		if len(queue) >= maxAttempts {
+			break
+		}
+	}
+
+	start := time.Now()
+	attempts := make([]debuglog.OpenAttemptTrace, 0, len(queue))
+	var attemptErrs []string
+	var lastErr error
+
+	for idx, cand := range queue {
+		attemptNum := idx + 1
+		res, attemptTrace, err := r.openSingleCandidate(ctx, cand, track, qualityOverride, attemptNum)
+		attempts = append(attempts, attemptTrace)
+		if err == nil {
+			res.AttemptedCount = attemptNum
+			if mgr := r.debugManager(); mgr != nil {
+				mgr.RecordTrace(debuglog.ResolverTrace{
+					TrackID:         track.RecordingMBID,
+					Artist:          track.ArtistName,
+					Album:           track.AlbumTitle,
+					Title:           track.Title,
+					DurationMS:      track.DurationMS,
+					Trigger:         "open",
+					TotalDurationMS: time.Since(start).Milliseconds(),
+					KeptCandidates:  len(queue),
+					OpenAttempts:    attempts,
+					FinalOutcome:    "ok",
+				})
+			}
+			return res, nil
+		}
+
+		lastErr = err
+		label := firstNonEmpty(cand.ReleaseTitle, cand.FileName, cand.ProviderName, cand.CandidateID)
+		attemptErrs = append(attemptErrs, fmt.Sprintf("[%d/%d %s] %v", attemptNum, len(queue), label, err))
+
+		if len(queue) == 1 || isNonRetriableOpenError(err) {
+			break
+		}
+		r.log().Warn("stream open attempt failed; trying next relevant candidate",
+			"attempt", attemptNum,
+			"total_attempts", len(queue),
+			"provider", cand.ProviderName,
+			"release", label,
+			"error", err,
+		)
+	}
+
+	finalErr := lastErr
+	if len(attempts) > 1 {
+		finalErr = fmt.Errorf("failed to open stream after %d attempts: %s", len(attempts), strings.Join(attemptErrs, "; "))
+	}
+
+	if mgr := r.debugManager(); mgr != nil {
+		mgr.RecordTrace(debuglog.ResolverTrace{
+			TrackID:         track.RecordingMBID,
+			Artist:          track.ArtistName,
+			Album:           track.AlbumTitle,
+			Title:           track.Title,
+			DurationMS:      track.DurationMS,
+			Trigger:         "open",
+			TotalDurationMS: time.Since(start).Milliseconds(),
+			KeptCandidates:  len(queue),
+			OpenAttempts:    attempts,
+			FinalOutcome:    "error",
+			FinalError:      finalErr.Error(),
+		})
+	}
+	return OpenCandidateResult{}, finalErr
+}
+
+func candidateAttemptKey(c StreamCandidate) string {
+	if c.CandidateID != "" {
+		return c.CandidateID
+	}
+	ih := normalizeInfoHash(c.InfoHash)
+	if ih == "" {
+		ih = strings.TrimSpace(c.MagnetURI)
+	}
+	if ih == "" {
+		ih = strings.TrimSpace(c.DownloadURL)
+	}
+	if ih == "" {
+		return strings.TrimSpace(c.StreamURL)
+	}
+	fileIdx := int32(-1)
+	if c.FileIndex != nil {
+		fileIdx = *c.FileIndex
+	}
+	return fmt.Sprintf("%s|%d", ih, fileIdx)
+}
+
+func isNonRetriableOpenError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, daemon.ErrExternalStreamsUnsupported) ||
+		errors.Is(err, daemon.ErrNotConnected) ||
+		errors.Is(err, context.Canceled) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "does not yet expose external public stream rpcs") ||
+		strings.Contains(lower, "offline mode active")
+}
+
+func (r *StreamResolver) openSingleCandidate(
+	ctx context.Context,
+	candidate StreamCandidate,
+	track metadata.TrackMeta,
+	qualityOverride string,
+	attemptNum int,
+) (OpenCandidateResult, debuglog.OpenAttemptTrace, error) {
+	trace := debuglog.OpenAttemptTrace{
+		Attempt:         attemptNum,
+		AddonName:       candidate.ProviderName,
+		ReleaseTitle:    firstNonEmpty(candidate.ReleaseTitle, candidate.FileName, candidate.SourceLabel),
+		Tier:            firstNonEmpty(candidate.AvailabilityTier, fmt.Sprintf("tier-%d", candidate.Tier)),
+		RelevanceTier:   candidate.RelevanceTier,
+		RelevanceScore:  candidate.RelevanceScore,
+		RelevanceReason: candidate.RelevanceReason,
 	}
 
 	if candidate.Tier > 0 && candidate.Tier < TierExternal {
 		if strings.TrimSpace(candidate.StreamURL) == "" {
-			return OpenCandidateResult{}, errors.New("peerpolis candidate missing stream_url")
+			err := errors.New("peerpolis candidate missing stream_url")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
 		}
 		r.mu.RLock()
 		effectiveOffline, _ := r.effectiveNetworkPolicyLocked()
 		r.mu.RUnlock()
 		if effectiveOffline && candidate.Tier != TierLocal {
-			return OpenCandidateResult{}, errors.New("offline mode active: remote stream playback is disabled")
+			err := errors.New("offline mode active: remote stream playback is disabled")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
 		}
-		return OpenCandidateResult{Candidate: candidate}, nil
+		trace.StreamURL = candidate.StreamURL
+		trace.OK = true
+		return OpenCandidateResult{Candidate: candidate}, trace, nil
 	}
 
 	// Tier 4 external public torrent streaming via peerpolisd.
@@ -426,23 +705,29 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 	effectiveOffline, quality := r.effectiveNetworkPolicyLocked()
 	r.mu.RUnlock()
 	if effectiveOffline {
-		return OpenCandidateResult{}, errors.New("offline mode active: external stream playback is disabled")
+		err := errors.New("offline mode active: external stream playback is disabled")
+		trace.Error = err.Error()
+		return OpenCandidateResult{}, trace, err
 	}
 	if strings.TrimSpace(qualityOverride) != "" {
 		quality = normalizeQuality(qualityOverride)
 	}
 
 	if bridge == nil || !bridge.SupportsExternalStreams() {
-		return OpenCandidateResult{}, errors.New("peerpolisd does not yet expose external public stream RPCs")
+		err := daemon.ErrExternalStreamsUnsupported
+		trace.Error = err.Error()
+		return OpenCandidateResult{}, trace, err
 	}
 	if r.daemon != nil && !r.daemon.IsConnected() {
-		return OpenCandidateResult{}, daemon.ErrNotConnected
+		trace.Error = daemon.ErrNotConnected.Error()
+		return OpenCandidateResult{}, trace, daemon.ErrNotConnected
 	}
 
 	infoHash := normalizeInfoHash(candidate.InfoHash)
 	if infoHash == "" && candidate.MagnetURI != "" {
 		infoHash = extractInfoHashFromMagnet(candidate.MagnetURI)
 	}
+	v2Hash := normalizeInfoHash(candidate.InfoHashV2Hex)
 	magnet := strings.TrimSpace(candidate.MagnetURI)
 	if magnet == "" && infoHash == "" && strings.TrimSpace(candidate.DownloadURL) != "" {
 		resolved, err := resolveDownloadURL(ctx, dlClient, ua, candidate.DownloadURL, firstNonEmpty(candidate.ReleaseTitle, track.Title))
@@ -452,11 +737,14 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 				"url", redactURLForLog(candidate.DownloadURL),
 				"error", err,
 			)
-			return OpenCandidateResult{}, fmt.Errorf("resolve download URL: %w", err)
+			outErr := fmt.Errorf("resolve download URL: %w", err)
+			trace.Error = outErr.Error()
+			return OpenCandidateResult{}, trace, outErr
 		}
 		magnet = resolved.MagnetURI
 		infoHash = resolved.InfoHash
 		if resolved.InfoHashV2Hex != "" {
+			v2Hash = resolved.InfoHashV2Hex
 			candidate.InfoHashV2Hex = resolved.InfoHashV2Hex
 		}
 		candidate.Trackers = dedupNonEmptyStrings(append(candidate.Trackers, resolved.Trackers...))
@@ -469,12 +757,22 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 			"trackers", len(candidate.Trackers),
 		)
 	}
-	if magnet == "" && infoHash != "" {
-		magnet = buildMagnetURI(infoHash, firstNonEmpty(candidate.ReleaseTitle, track.Title), candidate.Trackers)
+	if magnet == "" && (infoHash != "" || v2Hash != "") {
+		v1 := infoHash
+		if len(v1) == 64 {
+			if v2Hash == "" {
+				v2Hash = v1
+			}
+			v1 = ""
+		}
+		magnet = buildHybridMagnetURI(v1, v2Hash, firstNonEmpty(candidate.ReleaseTitle, track.Title), candidate.Trackers)
 	}
 	if magnet == "" && infoHash == "" {
-		return OpenCandidateResult{}, errors.New("external stream candidate requires magnet_uri, info_hash, or download_url")
+		err := errors.New("external stream candidate requires magnet_uri, info_hash, or download_url")
+		trace.Error = err.Error()
+		return OpenCandidateResult{}, trace, err
 	}
+	trace.MagnetSummary = fmt.Sprintf("hash=%s trackers=%d", infoHash, len(candidate.Trackers))
 
 	var (
 		selectedIndex   int32 = -1
@@ -486,27 +784,48 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 	if candidate.FileIndex != nil && *candidate.FileIndex >= 0 {
 		selectedIndex = *candidate.FileIndex
 		matchedFilePath = candidate.FileName
+		trace.SelectedFile = matchedFilePath
 	} else {
-		inspectResp, err := bridge.InspectExternalTorrent(ctx, &pbv1.InspectExternalTorrentRequest{
+		inspectStart := time.Now()
+		inspectCtx, inspectCancel := context.WithTimeout(ctx, defaultInspectRPCTimeout)
+		inspectResp, err := bridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
 			MagnetUri: magnet,
 			InfoHash:  infoHash,
 			Trackers:  candidate.Trackers,
 			TimeoutMs: defaultInspectTimeout,
 		})
+		inspectCancel()
+		trace.InspectMS = time.Since(inspectStart).Milliseconds()
 		if err != nil {
 			r.log().Warn("inspect external torrent failed",
 				"provider", candidate.ProviderName,
 				"info_hash", infoHash,
+				"duration_ms", trace.InspectMS,
 				"error", err,
 			)
-			return OpenCandidateResult{}, fmt.Errorf("inspect external torrent: %w", err)
+			outErr := fmt.Errorf("inspect external torrent: %w", err)
+			trace.Error = outErr.Error()
+			return OpenCandidateResult{}, trace, outErr
 		}
 		torrentName = inspectResp.GetTorrentName()
+		trace.InspectFiles = len(inspectResp.GetFiles())
 		if ih := normalizeInfoHash(inspectResp.GetInfoHash()); ih != "" {
 			infoHash = ih
 		}
 
-		matchRes, err := r.matcher.Match(inspectResp.GetFiles(), track, quality)
+		matchRes, topScored, err := r.matcher.MatchDetailed(inspectResp.GetFiles(), track, quality, 5)
+		if len(topScored) > 0 {
+			trace.TopMatches = make([]debuglog.TrackMatchScore, 0, len(topScored))
+			for _, tm := range topScored {
+				trace.TopMatches = append(trace.TopMatches, debuglog.TrackMatchScore{
+					FileIndex: int(tm.FileIndex),
+					Path:      tm.Path,
+					Score:     tm.Score,
+					SizeBytes: int64(tm.SizeBytes),
+					Format:    tm.Codec,
+				})
+			}
+		}
 		if err != nil {
 			r.log().Warn("external torrent track match failed",
 				"provider", candidate.ProviderName,
@@ -517,11 +836,14 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 				"album_title", track.AlbumTitle,
 				"error", err,
 			)
-			return OpenCandidateResult{}, fmt.Errorf("match track in torrent %q: %w", torrentName, err)
+			outErr := fmt.Errorf("match track in torrent %q: %w", torrentName, err)
+			trace.Error = outErr.Error()
+			return OpenCandidateResult{}, trace, outErr
 		}
 		selectedIndex = matchRes.FileIndex
 		matchedFilePath = matchRes.Path
 		matchedScore = matchRes.Score
+		trace.SelectedFile = fmt.Sprintf("#%d %s (score=%.1f)", matchRes.FileIndex, matchRes.Path, matchRes.Score)
 		if candidate.Codec == "" {
 			candidate.Codec = matchRes.Codec
 		}
@@ -540,17 +862,23 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 		)
 	}
 
+	openStart := time.Now()
 	openResp, err := bridge.OpenExternalPublicStream(ctx, &pbv1.OpenExternalPublicStreamRequest{
 		MagnetUri: magnet,
 		InfoHash:  infoHash,
 		Trackers:  candidate.Trackers,
 		FileIndex: selectedIndex,
 	})
+	trace.OpenMS = time.Since(openStart).Milliseconds()
 	if err != nil {
-		return OpenCandidateResult{}, fmt.Errorf("open external public stream: %w", err)
+		outErr := fmt.Errorf("open external public stream: %w", err)
+		trace.Error = outErr.Error()
+		return OpenCandidateResult{}, trace, outErr
 	}
 	if openResp == nil || strings.TrimSpace(openResp.GetStreamUrl()) == "" {
-		return OpenCandidateResult{}, errors.New("peerpolisd returned empty stream_url for external torrent")
+		err := errors.New("peerpolisd returned empty stream_url for external torrent")
+		trace.Error = err.Error()
+		return OpenCandidateResult{}, trace, err
 	}
 
 	idxCopy := openResp.GetFileIndex()
@@ -592,6 +920,9 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 		updated.CandidateID = buildExternalCandidateID(updated)
 	}
 
+	trace.StreamURL = updated.StreamURL
+	trace.OK = true
+
 	r.log().Info("external public stream opened",
 		"provider", updated.ProviderName,
 		"info_hash", updated.InfoHash,
@@ -599,6 +930,7 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 		"file_path", matchedFilePath,
 		"seeders", updated.Seeders,
 		"peers", updated.ActivePeers,
+		"open_ms", trace.OpenMS,
 	)
 
 	return OpenCandidateResult{
@@ -606,7 +938,7 @@ func (r *StreamResolver) OpenCandidate(ctx context.Context, candidate StreamCand
 		TorrentName:     torrentName,
 		MatchedFilePath: matchedFilePath,
 		MatchedScore:    matchedScore,
-	}, nil
+	}, trace, nil
 }
 
 // TestExternalProviders runs a diagnostic query against enabled external providers (or one specific providerID).
@@ -647,21 +979,32 @@ func (r *StreamResolver) TestExternalProviders(ctx context.Context, track metada
 				QualityProfile:  quality,
 				ProviderTimeout: defaultProviderTimeout,
 			})
+			kept := make([]StreamCandidate, 0, len(cands))
 			for j := range cands {
-				cands[j].Score = scoreExternalCandidate(track, cands[j], quality)
-			}
-			sort.SliceStable(cands, func(a, b int) bool {
-				if cands[a].Score != cands[b].Score {
-					return cands[a].Score > cands[b].Score
+				if cands[j].ProviderKind == "" {
+					cands[j].ProviderKind = p.Kind()
 				}
-				return cands[a].Seeders > cands[b].Seeders
+				if !applyExternalRelevanceGate(provCtx, r.log(), track, &cands[j]) {
+					continue
+				}
+				cands[j].Score = scoreExternalCandidate(track, cands[j], quality)
+				kept = append(kept, cands[j])
+			}
+			sort.SliceStable(kept, func(a, b int) bool {
+				if kept[a].RelevanceTier != kept[b].RelevanceTier {
+					return kept[a].RelevanceTier > kept[b].RelevanceTier
+				}
+				if kept[a].Score != kept[b].Score {
+					return kept[a].Score > kept[b].Score
+				}
+				return kept[a].Seeders > kept[b].Seeders
 			})
 			res := ProviderTestResult{
 				ProviderID:   p.ID(),
 				ProviderKind: p.Kind(),
 				ProviderName: p.Name(),
 				DurationMS:   time.Since(start).Milliseconds(),
-				Candidates:   cands,
+				Candidates:   kept,
 			}
 			if res.Candidates == nil {
 				res.Candidates = make([]StreamCandidate, 0)
@@ -739,6 +1082,7 @@ func (r *StreamResolver) queryExternalProviders(
 				}
 				return
 			}
+			kept := make([]StreamCandidate, 0, len(cands))
 			for j := range cands {
 				cands[j].Tier = TierExternal
 				cands[j].AvailabilityTier = metadata.AvailabilityExternal
@@ -757,6 +1101,9 @@ func (r *StreamResolver) queryExternalProviders(
 				if cands[j].ProviderPriority == 0 {
 					cands[j].ProviderPriority = p.Priority()
 				}
+				if !applyExternalRelevanceGate(provCtx, r.log(), track, &cands[j]) {
+					continue
+				}
 				cands[j].InfoHash = normalizeInfoHash(cands[j].InfoHash)
 				if cands[j].InfoHash == "" && cands[j].MagnetURI != "" {
 					cands[j].InfoHash = extractInfoHashFromMagnet(cands[j].MagnetURI)
@@ -765,8 +1112,9 @@ func (r *StreamResolver) queryExternalProviders(
 					cands[j].CandidateID = buildExternalCandidateID(cands[j])
 				}
 				cands[j].Score = scoreExternalCandidate(track, cands[j], quality)
+				kept = append(kept, cands[j])
 			}
-			batches[idx].candidates = cands
+			batches[idx].candidates = kept
 		}(i, prov)
 	}
 	wg.Wait()
@@ -863,23 +1211,52 @@ func deduplicateExternalCandidates(in []StreamCandidate) []StreamCandidate {
 	return out
 }
 
-func scoreExternalCandidate(track metadata.TrackMeta, c StreamCandidate, profile string) float64 {
-	score := 55.0
-
-	// Bonus when release title mentions the track, album, discography/collection, or artist.
-	normRelease := normalizeText(c.ReleaseTitle + " " + c.FileName)
-	if normRelease != "" {
-		if normTitle := normalizeText(track.Title); normTitle != "" && strings.Contains(normRelease, normTitle) {
-			score += 20
-		} else if normAlbum := normalizeText(track.AlbumTitle); normAlbum != "" && strings.Contains(normRelease, normAlbum) {
-			score += 15
-		} else if isDiscographyReleaseTitle(normRelease) {
-			score += 6
+func applyExternalRelevanceGate(ctx context.Context, logger *slog.Logger, track metadata.TrackMeta, c *StreamCandidate) bool {
+	if c == nil {
+		return false
+	}
+	if c.RelevanceTier > 0 {
+		return true
+	}
+	combinedTitle := strings.TrimSpace(c.ReleaseTitle + " " + c.FileName)
+	if combinedTitle == "" && c.ProviderKind != ProviderKindTorznab {
+		// Allow unlabeled non-Torznab direct/addon stream stubs when no release title is present.
+		c.RelevanceTier = RelevancePartialArtist
+		c.RelevanceScore = 60
+		c.RelevanceReason = "unlabeled external provider stream"
+		return true
+	}
+	eval := EvaluateCandidateRelevance(track, combinedTitle)
+	if !eval.Accepted {
+		appendTraceDiscard(ctx, fmt.Sprintf("[%s] %s", c.ProviderName, eval.Reason))
+		if logger != nil {
+			logger.Debug("external candidate discarded by relevance gate",
+				"provider", c.ProviderName,
+				"title", combinedTitle,
+				"seeders", c.Seeders,
+				"reason", eval.Reason,
+			)
 		}
-		if normArtist := normalizeText(track.ArtistName); normArtist != "" && strings.Contains(normRelease, normArtist) {
-			score += 10
+		return false
+	}
+	c.RelevanceTier = eval.Tier
+	c.RelevanceScore = eval.Score
+	c.RelevanceReason = eval.Reason
+	return true
+}
+
+func scoreExternalCandidate(track metadata.TrackMeta, c StreamCandidate, profile string) float64 {
+	relScore := c.RelevanceScore
+	if c.RelevanceTier == 0 {
+		combinedTitle := strings.TrimSpace(c.ReleaseTitle + " " + c.FileName)
+		if combinedTitle == "" && c.ProviderKind != ProviderKindTorznab {
+			relScore = 60
+		} else {
+			eval := EvaluateCandidateRelevance(track, combinedTitle)
+			relScore = eval.Score
 		}
 	}
+	score := float64(relScore)
 
 	// Pre-resolved file index avoids an extra BEP 9 inspection round-trip.
 	if c.FileIndex != nil && *c.FileIndex >= 0 {
@@ -924,6 +1301,11 @@ func rankCandidates(candidates []StreamCandidate, preferPeerPolis bool) {
 			if aLocal != bLocal {
 				return aLocal
 			}
+		}
+		// Relevance-first ranking among external (Tier 4) candidates: never let a high-seeder
+		// lower-relevance release outrank an exact album/track match.
+		if a.Tier == TierExternal && b.Tier == TierExternal && a.RelevanceTier != b.RelevanceTier {
+			return a.RelevanceTier > b.RelevanceTier
 		}
 		if a.Score != b.Score {
 			return a.Score > b.Score

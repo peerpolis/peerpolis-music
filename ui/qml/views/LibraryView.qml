@@ -889,16 +889,18 @@ ScrollView {
                 delegate: TrackRow {
                     required property int index
                     required property var item
-                    required property string title
-                    required property string artistName
+                    required title
+                    required artistName
                     required property string artistMbid
-                    required property string albumTitle
-                    required property url coverUrl
-                    required property string durationText
-                    required property string availabilityTier
+                    required albumTitle
+                    required coverUrl
+                    required durationMs
+                    required durationText
+                    required availabilityTier
 
                     visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(item)
                     Layout.fillWidth: true
+                    rowIndex: index
                     trackNumber: index + 1
                     showCover: true
                     showAlbum: true
@@ -1100,11 +1102,13 @@ ScrollView {
 
                     TrackRow {
                         Layout.fillWidth: true
+                        rowIndex: plTrackRow.index
                         trackNumber: plTrackRow.index + 1
                         title: plTrackRow.title
                         artistName: plTrackRow.artistName
                         albumTitle: plTrackRow.albumTitle
                         coverUrl: plTrackRow.coverUrl
+                        durationMs: plTrackRow.item && plTrackRow.item.duration_ms ? Number(plTrackRow.item.duration_ms) : 0
                         durationText: plTrackRow.durationText
                         availabilityTier: plTrackRow.availabilityTier
                         isLiked: libraryView.isTrackLiked(plTrackRow.item)
@@ -1189,12 +1193,12 @@ ScrollView {
                     model: savedAlbumsModel
                     delegate: MediaCard {
                         required property string itemId
-                        required property string title
+                        required title
                         required property string artistName
                         required property string releaseDate
                         required property string releaseType
                         required property url coverUrl
-                        required property string accentHex
+                        required accentHex
 
                         visible: !libraryView.offlineOnlyFilter || libraryView.isScopePinned("album", itemId)
                         subtitle: releaseDate.length >= 4 && artistName.length > 0
@@ -1231,9 +1235,9 @@ ScrollView {
                     model: followedArtistsModel
                     delegate: MediaCard {
                         required property string itemId
-                        required property string title
+                        required title
                         required property url coverUrl
-                        required property string accentHex
+                        required accentHex
 
                         subtitle: qsTr("Artist")
                         imageSource: coverUrl

@@ -31,6 +31,25 @@ QString makeOfflineConfigJson(const QTemporaryDir& tempDir) {
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
+void collectQuickItemsByObjectName(QQuickItem* root, const QString& name, QList<QQuickItem*>& out) {
+    if (root == nullptr) {
+        return;
+    }
+    if (root->objectName() == name) {
+        out.append(root);
+    }
+    const QList<QQuickItem*> children = root->childItems();
+    for (QQuickItem* child : children) {
+        collectQuickItemsByObjectName(child, name, out);
+    }
+}
+
+QList<QQuickItem*> findVisualItems(QQuickItem* root, const QString& name) {
+    QList<QQuickItem*> out;
+    collectQuickItemsByObjectName(root, name, out);
+    return out;
+}
+
 } // namespace
 
 class TestBridgeSmoke : public QObject {
@@ -42,6 +61,7 @@ private slots:
     void settingsAndCacheCommandsOffline();
     void mainQmlAndCatalogViewsLoadAndNavigateOffscreen();
     void mobileCompactLayoutAndKeyboardShortcutsOffscreen();
+    void tracklistMetadataAndDebugViewOffscreen();
 };
 
 void TestBridgeSmoke::corePingAndVersion() {
@@ -373,6 +393,7 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QStringLiteral("AddonsView"),
         QStringLiteral("StatsView"),
         QStringLiteral("DiagnosticsView"),
+        QStringLiteral("DebugView"),
         QStringLiteral("PairingWizard"),
         QStringLiteral("RecoveryDialog"),
         QStringLiteral("SettingsView"),
@@ -561,6 +582,147 @@ void TestBridgeSmoke::mobileCompactLayoutAndKeyboardShortcutsOffscreen() {
     QVERIFY(QMetaObject::invokeMethod(window, "navigateTo",
         Q_ARG(QVariant, QStringLiteral("Settings")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
+    QCoreApplication::processEvents();
+
+    QStringList warningStrings;
+    for (const QQmlError& err : warnings) {
+        warningStrings.append(err.toString());
+    }
+    QVERIFY2(warnings.isEmpty(), qPrintable(warningStrings.join(QStringLiteral("\n"))));
+
+    bridge.stop();
+}
+
+void TestBridgeSmoke::tracklistMetadataAndDebugViewOffscreen() {
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    CoreBridge bridge;
+    AudioController audioController;
+    audioController.attachCoreBridge(&bridge);
+    QVERIFY(bridge.start(makeOfflineConfigJson(tmp)));
+
+    QQmlApplicationEngine engine;
+    QList<QQmlError> warnings;
+    QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&warnings](const QList<QQmlError>& errs) {
+        warnings.append(errs);
+    });
+    engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), &bridge);
+    engine.rootContext()->setContextProperty(QStringLiteral("audioController"), &audioController);
+
+    // 1. Verify ArtistView Popular Tracks (TrackRow delegate) + Discography (MediaCard delegate)
+    // render actual non-empty metadata and non-zero widths at BOTH desktop (1000px) and mobile (360px).
+    QQmlComponent artistComp(&engine);
+    artistComp.loadFromModule(QStringLiteral("PeerPolis.Music"), QStringLiteral("ArtistView"));
+    QVERIFY2(artistComp.status() == QQmlComponent::Ready, qPrintable(artistComp.errorString()));
+    std::unique_ptr<QQuickItem> artistItem(qobject_cast<QQuickItem*>(artistComp.create(engine.rootContext())));
+    QVERIFY(artistItem != nullptr);
+
+    QVariantMap artistPayload;
+    artistPayload.insert(QStringLiteral("mbid"), QStringLiteral("artist-nirvana"));
+    artistPayload.insert(QStringLiteral("name"), QStringLiteral("Nirvana"));
+    QVariantMap popTrack1;
+    popTrack1.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-slts"));
+    popTrack1.insert(QStringLiteral("title"), QStringLiteral("Smells Like Teen Spirit"));
+    popTrack1.insert(QStringLiteral("artist_name"), QStringLiteral("Nirvana"));
+    popTrack1.insert(QStringLiteral("album_title"), QStringLiteral("Nevermind"));
+    popTrack1.insert(QStringLiteral("duration_ms"), 301000LL);
+    popTrack1.insert(QStringLiteral("track_number"), 0); // tests fallback to index+1
+    popTrack1.insert(QStringLiteral("availability_tier"), QStringLiteral("external"));
+    QVariantMap popTrack2;
+    popTrack2.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-bloom"));
+    popTrack2.insert(QStringLiteral("title"), QStringLiteral("In Bloom"));
+    popTrack2.insert(QStringLiteral("artist_name"), QStringLiteral("Nirvana"));
+    popTrack2.insert(QStringLiteral("album_title"), QStringLiteral("Nevermind"));
+    popTrack2.insert(QStringLiteral("duration_ms"), 0LL); // tests --:-- fallback
+    popTrack2.insert(QStringLiteral("track_number"), 2);
+    artistPayload.insert(QStringLiteral("popular_tracks"), QVariantList{popTrack1, popTrack2});
+
+    QVariantMap albumCard;
+    albumCard.insert(QStringLiteral("release_group_mbid"), QStringLiteral("rg-nevermind"));
+    albumCard.insert(QStringLiteral("title"), QStringLiteral("Nevermind"));
+    albumCard.insert(QStringLiteral("release_date"), QStringLiteral("1991-09-24"));
+    albumCard.insert(QStringLiteral("release_type"), QStringLiteral("Album"));
+    artistPayload.insert(QStringLiteral("albums"), QVariantList{albumCard});
+
+    QQuickWindow hostWin;
+    hostWin.resize(1000, 800);
+    hostWin.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&hostWin));
+    artistItem->setParentItem(hostWin.contentItem());
+    artistItem->setSize(QSizeF(1000, 800));
+
+    artistItem->setProperty("pendingRequestId", QStringLiteral("req-artist-test"));
+    emit bridge.callCompleted(QStringLiteral("req-artist-test"), QStringLiteral("catalog.artist"), true, artistPayload, QString());
+    QTest::qWait(50);
+
+    const QList<QQuickItem*> numLabels = findVisualItems(artistItem.get(), QStringLiteral("trackNumberLabel"));
+    const QList<QQuickItem*> titleLabels = findVisualItems(artistItem.get(), QStringLiteral("trackTitleLabel"));
+    const QList<QQuickItem*> subLabels = findVisualItems(artistItem.get(), QStringLiteral("trackSubtitleLabel"));
+    const QList<QQuickItem*> albumLabels = findVisualItems(artistItem.get(), QStringLiteral("trackAlbumLabel"));
+    const QList<QQuickItem*> durLabels = findVisualItems(artistItem.get(), QStringLiteral("trackDurationLabel"));
+    const QList<QQuickItem*> cardTitleLabels = findVisualItems(artistItem.get(), QStringLiteral("mediaCardTitleLabel"));
+
+    QCOMPARE(titleLabels.size(), 2);
+    QCOMPARE(numLabels.at(0)->property("text").toString(), QStringLiteral("1"));
+    QCOMPARE(titleLabels.at(0)->property("text").toString(), QStringLiteral("Smells Like Teen Spirit"));
+    QCOMPARE(subLabels.at(0)->property("text").toString(), QStringLiteral("Nirvana"));
+    QCOMPARE(albumLabels.at(0)->property("text").toString(), QStringLiteral("Nevermind"));
+    QCOMPARE(durLabels.at(0)->property("text").toString(), QStringLiteral("5:01"));
+    QVERIFY2(titleLabels.at(0)->width() > 40.0, qPrintable(QStringLiteral("Expected desktop title width > 40, got %1").arg(titleLabels.at(0)->width())));
+    QCOMPARE(durLabels.at(1)->property("text").toString(), QStringLiteral("--:--"));
+    QVERIFY(!cardTitleLabels.isEmpty());
+    QCOMPARE(cardTitleLabels.at(0)->property("text").toString(), QStringLiteral("Nevermind"));
+
+    // Verify compact mobile width (360px) does NOT collapse title width to 0 and keeps subtitle visible.
+    hostWin.resize(360, 720);
+    artistItem->setSize(QSizeF(360, 720));
+    QTest::qWait(50);
+    QVERIFY2(titleLabels.at(0)->width() > 40.0, qPrintable(QStringLiteral("Expected mobile title width > 40, got %1").arg(titleLabels.at(0)->width())));
+    QCOMPARE(subLabels.at(0)->property("text").toString(), QStringLiteral("Nirvana • Nevermind"));
+
+    // 2. Verify AlbumView TrackRow delegates render track number, title, artist, and duration cleanly.
+    hostWin.resize(1000, 800);
+    QQmlComponent albumComp(&engine);
+    albumComp.loadFromModule(QStringLiteral("PeerPolis.Music"), QStringLiteral("AlbumView"));
+    QVERIFY2(albumComp.status() == QQmlComponent::Ready, qPrintable(albumComp.errorString()));
+    std::unique_ptr<QQuickItem> albumItem(qobject_cast<QQuickItem*>(albumComp.create(engine.rootContext())));
+    QVERIFY(albumItem != nullptr);
+    albumItem->setParentItem(hostWin.contentItem());
+    albumItem->setSize(QSizeF(1000, 800));
+
+    QVariantMap albumPayload;
+    albumPayload.insert(QStringLiteral("release_group_mbid"), QStringLiteral("rg-nevermind"));
+    albumPayload.insert(QStringLiteral("title"), QStringLiteral("Nevermind"));
+    albumPayload.insert(QStringLiteral("artist_name"), QStringLiteral("Nirvana"));
+    albumPayload.insert(QStringLiteral("tracks"), QVariantList{popTrack1, popTrack2});
+    albumItem->setProperty("pendingRequestId", QStringLiteral("req-album-test"));
+    emit bridge.callCompleted(QStringLiteral("req-album-test"), QStringLiteral("catalog.album"), true, albumPayload, QString());
+    QTest::qWait(50);
+
+    const QList<QQuickItem*> albNumLabels = findVisualItems(albumItem.get(), QStringLiteral("trackNumberLabel"));
+    const QList<QQuickItem*> albTitleLabels = findVisualItems(albumItem.get(), QStringLiteral("trackTitleLabel"));
+    const QList<QQuickItem*> albDurLabels = findVisualItems(albumItem.get(), QStringLiteral("trackDurationLabel"));
+    QCOMPARE(albTitleLabels.size(), 2);
+    QCOMPARE(albNumLabels.at(0)->property("text").toString(), QStringLiteral("1"));
+    QCOMPARE(albTitleLabels.at(0)->property("text").toString(), QStringLiteral("Smells Like Teen Spirit"));
+    QCOMPARE(albDurLabels.at(0)->property("text").toString(), QStringLiteral("5:01"));
+    QCOMPARE(albNumLabels.at(1)->property("text").toString(), QStringLiteral("2"));
+
+    // 3. Verify CoreBridge runtime Debug Mode toggle + client log forwarding + DebugView rendering.
+    QSignalSpy dbgSpy(&bridge, &CoreBridge::debugStatusChanged);
+    bridge.setDebugMode(true);
+    QTRY_VERIFY_WITH_TIMEOUT(bridge.debugMode(), 3000);
+    QVERIFY(!bridge.debugLogFilePath().isEmpty());
+    bridge.appendClientLog(QStringLiteral("INFO"), QStringLiteral("qml"), QStringLiteral("QML/Qt"), QStringLiteral("smoke client log"));
+
+    QQmlComponent dbgComp(&engine);
+    dbgComp.loadFromModule(QStringLiteral("PeerPolis.Music"), QStringLiteral("DebugView"));
+    QVERIFY2(dbgComp.status() == QQmlComponent::Ready, qPrintable(dbgComp.errorString()));
+    std::unique_ptr<QObject> dbgViewObj(dbgComp.create(engine.rootContext()));
+    QVERIFY(dbgViewObj != nullptr);
     QCoreApplication::processEvents();
 
     QStringList warningStrings;

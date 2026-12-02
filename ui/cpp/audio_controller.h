@@ -383,7 +383,7 @@ private:
     void setBuffering(bool buffering);
     void setOpeningCandidate(bool opening);
     void requestLyricsForTrack(const QVariantMap& track);
-    void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track);
+    void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track, const QVariantList& fallbackCandidates = {});
     void seekToMsInternal(qint64 positionMs);
     static bool tracksMatch(const QVariantMap& a, const QVariantMap& b);
 

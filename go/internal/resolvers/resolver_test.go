@@ -3,6 +3,7 @@ package resolvers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
@@ -644,5 +646,166 @@ func TestStreamResolverLazyDownloadURLDiscographyScoringAndProviderWarning(t *te
 	}
 	if len(res.Candidates) != 0 || len(res.ProviderErrors) != 1 || !strings.Contains(res.Warning, "Local Jackett") || !strings.Contains(res.Warning, "401") {
 		t.Fatalf("expected provider error warning to surface, got res=%+v", res)
+	}
+}
+
+type scriptedExternalBridge struct {
+	inspectFn func(ctx context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error)
+	openFn    func(ctx context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error)
+	inspects  int
+	opens     int
+}
+
+func (b *scriptedExternalBridge) SupportsExternalStreams() bool { return true }
+
+func (b *scriptedExternalBridge) InspectExternalTorrent(ctx context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+	b.inspects++
+	return b.inspectFn(ctx, req)
+}
+
+func (b *scriptedExternalBridge) OpenExternalPublicStream(ctx context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+	b.opens++
+	return b.openFn(ctx, req)
+}
+
+func TestStreamResolverMultiCandidateFallbackAndDebugTrace(t *testing.T) {
+	t.Parallel()
+
+	track := metadata.TrackMeta{
+		Title:       "Smells Like Teen Spirit",
+		ArtistName:  "Nirvana",
+		AlbumTitle:  "Nevermind",
+		TrackNumber: 1,
+		DurationMS:  301000,
+	}
+
+	c1 := StreamCandidate{
+		CandidateID:     "ext:c1",
+		Tier:            TierExternal,
+		ProviderName:    "Local Jackett",
+		ReleaseTitle:    "Nirvana - Nevermind (Bad Torrent)",
+		InfoHash:        "1111111111111111111111111111111111111111",
+		RelevanceTier:   RelevanceExactAlbumTrack,
+		RelevanceScore:  94,
+		RelevanceReason: "exact artist + album match",
+	}
+	c2 := StreamCandidate{
+		CandidateID:     "ext:c2",
+		Tier:            TierExternal,
+		ProviderName:    "Local Jackett",
+		ReleaseTitle:    "Nirvana - Nevermind (1991) [FLAC]",
+		InfoHash:        "2222222222222222222222222222222222222222",
+		RelevanceTier:   RelevanceExactAlbumTrack,
+		RelevanceScore:  94,
+		RelevanceReason: "exact artist + album match",
+	}
+	c3 := StreamCandidate{
+		CandidateID:     "ext:c3",
+		Tier:            TierExternal,
+		ProviderName:    "Local Jackett",
+		ReleaseTitle:    "Nirvana - Complete Discography [FLAC]",
+		InfoHash:        "3333333333333333333333333333333333333333",
+		RelevanceTier:   RelevanceArtistCollection,
+		RelevanceScore:  72,
+		RelevanceReason: "artist discography/collection match",
+	}
+
+	// 1. Candidate #1 fails TrackMatcher (wrong files inside torrent) -> candidate #2 succeeds automatically.
+	dbgMgr := debuglog.NewManager(debuglog.Options{Enabled: true})
+	t.Cleanup(func() { _ = dbgMgr.Close() })
+
+	bridgeFallback := &scriptedExternalBridge{
+		inspectFn: func(_ context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+			if req.GetInfoHash() == c1.InfoHash {
+				return &pbv1.InspectExternalTorrentResponse{
+					InfoHash:    c1.InfoHash,
+					TorrentName: "Unrelated Wrong Files",
+					Files: []*pbv1.ExternalTorrentFile{
+						{FileIndex: 0, Path: "01 - Completely Different Song.flac", SizeBytes: 25000000},
+					},
+				}, nil
+			}
+			return &pbv1.InspectExternalTorrentResponse{
+				InfoHash:    c2.InfoHash,
+				TorrentName: "Nirvana - Nevermind (1991) [FLAC]",
+				Files: []*pbv1.ExternalTorrentFile{
+					{FileIndex: 0, Path: "01. Smells Like Teen Spirit.flac", SizeBytes: 34000000},
+					{FileIndex: 1, Path: "02. In Bloom.flac", SizeBytes: 29000000},
+				},
+			}, nil
+		},
+		openFn: func(_ context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+			return &pbv1.OpenExternalPublicStreamResponse{
+				InfoHash:  req.GetInfoHash(),
+				FileIndex: req.GetFileIndex(),
+				FilePath:  "01. Smells Like Teen Spirit.flac",
+				MimeType:  "audio/flac",
+				StreamUrl: "http://127.0.0.1:17420/stream/external/" + req.GetInfoHash() + "/0",
+			}, nil
+		},
+	}
+
+	fake := &fakeDaemonClient{connected: true}
+	r := NewStreamResolver(fake, QualityLossless)
+	r.SetExternalBridge(bridgeFallback)
+	r.SetDebugManager(dbgMgr)
+
+	opened, err := r.OpenBestCandidate(context.Background(), []StreamCandidate{c1, c2, c3}, track, QualityLossless, 3)
+	if err != nil {
+		t.Fatalf("OpenBestCandidate expected fallback success on #2, got err: %v", err)
+	}
+	if opened.AttemptedCount != 2 || opened.Candidate.InfoHash != c2.InfoHash {
+		t.Fatalf("expected AttemptedCount=2 and InfoHash=%s, got %+v", c2.InfoHash, opened)
+	}
+	if bridgeFallback.inspects != 2 || bridgeFallback.opens != 1 {
+		t.Fatalf("expected 2 inspects and 1 open, got inspects=%d opens=%d", bridgeFallback.inspects, bridgeFallback.opens)
+	}
+
+	traces := dbgMgr.Traces(5)
+	if len(traces) != 1 || len(traces[0].OpenAttempts) != 2 {
+		t.Fatalf("expected 1 open trace with 2 attempts, got %+v", traces)
+	}
+	if traces[0].OpenAttempts[0].OK || !traces[0].OpenAttempts[1].OK {
+		t.Fatalf("unexpected attempt outcomes in trace: %+v", traces[0].OpenAttempts)
+	}
+
+	// 2. Daemon ErrExternalStreamsUnsupported must fail fast on attempt #1 without retrying c2/c3.
+	bridgeUnsupported := &scriptedExternalBridge{
+		inspectFn: func(_ context.Context, _ *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+			return nil, fmt.Errorf("%w: unknown method InspectExternalTorrent", daemon.ErrExternalStreamsUnsupported)
+		},
+		openFn: func(_ context.Context, _ *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+			return nil, errors.New("should not be called")
+		},
+	}
+	r.SetExternalBridge(bridgeUnsupported)
+	if _, err := r.OpenBestCandidate(context.Background(), []StreamCandidate{c1, c2, c3}, track, QualityLossless, 3); err == nil {
+		t.Fatal("expected error for ErrExternalStreamsUnsupported")
+	}
+	if bridgeUnsupported.inspects != 1 {
+		t.Fatalf("expected fail-fast (1 inspect) on ErrExternalStreamsUnsupported, got %d", bridgeUnsupported.inspects)
+	}
+
+	// 3. All 3 candidates fail -> returns full un-truncated diagnostic error covering all 3 attempts.
+	bridgeAllFail := &scriptedExternalBridge{
+		inspectFn: func(_ context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error) {
+			return nil, fmt.Errorf("BEP 9 metadata timeout for %s", req.GetInfoHash()[:8])
+		},
+		openFn: func(_ context.Context, _ *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error) {
+			return nil, errors.New("unreachable")
+		},
+	}
+	r.SetExternalBridge(bridgeAllFail)
+	_, err = r.OpenBestCandidate(context.Background(), []StreamCandidate{c1, c2, c3}, track, QualityLossless, 3)
+	if err == nil {
+		t.Fatal("expected combined failure error")
+	}
+	if bridgeAllFail.inspects != 3 {
+		t.Fatalf("expected 3 attempts, got %d", bridgeAllFail.inspects)
+	}
+	for _, substr := range []string{"failed to open stream after 3 attempts", "[1/3", "[2/3", "[3/3", "11111111", "22222222", "33333333"} {
+		if !strings.Contains(err.Error(), substr) {
+			t.Fatalf("expected diagnostic error containing %q, got: %v", substr, err)
+		}
 	}
 }

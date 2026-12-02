@@ -31,6 +31,11 @@ class CoreBridge : public QObject {
     Q_PROPERTY(int daemonGroupCount READ daemonGroupCount NOTIFY daemonStatusChanged)
     Q_PROPERTY(int daemonActiveSwarms READ daemonActiveSwarms NOTIFY daemonStatusChanged)
 
+    Q_PROPERTY(bool debugMode READ debugMode NOTIFY debugStatusChanged)
+    Q_PROPERTY(QString debugLogFilePath READ debugLogFilePath NOTIFY debugStatusChanged)
+    Q_PROPERTY(QString debugLogDir READ debugLogDir NOTIFY debugStatusChanged)
+    Q_PROPERTY(qint64 debugLogFileSizeBytes READ debugLogFileSizeBytes NOTIFY debugStatusChanged)
+
 public:
     explicit CoreBridge(QObject* parent = nullptr);
     ~CoreBridge() override;
@@ -60,12 +65,21 @@ public:
     int daemonGroupCount() const { return m_daemonGroupCount; }
     int daemonActiveSwarms() const { return m_daemonActiveSwarms; }
 
+    bool debugMode() const { return m_debugMode.load(std::memory_order_acquire); }
+    QString debugLogFilePath() const { return m_debugLogFilePath; }
+    QString debugLogDir() const { return m_debugLogDir; }
+    qint64 debugLogFileSizeBytes() const { return m_debugLogFileSizeBytes; }
+
     Q_INVOKABLE QString callAsync(const QString& method, const QString& reqJson = QStringLiteral("{}"));
     Q_INVOKABLE QString callAsyncParams(const QString& method, const QVariantMap& params = QVariantMap());
     Q_INVOKABLE void ping(bool emitEvent = true);
     Q_INVOKABLE void fetchVersion();
     Q_INVOKABLE void fetchDaemonStatus();
     Q_INVOKABLE void reconnectDaemon(const QString& grpcAddr = QString(), const QString& streamBaseOverride = QString());
+    Q_INVOKABLE void fetchDebugStatus();
+    Q_INVOKABLE void setDebugMode(bool enabled);
+    Q_INVOKABLE void appendClientLog(const QString& level, const QString& source, const QString& component, const QString& message);
+    Q_INVOKABLE bool openLocalPath(const QString& localPath) const;
     Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const;
     Q_INVOKABLE QString toLocalPath(const QUrl& url) const;
     Q_INVOKABLE bool copyToClipboard(const QString& text) const;
@@ -86,6 +100,7 @@ signals:
     void lastEventSummaryChanged();
     void lastErrorChanged();
     void daemonStatusChanged();
+    void debugStatusChanged();
 
 private:
     static void onGoEventCallback(const char* eventType, const char* payloadJson, void* userData);
@@ -93,6 +108,7 @@ private:
     void handleCallResult(const QString& requestId, const QString& method, const QString& responseJson);
     void handleCoreEvent(const QString& eventType, const QString& payloadJson);
     void applyDaemonStatusObject(const QJsonObject& obj);
+    void applyDebugStatusObject(const QJsonObject& obj);
 
     void setCoreConnected(bool connected);
     void setCoreVersion(const QString& version);
@@ -102,8 +118,14 @@ private:
     void setLastError(const QString& error);
 
     QThreadPool m_workerPool;
+    QThreadPool m_logPool;
     std::atomic<bool> m_started{false};
     std::atomic<quint64> m_nextRequestId{1};
+    std::atomic<int> m_pendingLogCount{0};
+    std::atomic<bool> m_debugMode{false};
+    QString m_debugLogFilePath;
+    QString m_debugLogDir;
+    qint64 m_debugLogFileSizeBytes{0};
 
     bool m_coreConnected{false};
     QString m_coreVersion{QStringLiteral("unknown")};

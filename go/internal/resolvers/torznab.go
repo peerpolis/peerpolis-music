@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 )
@@ -190,8 +191,8 @@ func NormalizeTorznabConfig(rawBaseURL, apiKey string) (string, string, error) {
 }
 
 // Resolve executes an album & discography-aware multi-query Torznab cascade
-// (t=music -> t=search album -> t=search track -> t=search discography -> t=search artist),
-// deduplicating items and resolving Jackett /dl/ redirects & bencoded .torrent files.
+// using explicit non-empty q= search terms (never empty-q t=music feeds),
+// enforcing strict relevance filtering before resolving /dl/ redirects or .torrent files.
 func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta, opts ResolveOptions) ([]StreamCandidate, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -238,7 +239,7 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		firstNonFatalError error
 	)
 
-	runStep := func(queryType string, params url.Values) (fatalErr error) {
+	runStep := func(queryType string, params url.Values, catOverride string, includeCat bool, relaxedCat bool) (fatalErr error) {
 		if ctx.Err() != nil {
 			if len(allCandidates) > 0 {
 				return nil
@@ -246,7 +247,20 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 			return ctx.Err()
 		}
 
-		params.Set("cat", cats)
+		// Hard guard: never execute a Torznab query without an explicit non-empty q= term.
+		if strings.TrimSpace(params.Get("q")) == "" {
+			r.log().Debug("torznab query skipped due to empty q parameter",
+				"indexer", r.record.Name,
+				"query_type", queryType,
+			)
+			return nil
+		}
+
+		if includeCat && strings.TrimSpace(catOverride) != "" {
+			params.Set("cat", strings.TrimSpace(catOverride))
+		} else {
+			params.Del("cat")
+		}
 		if effectiveAPIKey != "" {
 			params.Set("apikey", effectiveAPIKey)
 		}
@@ -264,6 +278,10 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		remainingDLBudget = max(0, remainingDLBudget-dlUsed)
 
 		if qErr != nil {
+			// Relaxed category fallback retries treat HTTP 400 / unsupported params as non-fatal.
+			if relaxedCat && (statusCode == http.StatusBadRequest || isTorznabUnsupportedError(errCode)) {
+				return nil
+			}
 			if isTorznabFatalError(statusCode, errCode, qErr) {
 				if len(allCandidates) > 0 {
 					r.log().Warn("torznab fallback query failed after prior hits; keeping existing candidates",
@@ -275,7 +293,7 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 				}
 				return qErr
 			}
-			if !isTorznabUnsupportedError(errCode) && firstNonFatalError == nil {
+			if !relaxedCat && !isTorznabUnsupportedError(errCode) && firstNonFatalError == nil {
 				firstNonFatalError = qErr
 			}
 			return nil
@@ -287,12 +305,16 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		return nil
 	}
 
-	runSearchStep := func(queryType, q string) error {
+	runSearchStep := func(queryType, q, catOverride string, includeCat, relaxedCat bool) error {
 		trimmedQ := strings.TrimSpace(q)
 		if trimmedQ == "" {
 			return nil
 		}
-		normKey := strings.ToLower(trimmedQ)
+		catKey := ""
+		if includeCat {
+			catKey = strings.TrimSpace(catOverride)
+		}
+		normKey := strings.ToLower(trimmedQ) + "|" + catKey
 		if seenSearchQueries[normKey] {
 			return nil
 		}
@@ -301,51 +323,60 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		params := url.Values{}
 		params.Set("t", "search")
 		params.Set("q", trimmedQ)
-		return runStep(queryType, params)
+		return runStep(queryType, params, catOverride, includeCat, relaxedCat)
 	}
 
-	// Step 1: Structured t=music query (album-focused when album is known, avoiding track-title pollution).
-	musicParams := url.Values{}
-	musicParams.Set("t", "music")
-	if artist != "" {
-		musicParams.Set("artist", artist)
-	}
+	// Step 1: Album search via t=search&q=<artist> <album> (primary real-world Jackett hit path).
 	if album != "" {
-		musicParams.Set("album", album)
-	} else if title != "" {
-		musicParams.Set("q", title)
-	}
-	if err := runStep("music", musicParams); err != nil {
-		return nil, err
-	}
-
-	// Step 2: Album search via t=search&q=<artist> <album> (primary real-world Jackett hit path).
-	if album != "" && countSeededCandidates(allCandidates) < torznabSatisfactorySeededCandidates {
 		albumQ := joinSpaceNonEmpty(artist, album)
-		if err := runSearchStep("search_album", albumQ); err != nil {
+		if err := runSearchStep("search_album", albumQ, cats, true, false); err != nil {
 			return nil, err
 		}
 	}
 
-	// Step 3: Track / single search via t=search&q=<artist> <title>.
-	if title != "" && (len(allCandidates) == 0 || (album == "" && countSeededCandidates(allCandidates) < torznabSatisfactorySeededCandidates)) {
+	// Step 2: Track / single search via t=search&q=<artist> <title>.
+	if title != "" && countSeededCandidates(allCandidates) < torznabSatisfactorySeededCandidates {
 		trackQ := joinSpaceNonEmpty(artist, title)
-		if err := runSearchStep("search_track", trackQ); err != nil {
+		if err := runSearchStep("search_track", trackQ, cats, true, false); err != nil {
 			return nil, err
 		}
 	}
 
-	// Step 4: Discography fallback when still empty and artist is known.
+	// Step 3: Discography fallback when still empty and artist is known.
 	if len(allCandidates) == 0 && artist != "" {
-		if err := runSearchStep("search_discography", artist+" discography"); err != nil {
+		if err := runSearchStep("search_discography", artist+" discography", cats, true, false); err != nil {
 			return nil, err
 		}
 	}
 
-	// Step 5: Broad artist fallback (catches non-English discographies / complete collections).
+	// Step 4: Broad artist fallback (catches non-English discographies / complete collections).
 	if len(allCandidates) == 0 && artist != "" {
-		if err := runSearchStep("search_artist", artist); err != nil {
+		if err := runSearchStep("search_artist", artist, cats, true, false); err != nil {
 			return nil, err
+		}
+	}
+
+	// Step 5: Category-relaxation fallback ONLY when primary configured-category queries returned
+	// zero relevant candidates (some Jackett indexers fail or return empty on multi-category cat=3000,3040).
+	if len(allCandidates) == 0 && firstNonFatalError == nil {
+		primaryQ := joinSpaceNonEmpty(artist, album)
+		if primaryQ == "" {
+			primaryQ = joinSpaceNonEmpty(artist, title)
+		}
+		if primaryQ == "" {
+			primaryQ = artist
+		}
+		if primaryQ != "" {
+			if cats != "3000" {
+				if err := runSearchStep("search_relaxed_cat3000", primaryQ, "3000", true, true); err != nil {
+					return nil, err
+				}
+			}
+			if len(allCandidates) == 0 {
+				if err := runSearchStep("search_relaxed_nocat", primaryQ, "", false, true); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 
@@ -384,6 +415,23 @@ func (r *TorznabResolver) executeQuery(
 	queryLabel := firstNonEmpty(params.Get("q"), joinSpaceNonEmpty(params.Get("artist"), params.Get("album")))
 	redactedURL := redactURLForLog(u.String())
 
+	stepTrace := debuglog.ResolverQueryStep{
+		AddonID:    r.record.ID,
+		AddonName:  r.record.Name,
+		QueryLabel: queryType + ": " + queryLabel,
+		URL:        debuglog.SanitizeURL(u.String()),
+	}
+	recordStep := func() {
+		stepTrace.DurationMS = time.Since(start).Milliseconds()
+		appendTraceQueryStep(ctx, stepTrace)
+	}
+
+	if strings.TrimSpace(params.Get("q")) == "" {
+		stepTrace.Error = "refused empty q parameter"
+		recordStep()
+		return nil, 0, 0, "", errors.New("torznab query refused: empty q parameter")
+	}
+
 	stepTimeout := perTorznabQueryTimeout
 	if providerTimeout > 0 && providerTimeout < stepTimeout {
 		stepTimeout = providerTimeout
@@ -393,6 +441,8 @@ func (r *TorznabResolver) executeQuery(
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
+		stepTrace.Error = err.Error()
+		recordStep()
 		return nil, 0, 0, "", fmt.Errorf("build torznab request: %w", err)
 	}
 	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml")
@@ -408,9 +458,12 @@ func (r *TorznabResolver) executeQuery(
 			"duration_ms", time.Since(start).Milliseconds(),
 			"error", err,
 		)
+		stepTrace.Error = err.Error()
+		recordStep()
 		return nil, 0, 0, "", fmt.Errorf("torznab %s request failed: %w", r.record.Name, err)
 	}
 	defer resp.Body.Close()
+	stepTrace.HTTPStatus = resp.StatusCode
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		r.log().Warn("torznab query http error",
@@ -421,16 +474,22 @@ func (r *TorznabResolver) executeQuery(
 			"http_status", resp.StatusCode,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
+		stepTrace.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		recordStep()
 		return nil, 0, resp.StatusCode, "", fmt.Errorf("torznab %s returned HTTP %d", r.record.Name, resp.StatusCode)
 	}
 
 	body, err := readBoundedBody(resp.Body, maxTorznabBodyBytes)
 	if err != nil {
+		stepTrace.Error = err.Error()
+		recordStep()
 		return nil, 0, resp.StatusCode, "", fmt.Errorf("read torznab %s response: %w", r.record.Name, err)
 	}
 
 	parsedResp, parseErr := parseTorznabResponse(resp.Header.Get("Content-Type"), body)
 	if parseErr != nil {
+		stepTrace.Error = parseErr.Error()
+		recordStep()
 		bodyPrefix := redactTorznabBodyPrefix(body, torznabLogBodyPrefixMaxChars, params.Get("apikey"))
 		switch parsedResp.nonXMLKind {
 		case "html_response":
@@ -482,6 +541,8 @@ func (r *TorznabResolver) executeQuery(
 	}
 	if parsedResp.apiErr != nil {
 		apiErr := parsedResp.apiErr
+		stepTrace.Error = fmt.Sprintf("torznab error %s: %s", apiErr.Code, apiErr.Description)
+		recordStep()
 		r.log().Info("torznab query returned api error",
 			"indexer", r.record.Name,
 			"query_type", queryType,
@@ -495,15 +556,43 @@ func (r *TorznabResolver) executeQuery(
 		return nil, 0, resp.StatusCode, apiErr.Code, fmt.Errorf("torznab %s error %s: %s", r.record.Name, apiErr.Code, apiErr.Description)
 	}
 	feed := parsedResp.feed
+	stepTrace.RawItems = len(feed.Channel.Items)
 
 	inlineCandidates := make([]StreamCandidate, 0, len(feed.Channel.Items))
 	pendingDownloads := make([]parsedTorznabItem, 0)
+	discardedCount := 0
+	var discardSamples []string
 
 	for _, item := range feed.Channel.Items {
 		parsed, ok := r.parseRSSItem(item)
 		if !ok {
+			discardedCount++
+			if len(discardSamples) < 8 {
+				discardSamples = append(discardSamples, fmt.Sprintf("%q: missing magnet/infohash/download URL", strings.TrimSpace(item.Title)))
+			}
 			continue
 		}
+
+		// Hard relevance gate BEFORE spending /dl/ HTTP budget or returning candidates to UI.
+		eval := EvaluateCandidateRelevance(track, parsed.candidate.ReleaseTitle)
+		if !eval.Accepted {
+			discardedCount++
+			if len(discardSamples) < 8 {
+				discardSamples = append(discardSamples, eval.Reason)
+			}
+			r.log().Debug("torznab candidate discarded by relevance gate",
+				"indexer", r.record.Name,
+				"query_type", queryType,
+				"title", parsed.candidate.ReleaseTitle,
+				"seeders", parsed.candidate.Seeders,
+				"reason", eval.Reason,
+			)
+			continue
+		}
+		parsed.candidate.RelevanceTier = eval.Tier
+		parsed.candidate.RelevanceScore = eval.Score
+		parsed.candidate.RelevanceReason = eval.Reason
+
 		if parsed.hasDirect {
 			inlineCandidates = append(inlineCandidates, parsed.candidate)
 		} else if parsed.downloadURL != "" {
@@ -515,6 +604,16 @@ func (r *TorznabResolver) executeQuery(
 		}
 	}
 
+	resolvedFromDL, attemptedDL, failedDL := r.resolvePendingDownloads(ctx, pendingDownloads, track, maxDownloadResolves)
+	combined := deduplicateExternalCandidates(append(inlineCandidates, resolvedFromDL...))
+
+	stepTrace.KeptItems = len(combined)
+	stepTrace.DiscardedItems = discardedCount
+	stepTrace.DiscardSamples = discardSamples
+	stepTrace.DLFetched = len(resolvedFromDL)
+	stepTrace.DLFailed = failedDL
+	recordStep()
+
 	r.log().Info("torznab query completed",
 		"indexer", r.record.Name,
 		"query_type", queryType,
@@ -522,14 +621,16 @@ func (r *TorznabResolver) executeQuery(
 		"url", redactedURL,
 		"http_status", resp.StatusCode,
 		"rss_items", len(feed.Channel.Items),
+		"kept_candidates", len(combined),
+		"discarded_items", discardedCount,
 		"inline_candidates", len(inlineCandidates),
 		"download_links", len(pendingDownloads),
+		"dl_resolved", len(resolvedFromDL),
+		"dl_failed", failedDL,
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 
-	resolvedFromDL, attemptedDL := r.resolvePendingDownloads(ctx, pendingDownloads, track, maxDownloadResolves)
-	combined := append(inlineCandidates, resolvedFromDL...)
-	return deduplicateExternalCandidates(combined), attemptedDL, resp.StatusCode, "", nil
+	return combined, attemptedDL, resp.StatusCode, "", nil
 }
 
 func (r *TorznabResolver) resolvePendingDownloads(
@@ -537,12 +638,15 @@ func (r *TorznabResolver) resolvePendingDownloads(
 	pending []parsedTorznabItem,
 	track metadata.TrackMeta,
 	limit int,
-) ([]StreamCandidate, int) {
+) ([]StreamCandidate, int, int) {
 	if len(pending) == 0 || limit <= 0 || ctx.Err() != nil {
-		return nil, 0
+		return nil, 0, 0
 	}
 
 	sort.SliceStable(pending, func(i, j int) bool {
+		if pending[i].candidate.RelevanceTier != pending[j].candidate.RelevanceTier {
+			return pending[i].candidate.RelevanceTier > pending[j].candidate.RelevanceTier
+		}
 		si := scorePendingDownloadItem(track, pending[i].candidate)
 		sj := scorePendingDownloadItem(track, pending[j].candidate)
 		if si != sj {
@@ -644,7 +748,7 @@ func (r *TorznabResolver) resolvePendingDownloads(
 		"via_torrent_file", viaTorrentFile,
 	)
 
-	return out, len(pending)
+	return out, len(pending), failed
 }
 
 func (r *TorznabResolver) parseRSSItem(item torznabItem) (parsedTorznabItem, bool) {

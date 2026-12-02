@@ -951,6 +951,7 @@ ApplicationWindow {
                 daemonConnected: root.hasBridge ? coreBridge.daemonConnected : false
                 daemonState: root.hasBridge ? coreBridge.daemonState : "disconnected"
                 partyActive: root.partyActive
+                debugMode: root.hasBridge ? coreBridge.debugMode : false
                 onSectionSelected: function(sectionId) {
                     root.navigateTo(sectionId, {})
                 }
@@ -1135,6 +1136,12 @@ ApplicationWindow {
                             onOpenSettings: root.navigateTo("Settings", {})
                         }
 
+                        DebugView {
+                            id: debugView
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Debug"
+                        }
+
                         SettingsView {
                             id: settingsView
                             anchors.fill: parent
@@ -1145,6 +1152,10 @@ ApplicationWindow {
                             onOpenPairingWizard: root.openPairingWizard()
                             onOpenRecoveryDialog: root.openRecoveryDialog()
                             onOpenDiagnostics: root.navigateTo("Diagnostics", {})
+                            onOpenDebug: {
+                                debugView.selectTab("logs")
+                                root.navigateTo("Debug", {})
+                            }
                         }
 
                         GroupsView {
@@ -1321,6 +1332,10 @@ ApplicationWindow {
             onPartyTogglePlayPause: root.partyTogglePlayPause()
             onPartySeekToMs: function(posMs) { root.partySeekToMs(posMs) }
             onPartyNext: root.partyNext()
+            onOpenDebugTraceRequested: {
+                debugView.selectTab("traces")
+                root.navigateTo("Debug", {})
+            }
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)
