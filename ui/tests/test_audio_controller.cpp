@@ -1,7 +1,13 @@
+#include "audio_backend.h"
 #include "audio_controller.h"
 
+#include <QLocale>
 #include <QSignalSpy>
 #include <QtTest/QtTest>
+
+#include <array>
+#include <cmath>
+#include <memory>
 
 namespace {
 
@@ -13,6 +19,118 @@ QVariantMap makeTrack(const QString& id, const QString& title, const QString& ar
     m.insert(QStringLiteral("duration_ms"), durMs);
     return m;
 }
+
+QVariantMap makeCandidate(const QString& id, const QString& url, const QVariantMap& rg = QVariantMap()) {
+    QVariantMap c;
+    c.insert(QStringLiteral("candidate_id"), id);
+    c.insert(QStringLiteral("tier"), 1);
+    c.insert(QStringLiteral("source_label"), QStringLiteral("Local"));
+    c.insert(QStringLiteral("visibility"), QStringLiteral("ISOLATED"));
+    c.insert(QStringLiteral("codec"), QStringLiteral("FLAC"));
+    c.insert(QStringLiteral("stream_url"), url);
+    if (!rg.isEmpty()) {
+        c.insert(QStringLiteral("replaygain"), rg);
+    }
+    return c;
+}
+
+class MockAudioBackend : public AudioBackend {
+    Q_OBJECT
+
+public:
+    explicit MockAudioBackend(bool gapless = true, bool crossfade = true, bool eq = true, QObject* parent = nullptr)
+        : AudioBackend(parent)
+        , m_gapless(gapless)
+        , m_crossfade(crossfade)
+        , m_eq(eq) {}
+
+    QString backendName() const override { return QStringLiteral("mock"); }
+    bool supportsGapless() const override { return m_gapless; }
+    bool supportsCrossfade() const override { return m_crossfade; }
+    bool supportsEqualizer() const override { return m_eq; }
+
+    void setSource(const QUrl& url) override {
+        lastSource = url;
+        ++setSourceCalls;
+    }
+    void play() override {
+        ++playCalls;
+        emit playbackStateChanged(QStringLiteral("playing"));
+    }
+    void pause() override {
+        emit playbackStateChanged(QStringLiteral("paused"));
+    }
+    void stop() override {
+        ++stopCalls;
+        emit playbackStateChanged(QStringLiteral("stopped"));
+    }
+    void seekToMs(qint64 positionMs) override {
+        lastSeekMs = positionMs;
+    }
+    void setVolume(qreal volume) override {
+        lastVolume = volume;
+    }
+    void setMuted(bool muted) override {
+        lastMuted = muted;
+    }
+    void setAudioDevice(const QAudioDevice& /*device*/, const QString& encodedDeviceId) override {
+        lastDeviceId = encodedDeviceId;
+    }
+    void setNextSource(const QUrl& url) override {
+        nextSource = url;
+        ++setNextSourceCalls;
+    }
+    void clearNextSource() override {
+        nextSource.clear();
+        ++clearNextSourceCalls;
+    }
+    void setCrossfadeSeconds(double seconds) override {
+        lastCrossfadeSec = seconds;
+    }
+    void setCrossfadeGain(double gain) override {
+        lastCrossfadeGain = gain;
+        crossfadeGains.append(gain);
+    }
+    void setReplayGain(double gainDb, double peak, bool preventClipping) override {
+        lastReplayGainDb = gainDb;
+        lastReplayGainPeak = peak;
+        lastPreventClipping = preventClipping;
+    }
+    void setEqualizer(bool enabled, const std::array<double, 10>& bandsDb, double preampDb) override {
+        lastEqEnabled = enabled;
+        lastEqBands = bandsDb;
+        lastEqPreampDb = preampDb;
+    }
+
+    void triggerGaplessTransition(const QUrl& url) {
+        emit gaplessTransitioned(url);
+    }
+
+    bool m_gapless{true};
+    bool m_crossfade{true};
+    bool m_eq{true};
+
+    QUrl lastSource;
+    QUrl nextSource;
+    int setSourceCalls{0};
+    int playCalls{0};
+    int stopCalls{0};
+    int setNextSourceCalls{0};
+    int clearNextSourceCalls{0};
+    qint64 lastSeekMs{-1};
+    qreal lastVolume{0.8};
+    bool lastMuted{false};
+    QString lastDeviceId;
+    double lastCrossfadeSec{0.0};
+    double lastCrossfadeGain{1.0};
+    QList<double> crossfadeGains;
+    double lastReplayGainDb{0.0};
+    double lastReplayGainPeak{1.0};
+    bool lastPreventClipping{true};
+    bool lastEqEnabled{false};
+    std::array<double, 10> lastEqBands{};
+    double lastEqPreampDb{0.0};
+};
 
 } // namespace
 
@@ -27,10 +145,14 @@ private slots:
     void syncedLyricsTrackingAndSeekToLyric();
     void multiTierSourcesFallbackAndStreamTelemetry();
     void seekRelativeClampsAndEmitsSeeked();
+    void gaplessPreloadTriggerAndStaleTokenInvalidation();
+    void gaplessShortTrack80PercentTriggerAndSeamlessCommit();
+    void crossfadeClampingStateTransitionsAndCancellation();
+    void eqClampingReplayGainScalingAndLocaleSafeLavfi();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
-    AudioController ctrl;
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
 
     QVariantList album;
     album.append(makeTrack(QStringLiteral("t1"), QStringLiteral("Track 1"), QStringLiteral("Artist A")));
@@ -43,7 +165,6 @@ void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
     QCOMPARE(ctrl.upNextCount(), 2);
     QCOMPARE(ctrl.manualQueueCount(), 0);
 
-    // Add to queue (back) and playNext (front).
     ctrl.addToQueue(makeTrack(QStringLiteral("q1"), QStringLiteral("Queued Back"), QStringLiteral("Artist B")));
     ctrl.playNext(makeTrack(QStringLiteral("q2"), QStringLiteral("Play Next"), QStringLiteral("Artist C")));
     ctrl.addToQueue(makeTrack(QStringLiteral("q3"), QStringLiteral("Queued Last"), QStringLiteral("Artist D")));
@@ -53,17 +174,14 @@ void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
     QCOMPARE(ctrl.manualQueueModel()->get(1).value(QStringLiteral("title")).toString(), QStringLiteral("Queued Back"));
     QCOMPARE(ctrl.manualQueueModel()->get(2).value(QStringLiteral("title")).toString(), QStringLiteral("Queued Last"));
 
-    // Reorder index 2 -> index 0.
     ctrl.moveQueueItem(2, 0);
     QCOMPARE(ctrl.manualQueueModel()->get(0).value(QStringLiteral("title")).toString(), QStringLiteral("Queued Last"));
     QCOMPARE(ctrl.manualQueueModel()->get(1).value(QStringLiteral("title")).toString(), QStringLiteral("Play Next"));
 
-    // Remove index 1 ("Play Next").
     ctrl.removeFromQueue(1);
     QCOMPARE(ctrl.manualQueueCount(), 2);
     QCOMPARE(ctrl.manualQueueModel()->get(1).value(QStringLiteral("title")).toString(), QStringLiteral("Queued Back"));
 
-    // Next consumes front of manual queue before context tracks.
     ctrl.next();
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Queued Last"));
     QCOMPARE(ctrl.manualQueueCount(), 1);
@@ -71,13 +189,12 @@ void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
     ctrl.clearManualQueue();
     QCOMPARE(ctrl.manualQueueCount(), 0);
 
-    // Next now advances context to Track 2.
     ctrl.next();
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Track 2"));
 }
 
 void TestAudioController::repeatModesAndPreviousThreshold() {
-    AudioController ctrl;
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
 
     QVariantList tracks;
     tracks.append(makeTrack(QStringLiteral("t1"), QStringLiteral("First"), QStringLiteral("Band")));
@@ -92,21 +209,17 @@ void TestAudioController::repeatModesAndPreviousThreshold() {
     ctrl.next();
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Second"));
 
-    // Wrap around with repeat="all".
     ctrl.next();
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("First"));
 
-    // Previous when > 3s restarts current track at 0ms instead of stepping back.
     ctrl.setSimulatedPositionMs(12500);
     ctrl.previous();
     QCOMPARE(ctrl.positionMs(), 0LL);
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("First"));
 
-    // Previous when <= 3s steps back through history to "Second".
     ctrl.previous();
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Second"));
 
-    // Cycle to repeat="one" then back to "off".
     ctrl.cycleRepeatMode();
     QCOMPARE(ctrl.repeatMode(), QStringLiteral("one"));
     ctrl.cycleRepeatMode();
@@ -114,7 +227,7 @@ void TestAudioController::repeatModesAndPreviousThreshold() {
 }
 
 void TestAudioController::shufflePreservesActiveTrackAndCoversAll() {
-    AudioController ctrl;
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
 
     QVariantList tracks;
     for (int i = 0; i < 6; ++i) {
@@ -123,7 +236,6 @@ void TestAudioController::shufflePreservesActiveTrackAndCoversAll() {
 
     ctrl.playTrackList(tracks, 3, true);
     QVERIFY(ctrl.shuffle());
-    // Active track must be the anchor track (Song 3) even when shuffled.
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Song 3"));
     QCOMPARE(ctrl.upNextCount(), 5);
 
@@ -137,7 +249,7 @@ void TestAudioController::shufflePreservesActiveTrackAndCoversAll() {
 }
 
 void TestAudioController::volumeClampAndMuteToggle() {
-    AudioController ctrl;
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
 
     ctrl.setVolume(1.5);
     QCOMPARE(ctrl.volume(), 1.0);
@@ -154,7 +266,7 @@ void TestAudioController::volumeClampAndMuteToggle() {
 }
 
 void TestAudioController::syncedLyricsTrackingAndSeekToLyric() {
-    AudioController ctrl;
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
 
     QVariantList lines;
     auto addLine = [&lines](qint64 ts, const QString& text) {
@@ -191,13 +303,11 @@ void TestAudioController::syncedLyricsTrackingAndSeekToLyric() {
     ctrl.setSimulatedPositionMs(15000);
     QCOMPARE(ctrl.activeLyricIndex(), 2);
 
-    // Click-to-seek updates position and activeLyricIndex immediately.
     ctrl.seekToLyric(1);
     QCOMPARE(ctrl.positionMs(), 6500LL);
     QCOMPARE(ctrl.activeLyricIndex(), 1);
     QVERIFY(idxSpy.count() >= 4);
 
-    // Out-of-bounds seekToLyric is ignored safely.
     ctrl.seekToLyric(99);
     ctrl.seekToLyric(-1);
     QCOMPARE(ctrl.positionMs(), 6500LL);
@@ -208,11 +318,10 @@ void TestAudioController::syncedLyricsTrackingAndSeekToLyric() {
 }
 
 void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
-    AudioController ctrl;
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
     const QVariantMap tr = makeTrack(QStringLiteral("rec-dl"), QStringLiteral("Digital Love"), QStringLiteral("Daft Punk"), 301000);
     ctrl.playTrack(tr);
 
-    // 1. Ask First mode emits externalFallbackRequested when Tiers 1-3 miss and external addons exist.
     QSignalSpy fallbackSpy(&ctrl, &AudioController::externalFallbackRequested);
     QVariantMap askRes;
     askRes.insert(QStringLiteral("candidates"), QVariantList{});
@@ -226,7 +335,6 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
     QVERIFY(ctrl.externalFallbackNeeded());
     QVERIFY(!ctrl.resolving());
 
-    // 2. Applying a resolved Tier 4 candidate populates telemetry & activeCandidateId.
     QVariantMap cand;
     cand.insert(QStringLiteral("candidate_id"), QStringLiteral("ext:addon-1:abc123:2"));
     cand.insert(QStringLiteral("tier"), 4);
@@ -253,7 +361,7 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
 }
 
 void TestAudioController::seekRelativeClampsAndEmitsSeeked() {
-    AudioController ctrl;
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
     ctrl.playTrack(makeTrack(QStringLiteral("t-seek"), QStringLiteral("Seek Track"), QStringLiteral("Artist"), 120000));
 
     QSignalSpy seekSpy(&ctrl, &AudioController::seeked);
@@ -272,6 +380,208 @@ void TestAudioController::seekRelativeClampsAndEmitsSeeked() {
 
     ctrl.seekRelativeMs(200000);
     QCOMPARE(ctrl.positionMs(), 120000LL);
+}
+
+void TestAudioController::gaplessPreloadTriggerAndStaleTokenInvalidation() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("g1"), QStringLiteral("Track One"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("g2"), QStringLiteral("Track Two"), QStringLiteral("Artist"), 210000));
+    tracks.append(makeTrack(QStringLiteral("g3"), QStringLiteral("Track Three"), QStringLiteral("Artist"), 180000));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c1"), QStringLiteral("http://127.0.0.1:17420/stream/g/1")));
+
+    // 16s before EOF (184000ms) must NOT trigger gapless pre-resolve yet.
+    ctrl.setSimulatedPositionMs(184000);
+    QCOMPARE(preloadSpy.count(), 0);
+
+    // 15s before EOF (185000ms) MUST trigger pre-resolve for Track Two.
+    ctrl.setSimulatedPositionMs(185000);
+    QCOMPARE(preloadSpy.count(), 1);
+    QCOMPARE(preloadSpy.last().at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Track Two"));
+    const quint64 firstToken = preloadSpy.last().at(1).toULongLong();
+    QVERIFY(firstToken > 0);
+
+    // Mutating the queue (playNext) invalidates firstToken and clears backend nextSource.
+    const int clearsBefore = mock->clearNextSourceCalls;
+    ctrl.playNext(makeTrack(QStringLiteral("q-urgent"), QStringLiteral("Urgent Track"), QStringLiteral("DJ"), 150000));
+    QVERIFY(mock->clearNextSourceCalls > clearsBefore);
+
+    // Late async response carrying stale firstToken MUST be ignored!
+    ctrl.applyPreloadedStream(firstToken, makeCandidate(QStringLiteral("c2-stale"), QStringLiteral("http://127.0.0.1:17420/stream/g/stale")));
+    QVERIFY(mock->nextSource.isEmpty());
+    QCOMPARE(mock->setNextSourceCalls, 0);
+
+    // Next position tick past threshold re-triggers for Urgent Track with a fresh token.
+    ctrl.setSimulatedPositionMs(186000);
+    QCOMPARE(preloadSpy.count(), 2);
+    QCOMPARE(preloadSpy.last().at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Urgent Track"));
+    const quint64 secondToken = preloadSpy.last().at(1).toULongLong();
+    QVERIFY(secondToken > firstToken);
+
+    ctrl.applyPreloadedStream(secondToken, makeCandidate(QStringLiteral("c-urgent"), QStringLiteral("http://127.0.0.1:17420/stream/g/urgent")));
+    QCOMPARE(mock->nextSource, QUrl(QStringLiteral("http://127.0.0.1:17420/stream/g/urgent")));
+    QCOMPARE(mock->setNextSourceCalls, 1);
+
+    // Toggling shuffle, repeat, or manual next must invalidate and clear nextSource.
+    ctrl.setShuffle(true);
+    QVERIFY(mock->nextSource.isEmpty());
+}
+
+void TestAudioController::gaplessShortTrack80PercentTriggerAndSeamlessCommit() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QVariantList tracks;
+    // Short 10s interlude (< 20s) -> must trigger at 80% (8000ms).
+    tracks.append(makeTrack(QStringLiteral("s1"), QStringLiteral("Intro Interlude"), QStringLiteral("Band"), 10000));
+    tracks.append(makeTrack(QStringLiteral("s2"), QStringLiteral("Main Song"), QStringLiteral("Band"), 240000));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("cs1"), QStringLiteral("http://127.0.0.1:17420/stream/s/1")));
+
+    ctrl.setSimulatedPositionMs(7900);
+    QCOMPARE(preloadSpy.count(), 0);
+
+    ctrl.setSimulatedPositionMs(8000);
+    QCOMPARE(preloadSpy.count(), 1);
+    const quint64 token = preloadSpy.last().at(1).toULongLong();
+
+    QVariantMap rg2;
+    rg2.insert(QStringLiteral("track_gain_db"), -5.5);
+    rg2.insert(QStringLiteral("track_peak"), 0.92);
+    const QString url2 = QStringLiteral("http://127.0.0.1:17420/stream/s/2");
+    ctrl.applyPreloadedStream(token, makeCandidate(QStringLiteral("cs2"), url2, rg2));
+    QCOMPARE(mock->nextSource, QUrl(url2));
+
+    // Simulate backend gapless transition -> commits track without calling stop() or setSource().
+    const int stopsBefore = mock->stopCalls;
+    const int setSourcesBefore = mock->setSourceCalls;
+    mock->triggerGaplessTransition(QUrl(url2));
+
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Main Song"));
+    QCOMPARE(ctrl.currentStreamUrl(), QUrl(url2));
+    QCOMPARE(mock->stopCalls, stopsBefore);
+    QCOMPARE(mock->setSourceCalls, setSourcesBefore);
+    QVERIFY(ctrl.replayGainApplied());
+    QVERIFY(std::abs(ctrl.activeReplayGainDb() - (-5.5)) < 1e-3);
+    QVERIFY(std::abs(mock->lastReplayGainDb - (-5.5)) < 1e-3);
+}
+
+void TestAudioController::crossfadeClampingStateTransitionsAndCancellation() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    // Clamping to [0, 12] seconds.
+    ctrl.setCrossfadeSec(-3.0);
+    QCOMPARE(ctrl.crossfadeSec(), 0.0);
+    ctrl.setCrossfadeSec(25.0);
+    QCOMPARE(ctrl.crossfadeSec(), 12.0);
+    QCOMPARE(mock->lastCrossfadeSec, 12.0);
+    ctrl.setCrossfadeSec(4.0);
+    QCOMPARE(ctrl.crossfadeSec(), 4.0);
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("cf1"), QStringLiteral("Song A"), QStringLiteral("Artist"), 60000));
+    tracks.append(makeTrack(QStringLiteral("cf2"), QStringLiteral("Song B"), QStringLiteral("Artist"), 60000));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("cf-c1"), QStringLiteral("http://127.0.0.1:17420/stream/cf/1")));
+    QCOMPARE(ctrl.crossfadeState(), QStringLiteral("idle"));
+
+    // Pre-resolve triggers ahead of crossfade window, without gapless append because crossfade > 0.
+    ctrl.setSimulatedPositionMs(46000);
+    QCOMPARE(preloadSpy.count(), 1);
+    const quint64 token = preloadSpy.last().at(1).toULongLong();
+    ctrl.applyPreloadedStream(token, makeCandidate(QStringLiteral("cf-c2"), QStringLiteral("http://127.0.0.1:17420/stream/cf/2")));
+    QVERIFY(mock->nextSource.isEmpty());
+
+    // Entering final 4000ms transitions to fading_out and lowers crossfade gain.
+    ctrl.setSimulatedPositionMs(58000);
+    QCOMPARE(ctrl.crossfadeState(), QStringLiteral("fading_out"));
+    QVERIFY(std::abs(mock->lastCrossfadeGain - 0.5) < 0.05);
+
+    // Reaching EOF transitions immediately to Song B in fading_in state starting at gain 0.0.
+    ctrl.setSimulatedPositionMs(60000);
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Song B"));
+    QCOMPARE(ctrl.crossfadeState(), QStringLiteral("fading_in"));
+    QVERIFY(mock->lastCrossfadeGain <= 0.1);
+
+    // Manual stop cancels fade cleanly and restores gain to 1.0.
+    ctrl.stop();
+    QCOMPARE(ctrl.crossfadeState(), QStringLiteral("idle"));
+    QCOMPARE(mock->lastCrossfadeGain, 1.0);
+}
+
+void TestAudioController::eqClampingReplayGainScalingAndLocaleSafeLavfi() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    // 1. 10-band EQ clamping [-12, +12] and preamp clamping [-6, +6].
+    ctrl.setEqEnabled(true);
+    ctrl.setEqBand(0, 20.0);
+    ctrl.setEqBand(9, -19.5);
+    QCOMPARE(mock->lastEqEnabled, true);
+    QCOMPARE(mock->lastEqBands[0], 12.0);
+    QCOMPARE(mock->lastEqBands[9], -12.0);
+
+    QVariantList bands;
+    for (int i = 0; i < 10; ++i) {
+        bands.append(i % 2 == 0 ? 3.25 : -2.75);
+    }
+    ctrl.setEqBands(bands, 11.0);
+    QCOMPARE(mock->lastEqPreampDb, 6.0);
+    QCOMPARE(mock->lastEqBands[0], 3.25);
+    QCOMPARE(mock->lastEqBands[1], -2.75);
+
+    // 2. ReplayGain peak-safe scaling.
+    const double safeLinear = peerpolis::audio::computePeakSafeLinearScale(6.0, 0.8, true);
+    QVERIFY(safeLinear * 0.8 <= 1.0 + 1e-6);
+    QVERIFY(std::abs(safeLinear - 1.25) < 1e-4);
+
+    // 3. Locale-safe lavfi filter graph formatting under comma-decimal pt_BR locale!
+    const QLocale prevLocale = QLocale();
+    QLocale::setDefault(QLocale(QLocale::Portuguese, QLocale::Brazil));
+
+    const std::array<double, 10> testBands = {4.5, 3.25, 1.5, -1.25, -2.5, 0.0, 1.75, 2.5, 3.5, 4.25};
+    const QString graph = peerpolis::audio::buildLavfiAudioFilterGraph(
+        true,
+        testBands,
+        -2.5,
+        -4.25,
+        0.95,
+        true
+    );
+
+    QLocale::setDefault(prevLocale);
+
+    QVERIFY2(graph.startsWith(QStringLiteral("lavfi=[")) && graph.endsWith(QLatin1Char(']')), qPrintable(graph));
+    QVERIFY2(graph.contains(QStringLiteral("volume=-6.75dB")), qPrintable(graph));
+    QVERIFY2(graph.contains(QStringLiteral("equalizer=f=31:t=o:w=1:g=4.50")), qPrintable(graph));
+    QVERIFY2(graph.contains(QStringLiteral("equalizer=f=62:t=o:w=1:g=3.25")), qPrintable(graph));
+    QVERIFY2(graph.contains(QStringLiteral("equalizer=f=16000:t=o:w=1:g=4.25")), qPrintable(graph));
+    QVERIFY2(graph.contains(QStringLiteral("alimiter=limit=0.99:attack=5:release=50:level=disabled")), qPrintable(graph));
+    // Verify no Brazilian-Portuguese comma decimals leaked into any numeric value.
+    QVERIFY2(!graph.contains(QStringLiteral("4,50")), qPrintable(graph));
+    QVERIFY2(!graph.contains(QStringLiteral("-6,75")), qPrintable(graph));
+
+    // Bit-perfect passthrough when EQ disabled and ReplayGain is 0 dB.
+    const std::array<double, 10> flat{};
+    const QString bypass = peerpolis::audio::buildLavfiAudioFilterGraph(false, flat, 0.0, 0.0, 1.0, true);
+    QVERIFY(bypass.isEmpty());
 }
 
 QTEST_MAIN(TestAudioController)

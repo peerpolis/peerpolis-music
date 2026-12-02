@@ -17,12 +17,17 @@
 #include <QStandardPaths>
 #include <QWindow>
 
+#include <clocale>
+
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #endif
 
 int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
+    // Required by libmpv: QGuiApplication sets LC_ALL="", whereas mpv_create()
+    // requires LC_NUMERIC="C" on POSIX systems (e.g. pt_BR.UTF-8).
+    std::setlocale(LC_NUMERIC, "C");
     QGuiApplication::setApplicationName(QStringLiteral("PeerPolis Music"));
     QGuiApplication::setOrganizationName(QStringLiteral("PeerPolis"));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.peerpolis.music"));

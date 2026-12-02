@@ -822,6 +822,12 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 		if providerName == "" {
 			providerName = sourceLabel
 		}
+		var rgPtr *library.ReplayGainRecord
+		if rg, ok := library.ParseReplayGainTags(hit.GetTags()); ok {
+			rg.TrackKey = library.CanonicalReplayGainKey(track.RecordingMBID, hit.GetPiecesRootHex(), track.ArtistName, track.Title)
+			rgCopy := rg
+			rgPtr = &rgCopy
+		}
 		candidates = append(candidates, StreamCandidate{
 			CandidateID:      fmt.Sprintf("pp:%s:%s", hit.GetGroupId(), hit.GetPiecesRootHex()),
 			Tier:             tier,
@@ -847,6 +853,7 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 			ActivePeers:      activePeers,
 			Complete:         complete,
 			IsLocal:          isLocal,
+			ReplayGain:       rgPtr,
 			Score:            math.Round(totalScore*10) / 10,
 		})
 	}

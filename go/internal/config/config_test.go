@@ -83,6 +83,12 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected default playback resolver preferences: %+v", got.Playback)
 	}
 
+	if got.Playback.AudioBackend != AudioBackendAuto || !got.Playback.GaplessEnabled || got.Playback.CrossfadeSec != 0 ||
+		got.Playback.ReplayGainMode != ReplayGainTrack || got.Playback.ReplayGainPreampDB != 0 || !got.Playback.ReplayGainPreventClipping ||
+		got.Playback.EQEnabled || got.Playback.EQActivePresetID != "flat" {
+		t.Fatalf("unexpected default audiophile playback settings: %+v", got.Playback)
+	}
+
 	next := got
 	next.Metadata.TheAudioDBEnabled = true
 	next.Metadata.TheAudioDBAPIKey = "  key-123  "
@@ -95,6 +101,14 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	next.Playback.ExternalFallbackMode = "ASK"
 	next.Playback.AudioOutputDeviceID = " alsa_output.pci "
 	next.Playback.Volume = 1.5
+	next.Playback.AudioBackend = "MPV"
+	next.Playback.GaplessEnabled = false
+	next.Playback.CrossfadeSec = 19.5
+	next.Playback.ReplayGainMode = "ALBUM"
+	next.Playback.ReplayGainPreampDB = 11.0
+	next.Playback.ReplayGainPreventClipping = false
+	next.Playback.EQEnabled = true
+	next.Playback.EQActivePresetID = "  rock  "
 
 	updated, err := store.Update(next)
 	if err != nil {
@@ -109,6 +123,33 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	if updated.Playback.QualityProfile != "balanced" || updated.Playback.PreferPeerPolisGroups || updated.Playback.ExternalFallbackMode != ExternalFallbackAsk || updated.Playback.Volume != 1.0 {
 		t.Fatalf("expected normalized playback settings, got %+v", updated.Playback)
 	}
+	if updated.Playback.AudioBackend != AudioBackendMPV || updated.Playback.GaplessEnabled || updated.Playback.CrossfadeSec != MaxCrossfadeSec ||
+		updated.Playback.ReplayGainMode != ReplayGainAlbum || updated.Playback.ReplayGainPreampDB != MaxReplayGainPreampDB ||
+		updated.Playback.ReplayGainPreventClipping || !updated.Playback.EQEnabled || updated.Playback.EQActivePresetID != "rock" {
+		t.Fatalf("expected clamped audiophile playback settings, got %+v", updated.Playback)
+	}
+
+	// Verify negative out-of-range values and invalid enums fall back / clamp cleanly.
+	clampedNeg := updated
+	clampedNeg.Playback.AudioBackend = "invalid-backend"
+	clampedNeg.Playback.CrossfadeSec = -4.0
+	clampedNeg.Playback.ReplayGainMode = "bogus"
+	clampedNeg.Playback.ReplayGainPreampDB = -99.0
+	clampedNeg.Playback.EQActivePresetID = "   "
+	clampedRes, err := store.Update(clampedNeg)
+	if err != nil {
+		t.Fatalf("Update clampedNeg failed: %v", err)
+	}
+	if clampedRes.Playback.AudioBackend != AudioBackendAuto || clampedRes.Playback.CrossfadeSec != 0.0 ||
+		clampedRes.Playback.ReplayGainMode != ReplayGainTrack || clampedRes.Playback.ReplayGainPreampDB != MinReplayGainPreampDB ||
+		clampedRes.Playback.EQActivePresetID != "flat" {
+		t.Fatalf("unexpected negative clamp/fallback result: %+v", clampedRes.Playback)
+	}
+
+	// Restore updated values before reload assertion below.
+	if _, err := store.Update(updated); err != nil {
+		t.Fatalf("restore updated settings: %v", err)
+	}
 
 	reloadedStore, err := NewSettingsStore(settingsPath)
 	if err != nil {
@@ -120,6 +161,34 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	}
 	if reloaded.Daemon.GRPCAddr != "127.0.0.1:17421" || reloaded.Playback.QualityProfile != "balanced" || reloaded.Playback.PreferPeerPolisGroups || reloaded.Playback.ExternalFallbackMode != ExternalFallbackAsk {
 		t.Fatalf("persisted daemon/playback mismatch: daemon=%+v playback=%+v", reloaded.Daemon, reloaded.Playback)
+	}
+	if reloaded.Playback.AudioBackend != AudioBackendMPV || reloaded.Playback.CrossfadeSec != MaxCrossfadeSec ||
+		reloaded.Playback.ReplayGainMode != ReplayGainAlbum || reloaded.Playback.ReplayGainPreampDB != MaxReplayGainPreampDB ||
+		!reloaded.Playback.EQEnabled || reloaded.Playback.EQActivePresetID != "rock" {
+		t.Fatalf("persisted audiophile playback mismatch: %+v", reloaded.Playback)
+	}
+}
+
+func TestLegacyPreM6SettingsPreserveAudiophileDefaults(t *testing.T) {
+	t.Parallel()
+
+	settingsPath := filepath.Join(t.TempDir(), "legacy-settings.json")
+	legacyJSON := `{"playback":{"quality_profile":"balanced","volume":0.6}}`
+	if err := os.WriteFile(settingsPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+
+	store, err := NewSettingsStore(settingsPath)
+	if err != nil {
+		t.Fatalf("NewSettingsStore failed: %v", err)
+	}
+	got := store.Get().Playback
+	if got.QualityProfile != "balanced" || got.Volume != 0.6 {
+		t.Fatalf("legacy fields lost: %+v", got)
+	}
+	if got.AudioBackend != AudioBackendAuto || !got.GaplessEnabled || got.CrossfadeSec != 0 ||
+		got.ReplayGainMode != ReplayGainTrack || !got.ReplayGainPreventClipping || got.EQActivePresetID != "flat" {
+		t.Fatalf("audiophile defaults not preserved for legacy settings: %+v", got)
 	}
 }
 

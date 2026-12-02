@@ -24,6 +24,7 @@ ApplicationWindow {
     }
     readonly property bool nowPlayingOpen: nowPlayingSheet.opened
     readonly property bool shortcutsDialogOpen: shortcutsDialog.opened
+    readonly property bool equalizerDialogOpen: equalizerDialog.opened
 
     property bool sidebarCollapsed: false
     property bool rightDrawerOpen: true
@@ -116,6 +117,10 @@ ApplicationWindow {
         shortcutsDialog.open()
     }
 
+    function openEqualizerDialog() {
+        equalizerDialog.open()
+    }
+
     function adjustVolume(delta) {
         if (!hasCtrl) return
         if (delta > 0 && audioController.muted) {
@@ -125,6 +130,10 @@ ApplicationWindow {
     }
 
     function handleEscape() {
+        if (equalizerDialog.opened) {
+            equalizerDialog.close()
+            return
+        }
         if (shortcutsDialog.opened) {
             shortcutsDialog.close()
             return
@@ -218,19 +227,19 @@ ApplicationWindow {
     // -----------------------------------------------------------------------
     Shortcut {
         sequence: "Space"
-        enabled: !root.textInputFocused && !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened
         onActivated: if (root.hasCtrl) audioController.togglePlayPause()
     }
 
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        enabled: !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened
         onActivated: root.focusSearchBar()
     }
 
     Shortcut {
         sequence: "/"
-        enabled: !root.textInputFocused && !shortcutsDialog.opened && !addToPlaylistDialog.opened
+        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened
         onActivated: root.focusSearchBar()
     }
 
@@ -400,6 +409,12 @@ ApplicationWindow {
     // Keyboard Shortcuts Reference Modal
     KeyboardShortcutsDialog {
         id: shortcutsDialog
+        parent: Overlay.overlay
+    }
+
+    // 10-Band Graphic Equalizer Modal (UI Milestone 6)
+    EqualizerDialog {
+        id: equalizerDialog
         parent: Overlay.overlay
     }
 
@@ -661,6 +676,7 @@ ApplicationWindow {
                             visible: root.currentRoute.view === "Settings"
                             onOpenAddons: root.navigateTo("Addons", {})
                             onOpenKeyboardShortcuts: root.openShortcutsDialog()
+                            onOpenEqualizer: root.openEqualizerDialog()
                         }
 
                         GroupsView {
@@ -777,6 +793,7 @@ ApplicationWindow {
             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
             onToggleDrawerTab: function(tabName) { root.toggleDrawerTab(tabName) }
             onExpandNowPlaying: root.openNowPlaying("Player")
+            onOpenEqualizer: root.openEqualizerDialog()
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)

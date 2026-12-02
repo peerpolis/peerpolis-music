@@ -1,17 +1,21 @@
 #pragma once
 
+#include "audio_backend.h"
 #include "json_list_model.h"
 
 #include <QAudioDevice>
-#include <QAudioOutput>
+#include <QElapsedTimer>
 #include <QList>
 #include <QMediaDevices>
-#include <QMediaPlayer>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
+
+#include <array>
+#include <memory>
 
 class CoreBridge;
 
@@ -31,6 +35,27 @@ class AudioController : public QObject {
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY mutedChanged)
     Q_PROPERTY(QVariantList audioDevices READ audioDevices NOTIFY audioDevicesChanged)
     Q_PROPERTY(QString currentAudioDeviceId READ currentAudioDeviceId NOTIFY currentAudioDeviceIdChanged)
+    Q_PROPERTY(QString currentAudioDeviceName READ currentAudioDeviceName NOTIFY currentAudioDeviceIdChanged)
+
+    // UI Milestone 6: Audiophile Backend, Gapless, Crossfade, ReplayGain & 10-Band EQ
+    Q_PROPERTY(QString activeBackendName READ activeBackendName NOTIFY backendChanged)
+    Q_PROPERTY(QString audioBackendPreference READ audioBackendPreference WRITE setAudioBackendPreference NOTIFY audioBackendPreferenceChanged)
+    Q_PROPERTY(bool supportsGapless READ supportsGapless NOTIFY backendChanged)
+    Q_PROPERTY(bool supportsCrossfade READ supportsCrossfade NOTIFY backendChanged)
+    Q_PROPERTY(bool supportsEqualizer READ supportsEqualizer NOTIFY backendChanged)
+    Q_PROPERTY(bool gaplessEnabled READ gaplessEnabled WRITE setGaplessEnabled NOTIFY gaplessEnabledChanged)
+    Q_PROPERTY(double crossfadeSec READ crossfadeSec WRITE setCrossfadeSec NOTIFY crossfadeSecChanged)
+    Q_PROPERTY(QString crossfadeState READ crossfadeState NOTIFY crossfadeStateChanged)
+    Q_PROPERTY(QString replayGainMode READ replayGainMode WRITE setReplayGainMode NOTIFY replayGainChanged)
+    Q_PROPERTY(double replayGainPreampDb READ replayGainPreampDb WRITE setReplayGainPreampDb NOTIFY replayGainChanged)
+    Q_PROPERTY(bool replayGainPreventClipping READ replayGainPreventClipping WRITE setReplayGainPreventClipping NOTIFY replayGainChanged)
+    Q_PROPERTY(double activeReplayGainDb READ activeReplayGainDb NOTIFY replayGainChanged)
+    Q_PROPERTY(bool replayGainApplied READ replayGainApplied NOTIFY replayGainChanged)
+    Q_PROPERTY(bool eqEnabled READ eqEnabled WRITE setEqEnabled NOTIFY eqChanged)
+    Q_PROPERTY(QVariantList eqBands READ eqBands NOTIFY eqChanged)
+    Q_PROPERTY(double eqPreampDb READ eqPreampDb NOTIFY eqChanged)
+    Q_PROPERTY(QString eqActivePresetId READ eqActivePresetId NOTIFY eqChanged)
+    Q_PROPERTY(bool deviceEqBound READ deviceEqBound NOTIFY eqChanged)
 
     Q_PROPERTY(QVariantMap currentTrack READ currentTrack NOTIFY currentTrackChanged)
     Q_PROPERTY(bool hasCurrentTrack READ hasCurrentTrack NOTIFY currentTrackChanged)
@@ -78,6 +103,7 @@ class AudioController : public QObject {
 
 public:
     explicit AudioController(QObject* parent = nullptr);
+    explicit AudioController(std::unique_ptr<AudioBackend> customBackend, QObject* parent = nullptr);
     ~AudioController() override;
 
     void attachCoreBridge(CoreBridge* bridge);
@@ -95,6 +121,26 @@ public:
     bool muted() const { return m_muted; }
     QVariantList audioDevices() const { return m_audioDevices; }
     QString currentAudioDeviceId() const { return m_currentAudioDeviceId; }
+    QString currentAudioDeviceName() const { return m_currentAudioDeviceName; }
+
+    QString activeBackendName() const;
+    QString audioBackendPreference() const { return m_audioBackendPreference; }
+    bool supportsGapless() const;
+    bool supportsCrossfade() const;
+    bool supportsEqualizer() const;
+    bool gaplessEnabled() const { return m_gaplessEnabled; }
+    double crossfadeSec() const { return m_crossfadeSec; }
+    QString crossfadeState() const;
+    QString replayGainMode() const { return m_replayGainMode; }
+    double replayGainPreampDb() const { return m_replayGainPreampDb; }
+    bool replayGainPreventClipping() const { return m_replayGainPreventClipping; }
+    double activeReplayGainDb() const { return m_activeReplayGainDb; }
+    bool replayGainApplied() const { return m_replayGainApplied; }
+    bool eqEnabled() const { return m_eqEnabled; }
+    QVariantList eqBands() const;
+    double eqPreampDb() const { return m_eqPreampDb; }
+    QString eqActivePresetId() const { return m_eqActivePresetId; }
+    bool deviceEqBound() const { return m_deviceEqBound; }
 
     QVariantMap currentTrack() const { return m_currentTrack; }
     bool hasCurrentTrack() const { return !m_currentTrack.isEmpty(); }
@@ -152,6 +198,19 @@ public:
     Q_INVOKABLE void toggleMute();
     Q_INVOKABLE void selectAudioDevice(const QString& deviceId);
 
+    Q_INVOKABLE void setAudioBackendPreference(const QString& preference);
+    Q_INVOKABLE void setGaplessEnabled(bool enabled);
+    Q_INVOKABLE void setCrossfadeSec(double seconds);
+    Q_INVOKABLE void setReplayGainMode(const QString& mode);
+    Q_INVOKABLE void setReplayGainPreampDb(double preampDb);
+    Q_INVOKABLE void setReplayGainPreventClipping(bool prevent);
+    Q_INVOKABLE void setEqEnabled(bool enabled);
+    Q_INVOKABLE void setEqBand(int bandIndex, double gainDb);
+    Q_INVOKABLE void setEqBands(const QVariantList& bandsDb, double preampDb = 0.0);
+    Q_INVOKABLE void applyEqPreset(const QVariantMap& preset);
+    Q_INVOKABLE void resetEqFlat();
+    Q_INVOKABLE void refreshDeviceEq();
+
     Q_INVOKABLE void playTrack(const QVariantMap& track);
     Q_INVOKABLE void playTrackList(const QVariantList& tracks, int startIndex = 0, bool enableShuffle = false);
     Q_INVOKABLE void playNext(const QVariantMap& track);
@@ -179,8 +238,12 @@ public:
     Q_INVOKABLE void searchExternalSources();
     Q_INVOKABLE void selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack = QVariantMap());
 
-    // Test hook for deterministic offline LRC and previous()-threshold testing.
+    // Gapless preload & deterministic offline test hooks.
+    Q_INVOKABLE void applyPreloadedStream(quint64 token, const QVariantMap& candidate);
     Q_INVOKABLE void setSimulatedPositionMs(qint64 positionMs);
+    Q_INVOKABLE void setSimulatedDurationMs(qint64 durationMs);
+
+    quint64 currentPreloadToken() const { return m_preloadToken; }
 
 signals:
     void playbackStateChanged();
@@ -194,6 +257,13 @@ signals:
     void mutedChanged();
     void audioDevicesChanged();
     void currentAudioDeviceIdChanged();
+    void backendChanged();
+    void audioBackendPreferenceChanged();
+    void gaplessEnabledChanged();
+    void crossfadeSecChanged();
+    void crossfadeStateChanged();
+    void replayGainChanged();
+    void eqChanged();
     void currentTrackChanged();
     void currentStreamChanged();
     void openingCandidateChanged();
@@ -205,18 +275,58 @@ signals:
     void activeLyricIndexChanged();
 
     void resolveRequested(const QVariantMap& track);
+    void nextTrackPreloadRequested(const QVariantMap& nextTrack, quint64 token);
     void lyricsRequested(const QVariantMap& track);
     void recordPlayRequested(const QVariantMap& track, const QString& groupId, const QString& visibility);
     void externalFallbackRequested(const QVariantMap& track);
 
 private:
+    enum class PreloadState {
+        Idle,
+        Resolving,
+        Ready,
+    };
+
+    enum class CrossfadeState {
+        Idle,
+        FadingOut,
+        FadingIn,
+    };
+
     struct SyncedLine {
         qint64 timestampMs{0};
         QString text;
     };
 
+    void initializeBackend(std::unique_ptr<AudioBackend> backend);
+    std::unique_ptr<AudioBackend> createBackendForPreference(const QString& pref);
+    void bindBackendSignals();
+    void applyAllStateToBackend();
+    void syncFromCore();
+    void applyPlaybackSettingsMap(const QVariantMap& pb);
+
     void activateTrack(const QVariantMap& track);
     void advanceNext(bool autoAdvance);
+    QVariantMap peekNextTrack() const;
+    bool canAutoAdvance() const;
+    void maybeTriggerGaplessPreload(qint64 posMs);
+    void invalidatePreload();
+    void onBackendGaplessTransitioned(const QUrl& newUrl);
+
+    void updateCrossfadeForPosition(qint64 posMs);
+    void startCrossfadeFadeIn(qint64 fadeDurationMs);
+    void onCrossfadeTimerTick();
+    void cancelCrossfade();
+    void setCrossfadeState(CrossfadeState next);
+
+    void applyCandidateMetadata(const QVariantMap& candidate);
+    void recordCurrentPlayHistory();
+    void recomputeAndApplyReplayGain();
+    void applyReplayGainValues(double gainDb, double peak, bool applied);
+    void pushEqToBackend();
+    void resolveEqForCurrentDevice();
+    void applyResolvedDeviceEq(const QVariantMap& resolved);
+
     void rebuildPlayOrder(int anchorContextIndex);
     void syncQueueModels();
     void refreshAudioDevices();
@@ -232,8 +342,8 @@ private:
     void onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
     void onCoreEvent(const QString& eventType, const QString& payloadJson);
 
-    QMediaPlayer m_player;
-    QAudioOutput m_audioOutput;
+    std::unique_ptr<AudioBackend> m_backend;
+    bool m_customBackendInjected{false};
     QMediaDevices m_mediaDevices;
     CoreBridge* m_coreBridge{nullptr};
 
@@ -249,12 +359,50 @@ private:
     bool m_muted{false};
     QVariantList m_audioDevices;
     QString m_currentAudioDeviceId;
+    QString m_currentAudioDeviceName;
+    QAudioDevice m_selectedAudioDevice;
+    bool m_usingDefaultDevice{true};
+
+    // Audiophile settings & DSP state
+    QString m_audioBackendPreference{QStringLiteral("auto")};
+    bool m_gaplessEnabled{true};
+    double m_crossfadeSec{0.0};
+    CrossfadeState m_crossfadeState{CrossfadeState::Idle};
+    QTimer m_crossfadeTimer;
+    QElapsedTimer m_crossfadeElapsed;
+    qint64 m_crossfadeActiveDurationMs{0};
+    bool m_pendingFadeInOnNextStream{false};
+
+    QString m_replayGainMode{QStringLiteral("track")};
+    double m_replayGainPreampDb{0.0};
+    bool m_replayGainPreventClipping{true};
+    double m_activeReplayGainDb{0.0};
+    double m_activeReplayGainPeak{1.0};
+    bool m_replayGainApplied{false};
+    QVariantMap m_currentTrackReplayGain;
+
+    bool m_eqEnabled{false};
+    std::array<double, 10> m_eqBands{};
+    double m_eqPreampDb{0.0};
+    QString m_eqActivePresetId{QStringLiteral("flat")};
+    bool m_deviceEqBound{false};
+
+    // Gapless preload state machine
+    PreloadState m_preloadState{PreloadState::Idle};
+    quint64 m_preloadToken{0};
+    QVariantMap m_preloadedTrack;
+    QVariantMap m_preloadedCandidate;
+    QUrl m_preloadedUrl;
+    QString m_pendingPreloadResolveReqId;
+    QString m_pendingPreloadOpenReqId;
+    quint64 m_pendingPreloadReqToken{0};
 
     QVariantMap m_currentTrack;
     QUrl m_currentStreamUrl;
     QString m_streamGroupId;
     QString m_streamInfoHash;
     QString m_streamInfoHashV2;
+    QString m_streamPiecesRoot;
     QString m_streamVisibility;
     QString m_streamGroupName;
     QString m_streamCodec;
@@ -299,4 +447,7 @@ private:
     QString m_pendingSourcesReqId;
     QString m_pendingOpenCandidateReqId;
     QString m_pendingLyricsReqId;
+    QString m_pendingSettingsReqId;
+    QString m_pendingResolveEqReqId;
+    QString m_pendingReplayGainReqId;
 };

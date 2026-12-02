@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
@@ -35,37 +36,38 @@ const (
 
 // StreamCandidate represents a single audio stream candidate resolved across Tiers 1-4.
 type StreamCandidate struct {
-	CandidateID      string   `json:"candidate_id"`
-	Tier             int      `json:"tier"`
-	AvailabilityTier string   `json:"availability_tier"`
-	SourceLabel      string   `json:"source_label"`
-	ProviderID       string   `json:"provider_id,omitempty"`
-	ProviderKind     string   `json:"provider_kind,omitempty"`
-	ProviderName     string   `json:"provider_name,omitempty"`
-	ProviderPriority int      `json:"provider_priority,omitempty"`
-	GroupID          string   `json:"group_id,omitempty"`
-	GroupName        string   `json:"group_name,omitempty"`
-	Visibility       string   `json:"visibility"`
-	InfoHash         string   `json:"info_hash,omitempty"`
-	InfoHashV2Hex    string   `json:"info_hash_v2_hex,omitempty"`
-	PiecesRoot       string   `json:"pieces_root,omitempty"`
-	MagnetURI        string   `json:"magnet_uri,omitempty"`
-	Trackers         []string `json:"trackers,omitempty"`
-	FileIndex        *int32   `json:"file_index,omitempty"`
-	StreamURL        string   `json:"stream_url,omitempty"`
-	ReleaseTitle     string   `json:"release_title,omitempty"`
-	FileName         string   `json:"file_name,omitempty"`
-	MimeType         string   `json:"mime_type,omitempty"`
-	Codec            string   `json:"codec,omitempty"`
-	BitrateKbps      int      `json:"bitrate_kbps,omitempty"`
-	SizeBytes        uint64   `json:"size_bytes,omitempty"`
-	Seeders          int      `json:"seeders"`
-	Leechers         int      `json:"leechers"`
-	ActivePeers      int      `json:"active_peers"`
-	Complete         bool     `json:"complete"`
-	IsLocal          bool     `json:"is_local"`
-	RequiresInspect  bool     `json:"requires_inspect,omitempty"`
-	Score            float64  `json:"score"`
+	CandidateID      string                    `json:"candidate_id"`
+	Tier             int                       `json:"tier"`
+	AvailabilityTier string                    `json:"availability_tier"`
+	SourceLabel      string                    `json:"source_label"`
+	ProviderID       string                    `json:"provider_id,omitempty"`
+	ProviderKind     string                    `json:"provider_kind,omitempty"`
+	ProviderName     string                    `json:"provider_name,omitempty"`
+	ProviderPriority int                       `json:"provider_priority,omitempty"`
+	GroupID          string                    `json:"group_id,omitempty"`
+	GroupName        string                    `json:"group_name,omitempty"`
+	Visibility       string                    `json:"visibility"`
+	InfoHash         string                    `json:"info_hash,omitempty"`
+	InfoHashV2Hex    string                    `json:"info_hash_v2_hex,omitempty"`
+	PiecesRoot       string                    `json:"pieces_root,omitempty"`
+	MagnetURI        string                    `json:"magnet_uri,omitempty"`
+	Trackers         []string                  `json:"trackers,omitempty"`
+	FileIndex        *int32                    `json:"file_index,omitempty"`
+	StreamURL        string                    `json:"stream_url,omitempty"`
+	ReleaseTitle     string                    `json:"release_title,omitempty"`
+	FileName         string                    `json:"file_name,omitempty"`
+	MimeType         string                    `json:"mime_type,omitempty"`
+	Codec            string                    `json:"codec,omitempty"`
+	BitrateKbps      int                       `json:"bitrate_kbps,omitempty"`
+	SizeBytes        uint64                    `json:"size_bytes,omitempty"`
+	Seeders          int                       `json:"seeders"`
+	Leechers         int                       `json:"leechers"`
+	ActivePeers      int                       `json:"active_peers"`
+	Complete         bool                      `json:"complete"`
+	IsLocal          bool                      `json:"is_local"`
+	RequiresInspect  bool                      `json:"requires_inspect,omitempty"`
+	ReplayGain       *library.ReplayGainRecord `json:"replaygain,omitempty"`
+	Score            float64                   `json:"score"`
 }
 
 // ProviderError records an isolated per-provider failure during Tier 4 fan-out.

@@ -401,6 +401,7 @@ type Router struct {
 	settingsStore   *config.SettingsStore
 	db              *library.DB
 	libraryStore    *library.LibraryStore
+	audioPrefsStore *library.AudioPrefsStore
 	tier0Sync       *library.Tier0SyncManager
 	addonsStore     *library.AddonsStore
 	addonHTTPClient *http.Client
@@ -492,6 +493,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	metaCache := library.NewMetadataCache(db)
 	libStore := library.NewLibraryStore(db)
+	audioPrefsStore := library.NewAudioPrefsStore(db)
 	addonsStore := library.NewAddonsStore(db)
 	curSettings := settingsStore.Get()
 
@@ -583,6 +585,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.settingsStore = settingsStore
 	r.db = db
 	r.libraryStore = libStore
+	r.audioPrefsStore = audioPrefsStore
 	r.tier0Sync = tier0Sync
 	r.addonsStore = addonsStore
 	r.addonHTTPClient = addonHTTPClient
@@ -648,6 +651,7 @@ func (r *Router) Stop() {
 	r.emitter = nil
 	r.db = nil
 	r.libraryStore = nil
+	r.audioPrefsStore = nil
 	r.tier0Sync = nil
 	r.addonsStore = nil
 	r.addonHTTPClient = nil
@@ -732,6 +736,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	agg := r.aggregator
 	store := r.settingsStore
 	libStore := r.libraryStore
+	audioPrefsStore := r.audioPrefsStore
 	tier0Sync := r.tier0Sync
 	addonsStore := r.addonsStore
 	addonHTTPClient := r.addonHTTPClient
@@ -764,9 +769,29 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	case "daemon.reconnect":
 		return r.handleDaemonReconnect(baseCtx, daemonClient, store, reqJSON)
 	case "stream.resolve":
-		return r.handleStreamResolve(callCtx, resolver, reqJSON)
+		return r.handleStreamResolve(callCtx, resolver, audioPrefsStore, reqJSON)
 	case "stream.openCandidate":
 		return r.handleStreamOpenCandidate(callCtx, resolver, reqJSON)
+	case "audio.eq.presets.list":
+		return r.handleAudioEQPresetsList(callCtx, audioPrefsStore, reqJSON)
+	case "audio.eq.presets.save":
+		return r.handleAudioEQPresetsSave(callCtx, audioPrefsStore, reqJSON)
+	case "audio.eq.presets.delete":
+		return r.handleAudioEQPresetsDelete(callCtx, audioPrefsStore, store, reqJSON)
+	case "audio.eq.deviceBindings.list":
+		return r.handleAudioEQDeviceBindingsList(callCtx, audioPrefsStore, reqJSON)
+	case "audio.eq.deviceBindings.set":
+		return r.handleAudioEQDeviceBindingsSet(callCtx, audioPrefsStore, reqJSON)
+	case "audio.eq.deviceBindings.remove":
+		return r.handleAudioEQDeviceBindingsRemove(callCtx, audioPrefsStore, reqJSON)
+	case "audio.eq.resolveForDevice":
+		return r.handleAudioEQResolveForDevice(callCtx, audioPrefsStore, store, reqJSON)
+	case "audio.replaygain.get":
+		return r.handleAudioReplayGainGet(callCtx, audioPrefsStore, reqJSON)
+	case "audio.replaygain.save":
+		return r.handleAudioReplayGainSave(callCtx, audioPrefsStore, reqJSON)
+	case "audio.replaygain.computeEffective":
+		return r.handleAudioReplayGainComputeEffective(callCtx, audioPrefsStore, store, reqJSON)
 	case "addons.list":
 		return r.handleAddonsList(callCtx, addonsStore, daemonClient, paths, reqJSON)
 	case "addons.http.install":
@@ -1246,7 +1271,7 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 	return EncodeOK(st)
 }
 
-func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.StreamResolver, reqJSON []byte) []byte {
+func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.StreamResolver, audioStore *library.AudioPrefsStore, reqJSON []byte) []byte {
 	if resolver == nil {
 		return EncodeError(errors.New("stream resolver is not initialized"))
 	}
@@ -1264,6 +1289,20 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	res, err := resolver.Resolve(ctx, track, req.resolvedOptions())
 	if err != nil {
 		return EncodeError(fmt.Errorf("stream.resolve: %w", err))
+	}
+	if audioStore != nil && res.Best != nil {
+		key := library.CanonicalReplayGainKey(track.RecordingMBID, res.Best.PiecesRoot, track.ArtistName, track.Title)
+		if key != "" && key != "track:|" {
+			if res.Best.ReplayGain != nil {
+				rec := *res.Best.ReplayGain
+				rec.TrackKey = key
+				if saved, sErr := audioStore.SaveReplayGain(ctx, rec); sErr == nil {
+					res.Best.ReplayGain = &saved
+				}
+			} else if cached, found, gErr := audioStore.GetReplayGain(ctx, key); gErr == nil && found {
+				res.Best.ReplayGain = &cached
+			}
+		}
 	}
 	return EncodeOK(res)
 }

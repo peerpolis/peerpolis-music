@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,16 +36,37 @@ type DaemonSettings struct {
 const (
 	ExternalFallbackAuto = "auto"
 	ExternalFallbackAsk  = "ask"
+
+	AudioBackendAuto = "auto"
+	AudioBackendMPV  = "mpv"
+	AudioBackendQt   = "qt"
+
+	ReplayGainOff   = "off"
+	ReplayGainTrack = "track"
+	ReplayGainAlbum = "album"
+
+	MinCrossfadeSec       = 0.0
+	MaxCrossfadeSec       = 12.0
+	MinReplayGainPreampDB = -6.0
+	MaxReplayGainPreampDB = 6.0
 )
 
 // PlaybackSettings configures preferred audio quality, stream resolution preferences,
-// output device, and default volume.
+// output device, default volume, and UI Milestone 6 audiophile playback controls.
 type PlaybackSettings struct {
-	QualityProfile        string  `json:"quality_profile"`         // "lossless", "balanced", or "fastest"
-	PreferPeerPolisGroups bool    `json:"prefer_peerpolis_groups"` // default true
-	ExternalFallbackMode  string  `json:"external_fallback_mode"`  // "auto" or "ask"
-	AudioOutputDeviceID   string  `json:"audio_output_device_id"`
-	Volume                float64 `json:"volume"`
+	QualityProfile            string  `json:"quality_profile"`         // "lossless", "balanced", or "fastest"
+	PreferPeerPolisGroups     bool    `json:"prefer_peerpolis_groups"` // default true
+	ExternalFallbackMode      string  `json:"external_fallback_mode"`  // "auto" or "ask"
+	AudioOutputDeviceID       string  `json:"audio_output_device_id"`
+	Volume                    float64 `json:"volume"`
+	AudioBackend              string  `json:"audio_backend"`               // "auto", "mpv", or "qt"
+	GaplessEnabled            bool    `json:"gapless_enabled"`             // default true
+	CrossfadeSec              float64 `json:"crossfade_sec"`               // 0..12 seconds, default 0
+	ReplayGainMode            string  `json:"replaygain_mode"`             // "off", "track", or "album"
+	ReplayGainPreampDB        float64 `json:"replaygain_preamp_db"`        // -6.0..+6.0 dB, default 0.0
+	ReplayGainPreventClipping bool    `json:"replaygain_prevent_clipping"` // default true
+	EQEnabled                 bool    `json:"eq_enabled"`                  // default false
+	EQActivePresetID          string  `json:"eq_active_preset_id"`         // default "flat"
 }
 
 // Settings is the persisted JSON application configuration.
@@ -72,11 +94,19 @@ func DefaultSettings() Settings {
 			StreamBaseURLOverride: "",
 		},
 		Playback: PlaybackSettings{
-			QualityProfile:        "lossless",
-			PreferPeerPolisGroups: true,
-			ExternalFallbackMode:  ExternalFallbackAuto,
-			AudioOutputDeviceID:   "",
-			Volume:                0.8,
+			QualityProfile:            "lossless",
+			PreferPeerPolisGroups:     true,
+			ExternalFallbackMode:      ExternalFallbackAuto,
+			AudioOutputDeviceID:       "",
+			Volume:                    0.8,
+			AudioBackend:              AudioBackendAuto,
+			GaplessEnabled:            true,
+			CrossfadeSec:              0.0,
+			ReplayGainMode:            ReplayGainTrack,
+			ReplayGainPreampDB:        0.0,
+			ReplayGainPreventClipping: true,
+			EQEnabled:                 false,
+			EQActivePresetID:          "flat",
 		},
 	}
 }
@@ -102,10 +132,47 @@ func normalizeSettings(s Settings) Settings {
 		s.Playback.ExternalFallbackMode = ExternalFallbackAuto
 	}
 	s.Playback.AudioOutputDeviceID = strings.TrimSpace(s.Playback.AudioOutputDeviceID)
-	if s.Playback.Volume < 0 {
+	if math.IsNaN(s.Playback.Volume) || math.IsInf(s.Playback.Volume, 0) {
+		s.Playback.Volume = 0.8
+	} else if s.Playback.Volume < 0 {
 		s.Playback.Volume = 0
 	} else if s.Playback.Volume > 1 {
 		s.Playback.Volume = 1
+	}
+
+	switch strings.ToLower(strings.TrimSpace(s.Playback.AudioBackend)) {
+	case AudioBackendMPV, AudioBackendQt, AudioBackendAuto:
+		s.Playback.AudioBackend = strings.ToLower(strings.TrimSpace(s.Playback.AudioBackend))
+	default:
+		s.Playback.AudioBackend = AudioBackendAuto
+	}
+
+	if math.IsNaN(s.Playback.CrossfadeSec) || math.IsInf(s.Playback.CrossfadeSec, 0) {
+		s.Playback.CrossfadeSec = 0.0
+	} else if s.Playback.CrossfadeSec < MinCrossfadeSec {
+		s.Playback.CrossfadeSec = MinCrossfadeSec
+	} else if s.Playback.CrossfadeSec > MaxCrossfadeSec {
+		s.Playback.CrossfadeSec = MaxCrossfadeSec
+	}
+
+	switch strings.ToLower(strings.TrimSpace(s.Playback.ReplayGainMode)) {
+	case ReplayGainOff, ReplayGainTrack, ReplayGainAlbum:
+		s.Playback.ReplayGainMode = strings.ToLower(strings.TrimSpace(s.Playback.ReplayGainMode))
+	default:
+		s.Playback.ReplayGainMode = ReplayGainTrack
+	}
+
+	if math.IsNaN(s.Playback.ReplayGainPreampDB) || math.IsInf(s.Playback.ReplayGainPreampDB, 0) {
+		s.Playback.ReplayGainPreampDB = 0.0
+	} else if s.Playback.ReplayGainPreampDB < MinReplayGainPreampDB {
+		s.Playback.ReplayGainPreampDB = MinReplayGainPreampDB
+	} else if s.Playback.ReplayGainPreampDB > MaxReplayGainPreampDB {
+		s.Playback.ReplayGainPreampDB = MaxReplayGainPreampDB
+	}
+
+	s.Playback.EQActivePresetID = strings.TrimSpace(s.Playback.EQActivePresetID)
+	if s.Playback.EQActivePresetID == "" {
+		s.Playback.EQActivePresetID = "flat"
 	}
 	return s
 }

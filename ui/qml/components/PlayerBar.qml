@@ -16,6 +16,7 @@ Rectangle {
     signal toggleLikeTrack(var track)
     signal toggleDrawerTab(string tabName)
     signal expandNowPlaying()
+    signal openEqualizer()
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -555,6 +556,42 @@ Rectangle {
                 visibilityMode: playerBar.hasCtrl ? audioController.streamVisibility : ""
                 seeders: playerBar.hasCtrl ? audioController.streamSeeders : -1
                 compact: true
+            }
+
+            ToolButton {
+                id: eqBtn
+                readonly property bool eqActive: playerBar.hasCtrl && audioController.eqEnabled && audioController.supportsEqualizer
+                implicitWidth: 32
+                implicitHeight: 28
+                text: "EQ"
+                onClicked: playerBar.openEqualizer()
+                ToolTip.visible: hovered
+                ToolTip.text: {
+                    if (!playerBar.hasCtrl) return qsTr("10-Band Equalizer")
+                    var backendLabel = audioController.activeBackendName === "mpv" ? "libmpv" : "Qt Multimedia"
+                    var rgText = audioController.replayGainMode === "off"
+                        ? qsTr("ReplayGain: Off")
+                        : (audioController.replayGainApplied
+                            ? qsTr("ReplayGain: %1 dB (%2)").arg(audioController.activeReplayGainDb.toFixed(1)).arg(audioController.replayGainMode)
+                            : qsTr("ReplayGain: %1 (no tags)").arg(audioController.replayGainMode))
+                    return qsTr("10-Band Equalizer • Backend: %1 • %2").arg(backendLabel).arg(rgText)
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: eqBtn.eqActive
+                        ? Theme.tintColor(Theme.accent, 0.2)
+                        : (eqBtn.hovered ? Theme.bgElevated : "transparent")
+                    border.color: eqBtn.eqActive ? Theme.accent : "transparent"
+                    border.width: eqBtn.eqActive ? 1 : 0
+                }
+                contentItem: Label {
+                    text: eqBtn.text
+                    color: eqBtn.eqActive ? Theme.accent : Theme.textSecondary
+                    font.pixelSize: 10
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
 
             ToolButton {

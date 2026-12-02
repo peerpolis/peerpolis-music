@@ -13,6 +13,8 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <cmath>
+
 namespace {
 
 QString makeOfflineConfigJson(const QTemporaryDir& tempDir) {
@@ -131,8 +133,15 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     const QString addonsReq = bridge.callAsyncParams(QStringLiteral("addons.list"));
     const QString syncStatusReq = bridge.callAsyncParams(QStringLiteral("library.sync.status"));
     const QString recentRelReq = bridge.callAsyncParams(QStringLiteral("channels.recentReleases"));
+    const QString eqPresetsReq = bridge.callAsyncParams(QStringLiteral("audio.eq.presets.list"));
+    const QString rgComputeReq = bridge.callAsyncParams(QStringLiteral("audio.replaygain.computeEffective"), QVariantMap{
+        {QStringLiteral("tags"), QVariantMap{
+            {QStringLiteral("replaygain_track_gain"), QStringLiteral("-5.0 dB")},
+            {QStringLiteral("replaygain_track_peak"), QStringLiteral("0.92")}
+        }}
+    });
 
-    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 6, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(completedSpy.count() >= 8, 5000);
 
     bool sawHome = false;
     bool sawSettings = false;
@@ -140,6 +149,8 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     bool sawAddons = false;
     bool sawSyncStatus = false;
     bool sawRecentRel = false;
+    bool sawEqPresets = false;
+    bool sawRgCompute = false;
     for (const QList<QVariant>& args : completedSpy) {
         const QString reqId = args.at(0).toString();
         const bool ok = args.at(2).toBool();
@@ -154,6 +165,11 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
             QCOMPARE(meta.value(QStringLiteral("musicbrainz_enabled")).toBool(), true);
             QCOMPARE(pb.value(QStringLiteral("prefer_peerpolis_groups")).toBool(), true);
             QCOMPARE(pb.value(QStringLiteral("external_fallback_mode")).toString(), QStringLiteral("auto"));
+            QCOMPARE(pb.value(QStringLiteral("audio_backend")).toString(), QStringLiteral("auto"));
+            QCOMPARE(pb.value(QStringLiteral("gapless_enabled")).toBool(), true);
+            QCOMPARE(pb.value(QStringLiteral("replaygain_mode")).toString(), QStringLiteral("track"));
+            QCOMPARE(pb.value(QStringLiteral("replaygain_prevent_clipping")).toBool(), true);
+            QCOMPARE(pb.value(QStringLiteral("eq_active_preset_id")).toString(), QStringLiteral("flat"));
             sawSettings = true;
         } else if (reqId == statsReq) {
             QVERIFY(data.contains(QStringLiteral("metadata_entries")));
@@ -173,6 +189,13 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
             QCOMPARE(data.value(QStringLiteral("daemon_connected")).toBool(), false);
             QCOMPARE(data.value(QStringLiteral("releases")).toList().size(), 0);
             sawRecentRel = true;
+        } else if (reqId == eqPresetsReq) {
+            QCOMPARE(data.value(QStringLiteral("presets")).toList().size(), 7);
+            sawEqPresets = true;
+        } else if (reqId == rgComputeReq) {
+            QCOMPARE(data.value(QStringLiteral("applied")).toBool(), true);
+            QVERIFY(std::abs(data.value(QStringLiteral("effective_gain_db")).toDouble() - (-5.0)) < 1e-3);
+            sawRgCompute = true;
         }
     }
 
@@ -182,6 +205,8 @@ void TestBridgeSmoke::settingsAndCacheCommandsOffline() {
     QVERIFY(sawAddons);
     QVERIFY(sawSyncStatus);
     QVERIFY(sawRecentRel);
+    QVERIFY(sawEqPresets);
+    QVERIFY(sawRgCompute);
 
     QCOMPARE(bridge.toLocalPath(QUrl::fromLocalFile(QStringLiteral("/tmp/music"))), QStringLiteral("/tmp/music"));
     QCOMPARE(bridge.formatUnixTimestamp(0), QStringLiteral("Never"));
@@ -288,6 +313,7 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QStringLiteral("PlayerBar"),
         QStringLiteral("NowPlayingSheet"),
         QStringLiteral("KeyboardShortcutsDialog"),
+        QStringLiteral("EqualizerDialog"),
         QStringLiteral("TrackRow"),
         QStringLiteral("QueuePanel"),
         QStringLiteral("LyricsPanel"),
@@ -367,6 +393,14 @@ void TestBridgeSmoke::mobileCompactLayoutAndKeyboardShortcutsOffscreen() {
     QVERIFY(QMetaObject::invokeMethod(window, "handleEscape"));
     QCoreApplication::processEvents();
     QCOMPARE(window->property("shortcutsDialogOpen").toBool(), false);
+
+    // 10-Band Equalizer dialog open & Escape close
+    QVERIFY(QMetaObject::invokeMethod(window, "openEqualizerDialog"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("equalizerDialogOpen").toBool(), true);
+    QVERIFY(QMetaObject::invokeMethod(window, "handleEscape"));
+    QCoreApplication::processEvents();
+    QCOMPARE(window->property("equalizerDialogOpen").toBool(), false);
 
     // Focus-safety guard when focusing TopBar search field
     QVERIFY(QMetaObject::invokeMethod(window, "focusSearchBar"));

@@ -9,6 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(GNUInstallDirs)
 
 option(BUILD_TESTING "Build Qt/C++ and QML offscreen tests" ON)
+option(PEERPOLIS_ENABLE_MPV "Enable optional libmpv audiophile backend when available" ON)
 
 find_package(Qt6 REQUIRED COMPONENTS
     Core
@@ -24,6 +25,17 @@ if(UNIX AND NOT APPLE AND NOT ANDROID)
     find_package(Qt6 COMPONENTS DBus QUIET)
     if(Qt6DBus_FOUND)
         set(PEERPOLIS_HAS_DBUS ON)
+    endif()
+endif()
+
+set(PEERPOLIS_HAS_MPV OFF)
+if(PEERPOLIS_ENABLE_MPV AND NOT ANDROID)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(MPV QUIET IMPORTED_TARGET mpv)
+        if(MPV_FOUND)
+            set(PEERPOLIS_HAS_MPV ON)
+        endif()
     endif()
 endif()
 
@@ -74,9 +86,21 @@ set_target_properties(musiccore PROPERTIES
 qt_add_library(peerpolis_music_ui STATIC
     ui/cpp/core_bridge.h
     ui/cpp/core_bridge.cpp
+    ui/cpp/audio_backend.h
+    ui/cpp/qt_multimedia_backend.h
+    ui/cpp/qt_multimedia_backend.cpp
     ui/cpp/audio_controller.h
     ui/cpp/audio_controller.cpp
 )
+
+if(PEERPOLIS_HAS_MPV)
+    target_sources(peerpolis_music_ui PRIVATE
+        ui/cpp/mpv_backend.h
+        ui/cpp/mpv_backend.cpp
+    )
+    target_compile_definitions(peerpolis_music_ui PUBLIC PEERPOLIS_HAS_MPV=1)
+    target_link_libraries(peerpolis_music_ui PUBLIC PkgConfig::MPV)
+endif()
 
 if(PEERPOLIS_HAS_DBUS)
     target_sources(peerpolis_music_ui PRIVATE
@@ -110,6 +134,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/PlayerBar.qml
         ui/qml/components/NowPlayingSheet.qml
         ui/qml/components/KeyboardShortcutsDialog.qml
+        ui/qml/components/EqualizerDialog.qml
         ui/qml/components/QueuePanel.qml
         ui/qml/components/LyricsPanel.qml
         ui/qml/components/SourcesPanel.qml

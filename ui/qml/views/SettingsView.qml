@@ -34,9 +34,16 @@ ScrollView {
     property bool preferPeerPolisGroups: true
     property string externalFallbackMode: "auto"
     property string selectedAudioDeviceId: ""
+    property string audioBackendPref: "auto"
+    property bool gaplessEnabled: true
+    property double crossfadeSec: 0.0
+    property string replayGainMode: "track"
+    property double replayGainPreampDb: 0.0
+    property bool replayGainPreventClipping: true
 
     signal openAddons()
     signal openKeyboardShortcuts()
+    signal openEqualizer()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -90,7 +97,13 @@ ScrollView {
                 quality_profile: qualityProfile,
                 prefer_peerpolis_groups: preferPeerPolisGroups,
                 external_fallback_mode: externalFallbackMode,
-                audio_output_device_id: selectedAudioDeviceId
+                audio_output_device_id: selectedAudioDeviceId,
+                audio_backend: audioBackendPref,
+                gapless_enabled: gaplessEnabled,
+                crossfade_sec: crossfadeSec,
+                replaygain_mode: replayGainMode,
+                replaygain_preamp_db: replayGainPreampDb,
+                replaygain_prevent_clipping: replayGainPreventClipping
             }
         })
     }
@@ -143,6 +156,12 @@ ScrollView {
             preferPeerPolisGroups = data.playback.prefer_peerpolis_groups !== undefined ? !!data.playback.prefer_peerpolis_groups : true
             externalFallbackMode = data.playback.external_fallback_mode === "ask" ? "ask" : "auto"
             selectedAudioDeviceId = data.playback.audio_output_device_id ? data.playback.audio_output_device_id : ""
+            audioBackendPref = data.playback.audio_backend ? data.playback.audio_backend : "auto"
+            gaplessEnabled = data.playback.gapless_enabled !== undefined ? !!data.playback.gapless_enabled : true
+            crossfadeSec = data.playback.crossfade_sec !== undefined ? Number(data.playback.crossfade_sec) : 0.0
+            replayGainMode = data.playback.replaygain_mode ? data.playback.replaygain_mode : "track"
+            replayGainPreampDb = data.playback.replaygain_preamp_db !== undefined ? Number(data.playback.replaygain_preamp_db) : 0.0
+            replayGainPreventClipping = data.playback.replaygain_prevent_clipping !== undefined ? !!data.playback.replaygain_prevent_clipping : true
         }
     }
 
@@ -526,6 +545,306 @@ ScrollView {
                         onClicked: settingsView.openAddons()
                         background: Rectangle { radius: Theme.radiusPill; color: openAddonsBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: openAddonsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+            }
+        }
+
+        // Audiophile Playback Engine Card (UI Milestone 6)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: audiophileCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: audiophileCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Audiophile Playback")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        implicitHeight: 24
+                        implicitWidth: backendBadgeLbl.implicitWidth + 16
+                        radius: Theme.radiusPill
+                        color: (settingsView.hasCtrl && audioController.activeBackendName === "mpv")
+                            ? Theme.tintColor(Theme.accent, 0.2)
+                            : Theme.bgSurface
+                        border.color: (settingsView.hasCtrl && audioController.activeBackendName === "mpv")
+                            ? Theme.accent
+                            : Theme.borderSubtle
+
+                        Label {
+                            id: backendBadgeLbl
+                            anchors.centerIn: parent
+                            text: {
+                                if (!settingsView.hasCtrl) return qsTr("Active: Qt Multimedia")
+                                return audioController.activeBackendName === "mpv"
+                                    ? qsTr("Active: libmpv (Gapless + EQ)")
+                                    : qsTr("Active: Qt Multimedia")
+                            }
+                            color: Theme.textPrimary
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: settingsView.narrowLayout ? 1 : 2
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceSm
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Audio Engine Backend:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        id: backendCombo
+                        Layout.fillWidth: true
+                        model: [
+                            { key: "auto", label: qsTr("Auto (libmpv when available)") },
+                            { key: "mpv", label: qsTr("libmpv (Audiophile DSP)") },
+                            { key: "qt", label: qsTr("Qt Multimedia (Baseline Fallback)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: settingsView.audioBackendPref === "mpv" ? 1 : (settingsView.audioBackendPref === "qt" ? 2 : 0)
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                settingsView.audioBackendPref = model[idx].key
+                                if (settingsView.hasCtrl) {
+                                    audioController.setAudioBackendPreference(model[idx].key)
+                                }
+                                settingsView.saveSettings()
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Gapless Playback:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    Switch {
+                        id: gaplessSwitch
+                        checked: settingsView.gaplessEnabled
+                        text: checked ? qsTr("Enabled (pre-buffers next track 15s before EOF)") : qsTr("Disabled")
+                        onToggled: {
+                            settingsView.gaplessEnabled = checked
+                            if (settingsView.hasCtrl) {
+                                audioController.setGaplessEnabled(checked)
+                            }
+                            settingsView.saveSettings()
+                        }
+                        contentItem: Label {
+                            text: gaplessSwitch.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: gaplessSwitch.indicator.width + gaplessSwitch.spacing
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Crossfade Duration:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+
+                        Slider {
+                            id: crossfadeSlider
+                            Layout.fillWidth: true
+                            from: 0
+                            to: 12
+                            stepSize: 1
+                            value: settingsView.crossfadeSec
+                            onMoved: {
+                                settingsView.crossfadeSec = Math.round(value)
+                                if (settingsView.hasCtrl) {
+                                    audioController.setCrossfadeSec(settingsView.crossfadeSec)
+                                }
+                            }
+                            onPressedChanged: {
+                                if (!pressed) {
+                                    settingsView.saveSettings()
+                                }
+                            }
+                        }
+
+                        Label {
+                            Layout.preferredWidth: 52
+                            horizontalAlignment: Text.AlignRight
+                            text: settingsView.crossfadeSec <= 0 ? qsTr("Off") : qsTr("%1s").arg(Math.round(settingsView.crossfadeSec))
+                            color: settingsView.crossfadeSec > 0 ? Theme.accent : Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            font.bold: settingsView.crossfadeSec > 0
+                        }
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("ReplayGain Normalization:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        id: replayGainCombo
+                        Layout.fillWidth: true
+                        model: [
+                            { key: "off", label: qsTr("Off (Original Mastering Level)") },
+                            { key: "track", label: qsTr("Track (Uniform Loudness Per Song)") },
+                            { key: "album", label: qsTr("Album (Preserve Album Dynamics)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: settingsView.replayGainMode === "off" ? 0 : (settingsView.replayGainMode === "album" ? 2 : 1)
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                settingsView.replayGainMode = model[idx].key
+                                if (settingsView.hasCtrl) {
+                                    audioController.setReplayGainMode(model[idx].key)
+                                }
+                                settingsView.saveSettings()
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("ReplayGain Preamp:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+
+                        Slider {
+                            id: rgPreampSlider
+                            Layout.fillWidth: true
+                            from: -6.0
+                            to: 6.0
+                            stepSize: 0.5
+                            value: settingsView.replayGainPreampDb
+                            onMoved: {
+                                settingsView.replayGainPreampDb = value
+                                if (settingsView.hasCtrl) {
+                                    audioController.setReplayGainPreampDb(value)
+                                }
+                            }
+                            onPressedChanged: {
+                                if (!pressed) {
+                                    settingsView.saveSettings()
+                                }
+                            }
+                        }
+
+                        Label {
+                            Layout.preferredWidth: 62
+                            horizontalAlignment: Text.AlignRight
+                            text: (settingsView.replayGainPreampDb > 0 ? "+" : "") + settingsView.replayGainPreampDb.toFixed(1) + " dB"
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                        }
+                    }
+
+                    Label {
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Prevent Clipping:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    Switch {
+                        id: clipGuardSwitch
+                        checked: settingsView.replayGainPreventClipping
+                        text: checked ? qsTr("Peak limiter & anti-clipping active") : qsTr("Off")
+                        onToggled: {
+                            settingsView.replayGainPreventClipping = checked
+                            if (settingsView.hasCtrl) {
+                                audioController.setReplayGainPreventClipping(checked)
+                            }
+                            settingsView.saveSettings()
+                        }
+                        contentItem: Label {
+                            text: clipGuardSwitch.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: clipGuardSwitch.indicator.width + clipGuardSwitch.spacing
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: settingsView.hasCtrl && audioController.eqEnabled && audioController.supportsEqualizer
+                            ? qsTr("10-Band EQ active (preset: %1)").arg(audioController.eqActivePresetId)
+                            : qsTr("Configure 10-band ISO graphic EQ presets and per-device profiles.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Button {
+                        id: openEqBtn
+                        implicitHeight: Theme.touchTargetMin
+                        text: qsTr("Open 10-Band Equalizer")
+                        onClicked: settingsView.openEqualizer()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: openEqBtn.hovered ? Theme.accentHover : Theme.accent
+                        }
+                        contentItem: Label {
+                            text: openEqBtn.text
+                            color: Theme.bgCanvas
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
                 }
             }
