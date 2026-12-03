@@ -44,7 +44,11 @@ ApplicationWindow {
     property string networkConnectionType: "wifi"
     property var pinnedTrackKeys: ({})
     property var pinnedScopes: ({})
+    property var pinnedScopeTracks: ({})
     property var offlineStats: null
+    property var offlineStarting: ({})
+    property var offlinePinRequests: ({})
+    readonly property var offlineScopes: hasBridge ? coreBridge.offlineScopes : ({})
     property string reqOfflineListId: ""
     property string reqNetStateId: ""
     property string reqRadioStartId: ""
@@ -266,22 +270,61 @@ ApplicationWindow {
         coreBridge.callAsyncParams("party.transferHost", { target_peer_id: targetPeerId })
     }
 
+    function offlineScopeKey(scopeType, scopeId, trackKey) {
+        var st = String(scopeType || "").toLowerCase()
+        var sid = String(scopeId || "")
+        if (st === "track" && sid.length === 0) sid = String(trackKey || "")
+        return st.length > 0 ? (st + ":" + sid) : ""
+    }
+
     function pinOffline(scopeType, scopeId, tracks) {
-        if (!hasBridge || !coreBridge.coreConnected) return
-        coreBridge.callAsyncParams("offline.pin", {
+        if (!hasBridge || !coreBridge.coreConnected) return ""
+        var key = offlineScopeKey(scopeType, scopeId)
+        var list = tracks || []
+        var starting = Object.assign({}, root.offlineStarting)
+        starting[key] = { scope_state: "starting", total_tracks: list.length, tracks: [] }
+        root.offlineStarting = starting
+        ToastService.show(qsTr("Download started."), "info", "offline-start:" + key)
+        var requestId = coreBridge.callAsyncParams("offline.pin", {
             scope_type: scopeType,
             scope_id: scopeId,
-            tracks: tracks || []
+            tracks: list
         })
+        var requests = Object.assign({}, root.offlinePinRequests)
+        requests[requestId] = { action: "pin", scopeKey: key }
+        root.offlinePinRequests = requests
+        return requestId
     }
 
     function unpinOffline(scopeType, scopeId, trackKey) {
-        if (!hasBridge || !coreBridge.coreConnected) return
-        var params = { scope_type: scopeType, scope_id: scopeId }
-        if (trackKey && trackKey.length > 0) {
-            params.track_key = trackKey
-        }
-        coreBridge.callAsyncParams("offline.unpin", params)
+        if (!hasBridge || !coreBridge.coreConnected) return ""
+        var params = {}
+        if (scopeType && scopeType.length > 0) params.scope_type = scopeType
+        if (scopeId && scopeId.length > 0) params.scope_id = scopeId
+        if (trackKey && trackKey.length > 0) params.track_key = trackKey
+        var requestId = coreBridge.callAsyncParams("offline.unpin", params)
+        var requests = Object.assign({}, root.offlinePinRequests)
+        requests[requestId] = { action: "unpin", scopeKey: offlineScopeKey(scopeType, scopeId, trackKey) }
+        root.offlinePinRequests = requests
+        return requestId
+    }
+
+    function offlineProgressFor(scopeKey) {
+        if (root.offlineStarting[scopeKey] !== undefined) return root.offlineStarting[scopeKey]
+        if (root.offlineScopes[scopeKey] !== undefined) return root.offlineScopes[scopeKey]
+        return null
+    }
+
+    function cancelOffline(scopeType, scopeId) {
+        if (!hasBridge || !coreBridge.coreConnected) return ""
+        var key = offlineScopeKey(scopeType, scopeId)
+        var requestId = coreBridge.callAsyncParams("offline.cancel", {
+            scope_type: scopeType, scope_id: scopeId
+        })
+        var requests = Object.assign({}, root.offlinePinRequests)
+        requests[requestId] = { action: "cancel", scopeKey: key }
+        root.offlinePinRequests = requests
+        return requestId
     }
 
     function startRadioFromTrack(track) {
@@ -622,6 +665,38 @@ ApplicationWindow {
         target: root.hasBridge ? coreBridge : null
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "offline.pin" || method === "offline.unpin" || method === "offline.cancel") {
+                var req = root.offlinePinRequests[requestId]
+                if (req) {
+                    var requests = Object.assign({}, root.offlinePinRequests)
+                    delete requests[requestId]
+                    root.offlinePinRequests = requests
+                    var starting = Object.assign({}, root.offlineStarting)
+                    if (req.action === "pin") {
+                        delete starting[req.scopeKey]
+                    }
+                    if (!ok) {
+                        starting[req.scopeKey] = {
+                            scope_state: "error", progress_text: "", error_text: error || qsTr("Download failed."),
+                            tracks: []
+                        }
+                        ToastService.show(error || qsTr("Download failed."), "error")
+                    } else if (data && data.canceled) {
+                        ToastService.show(data.message || qsTr("Download canceled."), "info")
+                    } else if (data && data.already_running) {
+                        // no-op
+                    } else if (req.action === "pin") {
+                        ToastService.show(data && data.message ? data.message : qsTr("Download complete."), "success")
+                    } else if (req.action === "unpin") {
+                        ToastService.show(qsTr("Removed offline copy."), "success")
+                    } else if (req.action === "cancel") {
+                        ToastService.show(data && data.message ? data.message : qsTr("Download canceled."), "info")
+                    }
+                    root.offlineStarting = starting
+                    root.refreshOfflineAndNetworkState()
+                }
+                return
+            }
             if (!ok) {
                 if (method.indexOf("party.") === 0 && error && error.length > 0) {
                     root.partyError = error
@@ -682,6 +757,7 @@ ApplicationWindow {
                 }
                 root.pinnedTrackKeys = nextTrackPins
                 root.pinnedScopes = nextScopePins
+                root.pinnedScopeTracks = data && data.pinned_scope_tracks ? data.pinned_scope_tracks : ({})
                 root.offlineStats = data && data.stats ? data.stats : null
             } else if (requestId === root.reqNetStateId && method === "network.state.get") {
                 if (data) {
@@ -708,7 +784,9 @@ ApplicationWindow {
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "library.updated") {
                 root.refreshSharedLibraryState()
-            } else if (eventType === "offline.updated" || eventType === "offline.progress") {
+            } else if (eventType === "offline.progress") {
+                // CoreBridge owns the per-scope progress snapshot; no list refresh per byte event.
+            } else if (eventType === "offline.updated") {
                 root.refreshOfflineAndNetworkState()
             } else if (eventType === "network.state.updated" || eventType === "settings.updated") {
                 root.refreshOfflineAndNetworkState()
@@ -1038,6 +1116,7 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Search"
                             likedKeys: root.likedKeys
+                            pinnedTrackKeys: root.pinnedTrackKeys
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
@@ -1046,6 +1125,8 @@ ApplicationWindow {
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
                             onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
+                            onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
+                            onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                         }
 
                         ArtistView {
@@ -1075,6 +1156,9 @@ ApplicationWindow {
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
                             pinnedScopes: root.pinnedScopes
+                            pinnedScopeTracks: root.pinnedScopeTracks
+                            offlineScopes: root.offlineScopes
+                            offlineStarting: root.offlineStarting
                             partyModeActive: root.partyActive
                             partyIsHost: root.partyIsHost
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
@@ -1086,6 +1170,7 @@ ApplicationWindow {
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                             onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
+                            onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                             onAddToPartyQueueRequested: function(track) { root.partyAddToQueue(track) }
                             onPlayInPartyRequested: function(track) { root.partySetTrack(track) }
@@ -1098,6 +1183,9 @@ ApplicationWindow {
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
                             pinnedScopes: root.pinnedScopes
+                            pinnedScopeTracks: root.pinnedScopeTracks
+                            offlineScopes: root.offlineScopes
+                            offlineStarting: root.offlineStarting
                             offlineStats: root.offlineStats
                             onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
                             onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
@@ -1110,6 +1198,7 @@ ApplicationWindow {
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                             onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
+                            onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                         }
 
@@ -1303,7 +1392,7 @@ ApplicationWindow {
             hostDisplayName: root.partyHostDisplayName
             isPlaying: root.partyState && !!root.partyState.is_playing
             driftMs: root.hasCtrl ? audioController.partyDriftMs : 0
-            resyncing: root.hasCtrl && audioController.resolving
+            resyncing: root.hasCtrl && audioController.partySyncInProgress
             compactLayout: root.compactLayout
             onOpenRoomClicked: root.navigateTo("Party", {})
             onLeaveClicked: root.leaveParty()
@@ -1404,5 +1493,9 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    ToastHost {
+        id: toastHost
     }
 }

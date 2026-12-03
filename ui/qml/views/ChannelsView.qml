@@ -8,6 +8,7 @@ Item {
     id: channelsView
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool daemonOnline: hasBridge && coreBridge.daemonConnected
     readonly property bool narrowLayout: width < 820
 
@@ -1134,24 +1135,42 @@ Item {
                                         radius: Theme.radiusSm
                                         color: trMouse.containsMouse ? Theme.bgHover : Theme.bgSurface
 
+                                        readonly property bool isCurrent: channelsView.hasCtrl
+                                            && audioController.isCurrentTrack(
+                                                trRow.modelData.track_key ? String(trRow.modelData.track_key) : "",
+                                                trRow.modelData.recording_mbid ? String(trRow.modelData.recording_mbid) : "",
+                                                trRow.modelData.artist_name ? String(trRow.modelData.artist_name) : "",
+                                                trRow.modelData.title ? String(trRow.modelData.title) : "")
+
                                         RowLayout {
                                             anchors.fill: parent
                                             anchors.leftMargin: Theme.spaceSm
                                             anchors.rightMargin: Theme.spaceSm
                                             spacing: Theme.spaceSm
 
-                                            Label {
+                                            Item {
                                                 Layout.preferredWidth: 24
-                                                text: String(trRow.modelData.track_number > 0 ? trRow.modelData.track_number : (trRow.index + 1))
-                                                color: Theme.textMuted
-                                                font.pixelSize: Theme.fontXs
+                                                implicitHeight: 18
+                                                Label {
+                                                    anchors.centerIn: parent
+                                                    visible: !trRow.isCurrent
+                                                    text: String(trRow.modelData.track_number > 0 ? trRow.modelData.track_number : (trRow.index + 1))
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: Theme.fontXs
+                                                }
+                                                NowPlayingIndicator {
+                                                    anchors.centerIn: parent
+                                                    visible: trRow.isCurrent
+                                                    active: trRow.isCurrent
+                                                    paused: channelsView.hasCtrl && !audioController.playing
+                                                }
                                             }
 
                                             Label {
                                                 Layout.fillWidth: true
                                                 Layout.minimumWidth: 60
                                                 text: (trRow.modelData.title || qsTr("Untitled")) + (trRow.modelData.artist_name ? " — " + trRow.modelData.artist_name : "")
-                                                color: Theme.textPrimary
+                                                color: trRow.isCurrent ? Theme.accent : Theme.textPrimary
                                                 font.pixelSize: Theme.fontSm
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 1

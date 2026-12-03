@@ -75,19 +75,49 @@ type OfflineStats struct {
 	TotalBytes       int64 `json:"total_bytes"`
 }
 
+// OfflineTrackProgress is one track's state inside an OfflineProgressEvent snapshot.
+type OfflineTrackProgress struct {
+	Index         int    `json:"index"`
+	TrackKey      string `json:"track_key"`
+	Title         string `json:"title"`
+	Phase         string `json:"phase"`
+	Status        string `json:"status"`
+	Percent       int    `json:"percent"`
+	BytesDone     int64  `json:"bytes_done"`
+	TotalBytes    int64  `json:"total_bytes"`
+	ErrorCode     string `json:"error_code,omitempty"`
+	ErrorText     string `json:"error_text,omitempty"`
+	TrackProgress string `json:"track_progress_text,omitempty"`
+}
+
 // OfflineProgressEvent is emitted non-blockingly as "offline.progress" during pinning.
+// It carries a compact snapshot of the whole scope plus the current track fields.
 type OfflineProgressEvent struct {
-	ScopeType       string `json:"scope_type"`
-	ScopeID         string `json:"scope_id"`
-	PinID           string `json:"pin_id"`
-	TrackKey        string `json:"track_key"`
-	Title           string `json:"title"`
-	Status          string `json:"status"`
-	BytesDone       int64  `json:"bytes_done"`
-	TotalBytes      int64  `json:"total_bytes,omitempty"`
-	CompletedTracks int    `json:"completed_tracks"`
-	TotalTracks     int    `json:"total_tracks"`
-	Error           string `json:"error,omitempty"`
+	ScopeKey          string                 `json:"scope_key"`
+	ScopeType         string                 `json:"scope_type"`
+	ScopeID           string                 `json:"scope_id"`
+	ScopeState        string                 `json:"scope_state"`
+	Phase             string                 `json:"phase"`
+	PinID             string                 `json:"pin_id"`
+	TrackKey          string                 `json:"track_key"`
+	Title             string                 `json:"title"`
+	Status            string                 `json:"status"`
+	Percent           int                    `json:"percent"`
+	TrackPercent      int                    `json:"track_percent"`
+	ProgressText      string                 `json:"progress_text,omitempty"`
+	TrackProgressText string                 `json:"track_progress_text,omitempty"`
+	BytesDone         int64                  `json:"bytes_done"`
+	TotalBytes        int64                  `json:"total_bytes,omitempty"`
+	CompletedTracks   int                    `json:"completed_tracks"`
+	FailedTracks      int                    `json:"failed_tracks"`
+	CanceledTracks    int                    `json:"canceled_tracks"`
+	TotalTracks       int                    `json:"total_tracks"`
+	SpeedText         string                 `json:"speed_text,omitempty"`
+	Tracks            []OfflineTrackProgress `json:"tracks,omitempty"`
+	ErrorCode         string                 `json:"error_code,omitempty"`
+	ErrorText         string                 `json:"error_text,omitempty"`
+	Error             string                 `json:"error,omitempty"` // legacy; app replaces with ErrorText
+	UpdatedAtMS       int64                  `json:"updated_at_ms,omitempty"`
 }
 
 // OfflineTrackSpec describes a track to be pinned offline.
@@ -99,6 +129,23 @@ type OfflineTrackSpec struct {
 	AlbumTitle    string `json:"album_title,omitempty"`
 	DurationMS    int64  `json:"duration_ms,omitempty"`
 }
+
+// OfflinePinItem binds a track spec to an optional pre-resolved source (source-menu downloads).
+type OfflinePinItem struct {
+	Spec   OfflineTrackSpec
+	Source *OfflineResolvedSource
+}
+
+var (
+	ErrOfflineAlreadyRunning = errors.New("offline pin already running for scope")
+	ErrOfflineBusy           = errors.New("too many offline pin jobs")
+	ErrOfflineUnpinBusy      = errors.New("offline scope is downloading")
+	ErrOfflineNoSource       = errors.New("offline source unavailable")
+	ErrOfflineUnsafeURL      = errors.New("offline source URL is not local")
+	ErrOfflineTier4Disabled  = errors.New("external offline source unavailable")
+	ErrOfflineDebridFailed   = errors.New("debrid offline source unavailable")
+	ErrOfflineCanceled       = errors.New("offline download canceled")
+)
 
 // OfflineResolvedSource is the Tier 1-3 source returned by OfflineSourceResolver.
 type OfflineResolvedSource struct {
@@ -124,13 +171,17 @@ type OfflineDaemonDownloader interface {
 
 // PinResult summarizes a batch offline pinning request.
 type PinResult struct {
-	ScopeType   string       `json:"scope_type"`
-	ScopeID     string       `json:"scope_id"`
-	PinnedCount int          `json:"pinned_count"`
-	ErrorCount  int          `json:"error_count"`
-	TotalBytes  int64        `json:"total_bytes"`
-	Pins        []OfflinePin `json:"pins"`
-	Stats       OfflineStats `json:"stats"`
+	ScopeType      string       `json:"scope_type"`
+	ScopeID        string       `json:"scope_id"`
+	ScopeKey       string       `json:"scope_key"`
+	PinnedCount    int          `json:"pinned_count"`
+	ErrorCount     int          `json:"error_count"`
+	Canceled       bool         `json:"canceled"`
+	AlreadyRunning bool         `json:"already_running"`
+	TotalBytes     int64        `json:"total_bytes"`
+	Pins           []OfflinePin `json:"pins"`
+	Stats          OfflineStats `json:"stats"`
+	Message        string       `json:"message,omitempty"`
 }
 
 // UnpinResult summarizes an offline unpin operation.
@@ -392,7 +443,7 @@ func (s *OfflinePinStore) IsScopePinned(ctx context.Context, scopeType, scopeID 
 	if err != nil {
 		return summary, fmt.Errorf("aggregate offline scope %s:%s: %w", st, sid, err)
 	}
-	summary.IsPinned = summary.PinnedCount > 0
+	summary.IsPinned = summary.TotalCount > 0 && summary.PinnedCount == summary.TotalCount
 	return summary, nil
 }
 
@@ -400,9 +451,8 @@ func (s *OfflinePinStore) IsScopePinned(ctx context.Context, scopeType, scopeID 
 func (s *OfflinePinStore) PinnedLookupMaps(ctx context.Context) ([]string, []string, error) {
 	ctx = defaultCtx(ctx)
 	rows, err := s.db.SQL().QueryContext(ctx,
-		`SELECT scope_type, scope_id, track_key, recording_mbid
-		 FROM offline_pins
-		 WHERE status = 'pinned' AND local_path != ''`,
+		`SELECT scope_type, scope_id, track_key, recording_mbid, status, local_path
+		 FROM offline_pins`,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("query pinned lookup maps: %w", err)
@@ -410,20 +460,30 @@ func (s *OfflinePinStore) PinnedLookupMaps(ctx context.Context) ([]string, []str
 	defer rows.Close()
 
 	trackSet := make(map[string]struct{})
-	scopeSet := make(map[string]struct{})
+	type scopeCounts struct{ total, pinned int }
+	scopeCountsMap := make(map[string]*scopeCounts)
 	for rows.Next() {
-		var st, sid, tk, mbid string
-		if err := rows.Scan(&st, &sid, &tk, &mbid); err != nil {
+		var st, sid, tk, mbid, status, localPath string
+		if err := rows.Scan(&st, &sid, &tk, &mbid, &status, &localPath); err != nil {
 			return nil, nil, err
 		}
-		if tk != "" {
-			trackSet[tk] = struct{}{}
-		}
-		if mbid != "" {
-			trackSet[mbid] = struct{}{}
-		}
 		if st != "" && sid != "" {
-			scopeSet[st+":"+sid] = struct{}{}
+			key := st + ":" + sid
+			cc := scopeCountsMap[key]
+			if cc == nil {
+				cc = &scopeCounts{}
+				scopeCountsMap[key] = cc
+			}
+			cc.total++
+			if status == OfflineStatusPinned && strings.TrimSpace(localPath) != "" {
+				cc.pinned++
+				if tk != "" {
+					trackSet[tk] = struct{}{}
+				}
+				if mbid != "" {
+					trackSet[mbid] = struct{}{}
+				}
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -436,9 +496,11 @@ func (s *OfflinePinStore) PinnedLookupMaps(ctx context.Context) ([]string, []str
 	}
 	sort.Strings(tracks)
 
-	scopes := make([]string, 0, len(scopeSet))
-	for k := range scopeSet {
-		scopes = append(scopes, k)
+	scopes := make([]string, 0, len(scopeCountsMap))
+	for k, cc := range scopeCountsMap {
+		if cc.total > 0 && cc.pinned == cc.total {
+			scopes = append(scopes, k)
+		}
 	}
 	sort.Strings(scopes)
 	return tracks, scopes, nil
@@ -611,7 +673,9 @@ func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scop
 // and safely unpinning without ever touching user ShareMount source files.
 type OfflinePinManager struct {
 	mu         sync.Mutex
-	busy       atomic.Bool
+	jobMu      sync.Mutex
+	activeJobs map[string]*offlinePinJob
+	busy       atomic.Bool // legacy path only; new PinItems uses activeJobs
 	store      *OfflinePinStore
 	offlineDir string
 	resolver   OfflineSourceResolver
@@ -630,6 +694,7 @@ func NewOfflinePinManager(
 	emit func(eventType string, payload any),
 ) *OfflinePinManager {
 	return &OfflinePinManager{
+		activeJobs: make(map[string]*offlinePinJob),
 		store:      store,
 		offlineDir: filepath.Clean(strings.TrimSpace(offlineDir)),
 		resolver:   resolver,
@@ -638,6 +703,14 @@ func NewOfflinePinManager(
 		emit:       emit,
 		now:        func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithEmitter replaces the progress emitter (used by the app telemetry hub).
+func (m *OfflinePinManager) WithEmitter(fn func(eventType string, payload any)) *OfflinePinManager {
+	if m != nil {
+		m.emit = fn
+	}
+	return m
 }
 
 // WithHTTPClient overrides the HTTP client (useful for tests).
@@ -664,11 +737,13 @@ func (m *OfflinePinManager) Busy() bool {
 	if m == nil {
 		return false
 	}
-	return m.busy.Load()
+	m.jobMu.Lock()
+	defer m.jobMu.Unlock()
+	return len(m.activeJobs) > 0
 }
 
 // PinTracks pins one or more tracks for a scope into OfflineDir, emitting non-blocking offline.progress events.
-func (m *OfflinePinManager) PinTracks(ctx context.Context, scopeType, scopeID string, tracks []OfflineTrackSpec) (PinResult, error) {
+func (m *OfflinePinManager) pinTracksLegacy(ctx context.Context, scopeType, scopeID string, tracks []OfflineTrackSpec) (PinResult, error) {
 	ctx = defaultCtx(ctx)
 	if m == nil || m.store == nil {
 		return PinResult{}, errors.New("offline pin manager is not initialized")
@@ -845,6 +920,12 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 	if m == nil || m.store == nil {
 		return UnpinResult{}, errors.New("offline pin manager is not initialized")
 	}
+	if strings.TrimSpace(scopeType) != "" && m.ScopeActive(scopeType, scopeID) {
+		return UnpinResult{}, ErrOfflineUnpinBusy
+	}
+	if strings.TrimSpace(trackKey) != "" && m.TrackActive(strings.TrimSpace(trackKey)) {
+		return UnpinResult{}, ErrOfflineUnpinBusy
+	}
 	m.busy.Store(true)
 	defer m.busy.Store(false)
 
@@ -888,15 +969,30 @@ func (m *OfflinePinManager) materializeTrack(
 	spec OfflineTrackSpec,
 	completedTracks, totalTracks int,
 ) (localPath string, sizeBytes int64, groupID string, piecesRoot string, err error) {
-	if m.resolver == nil {
-		return "", 0, "", "", errors.New("no offline source resolver configured")
-	}
-	src, err := m.resolver.ResolveOfflineSource(ctx, spec)
-	if err != nil {
-		return "", 0, "", "", fmt.Errorf("resolve source: %w", err)
+	return m.materializeTrackWithSource(ctx, pin, spec, nil, nil, completedTracks, totalTracks)
+}
+
+func (m *OfflinePinManager) materializeTrackWithSource(
+	ctx context.Context,
+	pin OfflinePin,
+	spec OfflineTrackSpec,
+	override *OfflineResolvedSource,
+	onProgress func(done, total int64),
+	completedTracks, totalTracks int,
+) (localPath string, sizeBytes int64, groupID string, piecesRoot string, err error) {
+	src := override
+	if src == nil {
+		if m.resolver == nil {
+			return "", 0, "", "", ErrOfflineNoSource
+		}
+		var resolveErr error
+		src, resolveErr = m.resolver.ResolveOfflineSource(ctx, spec)
+		if resolveErr != nil {
+			return "", 0, "", "", fmt.Errorf("resolve source: %w", resolveErr)
+		}
 	}
 	if src == nil {
-		return "", 0, "", "", errors.New("no Tier 1-3 stream source available for offline download")
+		return "", 0, "", "", ErrOfflineNoSource
 	}
 
 	groupID = src.GroupID
@@ -906,6 +1002,9 @@ func (m *OfflinePinManager) materializeTrack(
 	destPath := filepath.Join(m.offlineDir, offlineSafeFilename(pin.TrackKey)+ext)
 
 	streamURL := strings.TrimSpace(src.StreamURL)
+	if (strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://")) && !IsLoopbackStreamURL(streamURL) {
+		return "", 0, groupID, piecesRoot, ErrOfflineUnsafeURL
+	}
 	if strings.HasPrefix(strings.ToLower(streamURL), "file://") {
 		parsed, pErr := url.Parse(streamURL)
 		if pErr != nil {
@@ -920,7 +1019,7 @@ func (m *OfflinePinManager) materializeTrack(
 	}
 
 	if strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://") {
-		written, dlErr := m.downloadHTTPToFile(ctx, streamURL, destPath, pin, int64(src.SizeBytes), completedTracks, totalTracks)
+		written, dlErr := m.downloadHTTPToFile(ctx, streamURL, destPath, pin, int64(src.SizeBytes), onProgress)
 		if dlErr != nil {
 			return "", 0, groupID, piecesRoot, dlErr
 		}
@@ -968,7 +1067,7 @@ func (m *OfflinePinManager) materializeTrack(
 		return destPath, written, groupID, piecesRoot, nil
 	}
 
-	return "", 0, groupID, piecesRoot, errors.New("resolved source had no downloadable stream_url or daemon content hash")
+	return "", 0, groupID, piecesRoot, ErrOfflineNoSource
 }
 
 func (m *OfflinePinManager) downloadHTTPToFile(
@@ -976,7 +1075,7 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 	rawURL, destPath string,
 	pin OfflinePin,
 	expectedBytes int64,
-	completedTracks, totalTracks int,
+	onProgress func(done, total int64),
 ) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -1025,18 +1124,9 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 			}
 			if time.Since(lastEmit) >= 250*time.Millisecond {
 				lastEmit = time.Now()
-				m.emitProgress(OfflineProgressEvent{
-					ScopeType:       pin.ScopeType,
-					ScopeID:         pin.ScopeID,
-					PinID:           pin.PinID,
-					TrackKey:        pin.TrackKey,
-					Title:           pin.Title,
-					Status:          OfflineStatusDownloading,
-					BytesDone:       written,
-					TotalBytes:      totalBytes,
-					CompletedTracks: completedTracks,
-					TotalTracks:     totalTracks,
-				})
+				if onProgress != nil {
+					onProgress(written, totalBytes)
+				}
 			}
 		}
 		if readErr == io.EOF {

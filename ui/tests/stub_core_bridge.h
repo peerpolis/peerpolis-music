@@ -26,6 +26,8 @@ class StubCoreBridge : public QObject {
     Q_PROPERTY(bool daemonConnected READ daemonConnected NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap daemonCapabilities READ daemonCapabilities NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap daemonCapabilityMessages READ daemonCapabilityMessages NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QVariantMap transferTelemetry MEMBER transferTelemetry NOTIFY transferTelemetryChanged)
+    Q_PROPERTY(QVariantMap offlineScopes MEMBER offlineScopes NOTIFY offlineScopesChanged)
     Q_PROPERTY(QString coreVersion MEMBER coreVersion NOTIFY coreVersionChanged)
     Q_PROPERTY(QString goVersion MEMBER goVersion NOTIFY goVersionChanged)
     Q_PROPERTY(QString lastPingStatus MEMBER lastPingStatus NOTIFY lastPingStatusChanged)
@@ -140,6 +142,19 @@ public:
     }
 
     void emitPrefetchUpdated(const QString& payloadJson) { emit prefetchUpdated(payloadJson); }
+    void setTransferTelemetry(const QVariantMap& snapshot) {
+        transferTelemetry = snapshot;
+        emit transferTelemetryChanged();
+        emit transfersUpdated(snapshot);
+    }
+    void setOfflineScope(const QString& key, const QVariantMap& scope) {
+        offlineScopes.insert(key, scope);
+        emit offlineScopesChanged();
+    }
+    void clearOfflineScopes() {
+        offlineScopes.clear();
+        emit offlineScopesChanged();
+    }
 
     QString lastRequestIdFor(const QString& method) const {
         for (auto it = m_calls.crbegin(); it != m_calls.crend(); ++it) {
@@ -173,6 +188,9 @@ signals:
     void callCompleted(const QString& requestId, const QString& method, bool ok, const QVariantMap& data, const QString& error);
     void coreEvent(const QString& eventType, const QString& payloadJson);
     void prefetchUpdated(const QString& payloadJson);
+    void transfersUpdated(const QVariantMap& snapshot);
+    void transferTelemetryChanged();
+    void offlineScopesChanged();
     void requestRecorded(const QString& requestId, const QString& method);
     void coreConnectedChanged();
     void daemonStatusChanged();
@@ -195,6 +213,8 @@ public:
     bool debugMode = false;
     QString debugLogFilePath;
     qint64 debugLogFileSizeBytes = 0;
+    QVariantMap transferTelemetry;
+    QVariantMap offlineScopes;
 
 private:
     static QStringList featureNames() {
@@ -244,6 +264,32 @@ class StubAudioController : public QObject {
     Q_PROPERTY(int streamTier MEMBER streamTier NOTIFY propertyChanged)
     Q_PROPERTY(QString streamVisibility MEMBER streamVisibility NOTIFY propertyChanged)
     Q_PROPERTY(bool supportsEqualizer MEMBER supportsEqualizer NOTIFY propertyChanged)
+    Q_PROPERTY(bool isBuffering MEMBER isBuffering NOTIFY propertyChanged)
+    Q_PROPERTY(int bufferPercent MEMBER bufferPercent NOTIFY propertyChanged)
+    Q_PROPERTY(QString bufferStatusText MEMBER bufferStatusText NOTIFY propertyChanged)
+    Q_PROPERTY(QString downloadSpeedText MEMBER downloadSpeedText NOTIFY propertyChanged)
+    Q_PROPERTY(int activeDownloadsCount MEMBER activeDownloadsCount NOTIFY propertyChanged)
+    Q_PROPERTY(QString currentTrackKey MEMBER currentTrackKey NOTIFY propertyChanged)
+    Q_PROPERTY(bool playing MEMBER playing NOTIFY propertyChanged)
+    Q_PROPERTY(bool hasCurrentTrack MEMBER hasCurrentTrack NOTIFY propertyChanged)
+    Q_PROPERTY(bool resolving MEMBER resolving NOTIFY propertyChanged)
+    Q_PROPERTY(QString errorString MEMBER errorString NOTIFY propertyChanged)
+    Q_PROPERTY(qint64 positionMs MEMBER positionMs NOTIFY propertyChanged)
+    Q_PROPERTY(qint64 durationMs MEMBER durationMs NOTIFY propertyChanged)
+    Q_PROPERTY(qreal volume MEMBER volume NOTIFY propertyChanged)
+    Q_PROPERTY(bool muted MEMBER muted NOTIFY propertyChanged)
+    Q_PROPERTY(bool shuffle MEMBER shuffle NOTIFY propertyChanged)
+    Q_PROPERTY(QString repeatMode MEMBER repeatMode NOTIFY propertyChanged)
+    Q_PROPERTY(bool canGoNext MEMBER canGoNext NOTIFY propertyChanged)
+    Q_PROPERTY(bool canGoPrevious MEMBER canGoPrevious NOTIFY propertyChanged)
+    Q_PROPERTY(bool radioActive MEMBER radioActive NOTIFY propertyChanged)
+    Q_PROPERTY(QString radioSeedLabel MEMBER radioSeedLabel NOTIFY propertyChanged)
+    Q_PROPERTY(bool partyModeActive MEMBER partyModeActive NOTIFY propertyChanged)
+    Q_PROPERTY(bool partyIsHost MEMBER partyIsHost NOTIFY propertyChanged)
+    Q_PROPERTY(qint64 partyDriftMs MEMBER partyDriftMs NOTIFY propertyChanged)
+    Q_PROPERTY(QString replayGainMode MEMBER replayGainMode NOTIFY propertyChanged)
+    Q_PROPERTY(bool replayGainApplied MEMBER replayGainApplied NOTIFY propertyChanged)
+    Q_PROPERTY(double activeReplayGainDb MEMBER activeReplayGainDb NOTIFY propertyChanged)
 
 signals:
     void propertyChanged();
@@ -258,6 +304,31 @@ public:
         ++selectCandidateCalls;
         selectedCandidate = candidate.toMap();
     }
+    Q_INVOKABLE bool isCurrentTrack(const QString& trackKey, const QString& recordingMbid,
+                                    const QString& artistName, const QString& title) const {
+        if (currentTrack.isEmpty()) return false;
+        const QString curKey = currentTrack.value(QStringLiteral("track_key")).toString();
+        if (!trackKey.isEmpty() && curKey == trackKey) return true;
+        const QString curMbid = currentTrack.value(QStringLiteral("recording_mbid")).toString();
+        if (!recordingMbid.isEmpty() && curMbid == recordingMbid) return true;
+        return !artistName.isEmpty() && !title.isEmpty()
+            && currentTrack.value(QStringLiteral("artist_name")).toString().compare(artistName, Qt::CaseInsensitive) == 0
+            && currentTrack.value(QStringLiteral("title")).toString().compare(title, Qt::CaseInsensitive) == 0;
+    }
+    Q_INVOKABLE void playNextList(const QVariantList&) {}
+    Q_INVOKABLE void addToQueueList(const QVariantList&) {}
+    Q_INVOKABLE void moveQueueItemToTop(int) {}
+    Q_INVOKABLE void playQueueItem(int) {}
+    Q_INVOKABLE void togglePlayPause() {}
+    Q_INVOKABLE void next() {}
+    Q_INVOKABLE void previous() {}
+    Q_INVOKABLE void seekToMs(qint64) {}
+    Q_INVOKABLE void setVolume(qreal) {}
+    Q_INVOKABLE void setMuted(bool) {}
+    Q_INVOKABLE void toggleMute() {}
+    Q_INVOKABLE void toggleShuffle() {}
+    Q_INVOKABLE void cycleRepeatMode() {}
+    Q_INVOKABLE void stopRadio() {}
     Q_INVOKABLE void selectAudioDevice(const QString&) {}
     Q_INVOKABLE void setAudioBackendPreference(const QString&) {}
     Q_INVOKABLE void setCrossfadeSec(double) {}
@@ -292,6 +363,32 @@ public:
     int streamTier = 0;
     QString streamVisibility;
     bool supportsEqualizer = false;
+    bool isBuffering = false;
+    int bufferPercent = 100;
+    QString bufferStatusText;
+    QString downloadSpeedText;
+    int activeDownloadsCount = 0;
+    QString currentTrackKey;
+    bool playing = false;
+    bool hasCurrentTrack = false;
+    bool resolving = false;
+    QString errorString;
+    qint64 positionMs = 0;
+    qint64 durationMs = 0;
+    qreal volume = 0.8;
+    bool muted = false;
+    bool shuffle = false;
+    QString repeatMode = QStringLiteral("off");
+    bool canGoNext = false;
+    bool canGoPrevious = false;
+    bool radioActive = false;
+    QString radioSeedLabel;
+    bool partyModeActive = false;
+    bool partyIsHost = false;
+    qint64 partyDriftMs = 0;
+    QString replayGainMode = QStringLiteral("off");
+    bool replayGainApplied = false;
+    double activeReplayGainDb = 0.0;
 
     int resolveCalls = 0;
     int searchExternalCalls = 0;

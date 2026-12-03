@@ -107,6 +107,8 @@ public:
     void setMuted(bool muted) override {
         lastMuted = muted;
     }
+    void emitBufferingForTest(bool buffering) { emit bufferingChanged(buffering); }
+    void emitBufferProgressForTest(qreal fraction) { emit bufferProgressChanged(fraction); }
     void setAudioDevice(const QAudioDevice& /*device*/, const QString& encodedDeviceId) override {
         lastDeviceId = encodedDeviceId;
     }
@@ -200,6 +202,8 @@ private slots:
     void scrobbleThresholdSingleFireAndScrubProtection();
     void radioModeQueueRefillThreshold();
     void partyDriftToleranceAndFeedbackLoopGuard();
+    void m12TelemetryPropertiesAndMatching();
+    void m12NowPlayingIdentityAndQueueListOps();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -1148,6 +1152,70 @@ void TestAudioController::partyDriftToleranceAndFeedbackLoopGuard() {
     QCOMPARE(ctrl.partyIsHost(), false);
     QCOMPARE(ctrl.partyDriftMs(), 0LL);
     QVERIFY(driftSpy.count() >= 1);
+}
+
+void TestAudioController::m12TelemetryPropertiesAndMatching()
+{
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    ctrl.playTrackList(QVariantList{makeTrack(QStringLiteral("t1"), QStringLiteral("Track 1"), QStringLiteral("Artist A"))}, 0, false);
+    QVERIFY(ctrl.hasCurrentTrack());
+    QCOMPARE(ctrl.isBuffering(), false);
+    QCOMPARE(ctrl.bufferPercent(), 100);
+
+    mock->emitBufferingForTest(true);
+    mock->emitBufferProgressForTest(0.42);
+    QVERIFY(ctrl.isBuffering());
+    QCOMPARE(ctrl.bufferPercent(), 42);
+    QCOMPARE(ctrl.bufferStatusText(), QStringLiteral("Buffering…"));
+
+    QVariantMap row;
+    row.insert(QStringLiteral("kind"), QStringLiteral("stream"));
+    row.insert(QStringLiteral("origin"), QStringLiteral("stream"));
+    row.insert(QStringLiteral("transfer_id"), QStringLiteral("tr-1"));
+    row.insert(QStringLiteral("pieces_root"), QString());
+    row.insert(QStringLiteral("info_hash"), QString());
+    row.insert(QStringLiteral("file_index"), -1);
+    row.insert(QStringLiteral("progress_percent"), 64);
+    row.insert(QStringLiteral("buffer_detail_text"), QStringLiteral("Buffering 64% • 2.4 MiB/s"));
+    row.insert(QStringLiteral("speed_text"), QStringLiteral("2.4 MiB/s"));
+    QVariantMap snap;
+    snap.insert(QStringLiteral("active_downloads_count"), 2);
+    snap.insert(QStringLiteral("rows"), QVariantList{row});
+    ctrl.applyTransferTelemetry(snap);
+    QCOMPARE(ctrl.activeDownloadsCount(), 2);
+    QCOMPARE(ctrl.bufferPercent(), 42); // row does not match empty stream identity
+
+    ctrl.clearPartyMode();
+}
+
+void TestAudioController::m12NowPlayingIdentityAndQueueListOps()
+{
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    QVariantMap current = makeTrack(QStringLiteral("mbid-1"), QStringLiteral("One More Time"), QStringLiteral("Daft Punk"));
+    ctrl.playTrack(current);
+    QCOMPARE(ctrl.currentTrackKey(), QStringLiteral("mbid-1"));
+    QVERIFY(ctrl.isCurrentTrack(QStringLiteral("mbid-1"), QStringLiteral("mbid-1"), QString(), QString()));
+    QVERIFY(ctrl.isCurrentTrack(QString(), QStringLiteral("mbid-1"), QString(), QString()));
+    QVERIFY(ctrl.isCurrentTrack(QString(), QString(), QStringLiteral("daft punk"), QStringLiteral("one more time")));
+    QVERIFY(!ctrl.isCurrentTrack(QStringLiteral("other"), QStringLiteral("other"), QString(), QString()));
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("q1"), QStringLiteral("Q1"), QStringLiteral("A")));
+    tracks.append(makeTrack(QStringLiteral("q2"), QStringLiteral("Q2"), QStringLiteral("A")));
+    ctrl.playNextList(tracks);
+    QCOMPARE(ctrl.manualQueueCount(), 2);
+    QCOMPARE(ctrl.manualQueueModel()->get(0).value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("q1"));
+    QCOMPARE(ctrl.manualQueueModel()->get(1).value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("q2"));
+    ctrl.addToQueueList(QVariantList{makeTrack(QStringLiteral("q3"), QStringLiteral("Q3"), QStringLiteral("A"))});
+    QCOMPARE(ctrl.manualQueueCount(), 3);
+    ctrl.moveQueueItemToTop(2);
+    QCOMPARE(ctrl.manualQueueModel()->get(0).value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("q3"));
+    ctrl.playQueueItem(0);
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("q3"));
+    QCOMPARE(ctrl.manualQueueCount(), 2);
 }
 
 QTEST_MAIN(TestAudioController)

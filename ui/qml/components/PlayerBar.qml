@@ -44,6 +44,8 @@ Rectangle {
         return "track:" + a + "|" + t
     }
     readonly property bool currentTrackLiked: currentTrackKey.length > 0 && likedKeys && likedKeys[currentTrackKey] === true
+    readonly property int transferCount: hasCtrl ? audioController.activeDownloadsCount : 0
+    readonly property string bufferText: hasCtrl && audioController.isBuffering ? audioController.bufferStatusText : ""
     readonly property url coverUrl: {
         if (!hasTrack || !hasBridge) return ""
         var p = currentTrack.cover_path ? currentTrack.cover_path : ""
@@ -205,13 +207,13 @@ Rectangle {
                     anchors.centerIn: parent
                     implicitWidth: 20
                     implicitHeight: 20
-                    visible: playerBar.hasCtrl && (audioController.resolving || audioController.buffering)
+                    visible: playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering)
                     running: visible
                 }
 
                 Label {
                     anchors.centerIn: parent
-                    visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.buffering))
+                    visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering))
                     text: (playerBar.hasCtrl && audioController.playing) ? "||" : "▶"
                     color: miniPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted
                     font.pixelSize: Theme.fontSm
@@ -450,13 +452,13 @@ Rectangle {
                             anchors.centerIn: parent
                             implicitWidth: 20
                             implicitHeight: 20
-                            visible: playerBar.hasCtrl && (audioController.resolving || audioController.buffering)
+                            visible: playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering)
                             running: visible
                         }
 
                         Label {
                             anchors.centerIn: parent
-                            visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.buffering))
+                            visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering))
                             text: (playerBar.hasCtrl && audioController.playing) ? "||" : "▶"
                             color: playPauseBtn.enabled ? Theme.bgCanvas : Theme.textMuted
                             font.pixelSize: Theme.fontSm
@@ -558,6 +560,19 @@ Rectangle {
                     color: Theme.textSecondary
                     font.pixelSize: 11
                 }
+            }
+
+            Label {
+                objectName: "bufferStatusLabel"
+                Layout.fillWidth: true
+                Layout.maximumWidth: 540
+                Layout.alignment: Qt.AlignHCenter
+                visible: playerBar.hasCtrl && audioController.isBuffering
+                text: playerBar.hasCtrl ? audioController.bufferStatusText : ""
+                color: Theme.statusWarning
+                font.pixelSize: 10
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
             }
         }
 
@@ -702,6 +717,33 @@ Rectangle {
                 visibilityMode: playerBar.hasCtrl ? audioController.streamVisibility : ""
                 seeders: playerBar.hasCtrl ? audioController.streamSeeders : -1
                 compact: true
+            }
+
+            ToolButton {
+                id: transfersBtn
+                objectName: "transfersButton"
+                implicitWidth: 34
+                implicitHeight: 28
+                text: playerBar.transferCount > 0 ? ("⇅ " + playerBar.transferCount) : "⇅"
+                onClicked: {
+                    if (playerBar.hasBridge) {
+                        transfersPopover.snapshot = coreBridge.transferTelemetry
+                        transfersPopover.open()
+                    }
+                }
+                HoverToolTip { text: qsTr("Downloads & Transfers") }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: transfersBtn.hovered ? Theme.bgElevated : "transparent"
+                }
+                contentItem: Label {
+                    text: transfersBtn.text
+                    color: playerBar.transferCount > 0 ? Theme.accent : Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
 
             ToolButton {
@@ -850,6 +892,23 @@ Rectangle {
                     value: playerBar.hasCtrl ? audioController.volume : 0.8
                 }
             }
+        }
+    }
+
+    TransferStatusPopover {
+        id: transfersPopover
+        parent: playerBar
+        snapshot: playerBar.hasBridge ? coreBridge.transferTelemetry : ({})
+        onCancelOfflineRequested: function(scopeKey) {
+            if (!playerBar.hasBridge) return
+            var parts = scopeKey.split(":")
+            var st = parts.length > 0 ? parts[0] : ""
+            var sid = parts.length > 1 ? parts.slice(1).join(":") : ""
+            coreBridge.callAsyncParams("offline.cancel", { scope_type: st, scope_id: sid })
+        }
+        onCancelAlbumCacheRequested: function(albumKey) {
+            if (!playerBar.hasBridge) return
+            coreBridge.callAsyncParams("cache.album.cancel", { album_key: albumKey })
         }
     }
 }

@@ -151,6 +151,10 @@ void AudioController::bindBackendSignals() {
     connect(m_backend.get(), &AudioBackend::bufferingChanged, this, [this](bool isBuf) {
         setBuffering(isBuf);
     });
+    connect(m_backend.get(), &AudioBackend::bufferProgressChanged, this, [this](qreal fraction) {
+        m_mediaBufferProgress = fraction;
+        emit bufferingChanged();
+    });
 
     connect(m_backend.get(), &AudioBackend::positionChanged, this, [this](qint64 pos) {
         if (m_positionMs != pos) {
@@ -216,6 +220,7 @@ void AudioController::attachCoreBridge(CoreBridge* bridge) {
     if (m_coreBridge != nullptr) {
         connect(m_coreBridge, &CoreBridge::callCompleted, this, &AudioController::onCoreCallCompleted);
         connect(m_coreBridge, &CoreBridge::coreEvent, this, &AudioController::onCoreEvent);
+        connect(m_coreBridge, &CoreBridge::transfersUpdated, this, &AudioController::applyTransferTelemetry);
         connect(m_coreBridge, &CoreBridge::prefetchUpdated, this, [this](const QString& payloadJson) {
             const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
             if (doc.isObject()) {
@@ -238,6 +243,7 @@ void AudioController::syncFromCore() {
         return;
     }
     m_pendingSettingsReqId = m_coreBridge->callAsyncParams(QStringLiteral("settings.get"));
+    m_coreBridge->callAsyncParams(QStringLiteral("transfers.summary"), {});
     resolveEqForCurrentDevice();
 }
 
@@ -861,6 +867,11 @@ bool AudioController::syncToPartyState(bool isPlaying, qint64 targetPosMs, qint6
     if (driftMs >= safeTolerance) {
         seekToMsInternal(clampedTarget);
         didSeek = true;
+        m_partyBufferingClock.restart();
+        m_partyBufferingSuppressUntilMs = m_partyBufferingGuardMs;
+        QTimer::singleShot(m_partyBufferingGuardMs, this, [this]() {
+            emit bufferingChanged();
+        });
         emit partySyncAdjusted(driftMs, clampedTarget);
     }
 
@@ -998,6 +1009,60 @@ void AudioController::addToQueue(const QVariantMap& track) {
     m_manualQueue.append(sanitizeTrackMap(track));
     invalidatePreload();
     syncQueueModels();
+}
+
+void AudioController::playNextList(const QVariantList& tracks) {
+    bool changed = false;
+    for (int i = tracks.size() - 1; i >= 0; --i) {
+        const QVariantMap track = sanitizeTrackMap(tracks.at(i).toMap());
+        if (track.isEmpty()) {
+            continue;
+        }
+        m_manualQueue.prepend(track);
+        changed = true;
+    }
+    if (changed) {
+        invalidatePreload();
+        syncQueueModels();
+    }
+}
+
+void AudioController::addToQueueList(const QVariantList& tracks) {
+    bool changed = false;
+    for (const QVariant& v : tracks) {
+        const QVariantMap track = sanitizeTrackMap(v.toMap());
+        if (track.isEmpty()) {
+            continue;
+        }
+        m_manualQueue.append(track);
+        changed = true;
+    }
+    if (changed) {
+        invalidatePreload();
+        syncQueueModels();
+    }
+}
+
+void AudioController::moveQueueItemToTop(int index) {
+    if (index <= 0 || index >= m_manualQueue.size()) {
+        return;
+    }
+    m_manualQueue.move(index, 0);
+    invalidatePreload();
+    syncQueueModels();
+}
+
+void AudioController::playQueueItem(int index) {
+    if (index < 0 || index >= m_manualQueue.size()) {
+        return;
+    }
+    const QVariantMap track = m_manualQueue.takeAt(index);
+    invalidatePreload();
+    syncQueueModels();
+    if (hasCurrentTrack()) {
+        m_history.append(m_currentTrack);
+    }
+    activateTrack(track);
 }
 
 void AudioController::removeFromQueue(int index) {
@@ -1195,6 +1260,11 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
         m_streamInfoHash = m_streamInfoHashV2;
     }
     m_streamPiecesRoot = candidate.value(QStringLiteral("pieces_root")).toString();
+    m_streamFileIndex = candidate.value(QStringLiteral("file_index"), -1).toInt();
+    m_matchedTransferId.clear();
+    m_transferBufferPercent = -1;
+    m_transferBufferText.clear();
+    m_downloadSpeedText.clear();
     m_streamVisibility = candidate.value(QStringLiteral("visibility")).toString();
     m_streamGroupName = candidate.value(QStringLiteral("group_name")).toString();
     m_streamCodec = candidate.value(QStringLiteral("codec")).toString();
@@ -1504,6 +1574,11 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamInfoHash.clear();
     m_streamInfoHashV2.clear();
     m_streamPiecesRoot.clear();
+    m_streamFileIndex = -1;
+    m_transferBufferPercent = -1;
+    m_transferBufferText.clear();
+    m_downloadSpeedText.clear();
+    m_matchedTransferId.clear();
     m_streamVisibility.clear();
     m_streamGroupName.clear();
     m_streamCodec.clear();
@@ -2449,6 +2524,131 @@ void AudioController::setBuffering(bool buffering) {
     }
     m_buffering = buffering;
     emit bufferingChanged();
+}
+
+bool AudioController::isBuffering() const {
+    const QString scheme = m_currentStreamUrl.scheme().toLower();
+    if (scheme == QStringLiteral("file") || m_currentStreamUrl.isLocalFile()) {
+        return false;
+    }
+    if (m_partySyncInProgress) {
+        return false;
+    }
+    if (m_partyBufferingSuppressUntilMs > 0 && m_partyBufferingClock.isValid() &&
+        m_partyBufferingClock.elapsed() < m_partyBufferingSuppressUntilMs) {
+        return false;
+    }
+    return m_buffering;
+}
+
+int AudioController::bufferPercent() const {
+    const QString scheme = m_currentStreamUrl.scheme().toLower();
+    if (scheme == QStringLiteral("file") || m_currentStreamUrl.isLocalFile()) {
+        return 100;
+    }
+    if (m_transferBufferPercent >= 0) {
+        return std::clamp(m_transferBufferPercent, 0, 100);
+    }
+    if (m_mediaBufferProgress >= 0.0) {
+        return std::clamp(static_cast<int>(std::lround(m_mediaBufferProgress * 100.0)), 0, 100);
+    }
+    if (isBuffering()) {
+        return -1;
+    }
+    return 100;
+}
+
+QString AudioController::bufferStatusText() const {
+    if (!isBuffering()) {
+        return QString();
+    }
+    if (!m_transferBufferText.isEmpty()) {
+        return m_transferBufferText;
+    }
+    return QStringLiteral("Buffering…");
+}
+
+QString AudioController::currentTrackKey() const {
+    if (m_currentTrack.isEmpty()) {
+        return QString();
+    }
+    const QString key = m_currentTrack.value(QStringLiteral("track_key")).toString().trimmed();
+    if (!key.isEmpty()) {
+        return key;
+    }
+    const QString mbid = m_currentTrack.value(QStringLiteral("recording_mbid")).toString().trimmed();
+    if (!mbid.isEmpty()) {
+        return mbid;
+    }
+    const QString artist = m_currentTrack.value(QStringLiteral("artist_name")).toString().trimmed().toCaseFolded();
+    const QString title = m_currentTrack.value(QStringLiteral("title")).toString().trimmed().toCaseFolded();
+    if (artist.isEmpty() && title.isEmpty()) {
+        return QString();
+    }
+    return QStringLiteral("track:") + artist + QStringLiteral("|") + title;
+}
+
+bool AudioController::isCurrentTrack(const QString& trackKey, const QString& recordingMbid,
+                                     const QString& artistName, const QString& title) const {
+    if (m_currentTrack.isEmpty()) {
+        return false;
+    }
+    const QString currentKey = m_currentTrack.value(QStringLiteral("track_key")).toString().trimmed();
+    if (!trackKey.trimmed().isEmpty() && !currentKey.isEmpty() && trackKey.trimmed() == currentKey) {
+        return true;
+    }
+    const QString currentMbid = m_currentTrack.value(QStringLiteral("recording_mbid")).toString().trimmed();
+    if (!recordingMbid.trimmed().isEmpty() && !currentMbid.isEmpty() && recordingMbid.trimmed() == currentMbid) {
+        return true;
+    }
+    const QString rowArtist = artistName.trimmed().toCaseFolded();
+    const QString rowTitle = title.trimmed().toCaseFolded();
+    const QString curArtist = m_currentTrack.value(QStringLiteral("artist_name")).toString().trimmed().toCaseFolded();
+    const QString curTitle = m_currentTrack.value(QStringLiteral("title")).toString().trimmed().toCaseFolded();
+    return !rowArtist.isEmpty() && !rowTitle.isEmpty() && rowArtist == curArtist && rowTitle == curTitle;
+}
+
+void AudioController::applyTransferTelemetry(const QVariantMap& snapshot) {
+    const QString previousSpeed = m_downloadSpeedText;
+    const QString previousBuffer = m_transferBufferText;
+    const int previousPercent = m_transferBufferPercent;
+    const int previousCount = m_activeDownloadsCount;
+
+    m_transferBufferPercent = -1;
+    m_transferBufferText.clear();
+    m_downloadSpeedText.clear();
+    m_matchedTransferId.clear();
+    m_activeDownloadsCount = snapshot.value(QStringLiteral("active_downloads_count")).toInt();
+
+    const QVariantList rows = snapshot.value(QStringLiteral("rows")).toList();
+    for (const QVariant& v : rows) {
+        const QVariantMap row = v.toMap();
+        if (row.value(QStringLiteral("kind")).toString() != QStringLiteral("stream") &&
+            row.value(QStringLiteral("kind")).toString() != QStringLiteral("prefetch")) {
+            continue;
+        }
+        const QString pieces = row.value(QStringLiteral("pieces_root")).toString().trimmed();
+        const QString hash = row.value(QStringLiteral("info_hash")).toString().trimmed();
+        const int fileIndex = row.value(QStringLiteral("file_index")).toInt();
+        const bool exactPieces = !pieces.isEmpty() && !m_streamPiecesRoot.isEmpty() && pieces.compare(m_streamPiecesRoot, Qt::CaseInsensitive) == 0;
+        const bool exactHash = !hash.isEmpty() && !m_streamInfoHash.isEmpty() && hash.compare(m_streamInfoHash, Qt::CaseInsensitive) == 0;
+        const bool hashFile = exactHash && fileIndex >= 0 && m_streamFileIndex >= 0 && fileIndex == m_streamFileIndex &&
+                              row.value(QStringLiteral("origin")).toString() != QStringLiteral("prefetch");
+        if (!exactPieces && !hashFile) {
+            continue;
+        }
+        m_matchedTransferId = row.value(QStringLiteral("transfer_id")).toString();
+        m_transferBufferPercent = row.value(QStringLiteral("progress_percent")).toInt();
+        m_transferBufferText = row.value(QStringLiteral("buffer_detail_text")).toString();
+        m_downloadSpeedText = row.value(QStringLiteral("speed_text")).toString();
+        break;
+    }
+
+    if (previousSpeed != m_downloadSpeedText || previousBuffer != m_transferBufferText ||
+        previousPercent != m_transferBufferPercent || previousCount != m_activeDownloadsCount) {
+        emit transferTelemetryChanged();
+        emit bufferingChanged();
+    }
 }
 
 void AudioController::setOpeningCandidate(bool opening) {

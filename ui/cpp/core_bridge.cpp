@@ -363,6 +363,10 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
             setLastPingStatus(QStringLiteral("PONG • %1 • uptime %2 ms").arg(version).arg(uptimeMs));
         } else if (method == QStringLiteral("daemon.status") || method == QStringLiteral("daemon.reconnect")) {
             applyDaemonStatusObject(data);
+        } else if (method == QStringLiteral("transfers.summary")) {
+            m_transferTelemetry = data.toVariantMap();
+            emit transferTelemetryChanged();
+            emit transfersUpdated(m_transferTelemetry);
         } else if (method == QStringLiteral("debug.status") || method == QStringLiteral("debug.setEnabled") || method == QStringLiteral("debug.clear")) {
             applyDebugStatusObject(data);
         }
@@ -373,8 +377,60 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
 }
 
 void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloadJson) {
-    if (eventType != QStringLiteral("debug.updated")) {
+    if (eventType != QStringLiteral("debug.updated") &&
+        eventType != QStringLiteral("transfers.updated") &&
+        eventType != QStringLiteral("offline.progress")) {
         setLastEventSummary(QStringLiteral("%1 • %2").arg(eventType, payloadJson));
+    }
+    if (eventType == QStringLiteral("transfers.updated")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        if (doc.isObject()) {
+            const QVariantMap snapshot = doc.object().toVariantMap();
+            m_transferTelemetry = snapshot;
+            emit transferTelemetryChanged();
+            emit transfersUpdated(snapshot);
+        }
+    } else if (eventType == QStringLiteral("offline.progress")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        if (doc.isObject()) {
+            QVariantMap scope = doc.object().toVariantMap();
+            const QString key = scope.value(QStringLiteral("scope_key")).toString();
+            if (!key.isEmpty()) {
+                const int maxScopes = 32;
+                if (m_offlineScopes.size() >= maxScopes && !m_offlineScopes.contains(key)) {
+                    for (auto it = m_offlineScopes.begin(); it != m_offlineScopes.end(); ++it) {
+                        const QVariantMap existing = it.value().toMap();
+                        const QString state = existing.value(QStringLiteral("scope_state")).toString();
+                        if (state == QStringLiteral("done") || state == QStringLiteral("error") || state == QStringLiteral("canceled")) {
+                            m_offlineScopes.erase(it);
+                            break;
+                        }
+                    }
+                }
+                m_offlineScopes.insert(key, scope);
+                emit offlineScopesChanged();
+            }
+        }
+    } else if (eventType == QStringLiteral("offline.updated")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        if (doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            const QString key = obj.value(QStringLiteral("scope_key")).toString();
+            if (!key.isEmpty() && obj.value(QStringLiteral("action")).toString() == QStringLiteral("unpin")) {
+                if (m_offlineScopes.contains(key)) {
+                    m_offlineScopes.remove(key);
+                    emit offlineScopesChanged();
+                }
+            } else if (!key.isEmpty() && m_offlineScopes.contains(key)) {
+                QVariantMap scope = m_offlineScopes.value(key).toMap();
+                const QString message = obj.value(QStringLiteral("message")).toString();
+                if (!message.isEmpty()) {
+                    scope.insert(QStringLiteral("message"), message);
+                }
+                m_offlineScopes.insert(key, scope);
+                emit offlineScopesChanged();
+            }
+        }
     }
     if (eventType == QStringLiteral("daemon.status")) {
         const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
@@ -507,6 +563,17 @@ void CoreBridge::setCoreConnected(bool connected) {
         return;
     }
     m_coreConnected = connected;
+    if (!connected) {
+        if (!m_transferTelemetry.isEmpty()) {
+            m_transferTelemetry.clear();
+            emit transferTelemetryChanged();
+            emit transfersUpdated(m_transferTelemetry);
+        }
+        if (!m_offlineScopes.isEmpty()) {
+            m_offlineScopes.clear();
+            emit offlineScopesChanged();
+        }
+    }
     emit coreConnectedChanged();
 }
 

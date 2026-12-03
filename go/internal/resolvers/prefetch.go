@@ -87,6 +87,14 @@ func NewPrefetchManager(resolver *StreamResolver, emit func(string, any)) *Prefe
 	}
 }
 
+// WithEmitter replaces the push-event emitter.
+func (m *PrefetchManager) WithEmitter(fn func(string, any)) *PrefetchManager {
+	if m != nil {
+		m.emit = fn
+	}
+	return m
+}
+
 // SetPreferences updates the live gates.
 func (m *PrefetchManager) SetPreferences(p PrefetchPreferences) {
 	if m == nil {

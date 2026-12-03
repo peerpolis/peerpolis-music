@@ -24,6 +24,12 @@ class AudioController : public QObject {
 
     Q_PROPERTY(bool playing READ playing NOTIFY playbackStateChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY bufferingChanged)
+    Q_PROPERTY(bool isBuffering READ isBuffering NOTIFY bufferingChanged)
+    Q_PROPERTY(int bufferPercent READ bufferPercent NOTIFY bufferingChanged)
+    Q_PROPERTY(QString bufferStatusText READ bufferStatusText NOTIFY transferTelemetryChanged)
+    Q_PROPERTY(QString downloadSpeedText READ downloadSpeedText NOTIFY transferTelemetryChanged)
+    Q_PROPERTY(int activeDownloadsCount READ activeDownloadsCount NOTIFY transferTelemetryChanged)
+    Q_PROPERTY(QString currentTrackKey READ currentTrackKey NOTIFY currentTrackChanged)
     Q_PROPERTY(bool resolving READ resolving NOTIFY resolvingChanged)
     Q_PROPERTY(QString playbackState READ playbackState NOTIFY playbackStateChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
@@ -127,6 +133,12 @@ public:
 
     bool playing() const { return m_playbackState == QStringLiteral("playing"); }
     bool buffering() const { return m_buffering; }
+    bool isBuffering() const;
+    int bufferPercent() const;
+    QString bufferStatusText() const;
+    QString downloadSpeedText() const { return m_downloadSpeedText; }
+    int activeDownloadsCount() const { return m_activeDownloadsCount; }
+    QString currentTrackKey() const;
     bool resolving() const { return m_resolving; }
     QString playbackState() const { return m_playbackState; }
     QString errorString() const { return m_errorString; }
@@ -216,6 +228,15 @@ public:
     qint64 prefetchReadyBytes() const { return m_prefetchReadyBytes; }
     qint64 prefetchTotalBytes() const { return m_prefetchTotalBytes; }
     bool prefetchReady() const { return m_prefetchReady; }
+
+    Q_INVOKABLE void applyTransferTelemetry(const QVariantMap& snapshot);
+    Q_INVOKABLE bool isCurrentTrack(const QString& trackKey, const QString& recordingMbid,
+                                    const QString& artistName, const QString& title) const;
+    Q_INVOKABLE void playNextList(const QVariantList& tracks);
+    Q_INVOKABLE void addToQueueList(const QVariantList& tracks);
+    Q_INVOKABLE void moveQueueItemToTop(int index);
+    Q_INVOKABLE void playQueueItem(int index);
+    void setPartyBufferingGuardMsForTesting(int ms) { m_partyBufferingGuardMs = ms; }
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -335,6 +356,7 @@ signals:
     void partyTrackEnded();
     void partyTransportRequested(const QString& action, qint64 positionMs);
     void prefetchChanged();
+    void transferTelemetryChanged();
 
 private:
     enum class PreloadState {
@@ -480,6 +502,7 @@ private:
     QString m_streamInfoHash;
     QString m_streamInfoHashV2;
     QString m_streamPiecesRoot;
+    int m_streamFileIndex{-1};
     QString m_streamVisibility;
     QString m_streamGroupName;
     QString m_streamCodec;
@@ -491,6 +514,17 @@ private:
     QString m_streamSourceLabel;
     QString m_streamProviderName;
     QString m_activeCandidateId;
+
+    bool m_mediaBuffering{false};
+    qreal m_mediaBufferProgress{-1.0};
+    int m_transferBufferPercent{-1};
+    QString m_transferBufferText;
+    QString m_downloadSpeedText;
+    int m_activeDownloadsCount{0};
+    QString m_matchedTransferId;
+    QElapsedTimer m_partyBufferingClock;
+    qint64 m_partyBufferingSuppressUntilMs{0};
+    int m_partyBufferingGuardMs{1000};
 
     bool m_sourcesLoading{false};
     QVariantMap m_inspectedTrack;

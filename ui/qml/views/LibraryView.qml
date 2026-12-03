@@ -10,6 +10,9 @@ ScrollView {
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
     property var pinnedScopes: ({})
+    property var pinnedScopeTracks: ({})
+    property var offlineScopes: ({})
+    property var offlineStarting: ({})
     property var offlineStats: null
     property bool offlineOnlyFilter: false
     property string likedFilter: ""
@@ -78,6 +81,7 @@ ScrollView {
     }
 
     signal openArtist(string mbid)
+    signal cancelOfflineRequested(string scopeType, string scopeId)
     signal openAlbum(string mbid)
     signal playTrack(var track)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
@@ -187,6 +191,37 @@ ScrollView {
     function isScopePinned(scopeType, scopeId) {
         if (!pinnedScopes) return false
         return pinnedScopes[scopeType + ":" + scopeId] === true
+    }
+
+    function scopeProgress(scopeType, scopeId) {
+        var key = scopeType + ":" + scopeId
+        if (offlineStarting[key] !== undefined) return offlineStarting[key]
+        if (offlineScopes[key] !== undefined) return offlineScopes[key]
+        return null
+    }
+
+    function scopeActive(scopeType, scopeId) {
+        var p = scopeProgress(scopeType, scopeId)
+        return !!p && (p.scope_state === "starting" || p.scope_state === "resolving"
+            || p.scope_state === "downloading" || p.scope_state === "finalizing")
+    }
+
+    function hasScopeTracks(scopeType, scopeId) {
+        if (!pinnedScopeTracks) return false
+        var keys = pinnedScopeTracks[scopeType + ":" + scopeId]
+        return !!keys && keys.length > 0
+    }
+
+    function scopeTracksComplete(scopeType, scopeId, model) {
+        if (!model || model.count === 0 || !pinnedScopeTracks) return false
+        var keys = pinnedScopeTracks[scopeType + ":" + scopeId] || []
+        for (var i = 0; i < model.count; ++i) {
+            var item = model.get(i)
+            var tk = item.track_key ? String(item.track_key)
+                : (item.recording_mbid ? String(item.recording_mbid) : "")
+            if (tk.length > 0 && keys.indexOf(tk) < 0) return false
+        }
+        return true
     }
 
     function formatBytes(bytes) {
@@ -858,9 +893,11 @@ ScrollView {
 
                 Button {
                     id: offlineLikedBtn
-                    enabled: likedSongsModel.count > 0
-                    readonly property bool pinned: libraryView.isScopePinned("liked", "liked")
-                    text: pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Download for Offline")
+                    readonly property bool pinned: libraryView.scopeTracksComplete("liked", "liked", likedSongsModel)
+                    readonly property var progress: libraryView.scopeProgress("liked", "liked")
+                    enabled: likedSongsModel.count > 0 && !libraryView.scopeActive("liked", "liked")
+                    text: progress && progress.progress_text ? progress.progress_text
+                        : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Download for Offline"))
                     onClicked: {
                         if (pinned) {
                             libraryView.unpinOfflineRequested("liked", "liked", "")
@@ -906,6 +943,11 @@ ScrollView {
                     showAlbum: true
                     isLiked: true
                     isPinned: libraryView.isTrackPinned(item)
+                    recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                    trackKey: libraryView.canonicalTrackKey(item)
+                    isCurrent: typeof audioController !== "undefined" && audioController
+                        && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                    isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                     onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
                     onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
                     onArtistClicked: if (artistMbid.length > 0) libraryView.openArtist(artistMbid)
@@ -915,8 +957,10 @@ ScrollView {
                     onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: libraryView.addToPlaylistRequested(item)
                     onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: libraryView.unpinOfflineRequested("track", libraryView.canonicalTrackKey(item), libraryView.canonicalTrackKey(item))
+                    onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(item), libraryView.canonicalTrackKey(item))
                     onStartRadioRequested: libraryView.startRadioFromTrack(item)
+                    onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) libraryView.openAlbum(mbid) }
+                    onOpenArtistRequested: function(mbid) { if (mbid.length > 0) libraryView.openArtist(mbid) }
                 }
             }
 
@@ -1010,9 +1054,12 @@ ScrollView {
 
                     Button {
                         id: offlinePlaylistBtn
+                        readonly property bool pinned: libraryView.scopeTracksComplete("playlist", libraryView.selectedPlaylistId, playlistTracksModel)
+                        readonly property var progress: libraryView.scopeProgress("playlist", libraryView.selectedPlaylistId)
                         enabled: playlistTracksModel.count > 0 && libraryView.selectedPlaylistId.length > 0
-                        readonly property bool pinned: libraryView.isScopePinned("playlist", libraryView.selectedPlaylistId)
-                        text: pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Offline")
+                            && !libraryView.scopeActive("playlist", libraryView.selectedPlaylistId)
+                        text: progress && progress.progress_text ? progress.progress_text
+                            : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Offline"))
                         onClicked: {
                             if (pinned) {
                                 libraryView.unpinOfflineRequested("playlist", libraryView.selectedPlaylistId, "")
@@ -1113,6 +1160,11 @@ ScrollView {
                         availabilityTier: plTrackRow.availabilityTier
                         isLiked: libraryView.isTrackLiked(plTrackRow.item)
                         isPinned: libraryView.isTrackPinned(plTrackRow.item)
+                        recordingMbid: plTrackRow.item && plTrackRow.item.recording_mbid ? String(plTrackRow.item.recording_mbid) : ""
+                        trackKey: libraryView.canonicalTrackKey(plTrackRow.item)
+                        isCurrent: typeof audioController !== "undefined" && audioController
+                            && audioController.isCurrentTrack(trackKey, recordingMbid, plTrackRow.artistName, plTrackRow.title)
+                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                         onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
                         onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid)
@@ -1122,8 +1174,10 @@ ScrollView {
                         onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(plTrackRow.item)
                         onAddToPlaylistRequested: libraryView.addToPlaylistRequested(plTrackRow.item)
                         onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), [plTrackRow.item])
-                        onUnpinOfflineRequested: libraryView.unpinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), libraryView.canonicalTrackKey(plTrackRow.item))
+                        onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(plTrackRow.item), libraryView.canonicalTrackKey(plTrackRow.item))
                         onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
+                        onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) libraryView.openAlbum(mbid) }
+                        onOpenArtistRequested: function(mbid) { if (mbid.length > 0) libraryView.openArtist(mbid) }
                     }
 
                     ToolButton {
@@ -1200,12 +1254,12 @@ ScrollView {
                         required property url coverUrl
                         required accentHex
 
-                        visible: !libraryView.offlineOnlyFilter || libraryView.isScopePinned("album", itemId)
+                        visible: !libraryView.offlineOnlyFilter || libraryView.hasScopeTracks("album", itemId)
                         subtitle: releaseDate.length >= 4 && artistName.length > 0
                             ? releaseDate.slice(0, 4) + " • " + artistName
                             : artistName
                         imageSource: coverUrl
-                        badgeText: libraryView.isScopePinned("album", itemId) ? qsTr("Offline ✓") : releaseType
+                        badgeText: libraryView.hasScopeTracks("album", itemId) ? qsTr("Offline") : releaseType
                         onClicked: libraryView.openAlbum(itemId)
                     }
                 }

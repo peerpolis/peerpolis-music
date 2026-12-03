@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
@@ -24,7 +25,7 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 	if a == nil || a.resolver == nil {
 		return nil, errors.New("stream resolver is not initialized")
 	}
-	incExt := false
+	incExt := true
 	res, err := a.resolver.Resolve(ctx, metadata.TrackMeta{
 		RecordingMBID: track.RecordingMBID,
 		Title:         track.Title,
@@ -39,7 +40,7 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 		return nil, err
 	}
 	for _, c := range res.Candidates {
-		if c.Tier <= resolvers.TierPublicGroup && (strings.TrimSpace(c.StreamURL) != "" || (c.GroupID != "" && c.InfoHashV2Hex != "")) {
+		if c.Tier <= resolvers.TierPublicGroup && library.IsLoopbackStreamURL(c.StreamURL) {
 			return &library.OfflineResolvedSource{
 				Tier:          c.Tier,
 				GroupID:       c.GroupID,
@@ -50,11 +51,44 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 				SizeBytes:     c.SizeBytes,
 			}, nil
 		}
+		if c.Tier <= resolvers.TierPublicGroup && c.StreamURL == "" && c.GroupID != "" && c.InfoHashV2Hex != "" {
+			return &library.OfflineResolvedSource{
+				Tier: c.Tier, GroupID: c.GroupID, InfoHashV2Hex: c.InfoHashV2Hex,
+				PiecesRoot: c.PiecesRoot, FileName: c.FileName, SizeBytes: c.SizeBytes,
+			}, nil
+		}
+		if c.Tier == resolvers.TierExternal {
+			opened, openErr := a.resolver.OpenBestCandidate(ctx, []resolvers.StreamCandidate{c}, metadata.TrackMeta{
+				RecordingMBID: track.RecordingMBID,
+				Title:         track.Title,
+				ArtistName:    track.ArtistName,
+				AlbumTitle:    track.AlbumTitle,
+				DurationMS:    track.DurationMS,
+			}, "", 1)
+			if openErr != nil {
+				if errors.Is(openErr, daemon.ErrExternalStreamsUnsupported) {
+					return nil, library.ErrOfflineTier4Disabled
+				}
+				if errors.Is(openErr, resolvers.ErrDebridUnavailable) || errors.Is(openErr, resolvers.ErrDebridNoCache) {
+					return nil, library.ErrOfflineDebridFailed
+				}
+				return nil, openErr
+			}
+			oc := opened.Candidate
+			if !library.IsLoopbackStreamURL(oc.StreamURL) {
+				return nil, library.ErrOfflineUnsafeURL
+			}
+			return &library.OfflineResolvedSource{
+				Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
+				PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
+				SizeBytes: oc.SizeBytes,
+			}, nil
+		}
 	}
 	if res.Warning != "" {
 		return nil, errors.New(res.Warning)
 	}
-	return nil, errors.New("no PeerPolis Tier 1-3 source found for track")
+	return nil, library.ErrOfflineNoSource
 }
 
 // ==========================================
@@ -70,6 +104,7 @@ type OfflinePinTrackInput struct {
 	AlbumTitle    string `json:"album_title,omitempty"`
 	Album         string `json:"album,omitempty"`
 	DurationMS    int64  `json:"duration_ms,omitempty"`
+	CandidateID   string `json:"candidate_id,omitempty"`
 }
 
 func (t OfflinePinTrackInput) toSpec() library.OfflineTrackSpec {
@@ -236,6 +271,7 @@ func (r *Router) applyEffectiveNetworkPolicy(
 func (r *Router) handleOfflinePin(
 	ctx context.Context,
 	mgr *library.OfflinePinManager,
+	resolver *resolvers.StreamResolver,
 	libStore *library.LibraryStore,
 	agg *metadata.MetadataAggregator,
 	reqJSON []byte,
@@ -258,11 +294,19 @@ func (r *Router) handleOfflinePin(
 	}
 
 	specs := make([]library.OfflineTrackSpec, 0, len(req.Tracks)+1)
+	candidateIDs := make(map[string]string, len(req.Tracks)+1)
+	appendInput := func(in OfflinePinTrackInput) {
+		spec := in.toSpec()
+		specs = append(specs, spec)
+		if strings.TrimSpace(in.CandidateID) != "" {
+			candidateIDs[library.CanonicalTrackKey(spec.RecordingMBID, spec.ArtistName, spec.Title)] = strings.TrimSpace(in.CandidateID)
+		}
+	}
 	if req.Track != nil {
-		specs = append(specs, req.Track.toSpec())
+		appendInput(*req.Track)
 	}
 	for _, tr := range req.Tracks {
-		specs = append(specs, tr.toSpec())
+		appendInput(tr)
 	}
 
 	// Automatically expand Liked Songs, Playlist, or Album tracks from local stores/catalog when omitted.
@@ -319,14 +363,75 @@ func (r *Router) handleOfflinePin(
 		}
 	}
 
-	res, err := mgr.PinTracks(ctx, scopeType, req.ScopeID, specs)
+	items := make([]library.OfflinePinItem, 0, len(specs))
+	for _, spec := range specs {
+		trackKey := library.CanonicalTrackKey(spec.RecordingMBID, spec.ArtistName, spec.Title)
+		candidateID := candidateIDs[trackKey]
+		var source *library.OfflineResolvedSource
+		if candidateID != "" {
+			if r.candidateCache == nil {
+				return EncodeErrorCode("candidate_expired", errors.New("source selection expired"))
+			}
+			cand, candErr := r.candidateCache.Get(candidateID, trackKey)
+			if candErr != nil {
+				code := "candidate_expired"
+				if errors.Is(candErr, errCandidateMismatch) {
+					code = "candidate_mismatch"
+				}
+				return EncodeErrorCode(code, candErr)
+			}
+			if resolver == nil {
+				return EncodeErrorCode("internal", errors.New("stream resolver is not initialized"))
+			}
+			opened, openErr := resolver.OpenCandidate(ctx, cand, metadata.TrackMeta{
+				RecordingMBID: spec.RecordingMBID,
+				Title:         spec.Title,
+				ArtistName:    spec.ArtistName,
+				AlbumTitle:    spec.AlbumTitle,
+				DurationMS:    spec.DurationMS,
+			}, "")
+			if openErr != nil {
+				code, msg := library.OfflineErrorInfo(openErr)
+				if code == "unknown" {
+					code = "no_source"
+					msg = "No downloadable source found."
+				}
+				return EncodeErrorCode(code, errors.New(msg))
+			}
+			if !library.IsLoopbackStreamURL(opened.Candidate.StreamURL) && opened.Candidate.StreamURL != "" {
+				return EncodeErrorCode("unsafe_url", errors.New("source URL is not local"))
+			}
+			source = &library.OfflineResolvedSource{
+				Tier:          opened.Candidate.Tier,
+				GroupID:       opened.Candidate.GroupID,
+				InfoHashV2Hex: opened.Candidate.InfoHashV2Hex,
+				PiecesRoot:    opened.Candidate.PiecesRoot,
+				StreamURL:     opened.Candidate.StreamURL,
+				FileName:      opened.Candidate.FileName,
+				SizeBytes:     opened.Candidate.SizeBytes,
+			}
+		}
+		items = append(items, library.OfflinePinItem{Spec: spec, Source: source})
+	}
+
+	res, err := mgr.PinItems(ctx, scopeType, req.ScopeID, items)
 	if err != nil {
-		return EncodeError(fmt.Errorf("offline.pin: %w", err))
+		if errors.Is(err, library.ErrOfflineBusy) {
+			return EncodeErrorCode("busy", errors.New("Another download is already running."))
+		}
+		if errors.Is(err, library.ErrOfflineUnpinBusy) {
+			return EncodeErrorCode("pin_busy", errors.New("Offline scope is busy."))
+		}
+		code, msg := library.OfflineErrorInfo(err)
+		return EncodeErrorCode(code, errors.New(msg))
 	}
 	_ = r.Emit("offline.updated", map[string]any{
 		"action":     "pin",
+		"scope_key":  res.ScopeKey,
 		"scope_type": res.ScopeType,
 		"scope_id":   res.ScopeID,
+		"canceled":   res.Canceled,
+		"message":    res.Message,
 		"stats":      res.Stats,
 	})
 	return EncodeOK(res)
@@ -342,13 +447,19 @@ func (r *Router) handleOfflineUnpin(ctx context.Context, mgr *library.OfflinePin
 	}
 	res, err := mgr.Unpin(ctx, req.PinID, req.ScopeType, req.ScopeID, req.TrackKey)
 	if err != nil {
-		return EncodeError(fmt.Errorf("offline.unpin: %w", err))
+		if errors.Is(err, library.ErrOfflineUnpinBusy) {
+			return EncodeErrorCode("pin_busy", errors.New("Offline scope is busy."))
+		}
+		return EncodeErrorCode("internal", errors.New("Could not remove offline copy."))
 	}
+	scopeKey := library.OfflineScopeKey(req.ScopeType, req.ScopeID, req.TrackKey)
 	_ = r.Emit("offline.updated", map[string]any{
 		"action":        "unpin",
+		"scope_key":     scopeKey,
 		"removed_pins":  res.RemovedPins,
 		"removed_files": res.RemovedFiles,
 		"stats":         res.Stats,
+		"message":       "Removed offline copy.",
 	})
 	return EncodeOK(res)
 }
@@ -368,12 +479,17 @@ func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePi
 		return EncodeError(fmt.Errorf("offline.list: %w", err))
 	}
 	pinnedTracks, pinnedScopes, _ := store.PinnedLookupMaps(ctx)
+	pinnedScopeTracks, _ := store.PinnedScopeTracks(ctx)
+	for i := range pins {
+		pins[i].LastError = library.SanitizeStoredOfflineError(pins[i].LastError)
+	}
 	stats, _ := store.Stats(ctx)
 	return EncodeOK(map[string]any{
-		"pins":              pins,
-		"pinned_track_keys": pinnedTracks,
-		"pinned_scopes":     pinnedScopes,
-		"stats":             stats,
+		"pins":                pins,
+		"pinned_track_keys":   pinnedTracks,
+		"pinned_scopes":       pinnedScopes,
+		"pinned_scope_tracks": pinnedScopeTracks,
+		"stats":               stats,
 	})
 }
 

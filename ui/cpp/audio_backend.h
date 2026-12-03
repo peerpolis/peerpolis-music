@@ -155,6 +155,7 @@ public:
 signals:
     void playbackStateChanged(const QString& state);
     void bufferingChanged(bool buffering);
+    void bufferProgressChanged(qreal fraction);
     void positionChanged(qint64 positionMs);
     void durationChanged(qint64 durationMs);
     void endOfMedia();

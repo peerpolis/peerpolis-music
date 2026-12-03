@@ -40,7 +40,8 @@ func IsSensitiveKey(key string) bool {
 		"listenbrainz_token", "lastfm_api_key", "lastfm_api_secret", "lastfm_session_key",
 		"theaudiodb_api_key", "fanarttv_api_key", "acoustid_api_key", "debrid_token",
 		"api_token", "x-amz-signature", "x-amz-credential", "x-amz-security-token",
-		"key-pair-id", "https_url", "http_headers":
+		"key-pair-id", "https_url", "http_headers", "stream_url", "download_url",
+		"magnet_uri", "trackers", "candidate_id", "local_path", "file_path":
 		return true
 	}
 	for _, needle := range []string{

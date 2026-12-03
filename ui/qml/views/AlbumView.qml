@@ -25,6 +25,9 @@ ScrollView {
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
     property var pinnedScopes: ({})
+    property var pinnedScopeTracks: ({})
+    property var offlineScopes: ({})
+    property var offlineStarting: ({})
     property bool isSaved: false
     property bool partyModeActive: false
     property bool partyIsHost: false
@@ -41,6 +44,7 @@ ScrollView {
     signal startRadioFromTrack(var track)
     signal addToPartyQueueRequested(var track)
     signal playInPartyRequested(var track)
+    signal cancelOfflineRequested(string scopeType, string scopeId)
 
     function isTrackLiked(item) {
         if (!item || !likedKeys) return false
@@ -70,7 +74,59 @@ ScrollView {
         return pinnedTrackKeys["track:" + a + "|" + t] === true
     }
 
-    readonly property bool isAlbumPinned: albumMbid.length > 0 && pinnedScopes && pinnedScopes["album:" + albumMbid] === true
+    readonly property string albumScopeKey: albumMbid.length > 0 ? ("album:" + albumMbid) : ""
+    property var offlineProgress: albumScopeKey.length > 0
+        ? (offlineStarting[albumScopeKey] !== undefined ? offlineStarting[albumScopeKey]
+            : (offlineScopes[albumScopeKey] !== undefined ? offlineScopes[albumScopeKey] : null))
+        : null
+    readonly property bool offlineActive: !!offlineProgress && (offlineProgress.scope_state === "starting"
+        || offlineProgress.scope_state === "resolving"
+        || offlineProgress.scope_state === "downloading"
+        || offlineProgress.scope_state === "finalizing")
+    readonly property bool isAlbumPinned: {
+        if (albumMbid.length === 0 || tracklistModel.count === 0) return false
+        var keys = pinnedScopeTracks["album:" + albumMbid] || []
+        for (var i = 0; i < tracklistModel.count; ++i) {
+            var item = tracklistModel.get(i)
+            var key = canonicalTrackKey(item)
+            if (keys.indexOf(key) < 0 && (item.recording_mbid || "").length > 0
+                && keys.indexOf(item.recording_mbid) < 0) return false
+        }
+        return true
+    }
+    readonly property string pinButtonText: {
+        if (offlineActive) return qsTr("Downloading…")
+        if (offlineProgress && offlineProgress.progress_text) return offlineProgress.progress_text
+        return isAlbumPinned ? qsTr("↓ Pinned Offline ✓") : qsTr("↓ Download for Offline")
+    }
+
+    function trackProgress(item) {
+        if (!offlineProgress || !offlineProgress.tracks) return null
+        var key = canonicalTrackKey(item)
+        var mbid = item && item.recording_mbid ? item.recording_mbid : ""
+        for (var i = 0; i < offlineProgress.tracks.length; ++i) {
+            var tr = offlineProgress.tracks[i]
+            if (tr.track_key === key || (mbid.length > 0 && tr.track_key === mbid)) return tr
+        }
+        return null
+    }
+
+    function trackDownloadStatus(item) {
+        var p = trackProgress(item)
+        return p ? String(p.phase || p.status || "") : ""
+    }
+
+    function trackDownloadPercent(item) {
+        var p = trackProgress(item)
+        return p && p.percent !== undefined ? Number(p.percent) : -1
+    }
+
+    function trackDownloadText(item) {
+        var p = trackProgress(item)
+        if (!p) return ""
+        if (p.error_text) return p.error_text
+        return p.track_progress_text ? String(p.track_progress_text) : ""
+    }
 
     function tracksList() {
         var list = []
@@ -341,8 +397,9 @@ ScrollView {
 
                         Button {
                             id: pinAlbumBtn
-                            enabled: albumView.albumMbid.length > 0 && tracklistModel.count > 0
-                            text: albumView.isAlbumPinned ? qsTr("↓ Pinned Offline ✓") : qsTr("↓ Download for Offline")
+                            objectName: "albumPinButton"
+                            enabled: albumView.albumMbid.length > 0 && tracklistModel.count > 0 && !albumView.offlineActive
+                            text: albumView.pinButtonText
                             onClicked: {
                                 if (albumView.isAlbumPinned) {
                                     albumView.unpinOfflineRequested("album", albumView.albumMbid, "")
@@ -364,6 +421,22 @@ ScrollView {
                                 leftPadding: Theme.spaceMd
                                 rightPadding: Theme.spaceMd
                             }
+                        }
+                    }
+
+                    OfflineDownloadProgress {
+                        objectName: "albumOfflineProgress"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        scopeKey: albumView.albumScopeKey
+                        progress: albumView.offlineProgress
+                        starting: !!(albumView.offlineProgress && albumView.offlineProgress.scope_state === "starting")
+                        onCancelRequested: albumView.cancelOfflineRequested("album", albumView.albumMbid)
+                        onRetryRequested: albumView.pinOfflineRequested("album", albumView.albumMbid, albumView.tracksList())
+                        onDismissRequested: {
+                            var copy = Object.assign({}, albumView.offlineStarting)
+                            delete copy[albumView.albumScopeKey]
+                            albumView.offlineStarting = copy
                         }
                     }
                 }
@@ -464,6 +537,15 @@ ScrollView {
                     showAlbum: false
                     isLiked: albumView.isTrackLiked(item)
                     isPinned: albumView.isTrackPinned(item)
+                    albumMbid: albumView.albumMbid
+                    recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                    trackKey: albumView.canonicalTrackKey(item)
+                    isCurrent: typeof audioController !== "undefined" && audioController
+                        && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                    isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
+                    downloadStatus: albumView.trackDownloadStatus(item)
+                    downloadPercent: albumView.trackDownloadPercent(item)
+                    downloadText: albumView.trackDownloadText(item)
                     partyModeActive: albumView.partyModeActive
                     partyIsHost: albumView.partyIsHost
                     onClicked: albumView.playTrackList(albumView.tracksList(), index, false)
@@ -479,7 +561,7 @@ ScrollView {
                     onChooseStreamSourceRequested: albumView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: albumView.addToPlaylistRequested(item)
                     onPinOfflineRequested: albumView.pinOfflineRequested("track", albumView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: albumView.unpinOfflineRequested("track", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
+                    onUnpinOfflineRequested: albumView.unpinOfflineRequested("", "", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
                     onStartRadioRequested: albumView.startRadioFromTrack(item)
                     onAddToPartyQueueRequested: albumView.addToPartyQueueRequested(item)
                     onPlayInPartyRequested: albumView.playInPartyRequested(item)

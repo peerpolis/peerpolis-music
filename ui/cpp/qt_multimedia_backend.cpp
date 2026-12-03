@@ -34,6 +34,10 @@ QtMultimediaBackend::QtMultimediaBackend(QObject* parent)
         emit playbackStateChanged(s);
     });
 
+    connect(&m_player, &QMediaPlayer::bufferProgressChanged, this, [this](float progress) {
+        emit bufferProgressChanged(progress);
+    });
+
     connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus st) {
         const bool isBuf = (st == QMediaPlayer::LoadingMedia ||
                             st == QMediaPlayer::BufferingMedia ||

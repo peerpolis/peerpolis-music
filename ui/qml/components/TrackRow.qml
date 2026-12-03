@@ -5,6 +5,7 @@ import PeerPolis.Music
 
 Rectangle {
     id: row
+    objectName: "trackRow"
 
     property int rowIndex: -1
     property int trackNumber: 0
@@ -17,9 +18,18 @@ Rectangle {
     property string availabilityTier: "unknown"
     property bool showCover: false
     property bool showAlbum: true
-    property bool isPlaying: false
+    property bool isCurrent: false
+    property bool isCurrentPaused: false
+    property bool isPlaying: isCurrent
     property bool isLiked: false
     property bool isPinned: false
+    property string trackKey: ""
+    property string recordingMbid: ""
+    property string albumMbid: ""
+    property string artistMbid: ""
+    property string downloadStatus: ""
+    property int downloadPercent: -1
+    property string downloadText: ""
     property bool partyModeActive: false
     property bool partyIsHost: false
 
@@ -63,6 +73,47 @@ Rectangle {
     signal startRadioRequested()
     signal addToPartyQueueRequested()
     signal playInPartyRequested()
+    signal openAlbumRequested(string mbid)
+    signal openArtistRequested(string mbid)
+
+    function trackKeyValue() {
+        if (row.trackKey.length > 0) return row.trackKey
+        return ""
+    }
+
+    function openTrackMenu(x, y) {
+        trackMenu.openFor(row, buildActions(), x, y)
+    }
+
+    function buildActions() {
+        var pinnedLabel = row.isPinned ? qsTr("Remove Offline Download") : qsTr("Download for Offline")
+        var actions = [
+            { id: "play_now", label: qsTr("Play Now") },
+            { id: "play_next", label: qsTr("Play Next") },
+            { id: "add_queue", label: qsTr("Add to Queue") },
+            { id: "choose_source", label: qsTr("Choose Stream Source...") }
+        ]
+        if (row.partyModeActive) {
+            actions.push({ id: "add_party", label: qsTr("Add to Party Queue") })
+            actions.push({ id: "play_party", label: qsTr("Play in Party"), enabled: row.partyIsHost,
+                           reason: qsTr("Only the party host can change the playing track.") })
+        }
+        actions.push({ separator: true })
+        actions.push({ id: "offline", label: pinnedLabel, enabled: row.downloadStatus.length === 0,
+                       reason: qsTr("Download is already running."), destructive: row.isPinned })
+        actions.push({ id: "playlist", label: qsTr("Add to Playlist...") })
+        actions.push({ id: "radio", label: qsTr("Start Radio") })
+        actions.push({ separator: true })
+        actions.push({ id: "go_album", label: qsTr("Go to Album"), enabled: row.albumMbid.length > 0,
+                       reason: qsTr("No album for this track.") })
+        actions.push({ id: "go_artist", label: qsTr("Go to Artist"), enabled: row.artistMbid.length > 0,
+                       reason: qsTr("No artist for this track.") })
+        actions.push({ separator: true })
+        actions.push({ id: "copy_info", label: qsTr("Copy \"Artist - Title\""), enabled: row.title.length > 0 })
+        actions.push({ id: "copy_mbid", label: qsTr("Copy MusicBrainz ID"), enabled: row.recordingMbid.length > 0 })
+        return actions
+    }
+
 
     implicitWidth: 320
     implicitHeight: 54
@@ -73,75 +124,54 @@ Rectangle {
         id: rowHover
         anchors.fill: parent
         hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
-        onClicked: row.clicked()
+        property bool longPressFired: false
+        onClicked: function(mouse) {
+            if (mouse.button === Qt.RightButton) {
+                row.openTrackMenu(mouse.x, mouse.y)
+                return
+            }
+            if (row.longPressFired) {
+                row.longPressFired = false
+                return
+            }
+            row.clicked()
+        }
         onDoubleClicked: row.playRequested()
+        onPressAndHold: function(mouse) {
+            row.longPressFired = true
+            row.openTrackMenu(mouse.x, mouse.y)
+        }
     }
 
-    Menu {
+    ContextMenuHelper {
         id: trackMenu
-
-        background: Rectangle {
-            implicitWidth: 184
-            radius: Theme.radiusSm
-            color: Theme.bgElevated
-            border.color: Theme.borderSubtle
-        }
-
-        MenuItem {
-            text: qsTr("Play Now")
-            onTriggered: row.playRequested()
-            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuItem {
-            text: qsTr("Play Next")
-            onTriggered: row.playNextRequested()
-            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuItem {
-            text: qsTr("Add to Queue")
-            onTriggered: row.addToQueueRequested()
-            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuItem {
-            text: qsTr("Choose Stream Source...")
-            onTriggered: row.chooseStreamSourceRequested()
-            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuItem {
-            text: qsTr("Start Radio")
-            onTriggered: row.startRadioRequested()
-            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuItem {
-            text: row.isPinned ? qsTr("Remove Offline Download") : qsTr("Download for Offline")
-            onTriggered: row.isPinned ? row.unpinOfflineRequested() : row.pinOfflineRequested()
-            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuSeparator {}
-        MenuItem {
-            text: qsTr("Add to Playlist...")
-            onTriggered: row.addToPlaylistRequested()
-            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuSeparator {
-            visible: row.partyModeActive
-            height: visible ? implicitHeight : 0
-        }
-        MenuItem {
-            visible: row.partyModeActive
-            height: visible ? implicitHeight : 0
-            text: qsTr("Add to Party Queue")
-            onTriggered: row.addToPartyQueueRequested()
-            contentItem: Label { text: parent.text; color: Theme.accent; font.pixelSize: Theme.fontXs; font.bold: true; verticalAlignment: Text.AlignVCenter }
-        }
-        MenuItem {
-            visible: row.partyModeActive
-            height: visible ? implicitHeight : 0
-            enabled: row.partyIsHost
-            text: row.partyIsHost ? qsTr("Play in Party") : qsTr("Play in Party (Host only)")
-            onTriggered: row.playInPartyRequested()
-            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; verticalAlignment: Text.AlignVCenter }
+        onActionTriggered: function(actionId) {
+            if (actionId === "play_now") row.playRequested()
+            else if (actionId === "play_next") row.playNextRequested()
+            else if (actionId === "add_queue") row.addToQueueRequested()
+            else if (actionId === "choose_source") row.chooseStreamSourceRequested()
+            else if (actionId === "add_party") row.addToPartyQueueRequested()
+            else if (actionId === "play_party") row.playInPartyRequested()
+            else if (actionId === "offline") {
+                if (row.isPinned) row.unpinOfflineRequested()
+                else row.pinOfflineRequested()
+            } else if (actionId === "playlist") row.addToPlaylistRequested()
+            else if (actionId === "radio") row.startRadioRequested()
+            else if (actionId === "go_album") row.openAlbumRequested(row.albumMbid)
+            else if (actionId === "go_artist") row.openArtistRequested(row.artistMbid)
+            else if (actionId === "copy_info") {
+                trackMenu.copyViaCore("clipboard.track", {
+                    track_key: row.trackKey, recording_mbid: row.recordingMbid,
+                    title: row.title, artist_name: row.artistName, album_title: row.albumTitle,
+                    field: "info"
+                }, qsTr("Copied artist and title."))
+            } else if (actionId === "copy_mbid") {
+                trackMenu.copyViaCore("clipboard.track", {
+                    recording_mbid: row.recordingMbid, field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            }
         }
     }
 
@@ -174,21 +204,28 @@ Rectangle {
 
                 Label {
                     anchors.centerIn: parent
-                    visible: thumbImg.status !== Image.Ready
-                    text: row.isPlaying ? "▶" : "♪"
-                    color: row.isPlaying ? Theme.accent : Theme.textMuted
+                    visible: thumbImg.status !== Image.Ready && !row.isCurrent
+                    text: "♪"
+                    color: Theme.textMuted
                     font.pixelSize: Theme.fontSm
                 }
             }
 
+            NowPlayingIndicator {
+                anchors.centerIn: parent
+                visible: row.isCurrent
+                active: row.isCurrent
+                paused: row.isCurrentPaused
+            }
+
             Label {
                 objectName: "trackNumberLabel"
-                visible: !row.showCover
+                visible: !row.showCover && !row.isCurrent
                 anchors.centerIn: parent
-                text: rowHover.containsMouse ? "▶" : (row.isPlaying ? "♪" : (row.effectiveTrackNumber > 0 ? String(row.effectiveTrackNumber) : "•"))
-                color: (row.isPlaying || rowHover.containsMouse) ? Theme.accent : Theme.textMuted
+                text: rowHover.containsMouse ? "▶" : (row.effectiveTrackNumber > 0 ? String(row.effectiveTrackNumber) : "•")
+                color: rowHover.containsMouse ? Theme.accent : Theme.textMuted
                 font.pixelSize: Theme.fontSm
-                font.bold: row.isPlaying || rowHover.containsMouse
+                font.bold: rowHover.containsMouse
             }
         }
 
@@ -271,6 +308,32 @@ Rectangle {
             }
         }
 
+        // Per-track download badge (M12)
+        Rectangle {
+            objectName: "trackDownloadBadge"
+            visible: row.downloadStatus.length > 0 && row.downloadStatus !== "pinned" && row.downloadStatus !== "skipped_pinned"
+            Layout.preferredHeight: 20
+            Layout.preferredWidth: badgeTxt.implicitWidth + 10
+            radius: Theme.radiusPill
+            color: row.downloadStatus === "failed" || row.downloadStatus === "canceled"
+                ? Theme.tintColor(Theme.statusWarning, 0.20)
+                : Theme.tintColor(Theme.accent, 0.18)
+            border.color: row.downloadStatus === "failed" || row.downloadStatus === "canceled"
+                ? Theme.statusWarning : Theme.accent
+            border.width: 1
+
+            Label {
+                id: badgeTxt
+                anchors.centerIn: parent
+                text: row.downloadText.length > 0 ? row.downloadText
+                    : (row.downloadPercent >= 0 ? ("↓ " + row.downloadPercent + "%") : "↓ …")
+                color: row.downloadStatus === "failed" || row.downloadStatus === "canceled"
+                    ? Theme.statusWarning : Theme.accent
+                font.pixelSize: 9
+                font.bold: true
+            }
+        }
+
         // Source availability pill
         Rectangle {
             Layout.preferredHeight: 20
@@ -309,6 +372,7 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
+            HoverToolTip { text: row.isLiked ? qsTr("Unlike") : qsTr("Like") }
         }
 
         // Duration
@@ -328,7 +392,7 @@ Rectangle {
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
             text: "⋯"
-            onClicked: trackMenu.popup(moreBtn, 0, moreBtn.height)
+            onClicked: row.openTrackMenu(moreBtn.width, moreBtn.height)
             background: Rectangle {
                 radius: Theme.radiusPill
                 color: moreBtn.hovered ? Theme.bgElevated : "transparent"
@@ -340,6 +404,7 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
+            HoverToolTip { text: qsTr("More actions") }
         }
     }
 }

@@ -430,6 +430,8 @@ type Router struct {
 	acoustidClient     *metadata.AcoustIDClient
 	scrobbler          *metadata.Scrobbler
 	radioGen           *metadata.RadioGenerator
+	candidateCache     *candidateCache
+	telemetry          *transferTelemetryHub
 
 	searchMu           sync.Mutex
 	activeSearchSeq    uint64
@@ -440,10 +442,11 @@ type Router struct {
 func NewRouter(cfg Config, emitter EventEmitter) *Router {
 	defLogger := newLogger(cfg.LogLevel)
 	return &Router{
-		cfg:           cfg,
-		emitter:       emitter,
-		logger:        defLogger,
-		defaultLogger: defLogger,
+		cfg:            cfg,
+		emitter:        emitter,
+		logger:         defLogger,
+		defaultLogger:  defLogger,
+		candidateCache: newCandidateCache(),
 	}
 }
 
@@ -719,8 +722,29 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	transferWatcher := daemon.NewTransferWatcher(daemonClient, r.logger, func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
 	})
+	telemetryHub := newTransferTelemetryHub(transferWatcher, offlineMgr, offlineStore, prefetchMgr, albumCacheMgr, daemonClient, func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	})
+	r.telemetry = telemetryHub
 	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
 		prefetchMgr.OnTransferStatus(kind, st)
+		telemetryHub.OnTransfer(kind, st)
+	})
+	offlineMgr.WithEmitter(func(eventType string, payload any) {
+		if eventType == "offline.progress" {
+			if ev, ok := payload.(library.OfflineProgressEvent); ok {
+				payload = telemetryHub.OnOffline(ev)
+			}
+		}
+		_ = r.Emit(eventType, payload)
+	})
+	prefetchMgr.WithEmitter(func(eventType string, payload any) {
+		telemetryHub.OnPrefetch(eventType, payload)
+		_ = r.Emit(eventType, payload)
+	})
+	albumCacheMgr.WithEmitter(func(eventType string, payload any) {
+		telemetryHub.OnAlbumCache(eventType, payload)
+		_ = r.Emit(eventType, payload)
 	})
 
 	r.applyEffectiveNetworkPolicy(settingsStore, netTracker, streamResolver, aggregator)
@@ -795,6 +819,12 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 // Stop cancels all active Go contexts, closes/checkpoints SQLite, and disables event delivery.
 func (r *Router) Stop() {
+	if r.telemetry != nil {
+		r.telemetry.Stop()
+	}
+	if r.candidateCache != nil {
+		r.candidateCache.Clear()
+	}
 	if r.transferWatcher != nil {
 		r.transferWatcher.Stop()
 	}
@@ -841,6 +871,8 @@ func (r *Router) Stop() {
 	r.acoustidClient = nil
 	r.scrobbler = nil
 	r.radioGen = nil
+	r.candidateCache = nil
+	r.telemetry = nil
 	r.netTracker = nil
 	r.settingsStore = nil
 	r.mu.Unlock()
@@ -1107,6 +1139,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDebridTest(callCtx, r.settingsStore, reqJSON)
 		case "debrid.transfers":
 			return r.handleDebridTransfers(callCtx, resolver, r.transferWatcher, r.daemonClient, reqJSON)
+		case "transfers.summary":
+			return r.handleTransfersSummary(callCtx, r.telemetry)
 		case "stream.prefetch":
 			return r.handleStreamPrefetch(r.prefetchMgr, reqJSON)
 		case "stream.prefetch.cancel":
@@ -1150,7 +1184,9 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		case "channels.recentReleases":
 			return r.handleChannelsRecentReleases(callCtx, daemonClient, reqJSON)
 		case "offline.pin":
-			return r.handleOfflinePin(callCtx, offlineMgr, libStore, agg, reqJSON)
+			return r.handleOfflinePin(callCtx, offlineMgr, resolver, libStore, agg, reqJSON)
+		case "offline.cancel":
+			return r.handleOfflineCancel(callCtx, offlineMgr, offlineStore, reqJSON)
 		case "offline.unpin":
 			return r.handleOfflineUnpin(callCtx, offlineMgr, reqJSON)
 		case "offline.list":
@@ -1159,6 +1195,14 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleOfflineStats(callCtx, offlineStore, store, netTracker, paths, reqJSON)
 		case "offline.setMode":
 			return r.handleOfflineSetMode(store, netTracker, resolver, agg, reqJSON)
+		case "clipboard.track":
+			return r.handleClipboardTrack(reqJSON)
+		case "clipboard.album":
+			return r.handleClipboardAlbum(reqJSON)
+		case "clipboard.artist":
+			return r.handleClipboardArtist(reqJSON)
+		case "clipboard.source":
+			return r.handleClipboardSource(reqJSON)
 		case "network.state.get":
 			return r.handleNetworkStateGet(store, netTracker, reqJSON)
 		case "network.state.update":
@@ -1730,7 +1774,19 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 
 	res, err := resolver.Resolve(ctx, track, req.resolvedOptions())
 	if err != nil {
-		return EncodeError(fmt.Errorf("stream.resolve: %w", err))
+		return EncodeErrorCode("stream_resolve_failed", errors.New("Stream resolution failed."))
+	}
+	if r.candidateCache != nil {
+		trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+		for _, candidate := range res.Candidates {
+			r.candidateCache.Put(candidate, trackKey)
+		}
+	}
+	if res.Warning != "" {
+		res.Warning = "Some sources could not be queried."
+	}
+	for i := range res.ProviderErrors {
+		res.ProviderErrors[i].Error = "Provider request failed."
 	}
 	if audioStore != nil && res.Best != nil {
 		key := library.CanonicalReplayGainKey(track.RecordingMBID, res.Best.PiecesRoot, track.ArtistName, track.Title)
@@ -1767,13 +1823,13 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 		}
 		res, err := resolver.OpenBestCandidate(ctx, queue, req.Track, req.QualityProfile, maxAttempts)
 		if err != nil {
-			return EncodeError(fmt.Errorf("stream.openCandidate: %w", err))
+			return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 		}
 		return EncodeOK(res)
 	}
 	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
 	if err != nil {
-		return EncodeError(fmt.Errorf("stream.openCandidate: %w", err))
+		return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 	}
 	return EncodeOK(res)
 }

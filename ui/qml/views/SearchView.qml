@@ -14,6 +14,7 @@ ScrollView {
     property var topResult: null
     property string accentHex: "#1DB954"
     property var likedKeys: ({})
+    property var pinnedTrackKeys: ({})
 
     signal openArtist(string mbid)
     signal openAlbum(string mbid)
@@ -23,6 +24,8 @@ ScrollView {
     signal addToQueueTrack(var track)
     signal chooseStreamSourceRequested(var track)
     signal addToPlaylistRequested(var track)
+    signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
+    signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
 
     function isTrackLiked(item) {
         if (!item || !likedKeys) return false
@@ -386,6 +389,13 @@ ScrollView {
                         showCover: true
                         showAlbum: searchView.activeFilter === "tracks"
                         isLiked: searchView.isTrackLiked(item)
+                        isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
+                            || searchView.pinnedTrackKeys[item.track_key] === true)
+                        recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                        trackKey: recordingMbid
+                        isCurrent: typeof audioController !== "undefined" && audioController
+                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                         onClicked: searchView.playTrack(item)
                         onPlayRequested: searchView.playTrack(item)
                         onArtistClicked: {
@@ -398,6 +408,10 @@ ScrollView {
                         onAddToQueueRequested: searchView.addToQueueTrack(item)
                         onChooseStreamSourceRequested: searchView.chooseStreamSourceRequested(item)
                         onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
+                        onPinOfflineRequested: searchView.pinOfflineRequested("track", recordingMbid, [item])
+                        onUnpinOfflineRequested: searchView.unpinOfflineRequested("", "", recordingMbid)
+                        onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) searchView.openAlbum(mbid) }
+                        onOpenArtistRequested: function(mbid) { if (mbid.length > 0) searchView.openArtist(mbid) }
                     }
                 }
             }

@@ -443,6 +443,11 @@ ScrollView {
                     showAlbum: true
                     isLiked: artistView.isTrackLiked(item)
                     isPinned: artistView.isTrackPinned(item)
+                    recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                    trackKey: artistView.canonicalTrackKey(item)
+                    isCurrent: typeof audioController !== "undefined" && audioController
+                        && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                    isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                     onClicked: artistView.playTrackList(artistView.popularTracksList(), index, false)
                     onPlayRequested: artistView.playTrackList(artistView.popularTracksList(), index, false)
                     onLikeToggled: artistView.toggleLikeTrack(item)
@@ -451,8 +456,10 @@ ScrollView {
                     onChooseStreamSourceRequested: artistView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: artistView.addToPlaylistRequested(item)
                     onPinOfflineRequested: artistView.pinOfflineRequested("track", artistView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: artistView.unpinOfflineRequested("track", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
+                    onUnpinOfflineRequested: artistView.unpinOfflineRequested("", "", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
                     onStartRadioRequested: artistView.startRadioFromTrack(item)
+                    onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) artistView.openAlbum(mbid) }
+                    onOpenArtistRequested: function(mbid) { artistView.openArtist(mbid) }
                 }
             }
         }

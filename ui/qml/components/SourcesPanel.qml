@@ -136,6 +136,16 @@ ScrollView {
             }
         }
 
+        Label {
+            objectName: "sourcesBufferStatus"
+            visible: sourcesPanel.hasCtrl && audioController.isBuffering
+            Layout.fillWidth: true
+            text: sourcesPanel.hasCtrl ? audioController.bufferStatusText : ""
+            color: Theme.statusWarning
+            font.pixelSize: Theme.fontXs
+            elide: Text.ElideRight
+        }
+
         // Active Stream Telemetry Card
         Rectangle {
             visible: sourcesPanel.hasCtrl && audioController.currentStreamUrl.toString().length > 0

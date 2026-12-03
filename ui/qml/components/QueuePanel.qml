@@ -43,15 +43,24 @@ ScrollView {
                     anchors.margins: Theme.spaceSm
                     spacing: 4
 
-                    Label {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: queuePanel.hasCtrl && audioController.currentTrack.title
-                            ? audioController.currentTrack.title
-                            : ""
-                        color: Theme.accent
-                        font.pixelSize: Theme.fontSm
-                        font.bold: true
-                        elide: Text.ElideRight
+                        spacing: Theme.spaceXs
+                        NowPlayingIndicator {
+                            active: queuePanel.hasCtrl && audioController.hasCurrentTrack
+                            paused: queuePanel.hasCtrl && !audioController.playing
+                            visible: queuePanel.hasCtrl && audioController.hasCurrentTrack
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: queuePanel.hasCtrl && audioController.currentTrack.title
+                                ? audioController.currentTrack.title
+                                : ""
+                            color: Theme.accent
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
                     }
 
                     Label {

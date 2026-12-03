@@ -23,6 +23,7 @@ enum PropertyReplyUserData : uint64_t {
     kPropTimePos = 4,
     kPropDuration = 5,
     kPropPlaylistPos = 6,
+    kPropCacheBufferingState = 7,
 };
 
 } // namespace
@@ -62,6 +63,7 @@ MpvBackend::MpvBackend(QObject* parent)
     mpv_observe_property(m_mpv, kPropTimePos, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, kPropDuration, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, kPropPlaylistPos, "playlist-pos", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, kPropCacheBufferingState, "cache-buffering-state", MPV_FORMAT_INT64);
 
     mpv_set_wakeup_callback(m_mpv, &MpvBackend::onMpvWakeup, this);
 
@@ -309,7 +311,11 @@ void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
 
     case MPV_FORMAT_INT64: {
         const int64_t val = *static_cast<const int64_t*>(prop->data);
-        if (std::strcmp(prop->name, "playlist-pos") == 0) {
+        if (std::strcmp(prop->name, "cache-buffering-state") == 0) {
+            if (val >= 0) {
+                emit bufferProgressChanged(std::clamp(static_cast<qreal>(val) / 100.0, 0.0, 1.0));
+            }
+        } else if (std::strcmp(prop->name, "playlist-pos") == 0) {
             if (val >= 1 && !m_nextUrl.isEmpty()) {
                 const QUrl transitionedUrl = m_nextUrl;
                 m_currentUrl = transitionedUrl;
