@@ -13,34 +13,9 @@ Dialog {
     height: Math.min(560, parent ? Math.max(360, parent.height - 48) : 560)
     standardButtons: Dialog.Close
 
-    readonly property var shortcutSections: [
-        {
-            title: qsTr("Playback & Seeking"),
-            items: [
-                { keys: "Space", desc: qsTr("Play / Pause") },
-                { keys: "Ctrl + Left / Right", desc: qsTr("Previous / Next track") },
-                { keys: "Shift + Left / Right", desc: qsTr("Seek backward / forward 10 seconds") }
-            ]
-        },
-        {
-            title: qsTr("Audio & Volume"),
-            items: [
-                { keys: "Ctrl + Up / Down", desc: qsTr("Volume +5% / -5%") },
-                { keys: "M", desc: qsTr("Toggle mute") }
-            ]
-        },
-        {
-            title: qsTr("Navigation & Drawers"),
-            items: [
-                { keys: "Ctrl + K  or  /", desc: qsTr("Focus top search bar") },
-                { keys: "Alt + Left / Right", desc: qsTr("Navigate history Back / Forward") },
-                { keys: "Ctrl + L", desc: qsTr("Toggle Synced Lyrics drawer") },
-                { keys: "Ctrl + Q", desc: qsTr("Toggle Play Queue drawer") },
-                { keys: "?", desc: qsTr("Open this Keyboard Shortcuts reference") },
-                { keys: "Escape", desc: qsTr("Close active dialog, sheet, drawer, or search focus") }
-            ]
-        }
-    ]
+    // The section map lives in the Shortcuts singleton, so the advertised
+    // bindings and the real ones cannot drift apart.
+    readonly property var shortcutSections: Shortcuts.sections()
 
     background: Rectangle {
         radius: Theme.radiusMd
@@ -111,7 +86,7 @@ Dialog {
                     }
 
                     Repeater {
-                        model: sectionCol.modelData.items
+                        model: sectionCol.modelData.rows
 
                         delegate: Rectangle {
                             id: rowCard
@@ -132,7 +107,7 @@ Dialog {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: rowCard.modelData.desc
+                                    text: rowCard.modelData.label
                                     color: Theme.textPrimary
                                     font.pixelSize: Theme.fontSm
                                     wrapMode: Text.Wrap

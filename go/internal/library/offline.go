@@ -46,6 +46,7 @@ type OfflinePin struct {
 	GroupID       string `json:"group_id,omitempty"`
 	PiecesRoot    string `json:"pieces_root,omitempty"`
 	LocalPath     string `json:"local_path,omitempty"`
+	RootPath      string `json:"root_path,omitempty"`
 	SizeBytes     int64  `json:"size_bytes"`
 	Status        string `json:"status"`
 	LastError     string `json:"last_error,omitempty"`
@@ -257,6 +258,11 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 	pin.GroupID = strings.TrimSpace(pin.GroupID)
 	pin.PiecesRoot = strings.TrimSpace(pin.PiecesRoot)
 	pin.LocalPath = strings.TrimSpace(pin.LocalPath)
+	if root := strings.TrimSpace(pin.RootPath); root != "" {
+		pin.RootPath = filepath.Clean(root)
+	} else {
+		pin.RootPath = ""
+	}
 	pin.LastError = strings.TrimSpace(pin.LastError)
 	pin.Status = normalizeOfflineStatus(pin.Status)
 	pin.TrackKey = strings.TrimSpace(pin.TrackKey)
@@ -295,8 +301,8 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 		`INSERT INTO offline_pins (
 			pin_id, scope_type, scope_id, track_key, recording_mbid,
 			title, artist, album, group_id, pieces_root,
-			local_path, size_bytes, status, last_error, pinned_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			local_path, root_path, size_bytes, status, last_error, pinned_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(scope_type, scope_id, track_key) DO UPDATE SET
 			recording_mbid = CASE WHEN excluded.recording_mbid != '' THEN excluded.recording_mbid ELSE offline_pins.recording_mbid END,
 			title          = CASE WHEN excluded.title != '' THEN excluded.title ELSE offline_pins.title END,
@@ -305,13 +311,14 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 			group_id       = CASE WHEN excluded.group_id != '' THEN excluded.group_id ELSE offline_pins.group_id END,
 			pieces_root    = CASE WHEN excluded.pieces_root != '' THEN excluded.pieces_root ELSE offline_pins.pieces_root END,
 			local_path     = CASE WHEN excluded.local_path != '' THEN excluded.local_path ELSE offline_pins.local_path END,
+			root_path      = CASE WHEN excluded.root_path != '' THEN excluded.root_path ELSE offline_pins.root_path END,
 			size_bytes     = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE offline_pins.size_bytes END,
 			status         = excluded.status,
 			last_error     = excluded.last_error,
 			pinned_at      = CASE WHEN excluded.pinned_at > 0 THEN excluded.pinned_at ELSE offline_pins.pinned_at END`,
 		pin.PinID, pin.ScopeType, pin.ScopeID, pin.TrackKey, pin.RecordingMBID,
 		pin.Title, pin.Artist, pin.Album, pin.GroupID, pin.PiecesRoot,
-		pin.LocalPath, pin.SizeBytes, pin.Status, pin.LastError, pin.PinnedAt,
+		pin.LocalPath, pin.RootPath, pin.SizeBytes, pin.Status, pin.LastError, pin.PinnedAt,
 	)
 	if err != nil {
 		return OfflinePin{}, fmt.Errorf("upsert offline pin: %w", err)
@@ -322,7 +329,7 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 // UpdatePinState updates status, local path, size, source metadata, and error for an existing pin_id.
 func (s *OfflinePinStore) UpdatePinState(
 	ctx context.Context,
-	pinID, status, localPath string,
+	pinID, status, localPath, rootPath string,
 	sizeBytes int64,
 	groupID, piecesRoot, lastErr string,
 ) error {
@@ -331,6 +338,10 @@ func (s *OfflinePinStore) UpdatePinState(
 		return errors.New("offline pin store is not initialized")
 	}
 	normStatus := normalizeOfflineStatus(status)
+	root := strings.TrimSpace(rootPath)
+	if root != "" {
+		root = filepath.Clean(root)
+	}
 	var pinnedAt int64
 	if normStatus == OfflineStatusPinned {
 		pinnedAt = s.now().UTC().Unix()
@@ -339,6 +350,7 @@ func (s *OfflinePinStore) UpdatePinState(
 		`UPDATE offline_pins
 		 SET status = ?,
 		     local_path = CASE WHEN ? != '' THEN ? ELSE local_path END,
+		     root_path  = CASE WHEN ? != '' THEN ? ELSE root_path END,
 		     size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END,
 		     group_id = CASE WHEN ? != '' THEN ? ELSE group_id END,
 		     pieces_root = CASE WHEN ? != '' THEN ? ELSE pieces_root END,
@@ -347,6 +359,7 @@ func (s *OfflinePinStore) UpdatePinState(
 		 WHERE pin_id = ?`,
 		normStatus,
 		localPath, localPath,
+		root, root,
 		sizeBytes, sizeBytes,
 		groupID, groupID,
 		piecesRoot, piecesRoot,
@@ -386,7 +399,7 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 
 	query := `SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 	                 title, artist, album, group_id, pieces_root,
-	                 local_path, size_bytes, status, last_error, pinned_at
+	                 local_path, root_path, size_bytes, status, last_error, pinned_at
 	          FROM offline_pins`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
@@ -405,7 +418,7 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 		if err := rows.Scan(
 			&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
 			&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
-			&p.LocalPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+			&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan offline pin: %w", err)
 		}
@@ -535,6 +548,34 @@ func (s *OfflinePinStore) Stats(ctx context.Context) (OfflineStats, error) {
 	return st, nil
 }
 
+// StatsForDir reports pinned files that live outside dir, i.e. downloads left
+// behind after the offline directory changed. Bytes are counted once per path.
+func (s *OfflinePinStore) StatsForDir(ctx context.Context, dir string) (outside int, outsideBytes int64, err error) {
+	pins, err := s.ListPins(ctx, "", "", OfflineStatusPinned)
+	if err != nil {
+		return 0, 0, err
+	}
+	seen := make(map[string]struct{}, len(pins))
+	for _, p := range pins {
+		path := strings.TrimSpace(p.LocalPath)
+		if path == "" {
+			continue
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		if isPathWithinDir(dir, path) {
+			continue
+		}
+		outside++
+		if p.SizeBytes > 0 {
+			outsideBytes += p.SizeBytes
+		}
+	}
+	return outside, outsideBytes, nil
+}
+
 // FindPinnedTrack looks up a pinned offline track by track_key, recording_mbid, or normalized (artist, title).
 func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordingMBID, artist, title string) (*OfflinePin, bool, error) {
 	ctx = defaultCtx(ctx)
@@ -554,7 +595,7 @@ func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordi
 	err := s.db.SQL().QueryRowContext(ctx,
 		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 		        title, artist, album, group_id, pieces_root,
-		        local_path, size_bytes, status, last_error, pinned_at
+		        local_path, root_path, size_bytes, status, last_error, pinned_at
 		 FROM offline_pins
 		 WHERE status = 'pinned' AND local_path != ''
 		   AND (
@@ -569,7 +610,7 @@ func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordi
 	).Scan(
 		&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
 		&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
-		&p.LocalPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+		&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -593,9 +634,18 @@ func (s *OfflinePinStore) CountReferencesToLocalPath(ctx context.Context, localP
 	return count, nil
 }
 
+// OfflinePinRef identifies a deleted pin row precisely enough to decide whether
+// its file may be removed: the recorded root and the track key that produced
+// the deterministic file name are both required.
+type OfflinePinRef struct {
+	Path     string
+	TrackKey string
+	RootPath string
+}
+
 // DeletePins deletes rows matching pinID (if set) or (scopeType, scopeID, optional trackKey)
-// and returns the removed row count and deduplicated local paths that were referenced.
-func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scopeID, trackKey string) (int, []string, error) {
+// and returns the removed row count plus the distinct local paths that were referenced.
+func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scopeID, trackKey string) (int, []OfflinePinRef, error) {
 	ctx = defaultCtx(ctx)
 	if s == nil || s.db == nil {
 		return 0, nil, errors.New("offline pin store is not initialized")
@@ -637,20 +687,33 @@ func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scop
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT local_path FROM offline_pins WHERE local_path != '' AND `+where, args...)
+	rows, err := tx.QueryContext(ctx,
+		`SELECT DISTINCT local_path, track_key, root_path FROM offline_pins WHERE local_path != '' AND `+where,
+		args...)
 	if err != nil {
 		return 0, nil, fmt.Errorf("query paths for unpin: %w", err)
 	}
-	var paths []string
+	seen := make(map[string]struct{})
+	var refs []OfflinePinRef
 	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
+		var path, trackKey, rootPath string
+		if err := rows.Scan(&path, &trackKey, &rootPath); err != nil {
 			_ = rows.Close()
 			return 0, nil, err
 		}
-		if strings.TrimSpace(p) != "" {
-			paths = append(paths, p)
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
 		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		refs = append(refs, OfflinePinRef{
+			Path:     path,
+			TrackKey: strings.TrimSpace(trackKey),
+			RootPath: strings.TrimSpace(rootPath),
+		})
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
@@ -666,7 +729,7 @@ func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scop
 	if err := tx.Commit(); err != nil {
 		return 0, nil, err
 	}
-	return int(affected), paths, nil
+	return int(affected), refs, nil
 }
 
 // OfflinePinManager coordinates pinning complete audio files into OfflineDir outside stream_cache TTL
@@ -674,10 +737,12 @@ func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scop
 type OfflinePinManager struct {
 	mu         sync.Mutex
 	jobMu      sync.Mutex
+	dirMu      sync.RWMutex
 	activeJobs map[string]*offlinePinJob
 	busy       atomic.Bool // legacy path only; new PinItems uses activeJobs
 	store      *OfflinePinStore
 	offlineDir string
+	legacyDir  string // default root captured at construction, used for pre-M13 pins
 	resolver   OfflineSourceResolver
 	daemon     OfflineDaemonDownloader
 	httpClient *http.Client
@@ -697,6 +762,7 @@ func NewOfflinePinManager(
 		activeJobs: make(map[string]*offlinePinJob),
 		store:      store,
 		offlineDir: filepath.Clean(strings.TrimSpace(offlineDir)),
+		legacyDir:  filepath.Clean(strings.TrimSpace(offlineDir)),
 		resolver:   resolver,
 		daemon:     daemon,
 		httpClient: &http.Client{Timeout: 5 * time.Minute},
@@ -723,7 +789,52 @@ func (m *OfflinePinManager) WithHTTPClient(c *http.Client) *OfflinePinManager {
 
 // OfflineDir returns the managed offline storage directory path.
 func (m *OfflinePinManager) OfflineDir() string {
+	if m == nil {
+		return ""
+	}
+	m.dirMu.RLock()
+	defer m.dirMu.RUnlock()
 	return m.offlineDir
+}
+
+// rootDir is the locked read used internally while pinning.
+func (m *OfflinePinManager) rootDir() string {
+	if m == nil {
+		return ""
+	}
+	m.dirMu.RLock()
+	defer m.dirMu.RUnlock()
+	return m.offlineDir
+}
+
+// SetOfflineDir hot-swaps the root used by pinning jobs started from now on.
+// In-flight jobs keep the root they snapshotted at start; no file is moved,
+// rewritten or deleted. Existing pins keep their recorded absolute paths.
+func (m *OfflinePinManager) SetOfflineDir(dir string) error {
+	if m == nil {
+		return errors.New("offline pin manager is not initialized")
+	}
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return errors.New("offline directory is not configured")
+	}
+	if err := os.MkdirAll(clean, 0o700); err != nil {
+		return fmt.Errorf("create offline dir: %w", err)
+	}
+	m.dirMu.Lock()
+	m.offlineDir = clean
+	m.dirMu.Unlock()
+	return nil
+}
+
+// ActiveJobs reports how many pin jobs are currently running.
+func (m *OfflinePinManager) ActiveJobs() int {
+	if m == nil {
+		return 0
+	}
+	m.jobMu.Lock()
+	defer m.jobMu.Unlock()
+	return len(m.activeJobs)
 }
 
 // Store returns the underlying OfflinePinStore.
@@ -750,7 +861,8 @@ func (m *OfflinePinManager) pinTracksLegacy(ctx context.Context, scopeType, scop
 	}
 	m.busy.Store(true)
 	defer m.busy.Store(false)
-	if m.offlineDir == "" || m.offlineDir == "." {
+	root := m.rootDir()
+	if root == "" || root == "." {
 		return PinResult{}, errors.New("offline directory is not configured")
 	}
 	normScope, err := normalizeOfflineScopeType(scopeType)
@@ -760,7 +872,7 @@ func (m *OfflinePinManager) pinTracksLegacy(ctx context.Context, scopeType, scop
 	if len(tracks) == 0 {
 		return PinResult{}, errors.New("offline.pin requires at least one track")
 	}
-	if err := os.MkdirAll(m.offlineDir, 0o755); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return PinResult{}, fmt.Errorf("create offline dir: %w", err)
 	}
 
@@ -820,8 +932,8 @@ func (m *OfflinePinManager) pinTracksLegacy(ctx context.Context, scopeType, scop
 
 		// Fast path: reuse an already-pinned physical copy inside OfflineDir if valid.
 		if existing, found, fErr := m.store.FindPinnedTrack(ctx, pin.TrackKey, pin.RecordingMBID, pin.Artist, pin.Title); fErr == nil && found && existing != nil {
-			if info, statErr := os.Stat(existing.LocalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && isPathWithinDir(m.offlineDir, existing.LocalPath) {
-				_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusPinned, existing.LocalPath, info.Size(), existing.GroupID, existing.PiecesRoot, "")
+			if info, statErr := os.Stat(existing.LocalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && isPathWithinDir(root, existing.LocalPath) {
+				_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusPinned, existing.LocalPath, root, info.Size(), existing.GroupID, existing.PiecesRoot, "")
 				pin.Status = OfflineStatusPinned
 				pin.LocalPath = existing.LocalPath
 				pin.SizeBytes = info.Size()
@@ -848,7 +960,7 @@ func (m *OfflinePinManager) pinTracksLegacy(ctx context.Context, scopeType, scop
 			}
 		}
 
-		_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusDownloading, "", 0, "", "", "")
+		_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusDownloading, "", "", 0, "", "", "")
 		m.emitProgress(OfflineProgressEvent{
 			ScopeType:       normScope,
 			ScopeID:         itemScopeID,
@@ -860,9 +972,9 @@ func (m *OfflinePinManager) pinTracksLegacy(ctx context.Context, scopeType, scop
 			TotalTracks:     totalTracks,
 		})
 
-		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrack(ctx, pin, tr, completedTracks, totalTracks)
+		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrack(ctx, pin, tr, root, completedTracks, totalTracks)
 		if matErr != nil {
-			_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusError, "", 0, groupID, piecesRoot, matErr.Error())
+			_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusError, "", "", 0, groupID, piecesRoot, matErr.Error())
 			pin.Status = OfflineStatusError
 			pin.LastError = matErr.Error()
 			result.ErrorCount++
@@ -881,7 +993,7 @@ func (m *OfflinePinManager) pinTracksLegacy(ctx context.Context, scopeType, scop
 			continue
 		}
 
-		_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusPinned, localPath, sizeBytes, groupID, piecesRoot, "")
+		_ = m.store.UpdatePinState(ctx, pin.PinID, OfflineStatusPinned, localPath, root, sizeBytes, groupID, piecesRoot, "")
 		pin.Status = OfflineStatusPinned
 		pin.LocalPath = localPath
 		pin.SizeBytes = sizeBytes
@@ -932,25 +1044,26 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	removedPins, candidatePaths, err := m.store.DeletePins(ctx, pinID, scopeType, scopeID, trackKey)
+	removedPins, pinRefs, err := m.store.DeletePins(ctx, pinID, scopeType, scopeID, trackKey)
 	if err != nil {
 		return UnpinResult{}, err
 	}
 
 	removedFiles := 0
-	for _, p := range candidatePaths {
-		if strings.TrimSpace(p) == "" {
+	for _, ref := range pinRefs {
+		if strings.TrimSpace(ref.Path) == "" {
 			continue
 		}
-		refs, refErr := m.store.CountReferencesToLocalPath(ctx, p)
+		refs, refErr := m.store.CountReferencesToLocalPath(ctx, ref.Path)
 		if refErr != nil || refs > 0 {
 			continue
 		}
-		if !isPathWithinDir(m.offlineDir, p) {
-			// Safety invariant: NEVER delete files outside the managed offline directory.
+		if !m.canDeletePinFile(ref) {
+			// Safety invariant: NEVER delete files outside the root recorded on
+			// the pin, nor files whose name the pin manager did not produce.
 			continue
 		}
-		if rmErr := os.Remove(p); rmErr == nil {
+		if rmErr := os.Remove(ref.Path); rmErr == nil {
 			removedFiles++
 		}
 	}
@@ -963,13 +1076,51 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 	}, nil
 }
 
+// canDeletePinFile is the gate in front of every destructive unpin. A file is
+// removed only when it lives directly in the root recorded on its own pin row
+// (falling back to the default root for pre-M13 rows), carries the deterministic
+// name derived from that row's track key, and is a regular file.
+func (m *OfflinePinManager) canDeletePinFile(ref OfflinePinRef) bool {
+	path := strings.TrimSpace(ref.Path)
+	if path == "" {
+		return false
+	}
+	root := strings.TrimSpace(ref.RootPath)
+	if root == "" {
+		root = strings.TrimSpace(m.legacyDir)
+	}
+	if root == "" || !isPathWithinDir(root, path) {
+		return false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	if filepath.Clean(filepath.Dir(absPath)) != filepath.Clean(absRoot) {
+		return false
+	}
+	if !IsManagedPinFileName(filepath.Base(absPath), ref.TrackKey) {
+		return false
+	}
+	info, err := os.Lstat(absPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return true
+}
+
 func (m *OfflinePinManager) materializeTrack(
 	ctx context.Context,
 	pin OfflinePin,
 	spec OfflineTrackSpec,
+	root string,
 	completedTracks, totalTracks int,
 ) (localPath string, sizeBytes int64, groupID string, piecesRoot string, err error) {
-	return m.materializeTrackWithSource(ctx, pin, spec, nil, nil, completedTracks, totalTracks)
+	return m.materializeTrackWithSource(ctx, pin, spec, nil, root, nil, completedTracks, totalTracks)
 }
 
 func (m *OfflinePinManager) materializeTrackWithSource(
@@ -977,6 +1128,7 @@ func (m *OfflinePinManager) materializeTrackWithSource(
 	pin OfflinePin,
 	spec OfflineTrackSpec,
 	override *OfflineResolvedSource,
+	root string,
 	onProgress func(done, total int64),
 	completedTracks, totalTracks int,
 ) (localPath string, sizeBytes int64, groupID string, piecesRoot string, err error) {
@@ -998,8 +1150,11 @@ func (m *OfflinePinManager) materializeTrackWithSource(
 	groupID = src.GroupID
 	piecesRoot = src.PiecesRoot
 
+	if strings.TrimSpace(root) == "" {
+		return "", 0, groupID, piecesRoot, errors.New("offline directory is not configured")
+	}
 	ext := inferAudioExt(src.FileName, src.StreamURL)
-	destPath := filepath.Join(m.offlineDir, offlineSafeFilename(pin.TrackKey)+ext)
+	destPath := filepath.Join(root, offlineSafeFilename(pin.TrackKey)+ext)
 
 	streamURL := strings.TrimSpace(src.StreamURL)
 	if (strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://")) && !IsLoopbackStreamURL(streamURL) {
@@ -1039,7 +1194,7 @@ func (m *OfflinePinManager) materializeTrackWithSource(
 
 	// Fallback: invoke peerpolisd's existing DownloadContent RPC if group_id & info_hash_v2_hex are known.
 	if src.GroupID != "" && src.InfoHashV2Hex != "" && m.daemon != nil && m.daemon.IsConnected() {
-		stagingDir := filepath.Join(m.offlineDir, ".staging", sanitizeFilename(pin.PinID))
+		stagingDir := filepath.Join(root, ".staging", sanitizeFilename(pin.PinID))
 		if mkErr := os.MkdirAll(stagingDir, 0o755); mkErr != nil {
 			return "", 0, groupID, piecesRoot, fmt.Errorf("create staging dir: %w", mkErr)
 		}
@@ -1059,7 +1214,7 @@ func (m *OfflinePinManager) materializeTrackWithSource(
 			return "", 0, groupID, piecesRoot, errors.New("downloaded content contained no matching audio file")
 		}
 		finalExt := inferAudioExt(matchedFile, "")
-		destPath = filepath.Join(m.offlineDir, offlineSafeFilename(pin.TrackKey)+finalExt)
+		destPath = filepath.Join(root, offlineSafeFilename(pin.TrackKey)+finalExt)
 		written, copyErr := copyFileAtomic(matchedFile, destPath)
 		if copyErr != nil {
 			return "", 0, groupID, piecesRoot, copyErr

@@ -1,0 +1,293 @@
+pragma Singleton
+
+import QtQuick
+
+// Per-option settings help (UI Milestone 13, D7).
+//
+// Keys are `feature.control` — the settings JSON path where one exists,
+// otherwise a stable key ("action.clear_cache", "storage.pool_dir").
+// Copy lives here (translatable, no core payload bloat); validation and
+// persistence stay in Go.
+QtObject {
+    id: settingsHelp
+
+    readonly property var catalog: ({
+        "daemon.grpc_addr": {
+            text: qsTr("Unix socket or TCP address used to reach peerpolisd.")
+        },
+        "daemon.stream_base_url_override": {
+            text: qsTr("HTTP base URL used for stream playback."),
+            note: qsTr("Leave empty to use the address peerpolisd reports.")
+        },
+        "daemon.identity": {
+            text: qsTr("Device identity reported by the daemon.")
+        },
+        "action.reconnect": {
+            text: qsTr("Reconnect to peerpolisd with the values above.")
+        },
+        "action.save_connect": {
+            text: qsTr("Save these settings and reconnect now.")
+        },
+        "action.pairing": {
+            text: qsTr("Link another device by scanning a QR code.")
+        },
+        "action.recovery": {
+            text: qsTr("Export or restore your 24-word recovery phrase."),
+            note: qsTr("Anyone with this phrase can take over your identity."),
+            noteLevel: "warning"
+        },
+        "action.diagnostics": {
+            text: qsTr("Inspect NAT, relay, DHT and storage health.")
+        },
+        "network.bandwidth.upload": {
+            text: qsTr("Maximum upload speed for seeding and transfers (KiB/s)."),
+            note: qsTr("Public reciprocity enforces a 16 KiB/s floor on any non-zero cap."),
+            noteLevel: "warning"
+        },
+        "network.bandwidth.download": {
+            text: qsTr("Maximum download speed (KiB/s). 0 means unlimited.")
+        },
+        "network.bandwidth.schedule": {
+            text: qsTr("Optional time windows with their own caps and weekdays.")
+        },
+        "action.apply_bandwidth": {
+            text: qsTr("Apply these caps to peerpolisd now.")
+        },
+        "playback.prefer_peerpolis_groups": {
+            text: qsTr("Try local and group sources before external addons.")
+        },
+        "playback.quality_profile": {
+            text: qsTr("Preferred audio quality when several sources exist.")
+        },
+        "playback.external_fallback_mode": {
+            text: qsTr("Automatic resolves external sources silently; Ask opens Sources first.")
+        },
+        "playback.audio_output_device_id": {
+            text: qsTr("Audio device used for playback.")
+        },
+        "playback.prefetch_enabled": {
+            text: qsTr("Resolve and warm the next track before it starts.")
+        },
+        "playback.prefetch_tier4": {
+            text: qsTr("Let prefetch use external public sources.")
+        },
+        "playback.prefer_debrid_over_swarm": {
+            text: qsTr("Use a Debrid link when the provider has it cached.")
+        },
+        "playback.album_auto_cache": {
+            text: qsTr("Cache the rest of the album at low priority when a track plays."),
+            note: qsTr("Album caching fills peerpolisd's stream cache and can be evicted. It is not an offline download."),
+            noteLevel: "warning"
+        },
+        "network.wifi_only_album_cache": {
+            text: qsTr("Only auto-cache albums while on Wi-Fi.")
+        },
+        "network.prefetch_on_metered": {
+            text: qsTr("Allow prefetch on metered connections."),
+            note: qsTr("Prefetch can use significant mobile data."),
+            noteLevel: "warning"
+        },
+        "playback.audio_backend": {
+            text: qsTr("Audio engine: MPV adds gapless and crossfade; Qt is the fallback.")
+        },
+        "playback.gapless_enabled": {
+            text: qsTr("Remove silence between tracks that belong together.")
+        },
+        "playback.crossfade_sec": {
+            text: qsTr("Blend the end of one track into the next (0 disables it).")
+        },
+        "playback.replaygain_mode": {
+            text: qsTr("Normalize loudness using track or album gain.")
+        },
+        "playback.replaygain_preamp_db": {
+            text: qsTr("Adjust normalized loudness up or down.")
+        },
+        "playback.replaygain_prevent_clipping": {
+            text: qsTr("Lower the peak when gain would clip.")
+        },
+        "action.equalizer": {
+            text: qsTr("Open the 10-band equalizer and device presets.")
+        },
+        "action.manage_addons": {
+            text: qsTr("Install and order search addons and Debrid providers.")
+        },
+        "network.offline_mode_forced": {
+            text: qsTr("Stop all network access and play pinned downloads only."),
+            note: qsTr("Downloads, prefetch and scrobbling pause until you turn this off."),
+            noteLevel: "warning"
+        },
+        "network.wifi_quality_profile": {
+            text: qsTr("Quality preference while on Wi-Fi.")
+        },
+        "network.metered_quality_profile": {
+            text: qsTr("Quality preference on mobile or metered links.")
+        },
+        "network.wifi_only_tier0_sync": {
+            text: qsTr("Sync your personal (Tier 0) library only on Wi-Fi.")
+        },
+        "network.wifi_only_proactive_seeding": {
+            text: qsTr("Seed proactively only on Wi-Fi.")
+        },
+        "network.charging_only_sync": {
+            text: qsTr("Only sync while the device is charging.")
+        },
+        "network.state.simulated": {
+            text: qsTr("Simulate a connection type to test the rules above."),
+            note: qsTr("Simulation affects this client only.")
+        },
+        "storage.pool_dir": {
+            text: qsTr("Folder peerpolisd uses for the shared group pool."),
+            note: qsTr("Changing this needs a peerpolisd restart. Existing files are not moved."),
+            noteLevel: "warning"
+        },
+        "storage.cache_dir": {
+            text: qsTr("Folder peerpolisd uses for the stream cache."),
+            note: qsTr("Changing this needs a peerpolisd restart. Cached files are not moved."),
+            noteLevel: "warning"
+        },
+        "storage.data_dir": {
+            text: qsTr("Daemon data folder."),
+            note: qsTr("Read-only here; managed by peerpolisd.")
+        },
+        "storage.manifests": {
+            text: qsTr("Daemon manifest folder."),
+            note: qsTr("Read-only here; managed by peerpolisd.")
+        },
+        "action.storage_refresh": {
+            text: qsTr("Re-read the daemon's storage configuration.")
+        },
+        "acoustid.api_key": {
+            text: qsTr("Key used to look up audio fingerprints on AcoustID.")
+        },
+        "acoustid.fpcalc_path": {
+            text: qsTr("Path to the fpcalc binary. Empty uses PATH.")
+        },
+        "action.save_acoustid": {
+            text: qsTr("Save these AcoustID settings.")
+        },
+        "scrobble.listenbrainz_enabled": {
+            text: qsTr("Send your listening history to ListenBrainz.")
+        },
+        "scrobble.listenbrainz_token": {
+            text: qsTr("User token from your ListenBrainz settings."),
+            note: qsTr("Stored locally in settings.json with owner-only permissions."),
+            noteLevel: "warning"
+        },
+        "scrobble.lastfm_enabled": {
+            text: qsTr("Send your listening history to Last.fm.")
+        },
+        "scrobble.lastfm_api_key": {
+            text: qsTr("Last.fm API key."),
+            note: qsTr("Stored locally; never shown again after saving."),
+            noteLevel: "warning"
+        },
+        "scrobble.lastfm_api_secret": {
+            text: qsTr("Last.fm API secret."),
+            note: qsTr("Stored locally; never shown again after saving."),
+            noteLevel: "warning"
+        },
+        "scrobble.lastfm_session_key": {
+            text: qsTr("Last.fm session key from the authorization flow."),
+            note: qsTr("Stored locally; never shown again after saving."),
+            noteLevel: "warning"
+        },
+        "action.flush_scrobbles": {
+            text: qsTr("Send queued scrobbles now.")
+        },
+        "action.save_scrobbles": {
+            text: qsTr("Save these scrobbling credentials.")
+        },
+        "metadata.musicbrainz_enabled": {
+            text: qsTr("Canonical artists, releases and tracklists.")
+        },
+        "metadata.coverartarchive_enabled": {
+            text: qsTr("High-resolution cover art.")
+        },
+        "metadata.listenbrainz_enabled": {
+            text: qsTr("Popular tracks, similar artists and discovery.")
+        },
+        "metadata.lrclib_enabled": {
+            text: qsTr("Time-synced and plain lyrics.")
+        },
+        "metadata.theaudiodb_enabled": {
+            text: qsTr("Artist banners and biographies from TheAudioDB.")
+        },
+        "metadata.theaudiodb_api_key": {
+            text: qsTr("TheAudioDB API key.")
+        },
+        "metadata.fanarttv_enabled": {
+            text: qsTr("Artist artwork from Fanart.tv.")
+        },
+        "metadata.fanarttv_api_key": {
+            text: qsTr("Fanart.tv API key.")
+        },
+        "metadata.lastfm_enabled": {
+            text: qsTr("Extra biographies and popularity from Last.fm.")
+        },
+        "metadata.lastfm_api_key": {
+            text: qsTr("Last.fm API key for metadata.")
+        },
+        "metadata.deezer_enabled": {
+            text: qsTr("Fast search suggestions and artist portraits.")
+        },
+        "action.save_metadata": {
+            text: qsTr("Save the provider switches and keys.")
+        },
+        "action.refresh_cache_stats": {
+            text: qsTr("Recompute local cache usage.")
+        },
+        "action.clear_cache": {
+            text: qsTr("Delete cached metadata and artwork."),
+            note: qsTr("Artwork downloads again on next view; no library data is removed."),
+            noteLevel: "warning"
+        },
+        "action.clear_artwork": {
+            text: qsTr("Delete cached artwork only.")
+        },
+        "action.shortcuts": {
+            text: qsTr("Open the keyboard shortcuts reference.")
+        },
+        "debug.enabled": {
+            text: qsTr("Write a verbose debug log and enable the Debug view."),
+            note: qsTr("Applies immediately and creates an owner-only log file."),
+            noteLevel: "warning"
+        },
+        "action.debug_console": {
+            text: qsTr("Open command and event traces.")
+        },
+        "offline.dir": {
+            text: qsTr("Folder where downloaded tracks are stored."),
+            note: qsTr("Changing this does not move or delete existing downloads; new downloads use the new folder."),
+            noteLevel: "warning"
+        },
+        "action.offline_validate": {
+            text: qsTr("Check the folder exists, is writable and is allowed.")
+        },
+        "action.offline_apply": {
+            text: qsTr("Use this folder for new downloads.")
+        },
+        "action.offline_reset": {
+            text: qsTr("Go back to the default downloads folder.")
+        }
+    })
+
+    function entry(key) {
+        var k = String(key || "")
+        if (k.length === 0) return null
+        if (!catalog.hasOwnProperty(k)) return null
+        return catalog[k]
+    }
+
+    function has(key) {
+        return entry(key) !== null
+    }
+
+    function keys() {
+        var out = []
+        for (var k in catalog) {
+            if (catalog.hasOwnProperty(k)) out.push(k)
+        }
+        out.sort()
+        return out
+    }
+}

@@ -12,8 +12,10 @@ Rectangle {
     property string accentHex: "#1DB954"
     property bool circular: false
     property string badgeText: ""
+    property bool menuEnabled: true
 
     signal clicked()
+    signal menuRequested(real x, real y)
 
     implicitWidth: Theme.mediaCardWidth
     implicitHeight: Theme.mediaCardHeight
@@ -104,7 +106,24 @@ Rectangle {
         id: mouseArea
         anchors.fill: parent
         hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
-        onClicked: card.clicked()
+        property bool longPressFired: false
+        onClicked: function(mouse) {
+            if (mouse.button === Qt.RightButton) {
+                if (card.menuEnabled) card.menuRequested(mouse.x, mouse.y)
+                return
+            }
+            if (mouseArea.longPressFired) {
+                mouseArea.longPressFired = false
+                return
+            }
+            card.clicked()
+        }
+        onPressAndHold: function(mouse) {
+            if (!card.menuEnabled) return
+            mouseArea.longPressFired = true
+            card.menuRequested(mouse.x, mouse.y)
+        }
     }
 }

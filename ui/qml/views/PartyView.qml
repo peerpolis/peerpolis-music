@@ -856,8 +856,6 @@ Item {
                                 implicitHeight: 34
                                 text: ">|"
                                 onClicked: partyView.nextRequested()
-                                ToolTip.visible: hovered
-                                ToolTip.text: partyView.isLocalHost ? qsTr("Skip to Next in Party Queue") : qsTr("Host controls playback")
                                 background: Rectangle {
                                     radius: Theme.radiusPill
                                     color: partyNextBtn.hovered && partyNextBtn.enabled ? Theme.bgHover : Theme.bgSurface
@@ -869,6 +867,9 @@ Item {
                                     font.bold: true
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
+                                }
+                                HoverToolTip {
+                                    text: partyView.isLocalHost ? qsTr("Skip to Next in Party Queue") : qsTr("Host controls playback")
                                 }
                             }
 

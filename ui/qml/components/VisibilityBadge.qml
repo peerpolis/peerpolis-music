@@ -55,22 +55,20 @@ Rectangle {
         }
     }
 
-    ToolTip.visible: hoverHandler.hovered && normalizedLabel.length > 0
-    ToolTip.delay: 400
-    ToolTip.text: {
-        switch (normalizedLabel) {
-        case "ISOLATED":
-            return qsTr("Private isolated group swarm (zero public DHT/tracker announcements)")
-        case "HYBRID_RECIPROCAL":
-            return qsTr("Private group control plane with reciprocal public BitTorrent swarm")
-        case "PUBLIC_OPEN":
-            return qsTr("Open PeerPolis public swarm with reciprocal seeding")
-        default:
-            return ""
+    HoverToolTip {
+        text: {
+            switch (badge.normalizedLabel) {
+            case "ISOLATED":
+                return qsTr("Private isolated group swarm (zero public DHT/tracker announcements)")
+            case "HYBRID_RECIPROCAL":
+                return qsTr("Private group control plane with reciprocal public BitTorrent swarm")
+            case "PUBLIC_OPEN":
+                return qsTr("Open PeerPolis public swarm with reciprocal seeding")
+            default:
+                return ""
+            }
         }
-    }
-
-    HoverHandler {
-        id: hoverHandler
+        delay: 400
+        tooltipEnabled: badge.normalizedLabel.length > 0
     }
 }

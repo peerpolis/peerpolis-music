@@ -52,6 +52,8 @@ ApplicationWindow {
     property string reqOfflineListId: ""
     property string reqNetStateId: ""
     property string reqRadioStartId: ""
+    property string reqPlayAlbumId: ""
+    property bool pendingPlayAlbumShuffle: false
 
     // UI Milestone 9: Reactive Group Listening Party state (ephemeral, never persisted)
     property bool partyActive: false
@@ -309,6 +311,24 @@ ApplicationWindow {
         return requestId
     }
 
+    // "Download Offline from This Source": the candidate id binds the pin to the
+    // exact source the user picked; offline.pin resolves it through the cache.
+    function pinOfflineFromSource(track, candidateId) {
+        if (!track || !candidateId || String(candidateId).length === 0) return ""
+        var key = track.track_key ? String(track.track_key)
+            : (track.recording_mbid ? String(track.recording_mbid) : "")
+        var entry = {
+            track_key: key,
+            recording_mbid: track.recording_mbid ? String(track.recording_mbid) : "",
+            title: track.title ? String(track.title) : "",
+            artist_name: track.artist_name ? String(track.artist_name) : "",
+            album_title: track.album_title ? String(track.album_title) : "",
+            duration_ms: track.duration_ms ? Number(track.duration_ms) : 0,
+            candidate_id: String(candidateId)
+        }
+        return root.pinOffline("track", key, [entry])
+    }
+
     function offlineProgressFor(scopeKey) {
         if (root.offlineStarting[scopeKey] !== undefined) return root.offlineStarting[scopeKey]
         if (root.offlineScopes[scopeKey] !== undefined) return root.offlineScopes[scopeKey]
@@ -345,6 +365,15 @@ ApplicationWindow {
             artist_name: artistName || "",
             count: 18
         })
+    }
+
+    // Single album-card play path: fetch the tracklist once, then play it.
+    function playAlbumById(albumMbid, shuffle) {
+        if (!hasBridge || !coreBridge.coreConnected || !hasCtrl) return
+        if (!albumMbid || String(albumMbid).length === 0) return
+        if (reqPlayAlbumId.length > 0) return
+        pendingPlayAlbumShuffle = shuffle === true
+        reqPlayAlbumId = coreBridge.callAsyncParams("catalog.album", { mbid: albumMbid })
     }
 
     function toggleLikeTrack(track) {
@@ -553,7 +582,7 @@ ApplicationWindow {
     // Centralized Focus-Safe Keyboard Shortcuts
     // -----------------------------------------------------------------------
     Shortcut {
-        sequence: "Space"
+        sequence: Shortcuts.sequence("playPause")
         enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
         onActivated: {
             if (root.partyActive) root.partyTogglePlayPause()
@@ -562,37 +591,37 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Ctrl+K"
+        sequence: Shortcuts.sequence("focusSearch")
         enabled: !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
         onActivated: root.focusSearchBar()
     }
 
     Shortcut {
-        sequence: "/"
+        sequence: Shortcuts.sequence("focusSearchSlash")
         enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
         onActivated: root.focusSearchBar()
     }
 
     Shortcut {
-        sequence: "Alt+Left"
+        sequence: Shortcuts.sequence("historyBack")
         enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
         onActivated: root.goBack()
     }
 
     Shortcut {
-        sequence: "Alt+Right"
+        sequence: Shortcuts.sequence("historyForward")
         enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
         onActivated: root.goForward()
     }
 
     Shortcut {
-        sequence: "Ctrl+Left"
+        sequence: Shortcuts.sequence("prevTrack")
         enabled: !root.textInputFocused
         onActivated: if (root.hasCtrl) audioController.previous()
     }
 
     Shortcut {
-        sequence: "Ctrl+Right"
+        sequence: Shortcuts.sequence("nextTrack")
         enabled: !root.textInputFocused
         onActivated: {
             if (root.partyActive) root.partyNext()
@@ -601,7 +630,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Shift+Left"
+        sequence: Shortcuts.sequence("seekBack")
         enabled: !root.textInputFocused
         onActivated: {
             if (root.partyActive) root.partySeekRelativeMs(-10000)
@@ -610,7 +639,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Shift+Right"
+        sequence: Shortcuts.sequence("seekForward")
         enabled: !root.textInputFocused
         onActivated: {
             if (root.partyActive) root.partySeekRelativeMs(10000)
@@ -619,33 +648,33 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Ctrl+Up"
+        sequence: Shortcuts.sequence("volumeUp")
         onActivated: root.adjustVolume(0.05)
     }
 
     Shortcut {
-        sequence: "Ctrl+Down"
+        sequence: Shortcuts.sequence("volumeDown")
         onActivated: root.adjustVolume(-0.05)
     }
 
     Shortcut {
-        sequence: "M"
+        sequence: Shortcuts.sequence("mute")
         enabled: !root.textInputFocused
         onActivated: if (root.hasCtrl) audioController.toggleMute()
     }
 
     Shortcut {
-        sequence: "Ctrl+L"
+        sequence: Shortcuts.sequence("toggleLyrics")
         onActivated: root.toggleDrawerTab("Lyrics")
     }
 
     Shortcut {
-        sequences: ["Ctrl+Q", "Ctrl+Shift+Q"]
+        sequences: Shortcuts.sequences("toggleQueue")
         onActivated: root.toggleDrawerTab("Queue")
     }
 
     Shortcut {
-        sequences: ["?", "Shift+/"]
+        sequences: Shortcuts.sequences("showShortcuts")
         enabled: !root.textInputFocused
         onActivated: {
             if (shortcutsDialog.opened) {
@@ -657,7 +686,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Escape"
+        sequence: Shortcuts.sequence("escape")
         onActivated: root.handleEscape()
     }
 
@@ -744,6 +773,16 @@ ApplicationWindow {
                     delete copy[data.track_key]
                 }
                 root.likedKeys = copy
+            } else if (requestId === root.reqPlayAlbumId && method === "catalog.album") {
+                root.reqPlayAlbumId = ""
+                var albumTracks = data && data.tracks ? data.tracks : []
+                if (ok && albumTracks.length > 0 && root.hasCtrl) {
+                    audioController.playTrackList(albumTracks, 0, root.pendingPlayAlbumShuffle)
+                } else if (!ok) {
+                    ToastService.show(error && error.length > 0 ? error : "Could not load that album.", "error")
+                } else {
+                    ToastService.show("This album has no tracks to play.", "error")
+                }
             } else if (requestId === root.reqOfflineListId && method === "offline.list") {
                 var nextTrackPins = {}
                 var tKeys = data && data.pinned_track_keys ? data.pinned_track_keys : []
@@ -1127,6 +1166,9 @@ ApplicationWindow {
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                             onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
+                            onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
+                            onStartRadioFromArtist: function(mbid, name) { root.startRadioFromArtist(mbid, name) }
+                            onPlayAlbumRequested: function(mbid, shuffle) { root.playAlbumById(mbid, shuffle) }
                         }
 
                         ArtistView {
@@ -1147,6 +1189,9 @@ ApplicationWindow {
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                             onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
+                            onPlayAlbumRequested: function(mbid, shuffle) { root.playAlbumById(mbid, shuffle) }
+                            onPlayNextListRequested: function(tracks) { if (root.hasCtrl) audioController.playNextList(tracks) }
+                            onAddAllToQueueRequested: function(tracks) { if (root.hasCtrl) audioController.addToQueueList(tracks) }
                         }
 
                         AlbumView {
@@ -1172,6 +1217,9 @@ ApplicationWindow {
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
+                            onStartRadioFromArtistRequested: function(mbid, name) { root.startRadioFromArtist(mbid, name) }
+                            onPlayNextListRequested: function(tracks) { if (root.hasCtrl) audioController.playNextList(tracks) }
+                            onAddAllToQueueRequested: function(tracks) { if (root.hasCtrl) audioController.addToQueueList(tracks) }
                             onAddToPartyQueueRequested: function(track) { root.partyAddToQueue(track) }
                             onPlayInPartyRequested: function(track) { root.partySetTrack(track) }
                         }
@@ -1363,6 +1411,10 @@ ApplicationWindow {
                         QueuePanel {
                             anchors.fill: parent
                             visible: root.activeDrawerTab === "Queue"
+                            pinnedTrackKeys: root.pinnedTrackKeys
+                            partyActive: root.partyActive
+                            onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
+                            onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                         }
 
                         LyricsPanel {
@@ -1374,6 +1426,9 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: root.activeDrawerTab === "Sources"
                             onOpenAddons: root.navigateTo("Addons", {})
+                            onPinSourceRequested: function(track, candidateId) {
+                                root.pinOfflineFromSource(track, candidateId)
+                            }
                         }
                     }
                 }

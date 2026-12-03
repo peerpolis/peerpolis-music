@@ -26,6 +26,54 @@ ScrollView {
     signal addToPlaylistRequested(var track)
     signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
     signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
+    signal startRadioFromTrack(var track)
+    signal startRadioFromArtist(string mbid, string name)
+    signal playAlbumRequested(string mbid, bool shuffle)
+
+    // Card / hero menu target (updated when a card requests its menu).
+    property string menuCardKind: ""
+    property string menuCardMbid: ""
+    property string menuCardTitle: ""
+
+    function canonicalTrackKey(item) {
+        if (!item) return ""
+        if (item.track_key && String(item.track_key).length > 0) return String(item.track_key)
+        if (item.recording_mbid && String(item.recording_mbid).length > 0) return String(item.recording_mbid)
+        var a = item.artist_name ? String(item.artist_name).toLowerCase().trim() : ""
+        var t = item.title ? String(item.title).toLowerCase().trim() : ""
+        return "track:" + a + "|" + t
+    }
+
+    function openHeroMenu(anchor, x, y) {
+        if (!searchView.topResult) return
+        searchView.menuCardKind = String(searchView.topResult.entity_type || "track")
+        searchView.menuCardMbid = String(searchView.topResult.id || "")
+        searchView.menuCardTitle = String(searchView.topResult.title || "")
+        searchMenu.openFor(anchor, MenuActions.hero({
+            entityType: searchView.topResult.entity_type,
+            id: searchView.topResult.id,
+            title: searchView.topResult.title,
+            subtitle: searchView.topResult.subtitle,
+            albumMbid: searchView.topResult.album_mbid,
+            artistMbid: searchView.topResult.artist_mbid,
+            loading: searchView.loading
+        }), x, y)
+    }
+
+    function openCardMenu(anchor, x, y, kind, itemId, title) {
+        searchView.menuCardKind = kind
+        searchView.menuCardMbid = itemId
+        searchView.menuCardTitle = title
+        if (kind === "album") {
+            searchMenu.openFor(anchor, MenuActions.albumCard({
+                mbid: itemId, title: title, loading: searchView.loading
+            }), x, y)
+        } else {
+            searchMenu.openFor(anchor, MenuActions.artistCard({
+                mbid: itemId, name: title, loading: searchView.loading
+            }), x, y)
+        }
+    }
 
     function isTrackLiked(item) {
         if (!item || !likedKeys) return false
@@ -263,8 +311,18 @@ ScrollView {
                         id: heroMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
+                        property bool longPressFired: false
+                        onClicked: function(mouse) {
+                            if (mouse.button === Qt.RightButton) {
+                                searchView.openHeroMenu(heroMouse, mouse.x, mouse.y)
+                                return
+                            }
+                            if (heroMouse.longPressFired) {
+                                heroMouse.longPressFired = false
+                                return
+                            }
                             if (!searchView.topResult) return
                             if (searchView.topResult.entity_type === "artist") {
                                 searchView.openArtist(searchView.topResult.id)
@@ -275,6 +333,10 @@ ScrollView {
                             } else if (searchView.topResult.artist_mbid) {
                                 searchView.openArtist(searchView.topResult.artist_mbid)
                             }
+                        }
+                        onPressAndHold: function(mouse) {
+                            heroMouse.longPressFired = true
+                            searchView.openHeroMenu(heroMouse, mouse.x, mouse.y)
                         }
                     }
 
@@ -392,7 +454,7 @@ ScrollView {
                         isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
                             || searchView.pinnedTrackKeys[item.track_key] === true)
                         recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
-                        trackKey: recordingMbid
+                        trackKey: searchView.canonicalTrackKey(item)
                         isCurrent: typeof audioController !== "undefined" && audioController
                             && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
                         isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
@@ -408,8 +470,9 @@ ScrollView {
                         onAddToQueueRequested: searchView.addToQueueTrack(item)
                         onChooseStreamSourceRequested: searchView.chooseStreamSourceRequested(item)
                         onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
-                        onPinOfflineRequested: searchView.pinOfflineRequested("track", recordingMbid, [item])
-                        onUnpinOfflineRequested: searchView.unpinOfflineRequested("", "", recordingMbid)
+                        onPinOfflineRequested: searchView.pinOfflineRequested("track", searchView.canonicalTrackKey(item), [item])
+                        onUnpinOfflineRequested: searchView.unpinOfflineRequested("track", searchView.canonicalTrackKey(item), searchView.canonicalTrackKey(item))
+                        onStartRadioRequested: searchView.startRadioFromTrack(item)
                         onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) searchView.openAlbum(mbid) }
                         onOpenArtistRequested: function(mbid) { if (mbid.length > 0) searchView.openArtist(mbid) }
                     }
@@ -441,6 +504,7 @@ ScrollView {
                 model: artistsModel
 
                 delegate: MediaCard {
+                    id: artistCardDelegate
                     required property string itemId
                     required title
                     required property var item
@@ -451,6 +515,9 @@ ScrollView {
                     imageSource: coverUrl
                     circular: true
                     onClicked: searchView.openArtist(itemId)
+                    onMenuRequested: function(x, y) {
+                        searchView.openCardMenu(artistCardDelegate, x, y, "artist", itemId, title)
+                    }
                 }
             }
         }
@@ -479,6 +546,7 @@ ScrollView {
                 model: albumsModel
 
                 delegate: MediaCard {
+                    id: albumCardDelegate
                     required property string itemId
                     required title
                     required property string artistName
@@ -493,6 +561,9 @@ ScrollView {
                     imageSource: coverUrl
                     badgeText: releaseType
                     onClicked: searchView.openAlbum(itemId)
+                    onMenuRequested: function(x, y) {
+                        searchView.openCardMenu(albumCardDelegate, x, y, "album", itemId, title)
+                    }
                 }
             }
         }
@@ -509,5 +580,55 @@ ScrollView {
         }
 
         Item { implicitHeight: Theme.spaceLg }
+    }
+
+    ContextMenuHelper {
+        id: searchMenu
+        objectName: "contextMenuSearch"
+        onActionTriggered: function(actionId) {
+            if (actionId === "card_album_play") {
+                searchView.playAlbumRequested(searchView.menuCardMbid, false)
+            } else if (actionId === "card_album_shuffle") {
+                searchView.playAlbumRequested(searchView.menuCardMbid, true)
+            } else if (actionId === "card_album_offline") {
+                searchView.pinOfflineRequested("album", searchView.menuCardMbid, [])
+            } else if (actionId === "card_album_go") {
+                if (searchView.menuCardMbid.length > 0) searchView.openAlbum(searchView.menuCardMbid)
+            } else if (actionId === "card_album_copy_title") {
+                searchMenu.copyViaCore("clipboard.album", {
+                    album_mbid: searchView.menuCardMbid,
+                    title: searchView.menuCardTitle,
+                    field: "title"
+                }, qsTr("Copied album title."))
+            } else if (actionId === "card_album_copy_mbid") {
+                searchMenu.copyViaCore("clipboard.album", {
+                    album_mbid: searchView.menuCardMbid,
+                    field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            } else if (actionId === "card_artist_radio") {
+                searchView.startRadioFromArtist(searchView.menuCardMbid, searchView.menuCardTitle)
+            } else if (actionId === "card_artist_go") {
+                if (searchView.menuCardMbid.length > 0) searchView.openArtist(searchView.menuCardMbid)
+            } else if (actionId === "card_artist_copy_name") {
+                searchMenu.copyViaCore("clipboard.artist", {
+                    artist_mbid: searchView.menuCardMbid,
+                    name: searchView.menuCardTitle,
+                    field: "name"
+                }, qsTr("Copied artist name."))
+            } else if (actionId === "card_artist_copy_mbid") {
+                searchMenu.copyViaCore("clipboard.artist", {
+                    artist_mbid: searchView.menuCardMbid,
+                    field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            } else if (actionId === "hero_go_album") {
+                if (searchView.topResult && searchView.topResult.album_mbid) {
+                    searchView.openAlbum(searchView.topResult.album_mbid)
+                }
+            } else if (actionId === "hero_go_artist") {
+                if (searchView.topResult && searchView.topResult.artist_mbid) {
+                    searchView.openArtist(searchView.topResult.artist_mbid)
+                }
+            }
+        }
     }
 }

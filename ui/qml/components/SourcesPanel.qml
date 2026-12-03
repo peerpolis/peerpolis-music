@@ -7,6 +7,17 @@ ScrollView {
     id: sourcesPanel
 
     signal openAddons()
+    signal pinSourceRequested(var track, string candidateId)
+
+    property var menuCandidate: null
+
+    function openSourceMenu(anchor, x, y, candidate) {
+        sourcesPanel.menuCandidate = candidate
+        sourceMenu.openFor(anchor, MenuActions.source({
+            candidate: candidate,
+            hasTargetTrack: sourcesPanel.hasTargetTrack
+        }), x, y)
+    }
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -356,12 +367,20 @@ ScrollView {
                         id: candHover
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
                         enabled: sourcesPanel.hasCtrl && !audioController.openingCandidate
-                        onClicked: {
+                        onClicked: function(mouse) {
+                            if (mouse.button === Qt.RightButton) {
+                                sourcesPanel.openSourceMenu(candCard, mouse.x, mouse.y, candCard.modelData)
+                                return
+                            }
                             if (sourcesPanel.hasCtrl && candCard.modelData) {
                                 audioController.selectStreamCandidate(candCard.modelData, sourcesPanel.targetTrack)
                             }
+                        }
+                        onPressAndHold: function(mouse) {
+                            sourcesPanel.openSourceMenu(candCard, mouse.x, mouse.y, candCard.modelData)
                         }
                     }
 
@@ -602,6 +621,37 @@ ScrollView {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+            }
+        }
+    }
+
+    ContextMenuHelper {
+        id: sourceMenu
+        objectName: "contextMenuSources"
+        onActionTriggered: function(actionId) {
+            var cand = sourcesPanel.menuCandidate
+            if (!cand) return
+            var candidateId = cand.candidate_id ? String(cand.candidate_id) : ""
+            if (actionId === "source_play") {
+                if (sourcesPanel.hasCtrl) audioController.selectStreamCandidate(cand, sourcesPanel.targetTrack)
+            } else if (actionId === "source_offline") {
+                sourcesPanel.pinSourceRequested(sourcesPanel.targetTrack, candidateId)
+            } else if (actionId === "source_copy_magnet") {
+                sourceMenu.copyViaCore("clipboard.source", {
+                    candidate_id: candidateId, field: "magnet"
+                }, qsTr("Copied magnet link."))
+            } else if (actionId === "source_copy_infohash") {
+                sourceMenu.copyViaCore("clipboard.source", {
+                    candidate_id: candidateId, field: "infohash"
+                }, qsTr("Copied info hash."))
+            } else if (actionId === "source_copy_stream_url") {
+                sourceMenu.copyViaCore("clipboard.source", {
+                    candidate_id: candidateId, field: "stream_url"
+                }, qsTr("Copied stream URL."))
+            } else if (actionId === "source_copy_details") {
+                sourceMenu.copyViaCore("clipboard.source", {
+                    candidate_id: candidateId, field: "details"
+                }, qsTr("Copied source details."))
             }
         }
     }

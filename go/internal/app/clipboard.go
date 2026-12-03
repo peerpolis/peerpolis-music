@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 )
 
@@ -39,6 +38,13 @@ type clipboardSourcePayload struct {
 	Field       string `json:"field"`
 }
 
+// isSyntheticLocalID reports whether id is a tag-derived identifier
+// (local:artist:…, local:album:…) rather than a real MusicBrainz ID.
+// Synthetic ids are shown to the user but must never be copied as MBIDs.
+func isSyntheticLocalID(id string) bool {
+	return strings.HasPrefix(strings.TrimSpace(id), "local:")
+}
+
 func (r *Router) handleClipboardTrack(reqJSON []byte) []byte {
 	var req clipboardTrackPayload
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
@@ -49,6 +55,9 @@ func (r *Router) handleClipboardTrack(reqJSON []byte) []byte {
 	case "mbid":
 		if strings.TrimSpace(req.RecordingMBID) == "" {
 			return EncodeErrorCode("missing_field", errors.New("This track has no MusicBrainz ID."))
+		}
+		if isSyntheticLocalID(req.RecordingMBID) {
+			return EncodeErrorCode("not_a_mbid", errors.New("This track comes from local file tags and has no MusicBrainz ID."))
 		}
 		return EncodeOK(map[string]any{"text": strings.TrimSpace(req.RecordingMBID), "label": "MusicBrainz ID"})
 	case "", "info":
@@ -77,6 +86,9 @@ func (r *Router) handleClipboardAlbum(reqJSON []byte) []byte {
 		if strings.TrimSpace(req.AlbumMBID) == "" {
 			return EncodeErrorCode("missing_field", errors.New("This album has no MusicBrainz ID."))
 		}
+		if isSyntheticLocalID(req.AlbumMBID) {
+			return EncodeErrorCode("not_a_mbid", errors.New("This release comes from local file tags and has no MusicBrainz ID."))
+		}
 		return EncodeOK(map[string]any{"text": strings.TrimSpace(req.AlbumMBID), "label": "MusicBrainz ID"})
 	case "", "title":
 		text := strings.TrimSpace(req.Title)
@@ -101,6 +113,9 @@ func (r *Router) handleClipboardArtist(reqJSON []byte) []byte {
 	case "mbid":
 		if strings.TrimSpace(req.ArtistMBID) == "" {
 			return EncodeErrorCode("missing_field", errors.New("This artist has no MusicBrainz ID."))
+		}
+		if isSyntheticLocalID(req.ArtistMBID) {
+			return EncodeErrorCode("not_a_mbid", errors.New("This artist comes from local file tags and has no MusicBrainz ID."))
 		}
 		return EncodeOK(map[string]any{"text": strings.TrimSpace(req.ArtistMBID), "label": "MusicBrainz ID"})
 	case "", "name":
@@ -153,7 +168,7 @@ func (r *Router) handleClipboardSource(reqJSON []byte) []byte {
 		return EncodeOK(map[string]any{"text": text, "label": "magnet link"})
 	case "stream_url":
 		raw := strings.TrimSpace(candidate.StreamURL)
-		if raw == "" || !library.IsLoopbackStreamURL(raw) {
+		if raw == "" || !isShareableStreamURL(raw) {
 			return EncodeErrorCode("unsafe_url", errors.New("This source has no shareable local stream URL."))
 		}
 		return EncodeOK(map[string]any{"text": raw, "label": "stream URL"})
@@ -161,6 +176,24 @@ func (r *Router) handleClipboardSource(reqJSON []byte) []byte {
 		return EncodeOK(map[string]any{"text": sourceDetailsText(candidate), "label": "source details"})
 	default:
 		return EncodeErrorCode("invalid_argument", errors.New("unsupported clipboard.source field"))
+	}
+}
+
+// isShareableStreamURL accepts only loopback HTTP(S) stream URLs. Unlike
+// library.IsLoopbackStreamURL it rejects file:// URLs: a pinned download's
+// local path must never be copied to the clipboard as a "stream URL".
+func isShareableStreamURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		host := strings.ToLower(u.Hostname())
+		return host == "127.0.0.1" || host == "::1" || host == "localhost" ||
+			strings.HasPrefix(host, "127.")
+	default:
+		return false
 	}
 }
 

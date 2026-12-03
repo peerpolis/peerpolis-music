@@ -91,6 +91,9 @@ Rectangle {
                     radius: Theme.radiusSm
                     color: collapseBtn.hovered ? Theme.bgHover : "transparent"
                 }
+                HoverToolTip {
+                    text: sidebar.collapsed ? qsTr("Expand sidebar") : qsTr("Collapse sidebar")
+                }
             }
         }
 
@@ -180,6 +183,11 @@ Rectangle {
                         color: Theme.textMuted
                         font.pixelSize: 9
                     }
+                }
+
+                HoverToolTip {
+                    text: navBtn.modelData.label
+                    tooltipEnabled: sidebar.collapsed
                 }
             }
         }

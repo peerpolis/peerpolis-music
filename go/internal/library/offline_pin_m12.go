@@ -133,7 +133,8 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 	if m == nil || m.store == nil {
 		return PinResult{}, errors.New("offline pin manager is not initialized")
 	}
-	if m.offlineDir == "" || m.offlineDir == "." {
+	root := m.rootDir()
+	if root == "" || root == "." {
 		return PinResult{}, errors.New("offline directory is not configured")
 	}
 	normScope, err := normalizeOfflineScopeType(scopeType)
@@ -143,7 +144,7 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 	if len(items) == 0 {
 		return PinResult{}, errors.New("offline.pin requires at least one track")
 	}
-	if err := osMkdirAll(m.offlineDir, 0o755); err != nil {
+	if err := osMkdirAll(root, 0o700); err != nil {
 		return PinResult{}, fmt.Errorf("create offline dir: %w", err)
 	}
 
@@ -225,6 +226,7 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 			Title:         spec.Title,
 			Artist:        spec.ArtistName,
 			Album:         spec.AlbumTitle,
+			RootPath:      root,
 			Status:        OfflineStatusPending,
 		})
 		if ensureErr != nil {
@@ -270,12 +272,12 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		state.tracks[i].Percent = -1
 		state.tracks[i].ErrorCode = ""
 		state.tracks[i].ErrorText = ""
-		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusDownloading, "", 0, "", "", "")
+		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusDownloading, "", "", 0, "", "", "")
 		m.emitSnapshot(state, true)
 
 		src := sources[canonicalSpecKey(spec)]
 		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrackWithSource(
-			jobCtx, pin, spec, src,
+			jobCtx, pin, spec, src, root,
 			func(done, total int64) {
 				state.tracks[i].Phase = "downloading"
 				state.tracks[i].Status = OfflineStatusDownloading
@@ -292,7 +294,7 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 				break
 			}
 			code, text := OfflineErrorInfo(matErr)
-			_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", 0, groupID, piecesRoot, offlineDBErrorText(matErr))
+			_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, groupID, piecesRoot, offlineDBErrorText(matErr))
 			state.tracks[i].Phase = "failed"
 			state.tracks[i].Status = OfflineStatusError
 			state.tracks[i].ErrorCode = code
@@ -305,7 +307,7 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 			continue
 		}
 
-		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusPinned, localPath, sizeBytes, groupID, piecesRoot, "")
+		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusPinned, localPath, root, sizeBytes, groupID, piecesRoot, "")
 		pin.Status = OfflineStatusPinned
 		pin.LocalPath = localPath
 		pin.SizeBytes = sizeBytes

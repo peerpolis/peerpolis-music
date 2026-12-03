@@ -165,9 +165,6 @@ Rectangle {
                         font.pixelSize: Theme.fontXs
                         elide: Text.ElideRight
 
-                        ToolTip.visible: miniErrHover.containsMouse && playerBar.hasCtrl && audioController.errorString.length > 0
-                        ToolTip.text: playerBar.hasCtrl ? (audioController.errorString + "\n\n" + qsTr("Click to open Resolver & Playback Trace")) : ""
-
                         MouseArea {
                             id: miniErrHover
                             anchors.fill: parent
@@ -178,6 +175,11 @@ Rectangle {
                                 mouse.accepted = true
                                 playerBar.openDebugTraceRequested()
                             }
+                        }
+
+                        HoverToolTip {
+                            text: playerBar.hasCtrl ? (audioController.errorString + "\n\n" + qsTr("Click to open Resolver & Playback Trace")) : ""
+                            tooltipEnabled: playerBar.hasCtrl && audioController.errorString.length > 0
                         }
                     }
                 }
@@ -336,9 +338,6 @@ Rectangle {
                     font.underline: artistMouse.containsMouse && (hasError || (playerBar.hasTrack && !!(playerBar.currentTrack.artist_mbid)))
                     elide: Text.ElideRight
 
-                    ToolTip.visible: artistMouse.containsMouse && desktopSubLbl.hasError
-                    ToolTip.text: playerBar.hasCtrl ? (audioController.errorString + "\n\n" + qsTr("Click to open Resolver & Playback Trace")) : ""
-
                     MouseArea {
                         id: artistMouse
                         anchors.fill: parent
@@ -352,6 +351,11 @@ Rectangle {
                                 playerBar.openArtist(playerBar.currentTrack.artist_mbid)
                             }
                         }
+                    }
+
+                    HoverToolTip {
+                        text: playerBar.hasCtrl ? (audioController.errorString + "\n\n" + qsTr("Click to open Resolver & Playback Trace")) : ""
+                        tooltipEnabled: desktopSubLbl.hasError
                     }
                 }
             }
@@ -405,6 +409,7 @@ Rectangle {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
+                    HoverToolTip { text: qsTr("Shuffle queue") }
                 }
 
                 // Previous
@@ -426,6 +431,10 @@ Rectangle {
                         font.bold: true
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
+                    }
+                    HoverToolTip {
+                        text: qsTr("Previous track")
+                        shortcut: Shortcuts.label("prevTrack")
                     }
                 }
 
@@ -465,6 +474,11 @@ Rectangle {
                             font.bold: true
                         }
                     }
+
+                    HoverToolTip {
+                        text: qsTr("Play or pause")
+                        shortcut: Shortcuts.label("playPause")
+                    }
                 }
 
                 // Next
@@ -490,11 +504,21 @@ Rectangle {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
+                    HoverToolTip {
+                        text: qsTr("Next track")
+                        shortcut: Shortcuts.label("nextTrack")
+                    }
                 }
 
                 // Repeat
                 ToolButton {
                     id: repeatBtn
+                    readonly property string repeatModeName: {
+                        if (!playerBar.hasCtrl) return qsTr("Off")
+                        if (audioController.repeatMode === "one") return qsTr("Track")
+                        if (audioController.repeatMode === "all") return qsTr("All")
+                        return qsTr("Off")
+                    }
                     implicitWidth: 34
                     implicitHeight: 28
                     text: (playerBar.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
@@ -511,6 +535,7 @@ Rectangle {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
+                    HoverToolTip { text: qsTr("Repeat mode: %1").arg(repeatBtn.repeatModeName) }
                 }
             }
 
@@ -589,12 +614,6 @@ Rectangle {
                 visible: playerBar.isPartyMode
                 implicitHeight: 22
                 onClicked: playerBar.openPartyView()
-                ToolTip.visible: hovered
-                ToolTip.text: {
-                    var g = playerBar.partyGroupName.length > 0 ? playerBar.partyGroupName : qsTr("Listening Party")
-                    var d = playerBar.hasCtrl ? Math.round(audioController.partyDriftMs) : 0
-                    return qsTr("%1 • Drift: %2 ms — click to open room").arg(g).arg(d)
-                }
                 background: Rectangle {
                     radius: Theme.radiusPill
                     color: Theme.tintColor(Theme.accent, 0.22)
@@ -609,6 +628,13 @@ Rectangle {
                     leftPadding: 8
                     rightPadding: 8
                     verticalAlignment: Text.AlignVCenter
+                }
+                HoverToolTip {
+                    text: {
+                        var g = playerBar.partyGroupName.length > 0 ? playerBar.partyGroupName : qsTr("Listening Party")
+                        var d = playerBar.hasCtrl ? Math.round(audioController.partyDriftMs) : 0
+                        return qsTr("%1 • Drift: %2 ms — click to open room").arg(g).arg(d)
+                    }
                 }
             }
 
@@ -693,8 +719,6 @@ Rectangle {
                 visible: pillLabel.length > 0
                 implicitHeight: 22
                 onClicked: playerBar.toggleDrawerTab("Sources")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Active Stream Source — click to inspect or switch")
                 background: Rectangle {
                     radius: Theme.radiusPill
                     color: sourceCodecPill.hovered ? Theme.bgHover : Theme.bgElevated
@@ -711,6 +735,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+                HoverToolTip { text: qsTr("Active Stream Source — click to inspect or switch") }
             }
 
             VisibilityBadge {
@@ -731,7 +756,10 @@ Rectangle {
                         transfersPopover.open()
                     }
                 }
-                HoverToolTip { text: qsTr("Downloads & Transfers") }
+                HoverToolTip {
+                    text: qsTr("Downloads & Transfers")
+                    shortcut: ""
+                }
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: transfersBtn.hovered ? Theme.bgElevated : "transparent"
@@ -753,17 +781,6 @@ Rectangle {
                 implicitHeight: 28
                 text: "EQ"
                 onClicked: playerBar.openEqualizer()
-                ToolTip.visible: hovered
-                ToolTip.text: {
-                    if (!playerBar.hasCtrl) return qsTr("10-Band Equalizer")
-                    var backendLabel = audioController.activeBackendName === "mpv" ? "libmpv" : "Qt Multimedia"
-                    var rgText = audioController.replayGainMode === "off"
-                        ? qsTr("ReplayGain: Off")
-                        : (audioController.replayGainApplied
-                            ? qsTr("ReplayGain: %1 dB (%2)").arg(audioController.activeReplayGainDb.toFixed(1)).arg(audioController.replayGainMode)
-                            : qsTr("ReplayGain: %1 (no tags)").arg(audioController.replayGainMode))
-                    return qsTr("10-Band Equalizer • Backend: %1 • %2").arg(backendLabel).arg(rgText)
-                }
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: eqBtn.eqActive
@@ -780,6 +797,18 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+                HoverToolTip {
+                    text: {
+                        if (!playerBar.hasCtrl) return qsTr("10-Band Equalizer")
+                        var backendLabel = audioController.activeBackendName === "mpv" ? "libmpv" : "Qt Multimedia"
+                        var rgText = audioController.replayGainMode === "off"
+                            ? qsTr("ReplayGain: Off")
+                            : (audioController.replayGainApplied
+                                ? qsTr("ReplayGain: %1 dB (%2)").arg(audioController.activeReplayGainDb.toFixed(1)).arg(audioController.replayGainMode)
+                                : qsTr("ReplayGain: %1 (no tags)").arg(audioController.replayGainMode))
+                        return qsTr("10-Band Equalizer • Backend: %1 • %2").arg(backendLabel).arg(rgText)
+                    }
+                }
             }
 
             ToolButton {
@@ -788,8 +817,6 @@ Rectangle {
                 implicitHeight: 28
                 text: "S"
                 onClicked: playerBar.toggleDrawerTab("Sources")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Sources & Swarm Telemetry")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: (playerBar.rightDrawerOpen && playerBar.activeDrawerTab === "Sources")
@@ -804,6 +831,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+                HoverToolTip { text: qsTr("Sources & Swarm Telemetry") }
             }
 
             ToolButton {
@@ -812,8 +840,6 @@ Rectangle {
                 implicitHeight: 28
                 text: "L"
                 onClicked: playerBar.toggleDrawerTab("Lyrics")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Synced Lyrics (Ctrl+L)")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: (playerBar.rightDrawerOpen && playerBar.activeDrawerTab === "Lyrics")
@@ -828,6 +854,10 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+                HoverToolTip {
+                    text: qsTr("Synced Lyrics")
+                    shortcut: Shortcuts.label("toggleLyrics")
+                }
             }
 
             ToolButton {
@@ -836,8 +866,6 @@ Rectangle {
                 implicitHeight: 28
                 text: "Q"
                 onClicked: playerBar.toggleDrawerTab("Queue")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Play Queue (Ctrl+Q)")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: (playerBar.rightDrawerOpen && playerBar.activeDrawerTab === "Queue")
@@ -852,6 +880,10 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+                HoverToolTip {
+                    text: qsTr("Play Queue")
+                    shortcut: Shortcuts.label("toggleQueue")
+                }
             }
 
             ToolButton {
@@ -860,8 +892,6 @@ Rectangle {
                 implicitHeight: 28
                 text: (playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"
                 onClicked: if (playerBar.hasCtrl) audioController.toggleMute()
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Mute / Unmute (M)")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: muteBtn.hovered ? Theme.bgHover : "transparent"
@@ -872,6 +902,10 @@ Rectangle {
                     font.pixelSize: Theme.fontXs
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                }
+                HoverToolTip {
+                    text: qsTr("Mute / Unmute")
+                    shortcut: Shortcuts.label("mute")
                 }
             }
 
@@ -890,6 +924,11 @@ Rectangle {
                 Binding on value {
                     when: !volumeSlider.pressed
                     value: playerBar.hasCtrl ? audioController.volume : 0.8
+                }
+                HoverToolTip {
+                    text: qsTr("Volume %1%").arg(playerBar.hasCtrl
+                        ? Math.round(audioController.volume * 100)
+                        : Math.round(volumeSlider.value * 100))
                 }
             }
         }

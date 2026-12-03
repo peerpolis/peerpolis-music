@@ -9,6 +9,53 @@ ScrollView {
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
 
+    property var pinnedTrackKeys: ({})
+    property bool partyActive: false
+
+    // Menu target: the row that opened the menu (identity is carried in the
+    // track map, never as an index, for async actions).
+    property string menuSection: "manual"
+    property int menuIndex: -1
+    property int menuCount: 0
+    property var menuTrack: null
+
+    signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
+    signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
+
+    function trackKeyFor(track) {
+        if (!track) return ""
+        if (track.track_key && String(track.track_key).length > 0) return String(track.track_key)
+        if (track.recording_mbid && String(track.recording_mbid).length > 0) return String(track.recording_mbid)
+        var a = track.artist_name ? String(track.artist_name).toLowerCase().trim() : ""
+        var t = track.title ? String(track.title).toLowerCase().trim() : ""
+        return "track:" + a + "|" + t
+    }
+
+    function isPinnedTrack(track) {
+        var key = trackKeyFor(track)
+        if (key.length === 0) return false
+        return queuePanel.pinnedTrackKeys && queuePanel.pinnedTrackKeys[key] === true
+    }
+
+    function openManualMenu(anchor, x, y, index, track, count) {
+        queuePanel.menuSection = "manual"
+        queuePanel.menuIndex = index
+        queuePanel.menuCount = count
+        queuePanel.menuTrack = track
+        queueMenu.openFor(anchor, MenuActions.queueManual({
+            index: index, count: count, track: track,
+            isPinned: isPinnedTrack(track), partyActive: queuePanel.partyActive
+        }), x, y)
+    }
+
+    function openUpNextMenu(anchor, x, y, index, track) {
+        queuePanel.menuSection = "upnext"
+        queuePanel.menuIndex = index
+        queuePanel.menuCount = 0
+        queuePanel.menuTrack = track
+        queueMenu.openFor(anchor, MenuActions.queueUpNext({ index: index, track: track }), x, y)
+    }
+
     contentWidth: availableWidth
     clip: true
 
@@ -136,8 +183,10 @@ ScrollView {
                 delegate: Rectangle {
                     id: qRow
                     required property int index
+                    required property var item
                     required property string title
                     required property string artistName
+                    required property string trackKey
 
                     Layout.fillWidth: true
                     implicitHeight: 46
@@ -218,6 +267,24 @@ ScrollView {
                             }
                             background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                         }
+
+                        ToolButton {
+                            objectName: "queueRowMenuButton"
+                            implicitWidth: 22
+                            implicitHeight: 22
+                            text: "⋮"
+                            onClicked: queuePanel.openManualMenu(qRow, width, height, qRow.index, qRow.item,
+                                queuePanel.hasCtrl ? audioController.manualQueueCount : 0)
+                            contentItem: Label {
+                                text: "⋮"
+                                color: Theme.textSecondary
+                                font.pixelSize: 13
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            HoverToolTip { text: qsTr("Queue actions") }
+                        }
                     }
                 }
             }
@@ -242,9 +309,11 @@ ScrollView {
                 delegate: Rectangle {
                     id: upRow
                     required property int index
+                    required property var item
                     required property string title
                     required property string artistName
                     required property string durationText
+                    required property string trackKey
 
                     Layout.fillWidth: true
                     implicitHeight: 44
@@ -255,8 +324,20 @@ ScrollView {
                         id: upMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: if (queuePanel.hasCtrl) audioController.jumpToUpNext(upRow.index)
+                        onClicked: function(mouse) {
+                            if (mouse.button !== Qt.LeftButton) return
+                            if (queuePanel.hasCtrl) audioController.jumpToUpNext(upRow.index)
+                        }
+                        onPressAndHold: function(mouse) {
+                            queuePanel.openUpNextMenu(upRow, mouse.x, mouse.y, upRow.index, upRow.item)
+                        }
+                        onPressed: function(mouse) {
+                            if (mouse.button === Qt.RightButton) {
+                                queuePanel.openUpNextMenu(upRow, mouse.x, mouse.y, upRow.index, upRow.item)
+                            }
+                        }
                     }
 
                     RowLayout {
@@ -317,6 +398,41 @@ ScrollView {
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontXs
                 wrapMode: Text.Wrap
+            }
+        }
+    }
+
+    ContextMenuHelper {
+        id: queueMenu
+        objectName: "contextMenuQueue"
+        onActionTriggered: function(actionId) {
+            if (!queuePanel.hasCtrl) return
+            var track = queuePanel.menuTrack
+            var key = queuePanel.trackKeyFor(track)
+            if (actionId === "queue_play_now") {
+                if (queuePanel.menuSection === "manual") audioController.playQueueItem(queuePanel.menuIndex)
+                else audioController.jumpToUpNext(queuePanel.menuIndex)
+            } else if (actionId === "queue_move_top") {
+                if (queuePanel.menuSection === "manual") audioController.moveQueueItemToTop(queuePanel.menuIndex)
+            } else if (actionId === "queue_move_up") {
+                if (queuePanel.menuSection === "manual") audioController.moveQueueItem(queuePanel.menuIndex, queuePanel.menuIndex - 1)
+            } else if (actionId === "queue_move_down") {
+                if (queuePanel.menuSection === "manual") audioController.moveQueueItem(queuePanel.menuIndex, queuePanel.menuIndex + 1)
+            } else if (actionId === "queue_remove") {
+                if (queuePanel.menuSection === "manual") audioController.removeFromQueue(queuePanel.menuIndex)
+            } else if (actionId === "queue_offline") {
+                if (key.length === 0) return
+                if (queuePanel.isPinnedTrack(track)) queuePanel.unpinOfflineRequested("track", key, key)
+                else queuePanel.pinOfflineRequested("track", key, [track])
+            } else if (actionId === "queue_copy") {
+                queueMenu.copyViaCore("clipboard.track", {
+                    track_key: key,
+                    recording_mbid: track && track.recording_mbid ? String(track.recording_mbid) : "",
+                    title: track && track.title ? String(track.title) : "",
+                    artist_name: track && track.artist_name ? String(track.artist_name) : "",
+                    album_title: track && track.album_title ? String(track.album_title) : "",
+                    field: "info"
+                }, qsTr("Copied track info."))
             }
         }
     }

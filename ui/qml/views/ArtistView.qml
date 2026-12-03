@@ -35,6 +35,42 @@ ScrollView {
     signal addToPlaylistRequested(var track)
     signal startRadioFromArtist(string artistMbid, string artistName)
     signal startRadioFromTrack(var track)
+    signal playAlbumRequested(string mbid, bool shuffle)
+    signal playNextListRequested(var tracks)
+    signal addAllToQueueRequested(var tracks)
+
+    // Card menu target (updated when a MediaCard requests its menu).
+    property string cardMenuKind: ""
+    property string cardMenuMbid: ""
+    property string cardMenuTitle: ""
+
+    function artistMenuContext() {
+        return {
+            mbid: artistView.artistMbid,
+            name: artistView.artistName,
+            hasTracks: popularTracksModel.count > 0,
+            loading: artistView.loading
+        }
+    }
+
+    function openArtistMenu(anchor, x, y) {
+        artistMenu.openFor(anchor, MenuActions.artist(artistMenuContext()), x, y)
+    }
+
+    function openCardMenu(anchor, x, y, kind, itemId, title) {
+        artistView.cardMenuKind = kind
+        artistView.cardMenuMbid = itemId
+        artistView.cardMenuTitle = title
+        if (kind === "album") {
+            artistMenu.openFor(anchor, MenuActions.albumCard({
+                mbid: itemId, title: title, loading: artistView.loading
+            }), x, y)
+        } else {
+            artistMenu.openFor(anchor, MenuActions.artistCard({
+                mbid: itemId, name: title, loading: artistView.loading
+            }), x, y)
+        }
+    }
     signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
     signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
 
@@ -368,6 +404,7 @@ ScrollView {
                             id: startArtistRadioBtn
                             enabled: artistView.artistName.length > 0 || artistView.artistMbid.length > 0
                             text: qsTr("◉ Start Radio")
+                            HoverToolTip { text: qsTr("Start a radio station from this artist") }
                             onClicked: artistView.startRadioFromArtist(artistView.artistMbid, artistView.artistName)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -383,6 +420,27 @@ ScrollView {
                                 leftPadding: Theme.spaceMd
                                 rightPadding: Theme.spaceMd
                             }
+                        }
+
+                        ToolButton {
+                            id: artistMoreBtn
+                            objectName: "artistMenuButton"
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            text: "⋯"
+                            onClicked: artistView.openArtistMenu(artistMoreBtn, artistMoreBtn.width, artistMoreBtn.height)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: artistMoreBtn.hovered ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: artistMoreBtn.text
+                                color: artistMoreBtn.hovered ? Theme.textPrimary : Theme.textMuted
+                                font.pixelSize: Theme.fontMd
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            HoverToolTip { text: qsTr("Artist actions") }
                         }
                     }
                 }
@@ -456,10 +514,10 @@ ScrollView {
                     onChooseStreamSourceRequested: artistView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: artistView.addToPlaylistRequested(item)
                     onPinOfflineRequested: artistView.pinOfflineRequested("track", artistView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: artistView.unpinOfflineRequested("", "", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
+                    onUnpinOfflineRequested: artistView.unpinOfflineRequested("track", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
                     onStartRadioRequested: artistView.startRadioFromTrack(item)
                     onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) artistView.openAlbum(mbid) }
-                    onOpenArtistRequested: function(mbid) { artistView.openArtist(mbid) }
+                    onOpenArtistRequested: function(mbid) { if (mbid.length > 0) artistView.openArtist(mbid) }
                 }
             }
         }
@@ -527,6 +585,7 @@ ScrollView {
                     model: artistView.activeDiscographyModel()
 
                     delegate: MediaCard {
+                        id: albumCardDelegate
                         required property string itemId
                         required title
                         required property string releaseDate
@@ -537,6 +596,9 @@ ScrollView {
                         subtitle: releaseDate.length >= 4 ? releaseDate.slice(0, 4) + " • " + releaseType : releaseType
                         imageSource: coverUrl
                         onClicked: artistView.openAlbum(itemId)
+                        onMenuRequested: function(x, y) {
+                            artistView.openCardMenu(albumCardDelegate, x, y, "album", itemId, title)
+                        }
                     }
                 }
             }
@@ -602,6 +664,7 @@ ScrollView {
                 model: relatedArtistsModel
 
                 delegate: MediaCard {
+                    id: relatedArtistDelegate
                     required property string itemId
                     required title
                     required property url coverUrl
@@ -611,10 +674,76 @@ ScrollView {
                     imageSource: coverUrl
                     circular: true
                     onClicked: artistView.openArtist(itemId)
+                    onMenuRequested: function(x, y) {
+                        artistView.openCardMenu(relatedArtistDelegate, x, y, "artist", itemId, title)
+                    }
                 }
             }
         }
 
         Item { implicitHeight: Theme.spaceLg }
+    }
+
+    ContextMenuHelper {
+        id: artistMenu
+        objectName: "contextMenuArtist"
+        onActionTriggered: function(actionId) {
+            if (actionId === "artist_play_top") {
+                artistView.playTrackList(artistView.popularTracksList(), 0, false)
+            } else if (actionId === "artist_shuffle_top") {
+                artistView.playTrackList(artistView.popularTracksList(), 0, true)
+            } else if (actionId === "artist_play_next") {
+                artistView.playNextListRequested(artistView.popularTracksList())
+            } else if (actionId === "artist_add_queue") {
+                artistView.addAllToQueueRequested(artistView.popularTracksList())
+            } else if (actionId === "artist_radio") {
+                artistView.startRadioFromArtist(artistView.artistMbid, artistView.artistName)
+            } else if (actionId === "artist_copy_name") {
+                artistMenu.copyViaCore("clipboard.artist", {
+                    artist_mbid: artistView.artistMbid,
+                    name: artistView.artistName,
+                    field: "name"
+                }, qsTr("Copied artist name."))
+            } else if (actionId === "artist_copy_mbid") {
+                artistMenu.copyViaCore("clipboard.artist", {
+                    artist_mbid: artistView.artistMbid,
+                    field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            } else if (actionId === "card_artist_radio") {
+                artistView.startRadioFromArtist(artistView.cardMenuMbid, artistView.cardMenuTitle)
+            } else if (actionId === "card_artist_copy_name") {
+                artistMenu.copyViaCore("clipboard.artist", {
+                    artist_mbid: artistView.cardMenuMbid,
+                    name: artistView.cardMenuTitle,
+                    field: "name"
+                }, qsTr("Copied artist name."))
+            } else if (actionId === "card_artist_copy_mbid") {
+                artistMenu.copyViaCore("clipboard.artist", {
+                    artist_mbid: artistView.cardMenuMbid,
+                    field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            } else if (actionId === "card_album_play") {
+                artistView.playAlbumRequested(artistView.cardMenuMbid, false)
+            } else if (actionId === "card_album_shuffle") {
+                artistView.playAlbumRequested(artistView.cardMenuMbid, true)
+            } else if (actionId === "card_album_offline") {
+                artistView.pinOfflineRequested("album", artistView.cardMenuMbid, [])
+            } else if (actionId === "card_album_go") {
+                if (artistView.cardMenuMbid.length > 0) artistView.openAlbum(artistView.cardMenuMbid)
+            } else if (actionId === "card_album_copy_title") {
+                artistMenu.copyViaCore("clipboard.album", {
+                    album_mbid: artistView.cardMenuMbid,
+                    title: artistView.cardMenuTitle,
+                    field: "title"
+                }, qsTr("Copied album title."))
+            } else if (actionId === "card_album_copy_mbid") {
+                artistMenu.copyViaCore("clipboard.album", {
+                    album_mbid: artistView.cardMenuMbid,
+                    field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            } else if (actionId === "card_artist_go") {
+                if (artistView.cardMenuMbid.length > 0) artistView.openArtist(artistView.cardMenuMbid)
+            }
+        }
     }
 }

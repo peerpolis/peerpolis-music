@@ -122,7 +122,10 @@ public:
     Q_INVOKABLE bool openLocalPath(const QString&) const { return true; }
     Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const { return QUrl::fromLocalFile(localPath); }
     Q_INVOKABLE QString toLocalPath(const QUrl& url) const { return url.toLocalFile(); }
-    Q_INVOKABLE bool copyToClipboard(const QString&) const { return true; }
+    Q_INVOKABLE bool copyToClipboard(const QString& text) const {
+        clipboardWrites.append(text);
+        return true;
+    }
     Q_INVOKABLE void clearClipboard() const {}
     Q_INVOKABLE QString formatDurationMs(qint64 ms) const { return QStringLiteral("%1:%2").arg(ms / 60000).arg((ms / 1000) % 60, 2, 10, QChar('0')); }
     Q_INVOKABLE QString formatBytes(qint64 bytes) const { return QStringLiteral("%1 B").arg(bytes); }
@@ -215,6 +218,7 @@ public:
     qint64 debugLogFileSizeBytes = 0;
     QVariantMap transferTelemetry;
     QVariantMap offlineScopes;
+    mutable QStringList clipboardWrites;
 
 private:
     static QStringList featureNames() {
@@ -315,10 +319,40 @@ public:
             && currentTrack.value(QStringLiteral("artist_name")).toString().compare(artistName, Qt::CaseInsensitive) == 0
             && currentTrack.value(QStringLiteral("title")).toString().compare(title, Qt::CaseInsensitive) == 0;
     }
-    Q_INVOKABLE void playNextList(const QVariantList&) {}
-    Q_INVOKABLE void addToQueueList(const QVariantList&) {}
-    Q_INVOKABLE void moveQueueItemToTop(int) {}
-    Q_INVOKABLE void playQueueItem(int) {}
+    Q_INVOKABLE void playTrack(const QVariantMap& track) {
+        ++playTrackCalls;
+        lastTrack = track;
+    }
+    Q_INVOKABLE void playTrackList(const QVariantList& tracks, int startIndex = 0, bool shuffle = false) {
+        ++playTrackListCalls;
+        lastListTracks = tracks;
+        lastListStart = startIndex;
+        lastListShuffle = shuffle;
+    }
+    Q_INVOKABLE void playNextList(const QVariantList& tracks) {
+        ++playNextListCalls;
+        lastListTracks = tracks;
+    }
+    Q_INVOKABLE void addToQueueList(const QVariantList& tracks) {
+        ++addToQueueListCalls;
+        lastListTracks = tracks;
+    }
+    Q_INVOKABLE void moveQueueItemToTop(int index) {
+        ++moveToTopCalls;
+        lastQueueIndex = index;
+    }
+    Q_INVOKABLE void playQueueItem(int index) {
+        ++playQueueItemCalls;
+        lastQueueIndex = index;
+    }
+    Q_INVOKABLE void removeFromQueue(int index) {
+        ++removeFromQueueCalls;
+        lastQueueIndex = index;
+    }
+    Q_INVOKABLE void jumpToUpNext(int index) {
+        ++jumpToUpNextCalls;
+        lastQueueIndex = index;
+    }
     Q_INVOKABLE void togglePlayPause() {}
     Q_INVOKABLE void next() {}
     Q_INVOKABLE void previous() {}
@@ -394,4 +428,17 @@ public:
     int searchExternalCalls = 0;
     int selectCandidateCalls = 0;
     QVariantMap selectedCandidate;
+    int playTrackCalls = 0;
+    int playTrackListCalls = 0;
+    int playNextListCalls = 0;
+    int addToQueueListCalls = 0;
+    int moveToTopCalls = 0;
+    int playQueueItemCalls = 0;
+    int removeFromQueueCalls = 0;
+    int jumpToUpNextCalls = 0;
+    int lastQueueIndex = -1;
+    int lastListStart = -1;
+    bool lastListShuffle = false;
+    QVariantList lastListTracks;
+    QVariantMap lastTrack;
 };

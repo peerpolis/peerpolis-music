@@ -126,8 +126,9 @@ Rectangle {
                 font.bold: true
             }
 
-            ToolTip.visible: syncTipArea.containsMouse
-            ToolTip.text: qsTr("Playback drift: %1 ms (400 ms soft tolerance)").arg(Math.round(banner.driftMs))
+            HoverToolTip {
+                text: qsTr("Playback drift: %1 ms (400 ms soft tolerance)").arg(Math.round(banner.driftMs))
+            }
 
             MouseArea {
                 id: syncTipArea

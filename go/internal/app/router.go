@@ -680,9 +680,14 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		},
 	})
 
+	effectiveOfflineDir := settingsStore.Get().EffectiveOfflineDir(paths.OfflineDir)
+	if vErr := library.ValidateOfflineDirPath(effectiveOfflineDir); vErr != nil {
+		r.logger.Warn("offline directory override is invalid; using the default", "error", vErr)
+		effectiveOfflineDir = paths.OfflineDir
+	}
 	offlineMgr := library.NewOfflinePinManager(
 		offlineStore,
-		paths.OfflineDir,
+		effectiveOfflineDir,
 		&resolverOfflineAdapter{resolver: streamResolver},
 		daemonClient,
 		func(eventType string, payload any) {
@@ -1192,9 +1197,29 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		case "offline.list":
 			return r.handleOfflineList(callCtx, offlineStore, reqJSON)
 		case "offline.stats":
-			return r.handleOfflineStats(callCtx, offlineStore, store, netTracker, paths, reqJSON)
+			return r.handleOfflineStats(callCtx, offlineStore, offlineMgr, store, netTracker, paths, reqJSON)
 		case "offline.setMode":
 			return r.handleOfflineSetMode(store, netTracker, resolver, agg, reqJSON)
+		case "offline.getDir":
+			return r.handleOfflineGetDir(offlineDirDeps{
+				settings: store, mgr: offlineMgr, store: offlineStore, paths: paths,
+				guard: newOfflineDirGuard(daemonClient),
+			})
+		case "offline.validateDir":
+			return r.handleOfflineValidateDir(offlineDirDeps{
+				settings: store, mgr: offlineMgr, store: offlineStore, paths: paths,
+				guard: newOfflineDirGuard(daemonClient),
+			}, reqJSON)
+		case "offline.setDir":
+			return r.handleOfflineSetDir(offlineDirDeps{
+				settings: store, mgr: offlineMgr, store: offlineStore, paths: paths,
+				guard: newOfflineDirGuard(daemonClient),
+			}, reqJSON)
+		case "offline.resetDir":
+			return r.handleOfflineResetDir(offlineDirDeps{
+				settings: store, mgr: offlineMgr, store: offlineStore, paths: paths,
+				guard: newOfflineDirGuard(daemonClient),
+			})
 		case "clipboard.track":
 			return r.handleClipboardTrack(reqJSON)
 		case "clipboard.album":
@@ -1524,6 +1549,9 @@ func (r *Router) handleSettingsUpdate(
 	var envelopeMap map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &envelopeMap); err == nil {
 		delete(envelopeMap, "debrid")
+		// offline.dir is only writable through offline.setDir so every value
+		// that reaches the pin manager has been validated first.
+		delete(envelopeMap, "offline")
 		if reb, rerr := json.Marshal(envelopeMap); rerr == nil {
 			payload = reb
 		}

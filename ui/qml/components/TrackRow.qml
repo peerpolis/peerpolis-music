@@ -357,6 +357,7 @@ Rectangle {
         // Heart / Like toggle
         ToolButton {
             id: heartBtn
+            objectName: "trackLikeButton"
             Layout.preferredWidth: 28
             Layout.preferredHeight: 28
             text: row.isLiked ? "♥" : "♡"
@@ -392,7 +393,10 @@ Rectangle {
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
             text: "⋯"
-            onClicked: row.openTrackMenu(moreBtn.width, moreBtn.height)
+            onClicked: {
+                var origin = moreBtn.mapToItem(row, 0, 0)
+                row.openTrackMenu(origin.x, origin.y + moreBtn.height)
+            }
             background: Rectangle {
                 radius: Theme.radiusPill
                 color: moreBtn.hovered ? Theme.bgElevated : "transparent"

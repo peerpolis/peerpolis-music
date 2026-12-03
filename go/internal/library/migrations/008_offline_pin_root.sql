@@ -1,0 +1,1 @@
+ALTER TABLE offline_pins ADD COLUMN root_path TEXT NOT NULL DEFAULT '';

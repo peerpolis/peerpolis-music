@@ -79,6 +79,10 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
+            HoverToolTip {
+                text: qsTr("Back")
+                shortcut: Shortcuts.label("historyBack")
+            }
         }
 
         // Forward button (hidden in compact mode when unavailable to maximize search width)
@@ -105,6 +109,10 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
+            HoverToolTip {
+                text: qsTr("Forward")
+                shortcut: Shortcuts.label("historyForward")
+            }
         }
 
         // Debounced instant search input
@@ -116,7 +124,7 @@ Rectangle {
             text: topBar.searchText
             placeholderText: topBar.compactLayout
                 ? qsTr("Search music...")
-                : qsTr("Search artists, albums, or tracks... (Ctrl+K)")
+                : qsTr("Search artists, albums, or tracks...")
             placeholderTextColor: Theme.textMuted
             color: Theme.textPrimary
             font.pixelSize: Theme.fontSm
@@ -166,6 +174,11 @@ Rectangle {
                     radius: Theme.radiusPill
                     color: clearBtn.hovered ? Theme.bgHover : "transparent"
                 }
+            }
+
+            HoverToolTip {
+                text: qsTr("Search the catalog")
+                shortcut: Shortcuts.label("focusSearch")
             }
         }
 

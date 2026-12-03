@@ -86,6 +86,13 @@ type NetworkSettings struct {
 	PrefetchOnMetered        bool   `json:"prefetch_on_metered"`         // default false
 }
 
+// OfflineSettings configures the client-owned offline downloads directory.
+// Dir is an absolute path override; empty means "use the platform default".
+// The value is only written through offline.setDir so it is always validated.
+type OfflineSettings struct {
+	Dir string `json:"dir"`
+}
+
 // DebridProviderSettings configures one neutral Debrid provider account.
 // Token is a secret: it is never logged, never returned to QML, and only used in
 // Authorization headers to the provider's configured base URL.
@@ -137,6 +144,7 @@ type Settings struct {
 	Daemon   DaemonSettings   `json:"daemon"`
 	Playback PlaybackSettings `json:"playback"`
 	Network  NetworkSettings  `json:"network"`
+	Offline  OfflineSettings  `json:"offline"`
 	AcoustID AcoustIDSettings `json:"acoustid"`
 	Scrobble ScrobbleSettings `json:"scrobble"`
 	Debug    DebugSettings    `json:"debug"`
@@ -167,6 +175,15 @@ func (s Settings) RedactedForLog() Settings {
 
 // ProviderKinds is the closed set of Debrid adapter kinds.
 var ProviderKinds = []string{"realdebrid", "torbox", "alldebrid", "generic"}
+
+// EffectiveOfflineDir resolves the client-owned offline downloads directory:
+// the validated override when present, otherwise the platform default.
+func (s Settings) EffectiveOfflineDir(defaultDir string) string {
+	if override := strings.TrimSpace(s.Offline.Dir); override != "" {
+		return filepath.Clean(override)
+	}
+	return filepath.Clean(strings.TrimSpace(defaultDir))
+}
 
 // NormalizeProviderKind maps a user/provider string to a supported kind.
 func NormalizeProviderKind(raw string) string {
@@ -229,6 +246,9 @@ func DefaultSettings() Settings {
 			OfflineModeForced:        false,
 			WiFiOnlyAlbumCache:       true,
 			PrefetchOnMetered:        false,
+		},
+		Offline: OfflineSettings{
+			Dir: "",
 		},
 		AcoustID: AcoustIDSettings{
 			APIKey:     "",
@@ -322,6 +342,8 @@ func normalizeSettings(s Settings) Settings {
 
 	s.Network.WiFiQualityProfile = normalizeQualityProfile(s.Network.WiFiQualityProfile, "lossless")
 	s.Network.MeteredQualityProfile = normalizeQualityProfile(s.Network.MeteredQualityProfile, "balanced")
+
+	s.Offline.Dir = strings.TrimSpace(s.Offline.Dir)
 
 	s.AcoustID.APIKey = strings.TrimSpace(s.AcoustID.APIKey)
 	s.AcoustID.FpcalcPath = strings.TrimSpace(s.AcoustID.FpcalcPath)

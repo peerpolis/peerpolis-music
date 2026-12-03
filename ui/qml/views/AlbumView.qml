@@ -45,6 +45,26 @@ ScrollView {
     signal addToPartyQueueRequested(var track)
     signal playInPartyRequested(var track)
     signal cancelOfflineRequested(string scopeType, string scopeId)
+    signal playNextListRequested(var tracks)
+    signal addAllToQueueRequested(var tracks)
+    signal startRadioFromArtistRequested(string artistMbid, string artistName)
+
+    function albumMenuContext() {
+        return {
+            mbid: albumView.albumMbid,
+            title: albumView.albumTitle,
+            artistName: albumView.artistName,
+            artistMbid: albumView.artistMbid,
+            trackCount: tracklistModel.count,
+            loading: albumView.loading,
+            isPinned: albumView.isAlbumPinned,
+            offlineActive: albumView.offlineActive
+        }
+    }
+
+    function openAlbumMenu(anchor, x, y) {
+        albumMenu.openFor(anchor, MenuActions.album(albumMenuContext()), x, y)
+    }
 
     function isTrackLiked(item) {
         if (!item || !likedKeys) return false
@@ -252,6 +272,21 @@ ScrollView {
                         font.pixelSize: 56
                         font.bold: true
                     }
+
+                    MouseArea {
+                        id: coverMenuArea
+                        objectName: "albumCoverMenuArea"
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onPressAndHold: function(mouse) {
+                            albumView.openAlbumMenu(coverMenuArea, mouse.x, mouse.y)
+                        }
+                        onClicked: function(mouse) {
+                            if (mouse.button === Qt.RightButton) {
+                                albumView.openAlbumMenu(coverMenuArea, mouse.x, mouse.y)
+                            }
+                        }
+                    }
                 }
 
                 ColumnLayout {
@@ -341,6 +376,7 @@ ScrollView {
                             id: playAlbumBtn
                             enabled: tracklistModel.count > 0
                             text: qsTr("▶ Play")
+                            HoverToolTip { text: qsTr("Play the album") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, false)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -360,6 +396,7 @@ ScrollView {
                             id: shuffleAlbumBtn
                             enabled: tracklistModel.count > 0
                             text: qsTr("⇄ Shuffle")
+                            HoverToolTip { text: qsTr("Shuffle the album") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, true)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -400,6 +437,7 @@ ScrollView {
                             objectName: "albumPinButton"
                             enabled: albumView.albumMbid.length > 0 && tracklistModel.count > 0 && !albumView.offlineActive
                             text: albumView.pinButtonText
+                            HoverToolTip { text: qsTr("Keep this album on disk for offline listening") }
                             onClicked: {
                                 if (albumView.isAlbumPinned) {
                                     albumView.unpinOfflineRequested("album", albumView.albumMbid, "")
@@ -420,6 +458,29 @@ ScrollView {
                                 font.pixelSize: Theme.fontXs
                                 leftPadding: Theme.spaceMd
                                 rightPadding: Theme.spaceMd
+                            }
+                        }
+
+                        ToolButton {
+                            id: albumMoreBtn
+                            objectName: "albumMenuButton"
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            text: "⋯"
+                            onClicked: albumView.openAlbumMenu(albumMoreBtn, albumMoreBtn.width, albumMoreBtn.height)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: albumMoreBtn.hovered ? Theme.bgHover : "transparent"
+                            }
+                            contentItem: Label {
+                                text: albumMoreBtn.text
+                                color: albumMoreBtn.hovered ? Theme.textPrimary : Theme.textMuted
+                                font.pixelSize: Theme.fontMd
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            HoverToolTip {
+                                text: qsTr("Album actions")
                             }
                         }
                     }
@@ -561,7 +622,7 @@ ScrollView {
                     onChooseStreamSourceRequested: albumView.chooseStreamSourceRequested(item)
                     onAddToPlaylistRequested: albumView.addToPlaylistRequested(item)
                     onPinOfflineRequested: albumView.pinOfflineRequested("track", albumView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: albumView.unpinOfflineRequested("", "", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
+                    onUnpinOfflineRequested: albumView.unpinOfflineRequested("track", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
                     onStartRadioRequested: albumView.startRadioFromTrack(item)
                     onAddToPartyQueueRequested: albumView.addToPartyQueueRequested(item)
                     onPlayInPartyRequested: albumView.playInPartyRequested(item)
@@ -570,5 +631,43 @@ ScrollView {
         }
 
         Item { implicitHeight: Theme.spaceLg }
+    }
+
+    ContextMenuHelper {
+        id: albumMenu
+        objectName: "contextMenuAlbum"
+        onActionTriggered: function(actionId) {
+            if (actionId === "album_play_all") {
+                albumView.playTrackList(albumView.tracksList(), 0, false)
+            } else if (actionId === "album_shuffle") {
+                albumView.playTrackList(albumView.tracksList(), 0, true)
+            } else if (actionId === "album_play_next") {
+                albumView.playNextListRequested(albumView.tracksList())
+            } else if (actionId === "album_add_queue") {
+                albumView.addAllToQueueRequested(albumView.tracksList())
+            } else if (actionId === "album_offline") {
+                if (albumView.isAlbumPinned) {
+                    albumView.unpinOfflineRequested("album", albumView.albumMbid, "")
+                } else {
+                    albumView.pinOfflineRequested("album", albumView.albumMbid, albumView.tracksList())
+                }
+            } else if (actionId === "album_radio") {
+                albumView.startRadioFromArtistRequested(albumView.artistMbid, albumView.artistName)
+            } else if (actionId === "album_go_artist") {
+                if (albumView.artistMbid.length > 0) albumView.openArtist(albumView.artistMbid)
+            } else if (actionId === "album_copy_title") {
+                albumMenu.copyViaCore("clipboard.album", {
+                    album_mbid: albumView.albumMbid,
+                    title: albumView.albumTitle,
+                    artist_name: albumView.artistName,
+                    field: "title"
+                }, qsTr("Copied album title."))
+            } else if (actionId === "album_copy_mbid") {
+                albumMenu.copyViaCore("clipboard.album", {
+                    album_mbid: albumView.albumMbid,
+                    field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            }
+        }
     }
 }

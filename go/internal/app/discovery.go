@@ -496,6 +496,7 @@ func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePi
 func (r *Router) handleOfflineStats(
 	ctx context.Context,
 	store *library.OfflinePinStore,
+	mgr *library.OfflinePinManager,
 	settingsStore *config.SettingsStore,
 	tracker *config.NetworkStateTracker,
 	paths config.Paths,
@@ -511,6 +512,16 @@ func (r *Router) handleOfflineStats(
 	if err != nil {
 		return EncodeError(fmt.Errorf("offline.stats: %w", err))
 	}
+	effectiveDir := paths.OfflineDir
+	if settingsStore != nil {
+		effectiveDir = settingsStore.Get().EffectiveOfflineDir(paths.OfflineDir)
+	}
+	probe := library.ProbeOfflineDir(effectiveDir, false)
+	outside, outsideBytes, _ := store.StatsForDir(ctx, effectiveDir)
+	active := 0
+	if mgr != nil {
+		active = mgr.ActiveJobs()
+	}
 	state, dec, forced := r.currentNetworkDecision(settingsStore, tracker)
 	return EncodeOK(map[string]any{
 		"total_pins":          stats.TotalPins,
@@ -520,7 +531,13 @@ func (r *Router) handleOfflineStats(
 		"error_count":         stats.ErrorCount,
 		"unique_files":        stats.UniqueFiles,
 		"total_bytes":         stats.TotalBytes,
-		"offline_dir":         paths.OfflineDir,
+		"offline_dir":         effectiveDir,
+		"default_offline_dir": paths.OfflineDir,
+		"pins_outside_dir":    outside,
+		"pins_outside_bytes":  outsideBytes,
+		"dir_exists":          probe.Exists,
+		"dir_writable":        probe.Writable,
+		"active_downloads":    active,
 		"offline_mode_forced": forced,
 		"effective_offline":   dec.EffectiveOffline,
 		"connection_type":     state.ConnectionType,

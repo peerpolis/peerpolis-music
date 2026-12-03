@@ -126,6 +126,13 @@ ScrollView {
     property bool bwSaving: false
     readonly property var weekdayLabels: [qsTr("Sun"), qsTr("Mon"), qsTr("Tue"), qsTr("Wed"), qsTr("Thu"), qsTr("Fri"), qsTr("Sat")]
 
+    // UI Milestone 13: client-owned offline downloads directory
+    property var offlineDirInfo: ({})
+    property string offlineDirInput: ""
+    property bool offlineDirBusy: false
+    property string pendingOfflineDirReqId: ""
+    property string pendingOfflineDirAction: ""
+
     signal openAddons()
     signal openKeyboardShortcuts()
     signal openEqualizer()
@@ -199,6 +206,51 @@ ScrollView {
 
     // ---- Daemon storage (UI Milestone 11 P2 §8.6) ----
     // qmllint disable unqualified
+    function loadOfflineDir() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var requestId = coreBridge.callAsyncParams("offline.getDir", {})
+        pendingOfflineDirReqId = requestId
+        pendingOfflineDirAction = requestId.length > 0 ? "get" : ""
+        offlineDirBusy = requestId.length > 0
+    }
+
+    function applyOfflineDirData(data) {
+        offlineDirInfo = data || ({})
+        offlineDirInput = data && data.path ? String(data.path) : ""
+    }
+
+    function validateOfflineDir() {
+        if (!hasBridge || !coreBridge.coreConnected || offlineDirBusy) return
+        if (offlineDirInput.trim().length === 0) return
+        var requestId = coreBridge.callAsyncParams("offline.validateDir", {
+            path: offlineDirInput.trim(),
+            create_if_missing: true
+        })
+        pendingOfflineDirReqId = requestId
+        pendingOfflineDirAction = requestId.length > 0 ? "validate" : ""
+        offlineDirBusy = requestId.length > 0
+    }
+
+    function applyOfflineDir() {
+        if (!hasBridge || !coreBridge.coreConnected || offlineDirBusy) return
+        if (offlineDirInput.trim().length === 0) return
+        var requestId = coreBridge.callAsyncParams("offline.setDir", {
+            path: offlineDirInput.trim(),
+            create_if_missing: true
+        })
+        pendingOfflineDirReqId = requestId
+        pendingOfflineDirAction = requestId.length > 0 ? "set" : ""
+        offlineDirBusy = requestId.length > 0
+    }
+
+    function resetOfflineDir() {
+        if (!hasBridge || !coreBridge.coreConnected || offlineDirBusy) return
+        var requestId = coreBridge.callAsyncParams("offline.resetDir", {})
+        pendingOfflineDirReqId = requestId
+        pendingOfflineDirAction = requestId.length > 0 ? "reset" : ""
+        offlineDirBusy = requestId.length > 0
+    }
+
     function loadStorageConfig() {
         if (!hasBridge || !coreBridge.coreConnected || !storageSupported) return
         reqStorageGetId = coreBridge.callAsyncParams("storage.get", {})
@@ -641,6 +693,7 @@ ScrollView {
 
     Component.onCompleted: {
         loadAll()
+        loadOfflineDir()
         if (storageSupported) {
             loadStorageConfig()
         }
@@ -773,6 +826,31 @@ ScrollView {
                 settingsView.reqStorageGetId = ""
                 if (ok) {
                     settingsView.applyStorageConfig(data)
+                }
+            } else if (requestId === settingsView.pendingOfflineDirReqId
+                       && (method === "offline.getDir" || method === "offline.validateDir"
+                           || method === "offline.setDir" || method === "offline.resetDir")) {
+                settingsView.pendingOfflineDirReqId = ""
+                settingsView.offlineDirBusy = false
+                var offlineAction = settingsView.pendingOfflineDirAction
+                settingsView.pendingOfflineDirAction = ""
+                if (!ok) {
+                    settingsView.offlineDirInfo = Object.assign({}, settingsView.offlineDirInfo, {
+                        error: error || qsTr("That folder cannot be used."),
+                        valid: false
+                    })
+                    settingsView.statusMessage = error || qsTr("That folder cannot be used.")
+                    settingsView.statusIsError = true
+                } else {
+                    settingsView.applyOfflineDirData(data)
+                    if (offlineAction === "validate") {
+                        settingsView.statusMessage = qsTr("Downloads folder checked. Nothing was changed.")
+                        settingsView.statusIsError = false
+                    } else if (offlineAction === "set" || offlineAction === "reset") {
+                        settingsView.statusMessage = data && data.message
+                            ? String(data.message) : qsTr("Downloads folder updated.")
+                        settingsView.statusIsError = false
+                    }
                 }
             } else if (requestId === settingsView.reqStorageValidateId && method === "storage.validate") {
                 settingsView.reqStorageValidateId = ""
@@ -976,6 +1054,11 @@ ScrollView {
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "daemon.grpc_addr"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -993,6 +1076,11 @@ ScrollView {
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "daemon.stream_base_url_override"
                     }
                 }
 
@@ -1017,6 +1105,14 @@ ScrollView {
                         background: Rectangle { radius: Theme.radiusPill; color: saveDaemonBtn.hovered ? Theme.accentHover : Theme.accent }
                         contentItem: Label { text: saveDaemonBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.reconnect"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.save_connect"
                 }
             }
         }
@@ -1115,6 +1211,18 @@ ScrollView {
                         }
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.pairing"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.recovery"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.diagnostics"
+                }
             }
         }
 
@@ -1199,6 +1307,11 @@ ScrollView {
                         value: settingsView.bwUploadKib
                         onValueModified: settingsView.bwUploadKib = value
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "network.bandwidth.upload"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 200
@@ -1217,6 +1330,11 @@ ScrollView {
                         editable: true
                         value: settingsView.bwDownloadKib
                         onValueModified: settingsView.bwDownloadKib = value
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "network.bandwidth.download"
                     }
                 }
 
@@ -1260,6 +1378,14 @@ ScrollView {
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "network.bandwidth.schedule"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "network.bandwidth.schedule"
                 }
 
                 Label {
@@ -1482,6 +1608,10 @@ ScrollView {
                         }
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.apply_bandwidth"
+                }
             }
         }
 
@@ -1525,6 +1655,11 @@ ScrollView {
                         wrapMode: Text.Wrap
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.prefer_peerpolis_groups"
+                }
 
                 GridLayout {
                     Layout.fillWidth: true
@@ -1557,6 +1692,11 @@ ScrollView {
                             }
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.quality_profile"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -1582,6 +1722,11 @@ ScrollView {
                             }
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.external_fallback_mode"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -1605,6 +1750,11 @@ ScrollView {
                             }
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.audio_output_device_id"
+                    }
                 }
 
                 Label {
@@ -1623,6 +1773,11 @@ ScrollView {
                         settingsView.saveSettings()
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.prefetch_enabled"
+                }
 
                 SettingsToggle {
                     objectName: "prefetchTier4Toggle"
@@ -1632,6 +1787,11 @@ ScrollView {
                         settingsView.playbackPrefetchTier4 = checked
                         settingsView.saveSettings()
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.prefetch_tier4"
                 }
 
                 SettingsToggle {
@@ -1643,6 +1803,11 @@ ScrollView {
                         settingsView.saveSettings()
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.prefer_debrid_over_swarm"
+                }
 
                 SettingsToggle {
                     objectName: "albumAutoCacheToggle"
@@ -1652,6 +1817,11 @@ ScrollView {
                         settingsView.playbackAlbumAutoCache = checked
                         settingsView.saveSettings()
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.album_auto_cache"
                 }
 
                 SettingsToggle {
@@ -1663,6 +1833,11 @@ ScrollView {
                         settingsView.saveSettings()
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "network.wifi_only_album_cache"
+                }
 
                 SettingsToggle {
                     objectName: "prefetchOnMeteredToggle"
@@ -1672,6 +1847,11 @@ ScrollView {
                         settingsView.networkPrefetchOnMetered = checked
                         settingsView.saveSettings()
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "network.prefetch_on_metered"
                 }
 
                 Label {
@@ -1703,6 +1883,10 @@ ScrollView {
                         background: Rectangle { radius: Theme.radiusPill; color: openAddonsBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: openAddonsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.manage_addons"
                 }
             }
         }
@@ -1797,6 +1981,11 @@ ScrollView {
                             }
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.audio_backend"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -1825,6 +2014,11 @@ ScrollView {
                             verticalAlignment: Text.AlignVCenter
                             wrapMode: Text.Wrap
                         }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.gapless_enabled"
                     }
 
                     Label {
@@ -1868,6 +2062,10 @@ ScrollView {
                             font.bold: settingsView.crossfadeSec > 0
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        helpKey: "playback.crossfade_sec"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -1896,6 +2094,11 @@ ScrollView {
                                 settingsView.saveSettings()
                             }
                         }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.replaygain_mode"
                     }
 
                     Label {
@@ -1938,6 +2141,10 @@ ScrollView {
                             font.pixelSize: Theme.fontSm
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        helpKey: "playback.replaygain_preamp_db"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -1966,6 +2173,11 @@ ScrollView {
                             verticalAlignment: Text.AlignVCenter
                             wrapMode: Text.Wrap
                         }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.replaygain_prevent_clipping"
                     }
                 }
 
@@ -2003,6 +2215,10 @@ ScrollView {
                             verticalAlignment: Text.AlignVCenter
                         }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.equalizer"
                 }
             }
         }
@@ -2074,6 +2290,11 @@ ScrollView {
                         wrapMode: Text.Wrap
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "network.offline_mode_forced"
+                }
 
                 GridLayout {
                     Layout.fillWidth: true
@@ -2104,6 +2325,11 @@ ScrollView {
                             }
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "network.wifi_quality_profile"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -2128,6 +2354,11 @@ ScrollView {
                             }
                         }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "network.metered_quality_profile"
+                    }
                 }
 
                 CheckBox {
@@ -2136,6 +2367,11 @@ ScrollView {
                     onToggled: { settingsView.wifiOnlyTier0Sync = checked; settingsView.saveSettings() }
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "network.wifi_only_tier0_sync"
+                }
 
                 CheckBox {
                     text: qsTr("Wi-Fi only for proactive group/channel pool seeding")
@@ -2143,12 +2379,22 @@ ScrollView {
                     onToggled: { settingsView.wifiOnlyProactiveSeeding = checked; settingsView.saveSettings() }
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "network.wifi_only_proactive_seeding"
+                }
 
                 CheckBox {
                     text: qsTr("Only run background sync while device is charging")
                     checked: settingsView.chargingOnlySync
                     onToggled: { settingsView.chargingOnlySync = checked; settingsView.saveSettings() }
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "network.charging_only_sync"
                 }
 
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
@@ -2199,6 +2445,59 @@ ScrollView {
                         contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontXs; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter }
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "network.state.simulated"
+                }
+            }
+        }
+
+        // Offline Downloads (this device) Card (UI Milestone 13)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: offlineDirCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: offlineDirCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Offline Downloads (this device)")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Choose where downloaded tracks are stored on this device. This is independent from peerpolisd's pool and cache folders.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                OfflineDirCard {
+                    objectName: "offlineDirCard"
+                    info: settingsView.offlineDirInfo
+                    input: settingsView.offlineDirInput
+                    configuredPath: settingsView.offlineDirInfo && settingsView.offlineDirInfo.path
+                        ? String(settingsView.offlineDirInfo.path) : ""
+                    busy: settingsView.offlineDirBusy
+                    mutationAllowed: settingsView.hasBridge && coreBridge.coreConnected
+                    onInputEdited: function(value) { settingsView.offlineDirInput = value }
+                    onValidateRequested: settingsView.validateOfflineDir()
+                    onApplyRequested: settingsView.applyOfflineDir()
+                    onResetRequested: settingsView.resetOfflineDir()
+                }
             }
         }
 
@@ -2242,6 +2541,10 @@ ScrollView {
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: storageRefreshBtn.text; color: storageRefreshBtn.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.storage_refresh"
                 }
 
                 CapabilityNotice {
@@ -2314,6 +2617,11 @@ ScrollView {
                         onApplyRequested: settingsView.beginStorageApply("POOL_DIR")
                         onResetRequested: settingsView.beginStorageReset("POOL_DIR")
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "storage.pool_dir"
+                    }
 
                     StoragePathCard {
                         objectName: "storageCacheRow"
@@ -2330,6 +2638,11 @@ ScrollView {
                         onValidateRequested: settingsView.startStorageValidate("CACHE_DIR", false)
                         onApplyRequested: settingsView.beginStorageApply("CACHE_DIR")
                         onResetRequested: settingsView.beginStorageReset("CACHE_DIR")
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "storage.cache_dir"
                     }
 
                     RowLayout {
@@ -2529,6 +2842,11 @@ ScrollView {
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "acoustid.api_key"
+                    }
 
                     Label {
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
@@ -2548,6 +2866,11 @@ ScrollView {
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "acoustid.fpcalc_path"
+                    }
                 }
 
                 RowLayout {
@@ -2559,6 +2882,10 @@ ScrollView {
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                         contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.save_acoustid"
                 }
             }
         }
@@ -2624,6 +2951,11 @@ ScrollView {
                     onToggled: settingsView.scrobbleLbEnabled = checked
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "scrobble.listenbrainz_enabled"
+                }
 
                 TextField {
                     Layout.fillWidth: true
@@ -2636,12 +2968,22 @@ ScrollView {
                     color: Theme.textPrimary
                     background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "scrobble.listenbrainz_token"
+                }
 
                 CheckBox {
                     text: qsTr("Enable Last.fm Scrobbling (MD5 signed track.scrobble)")
                     checked: settingsView.scrobbleLfmEnabled
                     onToggled: settingsView.scrobbleLfmEnabled = checked
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "scrobble.lastfm_enabled"
                 }
 
                 GridLayout {
@@ -2661,6 +3003,11 @@ ScrollView {
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "scrobble.lastfm_api_key"
+                    }
 
                     TextField {
                         Layout.fillWidth: true
@@ -2673,6 +3020,11 @@ ScrollView {
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "scrobble.lastfm_api_secret"
+                    }
 
                     TextField {
                         Layout.fillWidth: true
@@ -2684,6 +3036,11 @@ ScrollView {
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "scrobble.lastfm_session_key"
                     }
                 }
 
@@ -2705,6 +3062,14 @@ ScrollView {
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                         contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.flush_scrobbles"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.save_scrobbles"
                 }
             }
         }
@@ -2746,6 +3111,11 @@ ScrollView {
                         wrapMode: Text.Wrap
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "metadata.musicbrainz_enabled"
+                }
 
                 CheckBox {
                     text: qsTr("Cover Art Archive (Album artwork + ambient color extraction)")
@@ -2759,6 +3129,11 @@ ScrollView {
                         verticalAlignment: Text.AlignVCenter
                         wrapMode: Text.Wrap
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "metadata.coverartarchive_enabled"
                 }
 
                 CheckBox {
@@ -2774,6 +3149,11 @@ ScrollView {
                         wrapMode: Text.Wrap
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "metadata.listenbrainz_enabled"
+                }
 
                 CheckBox {
                     text: qsTr("LRCLIB (Time-synced .lrc & plain lyrics, cached permanently)")
@@ -2787,6 +3167,11 @@ ScrollView {
                         verticalAlignment: Text.AlignVCenter
                         wrapMode: Text.Wrap
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "metadata.lrclib_enabled"
                 }
 
                 Rectangle {
@@ -2836,6 +3221,14 @@ ScrollView {
                         }
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "metadata.theaudiodb_enabled"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "metadata.theaudiodb_api_key"
+                }
 
                 // Fanart.tv
                 RowLayout {
@@ -2870,6 +3263,14 @@ ScrollView {
                             border.color: Theme.borderSubtle
                         }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "metadata.fanarttv_enabled"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "metadata.fanarttv_api_key"
                 }
 
                 // Last.fm
@@ -2906,6 +3307,14 @@ ScrollView {
                         }
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "metadata.lastfm_enabled"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "metadata.lastfm_api_key"
+                }
 
                 // Deezer Public Search
                 CheckBox {
@@ -2920,6 +3329,11 @@ ScrollView {
                         verticalAlignment: Text.AlignVCenter
                         wrapMode: Text.Wrap
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "metadata.deezer_enabled"
                 }
 
                 RowLayout {
@@ -2943,6 +3357,10 @@ ScrollView {
                             rightPadding: Theme.spaceMd
                         }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.save_metadata"
                 }
             }
         }
@@ -2992,6 +3410,10 @@ ScrollView {
                             rightPadding: Theme.spaceMd
                         }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.refresh_cache_stats"
                 }
 
                 GridLayout {
@@ -3057,6 +3479,14 @@ ScrollView {
                         }
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.clear_cache"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.clear_artwork"
+                }
             }
         }
 
@@ -3118,6 +3548,10 @@ ScrollView {
                             verticalAlignment: Text.AlignVCenter
                         }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.shortcuts"
                 }
             }
         }
@@ -3184,6 +3618,10 @@ ScrollView {
                         }
                     }
                 }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "debug.enabled"
+                }
 
                 Label {
                     visible: settingsView.hasBridge && coreBridge.debugLogFilePath.length > 0
@@ -3232,6 +3670,10 @@ ScrollView {
                             verticalAlignment: Text.AlignVCenter
                         }
                     }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.debug_console"
                 }
             }
         }

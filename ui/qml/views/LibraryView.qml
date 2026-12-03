@@ -541,16 +541,19 @@ ScrollView {
                 }
 
                 ComboBox {
+                    id: visibilityCombo
                     Layout.fillWidth: true
                     model: libraryView.shareTargetAllowedVisibilities
                     enabled: !libraryView.shareTargetLockedIsolated && libraryView.shareTargetAllowedVisibilities.length > 1
                     currentIndex: Math.max(0, libraryView.shareTargetAllowedVisibilities.indexOf(libraryView.shareVisibility))
-                    ToolTip.visible: hovered && !enabled && libraryView.shareTargetLockReason.length > 0
-                    ToolTip.text: libraryView.shareTargetLockReason
                     onActivated: function(idx) {
                         if (idx >= 0 && idx < libraryView.shareTargetAllowedVisibilities.length) {
                             libraryView.shareVisibility = libraryView.shareTargetAllowedVisibilities[idx]
                         }
+                    }
+                    HoverToolTip {
+                        text: libraryView.shareTargetLockReason
+                        tooltipEnabled: !visibilityCombo.enabled && libraryView.shareTargetLockReason.length > 0
                     }
                 }
             }
