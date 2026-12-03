@@ -197,6 +197,9 @@ rpc OpenExternalPublicStream(OpenExternalPublicStreamRequest) returns (OpenExter
 
 *(Until synced into `../peerpolis`, Tiers 1–3 run live against existing RPCs and Tier 4 is unit-tested against Go interfaces/mocks and gracefully feature-gated.)*
 
+The mirror is maintained automatically by `scripts/proto-gate.sh`, which re-syncs from
+`../peerpolis` on commit whenever the core contract advances; see §7.1.
+
 ---
 
 ## 6. Spotify-Grade UI/UX Specification (`ui/qml/`)
@@ -234,7 +237,13 @@ peerpolis-music/
 ├── go.sum
 ├── .gitignore
 ├── scripts/
-│   └── sync-proto.sh                 # Mirrors core.proto & api.proto from ../peerpolis
+│   ├── sync-proto.sh                 # Mirrors core.proto & api.proto from ../peerpolis
+│   ├── proto-gate.sh                 # Mirror + pin + stubs lock (--check / --hook)
+│   ├── post-commit-build.sh          # Rebuilds libmusiccore.so and the Qt app after commits
+│   └── install-git-hooks.sh          # Sets core.hooksPath=.githooks
+├── .githooks/
+│   ├── pre-commit                    # -> scripts/proto-gate.sh --hook
+│   └── post-commit                   # -> scripts/post-commit-build.sh
 ├── proto/
 │   └── peerpolis/v1/
 │       ├── core.proto                # Mirrored read-only from core repo
@@ -303,6 +312,17 @@ peerpolis-music/
         ├── test_bridge_smoke.cpp     # Verifies libmusiccore C-ABI ping + QML Main.qml offscreen load
         └── test_audio_controller.cpp # Verifies queue, shuffle/repeat, and LRC cursor sync
 ```
+
+### 7.1. Automated Contract & Build Gates
+
+Two versioned Git hooks keep the client contract-correct and testable; install them once per clone with `./scripts/install-git-hooks.sh` (sets `core.hooksPath = .githooks`):
+
+| Hook | Script | Behavior |
+| :--- | :--- | :--- |
+| `pre-commit` | `scripts/proto-gate.sh --hook` | Compares the mirrored `proto/peerpolis/v1/` and `.synced-from` with `../peerpolis`. When the core contract advanced and the core proto files are committed, it syncs (`scripts/sync-proto.sh`), regenerates the stubs (`make proto`), and stages the mirror, pin, and `pkg/protocol/v1/`. It refuses to mirror a dirty core contract. |
+| `post-commit` | `scripts/post-commit-build.sh` | Rebuilds `build/lib/libmusiccore.so` and the Qt6/QML `build/ui/peerpolis-music` from the new commit; logs to `build/hooks/post-commit-build.log`. |
+
+`make proto-check` runs the gate in verify-only mode (hermetic `protoc` output diff, no writes) for CI, agents, and pre-merge checks. `PEERPOLIS_CORE_REPO` overrides the sibling path. `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` and `PEERPOLIS_POST_COMMIT_BUILD_UI=0` are emergency-only build escape hatches.
 
 ---
 

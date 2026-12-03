@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# PeerPolis Music proto gate.
+# Installed by scripts/install-git-hooks.sh (git config core.hooksPath .githooks).
+# Keeps the mirrored contract (proto/, .synced-from) and generated stubs (pkg/) in
+# lockstep with the sibling core repository, syncing automatically when it moves.
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+exec "${repo}/scripts/proto-gate.sh" --hook

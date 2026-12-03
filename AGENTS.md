@@ -7,7 +7,7 @@ This document governs AI coding agents (including Antigravity) developing **Peer
 ## 1. Source of Truth & Cross-Repo Contract
 
 * **Local Specification:** `SPEC.md` (v0.3.0-draft) is the single source of truth for the Go-first architecture, C-ABI boundary, metadata engine, external resolvers, QML views, and UI milestones.
-* **Core Protocol Contract:** `proto/peerpolis/v1/api.proto` and `proto/peerpolis/v1/core.proto` are mirrored from the sibling core repository (`../peerpolis`).
+* **Core Protocol Contract (Automated Mirror):** `proto/peerpolis/v1/api.proto` and `proto/peerpolis/v1/core.proto` are a read-only mirror of the sibling core repository (`../peerpolis`). Never hand-edit them. The versioned pre-commit gate (`scripts/proto-gate.sh`, installed by `./scripts/install-git-hooks.sh`) compares the mirror and `proto/peerpolis/v1/.synced-from` against the core repository on every commit; when the core contract has advanced and its proto tree is committed, it runs `./scripts/sync-proto.sh ../peerpolis`, `make proto`, and stages the mirrored protos, the pin, and `pkg/protocol/v1/`. If the core repository has uncommitted proto changes the gate stops and asks for a decision. Standalone checkouts (no sibling repo, e.g. CI) verify the mirror against its own pin instead. `make proto-check` runs the gate without writing.
 * **Read-Only Reference:** You may read `../peerpolis/SPEC.md` and `../peerpolis/proto/peerpolis/v1/*.proto` to verify daemon behavior, **but NEVER edit files inside `../peerpolis/` from this repository session**.
 * **API Gap Rule:** Never invent gRPC RPCs or fields that do not exist in `proto/peerpolis/v1/api.proto`. When implementing Tier 4 external torrent streaming (UI Milestone 3), if `InspectExternalTorrent` / `OpenExternalPublicStream` are not yet present in `proto/peerpolis/v1/api.proto`, stop and report the exact proto diff needed in `../peerpolis` (or keep Tier 4 cleanly interface-gated and unit-tested with Go mocks until synced).
 * **Language (Strict English Output):** All source code, QML, CMake, comments, log/error messages, tests, commit messages, and docs must be written strictly in **English**, regardless of the language used in user prompts.
@@ -62,6 +62,9 @@ Maintain these exact `Makefile` targets (scaffolded in UI Milestone 0) and run t
 # 1. Regenerate Go Protobuf & gRPC stubs (required after proto sync)
 make proto
 
+# Verify mirror, pin, and generated stubs without writing (CI/agents)
+make proto-check
+
 # 2. Verify pure-Go internal packages compile & test cleanly under Zero-CGo AND -race
 CGO_ENABLED=0 go build ./pkg/... ./go/internal/...
 CGO_ENABLED=0 go test -count=1 ./go/internal/...
@@ -82,6 +85,15 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --output-on-failure
 
 * **Hermetic Tests Only:** Automated `go test` and `ctest` suites must **never** hit live external APIs (MusicBrainz, LRCLIB, Torznab, or public trackers). Always test metadata providers, rate limiters, Stremio addons, Torznab XML parsers, and subprocess plugins against local fixtures and `httptest.NewServer` in Go.
 
+### 4.1. Automated Commit Gates (Git Hooks)
+
+`./scripts/install-git-hooks.sh` installs the versioned hooks in `.githooks/` (sets `core.hooksPath`). They run on every local commit:
+
+* **`pre-commit` → `scripts/proto-gate.sh --hook`:** keeps the mirrored contract and generated stubs in lockstep with `../peerpolis` as described in Section 1. It stages exactly `proto/peerpolis/v1/` (including `.synced-from`) and `pkg/protocol/v1/`, and it never mirrors a dirty core contract.
+* **`post-commit` → `scripts/post-commit-build.sh`:** rebuilds `build/lib/libmusiccore.so` (`make core-lib`) and the Qt6/QML app (`cmake --build build/ui`) from the new commit, so the newest version is always ready to launch. Log: `build/hooks/post-commit-build.log`.
+* Escape hatches (emergency only): `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` skips the whole build; `PEERPOLIS_POST_COMMIT_BUILD_UI=0` rebuilds only the Go core.
+* Never use `git commit --no-verify` unless a human explicitly asks; fix the failure instead.
+
 ---
 
 ## 5. Agent Execution Workflow
@@ -92,4 +104,5 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --output-on-failure
 4. **Git Staging & Local Commit:**
    * Inspect `git status` and `git diff --stat` to confirm `build/`, `.db` files, and compiled binaries are excluded.
    * Stage files (`git add -A`) and commit locally using Conventional Commits (e.g., `feat(ui-m0): scaffold Go c-shared bridge and Qt6/QML shell`).
+   * Commit normally; the installed hooks run the proto gate automatically and rebuild the testable artifacts afterwards. Inspect their output and never pass `--no-verify`.
    * **DO NOT** run `git push`, `git reset --hard`, or modify `../peerpolis/`.

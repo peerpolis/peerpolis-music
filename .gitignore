@@ -2,6 +2,7 @@ build/
 build-*/
 CMakeUserPresets.json
 .cache/
+/.gocache/
 .clangd/
 compile_commands.json
 *.user
@@ -10,4 +11,3 @@ compile_commands.json
 *.db
 *.db-wal
 *.db-shm
-

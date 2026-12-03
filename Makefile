@@ -1,4 +1,4 @@
-.PHONY: proto core-lib core-lib-android build-ui build-android test-go test-go-embedded test-ui validate-packaging check clean
+.PHONY: proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check clean hooks-install
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -21,6 +21,9 @@ proto:
 		proto/peerpolis/v1/core.proto \
 		proto/peerpolis/v1/api.proto
 
+proto-check:
+	./scripts/proto-gate.sh --check
+
 core-lib:
 	mkdir -p build/lib
 	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags='-extldflags=-Wl,-soname,libmusiccore.so' -o build/lib/libmusiccore.so ./go/capi
@@ -40,6 +43,11 @@ core-lib-android:
 build-ui: core-lib
 	cmake -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 	cmake --build build/ui
+
+build: core-lib build-ui
+
+hooks-install:
+	./scripts/install-git-hooks.sh
 
 build-android:
 	@if [ -z "$(ANDROID_NDK_ROOT)" ] || [ ! -d "$(ANDROID_NDK_ROOT)" ]; then \
