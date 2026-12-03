@@ -11,13 +11,13 @@ const RedactedPlaceholder = "[REDACTED]"
 
 var (
 	querySecretRe = regexp.MustCompile(
-		`(?i)([?&](?:apikey|api_key|jackett_apikey|token|access_token|auth|password|pass|passphrase|secret|api_secret|session_key|session|sig|key)=)([^&\s"'\]]+)`,
+		`(?i)([?&](?:apikey|api_key|jackett_apikey|token|access_token|auth|password|pass|passphrase|secret|api_secret|session_key|session|sig|key|policy|signature|x-amz-signature|x-amz-credential|x-amz-security-token|key-pair-id)=)([^&\s"'\]]+)`,
 	)
 	kvSecretRe = regexp.MustCompile(
-		`(?i)(\b(?:apikey|api_key|jackett_apikey|api_secret|listenbrainz_token|lastfm_api_key|lastfm_api_secret|lastfm_session_key|theaudiodb_api_key|fanarttv_api_key|token|password|passphrase|recovery_passphrase|secret|mnemonic|pairing_uri|session_key|data_b64|private_key)\b\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;}\]]+))`,
+		`(?i)(\b(?:apikey|api_key|jackett_apikey|api_secret|listenbrainz_token|lastfm_api_key|lastfm_api_secret|lastfm_session_key|theaudiodb_api_key|fanarttv_api_key|debrid_token|api_token|token|password|passphrase|recovery_passphrase|secret|mnemonic|pairing_uri|session_key|data_b64|private_key|x-amz-signature|x-amz-credential|x-amz-security-token|key-pair-id)\b\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;}\]]+))`,
 	)
 	jsonSecretRe = regexp.MustCompile(
-		`(?i)("(?:apikey|api_key|jackett_apikey|api_secret|listenbrainz_token|lastfm_api_key|lastfm_api_secret|lastfm_session_key|theaudiodb_api_key|fanarttv_api_key|token|password|passphrase|recovery_passphrase|secret|mnemonic|pairing_uri|session_key|data_b64|private_key|share|shares)"\s*:\s*)"([^"]*)"`,
+		`(?i)("(?:apikey|api_key|jackett_apikey|api_secret|listenbrainz_token|lastfm_api_key|lastfm_api_secret|lastfm_session_key|theaudiodb_api_key|fanarttv_api_key|debrid_token|api_token|token|password|passphrase|recovery_passphrase|secret|mnemonic|pairing_uri|session_key|data_b64|private_key|x-amz-signature|x-amz-credential|x-amz-security-token|key-pair-id|https_url|http_headers|share|shares)"\s*:\s*)"([^"]*)"`,
 	)
 	bearerRe     = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]+)`)
 	pairingURIRe = regexp.MustCompile(`(?i)peerpolis://pair[^\s"'\]]*`)
@@ -38,7 +38,9 @@ func IsSensitiveKey(key string) bool {
 		"session_key", "authorization", "cookie", "set-cookie", "x-api-key",
 		"data_b64", "private_key", "recovery_key", "seed", "seed_phrase",
 		"listenbrainz_token", "lastfm_api_key", "lastfm_api_secret", "lastfm_session_key",
-		"theaudiodb_api_key", "fanarttv_api_key", "acoustid_api_key":
+		"theaudiodb_api_key", "fanarttv_api_key", "acoustid_api_key", "debrid_token",
+		"api_token", "x-amz-signature", "x-amz-credential", "x-amz-security-token",
+		"key-pair-id", "https_url", "http_headers":
 		return true
 	}
 	for _, needle := range []string{
@@ -65,6 +67,12 @@ func IsSensitiveCommand(cmd string) bool {
 	case c == "settings.get" || c == "settings.update":
 		return true
 	case strings.HasPrefix(c, "addons."):
+		return true
+	case strings.HasPrefix(c, "debrid."):
+		return true
+	case strings.HasPrefix(c, "globalShares."):
+		return true
+	case strings.HasPrefix(c, "storage."):
 		return true
 	default:
 		return false
@@ -101,6 +109,21 @@ func SanitizeURL(rawURL string) string {
 		}
 	}
 	return SanitizeText(u.String())
+}
+
+// SanitizeProviderURL collapses a provider/CDN link to scheme://host/[REDACTED].
+// Debrid links routinely carry the credential in the path, which SanitizeURL cannot
+// distinguish from a normal path segment.
+func SanitizeProviderURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return SanitizeText(trimmed)
+	}
+	return u.Scheme + "://" + u.Host + "/[REDACTED]"
 }
 
 // SanitizeText scrubs known secret patterns (query secrets, tokens, mnemonics,

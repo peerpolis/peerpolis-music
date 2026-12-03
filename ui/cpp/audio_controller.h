@@ -111,6 +111,13 @@ class AudioController : public QObject {
     Q_PROPERTY(qint64 partyDriftMs READ partyDriftMs NOTIFY partyDriftMsChanged)
     Q_PROPERTY(bool partySyncInProgress READ partySyncInProgress NOTIFY partyStateChanged)
 
+    // UI Milestone 11: asynchronous next-track prefetch state (data only; rendered in M12)
+    Q_PROPERTY(bool prefetchActive READ prefetchActive NOTIFY prefetchChanged)
+    Q_PROPERTY(QString prefetchTrackTitle READ prefetchTrackTitle NOTIFY prefetchChanged)
+    Q_PROPERTY(qint64 prefetchReadyBytes READ prefetchReadyBytes NOTIFY prefetchChanged)
+    Q_PROPERTY(qint64 prefetchTotalBytes READ prefetchTotalBytes NOTIFY prefetchChanged)
+    Q_PROPERTY(bool prefetchReady READ prefetchReady NOTIFY prefetchChanged)
+
 public:
     explicit AudioController(QObject* parent = nullptr);
     explicit AudioController(std::unique_ptr<AudioBackend> customBackend, QObject* parent = nullptr);
@@ -204,6 +211,12 @@ public:
     qint64 partyDriftMs() const { return m_partyDriftMs; }
     bool partySyncInProgress() const { return m_partySyncInProgress; }
 
+    bool prefetchActive() const { return m_preloadState != PreloadState::Idle; }
+    QString prefetchTrackTitle() const { return m_prefetchTrackTitle; }
+    qint64 prefetchReadyBytes() const { return m_prefetchReadyBytes; }
+    qint64 prefetchTotalBytes() const { return m_prefetchTotalBytes; }
+    bool prefetchReady() const { return m_prefetchReady; }
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
@@ -274,6 +287,9 @@ public:
     Q_INVOKABLE void advanceSimulatedPlaybackMs(qint64 deltaMs);
 
     quint64 currentPreloadToken() const { return m_preloadToken; }
+    // Deterministic offline test hooks for the async prefetch machine.
+    QVariantMap lastPrefetchRequest() const { return m_lastPrefetchRequest; }
+    void setPrefetchTimeoutIntervalMsForTest(int intervalMs);
 
 signals:
     void playbackStateChanged();
@@ -318,6 +334,7 @@ signals:
     void partySyncAdjusted(qint64 driftMs, qint64 targetPosMs);
     void partyTrackEnded();
     void partyTransportRequested(const QString& action, qint64 positionMs);
+    void prefetchChanged();
 
 private:
     enum class PreloadState {
@@ -349,8 +366,12 @@ private:
     void advanceNext(bool autoAdvance);
     QVariantMap peekNextTrack() const;
     bool canAutoAdvance() const;
-    void maybeTriggerGaplessPreload(qint64 posMs);
-    void invalidatePreload();
+    void maybeTriggerPrefetch(qint64 posMs);
+    void invalidatePreload(bool preserveWarmEntry = false);
+    void applyPrefetchUpdate(const QVariantMap& payload);
+    void onPrefetchTimeout();
+    void clearPrefetchEntry();
+    void resetPrefetchProperties();
     void onBackendGaplessTransitioned(const QUrl& newUrl);
 
     void resetScrobbleTracker();
@@ -441,9 +462,17 @@ private:
     QVariantMap m_preloadedTrack;
     QVariantMap m_preloadedCandidate;
     QUrl m_preloadedUrl;
-    QString m_pendingPreloadResolveReqId;
-    QString m_pendingPreloadOpenReqId;
-    quint64 m_pendingPreloadReqToken{0};
+    QString m_pendingPrefetchReqId;
+    QTimer m_prefetchTimeoutTimer;
+    QString m_queueKind{QStringLiteral("context")};
+    QString m_prefetchQueueKind;
+    QString m_prefetchWarmState;
+    QString m_prefetchTrackTitle;
+    qint64 m_prefetchReadyBytes{0};
+    qint64 m_prefetchTotalBytes{0};
+    bool m_prefetchReady{false};
+    bool m_prefetchGaplessHandoff{false};
+    QVariantMap m_lastPrefetchRequest;
 
     QVariantMap m_currentTrack;
     QUrl m_currentStreamUrl;

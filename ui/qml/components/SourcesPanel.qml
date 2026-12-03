@@ -20,6 +20,14 @@ ScrollView {
     readonly property bool hasTargetTrack: !!(targetTrack && (targetTrack.title || targetTrack.recording_mbid))
     readonly property var candidatesList: hasCtrl && audioController.resolvedCandidates ? audioController.resolvedCandidates : []
     readonly property var providerErrorsList: hasCtrl && audioController.providerErrors ? audioController.providerErrors : []
+    readonly property var daemonCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+    readonly property bool externalStreamsProbed: !!daemonCaps.probed
+    readonly property bool externalStreamsSupported: !!(daemonCaps.external_streams && daemonCaps.external_streams.supported)
+    readonly property string externalStreamsMessage: {
+        if (!hasBridge) return ""
+        var msgs = coreBridge.daemonCapabilityMessages
+        return msgs && msgs.external_streams ? msgs.external_streams : ""
+    }
 
     function tierBadgeColor(tier, availTier) {
         if (availTier && availTier.length > 0) {
@@ -51,6 +59,13 @@ ScrollView {
             return c.length > 0 ? (c + " " + bitrateKbps + "k") : (bitrateKbps + "k")
         }
         return c
+    }
+
+    function deliveryChipText(candidate) {
+        if (!candidate) return qsTr("Debrid")
+        var provider = candidate.debrid_provider_name ? candidate.debrid_provider_name
+            : (candidate.debrid_provider_id ? candidate.debrid_provider_id : "")
+        return provider.length > 0 ? qsTr("Debrid • %1").arg(provider) : qsTr("Debrid")
     }
 
     contentWidth: availableWidth
@@ -223,6 +238,14 @@ ScrollView {
             }
         }
 
+        // External stream capability notice (daemon probe)
+        CapabilityNotice {
+            objectName: "sourcesCapabilityNotice"
+            probed: sourcesPanel.externalStreamsProbed
+            supported: sourcesPanel.externalStreamsSupported
+            message: sourcesPanel.externalStreamsMessage
+        }
+
         // Ask First prompt / Search External Addons action
         Rectangle {
             visible: sourcesPanel.hasTargetTrack && sourcesPanel.hasCtrl
@@ -374,6 +397,48 @@ ScrollView {
                                     anchors.centerIn: parent
                                     text: candCard.codecText
                                     color: Theme.textPrimary
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Rectangle {
+                                objectName: "sourcesDeliveryChip"
+                                visible: !!(candCard.modelData && candCard.modelData.delivery === "debrid")
+                                implicitHeight: 18
+                                implicitWidth: deliveryChipLbl.implicitWidth + 10
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(Theme.tierExternal, 0.22)
+                                border.color: Theme.tierExternal
+                                border.width: 1
+
+                                Label {
+                                    id: deliveryChipLbl
+                                    objectName: "sourcesDeliveryChipText"
+                                    anchors.centerIn: parent
+                                    text: sourcesPanel.deliveryChipText(candCard.modelData)
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Rectangle {
+                                objectName: "sourcesNotCachedChip"
+                                visible: !!(candCard.modelData && candCard.modelData.debrid_status === "not_cached")
+                                implicitHeight: 18
+                                implicitWidth: notCachedChipLbl.implicitWidth + 10
+                                radius: Theme.radiusPill
+                                color: Theme.bgSurface
+                                border.color: Theme.borderSubtle
+                                border.width: 1
+
+                                Label {
+                                    id: notCachedChipLbl
+                                    objectName: "sourcesNotCachedChipText"
+                                    anchors.centerIn: parent
+                                    text: qsTr("Not cached")
+                                    color: Theme.textMuted
                                     font.pixelSize: 9
                                     font.bold: true
                                 }

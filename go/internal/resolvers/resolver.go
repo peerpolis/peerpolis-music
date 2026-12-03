@@ -181,6 +181,8 @@ type StreamResolver struct {
 	providerLoader        ExternalProviderLoader
 	externalResolvers     []ExternalResolver
 	offlinePins           OfflinePinLookup
+	debrid                *DebridService
+	prefetch              *PrefetchManager
 	networkPolicyActive   bool
 	networkState          config.NetworkState
 	networkCfg            config.NetworkSettings
@@ -253,6 +255,62 @@ func (r *StreamResolver) SetExternalBridge(bridge ExternalTorrentBridge) {
 	r.mu.Lock()
 	r.externalBridge = bridge
 	r.mu.Unlock()
+}
+
+// SetDebridRegistry attaches the Debrid provider registry used to enrich Tier 4 candidates.
+func (r *StreamResolver) SetDebridRegistry(reg *DebridProviderRegistry) {
+	r.mu.Lock()
+	svc := r.debrid
+	r.mu.Unlock()
+	if svc == nil {
+		svc = NewDebridService(r.externalBridge, r.matcher)
+		svc.SetLogger(r.log())
+		r.mu.Lock()
+		r.debrid = svc
+		r.mu.Unlock()
+	}
+	svc.SetRegistry(reg)
+}
+
+// SetDebridPreferences toggles Debrid enrichment and its ranking promotion.
+func (r *StreamResolver) SetDebridPreferences(enabled, preferDebridOverSwarm bool) {
+	r.mu.Lock()
+	svc := r.debrid
+	if svc == nil {
+		svc = NewDebridService(r.externalBridge, r.matcher)
+		r.debrid = svc
+	}
+	r.mu.Unlock()
+	svc.SetEnabled(enabled)
+	svc.SetPreferDebrid(preferDebridOverSwarm)
+}
+
+// DebridService exposes the service for wiring the availability cache and invalidation.
+func (r *StreamResolver) DebridService() *DebridService {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.debrid == nil {
+		r.debrid = NewDebridService(r.externalBridge, r.matcher)
+	}
+	return r.debrid
+}
+
+// SetPrefetchManager attaches the warm registry used to pin prefetched candidates.
+func (r *StreamResolver) SetPrefetchManager(pm *PrefetchManager) {
+	r.mu.Lock()
+	r.prefetch = pm
+	r.mu.Unlock()
+}
+
+// NetworkSnapshot reports the effective offline/metered state for prefetch gating.
+func (r *StreamResolver) NetworkSnapshot() (offline bool, metered bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.networkPolicyActive {
+		return false, false
+	}
+	dec := config.EvaluateNetworkPolicy(r.networkState, r.networkCfg, r.defaultQuality)
+	return dec.EffectiveOffline, config.NormalizeConnectionType(r.networkState.ConnectionType) == config.ConnMetered
 }
 
 // SetExternalProviderLoader attaches a dynamic provider source (e.g., library.AddonsStore).
@@ -367,7 +425,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 				}
 			}
 		}
-		rankCandidates(candidates, preferPeerPolis)
+		rankCandidates(candidates, preferPeerPolis, false)
 		if len(candidates) > maxCandidates {
 			candidates = candidates[:maxCandidates]
 		}
@@ -437,7 +495,15 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		candidates = append(candidates, extCandidates...)
 	}
 
-	rankCandidates(candidates, preferPeerPolis)
+	if r.debrid != nil && res.ExternalQueried {
+		candidates = r.debrid.Enrich(ctx, candidates)
+	}
+
+	preferDebrid := false
+	if r.debrid != nil {
+		preferDebrid = r.debrid.PreferDebrid()
+	}
+	rankCandidates(candidates, preferPeerPolis, preferDebrid)
 	if len(candidates) > maxCandidates {
 		candidates = candidates[:maxCandidates]
 	}
@@ -446,7 +512,16 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	if len(candidates) > 0 {
 		best := candidates[0]
 		res.Best = &best
-	} else if len(res.ProviderErrors) > 0 && res.Warning == "" {
+	}
+	if r.prefetch != nil {
+		if warmCandidate, ok := r.prefetch.Pinned(prefetchTrackKey(track)); ok && warmCandidate != nil {
+			res.Best = warmCandidate
+			if warm, found := r.prefetch.WarmForTrack(prefetchTrackKey(track)); found {
+				res.Prefetch = &warm
+			}
+		}
+	}
+	if len(candidates) == 0 && len(res.ProviderErrors) > 0 && res.Warning == "" {
 		res.Warning = fmt.Sprintf("No PeerPolis sources found; external addon error (%s): %s",
 			res.ProviderErrors[0].ProviderName, res.ProviderErrors[0].Error)
 	}
@@ -657,6 +732,9 @@ func isNonRetriableOpenError(err error) bool {
 		return true
 	}
 	lower := strings.ToLower(err.Error())
+	if _, ok := daemon.IsFeatureUnsupported(err); ok {
+		return true
+	}
 	return strings.Contains(lower, "does not yet expose external public stream rpcs") ||
 		strings.Contains(lower, "offline mode active")
 }
@@ -711,6 +789,22 @@ func (r *StreamResolver) openSingleCandidate(
 	}
 	if strings.TrimSpace(qualityOverride) != "" {
 		quality = normalizeQuality(qualityOverride)
+	}
+
+	if candidate.Delivery == DeliveryDebrid {
+		r.mu.RLock()
+		debridSvc := r.debrid
+		r.mu.RUnlock()
+		if debridSvc != nil {
+			result, derr := debridSvc.OpenCandidate(ctx, candidate, track, quality)
+			if derr != nil {
+				trace.Error = derr.Error()
+				return OpenCandidateResult{}, trace, derr
+			}
+			trace.StreamURL = result.Candidate.StreamURL
+			trace.OK = true
+			return result, trace, nil
+		}
 	}
 
 	if bridge == nil || !bridge.SupportsExternalStreams() {
@@ -1287,7 +1381,7 @@ func isDiscographyReleaseTitle(normRelease string) bool {
 	return false
 }
 
-func rankCandidates(candidates []StreamCandidate, preferPeerPolis bool) {
+func rankCandidates(candidates []StreamCandidate, preferPeerPolis, preferDebrid bool) {
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		if preferPeerPolis {
@@ -1306,6 +1400,13 @@ func rankCandidates(candidates []StreamCandidate, preferPeerPolis bool) {
 		// lower-relevance release outrank an exact album/track match.
 		if a.Tier == TierExternal && b.Tier == TierExternal && a.RelevanceTier != b.RelevanceTier {
 			return a.RelevanceTier > b.RelevanceTier
+		}
+		if preferDebrid && a.Tier == TierExternal && b.Tier == TierExternal && a.RelevanceTier == b.RelevanceTier {
+			aDebrid := a.Delivery == DeliveryDebrid
+			bDebrid := b.Delivery == DeliveryDebrid
+			if aDebrid != bDebrid {
+				return aDebrid
+			}
 		}
 		if a.Score != b.Score {
 			return a.Score > b.Score

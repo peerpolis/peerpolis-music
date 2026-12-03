@@ -31,6 +31,12 @@ class CoreBridge : public QObject {
     Q_PROPERTY(int daemonGroupCount READ daemonGroupCount NOTIFY daemonStatusChanged)
     Q_PROPERTY(int daemonActiveSwarms READ daemonActiveSwarms NOTIFY daemonStatusChanged)
 
+    // UI Milestone 11: runtime capability probe snapshot (never a version-string check).
+    // Shape: { external_streams: {supported, message}, transfers: {...}, debrid: {...},
+    //          global_shares: {...}, storage_config: {...}, probed: bool, daemon_version: string }.
+    Q_PROPERTY(QVariantMap daemonCapabilities READ daemonCapabilities NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QVariantMap daemonCapabilityMessages READ daemonCapabilityMessages NOTIFY daemonStatusChanged)
+
     Q_PROPERTY(bool debugMode READ debugMode NOTIFY debugStatusChanged)
     Q_PROPERTY(QString debugLogFilePath READ debugLogFilePath NOTIFY debugStatusChanged)
     Q_PROPERTY(QString debugLogDir READ debugLogDir NOTIFY debugStatusChanged)
@@ -64,6 +70,8 @@ public:
     QString daemonError() const { return m_daemonError; }
     int daemonGroupCount() const { return m_daemonGroupCount; }
     int daemonActiveSwarms() const { return m_daemonActiveSwarms; }
+    QVariantMap daemonCapabilities() const { return m_daemonCapabilities; }
+    QVariantMap daemonCapabilityMessages() const { return m_daemonCapabilityMessages; }
 
     bool debugMode() const { return m_debugMode.load(std::memory_order_acquire); }
     QString debugLogFilePath() const { return m_debugLogFilePath; }
@@ -92,6 +100,9 @@ signals:
     void callFinished(const QString& requestId, const QString& method, const QString& responseJson);
     void callCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
     void coreEvent(const QString& eventType, const QString& payloadJson);
+    // Async prefetch push event ("prefetch.updated"); payload copied to a QString by the callback
+    // thread before being queued to the GUI thread.
+    void prefetchUpdated(const QString& payloadJson);
 
     void coreConnectedChanged();
     void coreVersionChanged();
@@ -145,4 +156,6 @@ private:
     QString m_daemonError;
     int m_daemonGroupCount{0};
     int m_daemonActiveSwarms{0};
+    QVariantMap m_daemonCapabilities;
+    QVariantMap m_daemonCapabilityMessages;
 };

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
@@ -610,6 +611,7 @@ func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scop
 // and safely unpinning without ever touching user ShareMount source files.
 type OfflinePinManager struct {
 	mu         sync.Mutex
+	busy       atomic.Bool
 	store      *OfflinePinStore
 	offlineDir string
 	resolver   OfflineSourceResolver
@@ -656,12 +658,23 @@ func (m *OfflinePinManager) Store() *OfflinePinStore {
 	return m.store
 }
 
+// Busy reports whether a user-initiated pin/unpin is currently running.
+// Album auto-cache yields to user pinning between tracks.
+func (m *OfflinePinManager) Busy() bool {
+	if m == nil {
+		return false
+	}
+	return m.busy.Load()
+}
+
 // PinTracks pins one or more tracks for a scope into OfflineDir, emitting non-blocking offline.progress events.
 func (m *OfflinePinManager) PinTracks(ctx context.Context, scopeType, scopeID string, tracks []OfflineTrackSpec) (PinResult, error) {
 	ctx = defaultCtx(ctx)
 	if m == nil || m.store == nil {
 		return PinResult{}, errors.New("offline pin manager is not initialized")
 	}
+	m.busy.Store(true)
+	defer m.busy.Store(false)
 	if m.offlineDir == "" || m.offlineDir == "." {
 		return PinResult{}, errors.New("offline directory is not configured")
 	}
@@ -832,6 +845,8 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 	if m == nil || m.store == nil {
 		return UnpinResult{}, errors.New("offline pin manager is not initialized")
 	}
+	m.busy.Store(true)
+	defer m.busy.Store(false)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -1,0 +1,277 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// Feature identifies a peerpolisd capability area that this client probes at runtime.
+// No semantic-version comparison is used: the core reports 0.10.0-dev across M11 and M12.
+type Feature string
+
+const (
+	FeatureExternalStreams Feature = "external_streams"
+	FeatureTransfers       Feature = "transfers"
+	FeatureDebrid          Feature = "debrid"
+	FeatureGlobalShares    Feature = "global_shares"
+	FeatureStorageConfig   Feature = "storage_config"
+)
+
+// AllFeatures is the stable order used for messages and UI flags.
+var AllFeatures = []Feature{
+	FeatureExternalStreams,
+	FeatureTransfers,
+	FeatureDebrid,
+	FeatureGlobalShares,
+	FeatureStorageConfig,
+}
+
+// Capabilities is the per-connection capability snapshot exposed in daemon.status.
+type Capabilities struct {
+	Probed         bool             `json:"probed"`
+	DaemonVersion  string           `json:"daemon_version,omitempty"`
+	ProbedAtUnixMS int64            `json:"probed_at_unix_ms,omitempty"`
+	Features       map[Feature]bool `json:"features"`
+}
+
+// Supports reports whether a feature exists on the connected daemon.
+func (c Capabilities) Supports(f Feature) bool {
+	if c.Features == nil {
+		return false
+	}
+	return c.Features[f]
+}
+
+// Messages expands the capability snapshot into the canonical per-feature copy used by QML.
+func (c Capabilities) Messages() map[string]string {
+	out := make(map[string]string, len(AllFeatures))
+	for _, f := range AllFeatures {
+		if c.Supports(f) {
+			out[string(f)] = ""
+			continue
+		}
+		out[string(f)] = FeatureDisabledMessage(f)
+	}
+	return out
+}
+
+// FeatureUnsupportedError is returned when a call (or a probe) hits codes.Unimplemented.
+type FeatureUnsupportedError struct {
+	Feature       Feature
+	DaemonVersion string
+	DaemonAddr    string
+}
+
+func (e *FeatureUnsupportedError) Error() string {
+	msg := FeatureDisabledMessage(e.Feature)
+	if strings.TrimSpace(e.DaemonVersion) != "" || strings.TrimSpace(e.DaemonAddr) != "" {
+		return fmt.Sprintf("%s (connected daemon version=%q at %s)", msg, e.DaemonVersion, e.DaemonAddr)
+	}
+	return msg
+}
+
+// Unwrap lets errors.Is(err, ErrFeatureUnsupported) match every feature area.
+func (e *FeatureUnsupportedError) Unwrap() error { return ErrFeatureUnsupported }
+
+// ErrFeatureUnsupported is the sentinel for a capability gap on the connected daemon.
+var ErrFeatureUnsupported = errors.New("daemon feature unsupported")
+
+// IsFeatureUnsupported extracts the feature from an unsupported error.
+func IsFeatureUnsupported(err error) (Feature, bool) {
+	var fe *FeatureUnsupportedError
+	if errors.As(err, &fe) {
+		return fe.Feature, true
+	}
+	return "", errors.Is(err, ErrFeatureUnsupported)
+}
+
+// FeatureDisabledMessage is the single source of truth for disabled-state copy in Go and QML.
+func FeatureDisabledMessage(f Feature) string {
+	switch f {
+	case FeatureExternalStreams:
+		return "External torrent streaming is unavailable: this peerpolisd build does not expose the external stream RPCs. Upgrade peerpolisd to enable Tier 4 playback."
+	case FeatureDebrid:
+		return "Debrid handoff is unavailable: this peerpolisd build does not expose the Debrid stream RPCs. Providers can still be configured, but they will be ignored until peerpolisd is upgraded."
+	case FeatureTransfers:
+		return "Live transfer progress is unavailable from this peerpolisd build. Prefetch still works; readiness and byte counters are not reported."
+	case FeatureGlobalShares:
+		return "Global shared folders require peerpolisd with Milestone 12. This daemon is older; per-group share mounts still work."
+	case FeatureStorageConfig:
+		return "Daemon storage settings require peerpolisd with Milestone 12. Paths cannot be changed from this client on this daemon."
+	default:
+		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
+	}
+}
+
+// Capabilities returns the cached snapshot for the current connection epoch.
+func (c *Client) Capabilities() Capabilities {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	cp := Capabilities{
+		Probed:         c.capabilities.Probed,
+		DaemonVersion:  c.capabilities.DaemonVersion,
+		ProbedAtUnixMS: c.capabilities.ProbedAtUnixMS,
+		Features:       make(map[Feature]bool, len(AllFeatures)),
+	}
+	for _, f := range AllFeatures {
+		cp.Features[f] = c.capabilities.Features != nil && c.capabilities.Features[f]
+	}
+	return cp
+}
+
+// SupportsFeature is a cached read for the current connection epoch. It never performs I/O;
+// probing happens once per connection before daemon.status is emitted.
+func (c *Client) SupportsFeature(_ context.Context, f Feature) bool {
+	return c.Capabilities().Supports(f)
+}
+
+// SupportsExternalStreams is the hot-path capability read used by StreamResolver.
+func (c *Client) SupportsExternalStreams() bool {
+	return c.SupportsFeature(context.Background(), FeatureExternalStreams)
+}
+
+// SupportsTransfers reports whether WatchTransfers/GetTransferStatus are available.
+func (c *Client) SupportsTransfers() bool {
+	return c.SupportsFeature(context.Background(), FeatureTransfers)
+}
+
+// SupportsDebridStreams reports whether OpenDebridPublicStream is available.
+func (c *Client) SupportsDebridStreams() bool {
+	return c.SupportsFeature(context.Background(), FeatureDebrid)
+}
+
+// localDaemon reports whether the connected endpoint is local by construction.
+// It is a heuristic: a tunneled daemon reached through loopback is indistinguishable.
+func (c *Client) LocalDaemon() bool {
+	st := c.Status()
+	return isLocalDaemonAddr(st.GRPCAddr)
+}
+
+// isLocalDaemonAddr classifies unix sockets and loopback hosts as local.
+func isLocalDaemonAddr(addr string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(addr))
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "unix://") || strings.HasPrefix(trimmed, "unix:") {
+		return true
+	}
+	if i := strings.LastIndex(trimmed, "://"); i >= 0 {
+		trimmed = trimmed[i+3:]
+	}
+	if i := strings.LastIndex(trimmed, "/"); i >= 0 {
+		trimmed = trimmed[i+1:]
+	}
+	host := trimmed
+	if i := strings.LastIndex(host, ":"); i >= 0 && !strings.HasPrefix(host, "[") {
+		host = host[:i]
+	}
+	host = strings.Trim(host, "[]")
+	switch host {
+	case "", "127.0.0.1", "::1", "localhost", "0.0.0.0":
+		return true
+	}
+	return strings.HasPrefix(host, "127.")
+}
+
+// probeCapabilities runs one minimal request per feature and caches the result for this
+// connection epoch. It must be called after setConnectedStatus releases c.mu.
+func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceClient, version string) {
+	if svc == nil {
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	type result struct {
+		feature Feature
+		ok      bool
+	}
+	results := make(chan result, len(AllFeatures))
+	run := func(f Feature, fn func(context.Context) error) {
+		go func() {
+			callCtx, callCancel := context.WithTimeout(probeCtx, 2*time.Second)
+			defer callCancel()
+			err := fn(callCtx)
+			if err == nil {
+				results <- result{feature: f, ok: true}
+				return
+			}
+			code := status.Code(err)
+			if code == codes.Unimplemented {
+				results <- result{feature: f, ok: false}
+				return
+			}
+			if code == codes.Unavailable || code == codes.DeadlineExceeded || code == codes.Canceled {
+				// Ambiguous transport failure: keep the feature unprobed for this epoch.
+				results <- result{feature: f, ok: false}
+				return
+			}
+			// Any other status proves the RPC exists (InvalidArgument, FailedPrecondition, ...).
+			results <- result{feature: f, ok: true}
+		}()
+	}
+
+	run(FeatureExternalStreams, func(ctx context.Context) error {
+		_, err := svc.InspectExternalTorrent(ctx, &pbv1.InspectExternalTorrentRequest{})
+		return err
+	})
+	run(FeatureTransfers, func(ctx context.Context) error {
+		_, err := svc.GetTransferStatus(ctx, &pbv1.GetTransferStatusRequest{})
+		return err
+	})
+	run(FeatureDebrid, func(ctx context.Context) error {
+		_, err := svc.OpenDebridPublicStream(ctx, &pbv1.OpenDebridPublicStreamRequest{})
+		return err
+	})
+	run(FeatureGlobalShares, func(ctx context.Context) error {
+		_, err := svc.ListGlobalShareMounts(ctx, &pbv1.ListGlobalShareMountsRequest{})
+		return err
+	})
+	run(FeatureStorageConfig, func(ctx context.Context) error {
+		_, err := svc.GetStorageConfig(ctx, &pbv1.GetStorageConfigRequest{})
+		return err
+	})
+
+	features := make(map[Feature]bool, len(AllFeatures))
+	for done := 0; done < len(AllFeatures); done++ {
+		select {
+		case res := <-results:
+			features[res.feature] = res.ok
+		case <-probeCtx.Done():
+			done = len(AllFeatures)
+		}
+	}
+	for _, f := range AllFeatures {
+		if _, ok := features[f]; !ok {
+			features[f] = false
+		}
+	}
+
+	c.mu.Lock()
+	c.capabilities = Capabilities{
+		Probed:         true,
+		DaemonVersion:  version,
+		ProbedAtUnixMS: time.Now().UTC().UnixMilli(),
+		Features:       features,
+	}
+	c.status.Capabilities = c.capabilities
+	c.status.CapabilityMessages = c.capabilities.Messages()
+	c.mu.Unlock()
+}
+
+// resetCapabilities clears the snapshot on disconnect/reconnect.
+func (c *Client) resetCapabilities() {
+	c.mu.Lock()
+	c.capabilities = Capabilities{Features: map[Feature]bool{}}
+	c.status.Capabilities = c.capabilities
+	c.status.CapabilityMessages = c.capabilities.Messages()
+	c.mu.Unlock()
+}

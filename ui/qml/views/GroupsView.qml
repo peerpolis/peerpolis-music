@@ -66,6 +66,61 @@ Item {
     property string reqRotateKeyId: ""
     property string reqAcoustidScanId: ""
 
+    // UI Milestone 11 P2: Global Shared Folders (M12 contract, plan §8.5)
+    // qmllint disable unqualified
+    readonly property var globalShareCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+    readonly property bool globalSharesProbed: !!globalShareCaps.probed
+    readonly property bool globalSharesSupported: !!(globalShareCaps.global_shares && globalShareCaps.global_shares.supported)
+    readonly property string globalSharesCapabilityMessage: {
+        if (!hasBridge) return ""
+        const msgs = coreBridge.daemonCapabilityMessages
+        return msgs && msgs.global_shares ? msgs.global_shares : ""
+    }
+    // The gRPC address is the only locality signal this view receives; it mirrors the
+    // Go guard (unix:// or loopback host). A tunneled daemon looks local, so every
+    // string below says "the connected daemon" and never claims to verify the host.
+    readonly property bool globalShareLocalDaemon: {
+        if (!hasBridge) return true
+        const addr = coreBridge.daemonAddr ? String(coreBridge.daemonAddr) : ""
+        if (addr.length === 0) return true
+        if (addr.indexOf("unix://") === 0) return true
+        return addr.indexOf("127.0.0.1") >= 0 || addr.indexOf("[::1]") >= 0
+            || addr.indexOf("::1") >= 0 || addr.indexOf("localhost") >= 0
+    }
+    // qmllint enable unqualified
+
+    property var globalShares: []
+    property var globalShareGroups: []
+    property string selectedGlobalShareId: ""
+    property string globalSharesMessage: ""
+    property bool globalShareBusy: false
+    property bool globalSharePreviewMode: false
+    property var globalSharePreviewResult: ({})
+    property string globalShareFormPath: ""
+    property string globalShareFormTitle: ""
+    property bool globalShareFormProactiveSeed: true
+    property bool globalShareFormKeepManifests: false
+    property string removeGlobalShareId: ""
+    property bool globalShareCommitDone: false
+    property bool globalSharesLoaded: false
+    property int globalShareGroupsRevision: 0
+    property string reqGlobalSharesListId: ""
+    property string reqGlobalSharePreviewId: ""
+    property string reqGlobalShareAddId: ""
+    property string reqGlobalShareRemoveId: ""
+    property string reqGlobalShareOverrideId: ""
+
+    readonly property var globalSharePreviewGroups: globalSharePreviewResult && globalSharePreviewResult.groups ? globalSharePreviewResult.groups : []
+    readonly property var globalShareWarnings: globalSharePreviewResult && globalSharePreviewResult.warnings ? globalSharePreviewResult.warnings : []
+    readonly property var globalShareGroupsForSelectedGroup: {
+        const out = []
+        const groups = globalShareGroups || []
+        for (let i = 0; i < groups.length; ++i) {
+            if (groups[i] && groups[i].group_id === selectedGroupId) out.push(groups[i])
+        }
+        return out
+    }
+
     readonly property bool selectedGroupLockedIsolated: {
         if (!selectedGroup) return true
         if (selectedGroup.tier === "GROUP_TIER_SELF") return true
@@ -169,10 +224,167 @@ Item {
         reqAcoustidScanId = coreBridge.callAsyncParams("acoustid.scanFolder", { dir_path: dir })
     }
 
-    Component.onCompleted: loadAll()
+    // ---- Global Shared Folders (UI Milestone 11 P2) ----
+    // qmllint disable unqualified
+    function loadGlobalShares() {
+        if (!hasBridge || !coreBridge.coreConnected || !globalSharesSupported) return
+        globalShareBusy = true
+        reqGlobalSharesListId = coreBridge.callAsyncParams("globalShares.list", {})
+    }
+
+    function openGlobalShareDialog() {
+        globalShareFormPath = ""
+        globalShareFormTitle = ""
+        globalShareFormProactiveSeed = true
+        globalShareFormKeepManifests = false
+        globalSharePreviewMode = false
+        globalSharePreviewResult = ({})
+        globalShareCommitDone = false
+        globalShareDialog.open()
+    }
+
+    function previewGlobalShare() {
+        const path = globalShareFormPath.trim()
+        if (!hasBridge || !coreBridge.coreConnected || path.length === 0 || globalShareBusy) return
+        globalShareBusy = true
+        globalShareCommitDone = false
+        reqGlobalSharePreviewId = coreBridge.callAsyncParams("globalShares.preview", {
+            local_path: path,
+            title: globalShareFormTitle.trim(),
+            request_proactive_seed: globalShareFormProactiveSeed
+        })
+    }
+
+    function commitGlobalShare() {
+        const path = globalShareFormPath.trim()
+        if (!hasBridge || !coreBridge.coreConnected || path.length === 0 || globalShareBusy) return
+        if (!globalShareLocalDaemon) {
+            statusMessage = qsTr("Shared-folder paths belong to the connected daemon. Add is disabled for a remote daemon.")
+            statusIsError = true
+            return
+        }
+        globalShareBusy = true
+        reqGlobalShareAddId = coreBridge.callAsyncParams("globalShares.add", {
+            local_path: path,
+            title: globalShareFormTitle.trim(),
+            request_proactive_seed: globalShareFormProactiveSeed,
+            skip_materialization: false
+        })
+    }
+
+    function beginRemoveGlobalShare(globalShareId) {
+        removeGlobalShareId = globalShareId
+        globalShareFormKeepManifests = false
+        removeGlobalShareDialog.open()
+    }
+
+    function removeGlobalShare(globalShareId, keepManifests) {
+        if (!hasBridge || !coreBridge.coreConnected || globalShareBusy) return
+        if (String(globalShareId || "").length === 0) return
+        globalShareBusy = true
+        reqGlobalShareRemoveId = coreBridge.callAsyncParams("globalShares.remove", {
+            global_share_id: globalShareId,
+            keep_manifests: !!keepManifests
+        })
+    }
+
+    function setShareOverride(globalShareId, groupId, action) {
+        if (!hasBridge || !coreBridge.coreConnected || globalShareBusy) return
+        if (String(globalShareId || "").length === 0 || String(groupId || "").length === 0) return
+        globalShareBusy = true
+        reqGlobalShareOverrideId = coreBridge.callAsyncParams("globalShares.setOverride", {
+            global_share_id: globalShareId,
+            group_id: groupId,
+            action: action
+        })
+    }
+
+    function globalShareTitle(globalShareId) {
+        const shares = globalShares || []
+        for (let i = 0; i < shares.length; ++i) {
+            if (shares[i] && shares[i].global_share_id === globalShareId) {
+                return shares[i].title && shares[i].title.length > 0 ? shares[i].title : shares[i].local_path
+            }
+        }
+        return ""
+    }
+
+    function globalShareExclusionCopy(reason) {
+        switch (reason) {
+        case "NONE": return qsTr("No exclusion.")
+        case "TIER_SELF": return qsTr("Personal (Tier 0) groups never receive global folders. This is permanent.")
+        case "TIER_PUBLIC_NOT_OPTED_IN": return qsTr("Public groups are off by default. Switch this group to Forced on to share the folder here.")
+        case "DISABLED_BY_OVERRIDE": return qsTr("Disabled for this group by your override. Choose Inherited to return to the default.")
+        case "SHADOWED_BY_EXPLICIT_MOUNT": return qsTr("An explicit share mount already covers this path in this group. Remove that mount to let the global folder apply.")
+        case "POLICY_VIOLATION": return qsTr("The group contract does not allow this folder's visibility. Check the group's swarm visibility and public bridge setting.")
+        case "NOT_A_MEMBER": return qsTr("You are not (or no longer) a member of this group.")
+        case "PROTECTED_PATH": return qsTr("This path is protected by the daemon (for example the data or configuration directory) and cannot be shared.")
+        default: return qsTr("Unknown exclusion reason from peerpolisd. Refresh; if it persists, check the daemon version.")
+        }
+    }
+
+    // `preview` states are always PENDING; only enabled+exclusion_reason are a plan.
+    function globalSharePlanText(groupState) {
+        if (!groupState) return ""
+        if (groupState.enabled) return qsTr("Will be included")
+        return qsTr("Excluded — %1").arg(globalShareExclusionCopy(groupState.exclusion_reason))
+    }
+
+    function overrideIndexFor(groupState) {
+        if (!groupState || !groupState.overridden) return 0
+        return groupState.enabled ? 1 : 2
+    }
+
+    function overrideActionForIndex(index) {
+        if (index === 1) return "ENABLE"
+        if (index === 2) return "DISABLE"
+        return "CLEAR"
+    }
+
+    // CoreBridge exposes only the error message (not the envelope code); mirror the Go
+    // handler's remove_aborted detection so the "nothing was removed" copy is shown.
+    function isRemoveAbortedError(message) {
+        const m = String(message || "").toLowerCase()
+        return m.indexOf("remove_aborted") >= 0 || m.indexOf("revoke") >= 0 || m.indexOf("manifest") >= 0
+    }
+
+    function replaceGroupInList(list, groupState) {
+        const out = []
+        const source = list || []
+        for (let i = 0; i < source.length; ++i) {
+            if (groupState && source[i] && source[i].global_share_id === groupState.global_share_id
+                    && source[i].group_id === groupState.group_id) {
+                out.push(groupState)
+            } else {
+                out.push(source[i])
+            }
+        }
+        return out
+    }
+    // qmllint enable unqualified
+
+    Component.onCompleted: {
+        loadAll()
+        if (globalSharesSupported) {
+            loadGlobalShares()
+        }
+    }
 
     Connections {
         target: groupsView.hasBridge ? coreBridge : null
+
+        function onDaemonStatusChanged() {
+            if (!groupsView.hasBridge) return
+            // qmllint disable unqualified
+            if (!coreBridge.daemonConnected) {
+            // qmllint enable unqualified
+                groupsView.globalSharesLoaded = false
+                return
+            }
+            if (groupsView.globalSharesSupported && !groupsView.globalSharesLoaded && !groupsView.globalShareBusy) {
+                groupsView.loadGlobalShares()
+            }
+        }
 
         function onCallCompleted(requestId, method, ok, data, error) {
             if (requestId === groupsView.reqGroupsListId && method === "groups.list") {
@@ -358,6 +570,100 @@ Item {
                     return
                 }
                 groupsView.acoustidScanResult = data
+                return
+            }
+
+            if (requestId === groupsView.reqGlobalSharesListId && method === "globalShares.list") {
+                groupsView.globalShareBusy = false
+                groupsView.reqGlobalSharesListId = ""
+                if (!ok) {
+                    groupsView.globalSharesMessage = error
+                    return
+                }
+                groupsView.globalShares = data && data.shares ? data.shares : []
+                groupsView.globalShareGroups = data && data.groups ? data.groups : []
+                groupsView.globalSharesMessage = data && data.message ? data.message : ""
+                groupsView.globalSharesLoaded = true
+                groupsView.globalShareGroupsRevision += 1
+                return
+            }
+
+            if (requestId === groupsView.reqGlobalSharePreviewId && method === "globalShares.preview") {
+                groupsView.globalShareBusy = false
+                groupsView.reqGlobalSharePreviewId = ""
+                if (!ok) {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                    return
+                }
+                groupsView.globalSharePreviewResult = data ? data : ({})
+                groupsView.globalSharePreviewMode = true
+                groupsView.globalShareCommitDone = false
+                return
+            }
+
+            if (requestId === groupsView.reqGlobalShareAddId && method === "globalShares.add") {
+                groupsView.globalShareBusy = false
+                groupsView.reqGlobalShareAddId = ""
+                if (!ok) {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                    return
+                }
+                groupsView.globalSharePreviewResult = data ? data : ({})
+                groupsView.globalShareCommitDone = true
+                if (data && data.share && data.share.global_share_id) {
+                    groupsView.selectedGlobalShareId = data.share.global_share_id
+                }
+                groupsView.statusMessage = data && data.timed_out
+                    ? qsTr("Folder added. Indexing is still running; the list refreshes automatically.")
+                    : qsTr("Global shared folder added.")
+                groupsView.statusIsError = false
+                groupsView.loadGlobalShares()
+                groupsView.refreshSelectedGroup()
+                return
+            }
+
+            if (requestId === groupsView.reqGlobalShareRemoveId && method === "globalShares.remove") {
+                groupsView.globalShareBusy = false
+                groupsView.reqGlobalShareRemoveId = ""
+                removeGlobalShareDialog.close()
+                if (!ok) {
+                    groupsView.statusMessage = groupsView.isRemoveAbortedError(error)
+                        ? qsTr("Removal was cancelled because a group manifest could not be revoked. Nothing was removed. Refresh and retry; if it persists, check the group's state.")
+                        : error
+                    groupsView.statusIsError = true
+                    return
+                }
+                const revoked = data && data.revoked_group_count !== undefined ? Number(data.revoked_group_count) : 0
+                groupsView.statusMessage = qsTr("Removed global shared folder (%1 group manifests revoked).").arg(revoked)
+                groupsView.statusIsError = false
+                groupsView.selectedGlobalShareId = ""
+                groupsView.loadGlobalShares()
+                groupsView.refreshSelectedGroup()
+                return
+            }
+
+            if (requestId === groupsView.reqGlobalShareOverrideId && method === "globalShares.setOverride") {
+                groupsView.globalShareBusy = false
+                groupsView.reqGlobalShareOverrideId = ""
+                if (!ok) {
+                    groupsView.statusMessage = error
+                    groupsView.statusIsError = true
+                    return
+                }
+                if (data && data.group) {
+                    groupsView.globalShareGroups = groupsView.replaceGroupInList(groupsView.globalShareGroups, data.group)
+                    const updatedPreview = Object.assign({}, groupsView.globalSharePreviewResult)
+                    updatedPreview.groups = groupsView.replaceGroupInList(updatedPreview.groups, data.group)
+                    groupsView.globalSharePreviewResult = updatedPreview
+                    groupsView.globalShareGroupsRevision += 1
+                }
+                groupsView.statusMessage = qsTr("Group share override updated.")
+                groupsView.statusIsError = false
+                groupsView.loadGlobalShares()
+                groupsView.refreshSelectedGroup()
+                return
             }
         }
     }
@@ -371,6 +677,423 @@ Item {
                 groupsView.addSharePathInput = coreBridge.toLocalPath(selectedFolder)
             }
         }
+    }
+
+    // Native FolderDialog for the global shared folder wizard (hidden on remote daemons).
+    FolderDialog {
+        id: globalShareFolderDialog
+        title: qsTr("Select Folder to Share Globally")
+        onAccepted: {
+            // qmllint disable unqualified
+            if (groupsView.hasBridge) {
+                groupsView.globalShareFormPath = coreBridge.toLocalPath(selectedFolder)
+            }
+            // qmllint enable unqualified
+        }
+    }
+
+    // Two-step global shared folder wizard: preview (plan) → add (materialize).
+    // qmllint disable unqualified
+    Dialog {
+        id: globalShareDialog
+        objectName: "globalShareAddDialog"
+        title: qsTr("Add Global Shared Folder")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(groupsView.width - 32, 560)
+        closePolicy: Popup.CloseOnEscape
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+
+            // Step 1: path + metadata, then Preview.
+            ColumnLayout {
+                visible: !groupsView.globalSharePreviewMode
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Index a folder on the connected daemon as a global shared folder. It is materialized in every eligible group, so indexing can take a while. Public groups stay off until you explicitly opt in.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    TextField {
+                        id: globalSharePathField
+                        objectName: "globalSharePathField"
+                        Layout.fillWidth: true
+                        text: groupsView.globalShareFormPath
+                        onTextEdited: groupsView.globalShareFormPath = text
+                        placeholderText: qsTr("/path/to/music/folder")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Button {
+                        id: globalShareBrowseBtn
+                        objectName: "globalShareBrowseButton"
+                        visible: groupsView.globalShareLocalDaemon
+                        enabled: groupsView.globalShareLocalDaemon && !groupsView.globalShareBusy
+                        text: qsTr("Browse...")
+                        onClicked: globalShareFolderDialog.open()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: globalShareBrowseBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                    }
+                }
+
+                TextField {
+                    id: globalShareTitleField
+                    objectName: "globalShareTitleField"
+                    Layout.fillWidth: true
+                    text: groupsView.globalShareFormTitle
+                    onTextEdited: groupsView.globalShareFormTitle = text
+                    placeholderText: qsTr("Optional display title")
+                    placeholderTextColor: Theme.textMuted
+                    color: Theme.textPrimary
+                    background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                }
+
+                CheckBox {
+                    id: globalShareProactiveCheck
+                    objectName: "globalShareProactiveSeedCheckbox"
+                    checked: groupsView.globalShareFormProactiveSeed
+                    onToggled: groupsView.globalShareFormProactiveSeed = checked
+                    text: qsTr("Request proactive seeding in each group's Collective Storage Pool")
+                    contentItem: Label {
+                        text: globalShareProactiveCheck.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: globalShareProactiveCheck.indicator.width + globalShareProactiveCheck.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: !groupsView.globalShareLocalDaemon
+                    text: qsTr("Shared-folder paths belong to the connected daemon. The folder picker is hidden and adding is disabled for this daemon; typed paths and Preview stay available.")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: globalShareCancelBtn1
+                        text: qsTr("Cancel")
+                        onClicked: globalShareDialog.close()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: globalShareCancelBtn1.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+
+                    Button {
+                        id: globalSharePreviewBtn
+                        objectName: "globalSharePreviewButton"
+                        enabled: groupsView.globalShareFormPath.trim().length > 0 && !groupsView.globalShareBusy && groupsView.hasBridge
+                        text: qsTr("Preview")
+                        onClicked: groupsView.previewGlobalShare()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                        contentItem: Label { text: globalSharePreviewBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
+                    }
+                }
+            }
+
+            // Step 2: planned-outcome table (preview) or persisted result (after add).
+            ColumnLayout {
+                visible: groupsView.globalSharePreviewMode
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        objectName: "globalSharePreviewHeading"
+                        Layout.fillWidth: true
+                        text: groupsView.globalShareCommitDone
+                            ? qsTr("Added (persisted)")
+                            : qsTr("Planned (not persisted)")
+                        color: groupsView.globalShareCommitDone ? Theme.accent : Theme.statusWarning
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+
+                    Label {
+                        objectName: "globalShareBusyLabel"
+                        visible: groupsView.globalShareBusy && !groupsView.globalShareCommitDone
+                        text: qsTr("Indexing %1 groups…").arg(groupsView.globalSharePreviewGroups.length)
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                    }
+                }
+
+                ScrollView {
+                    objectName: "globalSharePreviewTable"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(240, Math.max(60, globalSharePreviewCol.implicitHeight))
+                    contentWidth: availableWidth
+                    clip: true
+
+                    ColumnLayout {
+                        id: globalSharePreviewCol
+                        width: parent.width
+                        spacing: 2
+
+                        Repeater {
+                            model: groupsView.globalSharePreviewGroups
+
+                            delegate: Rectangle {
+                                id: globalSharePreviewRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: globalSharePreviewRowLayout.implicitHeight + Theme.spaceXs * 2
+                                radius: Theme.radiusSm
+                                color: Theme.bgSurface
+                                border.color: Theme.borderSubtle
+
+                                RowLayout {
+                                    id: globalSharePreviewRowLayout
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.spaceXs
+                                    spacing: Theme.spaceSm
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: globalSharePreviewRow.modelData.group_name && globalSharePreviewRow.modelData.group_name.length > 0
+                                            ? globalSharePreviewRow.modelData.group_name
+                                            : globalSharePreviewRow.modelData.group_id
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontXs
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        text: globalSharePreviewRow.modelData.tier || ""
+                                        color: Theme.textMuted
+                                        font.pixelSize: 10
+                                    }
+
+                                    Label {
+                                        objectName: "globalSharePreviewOutcome"
+                                        Layout.preferredWidth: 230
+                                        text: groupsView.globalSharePlanText(globalSharePreviewRow.modelData)
+                                        color: globalSharePreviewRow.modelData.enabled ? Theme.accent : Theme.textSecondary
+                                        font.pixelSize: Theme.fontXs
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Button {
+                                        id: globalShareForceOnBtn
+                                        objectName: "globalShareForceOnButton"
+                                        visible: groupsView.globalShareCommitDone
+                                            && globalSharePreviewRow.modelData.tier === "PUBLIC"
+                                            && !globalSharePreviewRow.modelData.enabled
+                                        enabled: !groupsView.globalShareBusy
+                                        text: qsTr("Force on in this group")
+                                        onClicked: groupsView.setShareOverride(globalSharePreviewRow.modelData.global_share_id,
+                                                                               globalSharePreviewRow.modelData.group_id, "ENABLE")
+                                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                                        contentItem: Label { text: globalShareForceOnBtn.text; color: Theme.accent; font.bold: true; font.pixelSize: 10; leftPadding: 10; rightPadding: 10 }
+                                    }
+                                }
+                            }
+                        }
+
+                        Label {
+                            visible: groupsView.globalSharePreviewGroups.length === 0
+                            Layout.fillWidth: true
+                            text: qsTr("No eligible groups were returned for this folder.")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: groupsView.globalShareWarnings
+                    delegate: Label {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        text: "⚠ " + modelData
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: !groupsView.globalShareCommitDone
+                    text: qsTr("Materializing indexes this folder in every eligible group and can take a while. Nothing is persisted until you add the folder.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: !groupsView.globalShareLocalDaemon
+                    text: qsTr("Shared-folder paths belong to the connected daemon. Adding is disabled for this daemon; Preview and typed paths stay available.")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: globalShareBackBtn
+                        visible: !groupsView.globalShareCommitDone
+                        enabled: !groupsView.globalShareBusy
+                        text: qsTr("Back")
+                        onClicked: groupsView.globalSharePreviewMode = false
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: globalShareBackBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+
+                    Button {
+                        id: globalShareCancelBtn2
+                        text: groupsView.globalShareCommitDone ? qsTr("Done") : qsTr("Cancel")
+                        onClicked: globalShareDialog.close()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: globalShareCancelBtn2.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+
+                    Button {
+                        id: globalShareAddBtn
+                        objectName: "globalShareAddButton"
+                        visible: !groupsView.globalShareCommitDone
+                        enabled: !groupsView.globalShareBusy && groupsView.globalShareLocalDaemon
+                            && groupsView.globalShareFormPath.trim().length > 0
+                        text: qsTr("Add folder")
+                        onClicked: groupsView.commitGlobalShare()
+                        background: Rectangle { radius: Theme.radiusPill; color: globalShareAddBtn.enabled ? Theme.accent : Theme.bgElevated; border.color: globalShareAddBtn.enabled ? Theme.accent : Theme.borderSubtle }
+                        contentItem: Label { text: globalShareAddBtn.text; color: globalShareAddBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
+                    }
+                }
+            }
+        }
+
+        onClosed: {
+            groupsView.globalSharePreviewMode = false
+            groupsView.globalSharePreviewResult = ({})
+            groupsView.globalShareCommitDone = false
+        }
+    }
+
+    // Global shared folder removal confirmation (removal affects every group).
+    Dialog {
+        id: removeGlobalShareDialog
+        objectName: "globalShareRemoveDialog"
+        title: qsTr("Remove Global Shared Folder")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(groupsView.width - 32, 520)
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Removing a global shared folder affects every group. The daemon revokes the group catalog manifests first; if one cannot be revoked, nothing is removed.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+            }
+
+            CheckBox {
+                id: keepManifestsCheck
+                objectName: "globalShareKeepManifestsCheckbox"
+                checked: groupsView.globalShareFormKeepManifests
+                onToggled: groupsView.globalShareFormKeepManifests = checked
+                text: qsTr("Keep group catalog manifests")
+                contentItem: Label {
+                    text: keepManifestsCheck.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    leftPadding: keepManifestsCheck.indicator.width + keepManifestsCheck.spacing
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: groupsView.globalShareFormKeepManifests
+                text: qsTr("Keeping manifests leaves group catalog entries pointing at content this client will stop seeding. Only do this if another member seeds it.")
+                color: Theme.statusWarning
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    id: removeGlobalShareCancelBtn
+                    text: qsTr("Cancel")
+                    onClicked: removeGlobalShareDialog.close()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: removeGlobalShareCancelBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                }
+
+                Button {
+                    id: removeGlobalShareConfirmBtn
+                    objectName: "globalShareRemoveConfirmButton"
+                    enabled: !groupsView.globalShareBusy
+                    text: qsTr("Remove")
+                    onClicked: groupsView.removeGlobalShare(groupsView.removeGlobalShareId,
+                                                           groupsView.globalShareFormKeepManifests)
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                    contentItem: Label { text: removeGlobalShareConfirmBtn.text; color: Theme.statusError; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
+                }
+            }
+        }
+    }
+
+    // qmllint enable unqualified
+
+    // Core M12 emits no global-share events; the client mandates a 20 s refresh.
+    Timer {
+        objectName: "globalSharesRefreshTimer"
+        interval: 20000
+        repeat: true
+        running: groupsView.visible && !groupsView.globalShareBusy && groupsView.globalSharesSupported
+        onTriggered: groupsView.loadGlobalShares()
     }
 
     // Create Group Dialog
@@ -1694,7 +2417,270 @@ Item {
                         }
                     }
 
-                    // 4. ShareMounts Manager Card
+                    // 4. Global Shared Folders (UI Milestone 11 P2)
+                    // qmllint disable unqualified
+                    Rectangle {
+                        objectName: "globalSharesSection"
+                        visible: groupsView.selectedGroup !== null
+                        Layout.fillWidth: true
+                        implicitHeight: globalSharesCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: globalSharesCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceSm
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Global Shared Folders")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontMd
+                                    font.bold: true
+                                }
+
+                                Button {
+                                    id: globalShareAddFolderBtn
+                                    objectName: "globalShareAddFolderButton"
+                                    visible: groupsView.globalSharesSupported
+                                    enabled: groupsView.daemonOnline && !groupsView.globalShareBusy
+                                    text: qsTr("+ Add folder")
+                                    onClicked: groupsView.openGlobalShareDialog()
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                                    contentItem: Label { text: globalShareAddFolderBtn.text; color: globalShareAddFolderBtn.enabled ? Theme.accent : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                }
+                            }
+
+                            CapabilityNotice {
+                                objectName: "globalSharesCapabilityNotice"
+                                probed: groupsView.globalSharesProbed
+                                supported: groupsView.globalSharesSupported
+                                message: groupsView.globalSharesCapabilityMessage
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: groupsView.globalSharesSupported && groupsView.globalShares.length === 0
+                                text: qsTr("No global shared folders yet. Add a folder to index it in every eligible group.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Repeater {
+                                model: groupsView.globalSharesSupported ? groupsView.globalShares : []
+
+                                delegate: Rectangle {
+                                    id: globalShareRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: globalShareRowCol.implicitHeight + Theme.spaceSm * 2
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgSurface
+                                    border.color: groupsView.selectedGlobalShareId === globalShareRow.modelData.global_share_id
+                                        ? Theme.accent
+                                        : Theme.borderSubtle
+
+                                    ColumnLayout {
+                                        id: globalShareRowCol
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+                                        spacing: 2
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.spaceSm
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: globalShareRow.modelData.title && globalShareRow.modelData.title.length > 0
+                                                    ? globalShareRow.modelData.title
+                                                    : globalShareRow.modelData.local_path
+                                                color: Theme.textPrimary
+                                                font.pixelSize: Theme.fontSm
+                                                font.bold: true
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Button {
+                                                id: globalShareRemoveBtn
+                                                objectName: "globalShareRemoveButton"
+                                                enabled: !groupsView.globalShareBusy
+                                                text: qsTr("Remove")
+                                                onClicked: groupsView.beginRemoveGlobalShare(globalShareRow.modelData.global_share_id)
+                                                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                                                contentItem: Label { text: globalShareRemoveBtn.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: globalShareRow.modelData.local_path
+                                            color: Theme.textSecondary
+                                            font.pixelSize: Theme.fontXs
+                                            elide: Text.ElideMiddle
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: (globalShareRow.modelData.request_proactive_seed
+                                                    ? qsTr("Proactive seed requested")
+                                                    : qsTr("On-demand seeding"))
+                                                + " • "
+                                                + qsTr("%1 active • %2 pending • %3 error • %4 excluded groups")
+                                                    .arg(Number(globalShareRow.modelData.active_group_count || 0))
+                                                    .arg(Number(globalShareRow.modelData.pending_group_count || 0))
+                                                    .arg(Number(globalShareRow.modelData.error_group_count || 0))
+                                                    .arg(Number(globalShareRow.modelData.excluded_group_count || 0))
+                                            color: Theme.textMuted
+                                            font.pixelSize: 10
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.spaceXs
+                                implicitHeight: 1
+                                color: Theme.borderSubtle
+                                visible: groupsView.globalSharesSupported
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: groupsView.globalSharesSupported
+                                text: qsTr("Global folders in this group")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: groupsView.globalSharesSupported
+                                    && groupsView.globalShares.length > 0
+                                    && groupsView.globalShareGroupsForSelectedGroup.length === 0
+                                text: qsTr("This group has no global-folder state yet. Refresh the list; a newly added folder may still be indexing.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Repeater {
+                                model: groupsView.globalSharesSupported ? groupsView.globalShareGroupsForSelectedGroup : []
+
+                                delegate: Rectangle {
+                                    id: globalShareGroupRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: globalShareGroupCol.implicitHeight + Theme.spaceSm * 2
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgSurface
+                                    border.color: Theme.borderSubtle
+
+                                    function syncOverrideIndex() {
+                                        if (triStateCombo) {
+                                            triStateCombo.currentIndex = groupsView.overrideIndexFor(modelData)
+                                        }
+                                    }
+
+                                    onModelDataChanged: syncOverrideIndex()
+                                    Component.onCompleted: syncOverrideIndex()
+
+                                    // A user selection breaks a one-way currentIndex binding, so the
+                                    // index is re-synced from daemon data after every list refresh.
+                                    Connections {
+                                        target: groupsView
+                                        function onGlobalShareGroupsRevisionChanged() {
+                                            globalShareGroupRow.syncOverrideIndex()
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        id: globalShareGroupCol
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+                                        spacing: 2
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.spaceSm
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: groupsView.globalShareTitle(globalShareGroupRow.modelData.global_share_id)
+                                                color: Theme.textPrimary
+                                                font.pixelSize: Theme.fontSm
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                text: globalShareGroupRow.modelData.tier || ""
+                                                color: Theme.textMuted
+                                                font.pixelSize: 10
+                                            }
+                                        }
+
+                                        GlobalShareStateChip {
+                                            globalShareState: globalShareGroupRow.modelData.state ? globalShareGroupRow.modelData.state : ""
+                                            exclusionReason: globalShareGroupRow.modelData.exclusion_reason
+                                                ? globalShareGroupRow.modelData.exclusion_reason : ""
+                                            lastError: globalShareGroupRow.modelData.last_error
+                                                ? globalShareGroupRow.modelData.last_error : ""
+                                            warning: globalShareGroupRow.modelData.warning
+                                                ? globalShareGroupRow.modelData.warning : ""
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.spaceSm
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                visible: globalShareGroupRow.modelData.tier === "SELF"
+                                                text: "🔒 " + qsTr("Personal (Tier 0) groups never receive global folders")
+                                                color: Theme.textSecondary
+                                                font.pixelSize: Theme.fontXs
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            ComboBox {
+                                                id: triStateCombo
+                                                objectName: "groupOverrideTriState"
+                                                Layout.preferredWidth: 180
+                                                enabled: globalShareGroupRow.modelData.tier !== "SELF" && !groupsView.globalShareBusy
+                                                model: [qsTr("Inherited"), qsTr("Forced on"), qsTr("Forced off")]
+                                                onActivated: function(index) {
+                                                    groupsView.setShareOverride(globalShareGroupRow.modelData.global_share_id,
+                                                                               globalShareGroupRow.modelData.group_id,
+                                                                               groupsView.overrideActionForIndex(index))
+                                                }
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: currentIndex === 0
+                                                    ? qsTr("Use the daemon default for this group")
+                                                    : (currentIndex === 1
+                                                        ? qsTr("Share this folder in this group even if the default excludes it")
+                                                        : qsTr("Never share this folder in this group"))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // qmllint enable unqualified
+
+                    // 5. ShareMounts Manager Card
                     Rectangle {
                         visible: groupsView.selectedGroup !== null
                         Layout.fillWidth: true
@@ -1745,14 +2731,25 @@ Item {
                                         anchors.margins: Theme.spaceSm
                                         spacing: Theme.spaceSm
 
+                                        // qmllint disable unqualified
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 2
                                             Label {
                                                 Layout.fillWidth: true
-                                                text: mountRow.modelData.local_path
+                                                text: mountRow.modelData.origin === "GLOBAL"
+                                                    ? qsTr("From global folder “%1”").arg(groupsView.globalShareTitle(mountRow.modelData.global_share_id))
+                                                    : mountRow.modelData.local_path
                                                 color: Theme.textPrimary
                                                 font.pixelSize: Theme.fontSm
+                                                elide: Text.ElideMiddle
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                visible: mountRow.modelData.origin === "GLOBAL"
+                                                text: mountRow.modelData.local_path
+                                                color: Theme.textSecondary
+                                                font.pixelSize: 10
                                                 elide: Text.ElideMiddle
                                             }
                                             Label {
@@ -1765,12 +2762,59 @@ Item {
                                             }
                                         }
 
+                                        Rectangle {
+                                            objectName: "mountGlobalBadge"
+                                            visible: mountRow.modelData.origin === "GLOBAL"
+                                            implicitWidth: mountGlobalBadgeText.implicitWidth + 12
+                                            implicitHeight: 20
+                                            radius: Theme.radiusPill
+                                            color: Theme.tintColor(Theme.accent, 0.18)
+                                            border.color: Theme.accent
+                                            Label {
+                                                id: mountGlobalBadgeText
+                                                anchors.centerIn: parent
+                                                text: qsTr("Global folder")
+                                                color: Theme.accent
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                            }
+                                        }
+
                                         VisibilityBadge {
                                             visibilityMode: mountRow.modelData.swarm_visibility ? mountRow.modelData.swarm_visibility : "ISOLATED"
                                             compact: true
                                         }
 
+                                        // A derived (GLOBAL-origin) mount is never removed from here:
+                                        // removal is global and affects every group.
                                         Button {
+                                            id: mountDisableBtn
+                                            objectName: "mountDisableInGroupButton"
+                                            visible: mountRow.modelData.origin === "GLOBAL"
+                                            enabled: !groupsView.globalShareBusy
+                                            text: qsTr("Disable in this group")
+                                            onClicked: groupsView.setShareOverride(mountRow.modelData.global_share_id,
+                                                                                  groupsView.selectedGroupId, "DISABLE")
+                                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusWarning }
+                                            contentItem: Label { text: mountDisableBtn.text; color: mountDisableBtn.enabled ? Theme.statusWarning : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                        }
+
+                                        Button {
+                                            id: mountManageBtn
+                                            objectName: "mountManageGlobalButton"
+                                            visible: mountRow.modelData.origin === "GLOBAL"
+                                            text: qsTr("Manage global folder")
+                                            onClicked: groupsView.selectedGlobalShareId = mountRow.modelData.global_share_id
+                                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                                            contentItem: Label { text: mountManageBtn.text; color: Theme.accent; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                        }
+
+                                        // qmllint enable unqualified
+
+                                        Button {
+                                            id: mountRemoveBtn
+                                            objectName: "mountRemoveButton"
+                                            visible: mountRow.modelData.origin !== "GLOBAL"
                                             text: qsTr("Remove")
                                             onClicked: {
                                                 if (groupsView.hasBridge) {
@@ -1783,7 +2827,7 @@ Item {
                                                 }
                                             }
                                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
-                                            contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                            contentItem: Label { text: mountRemoveBtn.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                                         }
                                     }
                                 }
@@ -1798,7 +2842,7 @@ Item {
                         }
                     }
 
-                    // 5. Members Panel Card
+                    // 6. Members Panel Card
                     Rectangle {
                         visible: groupsView.selectedGroup !== null
                         Layout.fillWidth: true

@@ -22,6 +22,7 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 const (
@@ -69,6 +70,7 @@ type Envelope struct {
 	OK    bool   `json:"ok"`
 	Data  any    `json:"data,omitempty"`
 	Error string `json:"error,omitempty"`
+	Code  string `json:"code,omitempty"`
 }
 
 // StartResult describes the initialized Go core state returned by Start.
@@ -402,28 +404,32 @@ type Router struct {
 	started   bool
 	startedAt time.Time
 
-	paths           config.Paths
-	settingsStore   *config.SettingsStore
-	netTracker      *config.NetworkStateTracker
-	debugMgr        *debuglog.Manager
-	defaultLogger   *slog.Logger
-	db              *library.DB
-	libraryStore    *library.LibraryStore
-	audioPrefsStore *library.AudioPrefsStore
-	offlineStore    *library.OfflinePinStore
-	offlineMgr      *library.OfflinePinManager
-	scrobbleStore   *library.ScrobbleStore
-	tier0Sync       *library.Tier0SyncManager
-	addonsStore     *library.AddonsStore
-	addonHTTPClient *http.Client
-	embeddedCtrl    *embedded.Controller
-	daemonClient    *daemon.Client
-	partyMgr        *daemon.PartySessionManager
-	resolver        *resolvers.StreamResolver
-	aggregator      *metadata.MetadataAggregator
-	acoustidClient  *metadata.AcoustIDClient
-	scrobbler       *metadata.Scrobbler
-	radioGen        *metadata.RadioGenerator
+	paths              config.Paths
+	settingsStore      *config.SettingsStore
+	netTracker         *config.NetworkStateTracker
+	debugMgr           *debuglog.Manager
+	defaultLogger      *slog.Logger
+	db                 *library.DB
+	libraryStore       *library.LibraryStore
+	audioPrefsStore    *library.AudioPrefsStore
+	offlineStore       *library.OfflinePinStore
+	offlineMgr         *library.OfflinePinManager
+	debridAvailability *library.DebridAvailabilityStore
+	albumCache         *library.AlbumCacheManager
+	prefetchMgr        *resolvers.PrefetchManager
+	transferWatcher    *daemon.TransferWatcher
+	scrobbleStore      *library.ScrobbleStore
+	tier0Sync          *library.Tier0SyncManager
+	addonsStore        *library.AddonsStore
+	addonHTTPClient    *http.Client
+	embeddedCtrl       *embedded.Controller
+	daemonClient       *daemon.Client
+	partyMgr           *daemon.PartySessionManager
+	resolver           *resolvers.StreamResolver
+	aggregator         *metadata.MetadataAggregator
+	acoustidClient     *metadata.AcoustIDClient
+	scrobbler          *metadata.Scrobbler
+	radioGen           *metadata.RadioGenerator
 
 	searchMu           sync.Mutex
 	activeSearchSeq    uint64
@@ -596,6 +602,25 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	)
 	streamResolver.SetOfflinePinLookup(offlineStore)
 	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent).WithLogger(r.logger))
+	debridAvailability := library.NewDebridAvailabilityStore(db)
+	if reg, regErr := buildDebridRegistry(curSettings, addonUserAgent); regErr == nil {
+		streamResolver.SetDebridRegistry(reg)
+	} else {
+		r.logger.Warn("debrid registry initialization failed", "error", regErr)
+	}
+	streamResolver.SetDebridPreferences(curSettings.Debrid.Enabled, curSettings.Playback.PreferDebridOverSwarm)
+	debridSvc := streamResolver.DebridService()
+	debridSvc.SetCache(debridAvailability)
+	debridSvc.SetLogger(r.logger)
+	prefetchMgr := resolvers.NewPrefetchManager(streamResolver, func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	})
+	prefetchMgr.SetPreferences(resolvers.PrefetchPreferences{
+		Enabled:      curSettings.Playback.PrefetchEnabled,
+		Tier4Enabled: curSettings.Playback.PrefetchTier4,
+		AllowMetered: curSettings.Network.PrefetchOnMetered,
+	})
+	streamResolver.SetPrefetchManager(prefetchMgr)
 	partyMgr := daemon.NewPartySessionManager(
 		daemonClient,
 		newPartyStreamAdapter(streamResolver, daemonClient),
@@ -672,6 +697,32 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		return dec
 	})
 
+	albumCacheMgr := library.NewAlbumCacheManager(library.NewAlbumCacheStore(db), &albumWarmAdapter{resolver: streamResolver})
+	albumCacheMgr.WithTracklists(&albumTracklistAdapter{agg: aggregator})
+	albumCacheMgr.WithPinLookup(func(ctx context.Context, spec library.OfflineTrackSpec) (bool, error) {
+		pin, ok, err := offlineStore.FindPinnedTrack(ctx, spec.TrackKey, spec.RecordingMBID, spec.ArtistName, spec.Title)
+		return ok && pin != nil, err
+	})
+	albumCacheMgr.WithPolicy(func() (bool, bool) {
+		state, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
+		metered := config.NormalizeConnectionType(state.ConnectionType) == config.ConnMetered &&
+			settingsStore.Get().Network.WiFiOnlyAlbumCache
+		return dec.EffectiveOffline, metered
+	})
+	albumCacheMgr.WithPinPriority(offlineMgr.Busy)
+	albumCacheMgr.WithEnabled(func() bool { return settingsStore.Get().Playback.AlbumAutoCache })
+	albumCacheMgr.WithEmitter(func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	})
+	albumCacheMgr.Start(rootCtx)
+
+	transferWatcher := daemon.NewTransferWatcher(daemonClient, r.logger, func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	})
+	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
+		prefetchMgr.OnTransferStatus(kind, st)
+	})
+
 	r.applyEffectiveNetworkPolicy(settingsStore, netTracker, streamResolver, aggregator)
 
 	r.ctx = rootCtx
@@ -684,6 +735,10 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.audioPrefsStore = audioPrefsStore
 	r.offlineStore = offlineStore
 	r.offlineMgr = offlineMgr
+	r.debridAvailability = debridAvailability
+	r.albumCache = albumCacheMgr
+	r.prefetchMgr = prefetchMgr
+	r.transferWatcher = transferWatcher
 	r.scrobbleStore = scrobbleStore
 	r.tier0Sync = tier0Sync
 	r.addonsStore = addonsStore
@@ -704,6 +759,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	shouldAutoConnect := embeddedRunning || (!r.cfg.DisableDaemon && (!r.cfg.OfflineMode || strings.TrimSpace(r.cfg.DaemonAddr) != "" || strings.TrimSpace(curSettings.Daemon.GRPCAddr) != ""))
 	if shouldAutoConnect {
 		daemonClient.Start(rootCtx)
+		transferWatcher.Start(rootCtx)
 	}
 
 	res := StartResult{
@@ -739,6 +795,15 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 // Stop cancels all active Go contexts, closes/checkpoints SQLite, and disables event delivery.
 func (r *Router) Stop() {
+	if r.transferWatcher != nil {
+		r.transferWatcher.Stop()
+	}
+	if r.albumCache != nil {
+		r.albumCache.Stop()
+	}
+	if r.prefetchMgr != nil {
+		r.prefetchMgr.CancelAll()
+	}
 	r.searchMu.Lock()
 	if r.activeSearchCancel != nil {
 		r.activeSearchCancel()
@@ -991,7 +1056,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		case "library.followedArtists.toggle":
 			return r.handleLibraryFollowedArtistsToggle(callCtx, libStore, reqJSON)
 		case "library.history.record":
-			return r.handleLibraryHistoryRecord(callCtx, libStore, reqJSON)
+			return r.handleLibraryHistoryRecord(callCtx, libStore, r.albumCache, r.settingsStore, reqJSON)
 		case "library.history.list":
 			return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
 		case "library.sync.status":
@@ -1028,6 +1093,50 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleSharesAdd(callCtx, daemonClient, store, netTracker, reqJSON)
 		case "shares.remove":
 			return r.handleSharesRemove(callCtx, daemonClient, reqJSON)
+		case "debrid.providers.list":
+			return r.handleDebridProvidersList(r.settingsStore, r.daemonClient, reqJSON)
+		case "debrid.providers.save":
+			return r.handleDebridProvidersSave(callCtx, r.settingsStore, resolver, reqJSON)
+		case "debrid.providers.remove":
+			return r.handleDebridProvidersRemove(callCtx, r.settingsStore, reqJSON)
+		case "debrid.providers.toggle":
+			return r.handleDebridProvidersToggle(callCtx, r.settingsStore, reqJSON)
+		case "debrid.providers.reorder":
+			return r.handleDebridProvidersReorder(callCtx, r.settingsStore, reqJSON)
+		case "debrid.test":
+			return r.handleDebridTest(callCtx, r.settingsStore, reqJSON)
+		case "debrid.transfers":
+			return r.handleDebridTransfers(callCtx, resolver, r.transferWatcher, r.daemonClient, reqJSON)
+		case "stream.prefetch":
+			return r.handleStreamPrefetch(r.prefetchMgr, reqJSON)
+		case "stream.prefetch.cancel":
+			return r.handleStreamPrefetchCancel(r.prefetchMgr, reqJSON)
+		case "stream.prefetch.status":
+			return r.handleStreamPrefetchStatus(r.prefetchMgr, reqJSON)
+		case "cache.album":
+			return r.handleCacheAlbum(r.albumCache, reqJSON)
+		case "cache.album.status":
+			return r.handleCacheAlbumStatus(r.albumCache, reqJSON)
+		case "cache.album.cancel":
+			return r.handleCacheAlbumCancel(r.albumCache, reqJSON)
+		case "globalShares.list":
+			return r.handleGlobalSharesList(callCtx, r.daemonClient, reqJSON)
+		case "globalShares.preview":
+			return r.handleGlobalSharesPreview(callCtx, r.daemonClient, reqJSON)
+		case "globalShares.add":
+			return r.handleGlobalSharesAdd(callCtx, r.daemonClient, reqJSON)
+		case "globalShares.remove":
+			return r.handleGlobalSharesRemove(callCtx, r.daemonClient, reqJSON)
+		case "globalShares.setOverride":
+			return r.handleGlobalSharesSetOverride(callCtx, r.daemonClient, reqJSON)
+		case "storage.get":
+			return r.handleStorageGet(callCtx, r.daemonClient)
+		case "storage.validate":
+			return r.handleStorageValidate(callCtx, r.daemonClient, reqJSON)
+		case "storage.set":
+			return r.handleStorageSet(callCtx, r.daemonClient, reqJSON)
+		case "storage.reset":
+			return r.handleStorageReset(callCtx, r.daemonClient, reqJSON)
 		case "channels.list":
 			return r.handleChannelsList(callCtx, daemonClient, reqJSON)
 		case "channels.create":
@@ -1340,7 +1449,7 @@ func (r *Router) handleSettingsGet(store *config.SettingsStore, reqJSON []byte) 
 	if store == nil {
 		return EncodeError(errors.New("settings store is not initialized"))
 	}
-	return EncodeOK(store.Get())
+	return EncodeOK(config.SettingsBridgePayload(store.Get()))
 }
 
 func (r *Router) handleSettingsUpdate(
@@ -1363,9 +1472,20 @@ func (r *Router) handleSettingsUpdate(
 		return EncodeError(errors.New("settings.update requires a JSON body"))
 	}
 
+	before := store.Get()
 	// Overlay onto current settings so partial updates preserve unspecified toggles/keys.
+	// The debrid section is intentionally ignored: provider CRUD is exclusive to debrid.providers.*,
+	// so a stale full-settings payload cannot overwrite credentials or priorities.
+	payload := trimmed
+	var envelopeMap map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &envelopeMap); err == nil {
+		delete(envelopeMap, "debrid")
+		if reb, rerr := json.Marshal(envelopeMap); rerr == nil {
+			payload = reb
+		}
+	}
 	next := store.Get()
-	if err := json.Unmarshal(trimmed, &next); err != nil {
+	if err := json.Unmarshal(payload, &next); err != nil {
 		return EncodeError(fmt.Errorf("invalid settings.update request: %w", err))
 	}
 
@@ -1382,6 +1502,41 @@ func (r *Router) handleSettingsUpdate(
 			updated.Playback.PreferPeerPolisGroups,
 			updated.Playback.ExternalFallbackMode,
 		)
+		if reg, regErr := buildDebridRegistry(updated, fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)); regErr == nil {
+			resolver.SetDebridRegistry(reg)
+		}
+		resolver.SetDebridPreferences(updated.Debrid.Enabled, updated.Playback.PreferDebridOverSwarm)
+		if svc := resolver.DebridService(); svc != nil {
+			oldProviders := make(map[string]config.DebridProviderSettings, len(before.Debrid.Providers))
+			for _, p := range before.Debrid.Providers {
+				oldProviders[p.ID] = p
+			}
+			for _, p := range updated.Debrid.Providers {
+				if old, ok := oldProviders[p.ID]; !ok || old.Token != p.Token || old.BaseURL != p.BaseURL {
+					svc.InvalidateProvider(context.Background(), p.ID)
+					if r.debridAvailability != nil {
+						_ = r.debridAvailability.DeleteProvider(context.Background(), p.ID)
+					}
+				}
+				delete(oldProviders, p.ID)
+			}
+			for id := range oldProviders {
+				svc.InvalidateProvider(context.Background(), id)
+				if r.debridAvailability != nil {
+					_ = r.debridAvailability.DeleteProvider(context.Background(), id)
+				}
+			}
+		}
+	}
+	if r.prefetchMgr != nil {
+		r.prefetchMgr.SetPreferences(resolvers.PrefetchPreferences{
+			Enabled:      updated.Playback.PrefetchEnabled,
+			Tier4Enabled: updated.Playback.PrefetchTier4,
+			AllowMetered: updated.Network.PrefetchOnMetered,
+		})
+	}
+	if r.albumCache != nil && updated.Playback.AlbumAutoCache {
+		r.albumCache.Kick()
 	}
 	if acoustidClient != nil {
 		acoustidClient.UpdateConfig(updated.AcoustID.APIKey, updated.AcoustID.FpcalcPath)
@@ -1419,13 +1574,13 @@ func (r *Router) handleSettingsUpdate(
 		"listenbrainz_scrobble", redacted.Scrobble.ListenBrainzEnabled,
 		"lastfm_scrobble", redacted.Scrobble.LastFMEnabled,
 	)
-	_ = r.Emit("settings.updated", updated)
+	_ = r.Emit("settings.updated", config.SettingsBridgePayload(updated))
 	_ = r.Emit("network.state.updated", map[string]any{
 		"state":               state,
 		"policy":              dec,
 		"offline_mode_forced": updated.Network.OfflineModeForced,
 	})
-	return EncodeOK(updated)
+	return EncodeOK(config.SettingsBridgePayload(updated))
 }
 
 func (r *Router) handleEmbeddedStatus(embeddedCtrl *embedded.Controller, reqJSON []byte) []byte {
@@ -2156,7 +2311,7 @@ func (r *Router) handleLibraryFollowedArtistsToggle(ctx context.Context, libStor
 	return EncodeOK(ToggleFollowedArtistResponse{Followed: followed, ArtistKey: key})
 }
 
-func (r *Router) handleLibraryHistoryRecord(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {
+func (r *Router) handleLibraryHistoryRecord(ctx context.Context, libStore *library.LibraryStore, albumCache *library.AlbumCacheManager, settingsStore *config.SettingsStore, reqJSON []byte) []byte {
 	if libStore == nil {
 		return EncodeError(errors.New("library store is not initialized"))
 	}
@@ -2169,6 +2324,7 @@ func (r *Router) handleLibraryHistoryRecord(ctx context.Context, libStore *libra
 		return EncodeError(fmt.Errorf("library.history.record: %w", err))
 	}
 	_ = r.Emit("library.updated", map[string]any{"section": "history", "track_key": recorded.TrackKey})
+	enqueueAlbumAutoCache(ctx, albumCache, settingsStore, recorded)
 	return EncodeOK(recorded)
 }
 
@@ -2251,6 +2407,20 @@ func EncodeOK(data any) []byte {
 	})
 	if err != nil {
 		return EncodeError(fmt.Errorf("marshal response envelope: %w", err))
+	}
+	return b
+}
+
+// EncodeError marshals an error response envelope to JSON.
+// EncodeErrorCode marshals an error envelope with a stable machine code.
+func EncodeErrorCode(code string, err error) []byte {
+	msg := "unknown error"
+	if err != nil {
+		msg = err.Error()
+	}
+	b, marshalErr := json.Marshal(Envelope{OK: false, Error: msg, Code: code})
+	if marshalErr != nil {
+		return []byte(`{"ok":false,"error":"failed to marshal error envelope"}`)
 	}
 	return b
 }

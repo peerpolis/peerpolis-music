@@ -59,6 +59,29 @@ set_target_properties(test_audio_controller PROPERTIES
 
 add_test(NAME audio_controller COMMAND test_audio_controller)
 
+
+qt_add_executable(test_m11_ui
+    test_m11_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m11_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m11_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m11_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m11_ui COMMAND test_m11_ui)
+
 if(PEERPOLIS_HAS_DBUS)
     qt_add_executable(test_mpris_controller
         test_mpris_controller.cpp

@@ -34,44 +34,69 @@ const (
 	ProviderKindSubprocessPlugin = "subprocess_plugin"
 )
 
+const (
+	// DeliveryPeerPolis marks a Tier 1-3 candidate delivered by peerpolisd.
+	DeliveryPeerPolis = "peerpolis"
+	// DeliverySwarm marks a Tier 4 candidate delivered by the public swarm.
+	DeliverySwarm = "swarm"
+	// DeliveryDebrid marks a Tier 4 candidate delivered by a Debrid provider.
+	DeliveryDebrid = "debrid"
+)
+
+const (
+	DebridStatusCached    = "cached"
+	DebridStatusNotCached = "not_cached"
+	DebridStatusUnchecked = "unchecked"
+)
+
 // StreamCandidate represents a single audio stream candidate resolved across Tiers 1-4.
 type StreamCandidate struct {
-	CandidateID      string                    `json:"candidate_id"`
-	Tier             int                       `json:"tier"`
-	AvailabilityTier string                    `json:"availability_tier"`
-	SourceLabel      string                    `json:"source_label"`
-	ProviderID       string                    `json:"provider_id,omitempty"`
-	ProviderKind     string                    `json:"provider_kind,omitempty"`
-	ProviderName     string                    `json:"provider_name,omitempty"`
-	ProviderPriority int                       `json:"provider_priority,omitempty"`
-	GroupID          string                    `json:"group_id,omitempty"`
-	GroupName        string                    `json:"group_name,omitempty"`
-	Visibility       string                    `json:"visibility"`
-	InfoHash         string                    `json:"info_hash,omitempty"`
-	InfoHashV2Hex    string                    `json:"info_hash_v2_hex,omitempty"`
-	PiecesRoot       string                    `json:"pieces_root,omitempty"`
-	MagnetURI        string                    `json:"magnet_uri,omitempty"`
-	DownloadURL      string                    `json:"download_url,omitempty"`
-	Trackers         []string                  `json:"trackers,omitempty"`
-	FileIndex        *int32                    `json:"file_index,omitempty"`
-	StreamURL        string                    `json:"stream_url,omitempty"`
-	ReleaseTitle     string                    `json:"release_title,omitempty"`
-	FileName         string                    `json:"file_name,omitempty"`
-	MimeType         string                    `json:"mime_type,omitempty"`
-	Codec            string                    `json:"codec,omitempty"`
-	BitrateKbps      int                       `json:"bitrate_kbps,omitempty"`
-	SizeBytes        uint64                    `json:"size_bytes,omitempty"`
-	Seeders          int                       `json:"seeders"`
-	Leechers         int                       `json:"leechers"`
-	ActivePeers      int                       `json:"active_peers"`
-	Complete         bool                      `json:"complete"`
-	IsLocal          bool                      `json:"is_local"`
-	RequiresInspect  bool                      `json:"requires_inspect,omitempty"`
-	ReplayGain       *library.ReplayGainRecord `json:"replaygain,omitempty"`
-	RelevanceTier    int                       `json:"relevance_tier,omitempty"`
-	RelevanceScore   int                       `json:"relevance_score,omitempty"`
-	RelevanceReason  string                    `json:"relevance_reason,omitempty"`
-	Score            float64                   `json:"score"`
+	CandidateID        string                    `json:"candidate_id"`
+	Tier               int                       `json:"tier"`
+	AvailabilityTier   string                    `json:"availability_tier"`
+	SourceLabel        string                    `json:"source_label"`
+	ProviderID         string                    `json:"provider_id,omitempty"`
+	ProviderKind       string                    `json:"provider_kind,omitempty"`
+	ProviderName       string                    `json:"provider_name,omitempty"`
+	ProviderPriority   int                       `json:"provider_priority,omitempty"`
+	GroupID            string                    `json:"group_id,omitempty"`
+	GroupName          string                    `json:"group_name,omitempty"`
+	Visibility         string                    `json:"visibility"`
+	InfoHash           string                    `json:"info_hash,omitempty"`
+	InfoHashV2Hex      string                    `json:"info_hash_v2_hex,omitempty"`
+	PiecesRoot         string                    `json:"pieces_root,omitempty"`
+	MagnetURI          string                    `json:"magnet_uri,omitempty"`
+	DownloadURL        string                    `json:"download_url,omitempty"`
+	Trackers           []string                  `json:"trackers,omitempty"`
+	FileIndex          *int32                    `json:"file_index,omitempty"`
+	StreamURL          string                    `json:"stream_url,omitempty"`
+	ReleaseTitle       string                    `json:"release_title,omitempty"`
+	FileName           string                    `json:"file_name,omitempty"`
+	MimeType           string                    `json:"mime_type,omitempty"`
+	Codec              string                    `json:"codec,omitempty"`
+	BitrateKbps        int                       `json:"bitrate_kbps,omitempty"`
+	SizeBytes          uint64                    `json:"size_bytes,omitempty"`
+	Seeders            int                       `json:"seeders"`
+	Leechers           int                       `json:"leechers"`
+	ActivePeers        int                       `json:"active_peers"`
+	Complete           bool                      `json:"complete"`
+	IsLocal            bool                      `json:"is_local"`
+	RequiresInspect    bool                      `json:"requires_inspect,omitempty"`
+	ReplayGain         *library.ReplayGainRecord `json:"replaygain,omitempty"`
+	RelevanceTier      int                       `json:"relevance_tier,omitempty"`
+	RelevanceScore     int                       `json:"relevance_score,omitempty"`
+	RelevanceReason    string                    `json:"relevance_reason,omitempty"`
+	Score              float64                   `json:"score"`
+	Delivery           string                    `json:"delivery,omitempty"`
+	DebridProviderID   string                    `json:"debrid_provider_id,omitempty"`
+	DebridProviderName string                    `json:"debrid_provider_name,omitempty"`
+	DebridProviderKind string                    `json:"debrid_provider_kind,omitempty"`
+	DebridStatus       string                    `json:"debrid_status,omitempty"`
+	Prefetched         bool                      `json:"prefetched,omitempty"`
+
+	// HTTPSURL and HTTPHeaders are secrets: never serialized, logged or persisted.
+	HTTPSURL    string            `json:"-"`
+	HTTPHeaders map[string]string `json:"-"`
 }
 
 // ProviderError records an isolated per-provider failure during Tier 4 fan-out.
@@ -116,6 +141,7 @@ type ResolveResult struct {
 	EffectiveQualityProfile  string            `json:"effective_quality_profile,omitempty"`
 	ProviderErrors           []ProviderError   `json:"provider_errors,omitempty"`
 	Warning                  string            `json:"warning,omitempty"`
+	Prefetch                 *PrefetchWarm     `json:"prefetch,omitempty"`
 }
 
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.
@@ -138,6 +164,13 @@ type ExternalTorrentBridge interface {
 	SupportsExternalStreams() bool
 	InspectExternalTorrent(ctx context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error)
 	OpenExternalPublicStream(ctx context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error)
+}
+
+// DebridStreamBridge is implemented by daemon.Client for Debrid-to-swarm handoff.
+// It is optional so existing ExternalTorrentBridge mocks keep compiling.
+type DebridStreamBridge interface {
+	SupportsDebridStreams() bool
+	OpenDebridPublicStream(ctx context.Context, req *pbv1.OpenDebridPublicStreamRequest) (*pbv1.OpenDebridPublicStreamResponse, error)
 }
 
 // ExternalResolver represents a single configured Tier 4 stream provider

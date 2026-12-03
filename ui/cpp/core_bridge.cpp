@@ -26,6 +26,38 @@ struct MusicCoreFreeDeleter {
 
 using MusicCoreStringPtr = std::unique_ptr<char, MusicCoreFreeDeleter>;
 
+const QStringList& capabilityFeatureNames() {
+    static const QStringList names{
+        QStringLiteral("external_streams"),
+        QStringLiteral("transfers"),
+        QStringLiteral("debrid"),
+        QStringLiteral("global_shares"),
+        QStringLiteral("storage_config"),
+    };
+    return names;
+}
+
+QVariantMap defaultDaemonCapabilities() {
+    QVariantMap out;
+    for (const QString& feature : capabilityFeatureNames()) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("supported"), false);
+        entry.insert(QStringLiteral("message"), QString());
+        out.insert(feature, entry);
+    }
+    out.insert(QStringLiteral("probed"), false);
+    out.insert(QStringLiteral("daemon_version"), QString());
+    return out;
+}
+
+QVariantMap defaultDaemonCapabilityMessages() {
+    QVariantMap out;
+    for (const QString& feature : capabilityFeatureNames()) {
+        out.insert(feature, QString());
+    }
+    return out;
+}
+
 QString takeCoreString(char* raw) {
     MusicCoreStringPtr owned(raw);
     if (!owned) {
@@ -37,7 +69,9 @@ QString takeCoreString(char* raw) {
 } // namespace
 
 CoreBridge::CoreBridge(QObject* parent)
-    : QObject(parent) {
+    : QObject(parent)
+    , m_daemonCapabilities(defaultDaemonCapabilities())
+    , m_daemonCapabilityMessages(defaultDaemonCapabilityMessages()) {
     m_workerPool.setMaxThreadCount(4);
     m_logPool.setMaxThreadCount(1);
 }
@@ -358,6 +392,9 @@ void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloa
             }
         }
     }
+    if (eventType == QStringLiteral("prefetch.updated")) {
+        emit prefetchUpdated(payloadJson);
+    }
     emit coreEvent(eventType, payloadJson);
 }
 
@@ -405,6 +442,34 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
     const int nextSwarms = obj.value(QStringLiteral("active_private_swarms")).toInt(0)
         + obj.value(QStringLiteral("active_public_swarms")).toInt(0);
 
+    // UI Milestone 11: capabilities are probed at runtime by the daemon. Merge into the
+    // constructor-initialized maps so QML never reads an undefined feature entry.
+    QVariantMap nextCapabilities = m_daemonCapabilities;
+    QVariantMap nextCapabilityMessages = m_daemonCapabilityMessages;
+    if (obj.contains(QStringLiteral("capabilities"))) {
+        const QJsonObject caps = obj.value(QStringLiteral("capabilities")).toObject();
+        const QJsonObject features = caps.value(QStringLiteral("features")).toObject();
+        const QJsonObject messages = obj.value(QStringLiteral("capability_messages")).toObject();
+        for (const QString& feature : capabilityFeatureNames()) {
+            QVariantMap entry = nextCapabilities.value(feature).toMap();
+            entry.insert(QStringLiteral("supported"), features.value(feature).toBool(false));
+            if (messages.contains(feature)) {
+                const QString message = messages.value(feature).toString();
+                entry.insert(QStringLiteral("message"), message);
+                nextCapabilityMessages.insert(feature, message);
+            } else if (!entry.contains(QStringLiteral("message"))) {
+                entry.insert(QStringLiteral("message"), QString());
+            }
+            nextCapabilities.insert(feature, entry);
+        }
+        nextCapabilities.insert(QStringLiteral("probed"), caps.value(QStringLiteral("probed")).toBool(false));
+        nextCapabilities.insert(QStringLiteral("daemon_version"), caps.value(QStringLiteral("daemon_version")).toString());
+    }
+    if (!nextConnected) {
+        // Disconnected daemons must never leave a stale "supported" snapshot on screen.
+        nextCapabilities.insert(QStringLiteral("probed"), false);
+    }
+
     if (m_daemonConnected == nextConnected &&
         m_daemonState == nextState &&
         m_daemonAddr == nextAddr &&
@@ -415,7 +480,9 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
         m_daemonStreamBaseUrl == nextStreamBaseUrl &&
         m_daemonError == nextErr &&
         m_daemonGroupCount == nextGroups &&
-        m_daemonActiveSwarms == nextSwarms) {
+        m_daemonActiveSwarms == nextSwarms &&
+        m_daemonCapabilities == nextCapabilities &&
+        m_daemonCapabilityMessages == nextCapabilityMessages) {
         return;
     }
 
@@ -430,6 +497,8 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
     m_daemonError = nextErr;
     m_daemonGroupCount = nextGroups;
     m_daemonActiveSwarms = nextSwarms;
+    m_daemonCapabilities = nextCapabilities;
+    m_daemonCapabilityMessages = nextCapabilityMessages;
     emit daemonStatusChanged();
 }
 

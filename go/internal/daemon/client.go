@@ -46,6 +46,7 @@ type Client struct {
 	conn          *grpc.ClientConn
 	svc           pbv1.DaemonServiceClient
 	status        DaemonStatus
+	capabilities  Capabilities
 	started       bool
 	closed        bool
 	loopCtx       context.Context
@@ -103,6 +104,7 @@ func NewClient(opts ClientOptions) *Client {
 		onEvent:               opts.OnEvent,
 		logger:                logger,
 		reconnectCh:           make(chan struct{}, 1),
+		capabilities:          Capabilities{Features: map[Feature]bool{}},
 		status: DaemonStatus{
 			State:                 StateDisconnected,
 			Connected:             false,
@@ -399,12 +401,6 @@ func (c *Client) GetSwarmHealth(ctx context.Context, groupID, infoHashV2Hex stri
 		return nil, err
 	}
 	return resp.GetStatus(), nil
-}
-
-// SupportsExternalStreams reports that this client build includes the
-// InspectExternalTorrent and OpenExternalPublicStream gRPC wrappers.
-func (c *Client) SupportsExternalStreams() bool {
-	return true
 }
 
 // RewriteStreamURL replaces the scheme/host of rawURL with StreamBaseURLOverride when configured.
@@ -838,7 +834,9 @@ func (c *Client) setConnectedStatus(conn *grpc.ClientConn, svc pbv1.DaemonServic
 	c.status = st
 	c.mu.Unlock()
 
-	c.emit("daemon.status", st)
+	// Probe after releasing c.mu: probe RPCs re-enter Client methods that take RLock.
+	c.probeCapabilities(context.Background(), svc, st.Version)
+	c.emit("daemon.status", c.Status())
 }
 
 func (c *Client) applyNodeStatus(ns *pbv1.GetNodeStatusResponse) {
@@ -863,6 +861,7 @@ func (c *Client) applyNodeStatus(ns *pbv1.GetNodeStatusResponse) {
 
 func (c *Client) setDisconnectedStatus(state, addr, lastErr string) {
 	c.mu.Lock()
+	c.capabilities = Capabilities{Features: map[Feature]bool{}}
 	c.status = DaemonStatus{
 		State:                 state,
 		Connected:             false,
@@ -870,6 +869,8 @@ func (c *Client) setDisconnectedStatus(state, addr, lastErr string) {
 		StreamBaseURLOverride: c.streamBaseURLOverride,
 		LastError:             lastErr,
 		UpdatedAtUnixMS:       time.Now().UTC().UnixMilli(),
+		Capabilities:          c.capabilities,
+		CapabilityMessages:    c.capabilities.Messages(),
 	}
 	st := c.status
 	c.mu.Unlock()

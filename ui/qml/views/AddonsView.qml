@@ -15,6 +15,34 @@ ScrollView {
     property string pluginsDir: ""
     property bool externalSupportsLiveOpen: false
 
+    readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
+
+    // Debrid provider configuration (UI Milestone 11)
+    property var debridProviders: []
+    property string debridMessage: ""
+    property string debridFormKind: "realdebrid"
+    property string debridFormName: ""
+    property string debridFormToken: ""
+    property string debridFormBaseUrl: ""
+    property bool debridFormEnabled: true
+    property string debridEditId: ""
+    property var debridTestResults: ({})
+    property bool debridTestRunning: false
+    property string reqDebridListId: ""
+    property string reqDebridSaveId: ""
+    property string reqDebridRemoveId: ""
+    property string reqDebridToggleId: ""
+    property string reqDebridReorderId: ""
+    property string reqDebridTestId: ""
+    readonly property var debridCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+    readonly property bool debridProbed: !!debridCaps.probed
+    readonly property bool debridSupported: !!(debridCaps.debrid && debridCaps.debrid.supported)
+    readonly property string debridCapabilityMessage: {
+        if (!hasBridge) return ""
+        var msgs = coreBridge.daemonCapabilityMessages
+        return msgs && msgs.debrid ? msgs.debrid : ""
+    }
+
     property string statusMessage: ""
     property bool statusIsError: false
     property var scanWarnings: []
@@ -135,7 +163,184 @@ ScrollView {
         }
     }
 
-    Component.onCompleted: loadAll()
+    function debridKindLabel(kind) {
+        switch (kind) {
+        case "realdebrid": return qsTr("REAL-DEBRID")
+        case "torbox": return qsTr("TORBOX")
+        case "alldebrid": return qsTr("ALLDEBRID")
+        case "generic": return qsTr("GENERIC")
+        default: return kind ? String(kind).toUpperCase() : qsTr("PROVIDER")
+        }
+    }
+
+    function debridHostFromUrl(url) {
+        var s = url ? String(url).trim() : ""
+        var scheme = s.indexOf("://")
+        if (scheme >= 0) s = s.substring(scheme + 3)
+        var at = s.indexOf("@")
+        if (at >= 0) s = s.substring(at + 1)
+        var slash = s.indexOf("/")
+        if (slash >= 0) s = s.substring(0, slash)
+        return s
+    }
+
+    function debridPrivacyHost() {
+        var host = debridHostFromUrl(debridFormBaseUrl)
+        if (host.length > 0) return host
+        switch (debridFormKind) {
+        case "torbox": return "api.torbox.app"
+        case "alldebrid": return "api.alldebrid.com"
+        case "realdebrid": return "api.real-debrid.com"
+        default: return qsTr("the configured provider host")
+        }
+    }
+
+    function loadDebrid() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqDebridListId = coreBridge.callAsyncParams("debrid.providers.list", {})
+    }
+
+    function applyDebridSnapshot(data) {
+        if (!data) return
+        debridProviders = data.providers ? data.providers : []
+        if (data.message !== undefined) debridMessage = data.message ? data.message : ""
+    }
+
+    function clearDebridForm() {
+        debridFormKind = "realdebrid"
+        debridFormName = ""
+        debridFormToken = ""
+        debridFormBaseUrl = ""
+        debridFormEnabled = true
+        debridEditId = ""
+    }
+
+    function beginEditDebrid(provider) {
+        if (!provider) return
+        debridEditId = provider.id ? provider.id : ""
+        debridFormKind = provider.kind ? provider.kind : "realdebrid"
+        debridFormName = provider.name ? provider.name : ""
+        // The token is write-only: it is never returned or re-rendered after save.
+        debridFormToken = ""
+        debridFormBaseUrl = provider.base_url ? provider.base_url : ""
+        debridFormEnabled = !!provider.enabled
+    }
+
+    function saveDebridProvider() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var baseUrl = debridFormBaseUrl.trim()
+        if (debridFormKind === "generic" && baseUrl.length === 0) {
+            statusMessage = qsTr("A generic Debrid provider requires an https base URL.")
+            statusIsError = true
+            return
+        }
+        var params = {
+            kind: debridFormKind,
+            enabled: debridFormEnabled
+        }
+        if (debridEditId.length > 0) params.id = debridEditId
+        if (debridFormName.trim().length > 0) params.name = debridFormName.trim()
+        // An empty token field keeps the stored token (write-only field).
+        if (debridFormToken.length > 0) params.token = debridFormToken
+        if (baseUrl.length > 0) params.base_url = baseUrl
+        statusMessage = qsTr("Saving Debrid provider...")
+        statusIsError = false
+        reqDebridSaveId = coreBridge.callAsyncParams("debrid.providers.save", params)
+    }
+
+    function removeDebridProvider(id) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqDebridRemoveId = coreBridge.callAsyncParams("debrid.providers.remove", { id: id })
+    }
+
+    function toggleDebridProvider(id, enabled) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqDebridToggleId = coreBridge.callAsyncParams("debrid.providers.toggle", { id: id, enabled: enabled })
+    }
+
+    function moveDebridProvider(index, direction) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (index < 0 || index >= debridProviders.length) return
+        var target = direction === "up" ? index - 1 : index + 1
+        if (target < 0 || target >= debridProviders.length) return
+        var ids = []
+        for (var i = 0; i < debridProviders.length; i++) {
+            ids.push(debridProviders[i].id)
+        }
+        var tmp = ids[index]
+        ids[index] = ids[target]
+        ids[target] = tmp
+        reqDebridReorderId = coreBridge.callAsyncParams("debrid.providers.reorder", { ids: ids })
+    }
+
+    function testableInfoHash() {
+        var list = hasCtrl && audioController.resolvedCandidates ? audioController.resolvedCandidates : []
+        if (!list) return ""
+        for (var i = 0; i < list.length; i++) {
+            var candidate = list[i]
+            if (candidate && candidate.tier === 4 && candidate.info_hash && String(candidate.info_hash).length > 0) {
+                return String(candidate.info_hash)
+            }
+        }
+        return ""
+    }
+
+    function debridTestLabel() {
+        return testableInfoHash().length > 0 ? qsTr("Test + cache") : qsTr("Test account")
+    }
+
+    function testDebridProvider(id) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var params = { provider_id: id }
+        var hash = testableInfoHash()
+        if (hash.length > 0) params.info_hash = hash
+        debridTestRunning = true
+        reqDebridTestId = coreBridge.callAsyncParams("debrid.test", params)
+    }
+
+    function applyDebridTestResult(data) {
+        if (!data) return
+        var providerId = data.provider_id ? String(data.provider_id) : ""
+        if (providerId.length === 0) return
+        var updated = {}
+        for (var key in debridTestResults) {
+            updated[key] = debridTestResults[key]
+        }
+        updated[providerId] = data
+        debridTestResults = updated
+    }
+
+    function debridTestSummary(providerId) {
+        var result = debridTestResults ? debridTestResults[providerId] : null
+        if (!result) return ""
+        if (result.success) {
+            var parts = [qsTr("Account OK")]
+            if (result.plan) parts.push(String(result.plan))
+            if (result.latency_ms !== undefined && result.latency_ms !== null) parts.push(qsTr("%1 ms").arg(Number(result.latency_ms)))
+            var text = parts.join(" • ")
+            if (result.instant_cache && result.instant_cache.checked) {
+                text += qsTr(" • Instant cache: %1").arg(result.instant_cache.cached ? qsTr("cached") : qsTr("not cached"))
+            }
+            return text
+        }
+        switch (result.error_code) {
+        case "provider_auth":
+            return qsTr("Account test failed: the provider rejected this token. Replace it and try again.")
+        case "provider_rate_limited":
+            return qsTr("Account test failed: the provider is rate-limiting requests. Try again later.")
+        case "provider_unavailable":
+            return qsTr("Account test failed: the provider is unreachable right now. Try again later.")
+        case "provider_no_cache":
+            return qsTr("Instant cache check failed: %1").arg(result.message ? result.message : qsTr("not available in the provider cache"))
+        default:
+            return result.message ? qsTr("Account test failed: %1").arg(result.message) : qsTr("Account test failed.")
+        }
+    }
+
+    Component.onCompleted: {
+        loadAll()
+        loadDebrid()
+    }
 
     Connections {
         target: addonsView.hasBridge ? coreBridge : null
@@ -195,6 +400,64 @@ ScrollView {
                 addonsView.testRunning = false
                 if (ok) {
                     addonsView.testResults = data && data.results ? data.results : []
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqDebridListId && method === "debrid.providers.list") {
+                if (ok) {
+                    addonsView.applyDebridSnapshot(data)
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqDebridSaveId && method === "debrid.providers.save") {
+                if (ok) {
+                    addonsView.clearDebridForm()
+                    addonsView.loadDebrid()
+                    addonsView.statusMessage = qsTr("Saved Debrid provider.")
+                    addonsView.statusIsError = false
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqDebridRemoveId && method === "debrid.providers.remove") {
+                if (ok) {
+                    addonsView.loadDebrid()
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqDebridToggleId && method === "debrid.providers.toggle") {
+                if (ok) {
+                    addonsView.loadDebrid()
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqDebridReorderId && method === "debrid.providers.reorder") {
+                if (ok) {
+                    addonsView.applyDebridSnapshot(data)
+                } else {
+                    addonsView.statusMessage = error
+                    addonsView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === addonsView.reqDebridTestId && method === "debrid.test") {
+                addonsView.debridTestRunning = false
+                if (ok) {
+                    addonsView.applyDebridTestResult(data)
                 } else {
                     addonsView.statusMessage = error
                     addonsView.statusIsError = true
@@ -806,6 +1069,345 @@ ScrollView {
                 Label {
                     visible: addonsView.subprocessPlugins.length === 0
                     text: qsTr("No local plugins discovered. Place a plugin.json manifest and executable inside a subdirectory of the plugins folder, then click 'Scan Plugins'.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // 3b. Debrid Providers Card (UI Milestone 11)
+        Rectangle {
+            objectName: "debridProvidersCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: debridCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: debridCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    text: qsTr("Debrid Providers")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Optional Debrid accounts for Tier 4 instant-cache handoff. Providers are only asked about torrents; nothing is added to a provider account without an explicit play action during playback.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                CapabilityNotice {
+                    objectName: "debridCapabilityNotice"
+                    probed: addonsView.debridProbed
+                    supported: addonsView.debridSupported
+                    message: addonsView.debridCapabilityMessage
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: addonsView.availableWidth > 720 ? 2 : 1
+                    columnSpacing: Theme.spaceMd
+                    rowSpacing: Theme.spaceSm
+
+                    Label {
+                        text: qsTr("Provider Kind:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        id: debridKindCombo
+                        objectName: "debridKindCombo"
+                        Layout.fillWidth: true
+                        model: [
+                            { key: "realdebrid", label: qsTr("Real-Debrid") },
+                            { key: "torbox", label: qsTr("TorBox") },
+                            { key: "alldebrid", label: qsTr("AllDebrid") },
+                            { key: "generic", label: qsTr("Generic compatible") }
+                        ]
+                        textRole: "label"
+                        currentIndex: Math.max(0, ["realdebrid", "torbox", "alldebrid", "generic"].indexOf(addonsView.debridFormKind))
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                addonsView.debridFormKind = model[idx].key
+                            }
+                        }
+                    }
+
+                    Label {
+                        text: qsTr("Display Name (optional):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    TextField {
+                        objectName: "debridNameField"
+                        Layout.fillWidth: true
+                        text: addonsView.debridFormName
+                        onTextEdited: addonsView.debridFormName = text
+                        placeholderText: qsTr("e.g. Real-Debrid main account")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Label {
+                        text: qsTr("Token (write-only):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    TextField {
+                        objectName: "debridTokenField"
+                        Layout.fillWidth: true
+                        text: addonsView.debridFormToken
+                        onTextEdited: addonsView.debridFormToken = text
+                        echoMode: TextInput.Password
+                        selectByMouse: false
+                        inputMethodHints: Qt.ImhHiddenText | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        placeholderText: addonsView.debridEditId.length > 0
+                            ? qsTr("Leave empty to keep the saved token")
+                            : qsTr("Provider API token")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Label {
+                        visible: addonsView.debridFormKind === "generic"
+                        text: qsTr("Base URL (https, required):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    TextField {
+                        objectName: "debridBaseUrlField"
+                        visible: addonsView.debridFormKind === "generic"
+                        Layout.fillWidth: true
+                        text: addonsView.debridFormBaseUrl
+                        onTextEdited: addonsView.debridFormBaseUrl = text
+                        placeholderText: qsTr("https://provider.example/api")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Label {
+                        text: qsTr("Enabled:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    Switch {
+                        objectName: "debridFormEnabledSwitch"
+                        checked: addonsView.debridFormEnabled
+                        text: checked ? qsTr("Enabled") : qsTr("Disabled")
+                        onToggled: addonsView.debridFormEnabled = checked
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+
+                Label {
+                    objectName: "debridPrivacyNotice"
+                    Layout.fillWidth: true
+                    text: qsTr("Checking instant availability sends torrent info hashes to %1.").arg(addonsView.debridPrivacyHost())
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    BusyIndicator {
+                        visible: addonsView.debridTestRunning
+                        running: addonsView.debridTestRunning
+                        implicitWidth: 18
+                        implicitHeight: 18
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        visible: addonsView.debridEditId.length > 0
+                        text: qsTr("Cancel Edit")
+                        onClicked: addonsView.clearDebridForm()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+
+                    Button {
+                        id: debridSaveBtn
+                        text: addonsView.debridEditId.length > 0 ? qsTr("Update Provider") : qsTr("Save Provider")
+                        onClicked: addonsView.saveDebridProvider()
+                        background: Rectangle { radius: Theme.radiusPill; color: debridSaveBtn.hovered ? Theme.accentHover : Theme.accent }
+                        contentItem: Label { text: debridSaveBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+
+                Repeater {
+                    model: addonsView.debridProviders
+
+                    delegate: Rectangle {
+                        id: debridRow
+                        required property int index
+                        required property var modelData
+
+                        objectName: "debridProviderRow_" + (debridRow.modelData && debridRow.modelData.id ? debridRow.modelData.id : debridRow.index)
+                        Layout.fillWidth: true
+                        implicitHeight: debridRowCol.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+
+                        ColumnLayout {
+                            id: debridRowCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: 2
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                Rectangle {
+                                    implicitHeight: 20
+                                    implicitWidth: debridKindBadgeLbl.implicitWidth + 12
+                                    radius: Theme.radiusPill
+                                    color: Theme.tintColor(Theme.tierExternal, 0.20)
+                                    border.color: Theme.tierExternal
+
+                                    Label {
+                                        id: debridKindBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: addonsView.debridKindLabel(debridRow.modelData.kind)
+                                        color: Theme.textPrimary
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: debridRow.modelData.name
+                                            ? debridRow.modelData.name
+                                            : addonsView.debridKindLabel(debridRow.modelData.kind)
+                                        color: debridRow.modelData.enabled ? Theme.textPrimary : Theme.textMuted
+                                        font.pixelSize: Theme.fontSm
+                                        font.bold: true
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        objectName: "debridTokenHint_" + (debridRow.modelData.id ? debridRow.modelData.id : "")
+                                        Layout.fillWidth: true
+                                        text: debridRow.modelData.token_set
+                                            ? (qsTr("Saved ••••") + (debridRow.modelData.token_hint ? debridRow.modelData.token_hint : ""))
+                                            : qsTr("No token saved")
+                                        color: Theme.textMuted
+                                        font.pixelSize: 10
+                                    }
+                                }
+
+                                ToolButton {
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    enabled: debridRow.index > 0
+                                    text: "↑"
+                                    onClicked: addonsView.moveDebridProvider(debridRow.index, "up")
+                                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                }
+
+                                ToolButton {
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    enabled: debridRow.index + 1 < addonsView.debridProviders.length
+                                    text: "↓"
+                                    onClicked: addonsView.moveDebridProvider(debridRow.index, "down")
+                                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                }
+
+                                Switch {
+                                    objectName: "debridProviderEnabledSwitch"
+                                    checked: !!debridRow.modelData.enabled
+                                    onToggled: addonsView.toggleDebridProvider(debridRow.modelData.id, checked)
+                                }
+
+                                Button {
+                                    objectName: "debridTestButton"
+                                    enabled: !addonsView.debridTestRunning
+                                    text: addonsView.debridTestLabel()
+                                    onClicked: addonsView.testDebridProvider(debridRow.modelData.id)
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                }
+
+                                Button {
+                                    objectName: "debridRemoveButton"
+                                    text: qsTr("Remove")
+                                    onClicked: addonsView.removeDebridProvider(debridRow.modelData.id)
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                                    contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: addonsView.debridTestSummary(debridRow.modelData.id).length > 0
+                                text: addonsView.debridTestSummary(debridRow.modelData.id)
+                                color: Theme.textSecondary
+                                font.pixelSize: 10
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    visible: addonsView.debridProviders.length === 0
+                    Layout.fillWidth: true
+                    text: qsTr("No Debrid providers configured. Add one above to use instant-cache eligible Tier 4 streams.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Reciprocal seeding is always on")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Instant-cache only (no provider downloads)")
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap

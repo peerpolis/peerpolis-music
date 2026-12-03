@@ -61,6 +61,9 @@ AudioController::AudioController(QObject* parent)
     , m_upNextModel(this) {
     m_crossfadeTimer.setInterval(50);
     connect(&m_crossfadeTimer, &QTimer::timeout, this, &AudioController::onCrossfadeTimerTick);
+    m_prefetchTimeoutTimer.setSingleShot(true);
+    m_prefetchTimeoutTimer.setInterval(30000);
+    connect(&m_prefetchTimeoutTimer, &QTimer::timeout, this, &AudioController::onPrefetchTimeout);
 
     initializeBackend(createBackendForPreference(m_audioBackendPreference));
 
@@ -75,6 +78,9 @@ AudioController::AudioController(std::unique_ptr<AudioBackend> customBackend, QO
     , m_upNextModel(this) {
     m_crossfadeTimer.setInterval(50);
     connect(&m_crossfadeTimer, &QTimer::timeout, this, &AudioController::onCrossfadeTimerTick);
+    m_prefetchTimeoutTimer.setSingleShot(true);
+    m_prefetchTimeoutTimer.setInterval(30000);
+    connect(&m_prefetchTimeoutTimer, &QTimer::timeout, this, &AudioController::onPrefetchTimeout);
 
     if (customBackend != nullptr) {
         initializeBackend(std::move(customBackend));
@@ -88,6 +94,7 @@ AudioController::AudioController(std::unique_ptr<AudioBackend> customBackend, QO
 
 AudioController::~AudioController() {
     m_crossfadeTimer.stop();
+    m_prefetchTimeoutTimer.stop();
     if (m_backend) {
         m_backend->stop();
     }
@@ -152,7 +159,7 @@ void AudioController::bindBackendSignals() {
             updateActiveLyricForPosition(pos);
         }
         updateScrobbleProgress(pos);
-        maybeTriggerGaplessPreload(pos);
+        maybeTriggerPrefetch(pos);
         updateCrossfadeForPosition(pos);
     });
 
@@ -209,6 +216,12 @@ void AudioController::attachCoreBridge(CoreBridge* bridge) {
     if (m_coreBridge != nullptr) {
         connect(m_coreBridge, &CoreBridge::callCompleted, this, &AudioController::onCoreCallCompleted);
         connect(m_coreBridge, &CoreBridge::coreEvent, this, &AudioController::onCoreEvent);
+        connect(m_coreBridge, &CoreBridge::prefetchUpdated, this, [this](const QString& payloadJson) {
+            const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+            if (doc.isObject()) {
+                applyPrefetchUpdate(doc.object().toVariantMap());
+            }
+        });
         connect(m_coreBridge, &CoreBridge::coreConnectedChanged, this, [this]() {
             if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
                 syncFromCore();
@@ -415,6 +428,7 @@ void AudioController::seekToMs(qint64 posMs) {
 
 void AudioController::seekToMsInternal(qint64 posMs) {
     cancelCrossfade();
+    invalidatePreload();
     const qint64 dur = durationMs();
     qint64 clamped = std::max<qint64>(0, posMs);
     if (dur > 0) {
@@ -687,6 +701,7 @@ void AudioController::playTrackList(const QVariantList& tracks, int startIndex, 
 void AudioController::startContextTracks(const QVariantList& tracks, int startIndex, bool enableShuffle) {
     cancelCrossfade();
     invalidatePreload();
+    m_queueKind = QStringLiteral("context");
 
     m_contextTracks.clear();
     m_contextTracks.reserve(tracks.size());
@@ -735,6 +750,7 @@ void AudioController::startRadioQueue(const QVariantMap& seed, const QString& se
     emit radioStateChanged();
 
     startContextTracks(initialTracks, 0, false);
+    m_queueKind = QStringLiteral("radio");
 }
 
 void AudioController::appendRadioTracks(const QVariantList& moreTracks) {
@@ -1036,7 +1052,6 @@ void AudioController::next() {
         return;
     }
     cancelCrossfade();
-    invalidatePreload();
     advanceNext(false);
 }
 
@@ -1049,7 +1064,6 @@ void AudioController::previous() {
         return;
     }
     cancelCrossfade();
-    invalidatePreload();
     if (!m_history.isEmpty()) {
         const QVariantMap prevTrack = m_history.takeLast();
         if (m_orderCursor > 0) {
@@ -1406,19 +1420,22 @@ void AudioController::applyPreloadedStream(quint64 token, const QVariantMap& can
     const QString urlStr = candidate.value(QStringLiteral("stream_url")).toString().trimmed();
     if (urlStr.isEmpty()) {
         m_preloadState = PreloadState::Idle;
-        m_preloadedTrack.clear();
-        m_preloadedCandidate.clear();
-        m_preloadedUrl.clear();
+        clearPrefetchEntry();
+        resetPrefetchProperties();
         return;
     }
 
     m_preloadedCandidate = candidate;
     m_preloadedUrl = QUrl(urlStr);
     m_preloadState = PreloadState::Ready;
+    m_prefetchWarmState = QStringLiteral("ready");
+    m_prefetchReady = true;
+    m_prefetchTimeoutTimer.stop();
 
-    if (m_crossfadeSec <= 0.0 && m_gaplessEnabled && m_backend && m_backend->supportsGapless()) {
+    if (m_prefetchGaplessHandoff && m_crossfadeSec <= 0.0 && m_gaplessEnabled && m_backend && m_backend->supportsGapless()) {
         m_backend->setNextSource(m_preloadedUrl);
     }
+    emit prefetchChanged();
 }
 
 void AudioController::setSimulatedPositionMs(qint64 posMs) {
@@ -1429,7 +1446,7 @@ void AudioController::setSimulatedPositionMs(qint64 posMs) {
     }
     updateActiveLyricForPosition(clamped);
     updateScrobbleProgress(clamped);
-    maybeTriggerGaplessPreload(clamped);
+    maybeTriggerPrefetch(clamped);
     updateCrossfadeForPosition(clamped);
 }
 
@@ -1463,19 +1480,23 @@ void AudioController::advanceSimulatedPlaybackMs(qint64 deltaMs) {
         checkScrobbleThreshold();
     }
     updateActiveLyricForPosition(nextPos);
-    maybeTriggerGaplessPreload(nextPos);
+    maybeTriggerPrefetch(nextPos);
     updateCrossfadeForPosition(nextPos);
 }
 
 void AudioController::activateTrack(const QVariantMap& track) {
-    invalidatePreload();
+    // The incoming track may be the one currently being prefetched (D5): keep its warm entry
+    // alive so the ensuing stream.resolve is answered from the Go warm registry.
+    const QVariantMap cleanTrack = sanitizeTrackMap(track);
+    const bool preserveWarmEntry = tracksMatch(cleanTrack, m_preloadedTrack);
+    invalidatePreload(preserveWarmEntry);
     resetScrobbleTracker();
     if (m_backend) {
         m_backend->stop();
     }
     m_playerDurationMs = 0;
     m_positionMs = 0;
-    m_currentTrack = sanitizeTrackMap(track);
+    m_currentTrack = cleanTrack;
     m_inspectedTrack = m_currentTrack;
 
     m_currentStreamUrl.clear();
@@ -1548,16 +1569,12 @@ bool AudioController::canAutoAdvance() const {
     return !peekNextTrack().isEmpty();
 }
 
-void AudioController::maybeTriggerGaplessPreload(qint64 posMs) {
+void AudioController::maybeTriggerPrefetch(qint64 posMs) {
     if (m_partyModeActive) {
+        // Party sequence is host-authoritative: never open a swarm the host may not play (D5).
         return;
     }
     if (m_preloadState != PreloadState::Idle || !hasCurrentTrack() || m_currentStreamUrl.isEmpty()) {
-        return;
-    }
-    const bool wantGapless = m_gaplessEnabled && supportsGapless();
-    const bool wantCrossfade = m_crossfadeSec > 0.0 && supportsCrossfade();
-    if (!wantGapless && !wantCrossfade) {
         return;
     }
 
@@ -1566,17 +1583,14 @@ void AudioController::maybeTriggerGaplessPreload(qint64 posMs) {
         return;
     }
 
-    qint64 thresholdMs = 0;
-    if (durMs < 20000) {
-        thresholdMs = static_cast<qint64>(static_cast<double>(durMs) * 0.8);
-    } else {
-        const qint64 crossfadeLead = wantCrossfade
-            ? static_cast<qint64>(std::llround(m_crossfadeSec * 1000.0)) + 3000
-            : 0;
-        const qint64 leadMs = std::max<qint64>(15000, crossfadeLead);
-        thresholdMs = std::max<qint64>(0, durMs - leadMs);
-    }
-
+    // Prefetch is independent of gapless/crossfade/backend capability: 20 s before EOF for
+    // regular tracks, and 50% of duration for short tracks (<= 40 s). Crossfade may widen the
+    // lead so the warm entry exists before the fade starts.
+    const qint64 crossfadeLead = m_crossfadeSec > 0.0
+        ? static_cast<qint64>(std::llround(m_crossfadeSec * 1000.0)) + 3000
+        : 0;
+    const qint64 leadMs = std::max<qint64>(20000, crossfadeLead);
+    const qint64 thresholdMs = durMs > 40000 ? std::max<qint64>(0, durMs - leadMs) : durMs / 2;
     if (posMs < thresholdMs) {
         return;
     }
@@ -1591,29 +1605,130 @@ void AudioController::maybeTriggerGaplessPreload(qint64 posMs) {
     m_preloadedTrack = nextTrack;
     m_preloadedCandidate.clear();
     m_preloadedUrl.clear();
-    m_pendingPreloadReqToken = m_preloadToken;
+    m_prefetchGaplessHandoff = m_gaplessEnabled && supportsGapless() && m_crossfadeSec <= 0.0;
+    m_prefetchWarmState = QStringLiteral("opening");
+    m_prefetchTrackTitle = nextTrack.value(QStringLiteral("title")).toString();
+    m_prefetchReadyBytes = 0;
+    m_prefetchTotalBytes = 0;
+    m_prefetchReady = false;
+    m_prefetchQueueKind = !m_manualQueue.isEmpty() ? QStringLiteral("manual") : m_queueKind;
 
+    emit prefetchChanged();
     emit nextTrackPreloadRequested(m_preloadedTrack, m_preloadToken);
 
+    QVariantMap params;
+    params.insert(QStringLiteral("request_token"), QVariant::fromValue<qulonglong>(m_preloadToken));
+    params.insert(QStringLiteral("track"), m_currentTrack);
+    params.insert(QStringLiteral("next_track"), m_preloadedTrack);
+    params.insert(QStringLiteral("queue_kind"), m_prefetchQueueKind);
+    params.insert(QStringLiteral("position_ms"), posMs);
+    params.insert(QStringLiteral("duration_ms"), durMs);
+    params.insert(QStringLiteral("gapless_handoff"), m_prefetchGaplessHandoff);
+    m_lastPrefetchRequest = params;
+
+    // Client-side watchdog: a lost prefetch.updated must not leave the machine stuck.
+    m_prefetchTimeoutTimer.start();
+    m_pendingPrefetchReqId.clear();
     if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
-        QVariantMap resolveParams;
-        resolveParams.insert(QStringLiteral("track"), m_preloadedTrack);
-        m_pendingPreloadResolveReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), resolveParams);
+        m_pendingPrefetchReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.prefetch"), params);
     }
 }
 
-void AudioController::invalidatePreload() {
+void AudioController::invalidatePreload(bool preserveWarmEntry) {
+    const PreloadState prevState = m_preloadState;
+    const quint64 prevToken = m_preloadToken;
     ++m_preloadToken;
     m_preloadState = PreloadState::Idle;
-    m_preloadedTrack.clear();
-    m_preloadedCandidate.clear();
-    m_preloadedUrl.clear();
-    m_pendingPreloadResolveReqId.clear();
-    m_pendingPreloadOpenReqId.clear();
-    m_pendingPreloadReqToken = 0;
+    clearPrefetchEntry();
     if (m_backend) {
         m_backend->clearNextSource();
     }
+    // Cancelling is skipped when the prefetched track is about to become current: the warm Go
+    // registry entry must survive for the ensuing stream.resolve (D5).
+    const bool prefetchWasLive = (prevState == PreloadState::Resolving || prevState == PreloadState::Ready);
+    if (!preserveWarmEntry && prefetchWasLive && prevToken > 0
+        && m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        QVariantMap cancelParams;
+        cancelParams.insert(QStringLiteral("request_token"), QVariant::fromValue<qulonglong>(prevToken));
+        m_coreBridge->callAsyncParams(QStringLiteral("stream.prefetch.cancel"), cancelParams);
+    }
+    resetPrefetchProperties();
+}
+
+void AudioController::clearPrefetchEntry() {
+    m_preloadedTrack.clear();
+    m_preloadedCandidate.clear();
+    m_preloadedUrl.clear();
+    m_pendingPrefetchReqId.clear();
+    m_prefetchTimeoutTimer.stop();
+    m_prefetchGaplessHandoff = false;
+}
+
+void AudioController::resetPrefetchProperties() {
+    const bool hadState = m_preloadState != PreloadState::Idle
+        || !m_prefetchWarmState.isEmpty() || !m_prefetchTrackTitle.isEmpty() || m_prefetchReady;
+    m_prefetchWarmState.clear();
+    m_prefetchTrackTitle.clear();
+    m_prefetchReadyBytes = 0;
+    m_prefetchTotalBytes = 0;
+    m_prefetchReady = false;
+    if (hadState) {
+        emit prefetchChanged();
+    }
+}
+
+void AudioController::onPrefetchTimeout() {
+    if (m_preloadState != PreloadState::Resolving) {
+        return;
+    }
+    // Bump the token BEFORE returning to Idle so a late prefetch.updated is ignored.
+    ++m_preloadToken;
+    m_preloadState = PreloadState::Idle;
+    clearPrefetchEntry();
+    resetPrefetchProperties();
+}
+
+void AudioController::applyPrefetchUpdate(const QVariantMap& payload) {
+    const quint64 token = payload.value(QStringLiteral("request_token")).toULongLong();
+    if (token == 0 || token != m_preloadToken || m_preloadState != PreloadState::Resolving) {
+        return;
+    }
+    const QString warmState = payload.value(QStringLiteral("warm_state")).toString().trimmed().toLower();
+    if (warmState.isEmpty()) {
+        return;
+    }
+    if (warmState == QStringLiteral("ready")) {
+        if (m_prefetchGaplessHandoff) {
+            const QVariantMap candidate = payload.value(QStringLiteral("candidate")).toMap();
+            if (!candidate.isEmpty()) {
+                applyPreloadedStream(token, candidate);
+                return;
+            }
+        }
+        m_prefetchTimeoutTimer.stop();
+        m_prefetchWarmState = warmState;
+        m_prefetchReady = true;
+        m_preloadState = PreloadState::Ready;
+        emit prefetchChanged();
+        return;
+    }
+
+    if (warmState == QStringLiteral("error") || warmState == QStringLiteral("expired")
+        || warmState == QStringLiteral("lost")) {
+        m_preloadState = PreloadState::Idle;
+        clearPrefetchEntry();
+        resetPrefetchProperties();
+        return;
+    }
+
+    // opening | warming | resolved: data-only updates, the machine stays Resolving.
+    m_prefetchWarmState = warmState;
+    m_prefetchReady = payload.value(QStringLiteral("ready")).toBool();
+    emit prefetchChanged();
+}
+
+void AudioController::setPrefetchTimeoutIntervalMsForTest(int intervalMs) {
+    m_prefetchTimeoutTimer.setInterval(std::max(1, intervalMs));
 }
 
 void AudioController::onBackendGaplessTransitioned(const QUrl& newUrl) {
@@ -1646,12 +1761,8 @@ void AudioController::onBackendGaplessTransitioned(const QUrl& newUrl) {
 
     ++m_preloadToken;
     m_preloadState = PreloadState::Idle;
-    m_preloadedTrack.clear();
-    m_preloadedCandidate.clear();
-    m_preloadedUrl.clear();
-    m_pendingPreloadResolveReqId.clear();
-    m_pendingPreloadOpenReqId.clear();
-    m_pendingPreloadReqToken = 0;
+    clearPrefetchEntry();
+    resetPrefetchProperties();
 
     m_playerDurationMs = 0;
     m_positionMs = 0;
@@ -2019,7 +2130,8 @@ void AudioController::advanceNext(bool autoAdvance) {
     }
 
     if (reusePreloaded) {
-        invalidatePreload();
+        const bool preserveWarmEntry = tracksMatch(nextTrack, m_preloadedTrack);
+        invalidatePreload(preserveWarmEntry);
         resetScrobbleTracker();
         if (m_backend) {
             m_backend->stop();
@@ -2379,60 +2491,31 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
         return;
     }
 
-    if (method == QStringLiteral("stream.resolve") && requestId == m_pendingPreloadResolveReqId) {
-        m_pendingPreloadResolveReqId.clear();
-        const quint64 token = m_pendingPreloadReqToken;
-        if (!ok || token != m_preloadToken || m_preloadState != PreloadState::Resolving) {
+    if (method == QStringLiteral("stream.prefetch") && requestId == m_pendingPrefetchReqId) {
+        m_pendingPrefetchReqId.clear();
+        if (m_preloadState != PreloadState::Resolving) {
             return;
         }
         const QVariantMap resMap = data.toMap();
-        const QVariantMap best = resMap.value(QStringLiteral("best")).toMap();
-        if (best.isEmpty()) {
+        if (!ok || !resMap.value(QStringLiteral("accepted")).toBool()) {
+            // Envelope failure or refusal (policy/queue/same_track/...): no event will follow.
             m_preloadState = PreloadState::Idle;
+            clearPrefetchEntry();
+            resetPrefetchProperties();
             return;
         }
-        const QString streamUrl = best.value(QStringLiteral("stream_url")).toString().trimmed();
-        const int tier = best.value(QStringLiteral("tier")).toInt();
-        if ((streamUrl.isEmpty() || tier >= 4) && m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
-            QVariantMap openParams;
-            openParams.insert(QStringLiteral("candidate"), best);
-            openParams.insert(QStringLiteral("track"), m_preloadedTrack);
-            QVariantList fallbacks;
-            const QVariantList allCands = resMap.value(QStringLiteral("candidates")).toList();
-            const QString bestId = best.value(QStringLiteral("candidate_id")).toString();
-            for (const QVariant& item : allCands) {
-                const QVariantMap candMap = item.toMap();
-                if (candMap.isEmpty()) {
-                    continue;
-                }
-                const QString candId = candMap.value(QStringLiteral("candidate_id")).toString();
-                if (!bestId.isEmpty() && candId == bestId) {
-                    continue;
-                }
-                fallbacks.append(candMap);
-                if (fallbacks.size() >= 2) {
-                    break;
-                }
-            }
-            if (!fallbacks.isEmpty()) {
-                openParams.insert(QStringLiteral("fallback_candidates"), fallbacks);
-                openParams.insert(QStringLiteral("max_attempts"), 3);
-            }
-            m_pendingPreloadOpenReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.openCandidate"), openParams);
-            return;
+        const QVariantMap warm = resMap.value(QStringLiteral("warm")).toMap();
+        if (warm.contains(QStringLiteral("buffer_ready_bytes"))) {
+            m_prefetchReadyBytes = warm.value(QStringLiteral("buffer_ready_bytes")).toLongLong();
         }
-        applyPreloadedStream(token, best);
-        return;
-    }
-
-    if (method == QStringLiteral("stream.openCandidate") && requestId == m_pendingPreloadOpenReqId) {
-        m_pendingPreloadOpenReqId.clear();
-        const quint64 token = m_pendingPreloadReqToken;
-        if (!ok || token != m_preloadToken || m_preloadState != PreloadState::Resolving) {
-            return;
+        if (warm.contains(QStringLiteral("total_bytes"))) {
+            m_prefetchTotalBytes = warm.value(QStringLiteral("total_bytes")).toLongLong();
         }
-        const QVariantMap cand = data.toMap().value(QStringLiteral("candidate")).toMap();
-        applyPreloadedStream(token, cand);
+        const QString warmState = warm.value(QStringLiteral("warm_state")).toString().trimmed();
+        if (!warmState.isEmpty()) {
+            m_prefetchWarmState = warmState;
+        }
+        emit prefetchChanged();
         return;
     }
 

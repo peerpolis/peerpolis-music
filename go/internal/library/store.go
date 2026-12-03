@@ -129,6 +129,14 @@ func CanonicalTrackKey(recordingMBID, artistName, title string) string {
 	return "track:" + strings.ToLower(strings.TrimSpace(artistName)) + "|" + strings.ToLower(strings.TrimSpace(title))
 }
 
+// CanonicalAlbumKey computes a stable deduplication key for an album.
+func CanonicalAlbumKey(albumMBID, artistName, albumTitle string) string {
+	if id := strings.TrimSpace(albumMBID); id != "" {
+		return id
+	}
+	return "album:" + strings.ToLower(strings.TrimSpace(artistName)) + "|" + strings.ToLower(strings.TrimSpace(albumTitle))
+}
+
 func normalizeLibraryTrack(t LibraryTrack) (LibraryTrack, error) {
 	t.RecordingMBID = strings.TrimSpace(t.RecordingMBID)
 	t.Title = strings.TrimSpace(t.Title)

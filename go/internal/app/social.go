@@ -116,6 +116,8 @@ type ShareMountDTO struct {
 	InfoHashV2Hex        string `json:"info_hash_v2_hex"`
 	InfoHashV1Hex        string `json:"info_hash_v1_hex,omitempty"`
 	LastIndexedAt        int64  `json:"last_indexed_at"`
+	Origin               string `json:"origin,omitempty"`
+	GlobalShareID        string `json:"global_share_id,omitempty"`
 }
 
 type CatalogManifestSummaryDTO struct {
@@ -965,6 +967,20 @@ func (r *Router) handleSharesRemove(ctx context.Context, client *daemon.Client, 
 	if groupID == "" || (mountID == "" && localPath == "") {
 		return EncodeError(errors.New("shares.remove requires group_id and either mount_id or local_path"))
 	}
+	// A derived (global-origin) mount must not be removed through shares.remove: removing the
+	// global share affects every group. The guard matches the daemon's own rejection.
+	if listed, lerr := client.ListShareMounts(ctx, groupID); lerr == nil {
+		for _, m := range listed.GetMounts() {
+			match := (mountID != "" && m.GetMountId() == mountID) || (localPath != "" && m.GetLocalPath() == localPath)
+			if !match {
+				continue
+			}
+			if m.GetOrigin() == pbv1.ShareMountOrigin_SHARE_MOUNT_ORIGIN_GLOBAL || strings.TrimSpace(m.GetGlobalShareId()) != "" {
+				return EncodeErrorCode("derived_mount", errors.New("this mount comes from a global shared folder; disable it for this group with a share override or remove the global folder"))
+			}
+			break
+		}
+	}
 	resp, err := client.RemoveShareMount(ctx, &pbv1.RemoveShareMountRequest{
 		GroupId:        groupID,
 		MountId:        mountID,
@@ -1621,6 +1637,8 @@ func toShareMountDTO(m *pbv1.ShareMountInfo) ShareMountDTO {
 		InfoHashV2Hex:        m.GetInfoHashV2Hex(),
 		InfoHashV1Hex:        m.GetInfoHashV1Hex(),
 		LastIndexedAt:        m.GetLastIndexedAt(),
+		Origin:               daemon.FormatShareMountOrigin(m.GetOrigin()),
+		GlobalShareID:        m.GetGlobalShareId(),
 	}
 }
 

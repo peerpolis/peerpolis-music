@@ -1,0 +1,7 @@
+# Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=f0301edd61d25d2e85f2f036e3698398feba074f
+core_commit_subject=fix(tooling): share the zero-CGo binary build helper with make bin
+api_proto_sha256=1ad7268a2c82f458a9bcd04c79620a463c4ef79df8ae98ff343ea25eced11b83
+core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
+rpc_count=66

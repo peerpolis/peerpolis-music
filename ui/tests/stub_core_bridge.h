@@ -1,0 +1,300 @@
+#pragma once
+
+#include <QObject>
+#include <QString>
+#include <QUrl>
+#include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <initializer_list>
+
+// Deterministic, header-only doubles for the UI Milestone 11 offscreen QML tests.
+//
+// They replace the real `CoreBridge` / `AudioController` as context properties named
+// "coreBridge" and "audioController" so a view can be driven without a live Go core.
+//
+// Registration note (integrator): list this header in the test target sources, e.g.
+//   qt_add_executable(test_m11_ui test_m11_ui.cpp stub_core_bridge.h)
+// so AUTOMOC generates the meta-objects for the two Q_OBJECT classes below.
+// (The test itself is intentionally not registered here; ui/tests/CMakeLists.txt is
+// owned by the C++/bridge task.)
+
+class StubCoreBridge : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool coreConnected READ coreConnected NOTIFY coreConnectedChanged)
+    Q_PROPERTY(bool daemonConnected READ daemonConnected NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QVariantMap daemonCapabilities READ daemonCapabilities NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QVariantMap daemonCapabilityMessages READ daemonCapabilityMessages NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString coreVersion MEMBER coreVersion NOTIFY coreVersionChanged)
+    Q_PROPERTY(QString goVersion MEMBER goVersion NOTIFY goVersionChanged)
+    Q_PROPERTY(QString lastPingStatus MEMBER lastPingStatus NOTIFY lastPingStatusChanged)
+    Q_PROPERTY(QString daemonVersion MEMBER daemonVersion NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonState MEMBER daemonState NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonAddr MEMBER daemonAddr NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonDeviceName MEMBER daemonDeviceName NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonStreamBaseUrl MEMBER daemonStreamBaseUrl NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonError MEMBER daemonError NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QString daemonUserId MEMBER daemonUserId NOTIFY daemonStatusChanged)
+    Q_PROPERTY(bool debugMode MEMBER debugMode NOTIFY debugStatusChanged)
+    Q_PROPERTY(QString debugLogFilePath MEMBER debugLogFilePath NOTIFY debugStatusChanged)
+    Q_PROPERTY(qint64 debugLogFileSizeBytes MEMBER debugLogFileSizeBytes NOTIFY debugStatusChanged)
+
+public:
+    struct Call {
+        QString requestId;
+        QString method;
+        QVariantMap params;
+    };
+
+    explicit StubCoreBridge(QObject* parent = nullptr)
+        : QObject(parent) {
+        resetCapabilities(false);
+    }
+
+    bool coreConnected() const { return m_coreConnected; }
+    bool daemonConnected() const { return m_daemonConnected; }
+    QVariantMap daemonCapabilities() const { return m_capabilities; }
+    QVariantMap daemonCapabilityMessages() const { return m_capabilityMessages; }
+
+    const QList<Call>& calls() const { return m_calls; }
+
+    void setCoreConnected(bool connected) {
+        if (m_coreConnected == connected) {
+            return;
+        }
+        m_coreConnected = connected;
+        emit coreConnectedChanged();
+    }
+
+    void setDaemonConnected(bool connected) {
+        if (m_daemonConnected == connected) {
+            return;
+        }
+        m_daemonConnected = connected;
+        emit daemonStatusChanged();
+    }
+
+    // Every feature is initialized (supported=false, message="") before the first
+    // daemon.status, mirroring CoreBridge's constructor.
+    void resetCapabilities(bool probed) {
+        setCapabilities(probed, {}, {});
+    }
+
+    // `supportedByFeature` / `messages` may omit features; omitted features stay
+    // supported=false with an empty message.
+    void setCapabilities(bool probed, const QVariantMap& supportedByFeature, const QVariantMap& messages) {
+        QVariantMap caps;
+        caps.insert(QStringLiteral("probed"), probed);
+        caps.insert(QStringLiteral("daemon_version"), QStringLiteral("0.10.0-dev"));
+        QVariantMap capabilityMessages;
+        const QStringList features = featureNames();
+        for (const QString& feature : features) {
+            QVariantMap entry;
+            entry.insert(QStringLiteral("supported"), supportedByFeature.value(feature, false).toBool());
+            entry.insert(QStringLiteral("message"), messages.value(feature, QString()));
+            caps.insert(feature, entry);
+            capabilityMessages.insert(feature, messages.value(feature, QString()));
+        }
+        m_capabilities = caps;
+        m_capabilityMessages = capabilityMessages;
+        emit daemonStatusChanged();
+    }
+
+    Q_INVOKABLE QString callAsyncParams(const QString& method, const QVariantMap& params = QVariantMap()) {
+        Call call;
+        call.requestId = QStringLiteral("stub-req-%1").arg(++m_nextRequestId);
+        call.method = method;
+        call.params = params;
+        m_calls.append(call);
+        emit requestRecorded(call.requestId, call.method);
+        return call.requestId;
+    }
+
+    Q_INVOKABLE void ping(bool = true) {}
+    Q_INVOKABLE void fetchVersion() {}
+    Q_INVOKABLE void fetchDaemonStatus() { emit daemonStatusChanged(); }
+    Q_INVOKABLE void reconnectDaemon(const QString& = QString(), const QString& = QString()) {}
+    Q_INVOKABLE void setDebugMode(bool) {}
+    Q_INVOKABLE void appendClientLog(const QString&, const QString&, const QString&, const QString&) {}
+    Q_INVOKABLE bool openLocalPath(const QString&) const { return true; }
+    Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const { return QUrl::fromLocalFile(localPath); }
+    Q_INVOKABLE QString toLocalPath(const QUrl& url) const { return url.toLocalFile(); }
+    Q_INVOKABLE bool copyToClipboard(const QString&) const { return true; }
+    Q_INVOKABLE void clearClipboard() const {}
+    Q_INVOKABLE QString formatDurationMs(qint64 ms) const { return QStringLiteral("%1:%2").arg(ms / 60000).arg((ms / 1000) % 60, 2, 10, QChar('0')); }
+    Q_INVOKABLE QString formatBytes(qint64 bytes) const { return QStringLiteral("%1 B").arg(bytes); }
+    Q_INVOKABLE QString formatUnixTimestamp(qint64 unixSeconds) const { return QStringLiteral("%1").arg(unixSeconds); }
+
+    // Test helpers -----------------------------------------------------------
+    void reply(const QString& requestId, const QString& method, const QVariantMap& data) {
+        emit callCompleted(requestId, method, true, data, QString());
+    }
+
+    void fail(const QString& requestId, const QString& method, const QString& error) {
+        emit callCompleted(requestId, method, false, QVariantMap(), error);
+    }
+
+    void emitCoreEvent(const QString& eventType, const QString& payloadJson = QStringLiteral("{}")) {
+        emit coreEvent(eventType, payloadJson);
+    }
+
+    void emitPrefetchUpdated(const QString& payloadJson) { emit prefetchUpdated(payloadJson); }
+
+    QString lastRequestIdFor(const QString& method) const {
+        for (auto it = m_calls.crbegin(); it != m_calls.crend(); ++it) {
+            if (it->method == method) {
+                return it->requestId;
+            }
+        }
+        return QString();
+    }
+
+    const Call* lastCallFor(const QString& method) const {
+        for (auto it = m_calls.crbegin(); it != m_calls.crend(); ++it) {
+            if (it->method == method) {
+                return &(*it);
+            }
+        }
+        return nullptr;
+    }
+
+    int requestCount(const QString& method) const {
+        int count = 0;
+        for (const Call& call : m_calls) {
+            if (call.method == method) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+signals:
+    void callCompleted(const QString& requestId, const QString& method, bool ok, const QVariantMap& data, const QString& error);
+    void coreEvent(const QString& eventType, const QString& payloadJson);
+    void prefetchUpdated(const QString& payloadJson);
+    void requestRecorded(const QString& requestId, const QString& method);
+    void coreConnectedChanged();
+    void daemonStatusChanged();
+    void coreVersionChanged();
+    void goVersionChanged();
+    void lastPingStatusChanged();
+    void debugStatusChanged();
+
+public:
+    QString coreVersion = QStringLiteral("stub");
+    QString goVersion = QStringLiteral("stub-go");
+    QString lastPingStatus;
+    QString daemonVersion = QStringLiteral("0.10.0-dev");
+    QString daemonState = QStringLiteral("disconnected");
+    QString daemonAddr;
+    QString daemonDeviceName;
+    QString daemonStreamBaseUrl;
+    QString daemonError;
+    QString daemonUserId;
+    bool debugMode = false;
+    QString debugLogFilePath;
+    qint64 debugLogFileSizeBytes = 0;
+
+private:
+    static QStringList featureNames() {
+        return {
+            QStringLiteral("external_streams"),
+            QStringLiteral("transfers"),
+            QStringLiteral("debrid"),
+            QStringLiteral("global_shares"),
+            QStringLiteral("storage_config"),
+        };
+    }
+
+    bool m_coreConnected = true;
+    bool m_daemonConnected = true;
+    QVariantMap m_capabilities;
+    QVariantMap m_capabilityMessages;
+    QList<Call> m_calls;
+    int m_nextRequestId = 0;
+};
+
+// Minimal audioController double: only the properties/methods the M11 views read.
+class StubAudioController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString activeBackendName MEMBER activeBackendName NOTIFY propertyChanged)
+    Q_PROPERTY(QString activeCandidateId MEMBER activeCandidateId NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantList audioDevices MEMBER audioDevices NOTIFY propertyChanged)
+    Q_PROPERTY(QUrl currentStreamUrl MEMBER currentStreamUrl NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantMap currentTrack MEMBER currentTrack NOTIFY propertyChanged)
+    Q_PROPERTY(bool eqEnabled MEMBER eqEnabled NOTIFY propertyChanged)
+    Q_PROPERTY(QString eqActivePresetId MEMBER eqActivePresetId NOTIFY propertyChanged)
+    Q_PROPERTY(bool externalAvailable MEMBER externalAvailable NOTIFY propertyChanged)
+    Q_PROPERTY(bool externalFallbackNeeded MEMBER externalFallbackNeeded NOTIFY propertyChanged)
+    Q_PROPERTY(bool externalQueried MEMBER externalQueried NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantMap inspectedTrack MEMBER inspectedTrack NOTIFY propertyChanged)
+    Q_PROPERTY(bool openingCandidate MEMBER openingCandidate NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantList providerErrors MEMBER providerErrors NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantList resolvedCandidates MEMBER resolvedCandidates NOTIFY propertyChanged)
+    Q_PROPERTY(bool sourcesLoading MEMBER sourcesLoading NOTIFY propertyChanged)
+    Q_PROPERTY(QString sourcesWarning MEMBER sourcesWarning NOTIFY propertyChanged)
+    Q_PROPERTY(int streamActivePeers MEMBER streamActivePeers NOTIFY propertyChanged)
+    Q_PROPERTY(int streamBitrateKbps MEMBER streamBitrateKbps NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamCodec MEMBER streamCodec NOTIFY propertyChanged)
+    Q_PROPERTY(int streamLeechers MEMBER streamLeechers NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamProviderName MEMBER streamProviderName NOTIFY propertyChanged)
+    Q_PROPERTY(int streamSeeders MEMBER streamSeeders NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamSourceLabel MEMBER streamSourceLabel NOTIFY propertyChanged)
+    Q_PROPERTY(int streamTier MEMBER streamTier NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamVisibility MEMBER streamVisibility NOTIFY propertyChanged)
+    Q_PROPERTY(bool supportsEqualizer MEMBER supportsEqualizer NOTIFY propertyChanged)
+
+signals:
+    void propertyChanged();
+
+public:
+    explicit StubAudioController(QObject* parent = nullptr)
+        : QObject(parent) {}
+
+    Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
+    Q_INVOKABLE void searchExternalSources() { ++searchExternalCalls; }
+    Q_INVOKABLE void selectStreamCandidate(const QVariant& candidate, const QVariant& = QVariant()) {
+        ++selectCandidateCalls;
+        selectedCandidate = candidate.toMap();
+    }
+    Q_INVOKABLE void selectAudioDevice(const QString&) {}
+    Q_INVOKABLE void setAudioBackendPreference(const QString&) {}
+    Q_INVOKABLE void setCrossfadeSec(double) {}
+    Q_INVOKABLE void setGaplessEnabled(bool) {}
+    Q_INVOKABLE void setReplayGainMode(const QString&) {}
+    Q_INVOKABLE void setReplayGainPreampDb(double) {}
+    Q_INVOKABLE void setReplayGainPreventClipping(bool) {}
+
+    QString activeBackendName;
+    QString activeCandidateId;
+    QVariantList audioDevices;
+    QUrl currentStreamUrl;
+    QVariantMap currentTrack;
+    bool eqEnabled = false;
+    QString eqActivePresetId;
+    bool externalAvailable = false;
+    bool externalFallbackNeeded = false;
+    bool externalQueried = false;
+    QVariantMap inspectedTrack;
+    bool openingCandidate = false;
+    QVariantList providerErrors;
+    QVariantList resolvedCandidates;
+    bool sourcesLoading = false;
+    QString sourcesWarning;
+    int streamActivePeers = 0;
+    int streamBitrateKbps = 0;
+    QString streamCodec;
+    int streamLeechers = 0;
+    QString streamProviderName;
+    int streamSeeders = 0;
+    QString streamSourceLabel;
+    int streamTier = 0;
+    QString streamVisibility;
+    bool supportsEqualizer = false;
+
+    int resolveCalls = 0;
+    int searchExternalCalls = 0;
+    int selectCandidateCalls = 0;
+    QVariantMap selectedCandidate;
+};

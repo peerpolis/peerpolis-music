@@ -131,6 +131,9 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/MediaCard.qml
         ui/qml/components/TrackRow.qml
         ui/qml/components/VisibilityBadge.qml
+        ui/qml/components/CapabilityNotice.qml
+        ui/qml/components/GlobalShareStateChip.qml
+        ui/qml/components/StoragePathCard.qml
         ui/qml/components/PartyBanner.qml
         ui/qml/components/PlayerBar.qml
         ui/qml/components/NowPlayingSheet.qml

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import PeerPolis.Music
 
@@ -46,6 +47,47 @@ ScrollView {
     property string replayGainMode: "track"
     property double replayGainPreampDb: 0.0
     property bool replayGainPreventClipping: true
+
+    // UI Milestone 11: playback prefetch & album auto-cache
+    property bool playbackPrefetchEnabled: true
+    property bool playbackPrefetchTier4: true
+    property bool playbackPreferDebrid: true
+    property bool playbackAlbumAutoCache: false
+    property bool networkWifiOnlyAlbumCache: true
+    property bool networkPrefetchOnMetered: false
+    property string albumCacheSummary: ""
+    property string pendingAlbumCacheStatusReqId: ""
+
+    // UI Milestone 11 P2: Daemon storage (peerpolisd)
+    // qmllint disable unqualified
+    readonly property var storageCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+    readonly property bool storageProbed: !!storageCaps.probed
+    readonly property bool storageSupported: !!(storageCaps.storage_config && storageCaps.storage_config.supported)
+    readonly property string storageCapabilityMessage: {
+        if (!hasBridge) return ""
+        const msgs = coreBridge.daemonCapabilityMessages
+        return msgs && msgs.storage_config ? msgs.storage_config : ""
+    }
+    // qmllint enable unqualified
+
+    property var storageConfig: ({})
+    property bool storageBusy: false
+    property bool storageRestartRequired: false
+    property bool storageMutationAllowed: true
+    property string storageBlockedReason: ""
+    property string storagePoolInput: ""
+    property string storageCacheInput: ""
+    property var storageValidateResult: ({})
+    property var storagePendingWarnings: []
+    property string storagePendingTarget: ""
+    property string storagePendingAction: ""
+    property bool storageApplyConfirmVisible: false
+    property bool storageValidatingForApply: false
+    property bool storageLoaded: false
+    property string reqStorageGetId: ""
+    property string reqStorageValidateId: ""
+    property string reqStorageSetId: ""
+    property string reqStorageResetId: ""
 
     // UI Milestone 7: Network Profiles, AcoustID & Scrobbling
     property string wifiQualityProfile: "lossless"
@@ -117,8 +159,152 @@ ScrollView {
         pendingAcoustidStatusReqId = coreBridge.callAsyncParams("acoustid.status", {})
         pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
         pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
+        pendingAlbumCacheStatusReqId = coreBridge.callAsyncParams("cache.album.status", {})
         coreBridge.fetchDaemonStatus()
     }
+
+    function refreshAlbumCacheStatus() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingAlbumCacheStatusReqId = coreBridge.callAsyncParams("cache.album.status", {})
+    }
+
+    function applyAlbumCacheStatus(data) {
+        if (!data || !data.items || data.items.length === undefined) {
+            albumCacheSummary = ""
+            return
+        }
+        var running = 0
+        var queued = 0
+        var failed = 0
+        for (var i = 0; i < data.items.length; i++) {
+            var state = data.items[i] && data.items[i].state ? String(data.items[i].state) : ""
+            if (state === "running") {
+                running++
+            } else if (state === "queued") {
+                queued++
+            } else if (state === "error") {
+                failed++
+            }
+        }
+        if (running === 0 && queued === 0 && failed === 0) {
+            albumCacheSummary = qsTr("Album cache: idle")
+            return
+        }
+        var parts = []
+        if (running > 0) parts.push(qsTr("%1 running").arg(running))
+        if (queued > 0) parts.push(qsTr("%1 queued").arg(queued))
+        if (failed > 0) parts.push(qsTr("%1 failed").arg(failed))
+        albumCacheSummary = qsTr("Album cache: %1").arg(parts.join(", "))
+    }
+
+    // ---- Daemon storage (UI Milestone 11 P2 §8.6) ----
+    // qmllint disable unqualified
+    function loadStorageConfig() {
+        if (!hasBridge || !coreBridge.coreConnected || !storageSupported) return
+        reqStorageGetId = coreBridge.callAsyncParams("storage.get", {})
+    }
+
+    function storageInputFor(kind) {
+        return kind === "CACHE_DIR" ? storageCacheInput : storagePoolInput
+    }
+
+    function storagePathKey(kind) {
+        return kind === "CACHE_DIR" ? "cache_dir" : "pool_dir"
+    }
+
+    function storageResetTarget(kind) {
+        return kind === "CACHE_DIR" ? "cache" : "pool"
+    }
+
+    function startStorageValidate(kind, forApply) {
+        if (!hasBridge || !coreBridge.coreConnected || storageBusy) return
+        const params = {}
+        params[storagePathKey(kind)] = storageInputFor(kind).trim()
+        params.create_if_missing = true
+        storagePendingTarget = kind
+        storageValidatingForApply = !!forApply
+        if (forApply) {
+            storagePendingAction = "set"
+            storagePendingWarnings = []
+        }
+        storageBusy = true
+        reqStorageValidateId = coreBridge.callAsyncParams("storage.validate", params)
+    }
+
+    function beginStorageApply(kind) {
+        startStorageValidate(kind, true)
+    }
+
+    function beginStorageApplyPool() {
+        beginStorageApply("POOL_DIR")
+    }
+
+    function beginStorageApplyCache() {
+        beginStorageApply("CACHE_DIR")
+    }
+
+    function beginStorageReset(kind) {
+        if (!hasBridge || !coreBridge.coreConnected || storageBusy || !storageMutationAllowed) return
+        storagePendingTarget = kind
+        storagePendingAction = "reset"
+        storagePendingWarnings = []
+        storageValidateResult = ({})
+        storageApplyConfirmVisible = true
+        storageApplyConfirmDialog.open()
+    }
+
+    function beginStorageResetPool() {
+        beginStorageReset("POOL_DIR")
+    }
+
+    function beginStorageResetCache() {
+        beginStorageReset("CACHE_DIR")
+    }
+
+    function confirmStorageApply() {
+        if (!hasBridge || !coreBridge.coreConnected || !storageMutationAllowed) return
+        if (storagePendingAction === "reset") {
+            storageBusy = true
+            reqStorageResetId = coreBridge.callAsyncParams("storage.reset", {
+                targets: [storageResetTarget(storagePendingTarget)]
+            })
+        } else if (storagePendingAction === "set") {
+            const params = { create_if_missing: true }
+            params[storagePathKey(storagePendingTarget)] = storageInputFor(storagePendingTarget).trim()
+            storageBusy = true
+            reqStorageSetId = coreBridge.callAsyncParams("storage.set", params)
+        }
+        storageApplyConfirmVisible = false
+        storageApplyConfirmDialog.close()
+    }
+
+    function cancelStorageApply() {
+        storageApplyConfirmVisible = false
+        storageApplyConfirmDialog.close()
+        storageBusy = false
+    }
+
+    function applyStorageConfig(data) {
+        if (!data) return
+        storageConfig = data
+        storageRestartRequired = !!data.restart_required
+        storageMutationAllowed = data.mutation_allowed !== false && data.local_daemon !== false
+        storageBlockedReason = data.mutation_blocked_reason ? String(data.mutation_blocked_reason) : ""
+        storagePoolInput = data.configured_pool_dir
+            ? String(data.configured_pool_dir)
+            : (data.pool && data.pool.path ? String(data.pool.path) : "")
+        storageCacheInput = data.configured_cache_dir
+            ? String(data.configured_cache_dir)
+            : (data.cache && data.cache.path ? String(data.cache.path) : "")
+        storageLoaded = true
+    }
+
+    function storageFmtBytes(value) {
+        const n = Number(value || 0)
+        if (hasBridge) return coreBridge.formatBytes(n)
+        return String(n) + " B"
+    }
+    // qmllint enable unqualified
 
     function formatBandwidthRate(bps) {
         var n = Number(bps || 0)
@@ -327,7 +513,11 @@ ScrollView {
                 crossfade_sec: crossfadeSec,
                 replaygain_mode: replayGainMode,
                 replaygain_preamp_db: replayGainPreampDb,
-                replaygain_prevent_clipping: replayGainPreventClipping
+                replaygain_prevent_clipping: replayGainPreventClipping,
+                prefetch_enabled: playbackPrefetchEnabled,
+                prefetch_tier4: playbackPrefetchTier4,
+                prefer_debrid_over_swarm: playbackPreferDebrid,
+                album_auto_cache: playbackAlbumAutoCache
             },
             network: {
                 wifi_quality_profile: wifiQualityProfile,
@@ -335,7 +525,9 @@ ScrollView {
                 wifi_only_tier0_sync: wifiOnlyTier0Sync,
                 wifi_only_proactive_seeding: wifiOnlyProactiveSeeding,
                 charging_only_sync: chargingOnlySync,
-                offline_mode_forced: offlineModeForced
+                offline_mode_forced: offlineModeForced,
+                wifi_only_album_cache: networkWifiOnlyAlbumCache,
+                prefetch_on_metered: networkPrefetchOnMetered
             },
             acoustid: {
                 api_key: acoustidApiKey,
@@ -406,6 +598,10 @@ ScrollView {
             replayGainMode = data.playback.replaygain_mode ? data.playback.replaygain_mode : "track"
             replayGainPreampDb = data.playback.replaygain_preamp_db !== undefined ? Number(data.playback.replaygain_preamp_db) : 0.0
             replayGainPreventClipping = data.playback.replaygain_prevent_clipping !== undefined ? !!data.playback.replaygain_prevent_clipping : true
+            playbackPrefetchEnabled = data.playback.prefetch_enabled !== undefined ? !!data.playback.prefetch_enabled : true
+            playbackPrefetchTier4 = data.playback.prefetch_tier4 !== undefined ? !!data.playback.prefetch_tier4 : true
+            playbackPreferDebrid = data.playback.prefer_debrid_over_swarm !== undefined ? !!data.playback.prefer_debrid_over_swarm : true
+            playbackAlbumAutoCache = data.playback.album_auto_cache !== undefined ? !!data.playback.album_auto_cache : false
         }
         if (data.network) {
             var n = data.network
@@ -415,6 +611,8 @@ ScrollView {
             wifiOnlyProactiveSeeding = n.wifi_only_proactive_seeding !== undefined ? !!n.wifi_only_proactive_seeding : true
             chargingOnlySync = !!n.charging_only_sync
             offlineModeForced = !!n.offline_mode_forced
+            networkWifiOnlyAlbumCache = n.wifi_only_album_cache !== undefined ? !!n.wifi_only_album_cache : true
+            networkPrefetchOnMetered = n.prefetch_on_metered !== undefined ? !!n.prefetch_on_metered : false
         }
         if (data.acoustid) {
             acoustidApiKey = data.acoustid.api_key ? data.acoustid.api_key : ""
@@ -441,13 +639,35 @@ ScrollView {
         totalCacheBytes = stats.total_bytes ? stats.total_bytes : 0
     }
 
-    Component.onCompleted: loadAll()
+    Component.onCompleted: {
+        loadAll()
+        if (storageSupported) {
+            loadStorageConfig()
+        }
+    }
 
     Connections {
         target: settingsView.hasBridge ? coreBridge : null
         function onDaemonStatusChanged() {
+            // qmllint disable unqualified
+            if (!coreBridge.daemonConnected) {
+                settingsView.storageLoaded = false
+            }
+            // qmllint enable unqualified
             if (coreBridge.daemonConnected && settingsView.visible) {
                 settingsView.pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
+            }
+            // qmllint disable unqualified
+            if (coreBridge.daemonConnected && settingsView.storageSupported && !settingsView.storageLoaded) {
+                settingsView.loadStorageConfig()
+            }
+            // qmllint enable unqualified
+        }
+        function onCoreEvent(eventType, payloadJson) {
+            // Only the event type is inspected; the view re-queries cache.album.status,
+            // so no JSON is parsed in QML.
+            if (eventType === "cache.album.updated") {
+                settingsView.refreshAlbumCacheStatus()
             }
         }
         function onCallCompleted(requestId, method, ok, data, error) {
@@ -462,6 +682,7 @@ ScrollView {
                         settingsView.pendingAcoustidStatusReqId = coreBridge.callAsyncParams("acoustid.status", {})
                         settingsView.pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
                         settingsView.pendingNetStateReqId = coreBridge.callAsyncParams("network.state.get", {})
+                        settingsView.refreshAlbumCacheStatus()
                     }
                     if (shouldReconnect) {
                         settingsView.statusMessage = qsTr("Daemon settings saved. Reconnecting...")
@@ -543,6 +764,59 @@ ScrollView {
                     settingsView.statusIsError = false
                 } else {
                     settingsView.statusMessage = error || qsTr("Failed to apply bandwidth policy.")
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingAlbumCacheStatusReqId && method === "cache.album.status") {
+                settingsView.pendingAlbumCacheStatusReqId = ""
+                if (ok) settingsView.applyAlbumCacheStatus(data)
+            } else if (requestId === settingsView.reqStorageGetId && method === "storage.get") {
+                settingsView.reqStorageGetId = ""
+                if (ok) {
+                    settingsView.applyStorageConfig(data)
+                }
+            } else if (requestId === settingsView.reqStorageValidateId && method === "storage.validate") {
+                settingsView.reqStorageValidateId = ""
+                settingsView.storageBusy = false
+                if (!ok) {
+                    settingsView.statusMessage = error || qsTr("Storage path validation failed.")
+                    settingsView.statusIsError = true
+                    settingsView.storageValidatingForApply = false
+                    storageApplyConfirmDialog.close()
+                    settingsView.storageApplyConfirmVisible = false
+                    return
+                }
+                settingsView.storageValidateResult = data ? data : ({})
+                if (settingsView.storageValidatingForApply) {
+                    settingsView.storageValidatingForApply = false
+                    settingsView.storagePendingWarnings = data && data.warnings ? data.warnings : []
+                    settingsView.storageApplyConfirmVisible = true
+                    storageApplyConfirmDialog.open()
+                } else {
+                    settingsView.statusMessage = qsTr("Storage path validated. Nothing was persisted.")
+                    settingsView.statusIsError = false
+                }
+            } else if (requestId === settingsView.reqStorageSetId && method === "storage.set") {
+                settingsView.reqStorageSetId = ""
+                settingsView.storageBusy = false
+                if (ok) {
+                    if (data && data.config) settingsView.applyStorageConfig(data.config)
+                    settingsView.statusMessage = qsTr("Storage configuration applied. Restart peerpolisd if the restart banner is shown.")
+                    settingsView.statusIsError = false
+                    settingsView.loadStorageConfig()
+                } else {
+                    settingsView.statusMessage = error || qsTr("Failed to apply storage configuration.")
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.reqStorageResetId && method === "storage.reset") {
+                settingsView.reqStorageResetId = ""
+                settingsView.storageBusy = false
+                if (ok) {
+                    if (data && data.config) settingsView.applyStorageConfig(data.config)
+                    settingsView.statusMessage = qsTr("Storage paths reset to the daemon defaults. Restart peerpolisd if the restart banner is shown.")
+                    settingsView.statusIsError = false
+                    settingsView.loadStorageConfig()
+                } else {
+                    settingsView.statusMessage = error || qsTr("Failed to reset storage paths.")
                     settingsView.statusIsError = true
                 }
             }
@@ -1333,6 +1607,91 @@ ScrollView {
                     }
                 }
 
+                Label {
+                    text: qsTr("Prefetch & Album Cache")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                }
+
+                SettingsToggle {
+                    objectName: "prefetchToggle"
+                    toggleText: qsTr("Prefetch the next track (starts ~20 s before the current track ends)")
+                    checked: settingsView.playbackPrefetchEnabled
+                    onToggled: {
+                        settingsView.playbackPrefetchEnabled = checked
+                        settingsView.saveSettings()
+                    }
+                }
+
+                SettingsToggle {
+                    objectName: "prefetchTier4Toggle"
+                    toggleText: qsTr("Include external/Debrid sources in prefetch")
+                    checked: settingsView.playbackPrefetchTier4
+                    onToggled: {
+                        settingsView.playbackPrefetchTier4 = checked
+                        settingsView.saveSettings()
+                    }
+                }
+
+                SettingsToggle {
+                    objectName: "preferDebridToggle"
+                    toggleText: qsTr("Prefer Debrid over public swarm for eligible Tier 4 streams")
+                    checked: settingsView.playbackPreferDebrid
+                    onToggled: {
+                        settingsView.playbackPreferDebrid = checked
+                        settingsView.saveSettings()
+                    }
+                }
+
+                SettingsToggle {
+                    objectName: "albumAutoCacheToggle"
+                    toggleText: qsTr("Auto-cache the full album when a track starts playing")
+                    checked: settingsView.playbackAlbumAutoCache
+                    onToggled: {
+                        settingsView.playbackAlbumAutoCache = checked
+                        settingsView.saveSettings()
+                    }
+                }
+
+                SettingsToggle {
+                    objectName: "wifiOnlyAlbumCacheToggle"
+                    toggleText: qsTr("Wi-Fi only album cache")
+                    checked: settingsView.networkWifiOnlyAlbumCache
+                    onToggled: {
+                        settingsView.networkWifiOnlyAlbumCache = checked
+                        settingsView.saveSettings()
+                    }
+                }
+
+                SettingsToggle {
+                    objectName: "prefetchOnMeteredToggle"
+                    toggleText: qsTr("Prefetch on metered networks")
+                    checked: settingsView.networkPrefetchOnMetered
+                    onToggled: {
+                        settingsView.networkPrefetchOnMetered = checked
+                        settingsView.saveSettings()
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Album caching fills peerpolisd's stream cache for the rest of the album at the lowest priority. It is not an offline download and can be evicted by the daemon.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "albumCacheSummary"
+                    Layout.fillWidth: true
+                    visible: settingsView.albumCacheSummary.length > 0
+                    text: settingsView.albumCacheSummary
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
                 RowLayout {
                     Layout.fillWidth: true
                     Item { Layout.fillWidth: true }
@@ -1842,6 +2201,254 @@ ScrollView {
                 }
             }
         }
+
+        // Daemon Storage (peerpolisd) Card (UI Milestone 11 P2)
+        // qmllint disable unqualified
+        Rectangle {
+            objectName: "storageCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: storageCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: storageCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Daemon Storage (peerpolisd)")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Button {
+                        id: storageRefreshBtn
+                        objectName: "storageRefreshButton"
+                        enabled: settingsView.storageSupported && !settingsView.storageBusy
+                        text: qsTr("Refresh")
+                        onClicked: settingsView.loadStorageConfig()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: storageRefreshBtn.text; color: storageRefreshBtn.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+                }
+
+                CapabilityNotice {
+                    objectName: "storageCapabilityNotice"
+                    probed: settingsView.storageProbed
+                    supported: settingsView.storageSupported
+                    message: settingsView.storageCapabilityMessage
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: settingsView.storageSupported
+                    spacing: Theme.spaceMd
+
+                    Rectangle {
+                        objectName: "storageRestartBanner"
+                        visible: settingsView.storageRestartRequired
+                        Layout.fillWidth: true
+                        implicitHeight: storageRestartBannerLabel.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.tintColor(Theme.statusWarning, 0.16)
+                        border.color: Theme.statusWarning
+                        border.width: 1
+                        Label {
+                            id: storageRestartBannerLabel
+                            objectName: "storageRestartBannerText"
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            text: qsTr("Configured paths differ from the running daemon. Restart peerpolisd to apply.")
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "storageRemoteNotice"
+                        visible: !settingsView.storageMutationAllowed
+                        Layout.fillWidth: true
+                        implicitHeight: storageRemoteNoticeLabel.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.tintColor(Theme.statusWarning, 0.16)
+                        border.color: Theme.statusWarning
+                        border.width: 1
+                        Label {
+                            id: storageRemoteNoticeLabel
+                            objectName: "storageRemoteNoticeText"
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            text: qsTr("Storage paths belong to the connected daemon. Path changes are disabled for this daemon.")
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    StoragePathCard {
+                        objectName: "storagePoolRow"
+                        kind: "POOL_DIR"
+                        kindLabel: qsTr("Pool directory")
+                        info: settingsView.storageConfig.pool ? settingsView.storageConfig.pool : ({})
+                        activePath: settingsView.storageConfig.active_pool_dir || ""
+                        configuredPath: settingsView.storageConfig.configured_pool_dir || ""
+                        input: settingsView.storagePoolInput
+                        busy: settingsView.storageBusy
+                        mutationAllowed: settingsView.storageMutationAllowed
+                        showTrackedBytes: true
+                        onInputEdited: function(value) { settingsView.storagePoolInput = value }
+                        onValidateRequested: settingsView.startStorageValidate("POOL_DIR", false)
+                        onApplyRequested: settingsView.beginStorageApply("POOL_DIR")
+                        onResetRequested: settingsView.beginStorageReset("POOL_DIR")
+                    }
+
+                    StoragePathCard {
+                        objectName: "storageCacheRow"
+                        kind: "CACHE_DIR"
+                        kindLabel: qsTr("Cache directory")
+                        info: settingsView.storageConfig.cache ? settingsView.storageConfig.cache : ({})
+                        activePath: settingsView.storageConfig.active_cache_dir || ""
+                        configuredPath: settingsView.storageConfig.configured_cache_dir || ""
+                        input: settingsView.storageCacheInput
+                        busy: settingsView.storageBusy
+                        mutationAllowed: settingsView.storageMutationAllowed
+                        showTrackedBytes: false
+                        onInputEdited: function(value) { settingsView.storageCacheInput = value }
+                        onValidateRequested: settingsView.startStorageValidate("CACHE_DIR", false)
+                        onApplyRequested: settingsView.beginStorageApply("CACHE_DIR")
+                        onResetRequested: settingsView.beginStorageReset("CACHE_DIR")
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceMd
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Data directory (read-only)")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                font.bold: true
+                            }
+                            Label {
+                                objectName: "storageDataPath"
+                                Layout.fillWidth: true
+                                text: settingsView.storageConfig.data && settingsView.storageConfig.data.path
+                                    ? settingsView.storageConfig.data.path : qsTr("(unknown)")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                elide: Text.ElideMiddle
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Manifests directory (read-only)")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                font.bold: true
+                            }
+                            Label {
+                                objectName: "storageManifestsPath"
+                                Layout.fillWidth: true
+                                text: settingsView.storageConfig.manifests && settingsView.storageConfig.manifests.path
+                                    ? settingsView.storageConfig.manifests.path : qsTr("(unknown)")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                elide: Text.ElideMiddle
+                            }
+                        }
+                    }
+
+                    Label {
+                        objectName: "storageDataReadOnlyCopy"
+                        Layout.fillWidth: true
+                        visible: settingsView.storageConfig.data_dir_read_only !== false
+                        text: qsTr("The data directory (database, identity, manifests) can only be changed when starting peerpolisd.")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Repeater {
+                        model: settingsView.storageConfig.warnings ? settingsView.storageConfig.warnings : []
+                        delegate: Label {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: "⚠ " + modelData
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Repeater {
+                        model: settingsView.storageValidateResult && settingsView.storageValidateResult.warnings
+                            ? settingsView.storageValidateResult.warnings : []
+                        delegate: Label {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: "⚠ " + modelData
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Label {
+                        objectName: "storageDetachedLeases"
+                        Layout.fillWidth: true
+                        visible: Number(settingsView.storageConfig.detached_lease_bytes || 0) > 0
+                        text: qsTr("Detached leases: %1 in the previous folder. Existing pool/cache files are not moved; storage GC will not sweep them.")
+                            .arg(settingsView.storageFmtBytes(settingsView.storageConfig.detached_lease_bytes))
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        objectName: "storageStoreInfo"
+                        Layout.fillWidth: true
+                        text: qsTr("Store UUID: %1 • Config: %2")
+                            .arg(settingsView.storageConfig.store_uuid ? settingsView.storageConfig.store_uuid : qsTr("(unknown)"))
+                            .arg(settingsView.storageConfig.config_path ? settingsView.storageConfig.config_path : qsTr("(unknown)"))
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        objectName: "storageBlockedReason"
+                        Layout.fillWidth: true
+                        visible: settingsView.storageBlockedReason.length > 0
+                        text: qsTr("Mutations are blocked: %1").arg(settingsView.storageBlockedReason)
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+        }
+        // qmllint enable unqualified
 
         // AcoustID / Chromaprint Enricher Card (UI Milestone 7)
         Rectangle {
@@ -2627,6 +3234,107 @@ ScrollView {
                     }
                 }
             }
+        }
+    }
+
+    // Mandatory pre-apply confirmation: storage.set only rewrites config.toml and does
+    // not move existing pool/cache files. This must be acknowledged before persisting.
+    // qmllint disable unqualified
+    Dialog {
+        id: storageApplyConfirmDialog
+        objectName: "storageApplyConfirm"
+        title: qsTr("Apply storage path change?")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(settingsView.width - 32, 560)
+        closePolicy: Popup.CloseOnEscape
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+
+            Label {
+                objectName: "storageApplyConfirmText"
+                Layout.fillWidth: true
+                text: qsTr("This changes the configured location only. Existing pool/cache files are not moved. After restart, data in the old folder is reported as detached leases and storage GC will not sweep it.")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+            }
+
+            Repeater {
+                model: settingsView.storagePendingWarnings ? settingsView.storagePendingWarnings : []
+                delegate: Label {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: "⚠ " + modelData
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: settingsView.storagePendingAction === "reset"
+                    ? qsTr("Reset restores the daemon default paths.")
+                    : qsTr("Target: %1").arg(settingsView.storageInputFor(settingsView.storagePendingTarget))
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    id: storageApplyConfirmCancelBtn
+                    text: qsTr("Cancel")
+                    onClicked: settingsView.cancelStorageApply()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: storageApplyConfirmCancelBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                }
+
+                Button {
+                    id: storageApplyConfirmApplyBtn
+                    objectName: "storageApplyConfirmButton"
+                    enabled: settingsView.storageMutationAllowed && !settingsView.storageBusy
+                    text: settingsView.storagePendingAction === "reset" ? qsTr("Reset to default") : qsTr("Apply")
+                    onClicked: settingsView.confirmStorageApply()
+                    background: Rectangle { radius: Theme.radiusPill; color: storageApplyConfirmApplyBtn.enabled ? Theme.accent : Theme.bgElevated; border.color: storageApplyConfirmApplyBtn.enabled ? Theme.accent : Theme.borderSubtle }
+                    contentItem: Label { text: storageApplyConfirmApplyBtn.text; color: storageApplyConfirmApplyBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
+                }
+            }
+        }
+
+        onClosed: {
+            settingsView.storageApplyConfirmVisible = false
+        }
+    }
+    // qmllint enable unqualified
+
+    // Compact toggle used by the UI Milestone 11 prefetch / album-cache controls.
+    component SettingsToggle: CheckBox {
+        id: settingsToggle
+        property string toggleText: ""
+        Layout.fillWidth: true
+        text: toggleText
+        font.pixelSize: Theme.fontSm
+        contentItem: Label {
+            text: settingsToggle.toggleText
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSm
+            leftPadding: settingsToggle.indicator.width + settingsToggle.spacing
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
         }
     }
 }

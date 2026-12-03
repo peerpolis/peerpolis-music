@@ -1,8 +1,12 @@
 #include "audio_backend.h"
 #include "audio_controller.h"
+#include "core_bridge.h"
 
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocale>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
 
 #include <array>
@@ -32,6 +36,34 @@ QVariantMap makeCandidate(const QString& id, const QString& url, const QVariantM
         c.insert(QStringLiteral("replaygain"), rg);
     }
     return c;
+}
+
+QVariantMap makePrefetchUpdate(quint64 token, const QString& warmState, bool ready, const QVariantMap& candidate = QVariantMap()) {
+    QVariantMap m;
+    m.insert(QStringLiteral("request_token"), QVariant::fromValue<qulonglong>(token));
+    m.insert(QStringLiteral("track_key"), QStringLiteral("mbid:test"));
+    m.insert(QStringLiteral("warm_state"), warmState);
+    m.insert(QStringLiteral("ready"), ready);
+    m.insert(QStringLiteral("transfer_id"), QStringLiteral("daemon-transfer-1"));
+    if (!candidate.isEmpty()) {
+        m.insert(QStringLiteral("candidate"), candidate);
+    }
+    return m;
+}
+
+QString prefetchEventJson(const QVariantMap& update) {
+    return QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(update)).toJson(QJsonDocument::Compact));
+}
+
+QString makeOfflineCoreConfig(const QTemporaryDir& tempDir) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("log_level"), QStringLiteral("warn"));
+    obj.insert(QStringLiteral("config_dir"), tempDir.filePath(QStringLiteral("config")));
+    obj.insert(QStringLiteral("cache_dir"), tempDir.filePath(QStringLiteral("cache")));
+    obj.insert(QStringLiteral("data_dir"), tempDir.filePath(QStringLiteral("data")));
+    obj.insert(QStringLiteral("plugins_dir"), tempDir.filePath(QStringLiteral("plugins")));
+    obj.insert(QStringLiteral("offline_mode"), true);
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
 class MockAudioBackend : public AudioBackend {
@@ -153,8 +185,16 @@ private slots:
     void syncedLyricsTrackingAndSeekToLyric();
     void multiTierSourcesFallbackAndStreamTelemetry();
     void seekRelativeClampsAndEmitsSeeked();
-    void gaplessPreloadTriggerAndStaleTokenInvalidation();
-    void gaplessShortTrack80PercentTriggerAndSeamlessCommit();
+    void prefetchTriggerAndStaleTokenInvalidation();
+    void prefetchShortTrackHalfTriggerAndSeamlessCommit();
+    void prefetchTriggersTwentySecondsBeforeEofWithoutGaplessOrCrossfade();
+    void prefetchPartyModeDoesNotTrigger();
+    void prefetchQueueKindsForContextRadioAndManual();
+    void prefetchUpdatedEventAppliesCandidateOnlyForGaplessHandoff();
+    void prefetchReadyEventWithoutGaplessHandoffStaysDataOnly();
+    void prefetchTimeoutReturnsToIdleAndIgnoresLateEvent();
+    void prefetchCancellationSemantics();
+    void coreBridgeCapabilityMapsInitializedForEveryFeature();
     void crossfadeClampingStateTransitionsAndCancellation();
     void eqClampingReplayGainScalingAndLocaleSafeLavfi();
     void scrobbleThresholdSingleFireAndScrubProtection();
@@ -408,7 +448,7 @@ void TestAudioController::seekRelativeClampsAndEmitsSeeked() {
     QCOMPARE(ctrl.positionMs(), 120000LL);
 }
 
-void TestAudioController::gaplessPreloadTriggerAndStaleTokenInvalidation() {
+void TestAudioController::prefetchTriggerAndStaleTokenInvalidation() {
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
@@ -423,12 +463,12 @@ void TestAudioController::gaplessPreloadTriggerAndStaleTokenInvalidation() {
     ctrl.playTrackList(tracks, 0, false);
     ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c1"), QStringLiteral("http://127.0.0.1:17420/stream/g/1")));
 
-    // 16s before EOF (184000ms) must NOT trigger gapless pre-resolve yet.
-    ctrl.setSimulatedPositionMs(184000);
+    // Prefetch lead is now 20s: 179999ms (dur - 20001) must NOT trigger yet.
+    ctrl.setSimulatedPositionMs(179999);
     QCOMPARE(preloadSpy.count(), 0);
 
-    // 15s before EOF (185000ms) MUST trigger pre-resolve for Track Two.
-    ctrl.setSimulatedPositionMs(185000);
+    // 20s before EOF (180000ms) MUST trigger prefetch for Track Two.
+    ctrl.setSimulatedPositionMs(180000);
     QCOMPARE(preloadSpy.count(), 1);
     QCOMPARE(preloadSpy.last().at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Track Two"));
     const quint64 firstToken = preloadSpy.last().at(1).toULongLong();
@@ -460,13 +500,13 @@ void TestAudioController::gaplessPreloadTriggerAndStaleTokenInvalidation() {
     QVERIFY(mock->nextSource.isEmpty());
 }
 
-void TestAudioController::gaplessShortTrack80PercentTriggerAndSeamlessCommit() {
+void TestAudioController::prefetchShortTrackHalfTriggerAndSeamlessCommit() {
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
 
     QVariantList tracks;
-    // Short 10s interlude (< 20s) -> must trigger at 80% (8000ms).
+    // Short 10s interlude (<= 40s) -> must trigger at 50% of duration (5000ms).
     tracks.append(makeTrack(QStringLiteral("s1"), QStringLiteral("Intro Interlude"), QStringLiteral("Band"), 10000));
     tracks.append(makeTrack(QStringLiteral("s2"), QStringLiteral("Main Song"), QStringLiteral("Band"), 240000));
 
@@ -475,10 +515,10 @@ void TestAudioController::gaplessShortTrack80PercentTriggerAndSeamlessCommit() {
     ctrl.playTrackList(tracks, 0, false);
     ctrl.applyResolvedStream(makeCandidate(QStringLiteral("cs1"), QStringLiteral("http://127.0.0.1:17420/stream/s/1")));
 
-    ctrl.setSimulatedPositionMs(7900);
+    ctrl.setSimulatedPositionMs(4999);
     QCOMPARE(preloadSpy.count(), 0);
 
-    ctrl.setSimulatedPositionMs(8000);
+    ctrl.setSimulatedPositionMs(5000);
     QCOMPARE(preloadSpy.count(), 1);
     const quint64 token = preloadSpy.last().at(1).toULongLong();
 
@@ -501,6 +541,312 @@ void TestAudioController::gaplessShortTrack80PercentTriggerAndSeamlessCommit() {
     QVERIFY(ctrl.replayGainApplied());
     QVERIFY(std::abs(ctrl.activeReplayGainDb() - (-5.5)) < 1e-3);
     QVERIFY(std::abs(mock->lastReplayGainDb - (-5.5)) < 1e-3);
+}
+
+void TestAudioController::prefetchTriggersTwentySecondsBeforeEofWithoutGaplessOrCrossfade() {
+    // Emulates the Qt Multimedia backend shape: no gapless handoff, no crossfade support.
+    auto mockOwner = std::make_unique<MockAudioBackend>(false, false, false);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("p1"), QStringLiteral("Prefetch One"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("p2"), QStringLiteral("Prefetch Two"), QStringLiteral("Artist"), 200000));
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("pc1"), QStringLiteral("http://127.0.0.1:17420/stream/p/1")));
+    QVERIFY(!ctrl.supportsGapless());
+    QCOMPARE(ctrl.gaplessEnabled(), true);
+    QCOMPARE(ctrl.crossfadeSec(), 0.0);
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+    QSignalSpy prefetchSpy(&ctrl, &AudioController::prefetchChanged);
+
+    ctrl.setSimulatedPositionMs(179999);
+    QCOMPARE(preloadSpy.count(), 0);
+    QVERIFY(!ctrl.prefetchActive());
+
+    ctrl.setSimulatedPositionMs(180000);
+    QCOMPARE(preloadSpy.count(), 1);
+    QVERIFY(ctrl.prefetchActive());
+    QCOMPARE(ctrl.prefetchTrackTitle(), QStringLiteral("Prefetch Two"));
+    QVERIFY(prefetchSpy.count() >= 1);
+
+    const quint64 token = preloadSpy.last().at(1).toULongLong();
+    QVERIFY(token > 0);
+    QCOMPARE(preloadSpy.last().at(0).toMap().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("p2"));
+
+    const QVariantMap req = ctrl.lastPrefetchRequest();
+    QCOMPARE(req.value(QStringLiteral("request_token")).toULongLong(), token);
+    QCOMPARE(req.value(QStringLiteral("track")).toMap().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("p1"));
+    QCOMPARE(req.value(QStringLiteral("next_track")).toMap().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("p2"));
+    QCOMPARE(req.value(QStringLiteral("queue_kind")).toString(), QStringLiteral("context"));
+    QCOMPARE(req.value(QStringLiteral("position_ms")).toLongLong(), 180000LL);
+    QCOMPARE(req.value(QStringLiteral("duration_ms")).toLongLong(), 200000LL);
+    QCOMPARE(req.value(QStringLiteral("gapless_handoff")).toBool(), false);
+    QCOMPARE(mock->setNextSourceCalls, 0);
+
+    // One in-flight prefetch only; further position ticks must not re-trigger.
+    ctrl.setSimulatedPositionMs(181000);
+    QCOMPARE(preloadSpy.count(), 1);
+}
+
+void TestAudioController::prefetchPartyModeDoesNotTrigger() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    AudioController ctrl(std::move(mockOwner));
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("party-p1"), QStringLiteral("Party One"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("party-p2"), QStringLiteral("Party Two"), QStringLiteral("Artist"), 200000));
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("party-c1"), QStringLiteral("http://127.0.0.1:17420/stream/party/1")));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+    ctrl.setPartyMode(true, false);
+    ctrl.setSimulatedPositionMs(180000);
+    ctrl.setSimulatedPositionMs(190000);
+
+    QCOMPARE(preloadSpy.count(), 0);
+    QVERIFY(!ctrl.prefetchActive());
+    QVERIFY(ctrl.lastPrefetchRequest().isEmpty());
+}
+
+void TestAudioController::prefetchQueueKindsForContextRadioAndManual() {
+    const auto makeAlbum = []() {
+        QVariantList tracks;
+        tracks.append(makeTrack(QStringLiteral("k1"), QStringLiteral("Kind One"), QStringLiteral("Artist"), 200000));
+        tracks.append(makeTrack(QStringLiteral("k2"), QStringLiteral("Kind Two"), QStringLiteral("Artist"), 200000));
+        tracks.append(makeTrack(QStringLiteral("k3"), QStringLiteral("Kind Three"), QStringLiteral("Artist"), 200000));
+        return tracks;
+    };
+    const QVariantMap candidate = makeCandidate(QStringLiteral("kind-c1"), QStringLiteral("http://127.0.0.1:17420/stream/kind/1"));
+
+    // Context queue (playTrackList) -> "context".
+    {
+        AudioController ctrl(std::make_unique<MockAudioBackend>());
+        ctrl.playTrackList(makeAlbum(), 0, false);
+        ctrl.applyResolvedStream(candidate);
+        ctrl.setSimulatedPositionMs(180000);
+        QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("queue_kind")).toString(), QStringLiteral("context"));
+        QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("next_track")).toMap().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("k2"));
+    }
+
+    // Auto-Radio queue (startRadioQueue) -> "radio".
+    {
+        AudioController ctrl(std::make_unique<MockAudioBackend>());
+        QVariantMap seed;
+        seed.insert(QStringLiteral("seed_type"), QStringLiteral("artist"));
+        seed.insert(QStringLiteral("artist_mbid"), QStringLiteral("kind-seed"));
+        ctrl.startRadioQueue(seed, QStringLiteral("Kind Radio"), makeAlbum(), QStringLiteral("kind-session"));
+        ctrl.applyResolvedStream(candidate);
+        ctrl.setSimulatedPositionMs(180000);
+        QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("queue_kind")).toString(), QStringLiteral("radio"));
+    }
+
+    // Manual queue entry wins over the context kind -> "manual".
+    {
+        AudioController ctrl(std::make_unique<MockAudioBackend>());
+        ctrl.playTrackList(makeAlbum(), 0, false);
+        ctrl.applyResolvedStream(candidate);
+        ctrl.addToQueue(makeTrack(QStringLiteral("manual-q"), QStringLiteral("Manual Queued"), QStringLiteral("Artist"), 150000));
+        ctrl.setSimulatedPositionMs(180000);
+        QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("queue_kind")).toString(), QStringLiteral("manual"));
+        QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("next_track")).toMap().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("manual-q"));
+    }
+}
+
+void TestAudioController::prefetchUpdatedEventAppliesCandidateOnlyForGaplessHandoff() {
+    CoreBridge bridge;
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("h1"), QStringLiteral("Handoff One"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("h2"), QStringLiteral("Handoff Two"), QStringLiteral("Artist"), 200000));
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("handoff-c1"), QStringLiteral("http://127.0.0.1:17420/stream/h/1")));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+    ctrl.setSimulatedPositionMs(180000);
+    QCOMPARE(preloadSpy.count(), 1);
+    const quint64 token = preloadSpy.last().at(1).toULongLong();
+    QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("gapless_handoff")).toBool(), true);
+
+    const QVariantMap candidate = makeCandidate(QStringLiteral("handoff-c2"), QStringLiteral("http://127.0.0.1:17420/stream/h/2"));
+
+    // A stale-token event must never touch setNextSource.
+    bridge.prefetchUpdated(prefetchEventJson(makePrefetchUpdate(token + 7, QStringLiteral("ready"), true, candidate)));
+    QVERIFY(mock->nextSource.isEmpty());
+    QCOMPARE(mock->setNextSourceCalls, 0);
+    QVERIFY(!ctrl.prefetchReady());
+
+    // The matching token + ready + candidate commits through the gapless handoff.
+    bridge.prefetchUpdated(prefetchEventJson(makePrefetchUpdate(token, QStringLiteral("ready"), true, candidate)));
+    QCOMPARE(mock->nextSource, QUrl(QStringLiteral("http://127.0.0.1:17420/stream/h/2")));
+    QCOMPARE(mock->setNextSourceCalls, 1);
+    QVERIFY(ctrl.prefetchReady());
+
+    // A duplicate (already-committed) ready event is ignored by the state check.
+    bridge.prefetchUpdated(prefetchEventJson(makePrefetchUpdate(token, QStringLiteral("ready"), true, candidate)));
+    QCOMPARE(mock->setNextSourceCalls, 1);
+}
+
+void TestAudioController::prefetchReadyEventWithoutGaplessHandoffStaysDataOnly() {
+    CoreBridge bridge;
+    auto mockOwner = std::make_unique<MockAudioBackend>(false, false, false);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("d1"), QStringLiteral("Data One"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("d2"), QStringLiteral("Data Two"), QStringLiteral("Artist"), 200000));
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("data-c1"), QStringLiteral("http://127.0.0.1:17420/stream/d/1")));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+    ctrl.setSimulatedPositionMs(180000);
+    const quint64 token = preloadSpy.last().at(1).toULongLong();
+    QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("gapless_handoff")).toBool(), false);
+
+    const QVariantMap candidate = makeCandidate(QStringLiteral("data-c2"), QStringLiteral("http://127.0.0.1:17420/stream/d/2"));
+    bridge.prefetchUpdated(prefetchEventJson(makePrefetchUpdate(token, QStringLiteral("ready"), true, candidate)));
+
+    // No gapless handoff: readiness is data-only, playback still resolves normally later.
+    QVERIFY(mock->nextSource.isEmpty());
+    QCOMPARE(mock->setNextSourceCalls, 0);
+    QVERIFY(ctrl.prefetchActive());
+    QVERIFY(ctrl.prefetchReady());
+    QCOMPARE(ctrl.prefetchTrackTitle(), QStringLiteral("Data Two"));
+}
+
+void TestAudioController::prefetchTimeoutReturnsToIdleAndIgnoresLateEvent() {
+    CoreBridge bridge;
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+    ctrl.setPrefetchTimeoutIntervalMsForTest(40);
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("to1"), QStringLiteral("Timeout One"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("to2"), QStringLiteral("Timeout Two"), QStringLiteral("Artist"), 200000));
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("timeout-c1"), QStringLiteral("http://127.0.0.1:17420/stream/t/1")));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+    ctrl.setSimulatedPositionMs(180000);
+    QCOMPARE(preloadSpy.count(), 1);
+    const quint64 token = preloadSpy.last().at(1).toULongLong();
+    QVERIFY(ctrl.prefetchActive());
+
+    // No prefetch.updated within the (shortened) watchdog window -> Idle.
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl.prefetchActive(), 2000);
+    QVERIFY(ctrl.currentPreloadToken() != token);
+    QVERIFY(!ctrl.prefetchReady());
+
+    // A late event carrying the expired token must be ignored.
+    const QVariantMap candidate = makeCandidate(QStringLiteral("timeout-c2"), QStringLiteral("http://127.0.0.1:17420/stream/t/2"));
+    bridge.prefetchUpdated(prefetchEventJson(makePrefetchUpdate(token, QStringLiteral("ready"), true, candidate)));
+    QVERIFY(mock->nextSource.isEmpty());
+    QCOMPARE(mock->setNextSourceCalls, 0);
+    QVERIFY(!ctrl.prefetchReady());
+    QVERIFY(!ctrl.prefetchActive());
+}
+
+void TestAudioController::prefetchCancellationSemantics() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY(bridge.start(makeOfflineCoreConfig(tempDir)));
+
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+
+    QSignalSpy callSpy(&bridge, &CoreBridge::callFinished);
+    const auto callCount = [&callSpy](const QString& method) {
+        int count = 0;
+        for (const QList<QVariant>& args : callSpy) {
+            if (args.at(1).toString() == method) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("c1"), QStringLiteral("Cancel One"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("c2"), QStringLiteral("Cancel Two"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("c3"), QStringLiteral("Cancel Three"), QStringLiteral("Artist"), 200000));
+    tracks.append(makeTrack(QStringLiteral("c4"), QStringLiteral("Cancel Four"), QStringLiteral("Artist"), 200000));
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("cancel-c1"), QStringLiteral("http://127.0.0.1:17420/stream/c/1")));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+    ctrl.setSimulatedPositionMs(180000);
+    QCOMPARE(preloadSpy.count(), 1);
+    QVERIFY(ctrl.prefetchActive());
+
+    // 1. The prefetched track itself becomes current -> its warm entry must survive (no cancel).
+    ctrl.next();
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("c2"));
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("cancel-c2"), QStringLiteral("http://127.0.0.1:17420/stream/c/2")));
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("stream.prefetch")) == 1, 3000);
+    QCOMPARE(callCount(QStringLiteral("stream.prefetch.cancel")), 0);
+
+    // 2. Skipping away from the prefetched track cancels exactly once.
+    ctrl.setRepeatMode(QStringLiteral("one"));
+    ctrl.setSimulatedPositionMs(180000);
+    QCOMPARE(preloadSpy.count(), 2);
+    ctrl.next();
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("c3"));
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("stream.prefetch.cancel")) == 1, 3000);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("cancel-c3"), QStringLiteral("http://127.0.0.1:17420/stream/c/3")));
+
+    // 3. Seeking cancels the in-flight prefetch exactly once.
+    ctrl.setRepeatMode(QStringLiteral("off"));
+    ctrl.setSimulatedPositionMs(180000);
+    QCOMPARE(preloadSpy.count(), 3);
+    ctrl.seekRelativeMs(-1000);
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("stream.prefetch.cancel")) == 2, 3000);
+
+    // 4. Clearing the manual queue cancels the in-flight manual prefetch exactly once.
+    ctrl.addToQueue(makeTrack(QStringLiteral("manual-poison"), QStringLiteral("Manual Poison"), QStringLiteral("Artist"), 200000));
+    ctrl.setSimulatedPositionMs(180001);
+    QCOMPARE(preloadSpy.count(), 4);
+    QCOMPARE(ctrl.lastPrefetchRequest().value(QStringLiteral("queue_kind")).toString(), QStringLiteral("manual"));
+    ctrl.clearManualQueue();
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("stream.prefetch.cancel")) == 3, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("stream.prefetch")) == 4, 3000);
+
+    bridge.stop();
+    Q_UNUSED(mock);
+}
+
+void TestAudioController::coreBridgeCapabilityMapsInitializedForEveryFeature() {
+    // QML binds these maps before the first daemon.status arrives: every feature must exist so a
+    // capability notice never reads an undefined property.
+    CoreBridge bridge;
+    const QVariantMap caps = bridge.daemonCapabilities();
+    QCOMPARE(caps.value(QStringLiteral("probed")).toBool(), false);
+    QCOMPARE(caps.value(QStringLiteral("daemon_version")).toString(), QString());
+    const QStringList features{
+        QStringLiteral("external_streams"),
+        QStringLiteral("transfers"),
+        QStringLiteral("debrid"),
+        QStringLiteral("global_shares"),
+        QStringLiteral("storage_config"),
+    };
+    for (const QString& feature : features) {
+        const QVariantMap entry = caps.value(feature).toMap();
+        QVERIFY2(!entry.isEmpty(), qPrintable(feature));
+        QCOMPARE(entry.value(QStringLiteral("supported")).toBool(), false);
+        QCOMPARE(entry.value(QStringLiteral("message")).toString(), QString());
+        QCOMPARE(bridge.daemonCapabilityMessages().value(feature).toString(), QString());
+    }
 }
 
 void TestAudioController::crossfadeClampingStateTransitionsAndCancellation() {

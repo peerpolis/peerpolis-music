@@ -67,6 +67,10 @@ type PlaybackSettings struct {
 	ReplayGainPreventClipping bool    `json:"replaygain_prevent_clipping"` // default true
 	EQEnabled                 bool    `json:"eq_enabled"`                  // default false
 	EQActivePresetID          string  `json:"eq_active_preset_id"`         // default "flat"
+	PrefetchEnabled           bool    `json:"prefetch_enabled"`            // default true
+	PrefetchTier4             bool    `json:"prefetch_tier4"`              // default true
+	AlbumAutoCache            bool    `json:"album_auto_cache"`            // default false
+	PreferDebridOverSwarm     bool    `json:"prefer_debrid_over_swarm"`    // default true
 }
 
 // NetworkSettings configures Wi-Fi vs. metered quality profiles, sync/seeding constraints,
@@ -78,6 +82,31 @@ type NetworkSettings struct {
 	WiFiOnlyProactiveSeeding bool   `json:"wifi_only_proactive_seeding"` // default true
 	ChargingOnlySync         bool   `json:"charging_only_sync"`          // default false
 	OfflineModeForced        bool   `json:"offline_mode_forced"`         // default false
+	WiFiOnlyAlbumCache       bool   `json:"wifi_only_album_cache"`       // default true
+	PrefetchOnMetered        bool   `json:"prefetch_on_metered"`         // default false
+}
+
+// DebridProviderSettings configures one neutral Debrid provider account.
+// Token is a secret: it is never logged, never returned to QML, and only used in
+// Authorization headers to the provider's configured base URL.
+type DebridProviderSettings struct {
+	ID             string `json:"id"`
+	Kind           string `json:"kind"` // realdebrid, torbox, alldebrid, generic
+	Name           string `json:"name"`
+	BaseURL        string `json:"base_url,omitempty"`
+	Token          string `json:"token,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	PriorityOrder  int    `json:"priority_order"`
+	AccountLabel   string `json:"account_label,omitempty"`
+	LastTestAtUnix int64  `json:"last_test_at_unix,omitempty"`
+	LastTestOK     bool   `json:"last_test_ok,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+}
+
+// DebridSettings configures the Debrid provider registry.
+type DebridSettings struct {
+	Enabled   bool                     `json:"enabled"`
+	Providers []DebridProviderSettings `json:"providers"`
 }
 
 // AcoustIDSettings configures optional Chromaprint/AcoustID audio fingerprinting.
@@ -111,6 +140,7 @@ type Settings struct {
 	AcoustID AcoustIDSettings `json:"acoustid"`
 	Scrobble ScrobbleSettings `json:"scrobble"`
 	Debug    DebugSettings    `json:"debug"`
+	Debrid   DebridSettings   `json:"debrid"`
 }
 
 // RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
@@ -129,7 +159,29 @@ func (s Settings) RedactedForLog() Settings {
 	s.Scrobble.LastFMAPIKey = redact(s.Scrobble.LastFMAPIKey)
 	s.Scrobble.LastFMAPISecret = redact(s.Scrobble.LastFMAPISecret)
 	s.Scrobble.LastFMSessionKey = redact(s.Scrobble.LastFMSessionKey)
+	for i := range s.Debrid.Providers {
+		s.Debrid.Providers[i].Token = redact(s.Debrid.Providers[i].Token)
+	}
 	return s
+}
+
+// ProviderKinds is the closed set of Debrid adapter kinds.
+var ProviderKinds = []string{"realdebrid", "torbox", "alldebrid", "generic"}
+
+// NormalizeProviderKind maps a user/provider string to a supported kind.
+func NormalizeProviderKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "realdebrid", "real-debrid", "rd":
+		return "realdebrid"
+	case "torbox", "tor-box", "tb":
+		return "torbox"
+	case "alldebrid", "all-debrid", "ad":
+		return "alldebrid"
+	case "generic", "compatible":
+		return "generic"
+	default:
+		return ""
+	}
 }
 
 // DefaultSettings returns the out-of-the-box PeerPolis Music configuration.
@@ -163,6 +215,10 @@ func DefaultSettings() Settings {
 			ReplayGainPreventClipping: true,
 			EQEnabled:                 false,
 			EQActivePresetID:          "flat",
+			PrefetchEnabled:           true,
+			PrefetchTier4:             true,
+			AlbumAutoCache:            false,
+			PreferDebridOverSwarm:     true,
 		},
 		Network: NetworkSettings{
 			WiFiQualityProfile:       "lossless",
@@ -171,6 +227,8 @@ func DefaultSettings() Settings {
 			WiFiOnlyProactiveSeeding: true,
 			ChargingOnlySync:         false,
 			OfflineModeForced:        false,
+			WiFiOnlyAlbumCache:       true,
+			PrefetchOnMetered:        false,
 		},
 		AcoustID: AcoustIDSettings{
 			APIKey:     "",
@@ -186,6 +244,10 @@ func DefaultSettings() Settings {
 		},
 		Debug: DebugSettings{
 			Enabled: false,
+		},
+		Debrid: DebridSettings{
+			Enabled:   true,
+			Providers: []DebridProviderSettings{},
 		},
 	}
 }
@@ -268,6 +330,37 @@ func normalizeSettings(s Settings) Settings {
 	s.Scrobble.LastFMAPIKey = strings.TrimSpace(s.Scrobble.LastFMAPIKey)
 	s.Scrobble.LastFMAPISecret = strings.TrimSpace(s.Scrobble.LastFMAPISecret)
 	s.Scrobble.LastFMSessionKey = strings.TrimSpace(s.Scrobble.LastFMSessionKey)
+
+	if s.Debrid.Providers == nil {
+		s.Debrid.Providers = []DebridProviderSettings{}
+	}
+	seen := make(map[string]struct{}, len(s.Debrid.Providers))
+	providers := make([]DebridProviderSettings, 0, len(s.Debrid.Providers))
+	for i := range s.Debrid.Providers {
+		p := s.Debrid.Providers[i]
+		p.ID = strings.TrimSpace(p.ID)
+		p.Name = strings.TrimSpace(p.Name)
+		p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+		p.Token = strings.TrimSpace(p.Token)
+		p.AccountLabel = strings.TrimSpace(p.AccountLabel)
+		p.LastError = strings.TrimSpace(p.LastError)
+		p.Kind = NormalizeProviderKind(p.Kind)
+		if p.ID == "" || p.Kind == "" {
+			continue
+		}
+		if _, dup := seen[p.ID]; dup {
+			continue
+		}
+		seen[p.ID] = struct{}{}
+		if p.PriorityOrder <= 0 {
+			p.PriorityOrder = 100 + i*10
+		}
+		if p.Name == "" {
+			p.Name = p.Kind
+		}
+		providers = append(providers, p)
+	}
+	s.Debrid.Providers = providers
 	return s
 }
 
@@ -294,6 +387,8 @@ func NewSettingsStore(path string) (*SettingsStore, error) {
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return nil, fmt.Errorf("parse settings %q: %w", path, err)
 		}
+		// Harden a legacy world-readable settings file; Update only chmods the new temp file.
+		_ = os.Chmod(path, 0o600)
 	}
 
 	return &SettingsStore{
@@ -316,41 +411,117 @@ func (st *SettingsStore) Update(next Settings) (Settings, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	if err := st.writeLocked(normalized); err != nil {
+		return Settings{}, err
+	}
+	st.current = normalized
+	return normalized, nil
+}
+
+// Mutate applies fn to a copy of the current settings and persists it under the store lock.
+// This is the only safe read-modify-write path when several features edit settings concurrently.
+func (st *SettingsStore) Mutate(fn func(*Settings) error) (Settings, error) {
+	if fn == nil {
+		return Settings{}, errors.New("settings mutation must not be nil")
+	}
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	next := st.current
+	if err := fn(&next); err != nil {
+		return Settings{}, err
+	}
+	normalized := normalizeSettings(next)
+	if err := st.writeLocked(normalized); err != nil {
+		return Settings{}, err
+	}
+	st.current = normalized
+	return normalized, nil
+}
+
+// writeLocked persists normalized settings atomically. Caller must hold st.mu.
+func (st *SettingsStore) writeLocked(normalized Settings) error {
+
 	if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
-		return Settings{}, fmt.Errorf("create settings dir: %w", err)
+		return fmt.Errorf("create settings dir: %w", err)
 	}
 
 	encoded, err := json.MarshalIndent(normalized, "", "  ")
 	if err != nil {
-		return Settings{}, fmt.Errorf("marshal settings: %w", err)
+		return fmt.Errorf("marshal settings: %w", err)
 	}
 	encoded = append(encoded, '\n')
 
 	tmpFile, err := os.CreateTemp(filepath.Dir(st.path), "settings-*.tmp")
 	if err != nil {
-		return Settings{}, fmt.Errorf("create temp settings file: %w", err)
+		return fmt.Errorf("create temp settings file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
 
 	if _, err := tmpFile.Write(encoded); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
-		return Settings{}, fmt.Errorf("write temp settings file: %w", err)
+		return fmt.Errorf("write temp settings file: %w", err)
 	}
 	if err := tmpFile.Chmod(0o600); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
-		return Settings{}, fmt.Errorf("chmod temp settings file: %w", err)
+		return fmt.Errorf("chmod temp settings file: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return Settings{}, fmt.Errorf("close temp settings file: %w", err)
+		return fmt.Errorf("close temp settings file: %w", err)
 	}
 	if err := os.Rename(tmpPath, st.path); err != nil {
 		_ = os.Remove(tmpPath)
-		return Settings{}, fmt.Errorf("rename settings file: %w", err)
+		return fmt.Errorf("rename settings file: %w", err)
 	}
+	return nil
+}
 
-	st.current = normalized
-	return normalized, nil
+// SettingsBridgePayload projects Settings into the JSON shape delivered to QML/Debug Mode.
+// Debrid tokens are replaced with token_set/token_hint; the raw token never crosses the ABI.
+func SettingsBridgePayload(s Settings) map[string]any {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{}
+	}
+	debrid, _ := out["debrid"].(map[string]any)
+	if debrid == nil {
+		return out
+	}
+	providers, _ := debrid["providers"].([]any)
+	projected := make([]any, 0, len(providers))
+	for _, item := range providers {
+		p, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		token, _ := p["token"].(string)
+		delete(p, "token")
+		p["token_set"] = strings.TrimSpace(token) != ""
+		if len(token) >= 8 {
+			p["token_hint"] = token[len(token)-4:]
+		} else {
+			p["token_hint"] = ""
+		}
+		projected = append(projected, p)
+	}
+	debrid["providers"] = projected
+	out["debrid"] = debrid
+	return out
+}
+
+// TokenHint returns the display hint for a stored token (” when too short).
+func TokenHint(token string) string {
+	token = strings.TrimSpace(token)
+	if len(token) < 8 {
+		return ""
+	}
+	return token[len(token)-4:]
 }
