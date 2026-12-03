@@ -422,3 +422,69 @@ Two versioned Git hooks keep the client contract-correct and testable; install t
   * **Consistent Tooltips / Hints Across All Controls:**
     - Add accessible, concise `ToolTip` hints (with keyboard shortcut labels where applicable) to all icon buttons, transport controls, `VisibilityBadge` pills (`ISOLATED`, `HYBRID_RECIPROCAL`, `PUBLIC_OPEN`), EQ/Sources/Lyrics/Queue/Transfers buttons, Offline buttons, and Settings controls.
   * **Verification:** Go tests for album multi-track offline download progress events and transfer telemetry (`CGO_ENABLED=0` + `-race`); C++ tests for buffering telemetry properties; offscreen QML tests (`QT_QPA_PLATFORM=offscreen`) verifying active-track highlighting, context menu instantiation, tooltip bindings, and `AlbumView` offline download progress states with zero QML errors.
+
+### UI Milestone 13: Surface Completion — Context Menus, Hints & Downloads Directory
+* **Goal:** Complete the interaction surfaces partially delivered in UI Milestones 11 and 12: context menus on every list surface, full tooltip and help coverage, per-option settings help, and a user-configurable client-side offline downloads directory.
+* **Packages:** `go/internal/config/`, `go/internal/library/`, `go/internal/app/` (`router.go`, offline directory commands), `ui/qml/components/` (`ContextMenuHelper.qml`, `HoverToolTip.qml`), `ui/qml/views/`.
+* **Deliverables:**
+  * **Context Menu Coverage (`ContextMenuHelper.qml`):**
+    - Extend the menu system beyond `TrackRow.qml` to:
+      * `AlbumView.qml` / `ArtistView.qml`: Play All, Play Next, Add All to Queue, Download Album Offline, Start Radio, Copy Title, Copy MBID.
+      * `QueuePanel.qml`: Play Now, Move to Top, Remove from Queue, Download Offline, Copy Track Info.
+      * `SourcesPanel.qml`: Play This Source, Download Offline from This Source, Copy Magnet / InfoHash, Copy Stream URL, Copy Source Details.
+      * `SearchView.qml`: menus on track, album, and artist result cards.
+    - Unavailable actions render disabled with a visible reason; every clipboard action routes through `CoreBridge.copyToClipboard` with payloads constructed in Go and passed through the existing redaction path, so tracker credentials, signed URLs, and Debrid tokens are never copied.
+  * **Tooltip & Hint Coverage:** migrate remaining ad-hoc `ToolTip` usages to `HoverToolTip.qml` and cover `Sidebar.qml`, `TopBar.qml`, `PlayerBar.qml`, `QueuePanel.qml`, `SourcesPanel.qml`, `SettingsView.qml`, `AlbumView.qml`, `SearchView.qml`, `VisibilityBadge.qml`, and all transport, EQ, offline, and party controls, including keyboard-shortcut labels where a shortcut exists. Hints are hover-only; no tooltip interception on touch targets.
+  * **Per-Option Settings Help:** every control in `SettingsView.qml` (daemon, identity, bandwidth, playback, network, Debrid, trackers, storage, offline, diagnostics) receives a concise description and, where relevant, a consequence note (e.g., album caching is not an offline download; relocating daemon storage requires a restart).
+  * **Local Offline Downloads Directory:** new client-owned setting `offline_dir` with absolute-path validation, writability probe, automatic creation with safe permissions, free-space display, and "reset to default". Existing offline pins keep their recorded absolute paths and new pins use the new root. This setting is independent from the daemon's `pool_dir`/`cache_dir`, which remain managed exclusively through `storage.get`/`storage.set`.
+* **Dependency:** Builds on UI M11 (`storage.*` commands) and UI M12 (`ContextMenuHelper`, `HoverToolTip`, `offline.progress`). No core RPC changes.
+* **Verification:** Hermetic Go tests for copy-payload construction and redaction plus offline-directory validation (`CGO_ENABLED=0` + `-race`); offscreen QML tests (`QT_QPA_PLATFORM=offscreen`) for every new menu, tooltip binding, settings help text presence, and offline directory error states, with zero QML errors.
+
+### UI Milestone 14: Tracker Sources & Management
+* **Goal:** Let users add trackers manually, learn trackers observed in torrents and magnets into a managed list, and apply them to external public stream resolution without compromising privacy, neutrality, or group isolation.
+* **Dependency:** Uses the Settings patterns and help text introduced in UI M13. No core changes: `peerpolisd` already accepts per-call `trackers[]` on `InspectExternalTorrent`, `OpenExternalPublicStream`, and `OpenDebridPublicStream`.
+* **Packages:** `go/internal/library/migrations/008_trackers.sql`, `go/internal/library/trackers.go`, `go/internal/resolvers/` (`torrent_download.go`, `resolver.go`, `debrid.go`), `go/internal/app/` (`router.go`, tracker commands), `go/internal/config/settings.go`, `ui/qml/views/SettingsView.qml`, `ui/qml/components/`.
+* **Deliverables:**
+  * **Persistent Tracker Store:** canonical URL normalization (lowercase scheme/host, default ports and trailing slashes removed, dedupe by SHA-256), origin tracking (`manual`, `magnet`, `metainfo`, `import`), `private` classification, `enabled` flag, `seen_count`, and `first_seen_at`/`last_seen_at`.
+  * **Observation Pipeline:** reuse the existing extraction paths (`collectTrackers`, `announce`/`announce-list` parsing in `torrent_download.go`) so every magnet and `.torrent` resolved for `TrackMatcher` feeds the store; repeated sightings increment counters instead of creating duplicates.
+  * **Private-Tracker Rule:** trackers containing credentials, passkeys, or userinfo are stored but never added to the shared list and never injected into other torrents; they remain bound to their originating infohash. Full tracker URLs are never logged (reuse `redactURLForLog`) and are never exposed by copy actions.
+  * **Injection Seam:** `StreamResolver.SetTrackerProvider(...)` merges candidate trackers first and enabled managed trackers second, deduplicated with a per-request cap, and applies only to external public streams (`InspectExternalTorrent`, `OpenExternalPublicStream`, `OpenDebridPublicStream`). Group and `ISOLATED` swarms never receive managed trackers.
+  * **Settings Section "Trackers":** manual add with validation, per-tracker enable/disable/remove, origin and observation count, a **"Find trackers automatically"** button that mines only locally observed data and presents a summary with one-click enable for open trackers, an optional explicit import from a user-supplied URL (never bundled, never crawled), and an opt-in setting to auto-enable discovered open trackers (default `false`).
+  * **Neutrality:** no hardcoded or preinstalled tracker domains, no automatic scraping, and no default third-party tracker list in source code or defaults.
+* **Verification:** Hermetic Go tests for normalization, validation, dedupe, private-tracker classification, observation from magnet and metainfo fixtures, injection ordering/cap/exclusions (zero injection into group or `ISOLATED` streams), and redaction; offscreen QML tests for add/toggle/remove/scan flows and empty states (`CGO_ENABLED=0` + `-race`).
+
+### UI Milestone 15: Instant Navigation & Predictive Album Warmup
+* **Goal:** Eliminate stale-screen artifacts when navigating between artists and albums, and warm album sources on display so playback starts faster without abusing external providers.
+* **Packages:** `go/internal/app/` (`router.go`, `warmup.go`), `go/internal/library/` (`warmup_cache.go`, migration `009_album_warmup.sql`), `go/internal/resolvers/`, `ui/qml/views/` (`ArtistView.qml`, `AlbumView.qml`, `SearchView.qml`), `ui/qml/Main.qml`.
+* **Deliverables:**
+  * **Immediate Screen Reset:** on artist or album navigation, clear the previous title, artwork, biography, discography, and tracklist immediately; render skeleton/placeholder states; populate the header from navigation context already known (name, title, MBID) before `catalog.artist`/`catalog.album` resolves; discard responses whose `requestId` is stale.
+  * **Predictive Album Warmup:** an `album.warmup` command invoked when an album view is displayed, resolving Tier 1–3 candidates and, subject to policy, Tier 4 candidates under a strict budget; results are cached with a per-album TTL, deduplicated, bounded by a minimum interval between scans, cancelled immediately when leaving the view, and respectful of `NetworkPolicy`, disabled providers, and `ExternalFallbackMode = ask`.
+  * **Anti-Abuse Controls:** per-minute provider budget, exponential backoff on HTTP 429/503, skipping albums whose tracks are already local, and a user setting to disable display-time warmup entirely.
+  * **Warmup Telemetry:** expose warmup state (`idle`, `warming`, `ready`, `failed`) so the album view and sources panel can indicate readiness before Play.
+* **Dependency:** Benefits from UI M14 tracker injection; independent of core RPC changes.
+* **Verification:** Hermetic Go tests for budget, TTL, dedupe, cancellation, policy handling, cache persistence, and stale-response rejection; offscreen QML tests asserting that no previous-artist metadata is visible during loading and that skeletons render; documented before/after time-to-first-byte measurement for a warmed album (`CGO_ENABLED=0` + `-race`, offscreen `ctest`).
+
+### UI Milestone 16: Keyboard-first Experience
+* **Goal:** Make every primary task operable without a mouse, with a predictable focus model and discoverable shortcuts.
+* **Packages:** `ui/qml/Main.qml`, `ui/qml/components/KeyboardShortcutsDialog.qml`, `ui/qml/components/HoverToolTip.qml`, `ui/qml/components/TrackRow.qml`, `ui/qml/views/*.qml`, `ui/cpp/audio_controller.h/.cpp` (only if focus-aware playback properties are required).
+* **Deliverables:**
+  * **Focus Model & `Escape` Hierarchy:** close popover, then dialog, then clear search focus, then exit list keyboard mode, with no conflict against text fields.
+  * **`Enter` Activation:** activate the focused item (search result, album, queue row, source).
+  * **Action Shortcuts:** download the displayed album and the focused track (context-sensitive, disabled while typing), plus shortcuts for queue, lyrics, EQ, sources, settings, and party actions where missing.
+  * **Discoverability:** updated `KeyboardShortcutsDialog.qml` grouped by Playback, Audio, Navigation, and Library & Downloads, with shortcut labels added to the corresponding tooltips.
+  * **Accessibility:** shortcuts never fire while a text input has focus, and focus rings remain visible at both desktop and Android densities.
+* **Dependency:** Extends the existing shortcut set (`Space`, `Ctrl`/`Shift` arrows, `M`, `Ctrl+K`, `/`, `Ctrl+L`, `Ctrl+Q`, `Alt+Left/Right`, `Escape`, `?`).
+* **Verification:** Offscreen Qt tests using `QTest::keyClick` covering each shortcut, the `Escape` hierarchy, focus traversal, and the "no firing while typing" rule, plus a rendering test for the updated dialog with zero QML errors (`CGO_ENABLED=0`, `-race`, offscreen `ctest`).
+
+### UI Milestone 17: Versioning & Release Hygiene
+* **Goal:** Make program versions reflect milestones with a single source of truth per repository and guard against version drift.
+* **Packages:** `go/internal/app/router.go` (`AppVersion`), `CMakeLists.txt` (`project(... VERSION ...)`), packaging metadata (`packaging/linux/*.metainfo.xml`, desktop entries), `scripts/`, `Makefile`.
+* **Deliverables:**
+  * **Versioning Policy:** core `0.<minor>.<patch>` increments the minor per core milestone; client `0.<minor>.<patch>` increments the minor per UI milestone; patch releases cover fixes only.
+  * **Single Source of Truth:** a `VERSION` file per repository consumed by Go constants, CMake, packaging metadata, and `--version`, replacing duplicated literals (`AppVersion = "0.3.0-draft"`, `project(... VERSION 0.3.0)`, and equivalent core constants).
+  * **Bump Tooling:** `scripts/bump-version.sh` plus a `make bump-version` target that updates every consumer idempotently, and a validation target that fails when version sources diverge.
+  * **Catch-Up:** one-time alignment so already-shipped milestones are reflected in both programs (core through M12, client through M12).
+  * **Compatibility Surface:** show the client version in About/Settings and compare it with `GetNodeStatus.version` to warn about unsupported daemon versions instead of relying on the non-semver `-dev` string.
+  * **Release Notes:** changelog entry per milestone; tags and releases remain human actions, and no automated `git push`.
+* **Dependency:** The core-side version bump touches the sibling `peerpolis` repository and therefore requires separate explicit approval under the workspace cross-repo rule; client-side consumers can proceed independently.
+* **Verification:** The build and test suite fail when duplicated or generated version sources disagree; `peerpolis-cli --version`, `GetNodeStatus.version`, the client About dialog, and packaging metadata report the same semantic version; `make proto-check` and the standard verification loop remain green.
