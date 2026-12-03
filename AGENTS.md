@@ -91,6 +91,7 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --output-on-failure
 
 * **`pre-commit` → `scripts/proto-gate.sh --hook`:** keeps the mirrored contract and generated stubs in lockstep with `../peerpolis` as described in Section 1. It stages exactly `proto/peerpolis/v1/` (including `.synced-from`) and `pkg/protocol/v1/`, and it never mirrors a dirty core contract.
 * **`post-commit` → `scripts/post-commit-build.sh`:** rebuilds `build/lib/libmusiccore.so` (`make core-lib`) and the Qt6/QML app (`cmake --build build/ui`) from the new commit, so the newest version is always ready to launch. Log: `build/hooks/post-commit-build.log`.
+* Rebuild the same artifacts on demand with `make build` (`core-lib` + `build-ui`); the post-commit hook performs the equivalent automatically.
 * Escape hatches (emergency only): `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` skips the whole build; `PEERPOLIS_POST_COMMIT_BUILD_UI=0` rebuilds only the Go core.
 * Never use `git commit --no-verify` unless a human explicitly asks; fix the failure instead.
 
