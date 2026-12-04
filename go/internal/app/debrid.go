@@ -20,19 +20,22 @@ import (
 
 // DebridProviderDTO is the token-free provider projection sent to QML.
 type DebridProviderDTO struct {
-	ID             string `json:"id"`
-	Kind           string `json:"kind"`
-	Name           string `json:"name"`
-	BaseURL        string `json:"base_url,omitempty"`
-	Enabled        bool   `json:"enabled"`
-	PriorityOrder  int    `json:"priority_order"`
-	TokenSet       bool   `json:"token_set"`
-	TokenHint      string `json:"token_hint"`
-	AccountLabel   string `json:"account_label,omitempty"`
-	Plan           string `json:"plan,omitempty"`
-	LastTestAtUnix int64  `json:"last_test_at_unix,omitempty"`
-	LastTestOK     bool   `json:"last_test_ok"`
-	LastError      string `json:"last_error,omitempty"`
+	ID                  string `json:"id"`
+	Kind                string `json:"kind"`
+	Name                string `json:"name"`
+	BaseURL             string `json:"base_url,omitempty"`
+	Enabled             bool   `json:"enabled"`
+	PriorityOrder       int    `json:"priority_order"`
+	TokenSet            bool   `json:"token_set"`
+	TokenHint           string `json:"token_hint"`
+	AccountLabel        string `json:"account_label,omitempty"`
+	Plan                string `json:"plan,omitempty"`
+	PlanExpiresAtUnix   int64  `json:"plan_expires_at_unix,omitempty"`
+	CloudSupported      bool   `json:"cloud_supported"`
+	CloudUnsupportedWhy string `json:"cloud_unsupported_reason,omitempty"`
+	LastTestAtUnix      int64  `json:"last_test_at_unix,omitempty"`
+	LastTestOK          bool   `json:"last_test_ok"`
+	LastError           string `json:"last_error,omitempty"`
 }
 
 type DebridProvidersListResponse struct {
@@ -89,17 +92,34 @@ type DebridTestResponse struct {
 	Message       string             `json:"message,omitempty"`
 }
 
+func cloudCapableKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "realdebrid", "torbox", "alldebrid", "generic":
+		return true
+	}
+	return false
+}
+
+func cloudUnsupportedReason(kind string) string {
+	if cloudCapableKind(kind) {
+		return ""
+	}
+	return "Cloud caching is not available for this provider."
+}
+
 func providerDTO(p config.DebridProviderSettings) DebridProviderDTO {
 	return DebridProviderDTO{
 		ID: p.ID, Kind: p.Kind, Name: p.Name, BaseURL: p.BaseURL, Enabled: p.Enabled,
 		PriorityOrder: p.PriorityOrder, TokenSet: strings.TrimSpace(p.Token) != "",
-		TokenHint: config.TokenHint(p.Token), AccountLabel: p.AccountLabel, Plan: "",
-		LastTestAtUnix: p.LastTestAtUnix, LastTestOK: p.LastTestOK, LastError: p.LastError,
+		TokenHint: config.TokenHint(p.Token), AccountLabel: p.AccountLabel, Plan: p.Plan,
+		PlanExpiresAtUnix: p.PlanExpiresAt,
+		LastTestAtUnix:    p.LastTestAtUnix, LastTestOK: p.LastTestOK, LastError: p.LastError,
+		CloudSupported: cloudCapableKind(p.Kind), CloudUnsupportedWhy: cloudUnsupportedReason(p.Kind),
 	}
 }
 
 // buildDebridProviderConfigs returns configs for enabled providers.
-func buildDebridProviderConfigs(s config.Settings, userAgent string) []resolvers.DebridProviderConfig {
+func buildDebridProviderConfigs(s config.Settings, userAgent string, metrics *resolvers.DebridMetrics) []resolvers.DebridProviderConfig {
 	out := make([]resolvers.DebridProviderConfig, 0, len(s.Debrid.Providers))
 	for _, p := range s.Debrid.Providers {
 		if !p.Enabled || strings.TrimSpace(p.Token) == "" {
@@ -107,15 +127,15 @@ func buildDebridProviderConfigs(s config.Settings, userAgent string) []resolvers
 		}
 		out = append(out, resolvers.DebridProviderConfig{
 			ID: p.ID, Kind: p.Kind, Name: p.Name, BaseURL: p.BaseURL,
-			Token: p.Token, Priority: p.PriorityOrder, UserAgent: userAgent,
+			Token: p.Token, Priority: p.PriorityOrder, UserAgent: userAgent, Metrics: metrics,
 		})
 	}
 	return out
 }
 
 // buildDebridRegistry constructs the live registry from settings.
-func buildDebridRegistry(s config.Settings, userAgent string) (*resolvers.DebridProviderRegistry, error) {
-	return resolvers.NewDebridProviderRegistry(buildDebridProviderConfigs(s, userAgent))
+func buildDebridRegistry(s config.Settings, userAgent string, metrics *resolvers.DebridMetrics) (*resolvers.DebridProviderRegistry, error) {
+	return resolvers.NewDebridProviderRegistry(buildDebridProviderConfigs(s, userAgent, metrics))
 }
 
 func debridErrorCode(err error) string {
@@ -328,6 +348,9 @@ func (r *Router) handleDebridProvidersRemove(ctx context.Context, store *config.
 	if !found {
 		return EncodeErrorCode("not_found", errors.New("provider not found"))
 	}
+	if r.debridCloud != nil {
+		r.debridCloud.OnProviderRemoved(req.ID)
+	}
 	r.refreshDebridAfterSettingsChange(ctx, store, r.resolver, r.debridAvailability, true, req.ID)
 	_ = r.Emit("debrid.providers.updated", map[string]any{"action": "remove", "provider_id": req.ID})
 	return EncodeOK(map[string]any{"removed": true})
@@ -438,6 +461,7 @@ func (r *Router) handleDebridTest(ctx context.Context, store *config.SettingsSto
 		ID: providerCfg.ID, Kind: providerCfg.Kind, Name: providerCfg.Name,
 		BaseURL: providerCfg.BaseURL, Token: providerCfg.Token,
 		Priority: providerCfg.PriorityOrder, UserAgent: fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion),
+		Metrics: r.debridMetrics,
 	})
 	if err != nil || p == nil {
 		return EncodeErrorCode("invalid_argument", errors.New("provider is not configured"))
@@ -483,6 +507,8 @@ func (r *Router) handleDebridTest(ctx context.Context, store *config.SettingsSto
 			next.Debrid.Providers[i].LastTestOK = resp.Success
 			if resp.Success {
 				next.Debrid.Providers[i].AccountLabel = resp.AccountLabel
+				next.Debrid.Providers[i].Plan = resp.Plan
+				next.Debrid.Providers[i].PlanExpiresAt = resp.ExpiresAtUnix
 				next.Debrid.Providers[i].LastError = ""
 			} else {
 				next.Debrid.Providers[i].LastError = "credential test failed"
@@ -491,6 +517,9 @@ func (r *Router) handleDebridTest(ctx context.Context, store *config.SettingsSto
 		}
 		return nil
 	})
+	if resp.Success && r.debridCloud != nil {
+		r.debridCloud.ClearAuthCooldown(req.ProviderID)
+	}
 	return EncodeOK(resp)
 }
 
@@ -541,7 +570,7 @@ func (r *Router) refreshDebridAfterSettingsChange(ctx context.Context, store *co
 		return
 	}
 	settings := store.Get()
-	reg, err := buildDebridRegistry(settings, fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion))
+	reg, err := buildDebridRegistry(settings, fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion), r.debridMetrics)
 	if err != nil {
 		r.logger.Warn("debrid registry rebuild failed", "error", err)
 		reg = &resolvers.DebridProviderRegistry{}
@@ -549,6 +578,10 @@ func (r *Router) refreshDebridAfterSettingsChange(ctx context.Context, store *co
 	if resolver != nil {
 		resolver.SetDebridRegistry(reg)
 		resolver.SetDebridPreferences(settings.Debrid.Enabled, settings.Playback.PreferDebridOverSwarm)
+	}
+	if r.debridCloud != nil {
+		r.debridCloud.SetRegistry(reg)
+		r.debridCloud.Kick()
 	}
 	if providerID != "" && tokenChanged {
 		if resolver != nil {

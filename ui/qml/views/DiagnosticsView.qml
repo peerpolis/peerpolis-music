@@ -44,6 +44,16 @@ Item {
     property bool headlessSeedbox: false
     property string metricsAddr: ""
 
+    // Debrid telemetry (UI M19)
+    property var debridStats: null
+    property bool debridClearing: false
+    property string debridBanner: ""
+    property bool debridBannerIsError: false
+    property string reqDebridStatsId: ""
+    property string reqDebridClearId: ""
+    property string reqCloudCancelId: ""
+    property string reqCloudDeleteId: ""
+
     function natBadgeColor(nat) {
         switch (nat) {
         case "PUBLIC": return Theme.accent
@@ -79,6 +89,34 @@ Item {
         loading = true
         errorText = ""
         reqDiagId = coreBridge.callAsyncParams("diagnostics.get", {})
+        refreshDebrid()
+    }
+
+    function refreshDebrid() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (reqDebridStatsId !== "") return
+        reqDebridStatsId = coreBridge.callAsyncParams("debrid.stats", {})
+    }
+
+    function clearDebridCache() {
+        if (!hasBridge || debridClearing) return
+        debridClearing = true
+        reqDebridClearId = coreBridge.callAsyncParams("debrid.cache.clear", { provider_id: "" })
+    }
+
+    function cancelCloudJob(jobId) {
+        if (!hasBridge || jobId.length === 0) return
+        reqCloudCancelId = coreBridge.callAsyncParams("debrid.cloud.cancel", { job_id: jobId })
+    }
+
+    function deleteCloudJob(jobId) {
+        if (!hasBridge || jobId.length === 0) return
+        reqCloudDeleteId = coreBridge.callAsyncParams("debrid.cloud.delete", { job_id: jobId })
+    }
+
+    function debridJobTitle(job) {
+        if (!job) return ""
+        return job.album_title && job.album_title.length > 0 ? job.album_title : job.info_hash
     }
 
     function runStorageGC() {
@@ -130,7 +168,7 @@ Item {
         id: autoRefreshTimer
         interval: 5000
         repeat: true
-        running: diagnosticsView.visible && diagnosticsView.autoRefreshEnabled && diagnosticsView.daemonOnline
+        running: diagnosticsView.visible && diagnosticsView.autoRefreshEnabled && diagnosticsView.hasBridge && coreBridge.coreConnected
         onTriggered: diagnosticsView.refresh()
     }
 
@@ -167,6 +205,30 @@ Item {
                 diagnosticsView.actionBanner = qsTr("Storage GC complete: reclaimed %1 across %2 file(s).").arg(reclaimed).arg(files)
                 diagnosticsView.actionBannerIsError = false
                 diagnosticsView.refresh()
+            } else if (requestId === diagnosticsView.reqDebridStatsId && method === "debrid.stats") {
+                diagnosticsView.reqDebridStatsId = ""
+                if (ok && data) diagnosticsView.debridStats = data
+            } else if (requestId === diagnosticsView.reqDebridClearId && method === "debrid.cache.clear") {
+                diagnosticsView.reqDebridClearId = ""
+                diagnosticsView.debridClearing = false
+                if (!ok) {
+                    diagnosticsView.debridBanner = error || qsTr("Could not clear the availability cache.")
+                    diagnosticsView.debridBannerIsError = true
+                    return
+                }
+                diagnosticsView.debridStats = data && data.stats ? data.stats : diagnosticsView.debridStats
+                diagnosticsView.debridBanner = qsTr("Availability cache cleared.")
+                diagnosticsView.debridBannerIsError = false
+            } else if (requestId === diagnosticsView.reqCloudCancelId && method === "debrid.cloud.cancel") {
+                diagnosticsView.reqCloudCancelId = ""
+                diagnosticsView.debridBanner = ok ? qsTr("Debrid job canceled.") : (error || qsTr("Could not cancel the job."))
+                diagnosticsView.debridBannerIsError = !ok
+                diagnosticsView.refreshDebrid()
+            } else if (requestId === diagnosticsView.reqCloudDeleteId && method === "debrid.cloud.delete") {
+                diagnosticsView.reqCloudDeleteId = ""
+                diagnosticsView.debridBanner = ok ? qsTr("Debrid job deleted.") : (error || qsTr("Could not delete the job."))
+                diagnosticsView.debridBannerIsError = !ok
+                diagnosticsView.refreshDebrid()
             } else if (requestId === diagnosticsView.reqAuditId && method === "diagnostics.runAudit") {
                 diagnosticsView.reqAuditId = ""
                 diagnosticsView.auditRunning = false
@@ -201,8 +263,9 @@ Item {
 
             Repeater {
                 model: [
-                    { key: "network", label: qsTr("Network & Storage") },
-                    { key: "debug", label: qsTr("Debug Console") }
+                    { key: "network", label: diagnosticsView.narrowLayout ? qsTr("Network") : qsTr("Network & Storage") },
+                    { key: "debrid", label: qsTr("Debrid") },
+                    { key: "debug", label: diagnosticsView.narrowLayout ? qsTr("Debug") : qsTr("Debug Console") }
                 ]
 
                 delegate: Button {
@@ -241,6 +304,366 @@ Item {
             Layout.rightMargin: Theme.spaceLg
             Layout.bottomMargin: Theme.spaceMd
             embedded: true
+        }
+
+        ScrollView {
+            id: debridScroll
+            visible: diagnosticsView.activeSectionTab === "debrid"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+
+            ColumnLayout {
+                width: debridScroll.availableWidth
+                spacing: Theme.spaceLg
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spaceLg
+                    Layout.leftMargin: Theme.spaceLg
+                    Layout.rightMargin: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Label {
+                            text: qsTr("Debrid Diagnostics")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXl
+                            font.bold: true
+                        }
+                        Label {
+                            text: qsTr("Provider health, availability cache, server-side cloud jobs and reciprocal seeding.")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Button {
+                        objectName: "debridRefreshButton"
+                        text: qsTr("Refresh")
+                        onClicked: diagnosticsView.refreshDebrid()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+                }
+
+        Label {
+            objectName: "debridBanner"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            visible: diagnosticsView.debridBanner.length > 0
+            text: diagnosticsView.debridBanner
+            color: diagnosticsView.debridBannerIsError ? Theme.statusError : Theme.accent
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+        }
+
+        Rectangle {
+            objectName: "debridOfflineNotice"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            visible: !diagnosticsView.daemonOnline
+            implicitHeight: offlineCol.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.tintColor(Theme.statusWarning, 0.12)
+            border.color: Theme.statusWarning
+            ColumnLayout {
+                id: offlineCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: 4
+                Label { text: qsTr("peerpolisd is offline"); color: Theme.statusWarning; font.pixelSize: Theme.fontSm; font.bold: true }
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Local provider, cache and job metrics are still live. Transfer and seeding totals are from the last session.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        Rectangle {
+            objectName: "debridProvidersCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: provCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            ColumnLayout {
+                id: provCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+                Label { text: qsTr("Provider Health"); color: Theme.textPrimary; font.pixelSize: Theme.fontMd; font.bold: true }
+                Label {
+                    Layout.fillWidth: true
+                    visible: !diagnosticsView.debridStats || !diagnosticsView.debridStats.providers || diagnosticsView.debridStats.providers.length === 0
+                    text: qsTr("No Debrid providers configured. Add one in Addons.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                Repeater {
+                    model: diagnosticsView.debridStats && diagnosticsView.debridStats.providers ? diagnosticsView.debridStats.providers : []
+                    delegate: Rectangle {
+                        required property var modelData
+                        objectName: "debridProviderHealthCard_" + modelData.provider_id
+                        Layout.fillWidth: true
+                        implicitHeight: healthCol.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                        ColumnLayout {
+                            id: healthCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: 2
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label { text: modelData.name || modelData.provider_id; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; font.bold: true }
+                                Item { Layout.fillWidth: true }
+                                Label {
+                                    text: modelData.cloud_supported ? qsTr("Cloud cache") : qsTr("No cloud cache")
+                                    color: modelData.cloud_supported ? Theme.accent : Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Plan: %1 • expires in %2 d • latency %3 ms • jobs %4")
+                                        .arg(modelData.plan && modelData.plan.length > 0 ? modelData.plan : qsTr("unknown"))
+                                        .arg(modelData.plan_expires_in_days || 0)
+                                        .arg(Math.round(modelData.latency_ms_avg_rolling || 0))
+                                        .arg((modelData.jobs_active || 0) + (modelData.jobs_ready || 0))
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                objectName: "debridProviderErrors"
+                                Layout.fillWidth: true
+                                text: qsTr("auth %1 • rate-limited %2 • no-cache %3 • unavailable %4")
+                                        .arg(modelData.errors ? modelData.errors.auth : 0)
+                                        .arg(modelData.errors ? modelData.errors.rate_limited : 0)
+                                        .arg(modelData.errors ? modelData.errors.no_cache : 0)
+                                        .arg(modelData.errors ? modelData.errors.unavailable : 0)
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: modelData.rate_limited_until_unix > 0
+                                text: qsTr("Rate limited until %1").arg(coreBridge.formatUnixTimestamp(modelData.rate_limited_until_unix))
+                                color: Theme.statusWarning
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            objectName: "debridAvailabilityCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: availCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            ColumnLayout {
+                id: availCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+                Label { text: qsTr("Availability & Cache"); color: Theme.textPrimary; font.pixelSize: Theme.fontMd; font.bold: true }
+                Label {
+                    Layout.fillWidth: true
+                    readonly property var a: diagnosticsView.debridStats ? diagnosticsView.debridStats.availability : null
+                    readonly property var c: diagnosticsView.debridStats ? diagnosticsView.debridStats.cache : null
+                    text: qsTr("Hit rate %1% • checks %2 • entries %3 • expired %4")
+                            .arg(a ? Math.round(a.hit_rate_pct || 0) : 0)
+                            .arg(a ? (a.checks || 0) : 0)
+                            .arg(c ? (c.entries || 0) : 0)
+                            .arg(c ? (c.expired_entries || 0) : 0)
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        objectName: "debridClearCacheButton"
+                        text: diagnosticsView.debridClearing ? qsTr("Clearing…") : qsTr("Clear Availability Cache")
+                        enabled: !diagnosticsView.debridClearing
+                        onClicked: diagnosticsView.clearDebridCache()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            objectName: "debridCloudSummaryCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: cloudCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            ColumnLayout {
+                id: cloudCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+                Label { text: qsTr("Cloud Cache Jobs"); color: Theme.textPrimary; font.pixelSize: Theme.fontMd; font.bold: true }
+                Label {
+                    Layout.fillWidth: true
+                    readonly property var j: diagnosticsView.debridStats ? diagnosticsView.debridStats.cloud.jobs : null
+                    readonly property var s: diagnosticsView.debridStats ? diagnosticsView.debridStats.cloud.slots : null
+                    text: qsTr("%1 downloading • %2 queued • %3 ready • slots %4/%5")
+                            .arg(j ? (j.downloading || 0) : 0)
+                            .arg(j ? (j.queued || 0) : 0)
+                            .arg(j ? (j.ready || 0) : 0)
+                            .arg(s ? (s.global_used || 0) : 0)
+                            .arg(s ? (s.global_max || 0) : 0)
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: !diagnosticsView.debridStats || !diagnosticsView.debridStats.cloud || !diagnosticsView.debridStats.cloud.active_jobs || diagnosticsView.debridStats.cloud.active_jobs.length === 0
+                    text: qsTr("No cloud cache jobs.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+                Repeater {
+                    model: diagnosticsView.debridStats && diagnosticsView.debridStats.cloud && diagnosticsView.debridStats.cloud.active_jobs
+                           ? diagnosticsView.debridStats.cloud.active_jobs : []
+                    delegate: Rectangle {
+                        required property var modelData
+                        objectName: "debridCloudJobRow_" + modelData.job_id
+                        Layout.fillWidth: true
+                        implicitHeight: jobCol.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                        ColumnLayout {
+                            id: jobCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: diagnosticsView.debridJobTitle(modelData) + " • " + modelData.status
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("%1% • %2 • %3")
+                                        .arg(modelData.progress_percent || 0)
+                                        .arg(modelData.provider_name || modelData.provider_id)
+                                        .arg(modelData.wait_reason && modelData.wait_reason.length > 0 ? modelData.wait_reason : qsTr("active"))
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: modelData.error_text && modelData.error_text.length > 0
+                                text: modelData.error_text
+                                color: Theme.statusError
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Item { Layout.fillWidth: true }
+                                Button {
+                                    objectName: "debridCloudCancelButton_" + modelData.job_id
+                                    text: qsTr("Cancel")
+                                    onClicked: diagnosticsView.cancelCloudJob(modelData.job_id)
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                }
+                                Button {
+                                    objectName: "debridCloudDeleteButton_" + modelData.job_id
+                                    text: qsTr("Delete")
+                                    onClicked: diagnosticsView.deleteCloudJob(modelData.job_id)
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
+                                    contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            objectName: "debridReciprocityCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceLg
+            implicitHeight: recipCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            ColumnLayout {
+                id: recipCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: qsTr("Debrid Reciprocity"); color: Theme.textPrimary; font.pixelSize: Theme.fontMd; font.bold: true }
+                    Item { Layout.fillWidth: true }
+                    Label {
+                        objectName: "debridStaleBadge"
+                        readonly property var r: diagnosticsView.debridStats ? diagnosticsView.debridStats.reciprocity : null
+                        visible: r ? !!r.stale : false
+                        text: qsTr("peerpolisd offline — last known totals")
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    readonly property var r: diagnosticsView.debridStats ? diagnosticsView.debridStats.reciprocity : null
+                    text: qsTr("Streams opened %1 • ingested %2 • in progress %3 • seeded back %4 (estimated)")
+                            .arg(r ? (r.streams_opened || 0) : 0)
+                            .arg(coreBridge.formatBytes(r ? (r.bytes_ingested_finalized || 0) : 0))
+                            .arg(coreBridge.formatBytes(r ? (r.bytes_ingested_pending || 0) : 0))
+                            .arg(coreBridge.formatBytes(r ? (r.bytes_seeded_estimated || 0) : 0))
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+            }
         }
 
         ScrollView {

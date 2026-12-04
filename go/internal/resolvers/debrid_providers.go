@@ -85,6 +85,7 @@ type DebridProviderConfig struct {
 	Token     string
 	Priority  int
 	UserAgent string
+	Metrics   *DebridMetrics
 }
 
 // DebridProviderRegistry holds the enabled providers in priority order.
@@ -240,14 +241,16 @@ func (l *debridRateLimiter) wait(ctx context.Context) error {
 
 // debridHTTP is a shared sanitized HTTP helper.
 type debridHTTP struct {
-	client  *http.Client
-	base    string
-	token   string
-	agent   string
-	limiter *debridRateLimiter
+	client     *http.Client
+	base       string
+	token      string
+	agent      string
+	providerID string
+	limiter    *debridRateLimiter
+	metrics    *DebridMetrics
 }
 
-func newDebridHTTP(client *http.Client, base, token, agent string) *debridHTTP {
+func newDebridHTTP(client *http.Client, base, token, agent, providerID string, metrics *DebridMetrics) *debridHTTP {
 	if client == nil {
 		client = &http.Client{Timeout: 8 * time.Second}
 	}
@@ -263,13 +266,22 @@ func newDebridHTTP(client *http.Client, base, token, agent string) *debridHTTP {
 	}
 	return &debridHTTP{
 		client: &clientCopy, base: base, token: token, agent: agent,
-		limiter: newDebridRateLimiter(),
+		providerID: providerID, limiter: newDebridRateLimiter(), metrics: metrics,
 	}
 }
 
 // do performs a request with Bearer auth and maps status codes to categories.
 // The returned error never contains the URL, token, headers or response body.
 func (h *debridHTTP) do(ctx context.Context, method, path string, form url.Values) ([]byte, error) {
+	started := time.Now()
+	data, err := h.doOnce(ctx, method, path, form)
+	if h.metrics != nil {
+		h.metrics.RecordAPI(h.providerID, time.Since(started), err)
+	}
+	return data, err
+}
+
+func (h *debridHTTP) doOnce(ctx context.Context, method, path string, form url.Values) ([]byte, error) {
 	if err := h.limiter.wait(ctx); err != nil {
 		return nil, err
 	}
@@ -339,7 +351,7 @@ func newRealDebridProvider(cfg DebridProviderConfig, base, agent string) (Debrid
 	if strings.TrimSpace(cfg.Token) == "" {
 		return nil, nil
 	}
-	return &realDebridProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent)}, nil
+	return &realDebridProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent, cfg.ID, cfg.Metrics)}, nil
 }
 
 func (p *realDebridProvider) ID() string                 { return p.cfg.ID }
@@ -542,7 +554,7 @@ func newTorBoxProvider(cfg DebridProviderConfig, base, agent string) (DebridProv
 	if strings.TrimSpace(cfg.Token) == "" {
 		return nil, nil
 	}
-	return &torBoxProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent)}, nil
+	return &torBoxProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent, cfg.ID, cfg.Metrics)}, nil
 }
 
 func (p *torBoxProvider) ID() string                 { return p.cfg.ID }
@@ -688,7 +700,7 @@ func newAllDebridProvider(cfg DebridProviderConfig, base, agent string) (DebridP
 	if strings.TrimSpace(cfg.Token) == "" {
 		return nil, nil
 	}
-	return &allDebridProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent)}, nil
+	return &allDebridProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent, cfg.ID, cfg.Metrics)}, nil
 }
 
 func (p *allDebridProvider) ID() string                 { return p.cfg.ID }
@@ -868,7 +880,7 @@ func newGenericDebridProvider(cfg DebridProviderConfig, base, agent string) (Deb
 	if err := ValidateProviderBaseURL(base); err != nil {
 		return nil, err
 	}
-	return &genericDebridProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent)}, nil
+	return &genericDebridProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent, cfg.ID, cfg.Metrics)}, nil
 }
 
 func (p *genericDebridProvider) ID() string                 { return p.cfg.ID }

@@ -181,25 +181,26 @@ type SwarmBottleneckDTO struct {
 }
 
 type DiagnosticsDTO struct {
-	DaemonConnected          bool                 `json:"daemon_connected"`
-	NATReachability          string               `json:"nat_reachability"`
-	ActiveRelayAddrs         []string             `json:"active_relay_addrs"`
-	DCUtRUpgradesTotal       uint64               `json:"dcutr_upgrades_total"`
-	DHTRoutingTableSize      uint32               `json:"dht_routing_table_size"`
-	DHTAvgLookupMS           float64              `json:"dht_avg_lookup_ms"`
-	UltrapeerHitRate         float64              `json:"ultrapeer_hit_rate"`
-	UltrapeerHitRatePct      float64              `json:"ultrapeer_hit_rate_pct"`
-	StreamCacheBytes         uint64               `json:"stream_cache_bytes"`
-	GroupPoolBytes           uint64               `json:"group_pool_bytes"`
-	LastGCAt                 int64                `json:"last_gc_at"`
-	LastGCReclaimedBytes     uint64               `json:"last_gc_reclaimed_bytes"`
-	LastAuditAt              int64                `json:"last_audit_at"`
-	LastAuditCorruptedChunks uint64               `json:"last_audit_corrupted_chunks"`
-	LastAuditRepairedChunks  uint64               `json:"last_audit_repaired_chunks"`
-	ActiveSwarms             []SwarmBottleneckDTO `json:"active_swarms"`
-	BandwidthPolicy          BandwidthPolicyDTO   `json:"bandwidth_policy"`
-	HeadlessSeedbox          bool                 `json:"headless_seedbox"`
-	MetricsAddr              string               `json:"metrics_addr,omitempty"`
+	DaemonConnected          bool                  `json:"daemon_connected"`
+	NATReachability          string                `json:"nat_reachability"`
+	ActiveRelayAddrs         []string              `json:"active_relay_addrs"`
+	DCUtRUpgradesTotal       uint64                `json:"dcutr_upgrades_total"`
+	DHTRoutingTableSize      uint32                `json:"dht_routing_table_size"`
+	DHTAvgLookupMS           float64               `json:"dht_avg_lookup_ms"`
+	UltrapeerHitRate         float64               `json:"ultrapeer_hit_rate"`
+	UltrapeerHitRatePct      float64               `json:"ultrapeer_hit_rate_pct"`
+	StreamCacheBytes         uint64                `json:"stream_cache_bytes"`
+	GroupPoolBytes           uint64                `json:"group_pool_bytes"`
+	LastGCAt                 int64                 `json:"last_gc_at"`
+	LastGCReclaimedBytes     uint64                `json:"last_gc_reclaimed_bytes"`
+	LastAuditAt              int64                 `json:"last_audit_at"`
+	LastAuditCorruptedChunks uint64                `json:"last_audit_corrupted_chunks"`
+	LastAuditRepairedChunks  uint64                `json:"last_audit_repaired_chunks"`
+	ActiveSwarms             []SwarmBottleneckDTO  `json:"active_swarms"`
+	BandwidthPolicy          BandwidthPolicyDTO    `json:"bandwidth_policy"`
+	HeadlessSeedbox          bool                  `json:"headless_seedbox"`
+	MetricsAddr              string                `json:"metrics_addr,omitempty"`
+	Debrid                   *DebridDiagnosticsDTO `json:"debrid,omitempty"`
 }
 
 type DiagnosticsRunGCRequest struct {
@@ -632,6 +633,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 	if err := validateOptionalObject(reqJSON, "diagnostics.get"); err != nil {
 		return EncodeError(err)
 	}
+	debridSection := r.collectDebridDiagnostics(ctx)
 	if client == nil || !client.IsConnected() {
 		return EncodeOK(DiagnosticsDTO{
 			DaemonConnected:  false,
@@ -639,6 +641,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 			ActiveRelayAddrs: []string{},
 			ActiveSwarms:     []SwarmBottleneckDTO{},
 			BandwidthPolicy:  toBandwidthPolicyDTO(nil),
+			Debrid:           &debridSection,
 		})
 	}
 	resp, err := client.GetDiagnostics(ctx)
@@ -693,6 +696,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		BandwidthPolicy:          toBandwidthPolicyDTO(resp.GetBandwidthPolicy()),
 		HeadlessSeedbox:          resp.GetHeadlessSeedbox(),
 		MetricsAddr:              resp.GetMetricsAddr(),
+		Debrid:                   &debridSection,
 	})
 }
 

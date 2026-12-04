@@ -734,6 +734,9 @@ ScrollView {
             }
         }
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (typeof debridCloudSettings !== "undefined") {
+                debridCloudSettings.handleCompleted(requestId, method, ok, data, error)
+            }
             if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
             } else if (requestId === settingsView.pendingSaveReqId && method === "settings.update") {
@@ -1877,6 +1880,12 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "network.prefetch_on_metered"
+                }
+
+                DebridCloudSettings {
+                    id: debridCloudSettings
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                 }
 
                 Label {

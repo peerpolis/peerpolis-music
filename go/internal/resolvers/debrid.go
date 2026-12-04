@@ -44,6 +44,7 @@ type DebridAvailabilityCache interface {
 	Get(ctx context.Context, providerID, infoHash string, fileIndex int32) (library.DebridAvailabilityRecord, bool, error)
 	Put(ctx context.Context, rec library.DebridAvailabilityRecord) error
 	DeleteProvider(ctx context.Context, providerID string) error
+	ClearAll(ctx context.Context, providerID string) (int, error)
 }
 
 type debridMemEntry struct {
@@ -71,6 +72,9 @@ type DebridService struct {
 	cache        DebridAvailabilityCache
 	mem          map[string]debridMemEntry
 	links        map[string]debridLinkEntry
+	cloudJobs    DebridCloudJobs
+	metrics      *DebridMetrics
+	cacheGen     uint64
 }
 
 // NewDebridService builds the service around an external torrent bridge.
@@ -122,6 +126,58 @@ func (d *DebridService) PreferDebrid() bool {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.preferDebrid
+}
+
+// RegistryProviders returns the registry providers in priority order, even when
+// enrichment is disabled; the cloud scheduler decides separately.
+func (d *DebridService) RegistryProviders() []DebridProvider {
+	d.mu.RLock()
+	reg := d.registry
+	d.mu.RUnlock()
+	if reg == nil {
+		return nil
+	}
+	return reg.Providers()
+}
+
+// SetCloudJobs attaches the cloud job lookup used by Enrich/OpenCandidate.
+func (d *DebridService) SetCloudJobs(jobs DebridCloudJobs) {
+	d.mu.Lock()
+	d.cloudJobs = jobs
+	d.mu.Unlock()
+}
+
+// SetMetrics attaches the Debrid telemetry sink.
+func (d *DebridService) SetMetrics(m *DebridMetrics) {
+	d.mu.Lock()
+	d.metrics = m
+	d.mu.Unlock()
+}
+
+// ClearAvailability drops memory and SQLite availability answers and bumps the
+// cache generation so an in-flight check cannot repopulate cleared state.
+func (d *DebridService) ClearAvailability(ctx context.Context, providerID string) (int, int, error) {
+	d.mu.Lock()
+	clearedMemory := 0
+	for k := range d.mem {
+		if providerID == "" || strings.HasPrefix(k, providerID+"|") {
+			delete(d.mem, k)
+			clearedMemory++
+		}
+	}
+	for k, v := range d.links {
+		if providerID == "" || v.providerID == providerID {
+			delete(d.links, k)
+		}
+	}
+	d.cacheGen++
+	cache := d.cache
+	d.mu.Unlock()
+	if cache == nil {
+		return clearedMemory, 0, nil
+	}
+	rows, err := cache.ClearAll(ctx, providerID)
+	return clearedMemory, rows, err
 }
 
 // SetCache attaches the SQLite availability cache.
@@ -269,17 +325,47 @@ func (d *DebridService) Enrich(ctx context.Context, candidates []StreamCandidate
 			c.DebridProviderKind = provider.Kind()
 		}
 	}
+	d.annotateCloudStatus(ctx, candidates)
 	return candidates
+}
+
+// annotateCloudStatus adds the live cloud-job state for already-selected candidates.
+func (d *DebridService) annotateCloudStatus(ctx context.Context, candidates []StreamCandidate) {
+	d.mu.RLock()
+	jobs := d.cloudJobs
+	d.mu.RUnlock()
+	if jobs == nil {
+		return
+	}
+	for i := range candidates {
+		if candidates[i].Tier != TierExternal {
+			continue
+		}
+		h := strings.ToLower(strings.TrimSpace(candidates[i].InfoHash))
+		if len(h) != 40 {
+			continue
+		}
+		job, ok, err := jobs.FindActiveByHash(ctx, h)
+		if err != nil || !ok {
+			continue
+		}
+		candidates[i].DebridCloudStatus = job.Status
+		candidates[i].DebridCloudProgressPct = job.ProgressPercent
+	}
 }
 
 func (d *DebridService) availability(ctx context.Context, p DebridProvider, hashes []string) (map[string]DebridAvailability, error) {
 	out := make(map[string]DebridAvailability, len(hashes))
 	missing := make([]string, 0, len(hashes))
 	now := time.Now()
+	metrics := d.metrics
 	d.mu.RLock()
 	for _, h := range hashes {
 		if entry, ok := d.mem[p.ID()+"|"+h+"|t"]; ok && entry.expiresAt.After(now) {
 			out[h] = DebridAvailability{Cached: entry.available, Files: entry.files}
+			if metrics != nil {
+				metrics.RecordAvailability(p.ID(), "memory", entry.available, nil)
+			}
 			continue
 		}
 		missing = append(missing, h)
@@ -292,6 +378,9 @@ func (d *DebridService) availability(ctx context.Context, p DebridProvider, hash
 		}
 		if rec, ok, err := cache.Get(ctx, p.ID(), h, -1); err == nil && ok {
 			out[h] = DebridAvailability{Cached: rec.Available}
+			if metrics != nil {
+				metrics.RecordAvailability(p.ID(), "sqlite", rec.Available, nil)
+			}
 		}
 	}
 	pending := make([]string, 0, len(missing))
@@ -302,6 +391,14 @@ func (d *DebridService) availability(ctx context.Context, p DebridProvider, hash
 	}
 	if len(pending) > 0 {
 		fresh, err := p.CheckAvailability(ctx, pending)
+		if metrics != nil {
+			for h := range fresh {
+				metrics.RecordAvailability(p.ID(), "provider", fresh[h].Cached, nil)
+			}
+			if err != nil {
+				metrics.RecordAvailability(p.ID(), "provider", false, err)
+			}
+		}
 		if err != nil && len(fresh) == 0 {
 			return out, err
 		}
@@ -387,26 +484,61 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 	}
 
 	var link DebridLink
-	if cache.link.URL != "" && cache.expiresAt.After(time.Now()) && strings.EqualFold(cache.providerID, provider.ID()) {
-		link = cache.link
-	} else {
-		link, err = provider.ResolveLink(ctx, DebridLinkRequest{
-			InfoHashV1: infoHash,
-			InfoHashV2: candidate.InfoHashV2Hex,
-			MagnetURI:  magnet,
-			FilePath:   match.Path,
-			SizeBytes:  match.SizeBytes,
-			FileIndex:  match.FileIndex,
-		})
-		if err != nil {
-			return OpenCandidateResult{}, err
+	var cloudJob library.DebridCloudJob
+	var hasCloudJob bool
+	d.mu.RLock()
+	cloudJobs := d.cloudJobs
+	d.mu.RUnlock()
+	if cloudJobs != nil {
+		job, ok, jobErr := cloudJobs.FindActiveByHash(ctx, infoHash)
+		if jobErr == nil && ok {
+			cloudJob, hasCloudJob = job, true
+			if job.ProviderID != provider.ID() {
+				if p := registryProviderByID(reg, job.ProviderID); p != nil {
+					provider = p
+				}
+			}
+			switch job.Status {
+			case library.DebridCloudReady:
+				link, err = d.resolveCloudLink(ctx, provider, job, match)
+				if err != nil {
+					return OpenCandidateResult{}, err
+				}
+			case library.DebridCloudQueued, library.DebridCloudDownloading:
+				return OpenCandidateResult{}, &DebridCloudPendingError{
+					JobID: job.JobID, Status: job.Status, ProgressPercent: job.ProgressPercent,
+				}
+			}
 		}
-		if link.SizeBytes > 0 && match.SizeBytes > 0 && link.SizeBytes != match.SizeBytes {
-			return OpenCandidateResult{}, errors.New("provider link size does not match the torrent file")
+	}
+	if strings.TrimSpace(link.URL) == "" {
+		if cache.link.URL != "" && cache.expiresAt.After(time.Now()) && strings.EqualFold(cache.providerID, provider.ID()) {
+			link = cache.link
+		} else {
+			link, err = provider.ResolveLink(ctx, DebridLinkRequest{
+				InfoHashV1: infoHash,
+				InfoHashV2: candidate.InfoHashV2Hex,
+				MagnetURI:  magnet,
+				FilePath:   match.Path,
+				SizeBytes:  match.SizeBytes,
+				FileIndex:  match.FileIndex,
+			})
+			if err != nil {
+				return OpenCandidateResult{}, err
+			}
+			d.mu.Lock()
+			d.links[candidate.CandidateID] = debridLinkEntry{link: link, providerID: provider.ID(), expiresAt: time.Now().Add(5 * time.Minute)}
+			d.mu.Unlock()
 		}
-		d.mu.Lock()
-		d.links[candidate.CandidateID] = debridLinkEntry{link: link, providerID: provider.ID(), expiresAt: time.Now().Add(5 * time.Minute)}
-		d.mu.Unlock()
+	}
+	if link.SizeBytes == 0 {
+		link.SizeBytes = match.SizeBytes
+	}
+	if link.SizeBytes == 0 {
+		return OpenCandidateResult{}, ErrDebridCloudSizeUnknown
+	}
+	if match.SizeBytes > 0 && link.SizeBytes != match.SizeBytes {
+		return OpenCandidateResult{}, errors.New("provider link size does not match the torrent file")
 	}
 	if strings.TrimSpace(link.URL) == "" {
 		return OpenCandidateResult{}, ErrDebridUnavailable
@@ -432,6 +564,16 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 	})
 	if err != nil {
 		return OpenCandidateResult{}, err
+	}
+	if d.metrics != nil {
+		d.metrics.RecordStreamOpened(provider.ID(), openResp.GetTransferId(), openResp.GetSizeBytes())
+	}
+	if hasCloudJob && cloudJobs != nil {
+		if store, ok := cloudJobs.(interface {
+			AddOpenTransfer(ctx context.Context, jobID, transferID string) error
+		}); ok {
+			_ = store.AddOpenTransfer(ctx, cloudJob.JobID, openResp.GetTransferId())
+		}
 	}
 
 	out := candidate
@@ -470,4 +612,66 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 		out.ActivePeers = int(stats.GetPeers())
 	}
 	return OpenCandidateResult{Candidate: out, TorrentName: inspect.GetTorrentName(), MatchedFilePath: match.Path, MatchedScore: match.Score}, nil
+}
+
+// registryProviderByID finds a provider in the registry by id.
+func registryProviderByID(reg *DebridProviderRegistry, providerID string) DebridProvider {
+	if reg == nil {
+		return nil
+	}
+	for _, p := range reg.Providers() {
+		if p.ID() == providerID {
+			return p
+		}
+	}
+	return nil
+}
+
+// resolveCloudLink mints a per-file link from a ready cloud job.
+func (d *DebridService) resolveCloudLink(ctx context.Context, provider DebridProvider, job library.DebridCloudJob, match TrackMatchResult) (DebridLink, error) {
+	cp, ok := DebridCloudProviderFor(provider)
+	if !ok {
+		return DebridLink{}, ErrDebridCloudUnsupported
+	}
+	selected, ok := findSelectedFile(job.SelectedFiles, match)
+	if !ok {
+		return DebridLink{}, &DebridCloudFileUnavailableError{JobID: job.JobID, Title: match.Path}
+	}
+	links, err := cp.ResolveCloudFileLinks(ctx, CloudFileLinkRequest{
+		Ref: CloudTorrentRef{
+			ProviderID: job.ProviderID, TorrentID: job.RemoteTorrentID, InfoHash: job.InfoHash,
+			AudioFiles: cloudFilesToEntries(job.SelectedFiles),
+		},
+		Files: []DebridFileEntry{selected},
+	})
+	if err != nil {
+		return DebridLink{}, err
+	}
+	if len(links) != 1 || links[0].FileIndex != match.FileIndex {
+		return DebridLink{}, ErrDebridCloudFileUnmapped
+	}
+	link := links[0]
+	if err := validateDebridLinkURL(link.URL); err != nil {
+		return DebridLink{}, err
+	}
+	size := link.SizeBytes
+	if size == 0 {
+		size = match.SizeBytes
+	}
+	return DebridLink{URL: link.URL, Headers: link.Headers, SizeBytes: size, MimeType: link.MimeType}, nil
+}
+
+func findSelectedFile(files []library.DebridCloudFile, match TrackMatchResult) (DebridFileEntry, bool) {
+	for _, f := range files {
+		if f.Index == match.FileIndex {
+			return DebridFileEntry{Index: f.Index, Path: f.Path, SizeBytes: f.SizeBytes}, true
+		}
+	}
+	for _, f := range files {
+		if normalizedBasename(f.Path) == normalizedBasename(match.Path) &&
+			(f.SizeBytes == 0 || match.SizeBytes == 0 || f.SizeBytes == match.SizeBytes) {
+			return DebridFileEntry{Index: f.Index, Path: f.Path, SizeBytes: f.SizeBytes}, true
+		}
+	}
+	return DebridFileEntry{}, false
 }

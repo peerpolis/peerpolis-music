@@ -9,12 +9,47 @@ ScrollView {
     signal openAddons()
     signal pinSourceRequested(var track, string candidateId)
 
+    property string reqCacheDebridId: ""
+    property string debridBanner: ""
+
     property var menuCandidate: null
     property string keyboardRegion: "drawer"
     property string listIdPrefix: ""
 
     function focusFirst() {
         return sourcesCandidatesList.focusFirst()
+    }
+
+    function cacheOnDebrid(candidate) {
+        if (!hasBridge || !candidate) return
+        var infoHash = candidate.info_hash ? String(candidate.info_hash) : ""
+        if (infoHash.length !== 40) {
+            sourcesPanel.debridBanner = qsTr("This source has no v1 info hash.")
+            return
+        }
+        var track = sourcesPanel.targetTrack
+        var tracks = []
+        if (track && track.title) {
+            tracks.push({
+                recording_mbid: track.recording_mbid || "",
+                title: track.title,
+                artist_name: track.artist_name || "",
+                album_title: track.album_title || "",
+                track_number: track.track_number || 0,
+                disc_number: track.disc_number || 0,
+                duration_ms: track.duration_ms || 0
+            })
+        }
+        var params = {
+            info_hash: infoHash,
+            album_mbid: track && track.album_mbid ? track.album_mbid : "",
+            album_title: track && track.album_title ? track.album_title : "",
+            artist_name: track && track.artist_name ? track.artist_name : "",
+            tracks: tracks
+        }
+        if (candidate.debrid_provider_id) params.provider_id = String(candidate.debrid_provider_id)
+        sourcesPanel.debridBanner = qsTr("Requesting server-side cache...")
+        sourcesPanel.reqCacheDebridId = coreBridge.callAsyncParams("debrid.cloud.submit", params)
     }
 
     function openSourceMenu(anchor, x, y, candidate) {
@@ -140,6 +175,17 @@ ScrollView {
     ColumnLayout {
         width: sourcesPanel.availableWidth
         spacing: Theme.spaceMd
+
+        Label {
+            objectName: "sourcesDebridBanner"
+            Layout.fillWidth: true
+            visible: sourcesPanel.debridBanner.length > 0
+            text: sourcesPanel.debridBanner
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+        }
 
         // Header + Refresh
         RowLayout {
@@ -791,6 +837,13 @@ ScrollView {
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId.length > 0 && requestId === sourcesPanel.reqCacheDebridId) {
+                sourcesPanel.reqCacheDebridId = ""
+                sourcesPanel.debridBanner = ok
+                    ? qsTr("Caching on Debrid queued.")
+                    : (error || qsTr("Could not queue the Debrid cache."))
+                return
+            }
             if (requestId.length === 0 || requestId !== sourcesPanel.trackerUsageReqId) return
             if (method !== "trackers.usage") return
             sourcesPanel.trackerUsageReqId = ""
@@ -817,6 +870,8 @@ ScrollView {
             var candidateId = cand.candidate_id ? String(cand.candidate_id) : ""
             if (actionId === "source_play") {
                 if (sourcesPanel.hasCtrl) audioController.selectStreamCandidate(cand, sourcesPanel.targetTrack)
+            } else if (actionId === "source_cache_debrid") {
+                sourcesPanel.cacheOnDebrid(cand)
             } else if (actionId === "source_offline") {
                 sourcesPanel.pinSourceRequested(sourcesPanel.targetTrack, candidateId)
             } else if (actionId === "source_copy_magnet") {

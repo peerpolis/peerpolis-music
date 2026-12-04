@@ -135,3 +135,26 @@ func TestSettingsStoreTightensLegacyPermissions(t *testing.T) {
 		t.Fatalf("legacy settings mode = %o, want 600", info.Mode().Perm())
 	}
 }
+
+func TestM19CloudSettingsDefaultsAndClamp(t *testing.T) {
+	s := DefaultSettings()
+	if s.Debrid.Cloud.Mode != DebridCloudModeManual {
+		t.Fatalf("default mode = %q, want manual", s.Debrid.Cloud.Mode)
+	}
+	if s.Debrid.Cloud.MaxConcurrentJobs != 2 || s.Debrid.Cloud.PerProviderCap != 1 {
+		t.Fatalf("default caps = %+v", s.Debrid.Cloud)
+	}
+	if s.Debrid.Cloud.AutoDownloadAfterCache {
+		t.Fatalf("auto-download must default off")
+	}
+	clamped := NormalizeCloud(DebridCloudSettings{
+		Mode: "AUTO", MaxConcurrentJobs: 99, PerProviderCap: 0, AutoDownloadAfterCache: true,
+	})
+	if clamped.Mode != DebridCloudModeAuto || clamped.MaxConcurrentJobs != 8 || clamped.PerProviderCap != 1 {
+		t.Fatalf("clamp = %+v", clamped)
+	}
+	legacy := DebridCloudSettings{}
+	if NormalizeCloud(legacy).Mode != DebridCloudModeManual {
+		t.Fatalf("empty mode must normalize to manual")
+	}
+}

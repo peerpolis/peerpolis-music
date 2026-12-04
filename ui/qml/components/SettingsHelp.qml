@@ -76,6 +76,26 @@ QtObject {
             note: qsTr("Resolve-only: no files are saved for offline use, nothing is pinned, and warming uses only peerpolisd's existing stream cache when you press Play. External sources follow the prefetch policy."),
             noteLevel: "warning"
         },
+        "debrid.cloud_mode": {
+            text: qsTr("Manual only asks before caching a torrent on your Debrid account."),
+            note: qsTr("Auto queues a cache job when you explicitly play an uncached Debrid source."),
+            noteLevel: "info"
+        },
+        "debrid.max_concurrent_jobs": {
+            text: qsTr("Maximum number of server-side cache jobs that may hold a provider slot."),
+            note: qsTr("Higher values use more of your provider's concurrent download slots."),
+            noteLevel: "warning"
+        },
+        "debrid.per_provider_cap": {
+            text: qsTr("Maximum cache jobs per Debrid provider."),
+            note: qsTr("Most plans allow one active server-side download per account."),
+            noteLevel: "warning"
+        },
+        "debrid.auto_download_after_cache": {
+            text: qsTr("Download a cached album to your offline folder once the provider reports ready."),
+            note: qsTr("This uses your bandwidth and disk; it keeps seeding through peerpolisd."),
+            noteLevel: "warning"
+        },
         "playback.prefer_debrid_over_swarm": {
             text: qsTr("Use a Debrid link when the provider has it cached.")
         },

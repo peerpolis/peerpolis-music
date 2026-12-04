@@ -80,6 +80,8 @@ func IsSensitiveCommand(cmd string) bool {
 		return true
 	case c == "clipboard.tracker":
 		return true
+	case strings.HasPrefix(c, "transfers.close"):
+		return true
 	default:
 		return false
 	}

@@ -131,3 +131,68 @@ func (s *DebridAvailabilityStore) Sweep(ctx context.Context) (int, error) {
 	n, _ := res.RowsAffected()
 	return int(n), nil
 }
+
+// Count returns the hash-level cache entry count (file_index = -1) and how many of
+// those rows are expired as of the store clock. providerID == "" counts all providers.
+func (s *DebridAvailabilityStore) Count(ctx context.Context, providerID string) (entries, expired int, err error) {
+	if s == nil || s.db == nil {
+		return 0, 0, errors.New("debrid availability store is not initialized")
+	}
+	ctx = defaultCtx(ctx)
+	query := `SELECT COUNT(1), COALESCE(SUM(CASE WHEN expires_at > 0 AND expires_at <= ? THEN 1 ELSE 0 END), 0)
+		FROM debrid_availability WHERE file_index = -1`
+	args := []any{s.now().Unix()}
+	if p := strings.TrimSpace(providerID); p != "" {
+		query += " AND provider_id = ?"
+		args = append(args, p)
+	}
+	if err := s.db.sqlDB.QueryRowContext(ctx, query, args...).Scan(&entries, &expired); err != nil {
+		return 0, 0, fmt.Errorf("count debrid availability: %w", err)
+	}
+	return entries, expired, nil
+}
+
+// CountByProvider returns hash-level entry counts grouped by provider.
+func (s *DebridAvailabilityStore) CountByProvider(ctx context.Context) (map[string]int, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("debrid availability store is not initialized")
+	}
+	ctx = defaultCtx(ctx)
+	rows, err := s.db.sqlDB.QueryContext(ctx, `
+		SELECT provider_id, COUNT(1) FROM debrid_availability WHERE file_index = -1
+		GROUP BY provider_id`)
+	if err != nil {
+		return nil, fmt.Errorf("count debrid availability by provider: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]int)
+	for rows.Next() {
+		var providerID string
+		var n int
+		if err := rows.Scan(&providerID, &n); err != nil {
+			return nil, err
+		}
+		out[providerID] = n
+	}
+	return out, rows.Err()
+}
+
+// ClearAll removes every cached answer, or only one provider's when providerID is set.
+func (s *DebridAvailabilityStore) ClearAll(ctx context.Context, providerID string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("debrid availability store is not initialized")
+	}
+	ctx = defaultCtx(ctx)
+	query := `DELETE FROM debrid_availability`
+	args := []any{}
+	if p := strings.TrimSpace(providerID); p != "" {
+		query += ` WHERE provider_id = ?`
+		args = append(args, p)
+	}
+	res, err := s.db.sqlDB.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("clear debrid availability: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}

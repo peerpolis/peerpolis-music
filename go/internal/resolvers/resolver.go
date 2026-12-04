@@ -879,7 +879,10 @@ func (r *StreamResolver) OpenBestCandidate(
 
 	finalErr := lastErr
 	if len(attempts) > 1 {
-		finalErr = fmt.Errorf("failed to open stream after %d attempts: %s", len(attempts), strings.Join(attemptErrs, "; "))
+		// Keep the error chain intact (%w) so callers can still classify the final
+		// failure (no-cache, pending, unsupported) while retaining the attempt summary.
+		finalErr = fmt.Errorf("failed to open stream after %d attempts: %s: %w",
+			len(attempts), strings.Join(attemptErrs, "; "), lastErr)
 	}
 
 	if mgr := r.debugManager(); mgr != nil {
@@ -927,7 +930,12 @@ func isNonRetriableOpenError(err error) bool {
 	}
 	if errors.Is(err, daemon.ErrExternalStreamsUnsupported) ||
 		errors.Is(err, daemon.ErrNotConnected) ||
-		errors.Is(err, context.Canceled) {
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, ErrDebridCloudPending) ||
+		errors.Is(err, ErrDebridFileUnavailable) ||
+		errors.Is(err, ErrDebridCloudFileUnmapped) ||
+		errors.Is(err, ErrDebridCloudSizeUnknown) ||
+		errors.Is(err, ErrDebridCloudUnsupported) {
 		return true
 	}
 	lower := strings.ToLower(err.Error())

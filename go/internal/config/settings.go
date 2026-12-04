@@ -106,15 +106,77 @@ type DebridProviderSettings struct {
 	Enabled        bool   `json:"enabled"`
 	PriorityOrder  int    `json:"priority_order"`
 	AccountLabel   string `json:"account_label,omitempty"`
+	Plan           string `json:"plan,omitempty"`
+	PlanExpiresAt  int64  `json:"plan_expires_at_unix,omitempty"`
 	LastTestAtUnix int64  `json:"last_test_at_unix,omitempty"`
 	LastTestOK     bool   `json:"last_test_ok,omitempty"`
 	LastError      string `json:"last_error,omitempty"`
+}
+
+// DebridCloudSettings configures server-side cloud caching. The zero value must mean
+// "manual, conservative": no automatic submissions and one slot per provider.
+type DebridCloudSettings struct {
+	// Mode is "manual" (default) or "auto". Automatic submission only happens when
+	// the user explicitly plays a source that the provider has not cached.
+	Mode string `json:"mode"`
+	// MaxConcurrentJobs is the global cap on jobs that hold a provider slot (1..8).
+	MaxConcurrentJobs int `json:"max_concurrent_jobs"`
+	// PerProviderCap is the cap per provider (1..4).
+	PerProviderCap int `json:"per_provider_cap"`
+	// AutoDownloadAfterCache opts into pulling a fully cached album into the local
+	// offline directory once the provider reports ready.
+	AutoDownloadAfterCache bool `json:"auto_download_after_cache"`
 }
 
 // DebridSettings configures the Debrid provider registry.
 type DebridSettings struct {
 	Enabled   bool                     `json:"enabled"`
 	Providers []DebridProviderSettings `json:"providers"`
+	Cloud     DebridCloudSettings      `json:"cloud"`
+}
+
+// Cloud cache limits, exposed so the UI and handlers agree on the same range.
+const (
+	DebridCloudModeManual = "manual"
+	DebridCloudModeAuto   = "auto"
+
+	DebridCloudMaxConcurrentMin = 1
+	DebridCloudMaxConcurrentMax = 8
+	DebridCloudPerProviderMin   = 1
+	DebridCloudPerProviderMax   = 4
+)
+
+// NormalizedCloudMode maps unknown/empty modes to manual.
+func NormalizedCloudMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DebridCloudModeAuto:
+		return DebridCloudModeAuto
+	default:
+		return DebridCloudModeManual
+	}
+}
+
+// ClampCloudInt clamps v into [min,max]. A value <= 0 means "use fallback".
+func ClampCloudInt(v, min, max, fallback int) int {
+	if v <= 0 {
+		v = fallback
+	}
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
+// NormalizeCloud clamps a cloud settings value into its valid range.
+func NormalizeCloud(in DebridCloudSettings) DebridCloudSettings {
+	out := in
+	out.Mode = NormalizedCloudMode(in.Mode)
+	out.MaxConcurrentJobs = ClampCloudInt(in.MaxConcurrentJobs, DebridCloudMaxConcurrentMin, DebridCloudMaxConcurrentMax, 2)
+	out.PerProviderCap = ClampCloudInt(in.PerProviderCap, DebridCloudPerProviderMin, DebridCloudPerProviderMax, 1)
+	return out
 }
 
 // AcoustIDSettings configures optional Chromaprint/AcoustID audio fingerprinting.
@@ -283,6 +345,12 @@ func DefaultSettings() Settings {
 		Debrid: DebridSettings{
 			Enabled:   true,
 			Providers: []DebridProviderSettings{},
+			Cloud: DebridCloudSettings{
+				Mode:                   DebridCloudModeManual,
+				MaxConcurrentJobs:      2,
+				PerProviderCap:         1,
+				AutoDownloadAfterCache: false,
+			},
 		},
 		Trackers: TrackerSettings{
 			UseManagedTrackers:   true,
@@ -402,6 +470,13 @@ func normalizeSettings(s Settings) Settings {
 		providers = append(providers, p)
 	}
 	s.Debrid.Providers = providers
+	s.Debrid.Cloud = NormalizeCloud(s.Debrid.Cloud)
+	for i := range s.Debrid.Providers {
+		s.Debrid.Providers[i].Plan = strings.TrimSpace(s.Debrid.Providers[i].Plan)
+		if s.Debrid.Providers[i].PlanExpiresAt < 0 {
+			s.Debrid.Providers[i].PlanExpiresAt = 0
+		}
+	}
 	return s
 }
 

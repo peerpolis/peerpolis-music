@@ -241,9 +241,16 @@ QtObject {
         var streamUrl = cand && cand.stream_url ? String(cand.stream_url) : ""
         var debridStatus = cand && cand.debrid_status ? String(cand.debrid_status) : ""
         var notCached = debridStatus === "not_cached"
+        var cloudStatus = cand && cand.debrid_cloud_status ? String(cand.debrid_cloud_status) : ""
+        var cloudBusy = cloudStatus === "queued" || cloudStatus === "downloading"
         return [
             { id: "source_play", label: qsTr("Play This Source"), enabled: hasTarget && candidateId.length > 0,
               reason: qsTr("No track is waiting for a source.") },
+            { id: "source_cache_debrid", label: qsTr("Cache on Debrid"),
+              enabled: hasTarget && candidateId.length > 0 && infoHash.length === 40 && !cloudBusy && debridStatus !== "cached",
+              reason: cloudBusy ? qsTr("This source is already being cached on Debrid.")
+                                : (debridStatus === "cached" ? qsTr("This source is already cached.")
+                                                             : qsTr("Select a track first.")) },
             { id: "source_offline", label: qsTr("Download Offline from This Source"),
               enabled: hasTarget && candidateId.length > 0 && !notCached,
               reason: notCached ? qsTr("This Debrid source is not cached yet — play it once or pick another source.")

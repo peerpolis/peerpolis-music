@@ -77,6 +77,7 @@ type transferTelemetryHub struct {
 	prefetch     *resolvers.PrefetchManager
 	albumCache   *library.AlbumCacheManager
 	daemon       *daemon.Client
+	metrics      *resolvers.DebridMetrics
 
 	offlineScopes map[string]library.OfflineProgressEvent
 	speeds        map[string]*speedSample
@@ -90,6 +91,7 @@ func newTransferTelemetryHub(
 	albumCache *library.AlbumCacheManager,
 	daemonClient *daemon.Client,
 	emit func(string, any),
+	metrics *resolvers.DebridMetrics,
 ) *transferTelemetryHub {
 	return &transferTelemetryHub{
 		now:           func() time.Time { return time.Now().UTC() },
@@ -101,6 +103,7 @@ func newTransferTelemetryHub(
 		prefetch:      prefetch,
 		albumCache:    albumCache,
 		daemon:        daemonClient,
+		metrics:       metrics,
 		offlineScopes: make(map[string]library.OfflineProgressEvent),
 		speeds:        make(map[string]*speedSample),
 	}
@@ -140,6 +143,9 @@ func (h *transferTelemetryHub) OnTransfer(_ string, st *pbv1.TransferStatus) {
 	h.mu.Lock()
 	h.trackSpeedLocked(st.GetTransferId(), int64(st.GetBytesDownloaded()), int64(st.GetDownloadBps()))
 	h.mu.Unlock()
+	if h.metrics != nil {
+		h.metrics.ObserveTransfer(st)
+	}
 	h.schedule(false)
 }
 

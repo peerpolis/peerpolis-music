@@ -95,7 +95,11 @@ type StreamCandidate struct {
 	DebridProviderName string                    `json:"debrid_provider_name,omitempty"`
 	DebridProviderKind string                    `json:"debrid_provider_kind,omitempty"`
 	DebridStatus       string                    `json:"debrid_status,omitempty"`
-	Prefetched         bool                      `json:"prefetched,omitempty"`
+	// DebridCloudStatus is the live server-side cache job state for this hash, if any:
+	// queued | downloading | ready. It is independent of DebridStatus (instant cache).
+	DebridCloudStatus      string `json:"debrid_cloud_status,omitempty"`
+	DebridCloudProgressPct int    `json:"debrid_cloud_progress_pct,omitempty"`
+	Prefetched             bool   `json:"prefetched,omitempty"`
 
 	// HTTPSURL and HTTPHeaders are secrets: never serialized, logged or persisted.
 	HTTPSURL    string            `json:"-"`

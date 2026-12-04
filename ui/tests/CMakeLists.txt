@@ -83,6 +83,28 @@ set_target_properties(test_m11_ui PROPERTIES
 
 add_test(NAME m11_ui COMMAND test_m11_ui)
 
+# UI Milestone 19: Debrid diagnostics.
+qt_add_executable(test_m19_ui
+    test_m19_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m19_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m19_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m19_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m19_ui COMMAND test_m19_ui)
 
 if(PEERPOLIS_HAS_DBUS)
     qt_add_executable(test_mpris_controller

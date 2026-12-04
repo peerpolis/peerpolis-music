@@ -416,6 +416,10 @@ type Router struct {
 	offlineStore       *library.OfflinePinStore
 	offlineMgr         *library.OfflinePinManager
 	debridAvailability *library.DebridAvailabilityStore
+	debridCloudStore   *library.DebridCloudJobStore
+	debridStatsStore   *library.DebridStatsStore
+	debridMetrics      *resolvers.DebridMetrics
+	debridCloud        *resolvers.DebridCloudManager
 	albumCache         *library.AlbumCacheManager
 	prefetchMgr        *resolvers.PrefetchManager
 	transferWatcher    *daemon.TransferWatcher
@@ -635,10 +639,12 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	streamResolver.SetOfflinePinLookup(offlineStore)
 	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent).WithLogger(r.logger))
 	debridAvailability := library.NewDebridAvailabilityStore(db)
-	if reg, regErr := buildDebridRegistry(curSettings, addonUserAgent); regErr == nil {
+	reg, regErr := buildDebridRegistry(curSettings, addonUserAgent, nil)
+	if regErr == nil {
 		streamResolver.SetDebridRegistry(reg)
 	} else {
 		r.logger.Warn("debrid registry initialization failed", "error", regErr)
+		reg = &resolvers.DebridProviderRegistry{}
 	}
 	streamResolver.SetDebridPreferences(curSettings.Debrid.Enabled, curSettings.Playback.PreferDebridOverSwarm)
 	debridSvc := streamResolver.DebridService()
@@ -756,10 +762,64 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	transferWatcher := daemon.NewTransferWatcher(daemonClient, r.logger, func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
 	})
+	// UI M19: Debrid cloud-cache jobs, telemetry and handoff.
+	debridCloudStore := library.NewDebridCloudJobStore(db)
+	debridStatsStore := library.NewDebridStatsStore(db)
+	debridMetrics := resolvers.NewDebridMetrics()
+	_ = debridMetrics.Load(rootCtx, debridStatsStore)
+
 	telemetryHub := newTransferTelemetryHub(transferWatcher, offlineMgr, offlineStore, prefetchMgr, albumCacheMgr, daemonClient, func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
-	})
+	}, debridMetrics)
 	r.telemetry = telemetryHub
+	cloudMgr := resolvers.NewDebridCloudManager(resolvers.DebridCloudDeps{
+		Store: debridCloudStore,
+		Providers: func() []resolvers.DebridProvider {
+			return debridSvc.RegistryProviders()
+		},
+		Settings: func() resolvers.DebridCloudRuntime {
+			cur := settingsStore.Get()
+			cloud := config.NormalizeCloud(cur.Debrid.Cloud)
+			return resolvers.DebridCloudRuntime{
+				Enabled: cur.Debrid.Enabled, Mode: cloud.Mode,
+				MaxConcurrentJobs: cloud.MaxConcurrentJobs, PerProviderCap: cloud.PerProviderCap,
+				AutoDownloadAfterCache: cloud.AutoDownloadAfterCache,
+			}
+		},
+		Metrics: debridMetrics,
+		Logger:  r.logger,
+		Inspect: func(ctx context.Context, req resolvers.CloudInspectRequest) (resolvers.CloudInspectResult, error) {
+			return inspectForCloud(ctx, daemonClient, req)
+		},
+		Emit: func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
+		ActiveTransfer: func(id string) bool {
+			if transferWatcher == nil || !transferWatcher.Active() {
+				return false
+			}
+			st, ok := transferWatcher.StatusFor(id)
+			return ok && !isTerminalTransfer(st.GetState())
+		},
+		CloseTransfer: func(ctx context.Context, transferID string) bool {
+			if daemonClient == nil || !daemonClient.IsConnected() {
+				return false
+			}
+			_, err := daemonClient.CloseTransfer(ctx, &pbv1.CloseTransferRequest{TransferId: transferID, DropCache: false})
+			return err == nil
+		},
+		CancelHandoffScope: func(jobID, scopeKey string) {
+			cancelCloudHandoffScope(offlineMgr, jobID, scopeKey)
+		},
+		Persister: debridStatsStore,
+		Handoff:   newCloudHandoffSink(streamResolver, offlineMgr, daemonClient),
+	})
+	regWithMetrics, regMetricsErr := buildDebridRegistry(curSettings, addonUserAgent, debridMetrics)
+	if regMetricsErr == nil {
+		reg = regWithMetrics
+		streamResolver.SetDebridRegistry(reg)
+	}
+	cloudMgr.SetRegistry(reg)
+	debridSvc.SetCloudJobs(debridCloudStore)
+	debridSvc.SetMetrics(debridMetrics)
 	albumWarmupMgr := newAlbumWarmupManager(albumWarmupDeps{
 		prefetch:        prefetchMgr,
 		store:           library.NewAlbumWarmupStore(db),
@@ -816,6 +876,10 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.offlineStore = offlineStore
 	r.offlineMgr = offlineMgr
 	r.debridAvailability = debridAvailability
+	r.debridCloudStore = debridCloudStore
+	r.debridStatsStore = debridStatsStore
+	r.debridMetrics = debridMetrics
+	r.debridCloud = cloudMgr
 	r.albumCache = albumCacheMgr
 	r.albumWarmup = albumWarmupMgr
 	r.prefetchMgr = prefetchMgr
@@ -844,6 +908,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		daemonClient.Start(rootCtx)
 		transferWatcher.Start(rootCtx)
 	}
+	cloudMgr.Start(rootCtx)
 
 	res := StartResult{
 		App:               AppName,
@@ -878,6 +943,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 // Stop cancels all active Go contexts, closes/checkpoints SQLite, and disables event delivery.
 func (r *Router) Stop() {
+	if r.debridCloud != nil {
+		r.debridCloud.Stop()
+	}
 	if r.telemetry != nil {
 		r.telemetry.Stop()
 	}
@@ -911,6 +979,8 @@ func (r *Router) Stop() {
 	r.mu.Lock()
 	cancel := r.cancel
 	db := r.db
+	debridStatsStore := r.debridStatsStore
+	debridMetrics := r.debridMetrics
 	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
 	partyMgr := r.partyMgr
@@ -968,6 +1038,9 @@ func (r *Router) Stop() {
 			r.logger.Warn("stop embedded peerpolis node", "error", err)
 		}
 		stopCancel()
+	}
+	if debridMetrics != nil && debridStatsStore != nil {
+		_ = debridMetrics.Flush(context.Background(), debridStatsStore)
 	}
 	if db != nil {
 		if err := db.Close(); err != nil {
@@ -1219,6 +1292,26 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDebridTest(callCtx, r.settingsStore, reqJSON)
 		case "debrid.transfers":
 			return r.handleDebridTransfers(callCtx, resolver, r.transferWatcher, r.daemonClient, reqJSON)
+		case "debrid.cloud.submit":
+			return r.handleDebridCloudSubmit(callCtx, reqJSON)
+		case "debrid.cloud.list":
+			return r.handleDebridCloudList(callCtx, reqJSON)
+		case "debrid.cloud.status":
+			return r.handleDebridCloudStatus(callCtx, reqJSON)
+		case "debrid.cloud.cancel":
+			return r.handleDebridCloudCancel(callCtx, reqJSON)
+		case "debrid.cloud.delete":
+			return r.handleDebridCloudDelete(callCtx, reqJSON)
+		case "debrid.cloud.settings":
+			return r.handleDebridCloudSettingsGet(reqJSON)
+		case "debrid.cloud.settings.set":
+			return r.handleDebridCloudSettingsSet(reqJSON)
+		case "debrid.stats":
+			return r.handleDebridStats(reqJSON)
+		case "debrid.cache.clear":
+			return r.handleDebridCacheClear(callCtx, reqJSON)
+		case "transfers.close":
+			return r.handleTransfersClose(callCtx, r.daemonClient, reqJSON)
 		case "transfers.summary":
 			return r.handleTransfersSummary(callCtx, r.telemetry)
 		case "stream.prefetch":
@@ -1876,8 +1969,12 @@ func (r *Router) handleSettingsUpdate(
 			updated.Playback.PreferPeerPolisGroups,
 			updated.Playback.ExternalFallbackMode,
 		)
-		if reg, regErr := buildDebridRegistry(updated, fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)); regErr == nil {
+		if reg, regErr := buildDebridRegistry(updated, fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion), r.debridMetrics); regErr == nil {
 			resolver.SetDebridRegistry(reg)
+			if r.debridCloud != nil {
+				r.debridCloud.SetRegistry(reg)
+				r.debridCloud.Kick()
+			}
 		}
 		resolver.SetDebridPreferences(updated.Debrid.Enabled, updated.Playback.PreferDebridOverSwarm)
 		if svc := resolver.DebridService(); svc != nil {
@@ -2183,6 +2280,9 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
 	if err != nil {
 		r.invalidateFailedPrefetched(resolver, req.Track, []resolvers.StreamCandidate{req.Candidate})
+		if mapped := r.noCacheOrPending(ctx, req.Candidate, req.Track, err); mapped != nil {
+			return mapped
+		}
 		return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 	}
 	return EncodeOK(res)
