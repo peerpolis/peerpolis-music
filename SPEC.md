@@ -543,3 +543,56 @@ Three versioned Git hooks plus `scripts/milestone.sh` keep the client contract-c
     - Include a top **Storage & Bandwidth Summary Bar** (`offline_dir` path, used offline bytes, free disk space, aggregate transfer speed, shortcut to Storage Settings) and bulk actions (`Cancel All Active`, `Retry All Failed`, `Clear Finished History`, search & sort by Date, Size, or Title).
 * **Dependency:** Builds on Core M14 (`CloseTransfer` RPC & `TRANSFER_STATE_CANCELED`, already mirrored in `proto/peerpolis/v1/api.proto`), UI M13 (`offline_dir` & `ContextMenuHelper`), UI M15 (`album.warmup`), and UI M19 (Debrid cloud caching). No core `peerpolis` RPC changes required.
 * **Verification:** Hermetic Go tests covering album-level source grouping & track-coverage scoring, coherent single-source album pinning, `offline.cancel` / `transfers.close` invoking mock gRPC `CloseTransfer` + cleaning `.part` files + handling `TRANSFER_STATE_CANCELED`, queue Pause/Resume, disk integrity verification (`missing_on_disk`), and `downloads.*` pagination/filtering/bulk actions (`CGO_ENABLED=0` + `-race`); offscreen QML tests (`QT_QPA_PLATFORM=offscreen ctest`) verifying `AlbumSourcesDialog.qml`, `AlbumView` active-download Cancel affordance, `TransferStatusPopover.qml` link, and `DownloadsView.qml` Active/Completed/Failed tabs with zero QML errors.
+
+### UI Milestone 21: Buffered Playback Visualization & Album Cache Source Coherence
+* **Goal:** Make buffer progress obvious on the timeline and ensure album auto-cache reuses the source that already worked for the played track instead of downloading a separate release per track.
+* **Packages:** `ui/cpp/audio_controller.h/.cpp`, `ui/qml/components/PlayerBar.qml`, `go/internal/app/prefetch.go`, `go/internal/library/album_cache.go`, `go/internal/app/album_sources.go`, tests.
+* **Deliverables:**
+  * **Buffered Timeline:** render a secondary buffered range on the seek bar (plus textual state) from `AudioController` buffered telemetry; hide for local or fully cached tracks; work across Qt Multimedia and mpv.
+  * **Album Cache Source Coherence:** verify current behavior and fix auto-cache to resolve one coherent release/source for the album (reuse UI M20 source sessions), warming the remaining tracks from that source; per-track fallback only for unmatched tracks.
+  * **No Duplicate Downloads:** tests proving that playing one track does not trigger multiple full-album downloads from different releases.
+* **Dependency:** Builds on UI M12 (buffer telemetry) and UI M20 (album source sessions).
+* **Verification:** C++/QML tests for buffered fraction and state; Go tests for single-source album caching with fake resolvers; offscreen `ctest` with zero QML errors; `CGO_ENABLED=0` and `-race`.
+
+### UI Milestone 22: Album Source & Download Feedback Hardening
+* **Goal:** Fix the Choose Source experience and make album caching/download progress visible and dismissible at every stage.
+* **Packages:** `ui/qml/components/AlbumSourcesDialog.qml`, `ui/qml/views/AlbumView.qml`, `ui/qml/views/DownloadsView.qml`, `ui/qml/components/OfflineDownloadProgress.qml`, `go/internal/app/album_sources.go`, `go/internal/app/offline.go`, tests.
+* **Deliverables:**
+  * **Choose Source Fix:** diagnose and fix the dialog that opens malformed or never loads sources (resolve errors, query budget, visibility, stale session); provide loading, empty, and error states with retry.
+  * **Cache-in-Progress Visibility:** when album warmup or auto-cache starts on display, surface it on `AlbumView` and in the Choose Source dialog (badge/state).
+  * **Partial Progress:** drive album progress from `offline.progress` in real time so partial downloads are visible before completion.
+  * **Completion Cleanup:** make the 100% progress indicator dismissible or hidden after completion, without losing access to the Downloads manager.
+* **Dependency:** Builds on UI M20 (source sessions/downloads) and UI M15 (warmup).
+* **Verification:** Offscreen QML tests for dialog loading/empty/error, live partial progress, dismiss behavior, and cache-state badges; Go tests for resolve failure paths; zero QML errors.
+
+### UI Milestone 23: Search, Follow & Music Taste Naming
+* **Goal:** Fix short/symbol artist searches, make the Follow action behave correctly in every state, and rename the listening-stats view to avoid confusion with Diagnostics.
+* **Packages:** `go/internal/metadata/` (query building), `go/internal/resolvers/` (`torznab.go`, `http_addon.go`, `debrid.go`), `ui/qml/views/SearchView.qml`, `ArtistView.qml`, `StatsView.qml`, `ui/qml/components/Sidebar.qml`, `ui/qml/Main.qml`, tests.
+* **Deliverables:**
+  * **Short/Symbol Queries:** normalize and escape queries such as `@` and one-character names across MusicBrainz/Lucene, Torznab, Stremio addons, and Debrid; add a local-catalog fallback and fixtures proving the artist is found.
+  * **Follow Action:** disabled until metadata is actionable and working immediately after load; explicit error feedback on failure.
+  * **Music Taste Rename:** rename the user-facing "Stats" view to "Music Taste" (labels, route display, docs) while keeping navigation history stable.
+* **Verification:** Go tests for query construction across providers; QML tests for follow enabled/disabled/error states and renamed navigation; offscreen zero QML errors.
+
+### UI Milestone 24: Comprehensive Hints & Accessibility
+* **Goal:** Ensure every interactive element across the client has a discoverable hint, with special attention to Settings.
+* **Packages:** `ui/qml/views/*.qml`, `ui/qml/components/*.qml`, `HoverToolTip.qml`, `Shortcuts.qml`, tests.
+* **Deliverables:**
+  * **Coverage Matrix:** audit every screen (Home, Search, Artist, Album, Library, Downloads, Music Taste, Groups, Party, Channels, Addons, Diagnostics, Settings, dialogs, PlayerBar, Sidebar) and add concise tooltips/hints with shortcut labels where applicable.
+  * **Settings Depth:** every settings control receives a help hint explaining its effect and consequences.
+  * **Accessibility:** accessible names/roles for icon-only controls and touch-safe behavior (no hover traps).
+* **Verification:** Offscreen QML inventory test asserting each interactive `objectName` has a tooltip/hint; zero QML errors.
+
+### UI Milestone 25: Rich Network Diagnostics UI
+* **Goal:** Render connection, tracker, and port-mapping telemetry from the daemon in Diagnostics.
+* **Dependency:** Requires Core M16 (port mapping) and Core M17 (connection/tracker telemetry).
+* **Packages:** `ui/qml/views/DiagnosticsView.qml`, `go/internal/app/` (diagnostics mapping), `go/internal/daemon/`, tests.
+* **Deliverables:** inbound/outbound connection tables (direction, transport, relay, streams), tracker status section (sanitized), UPnP/NAT-PMP card (protocol, external IP, mapped ports, lease, internet reachable), and offline/empty/error states.
+* **Verification:** Offscreen QML tests for populated/empty/offline states; no secret leakage; zero QML errors.
+
+### UI Milestone 26: Debrid Gateway Client Experience
+* **Goal:** Expose the gateway role and gateway-usage UX defined by Core M18.
+* **Dependency:** Blocked on Core M18 design approval and its implementation milestone; scope is provisional until then.
+* **Packages:** `ui/qml/views/SettingsView.qml`, `SourcesPanel.qml`, `AlbumSourcesDialog.qml`, `go/internal/app/`, `go/internal/daemon/`.
+* **Deliverables:** opt-in settings (act as gateway / use gateway peers), gateway discovery/status, quota/limits and privacy copy, search-routing indicator, cache-request flow, and clear consent before credentials or bandwidth are committed.
+* **Verification:** QML tests with mocked gateway status; no credentials or signed URLs in UI or logs.

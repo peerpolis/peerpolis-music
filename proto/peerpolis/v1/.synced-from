@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=9ac5da721720510cd110dc2aa12284a07e3b1510
-core_commit_subject=docs(agents): use generic milestone placeholders instead of hardcoded IDs
+core_commit=656bcffcb91beb6323ab0c90c429ca0e1f4cea44
+core_commit_subject=docs(spec): add milestones 16-18 for UPnP, network diagnostics and debrid gateway design
 api_proto_sha256=85f020babbae835e2e2627cb506292f61e053c404ee164c060a93d623589a5bf
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=67
