@@ -245,17 +245,47 @@ ScrollView {
             }
 
             ListView {
+                id: channelsCarousel
+                readonly property bool isCarousel: true
+                readonly property bool ownsFocusRing: true
+                activeFocusOnTab: count > 0
                 Layout.fillWidth: true
                 implicitHeight: Theme.mediaCardHeight + 8
                 orientation: ListView.Horizontal
                 spacing: Theme.spaceMd
                 clip: true
                 model: channelReleasesModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("New Releases from Subscribed PeerPolis Channels")
+
+                onActiveFocusChanged: if (activeFocus && count > 0 && currentIndex < 0) currentIndex = 0
+                Keys.onLeftPressed: function(event) {
+                    if (currentIndex > 0) { currentIndex -= 1; positionViewAtIndex(currentIndex, ListView.Contain) }
+                    event.accepted = true
+                }
+                Keys.onRightPressed: function(event) {
+                    if (currentIndex + 1 < count) { currentIndex += 1; positionViewAtIndex(currentIndex, ListView.Contain) }
+                    event.accepted = true
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Home && count > 0) {
+                        currentIndex = 0; positionViewAtIndex(0, ListView.Contain); event.accepted = true
+                    } else if (event.key === Qt.Key_End && count > 0) {
+                        currentIndex = count - 1; positionViewAtIndex(currentIndex, ListView.Contain); event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (currentItem) currentItem.clicked()
+                        event.accepted = true
+                    }
+                }
 
                 delegate: MediaCard {
+                    required property int index
                     required property var item
                     required title
 
+                    tabFocusable: false
+                    keyboardFocused: channelsCarousel.activeFocus && channelsCarousel.currentIndex === index
+                    selected: channelsCarousel.currentIndex === index
                     subtitle: {
                         var ch = item && item.channel_name ? item.channel_name : qsTr("PeerPolis Channel")
                         var tc = item && item.track_count ? item.track_count : 0
@@ -264,6 +294,8 @@ ScrollView {
                     badgeText: item && item.swarm_visibility ? item.swarm_visibility : "ISOLATED"
                     accentHex: "#A371F7"
                     onClicked: {
+                        channelsCarousel.currentIndex = index
+                        channelsCarousel.forceActiveFocus()
                         if (item && item.tracks && item.tracks.length > 0) {
                             homeView.playTrackList(item.tracks, 0, false)
                         } else {
@@ -290,23 +322,57 @@ ScrollView {
             }
 
             ListView {
+                id: recentCarousel
+                readonly property bool isCarousel: true
+                readonly property bool ownsFocusRing: true
+                activeFocusOnTab: count > 0
                 Layout.fillWidth: true
                 implicitHeight: Theme.mediaCardHeight + 8
                 orientation: ListView.Horizontal
                 spacing: Theme.spaceMd
                 clip: true
                 model: recentHistoryModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Recently Played")
+
+                onActiveFocusChanged: if (activeFocus && count > 0 && currentIndex < 0) currentIndex = 0
+                Keys.onLeftPressed: function(event) {
+                    if (currentIndex > 0) { currentIndex -= 1; positionViewAtIndex(currentIndex, ListView.Contain) }
+                    event.accepted = true
+                }
+                Keys.onRightPressed: function(event) {
+                    if (currentIndex + 1 < count) { currentIndex += 1; positionViewAtIndex(currentIndex, ListView.Contain) }
+                    event.accepted = true
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Home && count > 0) {
+                        currentIndex = 0; positionViewAtIndex(0, ListView.Contain); event.accepted = true
+                    } else if (event.key === Qt.Key_End && count > 0) {
+                        currentIndex = count - 1; positionViewAtIndex(currentIndex, ListView.Contain); event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (currentItem) currentItem.clicked()
+                        event.accepted = true
+                    }
+                }
 
                 delegate: MediaCard {
+                    required property int index
                     required property var item
                     required title
                     required property string artistName
                     required property url coverUrl
 
+                    tabFocusable: false
+                    keyboardFocused: recentCarousel.activeFocus && recentCarousel.currentIndex === index
+                    selected: recentCarousel.currentIndex === index
                     subtitle: artistName
                     imageSource: coverUrl
                     badgeText: item && item.swarm_visibility ? item.swarm_visibility : ""
-                    onClicked: homeView.playTrack(item)
+                    onClicked: {
+                        recentCarousel.currentIndex = index
+                        recentCarousel.forceActiveFocus()
+                        homeView.playTrack(item)
+                    }
                 }
             }
         }
@@ -348,14 +414,41 @@ ScrollView {
                 }
 
                 ListView {
+                    id: shelfCarousel
+                    readonly property bool isCarousel: true
+                    readonly property bool ownsFocusRing: true
+                    activeFocusOnTab: count > 0
                     Layout.fillWidth: true
                     implicitHeight: Theme.mediaCardHeight + 8
                     orientation: ListView.Horizontal
                     spacing: Theme.spaceMd
                     clip: true
                     model: shelfItemsModel
+                    Accessible.role: Accessible.List
+                    Accessible.name: shelfDelegate.title
+
+                    onActiveFocusChanged: if (activeFocus && count > 0 && currentIndex < 0) currentIndex = 0
+                    Keys.onLeftPressed: function(event) {
+                        if (currentIndex > 0) { currentIndex -= 1; positionViewAtIndex(currentIndex, ListView.Contain) }
+                        event.accepted = true
+                    }
+                    Keys.onRightPressed: function(event) {
+                        if (currentIndex + 1 < count) { currentIndex += 1; positionViewAtIndex(currentIndex, ListView.Contain) }
+                        event.accepted = true
+                    }
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Home && count > 0) {
+                            currentIndex = 0; positionViewAtIndex(0, ListView.Contain); event.accepted = true
+                        } else if (event.key === Qt.Key_End && count > 0) {
+                            currentIndex = count - 1; positionViewAtIndex(currentIndex, ListView.Contain); event.accepted = true
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (currentItem) currentItem.clicked()
+                            event.accepted = true
+                        }
+                    }
 
                     delegate: MediaCard {
+                        required property int index
                         required property string itemId
                         required property string entityType
                         required title
@@ -364,6 +457,9 @@ ScrollView {
                         required accentHex
                         required property string releaseDate
 
+                        tabFocusable: false
+                        keyboardFocused: shelfCarousel.activeFocus && shelfCarousel.currentIndex === index
+                        selected: shelfCarousel.currentIndex === index
                         subtitle: {
                             var sub = item && item.subtitle ? item.subtitle : ""
                             return releaseDate.length >= 4 && sub.length > 0
@@ -373,6 +469,8 @@ ScrollView {
                         imageSource: coverUrl
                         circular: entityType === "artist"
                         onClicked: {
+                            shelfCarousel.currentIndex = index
+                            shelfCarousel.forceActiveFocus()
                             if (entityType === "artist") {
                                 homeView.openArtist(itemId, null)
                             } else {

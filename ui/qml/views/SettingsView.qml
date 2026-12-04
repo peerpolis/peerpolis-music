@@ -7,6 +7,12 @@ import PeerPolis.Music
 ScrollView {
     id: settingsView
 
+    function closeInlineOverlays() {
+        if (typeof trackerSettings !== "undefined" && trackerSettings) {
+            trackerSettings.importOpen = false
+        }
+    }
+
     property string pendingSettingsReqId: ""
     property string pendingSaveReqId: ""
     property string pendingStatsReqId: ""
@@ -3546,7 +3552,7 @@ ScrollView {
 
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("Space (Play/Pause) • Ctrl+K or / (Search) • Alt+Left/Right (History) • Ctrl+Left/Right (Prev/Next) • Shift+Left/Right (Seek ±10s) • Ctrl+Up/Down & M (Volume/Mute) • Ctrl+L (Lyrics) • Ctrl+Q (Queue) • ? (Reference).")
+                    text: Shortcuts.summary(["playPause", "focusSearch", "toggleQueue", "downloadAlbum", "showShortcuts"], " • ")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
@@ -3559,7 +3565,7 @@ ScrollView {
                     Button {
                         id: openShortcutsBtn
                         implicitHeight: Theme.touchTargetMin
-                        text: qsTr("Open Keyboard Shortcuts Reference (?)")
+                        text: qsTr("Open Keyboard Shortcuts Reference (%1)").arg(Shortcuts.label("showShortcuts"))
                         onClicked: settingsView.openKeyboardShortcuts()
                         background: Rectangle {
                             radius: Theme.radiusPill

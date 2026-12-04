@@ -5,6 +5,7 @@ import PeerPolis.Music
 
 Rectangle {
     id: topBar
+    readonly property string focusRegionId: "topBar"
 
     property bool canGoBack: false
     property bool canGoForward: false
@@ -60,6 +61,7 @@ Rectangle {
         Button {
             id: backBtn
             text: "<"
+            Accessible.name: qsTr("Back")
             enabled: topBar.canGoBack
             implicitWidth: topBar.compactLayout ? Theme.touchTargetMin : 34
             implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 34
@@ -90,6 +92,7 @@ Rectangle {
             id: forwardBtn
             visible: !topBar.compactLayout || topBar.canGoForward
             text: ">"
+            Accessible.name: qsTr("Forward")
             enabled: topBar.canGoForward
             implicitWidth: topBar.compactLayout ? Theme.touchTargetMin : 34
             implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 34
@@ -118,6 +121,8 @@ Rectangle {
         // Debounced instant search input
         TextField {
             id: searchField
+            objectName: "topBarSearchField"
+            Accessible.name: qsTr("Search artists, albums, or tracks")
             Layout.fillWidth: true
             Layout.maximumWidth: topBar.compactLayout ? 10000 : 460
             implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 38
@@ -152,6 +157,7 @@ Rectangle {
             ToolButton {
                 id: clearBtn
                 visible: searchField.text.length > 0
+                Accessible.name: qsTr("Clear search")
                 anchors.right: parent.right
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
@@ -191,6 +197,7 @@ Rectangle {
         ToolButton {
             id: compactSettingsBtn
             visible: topBar.compactLayout
+            Accessible.name: qsTr("Settings and daemon status")
             implicitWidth: Theme.touchTargetMin
             implicitHeight: Theme.touchTargetMin
             onClicked: topBar.daemonStatusClicked()

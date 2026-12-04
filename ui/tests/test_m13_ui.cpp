@@ -539,13 +539,13 @@ void TestM13Ui::shortcutsMapMatchesDialog() {
     Harness harness;
     QCOMPARE(harness.call(QStringLiteral("Shortcuts"), QStringLiteral("sequence"),
                           QStringLiteral("playPause")).toString(), QStringLiteral("Space"));
-    QCOMPARE(harness.call(QStringLiteral("Shortcuts"), QStringLiteral("label"),
-                          QStringLiteral("toggleLyrics")).toString(), QStringLiteral("Ctrl + L"));
+    QCOMPARE(harness.call(QStringLiteral("Shortcuts"), QStringLiteral("pretty"),
+                          QStringLiteral("Ctrl+L")).toString(), QStringLiteral("Ctrl + L"));
     QObject* shortcuts = harness.singleton(QStringLiteral("Shortcuts"));
     QVERIFY(shortcuts != nullptr);
-    QCOMPARE(shortcuts->property("bindings").toList().size(), 16);
+    QCOMPARE(shortcuts->property("bindings").toList().size(), 32);
     const QVariantList sections = harness.call0(QStringLiteral("Shortcuts"), QStringLiteral("sections")).toList();
-    QVERIFY(sections.size() >= 3);
+    QCOMPARE(sections.size(), 5);
 
     auto component = harness.comp(QStringLiteral("KeyboardShortcutsDialog"));
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));

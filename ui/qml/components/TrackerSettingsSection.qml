@@ -33,6 +33,31 @@ Rectangle {
     property string addError: ""
     property bool includePrivate: false
     property bool importOpen: false
+    property bool _escapeBlocked: false
+
+    onImportOpenChanged: {
+        if (importOpen) {
+            if (!_escapeBlocked) {
+                _escapeBlocked = true
+                FocusContext.pushEscapeBlocker()
+            }
+            if (typeof importField !== "undefined" && importField) {
+                importField.forceActiveFocus()
+            }
+        } else {
+            if (_escapeBlocked) {
+                _escapeBlocked = false
+                FocusContext.popEscapeBlocker()
+            }
+        }
+    }
+
+    Component.onDestruction: {
+        if (_escapeBlocked) {
+            _escapeBlocked = false
+            FocusContext.popEscapeBlocker()
+        }
+    }
     property string importDraft: ""
     property string importSummary: ""
     property var scanSummary: ({})

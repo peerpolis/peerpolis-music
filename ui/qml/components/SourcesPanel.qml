@@ -10,6 +10,12 @@ ScrollView {
     signal pinSourceRequested(var track, string candidateId)
 
     property var menuCandidate: null
+    property string keyboardRegion: "drawer"
+    property string listIdPrefix: ""
+
+    function focusFirst() {
+        return sourcesCandidatesList.focusFirst()
+    }
 
     function openSourceMenu(anchor, x, y, candidate) {
         sourcesPanel.menuCandidate = candidate
@@ -172,6 +178,7 @@ ScrollView {
                 implicitWidth: 28
                 implicitHeight: 28
                 text: "↻"
+                Accessible.name: qsTr("Refresh stream sources")
                 onClicked: {
                     if (sourcesPanel.hasCtrl) {
                         audioController.resolveSourcesForTrack(
@@ -434,46 +441,100 @@ ScrollView {
                 font.bold: true
             }
 
-            Repeater {
-                model: sourcesPanel.candidatesList
-
-                delegate: Rectangle {
-                    id: candCard
-                    required property var modelData
-                    readonly property string candId: modelData && modelData.candidate_id ? modelData.candidate_id : (modelData && modelData.stream_url ? modelData.stream_url : "")
-                    readonly property bool isActive: sourcesPanel.hasCtrl && candId.length > 0 && audioController.activeCandidateId === candId
-                    readonly property color tierColor: sourcesPanel.tierBadgeColor(modelData ? modelData.tier : 0, modelData ? modelData.availability_tier : "")
-                    readonly property string codecText: sourcesPanel.formatCodecPill(modelData ? modelData.codec : "", modelData ? modelData.bitrate_kbps : 0)
-
-                    Layout.fillWidth: true
-                    implicitHeight: candCol.implicitHeight + Theme.spaceSm * 2
-                    radius: Theme.radiusSm
-                    color: candCard.isActive
-                        ? Theme.tintColor(Theme.accent, 0.14)
-                        : (candHover.containsMouse ? Theme.bgHover : Theme.bgElevated)
-                    border.color: candCard.isActive ? Theme.accent : Theme.borderSubtle
-                    border.width: 1
-
-                    MouseArea {
-                        id: candHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
-                        enabled: sourcesPanel.hasCtrl && !audioController.openingCandidate
-                        onClicked: function(mouse) {
-                            if (mouse.button === Qt.RightButton) {
-                                sourcesPanel.openSourceMenu(candCard, mouse.x, mouse.y, candCard.modelData)
-                                return
-                            }
-                            if (sourcesPanel.hasCtrl && candCard.modelData) {
-                                audioController.selectStreamCandidate(candCard.modelData, sourcesPanel.targetTrack)
-                            }
-                        }
-                        onPressAndHold: function(mouse) {
-                            sourcesPanel.openSourceMenu(candCard, mouse.x, mouse.y, candCard.modelData)
-                        }
+            KeyboardList {
+                id: sourcesCandidatesList
+                Layout.fillWidth: true
+                listId: sourcesPanel.listIdPrefix + "sourcesCandidates"
+                region: sourcesPanel.keyboardRegion
+                accessibleTitle: qsTr("Available Sources")
+                flickable: sourcesPanel.contentItem
+                spacing: Theme.spaceXs
+                count: sourcesPanel.candidatesList.length
+                itemAt: function(i) {
+                    return (i >= 0 && i < sourcesPanel.candidatesList.length) ? sourcesPanel.candidatesList[i] : null
+                }
+                payloadAt: function(i) {
+                    var c = (i >= 0 && i < sourcesPanel.candidatesList.length) ? sourcesPanel.candidatesList[i] : null
+                    if (!c) return null
+                    return {
+                        kind: "source",
+                        item: c,
+                        title: sourcesPanel.tierDisplayLabel(c.tier || 0, c.source_label || ""),
+                        artist: c.provider_name ? String(c.provider_name) : (c.group_name ? String(c.group_name) : "")
                     }
+                }
+                onActivated: function(i, it) {
+                    if (sourcesPanel.hasCtrl && !audioController.openingCandidate && it) {
+                        audioController.selectStreamCandidate(it, sourcesPanel.targetTrack)
+                    }
+                }
+                onMenuRequested: function(i, it, rowItem) {
+                    if (rowItem && it) {
+                        sourcesPanel.openSourceMenu(rowItem, rowItem.width / 2, rowItem.height / 2, it)
+                    }
+                }
+
+                Repeater {
+                    model: sourcesPanel.candidatesList
+
+                    delegate: Rectangle {
+                        id: candCard
+                        required property int index
+                        required property var modelData
+                        readonly property string candId: modelData && modelData.candidate_id ? modelData.candidate_id : (modelData && modelData.stream_url ? modelData.stream_url : "")
+                        readonly property bool isActive: sourcesPanel.hasCtrl && candId.length > 0 && audioController.activeCandidateId === candId
+                        readonly property color tierColor: sourcesPanel.tierBadgeColor(modelData ? modelData.tier : 0, modelData ? modelData.availability_tier : "")
+                        readonly property string codecText: sourcesPanel.formatCodecPill(modelData ? modelData.codec : "", modelData ? modelData.bitrate_kbps : 0)
+                        readonly property bool keyboardFocused: sourcesCandidatesList.keyboardActive && sourcesCandidatesList.currentIndex === candCard.index
+                        readonly property bool selected: sourcesCandidatesList.currentIndex === candCard.index
+                        readonly property string accessibleName: {
+                            var parts = [sourcesPanel.tierDisplayLabel(candCard.modelData ? candCard.modelData.tier : 0, candCard.modelData ? candCard.modelData.source_label : "")]
+                            if (candCard.codecText.length > 0) parts.push(candCard.codecText)
+                            if (candCard.modelData && candCard.modelData.provider_name) parts.push(String(candCard.modelData.provider_name))
+                            if (candCard.isActive) parts.push(qsTr("Active"))
+                            return parts.join(", ")
+                        }
+
+                        Layout.fillWidth: true
+                        implicitHeight: candCol.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: candCard.isActive
+                            ? Theme.tintColor(Theme.accent, 0.14)
+                            : ((candHover.containsMouse || candCard.keyboardFocused) ? Theme.bgHover : Theme.bgElevated)
+                        border.color: candCard.isActive ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: candCard.accessibleName
+                        Accessible.selected: candCard.selected
+
+                        FocusRing {
+                            focused: candCard.keyboardFocused
+                            selected: candCard.selected
+                            radius: candCard.radius
+                        }
+
+                        MouseArea {
+                            id: candHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: Qt.PointingHandCursor
+                            enabled: sourcesPanel.hasCtrl && !audioController.openingCandidate
+                            onClicked: function(mouse) {
+                                sourcesCandidatesList.focusIndex(candCard.index)
+                                if (mouse.button === Qt.RightButton) {
+                                    sourcesPanel.openSourceMenu(candCard, mouse.x, mouse.y, candCard.modelData)
+                                    return
+                                }
+                                if (sourcesPanel.hasCtrl && candCard.modelData) {
+                                    audioController.selectStreamCandidate(candCard.modelData, sourcesPanel.targetTrack)
+                                }
+                            }
+                            onPressAndHold: function(mouse) {
+                                sourcesPanel.openSourceMenu(candCard, mouse.x, mouse.y, candCard.modelData)
+                            }
+                        }
 
                     ColumnLayout {
                         id: candCol
@@ -611,7 +672,7 @@ ScrollView {
 
                             VisibilityBadge {
                                 visibilityMode: candCard.modelData && candCard.modelData.visibility ? candCard.modelData.visibility : ""
-                                seeders: candCard.modelData ? candCard.modelData.seeders : -1
+                                seeders: candCard.modelData && candCard.modelData.seeders !== undefined ? candCard.modelData.seeders : -1
                                 compact: true
                             }
 
@@ -633,6 +694,7 @@ ScrollView {
                         }
                     }
                 }
+            }
             }
         }
 

@@ -17,16 +17,85 @@ ApplicationWindow {
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool compactLayout: width < Theme.compactBreakpoint
-    readonly property bool textInputFocused: {
-        var item = root.activeFocusItem
-        if (!item) return false
-        return (typeof item.cursorPosition === "number") && (item.readOnly !== true)
+
+    // G5: Ancestor-aware text-input and IME composition detection (readOnly fields count).
+    function isTextInputItem(item) {
+        var p = item
+        while (p) {
+            if (typeof p.cursorPosition === "number" && typeof p.text === "string") return true
+            if (p.inputMethodComposing === true) return true
+            p = p.parent
+        }
+        return false
     }
+
+    function isComposingItem(item) {
+        var p = item
+        while (p) {
+            if (p.inputMethodComposing === true) return true
+            p = p.parent
+        }
+        return false
+    }
+
+    function isItemInOverlay(item) {
+        if (!item || !root.overlay) return false
+        var p = item
+        while (p) {
+            if (p === root.overlay) return true
+            p = p.parent
+        }
+        return false
+    }
+
+    function isInteractiveControl(item) {
+        if (!item) return false
+        if (item === root.contentItem || item === contentFocusScope) return false
+        if (isTextInputItem(item)) return false
+        if (typeof item.listId === "string" && item.listId.length > 0) return false
+        if (typeof item.focusRegionId === "string" && item.focusRegionId.length > 0) return false
+        if (typeof item.isMediaCard === "boolean" && item.isMediaCard) return true
+        if (typeof item.isCarousel === "boolean" && item.isCarousel) return true
+        if (typeof item.clicked === "function" || typeof item.toggled === "function" || typeof item.moved === "function") return true
+        if (typeof item.checked === "boolean" || typeof item.down === "boolean" || typeof item.value === "number") return true
+        return false
+    }
+
+    function shouldShowFocusIndicator(item) {
+        if (!item || !item.visible) return false
+        if (item === root.contentItem || item === root.overlay) return false
+        if (root.overlay && item.parent === root.overlay) return false
+        if (isTextInputItem(item)) return false
+        if (typeof item.ownsFocusRing === "boolean" && item.ownsFocusRing) return false
+        if (typeof item.focusRegionId === "string" && item.focusRegionId.length > 0) return false
+        return true
+    }
+
+    readonly property bool textInputFocused: isTextInputItem(root.activeFocusItem)
+    readonly property bool inputMethodComposing: isComposingItem(root.activeFocusItem)
+    readonly property bool focusInOverlay: isItemInOverlay(root.activeFocusItem)
+    readonly property bool controlFocused: isInteractiveControl(root.activeFocusItem)
     readonly property bool nowPlayingOpen: nowPlayingSheet.opened
     readonly property bool shortcutsDialogOpen: shortcutsDialog.opened
     readonly property bool equalizerDialogOpen: equalizerDialog.opened
     readonly property bool pairingWizardOpen: pairingWizard.opened
     readonly property bool recoveryDialogOpen: recoveryDialog.opened
+    readonly property bool modalLayerActive: shortcutsDialog.opened
+        || equalizerDialog.opened
+        || pairingWizard.opened
+        || recoveryDialog.opened
+        || addToPlaylistDialog.opened
+        || nowPlayingSheet.opened
+        || root.focusInOverlay
+
+    readonly property var shortcutContext: ({
+        typing: root.textInputFocused,
+        composing: root.inputMethodComposing,
+        modal: root.modalLayerActive,
+        controlFocused: root.controlFocused,
+        hasAlbum: root.currentRoute.view === "Album" && albumView.canDownloadAlbum,
+        hasFocusedTrack: FocusContext.hasFocusedTrack
+    })
 
     property bool sidebarCollapsed: false
     property bool rightDrawerOpen: true
@@ -417,7 +486,11 @@ ApplicationWindow {
             return
         }
         if (rightDrawerOpen && activeDrawerTab === tabName) {
+            var wasInDrawer = regionOf(root.activeFocusItem) === "drawer"
             rightDrawerOpen = false
+            if (wasInDrawer) {
+                contentFocusScope.forceActiveFocus()
+            }
         } else {
             activeDrawerTab = tabName
             rightDrawerOpen = true
@@ -452,38 +525,219 @@ ApplicationWindow {
         audioController.setVolume(audioController.volume + delta)
     }
 
+    function regionOf(item) {
+        var p = item
+        while (p) {
+            if (typeof p.focusRegionId === "string" && p.focusRegionId.length > 0) {
+                return p.focusRegionId
+            }
+            p = p.parent
+        }
+        return ""
+    }
+
+    function ensureVisibleFocus() {
+        var item = root.activeFocusItem
+        if (!item) {
+            contentFocusScope.forceActiveFocus()
+            return
+        }
+        var p = item
+        while (p) {
+            if (p.visible === false) {
+                contentFocusScope.forceActiveFocus()
+                return
+            }
+            p = p.parent
+        }
+    }
+
+    function focusPrimaryList() {
+        if (currentRoute.view === "Album" && albumView.focusTracks()) return true
+        if (currentRoute.view === "Search" && searchView.focusTracks()) return true
+        if (currentRoute.view === "Artist" && artistView.focusPopular()) return true
+        if (currentRoute.view === "Library" && libraryView.focusActiveList()) return true
+        contentFocusScope.forceActiveFocus()
+        return true
+    }
+
+    function focusDrawerRegion() {
+        if (compactLayout || !rightDrawerOpen) return false
+        if (activeDrawerTab === "Queue") return queuePanel.focusFirst()
+        if (activeDrawerTab === "Sources") return sourcesPanel.focusFirst()
+        if (activeDrawerTab === "Lyrics") return lyricsPanel.focusFirst()
+        return false
+    }
+
+    function focusRegion(name) {
+        if (name === "topBar") {
+            topBar.focusSearch()
+            return true
+        }
+        if (name === "content") return focusPrimaryList()
+        if (name === "drawer") return focusDrawerRegion()
+        if (name === "player") return playerBar.focusTransport()
+        return false
+    }
+
+    function cycleFocusRegion(delta) {
+        var order = ["topBar", "content", "drawer", "player"]
+        var step = delta >= 0 ? 1 : -1
+        var cur = regionOf(root.activeFocusItem)
+        var idx = order.indexOf(cur)
+        var start = idx < 0 ? (step > 0 ? 0 : order.length - 1) : ((idx + step + order.length) % order.length)
+        for (var i = 0; i < order.length; ++i) {
+            var candidate = order[(start + i * step + order.length * 4) % order.length]
+            if (focusRegion(candidate)) return true
+        }
+        return false
+    }
+
+    function downloadDisplayedAlbum() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            ToastService.show(qsTr("Not connected to the music core."), "error")
+            return
+        }
+        if (currentRoute.view !== "Album" || !albumView.canDownloadAlbum) return
+        if (albumView.isAlbumPinned) {
+            ToastService.show(qsTr("Album is already available offline."), "info")
+            return
+        }
+        if (albumView.offlineActive) {
+            ToastService.show(qsTr("Album download is already in progress."), "info")
+            return
+        }
+        root.pinOffline("album", albumView.albumMbid, albumView.tracksList())
+    }
+
+    function downloadFocusedTrack() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            ToastService.show(qsTr("Not connected to the music core."), "error")
+            return
+        }
+        var payload = FocusContext.focusedPayload
+        if (!payload || payload.kind !== "track" || !payload.track) return
+        var key = payload.trackKey ? String(payload.trackKey) : ""
+        if (key.length === 0) return
+        if (root.pinnedTrackKeys && root.pinnedTrackKeys[key] === true) {
+            ToastService.show(qsTr("Track is already available offline."), "info")
+            return
+        }
+        var prog = root.offlineProgressFor("track:" + key)
+        if (prog && (prog.scope_state === "starting" || prog.scope_state === "resolving"
+                || prog.scope_state === "downloading" || prog.scope_state === "finalizing")) {
+            ToastService.show(qsTr("Download already in progress."), "info")
+            return
+        }
+        root.pinOffline("track", key, [payload.track])
+    }
+
+    function popupOverlayIndex(popupObj) {
+        if (!popupObj || !root.overlay) return -1
+        var pi = popupObj.contentItem ? popupObj.contentItem.parent
+            : (popupObj.background ? popupObj.background.parent : null)
+        while (pi && pi.parent && pi.parent !== root.overlay) {
+            pi = pi.parent
+        }
+        if (!pi || pi.parent !== root.overlay) return -1
+        var kids = root.overlay.children
+        for (var i = 0; i < kids.length; ++i) {
+            if (kids[i] === pi) return i
+        }
+        return -1
+    }
+
+    function isClosableEscapePopup(obj) {
+        if (!obj || obj.opened !== true || typeof obj.close !== "function") return false
+        if (obj.closePolicy === Popup.NoAutoClose) return false
+        return obj.focus === true || obj.modal === true || obj.objectName === "transferStatusPopover"
+    }
+
+    function topEscapePopup() {
+        var best = null
+        var bestZ = -1e9
+        var bestIdx = -1
+        var seen = []
+
+        function consider(obj) {
+            if (!obj || seen.indexOf(obj) >= 0) return
+            seen.push(obj)
+            if (isClosableEscapePopup(obj)) {
+                var idx = popupOverlayIndex(obj)
+                var zVal = typeof obj.z === "number" ? obj.z : 0
+                if (!best || zVal > bestZ || (zVal === bestZ && idx >= bestIdx)) {
+                    best = obj
+                    bestZ = zVal
+                    bestIdx = idx
+                }
+            }
+            if (obj.data && obj.data.length !== undefined) {
+                for (var i = 0; i < obj.data.length; ++i) {
+                    consider(obj.data[i])
+                }
+            }
+            if (obj.children && obj.children.length !== undefined) {
+                for (var c = 0; c < obj.children.length; ++c) {
+                    consider(obj.children[c])
+                }
+            }
+            if (obj.resources && obj.resources.length !== undefined) {
+                for (var r = 0; r < obj.resources.length; ++r) {
+                    consider(obj.resources[r])
+                }
+            }
+        }
+
+        consider(root)
+        if (root.overlay) consider(root.overlay)
+        if (root.contentItem) consider(root.contentItem)
+        return best
+    }
+
+    function exitListFocus(region) {
+        FocusContext.clearList()
+        if (region === "sheet" && nowPlayingSheet.opened) {
+            nowPlayingSheet.focusRest()
+            return
+        }
+        if (region === "drawer" && rightDrawer.visible) {
+            rightDrawer.forceActiveFocus()
+            return
+        }
+        contentFocusScope.forceActiveFocus()
+    }
+
     function handleEscape() {
-        if (pairingWizard.opened) {
-            pairingWizard.close()
+        if (root.inputMethodComposing) return
+        if (FocusContext.escapeBlockers > 0) return
+        // 1. A list inside the Now Playing sheet yields before closing the sheet.
+        if (FocusContext.listId !== "" && FocusContext.region === "sheet" && nowPlayingSheet.opened) {
+            exitListFocus("sheet")
             return
         }
-        if (recoveryDialog.opened) {
-            recoveryDialog.close()
+        // 2. Topmost open popup/menu/dialog/sheet that is closable.
+        var popup = topEscapePopup()
+        if (popup) {
+            popup.close()
             return
         }
-        if (equalizerDialog.opened) {
-            equalizerDialog.close()
+        // 3. A focused list in content or the right drawer.
+        if (FocusContext.listId !== "") {
+            exitListFocus(FocusContext.region)
             return
         }
-        if (shortcutsDialog.opened) {
-            shortcutsDialog.close()
+        // 4. A focused text input: blur to content, preserving query/text.
+        if (root.textInputFocused) {
+            contentFocusScope.forceActiveFocus()
             return
         }
-        if (addToPlaylistDialog.opened) {
-            addToPlaylistDialog.close()
+        // 5. The desktop right drawer.
+        if (root.rightDrawerOpen && !root.compactLayout) {
+            root.rightDrawerOpen = false
+            contentFocusScope.forceActiveFocus()
             return
         }
-        if (nowPlayingSheet.opened) {
-            nowPlayingSheet.close()
-            return
-        }
-        if (textInputFocused) {
-            root.contentItem.forceActiveFocus()
-            return
-        }
-        if (rightDrawerOpen && !compactLayout) {
-            rightDrawerOpen = false
-        }
+        // 6. No-op.
     }
 
     function sanitizeHint(hint) {
@@ -504,6 +758,10 @@ ApplicationWindow {
         var prev = currentRoute
         if (prev && prev.view === "Album" && (route.view !== "Album" || route.id !== prev.id)) {
             albumView.leaveView()
+        }
+        if (prev && prev.view === "Settings" && route.view !== "Settings") {
+            settingsView.closeInlineOverlays()
+            FocusContext.clearEscapeBlockers()
         }
         currentRoute = route
         if (route.view === "Search") {
@@ -533,6 +791,7 @@ ApplicationWindow {
         } else if (route.view === "Home") {
             homeView.refresh()
         }
+        root.ensureVisibleFocus()
     }
 
     function navigateTo(viewName, params) {
@@ -599,11 +858,12 @@ ApplicationWindow {
     }
 
     // -----------------------------------------------------------------------
-    // Centralized Focus-Safe Keyboard Shortcuts
+    // Centralized Focus-Safe Keyboard Shortcuts (24 global bindings from Shortcuts)
     // -----------------------------------------------------------------------
     Shortcut {
-        sequence: Shortcuts.sequence("playPause")
-        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
+        objectName: "shortcut_playPause"
+        sequences: Shortcuts.sequences("playPause")
+        enabled: Shortcuts.isEnabled("playPause", root.shortcutContext)
         onActivated: {
             if (root.partyActive) root.partyTogglePlayPause()
             else if (root.hasCtrl) audioController.togglePlayPause()
@@ -611,38 +871,16 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("focusSearch")
-        enabled: !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
-        onActivated: root.focusSearchBar()
-    }
-
-    Shortcut {
-        sequence: Shortcuts.sequence("focusSearchSlash")
-        enabled: !root.textInputFocused && !shortcutsDialog.opened && !equalizerDialog.opened && !addToPlaylistDialog.opened && !pairingWizard.opened && !recoveryDialog.opened
-        onActivated: root.focusSearchBar()
-    }
-
-    Shortcut {
-        sequence: Shortcuts.sequence("historyBack")
-        enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
-        onActivated: root.goBack()
-    }
-
-    Shortcut {
-        sequence: Shortcuts.sequence("historyForward")
-        enabled: !shortcutsDialog.opened && !addToPlaylistDialog.opened
-        onActivated: root.goForward()
-    }
-
-    Shortcut {
-        sequence: Shortcuts.sequence("prevTrack")
-        enabled: !root.textInputFocused
+        objectName: "shortcut_prevTrack"
+        sequences: Shortcuts.sequences("prevTrack")
+        enabled: Shortcuts.isEnabled("prevTrack", root.shortcutContext)
         onActivated: if (root.hasCtrl) audioController.previous()
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("nextTrack")
-        enabled: !root.textInputFocused
+        objectName: "shortcut_nextTrack"
+        sequences: Shortcuts.sequences("nextTrack")
+        enabled: Shortcuts.isEnabled("nextTrack", root.shortcutContext)
         onActivated: {
             if (root.partyActive) root.partyNext()
             else if (root.hasCtrl) audioController.next()
@@ -650,8 +888,9 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("seekBack")
-        enabled: !root.textInputFocused
+        objectName: "shortcut_seekBack"
+        sequences: Shortcuts.sequences("seekBack")
+        enabled: Shortcuts.isEnabled("seekBack", root.shortcutContext)
         onActivated: {
             if (root.partyActive) root.partySeekRelativeMs(-10000)
             else if (root.hasCtrl) audioController.seekRelativeMs(-10000)
@@ -659,8 +898,9 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("seekForward")
-        enabled: !root.textInputFocused
+        objectName: "shortcut_seekForward"
+        sequences: Shortcuts.sequences("seekForward")
+        enabled: Shortcuts.isEnabled("seekForward", root.shortcutContext)
         onActivated: {
             if (root.partyActive) root.partySeekRelativeMs(10000)
             else if (root.hasCtrl) audioController.seekRelativeMs(10000)
@@ -668,34 +908,128 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("volumeUp")
+        objectName: "shortcut_volumeUp"
+        sequences: Shortcuts.sequences("volumeUp")
+        enabled: Shortcuts.isEnabled("volumeUp", root.shortcutContext)
         onActivated: root.adjustVolume(0.05)
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("volumeDown")
+        objectName: "shortcut_volumeDown"
+        sequences: Shortcuts.sequences("volumeDown")
+        enabled: Shortcuts.isEnabled("volumeDown", root.shortcutContext)
         onActivated: root.adjustVolume(-0.05)
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("mute")
-        enabled: !root.textInputFocused
+        objectName: "shortcut_mute"
+        sequences: Shortcuts.sequences("mute")
+        enabled: Shortcuts.isEnabled("mute", root.shortcutContext)
         onActivated: if (root.hasCtrl) audioController.toggleMute()
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("toggleLyrics")
+        objectName: "shortcut_openEqualizer"
+        sequences: Shortcuts.sequences("openEqualizer")
+        enabled: Shortcuts.isEnabled("openEqualizer", root.shortcutContext)
+        onActivated: root.openEqualizerDialog()
+    }
+
+    Shortcut {
+        objectName: "shortcut_focusSearch"
+        sequences: Shortcuts.sequences("focusSearch")
+        enabled: Shortcuts.isEnabled("focusSearch", root.shortcutContext)
+        onActivated: root.focusSearchBar()
+    }
+
+    Shortcut {
+        objectName: "shortcut_focusSearchSlash"
+        sequences: Shortcuts.sequences("focusSearchSlash")
+        enabled: Shortcuts.isEnabled("focusSearchSlash", root.shortcutContext)
+        onActivated: root.focusSearchBar()
+    }
+
+    Shortcut {
+        objectName: "shortcut_historyBack"
+        sequences: Shortcuts.sequences("historyBack")
+        enabled: Shortcuts.isEnabled("historyBack", root.shortcutContext)
+        onActivated: root.goBack()
+    }
+
+    Shortcut {
+        objectName: "shortcut_historyForward"
+        sequences: Shortcuts.sequences("historyForward")
+        enabled: Shortcuts.isEnabled("historyForward", root.shortcutContext)
+        onActivated: root.goForward()
+    }
+
+    Shortcut {
+        objectName: "shortcut_openSettings"
+        sequences: Shortcuts.sequences("openSettings")
+        enabled: Shortcuts.isEnabled("openSettings", root.shortcutContext)
+        onActivated: root.navigateTo("Settings", {})
+    }
+
+    Shortcut {
+        objectName: "shortcut_openPartyView"
+        sequences: Shortcuts.sequences("openPartyView")
+        enabled: Shortcuts.isEnabled("openPartyView", root.shortcutContext)
+        onActivated: root.navigateTo("Party", {})
+    }
+
+    Shortcut {
+        objectName: "shortcut_cycleFocusNext"
+        sequences: Shortcuts.sequences("cycleFocusNext")
+        enabled: Shortcuts.isEnabled("cycleFocusNext", root.shortcutContext)
+        onActivated: root.cycleFocusRegion(1)
+    }
+
+    Shortcut {
+        objectName: "shortcut_cycleFocusPrev"
+        sequences: Shortcuts.sequences("cycleFocusPrev")
+        enabled: Shortcuts.isEnabled("cycleFocusPrev", root.shortcutContext)
+        onActivated: root.cycleFocusRegion(-1)
+    }
+
+    Shortcut {
+        objectName: "shortcut_toggleLyrics"
+        sequences: Shortcuts.sequences("toggleLyrics")
+        enabled: Shortcuts.isEnabled("toggleLyrics", root.shortcutContext)
         onActivated: root.toggleDrawerTab("Lyrics")
     }
 
     Shortcut {
+        objectName: "shortcut_toggleQueue"
         sequences: Shortcuts.sequences("toggleQueue")
+        enabled: Shortcuts.isEnabled("toggleQueue", root.shortcutContext)
         onActivated: root.toggleDrawerTab("Queue")
     }
 
     Shortcut {
+        objectName: "shortcut_toggleSources"
+        sequences: Shortcuts.sequences("toggleSources")
+        enabled: Shortcuts.isEnabled("toggleSources", root.shortcutContext)
+        onActivated: root.toggleDrawerTab("Sources")
+    }
+
+    Shortcut {
+        objectName: "shortcut_downloadAlbum"
+        sequences: Shortcuts.sequences("downloadAlbum")
+        enabled: Shortcuts.isEnabled("downloadAlbum", root.shortcutContext)
+        onActivated: root.downloadDisplayedAlbum()
+    }
+
+    Shortcut {
+        objectName: "shortcut_downloadTrack"
+        sequences: Shortcuts.sequences("downloadTrack")
+        enabled: Shortcuts.isEnabled("downloadTrack", root.shortcutContext)
+        onActivated: root.downloadFocusedTrack()
+    }
+
+    Shortcut {
+        objectName: "shortcut_showShortcuts"
         sequences: Shortcuts.sequences("showShortcuts")
-        enabled: !root.textInputFocused
+        enabled: Shortcuts.isEnabled("showShortcuts", root.shortcutContext) && !shortcutsDialog.opened
         onActivated: {
             if (shortcutsDialog.opened) {
                 shortcutsDialog.close()
@@ -706,7 +1040,9 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: Shortcuts.sequence("escape")
+        objectName: "shortcut_escape"
+        sequences: Shortcuts.sequences("escape")
+        enabled: FocusContext.escapeBlockers === 0 && !root.inputMethodComposing && !nowPlayingSheet.opened
         onActivated: root.handleEscape()
     }
 
@@ -958,30 +1294,35 @@ ApplicationWindow {
     // Keyboard Shortcuts Reference Modal
     KeyboardShortcutsDialog {
         id: shortcutsDialog
+        objectName: "shortcutsDialog"
         parent: Overlay.overlay
     }
 
     // 10-Band Graphic Equalizer Modal (UI Milestone 6)
     EqualizerDialog {
         id: equalizerDialog
+        objectName: "equalizerDialog"
         parent: Overlay.overlay
     }
 
     // Multi-Device Pairing & Linked Devices Modal (UI Milestone 8)
     PairingWizard {
         id: pairingWizard
+        objectName: "pairingWizard"
         parent: Overlay.overlay
     }
 
     // Identity Backup & Recovery Modal (UI Milestone 8)
     RecoveryDialog {
         id: recoveryDialog
+        objectName: "recoveryDialog"
         parent: Overlay.overlay
     }
 
     // Mobile Full-Screen Now Playing Sheet
     NowPlayingSheet {
         id: nowPlayingSheet
+        objectName: "nowPlayingSheet"
         parent: Overlay.overlay
         accentHex: root.ambientAccentHex
         likedKeys: root.likedKeys
@@ -989,11 +1330,13 @@ ApplicationWindow {
         onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
         onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
         onOpenAddons: root.navigateTo("Addons", {})
+        onEscapePressed: root.handleEscape()
     }
 
     // Shared Add-to-Playlist Dialog
     Dialog {
         id: addToPlaylistDialog
+        objectName: "addToPlaylistDialog"
         title: qsTr("Add to Playlist")
         modal: true
         anchors.centerIn: Overlay.overlay
@@ -1153,12 +1496,16 @@ ApplicationWindow {
                     }
 
                     // Active View Container
-                    Item {
+                    FocusScope {
+                        id: contentFocusScope
+                        objectName: "contentFocusScope"
+                        readonly property string focusRegionId: "content"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
 
                         HomeView {
                             id: homeView
+                            objectName: "homeView"
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Home"
                             onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
@@ -1249,6 +1596,7 @@ ApplicationWindow {
 
                         LibraryView {
                             id: libraryView
+                            objectName: "libraryView"
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Library"
                             likedKeys: root.likedKeys
@@ -1304,6 +1652,7 @@ ApplicationWindow {
 
                         SettingsView {
                             id: settingsView
+                            objectName: "settingsView"
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Settings"
                             onOpenAddons: root.navigateTo("Addons", {})
@@ -1373,6 +1722,8 @@ ApplicationWindow {
             // Right Context Drawer (Desktop: Queue / Synced Lyrics / Sources)
             Rectangle {
                 id: rightDrawer
+                objectName: "rightDrawer"
+                readonly property string focusRegionId: "drawer"
                 visible: root.rightDrawerOpen && !root.compactLayout
                 Layout.fillHeight: true
                 Layout.topMargin: Theme.spaceSm
@@ -1432,6 +1783,8 @@ ApplicationWindow {
                         Layout.fillHeight: true
 
                         QueuePanel {
+                            id: queuePanel
+                            objectName: "queuePanel"
                             anchors.fill: parent
                             visible: root.activeDrawerTab === "Queue"
                             pinnedTrackKeys: root.pinnedTrackKeys
@@ -1441,11 +1794,14 @@ ApplicationWindow {
                         }
 
                         LyricsPanel {
+                            id: lyricsPanel
+                            objectName: "lyricsPanel"
                             anchors.fill: parent
                             visible: root.activeDrawerTab === "Lyrics"
                         }
 
                         SourcesPanel {
+                            id: sourcesPanel
                             objectName: "sourcesPanel"
                             anchors.fill: parent
                             visible: root.activeDrawerTab === "Sources"
@@ -1481,6 +1837,7 @@ ApplicationWindow {
         // Persistent Bottom PlayerBar (Compact Mini-Player sits ABOVE mobile bottom nav bar)
         PlayerBar {
             id: playerBar
+            objectName: "playerBar"
             Layout.fillWidth: true
             Layout.preferredHeight: root.compactLayout ? Theme.miniPlayerHeight : Theme.playerBarHeight
             compactLayout: root.compactLayout
@@ -1577,5 +1934,10 @@ ApplicationWindow {
 
     ToastHost {
         id: toastHost
+    }
+
+    FocusIndicator {
+        id: focusIndicator
+        shouldShow: function(item) { return root.shouldShowFocusIndicator(item) }
     }
 }

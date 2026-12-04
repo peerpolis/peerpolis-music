@@ -11,6 +11,20 @@ ScrollView {
 
     property var pinnedTrackKeys: ({})
     property bool partyActive: false
+    property string keyboardRegion: "drawer"
+    property string listIdPrefix: ""
+
+    function focusFirst() {
+        if (queueManualList.focusFirst()) return true
+        if (queueUpNextList.focusFirst()) return true
+        return false
+    }
+
+    function modelItemAt(modelObj, idx) {
+        if (!modelObj || idx < 0) return null
+        if (typeof modelObj.get === "function") return modelObj.get(idx)
+        return null
+    }
 
     // Menu target: the row that opened the menu (identity is carried in the
     // track map, never as an index, for async actions).
@@ -177,113 +191,180 @@ ScrollView {
                 }
             }
 
-            Repeater {
-                model: queuePanel.hasCtrl ? audioController.manualQueueModel : null
+            KeyboardList {
+                id: queueManualList
+                Layout.fillWidth: true
+                listId: queuePanel.listIdPrefix + "queueManual"
+                region: queuePanel.keyboardRegion
+                accessibleTitle: qsTr("Next in Queue")
+                flickable: queuePanel.contentItem
+                spacing: Theme.spaceXs
+                count: queuePanel.hasCtrl ? audioController.manualQueueCount : 0
+                itemAt: function(i) {
+                    return queuePanel.hasCtrl ? queuePanel.modelItemAt(audioController.manualQueueModel, i) : null
+                }
+                payloadAt: function(i) {
+                    var it = queuePanel.hasCtrl ? queuePanel.modelItemAt(audioController.manualQueueModel, i) : null
+                    if (!it) return null
+                    return {
+                        kind: "track",
+                        track: it,
+                        trackKey: queuePanel.trackKeyFor(it),
+                        title: it.title ? String(it.title) : "",
+                        artist: it.artist_name ? String(it.artist_name) : ""
+                    }
+                }
+                onActivated: function(i, it) {
+                    if (queuePanel.hasCtrl) audioController.playQueueItem(i)
+                }
+                onMenuRequested: function(i, it, rowItem) {
+                    if (!rowItem) return
+                    queuePanel.openManualMenu(rowItem, rowItem.width / 2, rowItem.height / 2, i, it,
+                        queuePanel.hasCtrl ? audioController.manualQueueCount : 0)
+                }
 
-                delegate: Rectangle {
-                    id: qRow
-                    required property int index
-                    required property var item
-                    required property string title
-                    required property string artistName
-                    required property string trackKey
+                Repeater {
+                    model: queuePanel.hasCtrl ? audioController.manualQueueModel : null
 
-                    Layout.fillWidth: true
-                    implicitHeight: 46
-                    radius: Theme.radiusSm
-                    color: Theme.bgElevated
+                    delegate: Rectangle {
+                        id: qRow
+                        required property int index
+                        required property var item
+                        required property string title
+                        required property string artistName
+                        required property string trackKey
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spaceSm
-                        anchors.rightMargin: Theme.spaceXs
-                        spacing: 4
+                        readonly property bool keyboardFocused: queueManualList.keyboardActive && queueManualList.currentIndex === qRow.index
+                        readonly property bool selected: queueManualList.currentIndex === qRow.index
+                        readonly property string accessibleName: qRow.artistName.length > 0
+                            ? (qRow.title + ", " + qRow.artistName) : qRow.title
 
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
+                        Layout.fillWidth: true
+                        implicitHeight: 46
+                        radius: Theme.radiusSm
+                        color: qRow.keyboardFocused ? Theme.bgHover : Theme.bgElevated
 
-                            Label {
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: qRow.accessibleName
+                        Accessible.selected: qRow.selected
+
+                        FocusRing {
+                            focused: qRow.keyboardFocused
+                            selected: qRow.selected
+                            radius: qRow.radius
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: function(mouse) {
+                                queueManualList.focusIndex(qRow.index)
+                                if (mouse.button === Qt.RightButton) {
+                                    queuePanel.openManualMenu(qRow, mouse.x, mouse.y, qRow.index, qRow.item,
+                                        queuePanel.hasCtrl ? audioController.manualQueueCount : 0)
+                                }
+                            }
+                            onDoubleClicked: {
+                                if (queuePanel.hasCtrl) audioController.playQueueItem(qRow.index)
+                            }
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spaceSm
+                            anchors.rightMargin: Theme.spaceXs
+                            spacing: 4
+
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: qRow.title
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontXs
-                                font.bold: true
-                                elide: Text.ElideRight
+                                spacing: 1
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qRow.title
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontXs
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qRow.artistName
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                }
                             }
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: qRow.artistName
-                                color: Theme.textSecondary
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
+                            ToolButton {
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                text: "↑"
+                                Accessible.name: qsTr("Move up in queue")
+                                enabled: qRow.index > 0
+                                onClicked: if (queuePanel.hasCtrl) audioController.moveQueueItem(qRow.index, qRow.index - 1)
+                                contentItem: Label {
+                                    text: parent.text
+                                    color: parent.enabled ? Theme.textSecondary : Theme.textMuted
+                                    font.pixelSize: 11
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                             }
-                        }
 
-                        ToolButton {
-                            implicitWidth: 22
-                            implicitHeight: 22
-                            text: "↑"
-                            enabled: qRow.index > 0
-                            onClicked: if (queuePanel.hasCtrl) audioController.moveQueueItem(qRow.index, qRow.index - 1)
-                            contentItem: Label {
-                                text: parent.text
-                                color: parent.enabled ? Theme.textSecondary : Theme.textMuted
-                                font.pixelSize: 11
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
+                            ToolButton {
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                text: "↓"
+                                Accessible.name: qsTr("Move down in queue")
+                                enabled: queuePanel.hasCtrl && qRow.index + 1 < audioController.manualQueueCount
+                                onClicked: if (queuePanel.hasCtrl) audioController.moveQueueItem(qRow.index, qRow.index + 1)
+                                contentItem: Label {
+                                    text: parent.text
+                                    color: parent.enabled ? Theme.textSecondary : Theme.textMuted
+                                    font.pixelSize: 11
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                             }
-                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
-                        }
 
-                        ToolButton {
-                            implicitWidth: 22
-                            implicitHeight: 22
-                            text: "↓"
-                            enabled: queuePanel.hasCtrl && qRow.index + 1 < audioController.manualQueueCount
-                            onClicked: if (queuePanel.hasCtrl) audioController.moveQueueItem(qRow.index, qRow.index + 1)
-                            contentItem: Label {
-                                text: parent.text
-                                color: parent.enabled ? Theme.textSecondary : Theme.textMuted
-                                font.pixelSize: 11
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
+                            ToolButton {
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                text: "×"
+                                Accessible.name: qsTr("Remove from queue")
+                                onClicked: if (queuePanel.hasCtrl) audioController.removeFromQueue(qRow.index)
+                                contentItem: Label {
+                                    text: parent.text
+                                    color: Theme.statusError
+                                    font.pixelSize: 13
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                             }
-                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
-                        }
 
-                        ToolButton {
-                            implicitWidth: 22
-                            implicitHeight: 22
-                            text: "×"
-                            onClicked: if (queuePanel.hasCtrl) audioController.removeFromQueue(qRow.index)
-                            contentItem: Label {
-                                text: parent.text
-                                color: Theme.statusError
-                                font.pixelSize: 13
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
-                        }
-
-                        ToolButton {
-                            objectName: "queueRowMenuButton"
-                            implicitWidth: 22
-                            implicitHeight: 22
-                            text: "⋮"
-                            onClicked: queuePanel.openManualMenu(qRow, width, height, qRow.index, qRow.item,
-                                queuePanel.hasCtrl ? audioController.manualQueueCount : 0)
-                            contentItem: Label {
+                            ToolButton {
+                                objectName: "queueRowMenuButton"
+                                implicitWidth: 22
+                                implicitHeight: 22
                                 text: "⋮"
-                                color: Theme.textSecondary
-                                font.pixelSize: 13
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
+                                Accessible.name: qsTr("Queue actions")
+                                onClicked: queuePanel.openManualMenu(qRow, width, height, qRow.index, qRow.item,
+                                    queuePanel.hasCtrl ? audioController.manualQueueCount : 0)
+                                contentItem: Label {
+                                    text: "⋮"
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 13
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                HoverToolTip { text: qsTr("Queue actions") }
                             }
-                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
-                            HoverToolTip { text: qsTr("Queue actions") }
                         }
                     }
                 }
@@ -303,74 +384,127 @@ ScrollView {
                 font.bold: true
             }
 
-            Repeater {
-                model: queuePanel.hasCtrl ? audioController.upNextModel : null
+            KeyboardList {
+                id: queueUpNextList
+                Layout.fillWidth: true
+                listId: queuePanel.listIdPrefix + "queueUpNext"
+                region: queuePanel.keyboardRegion
+                accessibleTitle: qsTr("Next Up")
+                flickable: queuePanel.contentItem
+                spacing: Theme.spaceXs
+                count: queuePanel.hasCtrl ? audioController.upNextCount : 0
+                itemAt: function(i) {
+                    return queuePanel.hasCtrl ? queuePanel.modelItemAt(audioController.upNextModel, i) : null
+                }
+                payloadAt: function(i) {
+                    var it = queuePanel.hasCtrl ? queuePanel.modelItemAt(audioController.upNextModel, i) : null
+                    if (!it) return null
+                    return {
+                        kind: "track",
+                        track: it,
+                        trackKey: queuePanel.trackKeyFor(it),
+                        title: it.title ? String(it.title) : "",
+                        artist: it.artist_name ? String(it.artist_name) : ""
+                    }
+                }
+                onActivated: function(i, it) {
+                    if (queuePanel.hasCtrl) audioController.jumpToUpNext(i)
+                }
+                onMenuRequested: function(i, it, rowItem) {
+                    if (!rowItem) return
+                    queuePanel.openUpNextMenu(rowItem, rowItem.width / 2, rowItem.height / 2, i, it)
+                }
 
-                delegate: Rectangle {
-                    id: upRow
-                    required property int index
-                    required property var item
-                    required property string title
-                    required property string artistName
-                    required property string durationText
-                    required property string trackKey
+                Repeater {
+                    model: queuePanel.hasCtrl ? audioController.upNextModel : null
 
-                    Layout.fillWidth: true
-                    implicitHeight: 44
-                    radius: Theme.radiusSm
-                    color: upMouse.containsMouse ? Theme.bgHover : "transparent"
+                    delegate: Rectangle {
+                        id: upRow
+                        required property int index
+                        required property var item
+                        required property string title
+                        required property string artistName
+                        required property string durationText
+                        required property string trackKey
 
-                    MouseArea {
-                        id: upMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: function(mouse) {
-                            if (mouse.button !== Qt.LeftButton) return
-                            if (queuePanel.hasCtrl) audioController.jumpToUpNext(upRow.index)
+                        readonly property bool keyboardFocused: queueUpNextList.keyboardActive && queueUpNextList.currentIndex === upRow.index
+                        readonly property bool selected: queueUpNextList.currentIndex === upRow.index
+                        readonly property string accessibleName: {
+                            var parts = []
+                            if (upRow.title.length > 0) parts.push(upRow.title)
+                            if (upRow.artistName.length > 0) parts.push(upRow.artistName)
+                            if (upRow.durationText.length > 0) parts.push(upRow.durationText)
+                            return parts.join(", ")
                         }
-                        onPressAndHold: function(mouse) {
-                            queuePanel.openUpNextMenu(upRow, mouse.x, mouse.y, upRow.index, upRow.item)
+
+                        Layout.fillWidth: true
+                        implicitHeight: 44
+                        radius: Theme.radiusSm
+                        color: (upMouse.containsMouse || upRow.keyboardFocused) ? Theme.bgHover : "transparent"
+
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: upRow.accessibleName
+                        Accessible.selected: upRow.selected
+
+                        FocusRing {
+                            focused: upRow.keyboardFocused
+                            selected: upRow.selected
+                            radius: upRow.radius
                         }
-                        onPressed: function(mouse) {
-                            if (mouse.button === Qt.RightButton) {
+
+                        MouseArea {
+                            id: upMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: function(mouse) {
+                                queueUpNextList.focusIndex(upRow.index)
+                                if (mouse.button !== Qt.LeftButton) return
+                                if (queuePanel.hasCtrl) audioController.jumpToUpNext(upRow.index)
+                            }
+                            onPressAndHold: function(mouse) {
                                 queuePanel.openUpNextMenu(upRow, mouse.x, mouse.y, upRow.index, upRow.item)
                             }
+                            onPressed: function(mouse) {
+                                if (mouse.button === Qt.RightButton) {
+                                    queuePanel.openUpNextMenu(upRow, mouse.x, mouse.y, upRow.index, upRow.item)
+                                }
+                            }
                         }
-                    }
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spaceSm
-                        anchors.rightMargin: Theme.spaceSm
-                        spacing: Theme.spaceSm
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spaceSm
+                            anchors.rightMargin: Theme.spaceSm
+                            spacing: Theme.spaceSm
 
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-
-                            Label {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: upRow.title
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontXs
-                                elide: Text.ElideRight
+                                spacing: 1
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: upRow.title
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: upRow.artistName
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                }
                             }
 
                             Label {
-                                Layout.fillWidth: true
-                                text: upRow.artistName
-                                color: Theme.textSecondary
+                                text: upRow.durationText
+                                color: Theme.textMuted
                                 font.pixelSize: 10
-                                elide: Text.ElideRight
                             }
-                        }
-
-                        Label {
-                            text: upRow.durationText
-                            color: Theme.textMuted
-                            font.pixelSize: 10
                         }
                     }
                 }

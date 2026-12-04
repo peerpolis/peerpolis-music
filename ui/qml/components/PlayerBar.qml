@@ -5,6 +5,21 @@ import PeerPolis.Music
 
 Rectangle {
     id: playerBar
+    readonly property string focusRegionId: "player"
+
+    function focusTransport() {
+        var candidates = playerBar.compactLayout
+            ? [miniPlayBtn, miniNextBtn]
+            : [playPauseBtn, prevBtn, nextBtn, shuffleBtn, repeatBtn, eqBtn, sourcesBtn, lyricsBtn, queueBtn, muteBtn]
+        for (var i = 0; i < candidates.length; ++i) {
+            var btn = candidates[i]
+            if (btn && btn.visible && btn.enabled) {
+                btn.forceActiveFocus()
+                return true
+            }
+        }
+        return false
+    }
 
     property bool compactLayout: false
     property bool rightDrawerOpen: false
@@ -189,6 +204,8 @@ Rectangle {
         // Touch-friendly Play / Pause (>= 44px)
         Button {
             id: miniPlayBtn
+            readonly property string accessibleName: (playerBar.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
+            Accessible.name: accessibleName
             enabled: playerBar.hasTrack && playerBar.canControlTransport
             implicitWidth: Theme.touchTargetMin
             implicitHeight: Theme.touchTargetMin
@@ -227,6 +244,8 @@ Rectangle {
         // Touch-friendly Next (>= 44px)
         ToolButton {
             id: miniNextBtn
+            readonly property string accessibleName: qsTr("Next track")
+            Accessible.name: accessibleName
             enabled: playerBar.isPartyMode ? playerBar.isPartyHost : (playerBar.hasCtrl && audioController.canGoNext)
             implicitWidth: Theme.touchTargetMin
             implicitHeight: Theme.touchTargetMin
@@ -362,6 +381,8 @@ Rectangle {
 
             ToolButton {
                 id: likeBtn
+                readonly property string accessibleName: playerBar.currentTrackLiked ? qsTr("Unlike current track") : qsTr("Like current track")
+                Accessible.name: accessibleName
                 visible: playerBar.hasTrack
                 implicitWidth: 32
                 implicitHeight: 32
@@ -393,6 +414,9 @@ Rectangle {
                 // Shuffle
                 ToolButton {
                     id: shuffleBtn
+                    objectName: "playerShuffleButton"
+                    readonly property string accessibleName: qsTr("Shuffle queue")
+                    Accessible.name: accessibleName
                     implicitWidth: 30
                     implicitHeight: 28
                     text: "⇄"
@@ -415,6 +439,9 @@ Rectangle {
                 // Previous
                 ToolButton {
                     id: prevBtn
+                    objectName: "playerPrevButton"
+                    readonly property string accessibleName: qsTr("Previous track")
+                    Accessible.name: accessibleName
                     enabled: !playerBar.isPartyMode && playerBar.hasCtrl && audioController.canGoPrevious
                     implicitWidth: 32
                     implicitHeight: 28
@@ -441,6 +468,9 @@ Rectangle {
                 // Play / Pause primary pill
                 Button {
                     id: playPauseBtn
+                    objectName: "playerPlayPauseButton"
+                    readonly property string accessibleName: (playerBar.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
+                    Accessible.name: accessibleName
                     enabled: playerBar.hasTrack && playerBar.canControlTransport
                     implicitWidth: 36
                     implicitHeight: 36
@@ -484,6 +514,9 @@ Rectangle {
                 // Next
                 ToolButton {
                     id: nextBtn
+                    objectName: "playerNextButton"
+                    readonly property string accessibleName: qsTr("Next track")
+                    Accessible.name: accessibleName
                     enabled: playerBar.isPartyMode ? playerBar.isPartyHost : (playerBar.hasCtrl && audioController.canGoNext)
                     implicitWidth: 32
                     implicitHeight: 28
@@ -513,6 +546,9 @@ Rectangle {
                 // Repeat
                 ToolButton {
                     id: repeatBtn
+                    objectName: "playerRepeatButton"
+                    readonly property string accessibleName: qsTr("Repeat mode: %1").arg(repeatBtn.repeatModeName)
+                    Accessible.name: accessibleName
                     readonly property string repeatModeName: {
                         if (!playerBar.hasCtrl) return qsTr("Off")
                         if (audioController.repeatMode === "one") return qsTr("Track")
@@ -747,6 +783,8 @@ Rectangle {
             ToolButton {
                 id: transfersBtn
                 objectName: "transfersButton"
+                readonly property string accessibleName: qsTr("Downloads and Transfers")
+                Accessible.name: accessibleName
                 implicitWidth: 34
                 implicitHeight: 28
                 text: playerBar.transferCount > 0 ? ("⇅ " + playerBar.transferCount) : "⇅"
@@ -776,6 +814,9 @@ Rectangle {
 
             ToolButton {
                 id: eqBtn
+                objectName: "playerEqButton"
+                readonly property string accessibleName: qsTr("Open Equalizer")
+                Accessible.name: accessibleName
                 readonly property bool eqActive: playerBar.hasCtrl && audioController.eqEnabled && audioController.supportsEqualizer
                 implicitWidth: 32
                 implicitHeight: 28
@@ -808,11 +849,15 @@ Rectangle {
                                 : qsTr("ReplayGain: %1 (no tags)").arg(audioController.replayGainMode))
                         return qsTr("10-Band Equalizer • Backend: %1 • %2").arg(backendLabel).arg(rgText)
                     }
+                    shortcut: Shortcuts.label("openEqualizer")
                 }
             }
 
             ToolButton {
                 id: sourcesBtn
+                objectName: "playerSourcesButton"
+                readonly property string accessibleName: qsTr("Toggle Sources")
+                Accessible.name: accessibleName
                 implicitWidth: 28
                 implicitHeight: 28
                 text: "S"
@@ -831,11 +876,17 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
-                HoverToolTip { text: qsTr("Sources & Swarm Telemetry") }
+                HoverToolTip {
+                    text: qsTr("Sources & Swarm Telemetry")
+                    shortcut: Shortcuts.label("toggleSources")
+                }
             }
 
             ToolButton {
                 id: lyricsBtn
+                objectName: "playerLyricsButton"
+                readonly property string accessibleName: qsTr("Toggle Synced Lyrics")
+                Accessible.name: accessibleName
                 implicitWidth: 28
                 implicitHeight: 28
                 text: "L"
@@ -862,6 +913,9 @@ Rectangle {
 
             ToolButton {
                 id: queueBtn
+                objectName: "playerQueueButton"
+                readonly property string accessibleName: qsTr("Toggle Play Queue")
+                Accessible.name: accessibleName
                 implicitWidth: 28
                 implicitHeight: 28
                 text: "Q"
@@ -888,6 +942,9 @@ Rectangle {
 
             ToolButton {
                 id: muteBtn
+                objectName: "playerMuteButton"
+                readonly property string accessibleName: (playerBar.hasCtrl && audioController.muted) ? qsTr("Unmute") : qsTr("Mute")
+                Accessible.name: accessibleName
                 implicitWidth: 28
                 implicitHeight: 28
                 text: (playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"

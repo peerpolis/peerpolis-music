@@ -19,6 +19,14 @@ QtObject {
     readonly property color statusError: "#E5534B"
     readonly property color statusWarning: "#E3B341"
 
+    // Focus rings & keyboard selection (UI Milestone 16)
+    readonly property color focusRingLight: "#FFFFFF"
+    readonly property color focusRingDark: "#121212"
+    readonly property int focusRingWidth: 2
+    readonly property int focusRingInnerWidth: 1
+    readonly property color selectionOutline: "#3A3A3A"
+    readonly property int selectionOutlineWidth: 1
+
     // Availability pill colors
     readonly property color tierLocal: "#1DB954"
     readonly property color tierPrivateGroup: "#58A6FF"

@@ -22,6 +22,7 @@ Popup {
     onOpened: refresh()
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     modal: false
+    focus: true
     padding: 0
     width: 360
     height: Math.min(520, contentCol.implicitHeight + 24)

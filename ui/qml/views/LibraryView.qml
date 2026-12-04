@@ -143,8 +143,25 @@ ScrollView {
         }
     }
 
+    function focusActiveList() {
+        if (activeTab === "liked") return libraryLikedList.focusFirst()
+        if (activeTab === "playlists") return libraryPlaylistList.focusFirst()
+        return false
+    }
+
+    onActiveTabChanged: {
+        libraryLikedList.reset()
+        libraryPlaylistList.reset()
+    }
+
+    onOfflineOnlyFilterChanged: {
+        libraryLikedList.reset()
+        libraryPlaylistList.reset()
+    }
+
     function loadPlaylistTracks(playlistId) {
         selectedPlaylistId = playlistId
+        libraryPlaylistList.reset()
         if (!hasBridge || !coreBridge.coreConnected || playlistId.length === 0) {
             playlistTracksModel.clear()
             return
@@ -862,6 +879,7 @@ ScrollView {
                     font.pixelSize: Theme.fontSm
                     onTextEdited: {
                         libraryView.likedFilter = text
+                        libraryLikedList.reset()
                         if (libraryView.hasBridge && coreBridge.coreConnected) {
                             libraryView.reqLikedId = coreBridge.callAsyncParams("library.liked.list", {
                                 query: libraryView.likedFilter,
@@ -924,46 +942,81 @@ ScrollView {
                 }
             }
 
-            Repeater {
-                model: likedSongsModel
-                delegate: TrackRow {
-                    required property int index
-                    required property var item
-                    required title
-                    required artistName
-                    required property string artistMbid
-                    required albumTitle
-                    required coverUrl
-                    required durationMs
-                    required durationText
-                    required availabilityTier
+            KeyboardList {
+                id: libraryLikedList
+                Layout.fillWidth: true
+                listId: "libraryLiked"
+                region: "content"
+                accessibleTitle: qsTr("Liked Songs")
+                flickable: libraryView.contentItem
+                count: likedSongsModel.count
+                itemAt: function(i) { return likedSongsModel.get(i) }
+                payloadAt: function(i) {
+                    var it = likedSongsModel.get(i)
+                    if (!it) return null
+                    return {
+                        kind: "track",
+                        track: it,
+                        trackKey: libraryView.canonicalTrackKey(it),
+                        title: it.title ? String(it.title) : "",
+                        artist: it.artist_name ? String(it.artist_name) : ""
+                    }
+                }
+                onActivated: function(i, it) {
+                    libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), i, false)
+                }
+                onMenuRequested: function(i, it, rowItem) {
+                    if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                        rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                    }
+                }
 
-                    visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(item)
-                    Layout.fillWidth: true
-                    rowIndex: index
-                    trackNumber: index + 1
-                    showCover: true
-                    showAlbum: true
-                    isLiked: true
-                    isPinned: libraryView.isTrackPinned(item)
-                    recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
-                    trackKey: libraryView.canonicalTrackKey(item)
-                    isCurrent: typeof audioController !== "undefined" && audioController
-                        && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                    isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
-                    onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
-                    onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
-                    onArtistClicked: if (artistMbid.length > 0) libraryView.openArtist(artistMbid, null)
-                    onLikeToggled: libraryView.toggleLikeTrack(item)
-                    onPlayNextRequested: libraryView.playNextTrack(item)
-                    onAddToQueueRequested: libraryView.addToQueueTrack(item)
-                    onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(item)
-                    onAddToPlaylistRequested: libraryView.addToPlaylistRequested(item)
-                    onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(item), libraryView.canonicalTrackKey(item))
-                    onStartRadioRequested: libraryView.startRadioFromTrack(item)
-                    onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
-                    onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+                Repeater {
+                    model: likedSongsModel
+                    delegate: TrackRow {
+                        required property int index
+                        required property var item
+                        required title
+                        required artistName
+                        required property string artistMbid
+                        required albumTitle
+                        required coverUrl
+                        required durationMs
+                        required durationText
+                        required availabilityTier
+
+                        visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(item)
+                        Layout.fillWidth: true
+                        rowIndex: index
+                        trackNumber: index + 1
+                        showCover: true
+                        showAlbum: true
+                        keyboardFocused: libraryLikedList.keyboardActive && libraryLikedList.currentIndex === index
+                        selected: libraryLikedList.currentIndex === index
+                        isLiked: true
+                        isPinned: libraryView.isTrackPinned(item)
+                        recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                        trackKey: libraryView.canonicalTrackKey(item)
+                        isCurrent: typeof audioController !== "undefined" && audioController
+                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
+                        onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
+                        onClicked: {
+                            libraryLikedList.focusIndex(index)
+                            libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
+                        }
+                        onArtistClicked: if (artistMbid.length > 0) libraryView.openArtist(artistMbid, null)
+                        onLikeToggled: libraryView.toggleLikeTrack(item)
+                        onPlayNextRequested: libraryView.playNextTrack(item)
+                        onAddToQueueRequested: libraryView.addToQueueTrack(item)
+                        onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(item)
+                        onAddToPlaylistRequested: libraryView.addToPlaylistRequested(item)
+                        onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(item), [item])
+                        onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(item), libraryView.canonicalTrackKey(item))
+                        onStartRadioRequested: libraryView.startRadioFromTrack(item)
+                        onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
+                        onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+                    }
                 }
             }
 
@@ -1132,96 +1185,139 @@ ScrollView {
                 }
             }
 
-            Repeater {
-                model: playlistTracksModel
-                delegate: RowLayout {
-                    id: plTrackRow
-                    required property int index
-                    required property var item
-                    required property string title
-                    required property string artistName
-                    required property string artistMbid
-                    required property string albumTitle
-                    required property url coverUrl
-                    required property string durationText
-                    required property string availabilityTier
+            KeyboardList {
+                id: libraryPlaylistList
+                Layout.fillWidth: true
+                listId: "libraryPlaylist"
+                region: "content"
+                accessibleTitle: libraryView.selectedPlaylistName.length > 0 ? libraryView.selectedPlaylistName : qsTr("Playlist Tracks")
+                flickable: libraryView.contentItem
+                count: playlistTracksModel.count
+                itemAt: function(i) { return playlistTracksModel.get(i) }
+                payloadAt: function(i) {
+                    var it = playlistTracksModel.get(i)
+                    if (!it) return null
+                    return {
+                        kind: "track",
+                        track: it,
+                        trackKey: libraryView.canonicalTrackKey(it),
+                        title: it.title ? String(it.title) : "",
+                        artist: it.artist_name ? String(it.artist_name) : ""
+                    }
+                }
+                onActivated: function(i, it) {
+                    libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), i, false)
+                }
+                onMenuRequested: function(i, it, rowItem) {
+                    if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                        rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                    }
+                }
 
-                    visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(plTrackRow.item)
-                    Layout.fillWidth: true
-                    spacing: 4
+                Repeater {
+                    model: playlistTracksModel
+                    delegate: RowLayout {
+                        id: plTrackRow
+                        required property int index
+                        required property var item
+                        required property string title
+                        required property string artistName
+                        required property string artistMbid
+                        required property string albumTitle
+                        required property url coverUrl
+                        required property string durationText
+                        required property string availabilityTier
 
-                    TrackRow {
+                        function openTrackMenu(x, y) {
+                            plTrackRowItem.openTrackMenu(x, y)
+                        }
+
+                        visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(plTrackRow.item)
                         Layout.fillWidth: true
-                        rowIndex: plTrackRow.index
-                        trackNumber: plTrackRow.index + 1
-                        title: plTrackRow.title
-                        artistName: plTrackRow.artistName
-                        albumTitle: plTrackRow.albumTitle
-                        coverUrl: plTrackRow.coverUrl
-                        durationMs: plTrackRow.item && plTrackRow.item.duration_ms ? Number(plTrackRow.item.duration_ms) : 0
-                        durationText: plTrackRow.durationText
-                        availabilityTier: plTrackRow.availabilityTier
-                        isLiked: libraryView.isTrackLiked(plTrackRow.item)
-                        isPinned: libraryView.isTrackPinned(plTrackRow.item)
-                        recordingMbid: plTrackRow.item && plTrackRow.item.recording_mbid ? String(plTrackRow.item.recording_mbid) : ""
-                        trackKey: libraryView.canonicalTrackKey(plTrackRow.item)
-                        isCurrent: typeof audioController !== "undefined" && audioController
-                            && audioController.isCurrentTrack(trackKey, recordingMbid, plTrackRow.artistName, plTrackRow.title)
-                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
-                        onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
-                        onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
-                        onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid, null)
-                        onLikeToggled: libraryView.toggleLikeTrack(plTrackRow.item)
-                        onPlayNextRequested: libraryView.playNextTrack(plTrackRow.item)
-                        onAddToQueueRequested: libraryView.addToQueueTrack(plTrackRow.item)
-                        onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(plTrackRow.item)
-                        onAddToPlaylistRequested: libraryView.addToPlaylistRequested(plTrackRow.item)
-                        onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), [plTrackRow.item])
-                        onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(plTrackRow.item), libraryView.canonicalTrackKey(plTrackRow.item))
-                        onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
-                        onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
-                        onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
-                    }
+                        spacing: 4
 
-                    ToolButton {
-                        implicitWidth: 26
-                        implicitHeight: 26
-                        text: "↑"
-                        enabled: plTrackRow.index > 0
-                        onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
-                            playlist_id: libraryView.selectedPlaylistId,
-                            from_index: plTrackRow.index,
-                            to_index: plTrackRow.index - 1
-                        })
-                        contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
-                    }
+                        TrackRow {
+                            id: plTrackRowItem
+                            Layout.fillWidth: true
+                            rowIndex: plTrackRow.index
+                            trackNumber: plTrackRow.index + 1
+                            title: plTrackRow.title
+                            artistName: plTrackRow.artistName
+                            albumTitle: plTrackRow.albumTitle
+                            coverUrl: plTrackRow.coverUrl
+                            durationMs: plTrackRow.item && plTrackRow.item.duration_ms ? Number(plTrackRow.item.duration_ms) : 0
+                            durationText: plTrackRow.durationText
+                            availabilityTier: plTrackRow.availabilityTier
+                            keyboardFocused: libraryPlaylistList.keyboardActive && libraryPlaylistList.currentIndex === plTrackRow.index
+                            selected: libraryPlaylistList.currentIndex === plTrackRow.index
+                            isLiked: libraryView.isTrackLiked(plTrackRow.item)
+                            isPinned: libraryView.isTrackPinned(plTrackRow.item)
+                            recordingMbid: plTrackRow.item && plTrackRow.item.recording_mbid ? String(plTrackRow.item.recording_mbid) : ""
+                            trackKey: libraryView.canonicalTrackKey(plTrackRow.item)
+                            isCurrent: typeof audioController !== "undefined" && audioController
+                                && audioController.isCurrentTrack(trackKey, recordingMbid, plTrackRow.artistName, plTrackRow.title)
+                            isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
+                            onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
+                            onClicked: {
+                                libraryPlaylistList.focusIndex(plTrackRow.index)
+                                libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
+                            }
+                            onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid, null)
+                            onLikeToggled: libraryView.toggleLikeTrack(plTrackRow.item)
+                            onPlayNextRequested: libraryView.playNextTrack(plTrackRow.item)
+                            onAddToQueueRequested: libraryView.addToQueueTrack(plTrackRow.item)
+                            onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(plTrackRow.item)
+                            onAddToPlaylistRequested: libraryView.addToPlaylistRequested(plTrackRow.item)
+                            onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), [plTrackRow.item])
+                            onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(plTrackRow.item), libraryView.canonicalTrackKey(plTrackRow.item))
+                            onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
+                            onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
+                            onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+                        }
 
-                    ToolButton {
-                        implicitWidth: 26
-                        implicitHeight: 26
-                        text: "↓"
-                        enabled: plTrackRow.index + 1 < playlistTracksModel.count
-                        onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
-                            playlist_id: libraryView.selectedPlaylistId,
-                            from_index: plTrackRow.index,
-                            to_index: plTrackRow.index + 1
-                        })
-                        contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
-                    }
+                        ToolButton {
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            text: "↑"
+                            Accessible.name: qsTr("Move track up")
+                            enabled: plTrackRow.index > 0
+                            onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
+                                playlist_id: libraryView.selectedPlaylistId,
+                                from_index: plTrackRow.index,
+                                to_index: plTrackRow.index - 1
+                            })
+                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                        }
 
-                    ToolButton {
-                        implicitWidth: 26
-                        implicitHeight: 26
-                        text: "×"
-                        onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.removeTrack", {
-                            playlist_id: libraryView.selectedPlaylistId,
-                            entry_id: plTrackRow.item && plTrackRow.item.entry_id ? plTrackRow.item.entry_id : 0,
-                            position: plTrackRow.index
-                        })
-                        contentItem: Label { text: parent.text; color: Theme.statusError; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                        ToolButton {
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            text: "↓"
+                            Accessible.name: qsTr("Move track down")
+                            enabled: plTrackRow.index + 1 < playlistTracksModel.count
+                            onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
+                                playlist_id: libraryView.selectedPlaylistId,
+                                from_index: plTrackRow.index,
+                                to_index: plTrackRow.index + 1
+                            })
+                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                        }
+
+                        ToolButton {
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            text: "×"
+                            Accessible.name: qsTr("Remove track from playlist")
+                            onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.removeTrack", {
+                                playlist_id: libraryView.selectedPlaylistId,
+                                entry_id: plTrackRow.item && plTrackRow.item.entry_id ? plTrackRow.item.entry_id : 0,
+                                position: plTrackRow.index
+                            })
+                            contentItem: Label { text: parent.text; color: Theme.statusError; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                        }
                     }
                 }
             }

@@ -13,6 +13,7 @@ Popup {
     signal openAlbum(string mbid, var hint)
     signal toggleLikeTrack(var track)
     signal openAddons()
+    signal escapePressed()
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -43,6 +44,10 @@ Popup {
         open()
     }
 
+    function focusRest() {
+        sheetFocusRest.forceActiveFocus()
+    }
+
     x: 0
     y: 0
     width: parent ? parent.width : 390
@@ -50,7 +55,10 @@ Popup {
     modal: true
     focus: true
     padding: 0
-    closePolicy: Popup.CloseOnEscape
+    // Escape is owned by Main.handleEscape() so exiting a focused sheet list
+    // happens before dismissing the sheet.
+    closePolicy: Popup.CloseOnPressOutside
+    readonly property string focusRegionId: "sheet"
 
     background: Rectangle {
         color: Theme.bgCanvas
@@ -66,8 +74,23 @@ Popup {
     }
 
     contentItem: ColumnLayout {
+        readonly property string focusRegionId: "sheet"
         anchors.fill: parent
         spacing: 0
+
+        Item {
+            id: sheetFocusRest
+            readonly property string focusRegionId: "sheet"
+            Layout.preferredWidth: 0
+            Layout.preferredHeight: 0
+        }
+
+        Shortcut {
+            objectName: "shortcut_escape"
+            sequences: Shortcuts.sequences("escape")
+            enabled: sheet.opened && FocusContext.escapeBlockers === 0
+            onActivated: sheet.escapePressed()
+        }
 
         // Sheet top dismiss bar
         RowLayout {
@@ -82,6 +105,7 @@ Popup {
                 implicitWidth: Theme.touchTargetMin
                 implicitHeight: Theme.touchTargetMin
                 text: "v"
+                Accessible.name: qsTr("Close Now Playing")
                 onClicked: sheet.close()
                 background: Rectangle {
                     radius: Theme.radiusPill
@@ -291,6 +315,7 @@ Popup {
 
                         ToolButton {
                             id: sheetLikeBtn
+                            Accessible.name: sheet.currentTrackLiked ? qsTr("Unlike track") : qsTr("Like track")
                             visible: sheet.hasTrack
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
@@ -419,6 +444,7 @@ Popup {
 
                         ToolButton {
                             id: sheetShuffleBtn
+                            Accessible.name: qsTr("Shuffle queue")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
                             text: "⇄"
@@ -441,6 +467,7 @@ Popup {
 
                         ToolButton {
                             id: sheetPrevBtn
+                            Accessible.name: qsTr("Previous track")
                             enabled: sheet.hasCtrl && audioController.canGoPrevious
                             implicitWidth: 48
                             implicitHeight: 48
@@ -462,6 +489,7 @@ Popup {
 
                         Button {
                             id: sheetPlayBtn
+                            Accessible.name: (sheet.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
                             enabled: sheet.hasTrack
                             implicitWidth: 60
                             implicitHeight: 60
@@ -496,6 +524,7 @@ Popup {
 
                         ToolButton {
                             id: sheetNextBtn
+                            Accessible.name: qsTr("Next track")
                             enabled: sheet.hasCtrl && audioController.canGoNext
                             implicitWidth: 48
                             implicitHeight: 48
@@ -519,6 +548,7 @@ Popup {
 
                         ToolButton {
                             id: sheetRepeatBtn
+                            Accessible.name: qsTr("Cycle repeat mode")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
                             text: (sheet.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
@@ -548,6 +578,7 @@ Popup {
 
                         ToolButton {
                             id: sheetMuteBtn
+                            Accessible.name: (sheet.hasCtrl && audioController.muted) ? qsTr("Unmute") : qsTr("Mute")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
                             text: (sheet.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"
@@ -592,6 +623,8 @@ Popup {
                 QueuePanel {
                     anchors.fill: parent
                     anchors.margins: Theme.spaceMd
+                    keyboardRegion: "sheet"
+                    listIdPrefix: "sheet_"
                 }
             }
 
@@ -608,6 +641,8 @@ Popup {
                 SourcesPanel {
                     anchors.fill: parent
                     anchors.margins: Theme.spaceMd
+                    keyboardRegion: "sheet"
+                    listIdPrefix: "sheet_"
                     onOpenAddons: {
                         sheet.close()
                         sheet.openAddons()

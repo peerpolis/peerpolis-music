@@ -32,6 +32,24 @@ Rectangle {
     property string downloadText: ""
     property bool partyModeActive: false
     property bool partyIsHost: false
+    property bool keyboardFocused: false
+    property bool selected: false
+
+    readonly property string accessibleName: {
+        var parts = []
+        if (row.title.length > 0) parts.push(row.title)
+        if (row.artistName.length > 0) parts.push(row.artistName)
+        if (row.effectiveDurationText.length > 0 && row.effectiveDurationText !== "--:--") {
+            parts.push(row.effectiveDurationText)
+        }
+        if (row.isCurrent) parts.push(row.isCurrentPaused ? qsTr("Paused") : qsTr("Now playing"))
+        if (row.isPinned) parts.push(qsTr("Available offline"))
+        return parts.join(", ")
+    }
+
+    Accessible.role: Accessible.ListItem
+    Accessible.name: row.accessibleName
+    Accessible.selected: row.selected
 
     readonly property int effectiveTrackNumber: trackNumber > 0 ? trackNumber : (rowIndex >= 0 ? rowIndex + 1 : 0)
     readonly property string effectiveDurationText: {
@@ -118,7 +136,13 @@ Rectangle {
     implicitWidth: 320
     implicitHeight: 54
     radius: Theme.radiusSm
-    color: rowHover.containsMouse ? Theme.bgHover : (row.isPlaying ? Theme.tintColor(Theme.accent, 0.08) : "transparent")
+    color: (rowHover.containsMouse || row.keyboardFocused) ? Theme.bgHover : (row.isPlaying ? Theme.tintColor(Theme.accent, 0.08) : "transparent")
+
+    FocusRing {
+        focused: row.keyboardFocused
+        selected: row.selected
+        radius: row.radius
+    }
 
     MouseArea {
         id: rowHover
@@ -222,10 +246,10 @@ Rectangle {
                 objectName: "trackNumberLabel"
                 visible: !row.showCover && !row.isCurrent
                 anchors.centerIn: parent
-                text: rowHover.containsMouse ? "▶" : (row.effectiveTrackNumber > 0 ? String(row.effectiveTrackNumber) : "•")
-                color: rowHover.containsMouse ? Theme.accent : Theme.textMuted
+                text: (rowHover.containsMouse || row.keyboardFocused) ? "▶" : (row.effectiveTrackNumber > 0 ? String(row.effectiveTrackNumber) : "•")
+                color: (rowHover.containsMouse || row.keyboardFocused) ? Theme.accent : Theme.textMuted
                 font.pixelSize: Theme.fontSm
-                font.bold: rowHover.containsMouse
+                font.bold: rowHover.containsMouse || row.keyboardFocused
             }
         }
 
@@ -361,6 +385,7 @@ Rectangle {
             Layout.preferredWidth: 28
             Layout.preferredHeight: 28
             text: row.isLiked ? "♥" : "♡"
+            Accessible.name: row.isLiked ? qsTr("Unlike") : qsTr("Like")
             onClicked: row.likeToggled()
             background: Rectangle {
                 radius: Theme.radiusPill
@@ -393,6 +418,7 @@ Rectangle {
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
             text: "⋯"
+            Accessible.name: qsTr("More actions")
             onClicked: {
                 var origin = moreBtn.mapToItem(row, 0, 0)
                 row.openTrackMenu(origin.x, origin.y + moreBtn.height)

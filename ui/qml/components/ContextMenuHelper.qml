@@ -13,6 +13,7 @@ import PeerPolis.Music
 Menu {
     id: helper
     objectName: "contextMenuHelper"
+    focus: true
 
     property var actions: []
     property string pendingCopyId: ""

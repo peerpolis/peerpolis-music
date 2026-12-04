@@ -79,6 +79,7 @@ Rectangle {
             ToolButton {
                 id: collapseBtn
                 text: sidebar.collapsed ? ">" : "<"
+                Accessible.name: sidebar.collapsed ? qsTr("Expand sidebar") : qsTr("Collapse sidebar")
                 onClicked: sidebar.toggleCollapsed()
                 contentItem: Label {
                     text: collapseBtn.text
@@ -187,7 +188,10 @@ Rectangle {
 
                 HoverToolTip {
                     text: navBtn.modelData.label
-                    tooltipEnabled: sidebar.collapsed
+                    shortcut: navBtn.modelData.id === "Settings"
+                        ? Shortcuts.label("openSettings")
+                        : (navBtn.modelData.id === "Party" ? Shortcuts.label("openPartyView") : "")
+                    tooltipEnabled: sidebar.collapsed || navBtn.modelData.id === "Settings" || navBtn.modelData.id === "Party"
                 }
             }
         }

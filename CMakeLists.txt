@@ -131,6 +131,10 @@ set_source_files_properties(ui/qml/components/SettingsHelp.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
+set_source_files_properties(ui/qml/components/FocusContext.qml PROPERTIES
+    QT_QML_SINGLETON_TYPE TRUE
+)
+
 qt_add_qml_module(peerpolis_music_ui
     URI PeerPolis.Music
     VERSION 1.0
@@ -153,6 +157,10 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/HoverToolTip.qml
         ui/qml/components/ContextMenuHelper.qml
         ui/qml/components/Shortcuts.qml
+        ui/qml/components/FocusContext.qml
+        ui/qml/components/FocusRing.qml
+        ui/qml/components/FocusIndicator.qml
+        ui/qml/components/KeyboardList.qml
         ui/qml/components/MenuActions.qml
         ui/qml/components/SettingsHelp.qml
         ui/qml/components/HelpText.qml

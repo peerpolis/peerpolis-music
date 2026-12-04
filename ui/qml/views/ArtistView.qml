@@ -28,6 +28,10 @@ ScrollView {
     property string pendingFollowToggleRequestId: ""
     readonly property bool canUseHeaderActions: loaded
 
+    function focusPopular() {
+        return artistPopularList.focusFirst()
+    }
+
     signal openArtist(string mbid, var hint)
     signal openAlbum(string mbid, var hint)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
@@ -174,6 +178,7 @@ ScrollView {
         cardMenuMbid = ""
         cardMenuTitle = ""
         popularTracksModel.clear()
+        artistPopularList.reset()
         albumsModel.clear()
         singlesModel.clear()
         compilationsModel.clear()
@@ -555,44 +560,79 @@ ScrollView {
                 font.bold: true
             }
 
-            Repeater {
-                model: popularTracksModel
+            KeyboardList {
+                id: artistPopularList
+                Layout.fillWidth: true
+                listId: "artistPopular"
+                region: "content"
+                accessibleTitle: qsTr("Popular Tracks")
+                flickable: artistView.contentItem
+                count: popularTracksModel.count
+                itemAt: function(i) { return popularTracksModel.get(i) }
+                payloadAt: function(i) {
+                    var it = popularTracksModel.get(i)
+                    if (!it) return null
+                    return {
+                        kind: "track",
+                        track: it,
+                        trackKey: artistView.canonicalTrackKey(it),
+                        title: it.title ? String(it.title) : "",
+                        artist: it.artist_name ? String(it.artist_name) : artistView.artistName
+                    }
+                }
+                onActivated: function(i, it) {
+                    artistView.playTrackList(artistView.popularTracksList(), i, false)
+                }
+                onMenuRequested: function(i, it, rowItem) {
+                    if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                        rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                    }
+                }
 
-                delegate: TrackRow {
-                    required property int index
-                    required property var item
-                    required title
-                    required artistName
-                    required albumTitle
-                    required property string albumMbid
-                    required durationMs
-                    required durationText
-                    required availabilityTier
+                Repeater {
+                    model: popularTracksModel
 
-                    Layout.fillWidth: true
-                    rowIndex: index
-                    trackNumber: index + 1
-                    showCover: false
-                    showAlbum: true
-                    isLiked: artistView.isTrackLiked(item)
-                    isPinned: artistView.isTrackPinned(item)
-                    recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
-                    trackKey: artistView.canonicalTrackKey(item)
-                    isCurrent: typeof audioController !== "undefined" && audioController
-                        && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                    isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
-                    onClicked: artistView.playTrackList(artistView.popularTracksList(), index, false)
-                    onPlayRequested: artistView.playTrackList(artistView.popularTracksList(), index, false)
-                    onLikeToggled: artistView.toggleLikeTrack(item)
-                    onPlayNextRequested: artistView.playNextTrack(item)
-                    onAddToQueueRequested: artistView.addToQueueTrack(item)
-                    onChooseStreamSourceRequested: artistView.chooseStreamSourceRequested(item)
-                    onAddToPlaylistRequested: artistView.addToPlaylistRequested(item)
-                    onPinOfflineRequested: artistView.pinOfflineRequested("track", artistView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: artistView.unpinOfflineRequested("track", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
-                    onStartRadioRequested: artistView.startRadioFromTrack(item)
-                    onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) artistView.openAlbum(mbid, hint) }
-                    onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) artistView.openArtist(mbid, hint) }
+                    delegate: TrackRow {
+                        required property int index
+                        required property var item
+                        required title
+                        required artistName
+                        required albumTitle
+                        required property string albumMbid
+                        required durationMs
+                        required durationText
+                        required availabilityTier
+
+                        Layout.fillWidth: true
+                        rowIndex: index
+                        trackNumber: index + 1
+                        showCover: false
+                        showAlbum: true
+                        keyboardFocused: artistPopularList.keyboardActive && artistPopularList.currentIndex === index
+                        selected: artistPopularList.currentIndex === index
+                        isLiked: artistView.isTrackLiked(item)
+                        isPinned: artistView.isTrackPinned(item)
+                        recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                        trackKey: artistView.canonicalTrackKey(item)
+                        isCurrent: typeof audioController !== "undefined" && audioController
+                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
+                        onClicked: {
+                            artistPopularList.focusIndex(index)
+                            artistView.playTrackList(artistView.popularTracksList(), index, false)
+                        }
+                        onPlayRequested: artistView.playTrackList(artistView.popularTracksList(), index, false)
+                        onLikeToggled: artistView.toggleLikeTrack(item)
+                        onPlayNextRequested: artistView.playNextTrack(item)
+                        onAddToQueueRequested: artistView.addToQueueTrack(item)
+                        onChooseStreamSourceRequested: artistView.chooseStreamSourceRequested(item)
+                        onAddToPlaylistRequested: artistView.addToPlaylistRequested(item)
+                        onPinOfflineRequested: artistView.pinOfflineRequested("track", artistView.canonicalTrackKey(item), [item])
+                        onUnpinOfflineRequested: artistView.unpinOfflineRequested("track", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
+                        onStartRadioRequested: artistView.startRadioFromTrack(item)
+                        onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) artistView.openAlbum(mbid, hint) }
+                        onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) artistView.openArtist(mbid, hint) }
+                    }
                 }
             }
         }
@@ -750,25 +790,78 @@ ScrollView {
             }
 
             ListView {
+                id: relatedArtistsCarousel
+                objectName: "artistRelatedCarousel"
+                readonly property bool isCarousel: true
+                readonly property bool ownsFocusRing: true
+                activeFocusOnTab: count > 0
                 Layout.fillWidth: true
                 implicitHeight: Theme.mediaCardHeight + 8
                 orientation: ListView.Horizontal
                 spacing: Theme.spaceMd
                 clip: true
                 model: relatedArtistsModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Fans Also Like")
+
+                onActiveFocusChanged: {
+                    if (activeFocus && count > 0 && currentIndex < 0) currentIndex = 0
+                }
+                Keys.onLeftPressed: function(event) {
+                    if (currentIndex > 0) {
+                        currentIndex -= 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+                    event.accepted = true
+                }
+                Keys.onRightPressed: function(event) {
+                    if (currentIndex + 1 < count) {
+                        currentIndex += 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+                    event.accepted = true
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Home && count > 0) {
+                        currentIndex = 0
+                        positionViewAtIndex(0, ListView.Contain)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_End && count > 0) {
+                        currentIndex = count - 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (currentItem) {
+                            if (event.modifiers & Qt.ShiftModifier) {
+                                currentItem.menuRequested(currentItem.width / 2, currentItem.height / 2)
+                            } else {
+                                currentItem.clicked()
+                            }
+                        }
+                        event.accepted = true
+                    }
+                }
 
                 delegate: MediaCard {
                     id: relatedArtistDelegate
+                    required property int index
                     required property string itemId
                     required title
                     required property url coverUrl
                     required property string coverPath
                     required accentHex
 
+                    tabFocusable: false
+                    keyboardFocused: relatedArtistsCarousel.activeFocus && relatedArtistsCarousel.currentIndex === index
+                    selected: relatedArtistsCarousel.currentIndex === index
                     subtitle: qsTr("Artist")
                     imageSource: coverUrl
                     circular: true
-                    onClicked: artistView.openArtist(itemId, { title: title, cover_thumb_path: coverPath, accent_hex: accentHex })
+                    onClicked: {
+                        relatedArtistsCarousel.currentIndex = index
+                        relatedArtistsCarousel.forceActiveFocus()
+                        artistView.openArtist(itemId, { title: title, cover_thumb_path: coverPath, accent_hex: accentHex })
+                    }
                     onMenuRequested: function(x, y) {
                         artistView.openCardMenu(relatedArtistDelegate, x, y, "artist", itemId, title)
                     }

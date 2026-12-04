@@ -13,18 +13,58 @@ Rectangle {
     property bool circular: false
     property string badgeText: ""
     property bool menuEnabled: true
+    property bool tabFocusable: true
+    property bool keyboardFocused: false
+    property bool selected: false
+
+    readonly property bool isMediaCard: true
+    readonly property bool ownsFocusRing: true
+    readonly property bool effectiveFocused: keyboardFocused || (tabFocusable && activeFocus)
+    readonly property bool effectiveSelected: selected || effectiveFocused || ListView.isCurrentItem
+    readonly property string accessibleName: card.subtitle.length > 0
+        ? (card.title + ", " + card.subtitle)
+        : card.title
 
     signal clicked()
     signal menuRequested(real x, real y)
 
+    activeFocusOnTab: tabFocusable
     implicitWidth: Theme.mediaCardWidth
     implicitHeight: Theme.mediaCardHeight
     radius: Theme.radiusMd
-    color: mouseArea.containsMouse ? Theme.bgHover : Theme.bgElevated
+    color: (mouseArea.containsMouse || card.effectiveFocused) ? Theme.bgHover : Theme.bgElevated
     border.color: mouseArea.containsMouse ? Theme.tintColor(card.accentHex, 0.55) : Theme.borderSubtle
     border.width: 1
 
+    Accessible.role: Accessible.ListItem
+    Accessible.name: card.accessibleName
+    Accessible.selected: card.effectiveSelected
+
     Behavior on color { ColorAnimation { duration: 120 } }
+
+    FocusRing {
+        focused: card.effectiveFocused
+        selected: card.effectiveSelected
+        radius: card.radius
+    }
+
+    Keys.onReturnPressed: function(event) {
+        if (event.modifiers & Qt.ShiftModifier) {
+            if (card.menuEnabled) card.menuRequested(card.width / 2, card.height / 2)
+        } else {
+            card.clicked()
+        }
+        event.accepted = true
+    }
+
+    Keys.onEnterPressed: function(event) {
+        if (event.modifiers & Qt.ShiftModifier) {
+            if (card.menuEnabled) card.menuRequested(card.width / 2, card.height / 2)
+        } else {
+            card.clicked()
+        }
+        event.accepted = true
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -117,6 +157,9 @@ Rectangle {
             if (mouseArea.longPressFired) {
                 mouseArea.longPressFired = false
                 return
+            }
+            if (card.tabFocusable) {
+                card.forceActiveFocus()
             }
             card.clicked()
         }

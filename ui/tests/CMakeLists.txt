@@ -213,3 +213,53 @@ set_target_properties(test_m15_navigation PROPERTIES
 )
 
 add_test(NAME m15_navigation COMMAND test_m15_navigation)
+
+qt_add_executable(test_m16_shortcuts
+    test_m16_shortcuts.cpp
+    test_keyboard_harness.h
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m16_shortcuts PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_compile_definitions(test_m16_shortcuts PRIVATE
+    PEERPOLIS_QML_DIR="${CMAKE_SOURCE_DIR}/ui/qml"
+)
+
+target_link_libraries(test_m16_shortcuts PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m16_shortcuts PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m16_shortcuts COMMAND test_m16_shortcuts)
+
+qt_add_executable(test_m16_focus
+    test_m16_focus.cpp
+    test_keyboard_harness.h
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m16_focus PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m16_focus PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m16_focus PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m16_focus COMMAND test_m16_focus)

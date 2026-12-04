@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QAbstractListModel>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -241,9 +242,93 @@ private:
     int m_nextRequestId = 0;
 };
 
-// Minimal audioController double: only the properties/methods the M11 views read.
+// Minimal QAbstractListModel for queue tests in StubAudioController.
+class StubTrackListModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Roles {
+        ItemRole = Qt::UserRole + 1,
+        TitleRole,
+        ArtistNameRole,
+        TrackKeyRole,
+        DurationTextRole,
+    };
+
+    explicit StubTrackListModel(QObject* parent = nullptr)
+        : QAbstractListModel(parent) {}
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : static_cast<int>(m_items.size());
+    }
+
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override {
+        if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) {
+            return QVariant();
+        }
+        const QVariantMap& m = m_items.at(index.row());
+        switch (role) {
+        case ItemRole: return m;
+        case TitleRole: return m.value(QStringLiteral("title")).toString();
+        case ArtistNameRole: return m.value(QStringLiteral("artist_name")).toString();
+        case TrackKeyRole: {
+            const QString k = m.value(QStringLiteral("track_key")).toString();
+            if (!k.isEmpty()) return k;
+            return m.value(QStringLiteral("recording_mbid")).toString();
+        }
+        case DurationTextRole: return m.value(QStringLiteral("duration_text"), QStringLiteral("3:00")).toString();
+        default: return QVariant();
+        }
+    }
+
+    QHash<int, QByteArray> roleNames() const override {
+        return {
+            {ItemRole, "item"},
+            {TitleRole, "title"},
+            {ArtistNameRole, "artistName"},
+            {TrackKeyRole, "trackKey"},
+            {DurationTextRole, "durationText"},
+        };
+    }
+
+    int count() const { return static_cast<int>(m_items.size()); }
+
+    void setItems(const QVariantList& items) {
+        beginResetModel();
+        m_items.clear();
+        m_items.reserve(items.size());
+        for (const QVariant& v : items) {
+            m_items.append(v.toMap());
+        }
+        endResetModel();
+        emit countChanged();
+    }
+
+    void clear() {
+        setItems({});
+    }
+
+    Q_INVOKABLE QVariantMap get(int index) const {
+        if (index < 0 || index >= m_items.size()) return {};
+        return m_items.at(index);
+    }
+
+signals:
+    void countChanged();
+
+private:
+    QList<QVariantMap> m_items;
+};
+
+// Minimal audioController double: only the properties/methods the M11-M16 views read.
 class StubAudioController : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QObject* manualQueueModel READ manualQueueModel CONSTANT)
+    Q_PROPERTY(QObject* upNextModel READ upNextModel CONSTANT)
+    Q_PROPERTY(int manualQueueCount READ manualQueueCount NOTIFY propertyChanged)
+    Q_PROPERTY(int upNextCount READ upNextCount NOTIFY propertyChanged)
+    Q_PROPERTY(int queueCount READ queueCount NOTIFY propertyChanged)
     Q_PROPERTY(QString activeBackendName MEMBER activeBackendName NOTIFY propertyChanged)
     Q_PROPERTY(QString activeCandidateId MEMBER activeCandidateId NOTIFY propertyChanged)
     Q_PROPERTY(QVariantList audioDevices MEMBER audioDevices NOTIFY propertyChanged)
@@ -318,7 +403,25 @@ signals:
 
 public:
     explicit StubAudioController(QObject* parent = nullptr)
-        : QObject(parent) {}
+        : QObject(parent)
+        , m_manualQueueModel(new StubTrackListModel(this))
+        , m_upNextModel(new StubTrackListModel(this)) {}
+
+    QObject* manualQueueModel() const { return m_manualQueueModel; }
+    QObject* upNextModel() const { return m_upNextModel; }
+    int manualQueueCount() const { return m_manualQueueModel->count(); }
+    int upNextCount() const { return m_upNextModel->count(); }
+    int queueCount() const { return m_manualQueueModel->count() + m_upNextModel->count(); }
+
+    void setManualQueue(const QVariantList& items) {
+        m_manualQueueModel->setItems(items);
+        emit propertyChanged();
+    }
+
+    void setUpNext(const QVariantList& items) {
+        m_upNextModel->setItems(items);
+        emit propertyChanged();
+    }
 
     Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
     Q_INVOKABLE void searchExternalSources() { ++searchExternalCalls; }
@@ -355,7 +458,10 @@ public:
     Q_INVOKABLE void applyEqPreset(const QVariant&) {}
     Q_INVOKABLE void refreshDeviceEq() {}
     Q_INVOKABLE void resetEqFlat() {}
-    Q_INVOKABLE void seekToLyric(const QVariant&) {}
+    Q_INVOKABLE void seekToLyric(const QVariant& idx) {
+        ++seekToLyricCalls;
+        lastLyricIndex = idx.toInt();
+    }
     Q_INVOKABLE void setEqBand(int, double) {}
     Q_INVOKABLE void setEqBands(const QVariantList&, double) {}
     Q_INVOKABLE void setEqEnabled(bool) {}
@@ -364,11 +470,19 @@ public:
     Q_INVOKABLE void setPartyMode(bool, bool) {}
     Q_INVOKABLE void startRadioQueue(const QVariant&, const QString&, const QVariant&, const QString&) {}
     Q_INVOKABLE void syncToPartyState(bool, qint64, int) {}
-    Q_INVOKABLE void seekRelativeMs(qint64) {}
+    Q_INVOKABLE void seekRelativeMs(qint64 deltaMs) {
+        ++seekRelativeCalls;
+        lastSeekDeltaMs = deltaMs;
+    }
     Q_INVOKABLE void addToQueueList(const QVariantList& tracks) {
         ++addToQueueListCalls;
         lastListTracks = tracks;
     }
+    Q_INVOKABLE void clearManualQueue() {
+        m_manualQueueModel->clear();
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void moveQueueItem(int, int) {}
     Q_INVOKABLE void moveQueueItemToTop(int index) {
         ++moveToTopCalls;
         lastQueueIndex = index;
@@ -385,13 +499,32 @@ public:
         ++jumpToUpNextCalls;
         lastQueueIndex = index;
     }
-    Q_INVOKABLE void togglePlayPause() {}
-    Q_INVOKABLE void next() {}
-    Q_INVOKABLE void previous() {}
-    Q_INVOKABLE void seekToMs(qint64) {}
-    Q_INVOKABLE void setVolume(qreal) {}
-    Q_INVOKABLE void setMuted(bool) {}
-    Q_INVOKABLE void toggleMute() {}
+    Q_INVOKABLE void togglePlayPause() {
+        ++togglePlayPauseCalls;
+        playing = !playing;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void next() { ++nextCalls; }
+    Q_INVOKABLE void previous() { ++previousCalls; }
+    Q_INVOKABLE void seekToMs(qint64 posMs) {
+        positionMs = posMs;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void setVolume(qreal v) {
+        ++setVolumeCalls;
+        volume = qBound<qreal>(0.0, v, 1.0);
+        lastVolume = volume;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void setMuted(bool m) {
+        muted = m;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void toggleMute() {
+        ++toggleMuteCalls;
+        muted = !muted;
+        emit propertyChanged();
+    }
     Q_INVOKABLE void toggleShuffle() {}
     Q_INVOKABLE void cycleRepeatMode() {}
     Q_INVOKABLE void stopRadio() {}
@@ -486,4 +619,19 @@ public:
     bool lastListShuffle = false;
     QVariantList lastListTracks;
     QVariantMap lastTrack;
+
+    int togglePlayPauseCalls = 0;
+    int nextCalls = 0;
+    int previousCalls = 0;
+    int seekRelativeCalls = 0;
+    qint64 lastSeekDeltaMs = 0;
+    int setVolumeCalls = 0;
+    qreal lastVolume = 0.8;
+    int toggleMuteCalls = 0;
+    int seekToLyricCalls = 0;
+    int lastLyricIndex = -1;
+
+private:
+    StubTrackListModel* m_manualQueueModel = nullptr;
+    StubTrackListModel* m_upNextModel = nullptr;
 };

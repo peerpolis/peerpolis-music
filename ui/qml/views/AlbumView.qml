@@ -39,6 +39,11 @@ ScrollView {
     property string warmupStartRequestId: ""
     property int warmupTokenSeq: 0
     readonly property bool canUseHeaderActions: loaded
+    readonly property bool canDownloadAlbum: loaded && albumMbid.length > 0 && tracklistModel.count > 0
+
+    function focusTracks() {
+        return albumTracksList.focusFirst()
+    }
 
     signal openArtist(string mbid, var hint)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
@@ -243,6 +248,7 @@ ScrollView {
         accentHex = hint && hint.accent_hex ? hint.accent_hex : "#1DB954"
         isSaved = false
         tracklistModel.clear()
+        albumTracksList.reset()
         albumWarmup = ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
         warmupClientToken = ""
         warmupStartRequestId = ""
@@ -259,7 +265,7 @@ ScrollView {
         releaseType = data && data.release_type ? data.release_type : "Album"
         releaseDate = data && data.release_date ? data.release_date : ""
         labelName = data && data.label ? data.label : ""
-        trackCount = data && data.track_count ? data.track_count : 0
+        trackCount = data && data.track_count ? data.track_count : (data && data.tracks ? data.tracks.length : 0)
         totalDurationMs = data && data.total_duration_ms ? data.total_duration_ms : 0
         accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
         isSaved = !!(data && data.is_saved)
@@ -580,7 +586,10 @@ ScrollView {
                             objectName: "albumPinButton"
                             enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0 && !albumView.offlineActive
                             text: albumView.pinButtonText
-                            HoverToolTip { text: qsTr("Keep this album on disk for offline listening") }
+                            HoverToolTip {
+                                text: qsTr("Keep this album on disk for offline listening")
+                                shortcut: Shortcuts.label("downloadAlbum")
+                            }
                             onClicked: {
                                 if (albumView.isAlbumPinned) {
                                     albumView.unpinOfflineRequested("album", albumView.albumMbid, "")
@@ -716,54 +725,89 @@ ScrollView {
                 Layout.bottomMargin: Theme.spaceXs
             }
 
-            Repeater {
-                model: tracklistModel
-
-                delegate: TrackRow {
-                    required property int index
-                    required property var item
-                    required trackNumber
-                    required title
-                    required artistName
-                    required property string artistMbid
-                    required durationMs
-                    required durationText
-                    required availabilityTier
-
-                    Layout.fillWidth: true
-                    rowIndex: index
-                    showCover: false
-                    showAlbum: false
-                    isLiked: albumView.isTrackLiked(item)
-                    isPinned: albumView.isTrackPinned(item)
-                    albumMbid: albumView.albumMbid
-                    recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
-                    trackKey: albumView.canonicalTrackKey(item)
-                    isCurrent: typeof audioController !== "undefined" && audioController
-                        && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                    isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
-                    downloadStatus: albumView.trackDownloadStatus(item)
-                    downloadPercent: albumView.trackDownloadPercent(item)
-                    downloadText: albumView.trackDownloadText(item)
-                    partyModeActive: albumView.partyModeActive
-                    partyIsHost: albumView.partyIsHost
-                    onClicked: albumView.playTrackList(albumView.tracksList(), index, false)
-                    onPlayRequested: albumView.playTrackList(albumView.tracksList(), index, false)
-                    onArtistClicked: {
-                        if (artistMbid.length > 0) {
-                            albumView.openArtist(artistMbid, { title: albumView.artistName, artist_mbid: artistMbid })
-                        }
+            KeyboardList {
+                id: albumTracksList
+                Layout.fillWidth: true
+                listId: "albumTracks"
+                region: "content"
+                accessibleTitle: albumView.albumTitle.length > 0 ? qsTr("%1 tracklist").arg(albumView.albumTitle) : qsTr("Album tracklist")
+                flickable: albumView.contentItem
+                count: tracklistModel.count
+                itemAt: function(i) { return tracklistModel.get(i) }
+                payloadAt: function(i) {
+                    var it = tracklistModel.get(i)
+                    if (!it) return null
+                    return {
+                        kind: "track",
+                        track: it,
+                        trackKey: albumView.canonicalTrackKey(it),
+                        title: it.title ? String(it.title) : "",
+                        artist: it.artist_name ? String(it.artist_name) : ""
                     }
-                    onLikeToggled: albumView.toggleLikeTrack(item)
-                    onPlayNextRequested: albumView.playNextTrack(item)
-                    onAddToQueueRequested: albumView.addToQueueTrack(item)
-                    onChooseStreamSourceRequested: albumView.chooseStreamSourceRequested(item)
-                    onAddToPlaylistRequested: albumView.addToPlaylistRequested(item)
-                    onPinOfflineRequested: albumView.pinOfflineRequested("track", albumView.canonicalTrackKey(item), [item])
-                    onUnpinOfflineRequested: albumView.unpinOfflineRequested("track", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
-                    onStartRadioRequested: albumView.startRadioFromTrack(item)
-                    onAddToPartyQueueRequested: albumView.addToPartyQueueRequested(item)
-                    onPlayInPartyRequested: albumView.playInPartyRequested(item)
+                }
+                onActivated: function(i, it) {
+                    albumView.playTrackList(albumView.tracksList(), i, false)
+                }
+                onMenuRequested: function(i, it, rowItem) {
+                    if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                        rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                    }
+                }
+
+                Repeater {
+                    model: tracklistModel
+
+                    delegate: TrackRow {
+                        required property int index
+                        required property var item
+                        required trackNumber
+                        required title
+                        required artistName
+                        required property string artistMbid
+                        required durationMs
+                        required durationText
+                        required availabilityTier
+
+                        Layout.fillWidth: true
+                        rowIndex: index
+                        showCover: false
+                        showAlbum: false
+                        keyboardFocused: albumTracksList.keyboardActive && albumTracksList.currentIndex === index
+                        selected: albumTracksList.currentIndex === index
+                        isLiked: albumView.isTrackLiked(item)
+                        isPinned: albumView.isTrackPinned(item)
+                        albumMbid: albumView.albumMbid
+                        recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                        trackKey: albumView.canonicalTrackKey(item)
+                        isCurrent: typeof audioController !== "undefined" && audioController
+                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
+                        downloadStatus: albumView.trackDownloadStatus(item)
+                        downloadPercent: albumView.trackDownloadPercent(item)
+                        downloadText: albumView.trackDownloadText(item)
+                        partyModeActive: albumView.partyModeActive
+                        partyIsHost: albumView.partyIsHost
+                        onClicked: {
+                            albumTracksList.focusIndex(index)
+                            albumView.playTrackList(albumView.tracksList(), index, false)
+                        }
+                        onPlayRequested: albumView.playTrackList(albumView.tracksList(), index, false)
+                        onArtistClicked: {
+                            if (artistMbid.length > 0) {
+                                albumView.openArtist(artistMbid, { title: albumView.artistName, artist_mbid: artistMbid })
+                            }
+                        }
+                        onLikeToggled: albumView.toggleLikeTrack(item)
+                        onPlayNextRequested: albumView.playNextTrack(item)
+                        onAddToQueueRequested: albumView.addToQueueTrack(item)
+                        onChooseStreamSourceRequested: albumView.chooseStreamSourceRequested(item)
+                        onAddToPlaylistRequested: albumView.addToPlaylistRequested(item)
+                        onPinOfflineRequested: albumView.pinOfflineRequested("track", albumView.canonicalTrackKey(item), [item])
+                        onUnpinOfflineRequested: albumView.unpinOfflineRequested("track", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
+                        onStartRadioRequested: albumView.startRadioFromTrack(item)
+                        onAddToPartyQueueRequested: albumView.addToPartyQueueRequested(item)
+                        onPlayInPartyRequested: albumView.playInPartyRequested(item)
+                    }
                 }
             }
 

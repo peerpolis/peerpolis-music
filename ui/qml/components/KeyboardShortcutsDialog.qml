@@ -5,17 +5,21 @@ import PeerPolis.Music
 
 Dialog {
     id: shortcutsDialog
+    objectName: "shortcutsDialog"
 
     title: qsTr("Keyboard Shortcuts")
     modal: true
     anchors.centerIn: Overlay.overlay
-    width: Math.min(540, parent ? Math.max(320, parent.width - 32) : 540)
-    height: Math.min(560, parent ? Math.max(360, parent.height - 48) : 560)
+    width: Math.min(580, parent ? Math.max(320, parent.width - 32) : 580)
+    height: Math.min(620, parent ? Math.max(360, parent.height - 48) : 620)
     standardButtons: Dialog.Close
 
     // The section map lives in the Shortcuts singleton, so the advertised
     // bindings and the real ones cannot drift apart.
     readonly property var shortcutSections: Shortcuts.sections()
+    readonly property string accessibleName: shortcutsDialog.title
+    readonly property string headerRuleText: qsTr("Shortcuts pause while typing or inside modals")
+    readonly property string footerRuleText: qsTr("Typing pauses single-key and action shortcuts (except search focus, region cycling, and Escape). While a modal dialog is open, only Escape and this reference stay active. List keys work while a list has focus; Escape dismisses one layer at a time.")
 
     background: Rectangle {
         radius: Theme.radiusMd
@@ -43,7 +47,8 @@ Dialog {
             }
 
             Label {
-                text: qsTr("Single-key shortcuts pause while typing")
+                objectName: "shortcutsHeaderNote"
+                text: shortcutsDialog.headerRuleText
                 color: Theme.textMuted
                 font.pixelSize: Theme.fontXs
                 visible: shortcutsDialog.width >= 440
@@ -63,6 +68,15 @@ Dialog {
         id: scroll
         contentWidth: availableWidth
         clip: true
+        Accessible.role: Accessible.Dialog
+        Accessible.name: shortcutsDialog.accessibleName
+
+        Shortcut {
+            objectName: "shortcut_showShortcuts"
+            sequences: Shortcuts.sequences("showShortcuts")
+            enabled: shortcutsDialog.opened
+            onActivated: shortcutsDialog.close()
+        }
 
         ColumnLayout {
             width: scroll.availableWidth
@@ -105,12 +119,27 @@ Dialog {
                                 anchors.rightMargin: Theme.spaceSm
                                 spacing: Theme.spaceSm
 
-                                Label {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: rowCard.modelData.label
-                                    color: Theme.textPrimary
-                                    font.pixelSize: Theme.fontSm
-                                    wrapMode: Text.Wrap
+                                    spacing: 2
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: rowCard.modelData.label
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSm
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Label {
+                                        objectName: "shortcutRowNote"
+                                        visible: !!(rowCard.modelData.note && String(rowCard.modelData.note).length > 0)
+                                        Layout.fillWidth: true
+                                        text: rowCard.modelData.note ? String(rowCard.modelData.note) : ""
+                                        color: Theme.textMuted
+                                        font.pixelSize: Theme.fontXs
+                                        wrapMode: Text.Wrap
+                                    }
                                 }
 
                                 Rectangle {
@@ -134,6 +163,17 @@ Dialog {
                         }
                     }
                 }
+            }
+
+            Label {
+                objectName: "shortcutsFooterNote"
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spaceXs
+                Layout.bottomMargin: Theme.spaceSm
+                text: shortcutsDialog.footerRuleText
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
             }
         }
     }

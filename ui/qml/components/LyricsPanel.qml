@@ -10,6 +10,16 @@ Item {
     readonly property int activeIndex: hasCtrl ? audioController.activeLyricIndex : -1
     property bool userScrolling: false
 
+    function focusFirst() {
+        if (!syncedList.visible || syncedList.count <= 0) return false
+        if (syncedList.currentIndex < 0) {
+            syncedList.currentIndex = activeIndex >= 0 && activeIndex < syncedList.count ? activeIndex : 0
+        }
+        syncedList.forceActiveFocus()
+        syncedList.positionViewAtIndex(syncedList.currentIndex, ListView.Contain)
+        return true
+    }
+
     Timer {
         id: resumeAutoScrollTimer
         interval: 3500
@@ -50,12 +60,51 @@ Item {
         // Synced LRC ListView with auto-scroll & click-to-seek
         ListView {
             id: syncedList
+            objectName: "syncedLyricsList"
+            readonly property bool ownsFocusRing: true
+            activeFocusOnTab: visible && count > 0
             visible: lyricsPanel.hasCtrl && !audioController.lyricsLoading && audioController.hasSyncedLyrics
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: Theme.spaceSm
             model: lyricsPanel.hasCtrl ? audioController.syncedLines : []
+            Accessible.role: Accessible.List
+            Accessible.name: qsTr("Synced Lyrics")
+
+            onActiveFocusChanged: {
+                if (activeFocus && count > 0 && currentIndex < 0) {
+                    currentIndex = lyricsPanel.activeIndex >= 0 && lyricsPanel.activeIndex < count ? lyricsPanel.activeIndex : 0
+                }
+            }
+            Keys.onUpPressed: function(event) {
+                if (currentIndex > 0) {
+                    currentIndex -= 1
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+                event.accepted = true
+            }
+            Keys.onDownPressed: function(event) {
+                if (currentIndex + 1 < count) {
+                    currentIndex += 1
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+                event.accepted = true
+            }
+            Keys.onReturnPressed: function(event) {
+                if (currentIndex >= 0 && lyricsPanel.hasCtrl) {
+                    lyricsPanel.userScrolling = false
+                    audioController.seekToLyric(currentIndex)
+                }
+                event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                if (currentIndex >= 0 && lyricsPanel.hasCtrl) {
+                    lyricsPanel.userScrolling = false
+                    audioController.seekToLyric(currentIndex)
+                }
+                event.accepted = true
+            }
 
             onDragStarted: {
                 lyricsPanel.userScrolling = true
@@ -67,13 +116,25 @@ Item {
                 required property int index
                 required property var modelData
                 readonly property bool isActive: lineCard.index === lyricsPanel.activeIndex
+                readonly property bool keyboardFocused: syncedList.activeFocus && syncedList.currentIndex === lineCard.index
+                readonly property bool selected: syncedList.currentIndex === lineCard.index
 
                 width: syncedList.width
                 implicitHeight: lineLbl.implicitHeight + Theme.spaceSm * 2
                 radius: Theme.radiusSm
                 color: isActive
                     ? Theme.tintColor(Theme.accent, 0.16)
-                    : (lineHover.containsMouse ? Theme.bgElevated : "transparent")
+                    : ((lineHover.containsMouse || lineCard.keyboardFocused) ? Theme.bgElevated : "transparent")
+
+                Accessible.role: Accessible.ListItem
+                Accessible.name: lineCard.modelData && lineCard.modelData.text ? String(lineCard.modelData.text) : qsTr("Lyric line")
+                Accessible.selected: lineCard.selected
+
+                FocusRing {
+                    focused: lineCard.keyboardFocused
+                    selected: lineCard.selected
+                    radius: lineCard.radius
+                }
 
                 Rectangle {
                     visible: lineCard.isActive
@@ -108,6 +169,8 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                        syncedList.currentIndex = lineCard.index
+                        syncedList.forceActiveFocus()
                         lyricsPanel.userScrolling = false
                         if (lyricsPanel.hasCtrl) {
                             audioController.seekToLyric(lineCard.index)

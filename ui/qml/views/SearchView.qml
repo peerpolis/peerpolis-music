@@ -110,6 +110,10 @@ ScrollView {
     JsonListModel { id: artistsModel }
     JsonListModel { id: albumsModel }
 
+    function focusTracks() {
+        return searchTracksList.focusFirst()
+    }
+
     function runSearch(q, filter) {
         if (q !== undefined) {
             query = q.trim()
@@ -124,6 +128,7 @@ ScrollView {
         tracksModel.clear()
         artistsModel.clear()
         albumsModel.clear()
+        searchTracksList.reset()
         accentHex = "#1DB954"
         if (contentItem) {
             contentItem.contentY = 0
@@ -449,53 +454,88 @@ ScrollView {
                     font.bold: true
                 }
 
-                Repeater {
-                    model: tracksModel
-
-                    delegate: TrackRow {
-                        required property int index
-                        required property var item
-                        required title
-                        required artistName
-                        required property string artistMbid
-                        required albumTitle
-                        required property string albumMbid
-                        required coverUrl
-                        required durationMs
-                        required durationText
-                        required availabilityTier
-
-                        visible: searchView.activeFilter === "tracks" || index < 5
-                        Layout.fillWidth: true
-                        rowIndex: index
-                        trackNumber: index + 1
-                        showCover: true
-                        showAlbum: searchView.activeFilter === "tracks"
-                        isLiked: searchView.isTrackLiked(item)
-                        isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
-                            || searchView.pinnedTrackKeys[item.track_key] === true)
-                        recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
-                        trackKey: searchView.canonicalTrackKey(item)
-                        isCurrent: typeof audioController !== "undefined" && audioController
-                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
-                        onClicked: searchView.playTrack(item)
-                        onPlayRequested: searchView.playTrack(item)
-                        onArtistClicked: {
-                            if (artistMbid.length > 0) {
-                                searchView.openArtist(artistMbid, null)
-                            }
+                KeyboardList {
+                    id: searchTracksList
+                    Layout.fillWidth: true
+                    listId: "searchTracks"
+                    region: "content"
+                    accessibleTitle: qsTr("Search Songs")
+                    flickable: searchView.contentItem
+                    count: tracksModel.count
+                    itemAt: function(i) { return tracksModel.get(i) }
+                    payloadAt: function(i) {
+                        var it = tracksModel.get(i)
+                        if (!it) return null
+                        return {
+                            kind: "track",
+                            track: it,
+                            trackKey: searchView.canonicalTrackKey(it),
+                            title: it.title ? String(it.title) : "",
+                            artist: it.artist_name ? String(it.artist_name) : ""
                         }
-                        onLikeToggled: searchView.toggleLikeTrack(item)
-                        onPlayNextRequested: searchView.playNextTrack(item)
-                        onAddToQueueRequested: searchView.addToQueueTrack(item)
-                        onChooseStreamSourceRequested: searchView.chooseStreamSourceRequested(item)
-                        onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
-                        onPinOfflineRequested: searchView.pinOfflineRequested("track", searchView.canonicalTrackKey(item), [item])
-                        onUnpinOfflineRequested: searchView.unpinOfflineRequested("track", searchView.canonicalTrackKey(item), searchView.canonicalTrackKey(item))
-                        onStartRadioRequested: searchView.startRadioFromTrack(item)
-                        onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openAlbum(mbid, hint) }
-                        onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openArtist(mbid, hint) }
+                    }
+                    onActivated: function(i, it) {
+                        if (it) searchView.playTrack(it)
+                    }
+                    onMenuRequested: function(i, it, rowItem) {
+                        if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                            rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                        }
+                    }
+
+                    Repeater {
+                        model: tracksModel
+
+                        delegate: TrackRow {
+                            required property int index
+                            required property var item
+                            required title
+                            required artistName
+                            required property string artistMbid
+                            required albumTitle
+                            required property string albumMbid
+                            required coverUrl
+                            required durationMs
+                            required durationText
+                            required availabilityTier
+
+                            visible: searchView.activeFilter === "tracks" || index < 5
+                            Layout.fillWidth: true
+                            rowIndex: index
+                            trackNumber: index + 1
+                            showCover: true
+                            showAlbum: searchView.activeFilter === "tracks"
+                            keyboardFocused: searchTracksList.keyboardActive && searchTracksList.currentIndex === index
+                            selected: searchTracksList.currentIndex === index
+                            isLiked: searchView.isTrackLiked(item)
+                            isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
+                                || searchView.pinnedTrackKeys[item.track_key] === true)
+                            recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                            trackKey: searchView.canonicalTrackKey(item)
+                            isCurrent: typeof audioController !== "undefined" && audioController
+                                && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
+                            isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
+                            onClicked: {
+                                searchTracksList.focusIndex(index)
+                                searchView.playTrack(item)
+                            }
+                            onPlayRequested: searchView.playTrack(item)
+                            onArtistClicked: {
+                                if (artistMbid.length > 0) {
+                                    searchView.openArtist(artistMbid, null)
+                                }
+                            }
+                            onLikeToggled: searchView.toggleLikeTrack(item)
+                            onPlayNextRequested: searchView.playNextTrack(item)
+                            onAddToQueueRequested: searchView.addToQueueTrack(item)
+                            onChooseStreamSourceRequested: searchView.chooseStreamSourceRequested(item)
+                            onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
+                            onPinOfflineRequested: searchView.pinOfflineRequested("track", searchView.canonicalTrackKey(item), [item])
+                            onUnpinOfflineRequested: searchView.unpinOfflineRequested("track", searchView.canonicalTrackKey(item), searchView.canonicalTrackKey(item))
+                            onStartRadioRequested: searchView.startRadioFromTrack(item)
+                            onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openAlbum(mbid, hint) }
+                            onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openArtist(mbid, hint) }
+                        }
                     }
                 }
             }
@@ -517,15 +557,61 @@ ScrollView {
             }
 
             ListView {
+                id: artistsCarousel
+                objectName: "searchArtistsCarousel"
+                readonly property bool isCarousel: true
+                readonly property bool ownsFocusRing: true
+                activeFocusOnTab: count > 0
                 Layout.fillWidth: true
                 implicitHeight: Theme.mediaCardHeight + 8
                 orientation: ListView.Horizontal
                 spacing: Theme.spaceMd
                 clip: true
                 model: artistsModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Artists")
+
+                onActiveFocusChanged: {
+                    if (activeFocus && count > 0 && currentIndex < 0) currentIndex = 0
+                }
+                Keys.onLeftPressed: function(event) {
+                    if (currentIndex > 0) {
+                        currentIndex -= 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+                    event.accepted = true
+                }
+                Keys.onRightPressed: function(event) {
+                    if (currentIndex + 1 < count) {
+                        currentIndex += 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+                    event.accepted = true
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Home && count > 0) {
+                        currentIndex = 0
+                        positionViewAtIndex(0, ListView.Contain)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_End && count > 0) {
+                        currentIndex = count - 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (currentItem) {
+                            if (event.modifiers & Qt.ShiftModifier) {
+                                currentItem.menuRequested(currentItem.width / 2, currentItem.height / 2)
+                            } else {
+                                currentItem.clicked()
+                            }
+                        }
+                        event.accepted = true
+                    }
+                }
 
                 delegate: MediaCard {
                     id: artistCardDelegate
+                    required property int index
                     required property string itemId
                     required title
                     required property var item
@@ -533,10 +619,17 @@ ScrollView {
                     required property string coverPath
                     required accentHex
 
+                    tabFocusable: false
+                    keyboardFocused: artistsCarousel.activeFocus && artistsCarousel.currentIndex === index
+                    selected: artistsCarousel.currentIndex === index
                     subtitle: item && item.disambiguation ? item.disambiguation : qsTr("Artist")
                     imageSource: coverUrl
                     circular: true
-                    onClicked: searchView.openArtist(itemId, { title: title, subtitle: item && item.disambiguation ? item.disambiguation : "", cover_thumb_path: coverPath, accent_hex: accentHex })
+                    onClicked: {
+                        artistsCarousel.currentIndex = index
+                        artistsCarousel.forceActiveFocus()
+                        searchView.openArtist(itemId, { title: title, subtitle: item && item.disambiguation ? item.disambiguation : "", cover_thumb_path: coverPath, accent_hex: accentHex })
+                    }
                     onMenuRequested: function(x, y) {
                         searchView.openCardMenu(artistCardDelegate, x, y, "artist", itemId, title)
                     }
@@ -560,15 +653,61 @@ ScrollView {
             }
 
             ListView {
+                id: albumsCarousel
+                objectName: "searchAlbumsCarousel"
+                readonly property bool isCarousel: true
+                readonly property bool ownsFocusRing: true
+                activeFocusOnTab: count > 0
                 Layout.fillWidth: true
                 implicitHeight: Theme.mediaCardHeight + 8
                 orientation: ListView.Horizontal
                 spacing: Theme.spaceMd
                 clip: true
                 model: albumsModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Albums")
+
+                onActiveFocusChanged: {
+                    if (activeFocus && count > 0 && currentIndex < 0) currentIndex = 0
+                }
+                Keys.onLeftPressed: function(event) {
+                    if (currentIndex > 0) {
+                        currentIndex -= 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+                    event.accepted = true
+                }
+                Keys.onRightPressed: function(event) {
+                    if (currentIndex + 1 < count) {
+                        currentIndex += 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+                    event.accepted = true
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Home && count > 0) {
+                        currentIndex = 0
+                        positionViewAtIndex(0, ListView.Contain)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_End && count > 0) {
+                        currentIndex = count - 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (currentItem) {
+                            if (event.modifiers & Qt.ShiftModifier) {
+                                currentItem.menuRequested(currentItem.width / 2, currentItem.height / 2)
+                            } else {
+                                currentItem.clicked()
+                            }
+                        }
+                        event.accepted = true
+                    }
+                }
 
                 delegate: MediaCard {
                     id: albumCardDelegate
+                    required property int index
                     required property string itemId
                     required title
                     required property string artistName
@@ -578,12 +717,19 @@ ScrollView {
                     required property string coverPath
                     required accentHex
 
+                    tabFocusable: false
+                    keyboardFocused: albumsCarousel.activeFocus && albumsCarousel.currentIndex === index
+                    selected: albumsCarousel.currentIndex === index
                     subtitle: releaseDate.length >= 4 && artistName.length > 0
                         ? releaseDate.slice(0, 4) + " • " + artistName
                         : artistName
                     imageSource: coverUrl
                     badgeText: releaseType
-                    onClicked: searchView.openAlbum(itemId, { title: title, subtitle: releaseDate, artist_name: artistName, cover_thumb_path: coverPath, accent_hex: accentHex })
+                    onClicked: {
+                        albumsCarousel.currentIndex = index
+                        albumsCarousel.forceActiveFocus()
+                        searchView.openAlbum(itemId, { title: title, subtitle: releaseDate, artist_name: artistName, cover_thumb_path: coverPath, accent_hex: accentHex })
+                    }
                     onMenuRequested: function(x, y) {
                         searchView.openCardMenu(albumCardDelegate, x, y, "album", itemId, title)
                     }

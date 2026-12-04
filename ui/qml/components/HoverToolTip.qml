@@ -125,6 +125,7 @@ Item {
         contentItem: Item {
             implicitWidth: hintRow.implicitWidth
             implicitHeight: hintRow.implicitHeight
+            Accessible.ignored: true
 
             TextMetrics {
                 id: hintMetrics
@@ -135,10 +136,12 @@ Item {
             Row {
                 id: hintRow
                 spacing: Theme.spaceSm
+                Accessible.ignored: true
 
                 Label {
                     id: contentLabel
                     objectName: "hoverToolTipContent"
+                    Accessible.ignored: true
                     text: root.text
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontXs
