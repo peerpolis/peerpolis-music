@@ -80,12 +80,15 @@ drift=0
 drift_reasons=()
 
 if [[ -n "${CORE_REPO}" ]]; then
-  if [[ -n "$(git -C "${CORE_REPO}" status --porcelain -- proto/peerpolis/v1)" ]]; then
+  core_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "${CORE_REPO}" "$@"
+  }
+  if [[ -n "$(core_git status --porcelain -- proto/peerpolis/v1)" ]]; then
     die "core repository has uncommitted proto changes; commit or revert them in ${CORE_REPO} first (the gate never mirrors a dirty contract)."
   fi
 
-  core_head="$(git -C "${CORE_REPO}" rev-parse HEAD)"
-  core_subject="$(git -C "${CORE_REPO}" show -s --format=%s HEAD)"
+  core_head="$(core_git rev-parse HEAD)"
+  core_subject="$(core_git show -s --format=%s HEAD)"
 
   for f in "${PROTO_FILES[@]}"; do
     if ! cmp -s "${CORE_REPO}/proto/peerpolis/v1/${f}" "${MIRROR_DIR}/${f}"; then
