@@ -98,9 +98,9 @@ make release-check
 make workflow-test
 
 # Milestone branch + sibling worktree lifecycle
-make milestone-start ID=ui-m21 SLUG=short-slug
+make milestone-start ID=<id> SLUG=<slug>
 make milestone-status
-make milestone-finish ID=ui-m21
+make milestone-finish ID=<id>
 ```
 
 * **Hermetic Tests Only:** Automated `go test` and `ctest` suites must **never** hit live external APIs (MusicBrainz, LRCLIB, Torznab, or public trackers). Always test metadata providers, rate limiters, Stremio addons, Torznab XML parsers, and subprocess plugins against local fixtures and `httptest.NewServer` in Go.
@@ -132,7 +132,7 @@ make milestone-finish ID=ui-m21
 4. **Verify Inside the Worktree Before Finishing:** Run the full Section 4 verification loop (Go `CGO_ENABLED=0`, Go `-race`, `go vet`, `make core-lib`, CMake build, offscreen `ctest`, `make version-check`, `make release-check`) inside the milestone worktree. Fix all errors, warnings, or data races before concluding.
 5. **Parallel Hotspot Discipline, Rebase & Fast-Forward Landing:**
    * When multiple UI milestones run concurrently, defer `VERSION` / `go/internal/version/version_gen.go` / `android/version.properties` / `CHANGELOG.md` / `packaging/linux/org.peerpolis.music.metainfo.xml` bumps and reconcile sequential SQLite migration numbering (`go/internal/library/migrations/`) during the final rebase onto `main` inside the worktree so parallel branches never collide on shared counters.
-   * Inside the milestone worktree, inspect `git status` and `git diff --stat` to confirm `build/`, `.db` files, and compiled binaries are excluded, stage files (`git add -A`), and commit locally using Conventional Commits (e.g., `feat(ui-m21): ...`). The installed hooks (`pre-commit`, `post-commit`) run automatically; never pass `--no-verify`.
+   * Inside the milestone worktree, inspect `git status` and `git diff --stat` to confirm `build/`, `.db` files, and compiled binaries are excluded, stage files (`git add -A`), and commit locally using Conventional Commits (e.g., `feat(<id>): ...`). The installed hooks (`pre-commit`, `post-commit`) run automatically; never pass `--no-verify`.
    * If `main` advanced while you worked, rebase inside the worktree (`git rebase main`), resolve any conflicts/migrations/version bumps there, and **re-run the full Section 4 verification loop** before landing.
    * Land onto `main` via `./scripts/milestone.sh finish ui-m<N>` (or `make milestone-finish ID=ui-m<N>`). This verifies clean worktree & clean `main`, requires fast-forward eligibility (`git merge --ff-only`), triggers `.githooks/post-merge` to rebuild `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main`, removes the sibling worktree, and safely deletes the merged branch (`git branch -d`).
    * **DO NOT** run `git push`, `git reset --hard`, commit milestone code directly to `main`, or modify `../peerpolis/`.
