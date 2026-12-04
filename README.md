@@ -77,6 +77,10 @@ models list data, and drives audio playback.
   downloads directory, and a reusable offline database.
 - **Prefetch:** the next track is resolved and warmed shortly before the current one
   ends.
+- **Instant navigation:** switching artists or albums immediately clears the previous
+  screen and renders skeleton placeholders instead of stale metadata.
+- **Predictive album warmup:** opening an album resolves and warms its sources under a
+  strict provider budget, with cancellation when you leave the view.
 - **Social:** groups with contracts, multi-author channels with releases, global shared
   folders with per-group overrides, and synchronized group Listening Parties.
 - **Trackers:** a managed tracker list learned from observed torrents and magnets,
@@ -86,7 +90,6 @@ models list data, and drives audio playback.
 
 ### Planned
 
-- Instant navigation without stale screens and predictive album warmup (UI M15).
 - A fully keyboard-driven experience (UI M16).
 - Per-milestone versioning and release automation (UI M17).
 - Mature Android integration (MediaSession, Android Auto, doze/battery tuning).
