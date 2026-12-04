@@ -421,6 +421,8 @@ type Router struct {
 	scrobbleStore      *library.ScrobbleStore
 	tier0Sync          *library.Tier0SyncManager
 	addonsStore        *library.AddonsStore
+	trackerStore       *library.TrackerStore
+	trackerRuntime     *trackerRuntime
 	addonHTTPClient    *http.Client
 	embeddedCtrl       *embedded.Controller
 	daemonClient       *daemon.Client
@@ -543,6 +545,14 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.debugMgr = debugMgr
 	r.logger = debugMgr.Logger()
 
+	// Tracker store + runtime adapter: the store owns records, the runtime reads
+	// the two preferences live and starts gated until a guard-capable daemon is
+	// connected (Option B).
+	trackerStore := library.NewTrackerStore(db)
+	trackerRuntime := newTrackerRuntime(trackerStore, settingsStore, func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	}, r.logger)
+
 	// Sync any already-installed local subprocess search plugins on startup.
 	if discovered, _, scanErr := resolvers.ScanSubprocessPlugins(paths.PluginsDir); scanErr == nil {
 		_, _ = addonsStore.SyncSubprocessPlugins(rootCtx, discovered)
@@ -589,6 +599,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		StreamBaseURLOverride: streamBaseOverride,
 		Logger:                r.logger,
 		OnEvent: func(eventType string, payload any) {
+			// daemon.status carries the G6 guard signal and the probe epoch; gate
+			// managed-tracker injection before the UI sees the new status.
+			if eventType == "daemon.status" {
+				r.syncTrackerInjectionFromDaemonEvent()
+			}
 			_ = r.Emit(eventType, payload)
 		},
 	})
@@ -596,6 +611,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	addonUserAgent := fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)
 	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
 	streamResolver.SetLogger(r.logger)
+	streamResolver.SetTrackerProvider(trackerRuntime)
+	streamResolver.SetTrackerObserver(trackerRuntime)
+	streamResolver.SetTrackerInjectionEnabled(false)
 	streamResolver.SetDebugManager(debugMgr)
 	streamResolver.SetDownloadHTTPClient(addonHTTPClient, addonUserAgent)
 	streamResolver.SetPreferences(
@@ -771,6 +789,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.scrobbleStore = scrobbleStore
 	r.tier0Sync = tier0Sync
 	r.addonsStore = addonsStore
+	r.trackerStore = trackerStore
+	r.trackerRuntime = trackerRuntime
 	r.addonHTTPClient = addonHTTPClient
 	r.embeddedCtrl = embeddedCtrl
 	r.daemonClient = daemonClient
@@ -867,6 +887,8 @@ func (r *Router) Stop() {
 	r.scrobbleStore = nil
 	r.tier0Sync = nil
 	r.addonsStore = nil
+	r.trackerStore = nil
+	r.trackerRuntime = nil
 	r.addonHTTPClient = nil
 	r.embeddedCtrl = nil
 	r.daemonClient = nil
@@ -970,6 +992,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	offlineMgr := r.offlineMgr
 	tier0Sync := r.tier0Sync
 	addonsStore := r.addonsStore
+	trackerStore := r.trackerStore
+	trackerRuntime := r.trackerRuntime
 	addonHTTPClient := r.addonHTTPClient
 	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
@@ -988,6 +1012,14 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	callCtx, cancelCall := deriveCallContext(ctx, baseCtx)
 	defer cancelCall()
 
+	trackerDepsValue := trackerDeps{
+		store:    trackerStore,
+		settings: store,
+		runtime:  trackerRuntime,
+		resolver: resolver,
+		daemon:   daemonClient,
+	}
+
 	trimmedMethod := strings.TrimSpace(method)
 	callStart := time.Now()
 	respBytes := func() []byte {
@@ -1003,9 +1035,9 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		case "embedded.stop":
 			return r.handleEmbeddedStop(callCtx, embeddedCtrl, reqJSON)
 		case "daemon.status":
-			return r.handleDaemonStatus(daemonClient, reqJSON)
+			return r.handleDaemonStatus(daemonClient, trackerDepsValue, reqJSON)
 		case "daemon.reconnect":
-			return r.handleDaemonReconnect(baseCtx, daemonClient, store, reqJSON)
+			return r.handleDaemonReconnect(baseCtx, daemonClient, store, resolver, trackerRuntime, reqJSON)
 		case "stream.resolve":
 			return r.handleStreamResolve(callCtx, resolver, audioPrefsStore, reqJSON)
 		case "stream.openCandidate":
@@ -1228,6 +1260,24 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleClipboardArtist(reqJSON)
 		case "clipboard.source":
 			return r.handleClipboardSource(reqJSON)
+		case "clipboard.tracker":
+			return r.handleClipboardTracker(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.list":
+			return r.handleTrackersList(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.add":
+			return r.handleTrackersAdd(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.remove":
+			return r.handleTrackersRemove(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.toggle":
+			return r.handleTrackersToggle(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.scan":
+			return r.handleTrackersScan(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.enableAll":
+			return r.handleTrackersEnableAll(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.import":
+			return r.handleTrackersImport(callCtx, trackerDepsValue, reqJSON)
+		case "trackers.usage":
+			return r.handleTrackersUsage(callCtx, trackerDepsValue, reqJSON)
 		case "network.state.get":
 			return r.handleNetworkStateGet(store, netTracker, reqJSON)
 		case "network.state.update":
@@ -1309,7 +1359,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		case "settings.get":
 			return r.handleSettingsGet(store, reqJSON)
 		case "settings.update":
-			return r.handleSettingsUpdate(store, netTracker, agg, embeddedCtrl, daemonClient, resolver, acoustidClient, scrobbler, debugMgr, reqJSON)
+			return r.handleSettingsUpdate(store, netTracker, agg, embeddedCtrl, daemonClient, resolver, trackerRuntime, acoustidClient, scrobbler, debugMgr, reqJSON)
 		case "cache.stats":
 			return r.handleCacheStats(callCtx, agg, reqJSON)
 		case "cache.clear":
@@ -1528,6 +1578,7 @@ func (r *Router) handleSettingsUpdate(
 	embeddedCtrl *embedded.Controller,
 	daemonClient *daemon.Client,
 	resolver *resolvers.StreamResolver,
+	trackerRuntime *trackerRuntime,
 	acoustidClient *metadata.AcoustIDClient,
 	scrobbler *metadata.Scrobbler,
 	debugMgr *debuglog.Manager,
@@ -1609,6 +1660,15 @@ func (r *Router) handleSettingsUpdate(
 	}
 	if r.albumCache != nil && updated.Playback.AlbumAutoCache {
 		r.albumCache.Kick()
+	}
+	// A daemon address/override change reconnects to a possibly different daemon
+	// epoch: forget inspect-compat evidence and stay gated until the new status
+	// reports the G6 guard. Preference-only updates need no resolver call because
+	// trackerRuntime reads settings live.
+	daemonConfigChanged := before.Daemon.GRPCAddr != updated.Daemon.GRPCAddr ||
+		before.Daemon.StreamBaseURLOverride != updated.Daemon.StreamBaseURLOverride
+	if daemonConfigChanged {
+		r.resetTrackerInjectionGate(resolver, trackerRuntime)
 	}
 	if acoustidClient != nil {
 		acoustidClient.UpdateConfig(updated.AcoustID.APIKey, updated.AcoustID.FpcalcPath)
@@ -1743,7 +1803,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func (r *Router) handleDaemonStatus(daemonClient *daemon.Client, reqJSON []byte) []byte {
+func (r *Router) handleDaemonStatus(daemonClient *daemon.Client, deps trackerDeps, reqJSON []byte) []byte {
 	if err := validateOptionalObject(reqJSON, "daemon.status"); err != nil {
 		return EncodeError(err)
 	}
@@ -1755,10 +1815,11 @@ func (r *Router) handleDaemonStatus(daemonClient *daemon.Client, reqJSON []byte)
 			UpdatedAtUnixMS: time.Now().UTC().UnixMilli(),
 		})
 	}
+	r.syncTrackerInjectionFromDaemon(deps)
 	return EncodeOK(daemonClient.Status())
 }
 
-func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *daemon.Client, _ *config.SettingsStore, reqJSON []byte) []byte {
+func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *daemon.Client, _ *config.SettingsStore, resolver *resolvers.StreamResolver, trackerRuntime *trackerRuntime, reqJSON []byte) []byte {
 	if daemonClient == nil {
 		return EncodeError(errors.New("daemon client is not initialized"))
 	}
@@ -1780,6 +1841,10 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 		overridePtr = &trimmed
 	}
 
+	// A reconnect may land on a different daemon epoch: forget compat evidence and
+	// gate injection before the reconnect starts so a status event that arrives
+	// mid-reconnect cannot be undone by a later reset.
+	r.resetTrackerInjectionGate(resolver, trackerRuntime)
 	daemonClient.Start(baseCtx)
 	st := daemonClient.ReconnectMode(addrPtr, overridePtr)
 	return EncodeOK(st)

@@ -41,7 +41,8 @@ func IsSensitiveKey(key string) bool {
 		"theaudiodb_api_key", "fanarttv_api_key", "acoustid_api_key", "debrid_token",
 		"api_token", "x-amz-signature", "x-amz-credential", "x-amz-security-token",
 		"key-pair-id", "https_url", "http_headers", "stream_url", "download_url",
-		"magnet_uri", "trackers", "candidate_id", "local_path", "file_path":
+		"magnet_uri", "trackers", "tracker_url", "tracker_urls",
+		"candidate_id", "local_path", "file_path":
 		return true
 	}
 	for _, needle := range []string{
@@ -74,6 +75,10 @@ func IsSensitiveCommand(cmd string) bool {
 	case strings.HasPrefix(c, "globalShares."):
 		return true
 	case strings.HasPrefix(c, "storage."):
+		return true
+	case strings.HasPrefix(c, "trackers."):
+		return true
+	case c == "clipboard.tracker":
 		return true
 	default:
 		return false

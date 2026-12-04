@@ -382,7 +382,10 @@ func (m *Manager) RecordCommand(cmd string, duration time.Duration, ok bool, err
 
 	var reqSummary, respSummary string
 	if IsSensitiveCommand(c) {
-		if strings.HasPrefix(strings.ToLower(c), "identity.") {
+		lowerCmd := strings.ToLower(c)
+		if strings.HasPrefix(lowerCmd, "identity.") ||
+			strings.HasPrefix(lowerCmd, "trackers.") ||
+			lowerCmd == "clipboard.tracker" {
 			reqSummary = "[REDACTED PAYLOAD]"
 			respSummary = "[REDACTED PAYLOAD]"
 		} else {

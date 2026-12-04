@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=a2e80038b900736b9ca103bf678b1b9bf908e741
-core_commit_subject=feat(m15): add single-source versioning and release hygiene
-api_proto_sha256=5306e97307b0a64e98d68eea3f14ceed6019828221438bf86d07b4ebd2b8756a
+core_commit=777f35b5285bfdd3e0a7608b3321ab85ad55eb62
+core_commit_subject=fix(m14): keep request trackers out of existing public swarms
+api_proto_sha256=85f020babbae835e2e2627cb506292f61e053c404ee164c060a93d623589a5bf
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=67

@@ -40,6 +40,48 @@ ScrollView {
         return msgs && msgs.external_streams ? msgs.external_streams : ""
     }
 
+    // Managed tracker usage chip (UI Milestone 14). The panel only renders the
+    // `trackers.usage` projection; no tracker URL is ever shown here.
+    property var trackerUsage: ({})
+    property string trackerUsageReqId: ""
+    property bool trackerUsageDirty: false
+    readonly property string trackerMasterState: trackerUsage && trackerUsage.injection_mode
+        ? String(trackerUsage.injection_mode) : ""
+    readonly property bool trackerGated: trackerMasterState === "gated"
+    readonly property int trackerUsageTotal: trackerUsage && trackerUsage.total !== undefined
+        ? Number(trackerUsage.total) : 0
+    readonly property int trackerUsageEnabledOpen: trackerUsage && trackerUsage.enabled_open !== undefined
+        ? Number(trackerUsage.enabled_open) : 0
+    readonly property bool trackerMasterOn: trackerUsage && trackerUsage.use_managed_trackers !== undefined
+        ? !!trackerUsage.use_managed_trackers : true
+    readonly property string trackerChipText: {
+        if (!hasBridge || !coreBridge.coreConnected) return ""
+        if (trackerUsageTotal <= 0) return ""
+        if (trackerGated) return qsTr("Managed trackers: paused")
+        if (trackerUsageEnabledOpen > 0 && trackerMasterOn && trackerMasterState === "active") {
+            return qsTr("Managed trackers: %1").arg(trackerUsageEnabledOpen)
+        }
+        if (!trackerMasterOn) return qsTr("Managed trackers: off")
+        return ""
+    }
+    readonly property bool trackerChipVisible: trackerChipText.length > 0
+    readonly property string trackerChipTooltip: trackerGated
+        ? qsTr("Managed tracker injection is paused until peerpolisd can guarantee group isolation.")
+        : qsTr("Open public trackers enabled in Settings are appended to external public stream requests when they are not already in the source.")
+
+    function refreshTrackerUsage() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            trackerUsage = ({})
+            return
+        }
+        if (trackerUsageReqId.length > 0) {
+            trackerUsageDirty = true
+            return
+        }
+        trackerUsageDirty = false
+        trackerUsageReqId = coreBridge.callAsyncParams("trackers.usage", {})
+    }
+
     function tierBadgeColor(tier, availTier) {
         if (availTier && availTier.length > 0) {
             return Theme.availabilityColor(availTier)
@@ -144,6 +186,35 @@ ScrollView {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+            }
+        }
+
+        // Managed tracker usage chip (shared Settings state, no tracker URLs).
+        Rectangle {
+            id: trackerUsageChip
+            objectName: "trackerUsageChip"
+            visible: sourcesPanel.trackerChipVisible
+            Layout.alignment: Qt.AlignLeft
+            implicitHeight: 22
+            implicitWidth: trackerUsageChipLabel.implicitWidth + 16
+            radius: Theme.radiusPill
+            color: Theme.bgSurface
+            border.color: sourcesPanel.trackerGated ? Theme.statusWarning : Theme.borderSubtle
+            border.width: 1
+
+            Label {
+                id: trackerUsageChipLabel
+                objectName: "trackerUsageChipText"
+                anchors.centerIn: parent
+                text: sourcesPanel.trackerChipText
+                color: sourcesPanel.trackerGated ? Theme.statusWarning : Theme.textSecondary
+                font.pixelSize: 10
+                font.bold: true
+            }
+
+            HoverToolTip {
+                objectName: "trackerUsageChipTooltip"
+                text: sourcesPanel.trackerChipTooltip
             }
         }
 
@@ -621,6 +692,36 @@ ScrollView {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        sourcesPanel.refreshTrackerUsage()
+    }
+
+    // The panel owns its tracker-usage subscription; Main.qml does not route it.
+    Connections {
+        target: sourcesPanel.hasBridge ? coreBridge : null
+
+        function onCoreConnectedChanged() {
+            sourcesPanel.refreshTrackerUsage()
+        }
+
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId.length === 0 || requestId !== sourcesPanel.trackerUsageReqId) return
+            if (method !== "trackers.usage") return
+            sourcesPanel.trackerUsageReqId = ""
+            if (ok && data) sourcesPanel.trackerUsage = data
+            if (sourcesPanel.trackerUsageDirty) {
+                sourcesPanel.trackerUsageDirty = false
+                sourcesPanel.refreshTrackerUsage()
+            }
+        }
+
+        function onCoreEvent(eventType, payloadJson) {
+            if (eventType === "trackers.updated" || eventType === "settings.updated") {
+                sourcesPanel.refreshTrackerUsage()
             }
         }
     }

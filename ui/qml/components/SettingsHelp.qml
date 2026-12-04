@@ -111,6 +111,37 @@ QtObject {
         "action.manage_addons": {
             text: qsTr("Install and order search addons and Debrid providers.")
         },
+        "trackers.use_managed_trackers": {
+            text: qsTr("Append enabled open trackers to external public stream requests after the source's own trackers."),
+            note: qsTr("Only public trackers are applied; injection is gated until peerpolisd can guarantee group isolation."),
+            noteLevel: "warning"
+        },
+        "trackers.auto_enable_discovered": {
+            text: qsTr("Enable newly learned open trackers automatically."),
+            note: qsTr("Off by default. Learned trackers are saved disabled so you can review them; private trackers are never enabled."),
+            noteLevel: "warning"
+        },
+        "trackers.add_url": {
+            text: qsTr("Trackers must use http, https, or udp. Credential-bearing URLs are kept private automatically.")
+        },
+        "action.find_trackers": {
+            text: qsTr("Summarize trackers learned on this device from magnets, .torrent files, and peerpolisd inspection. No network requests are made.")
+        },
+        "action.enable_all_trackers": {
+            text: qsTr("Enable learned open trackers up to the 32-tracker limit.")
+        },
+        "action.import_trackers": {
+            text: qsTr("Paste tracker URLs or a magnet link. Nothing is downloaded; private trackers are skipped.")
+        },
+        "trackers.private": {
+            text: qsTr("Private trackers are stored only as a hash and a redacted host, bound to the torrent they came from. They are never enabled, injected elsewhere, or copied.")
+        },
+        "trackers.local": {
+            text: qsTr("Local-network tracker addresses are stored disabled and cannot be enabled in the managed list.")
+        },
+        "action.injection_gated": {
+            text: qsTr("Managed tracker injection is paused until peerpolisd can guarantee group isolation.")
+        },
         "network.offline_mode_forced": {
             text: qsTr("Stop all network access and play pinned downloads only."),
             note: qsTr("Downloads, prefetch and scrobbling pause until you turn this off."),

@@ -35,23 +35,27 @@ type ClientOptions struct {
 
 // DaemonStatus is the JSON-serializable live status of the peerpolisd connection.
 type DaemonStatus struct {
-	State                 string            `json:"state"`
-	Connected             bool              `json:"connected"`
-	GRPCAddr              string            `json:"grpc_addr"`
-	StreamBaseURL         string            `json:"http_stream_base_url,omitempty"`
-	StreamBaseURLOverride string            `json:"stream_base_url_override,omitempty"`
-	Version               string            `json:"version,omitempty"`
-	UptimeSeconds         int64             `json:"uptime_seconds,omitempty"`
-	UserID                string            `json:"user_id,omitempty"`
-	NodePeerID            string            `json:"node_peer_id,omitempty"`
-	DeviceName            string            `json:"device_name,omitempty"`
-	GroupCount            uint32            `json:"group_count"`
-	ActivePrivateSwarms   uint32            `json:"active_private_swarms"`
-	ActivePublicSwarms    uint32            `json:"active_public_swarms"`
-	LastError             string            `json:"last_error,omitempty"`
-	UpdatedAtUnixMS       int64             `json:"updated_at_unix_ms"`
-	Capabilities          Capabilities      `json:"capabilities"`
-	CapabilityMessages    map[string]string `json:"capability_messages,omitempty"`
+	State                 string `json:"state"`
+	Connected             bool   `json:"connected"`
+	GRPCAddr              string `json:"grpc_addr"`
+	StreamBaseURL         string `json:"http_stream_base_url,omitempty"`
+	StreamBaseURLOverride string `json:"stream_base_url_override,omitempty"`
+	Version               string `json:"version,omitempty"`
+	UptimeSeconds         int64  `json:"uptime_seconds,omitempty"`
+	UserID                string `json:"user_id,omitempty"`
+	NodePeerID            string `json:"node_peer_id,omitempty"`
+	DeviceName            string `json:"device_name,omitempty"`
+	GroupCount            uint32 `json:"group_count"`
+	ActivePrivateSwarms   uint32 `json:"active_private_swarms"`
+	ActivePublicSwarms    uint32 `json:"active_public_swarms"`
+	// TrackerGroupMergeGuard reports that the connected peerpolisd applies
+	// request-supplied trackers only when it creates a new external swarm, so a
+	// managed-tracker request cannot merge into an existing group-owned torrent.
+	TrackerGroupMergeGuard bool              `json:"tracker_group_merge_guard"`
+	LastError              string            `json:"last_error,omitempty"`
+	UpdatedAtUnixMS        int64             `json:"updated_at_unix_ms"`
+	Capabilities           Capabilities      `json:"capabilities"`
+	CapabilityMessages     map[string]string `json:"capability_messages,omitempty"`
 }
 
 // GroupEventSummary is the JSON projection of a WatchEvent group_event.

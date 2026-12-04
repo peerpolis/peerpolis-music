@@ -374,6 +374,13 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 	if err != nil {
 		return OpenCandidateResult{}, fmt.Errorf("inspect debrid source: %w", err)
 	}
+	// M14: record the inspect echo with its origin before any matching failure can
+	// return. The observation batch is deduplicated per flow by the recorder.
+	observedHash := infoHash
+	if h := normalizeInfoHash(inspect.GetInfoHash()); h != "" {
+		observedHash = h
+	}
+	recordInspectTrackers(ctx, observedHash, inspect.GetTrackers())
 	match, _, err := d.matcher.MatchDetailed(inspect.GetFiles(), track, normalizeQuality(quality), 3)
 	if err != nil {
 		return OpenCandidateResult{}, fmt.Errorf("match debrid file: %w", err)
@@ -451,6 +458,12 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 	out.DebridProviderKind = provider.Kind()
 	out.HTTPSURL = ""
 	out.HTTPHeaders = nil
+	// The resolver passes the request-local merged list in this candidate copy.
+	// Restore the source-only list (when supplied) so managed URLs never reach
+	// the returned ABI payload.
+	if sourceTrackers, ok := debridSourceTrackersFromContext(ctx); ok {
+		out.Trackers = sourceTrackers
+	}
 	if stats := openResp.GetSwarmStats(); stats != nil {
 		out.Seeders = int(stats.GetSeeders())
 		out.Leechers = int(stats.GetLeechers())

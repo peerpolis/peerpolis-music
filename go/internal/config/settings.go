@@ -138,6 +138,18 @@ type DebugSettings struct {
 	Enabled bool `json:"enabled"`
 }
 
+// TrackerSettings configures managed tracker preferences. Tracker records live in
+// SQLite; settings only carry the two booleans, never URLs or hashes.
+type TrackerSettings struct {
+	// UseManagedTrackers appends enabled open public trackers to external public
+	// stream requests once injection is active. Default true: with an empty store
+	// the request is byte-identical to no managed trackers.
+	UseManagedTrackers bool `json:"use_managed_trackers"`
+	// AutoEnableDiscovered enables newly learned open trackers at insert time.
+	// Default false so learned rows wait for explicit review.
+	AutoEnableDiscovered bool `json:"auto_enable_discovered"`
+}
+
 // Settings is the persisted JSON application configuration.
 type Settings struct {
 	Metadata MetadataSettings `json:"metadata"`
@@ -149,6 +161,7 @@ type Settings struct {
 	Scrobble ScrobbleSettings `json:"scrobble"`
 	Debug    DebugSettings    `json:"debug"`
 	Debrid   DebridSettings   `json:"debrid"`
+	Trackers TrackerSettings  `json:"trackers"`
 }
 
 // RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
@@ -268,6 +281,10 @@ func DefaultSettings() Settings {
 		Debrid: DebridSettings{
 			Enabled:   true,
 			Providers: []DebridProviderSettings{},
+		},
+		Trackers: TrackerSettings{
+			UseManagedTrackers:   true,
+			AutoEnableDiscovered: false,
 		},
 	}
 }

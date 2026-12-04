@@ -155,6 +155,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/SettingsHelp.qml
         ui/qml/components/HelpText.qml
         ui/qml/components/OfflineDirCard.qml
+        ui/qml/components/TrackerRow.qml
+        ui/qml/components/TrackerSettingsSection.qml
         ui/qml/components/TransferStatusPopover.qml
         ui/qml/components/OfflineDownloadProgress.qml
         ui/qml/components/ToastService.qml

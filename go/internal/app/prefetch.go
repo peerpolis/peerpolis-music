@@ -233,7 +233,8 @@ func (a *albumWarmAdapter) ResolveWarmURL(ctx context.Context, spec library.Offl
 		return res.Best.StreamURL, nil
 	}
 	if res.Best.Tier >= resolvers.TierExternal {
-		opened, oerr := a.resolver.OpenBestCandidate(ctx, []resolvers.StreamCandidate{*res.Best}, track, "", 2)
+		// Album warm-up runs in the background: never inject managed trackers.
+		opened, oerr := a.resolver.OpenBestCandidate(resolvers.WithManagedTrackersDisabled(ctx), []resolvers.StreamCandidate{*res.Best}, track, "", 2)
 		if oerr != nil {
 			return "", oerr
 		}

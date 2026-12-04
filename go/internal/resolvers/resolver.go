@@ -183,6 +183,11 @@ type StreamResolver struct {
 	offlinePins           OfflinePinLookup
 	debrid                *DebridService
 	prefetch              *PrefetchManager
+	trackerProvider       ManagedTrackerProvider
+	trackerObserver       TrackerObserver
+	trackerInjection      bool
+	trackerInspectLearn   string
+	trackerInspectEpochMS int64
 	networkPolicyActive   bool
 	networkState          config.NetworkState
 	networkCfg            config.NetworkSettings
@@ -300,6 +305,112 @@ func (r *StreamResolver) SetPrefetchManager(pm *PrefetchManager) {
 	r.mu.Lock()
 	r.prefetch = pm
 	r.mu.Unlock()
+}
+
+// SetTrackerProvider attaches the managed tracker read seam. Attaching a
+// provider does not enable injection: the resolver stays gated until
+// SetTrackerInjectionEnabled(true), which only the app may do once the
+// connected daemon reports the core group-merge guard capability.
+func (r *StreamResolver) SetTrackerProvider(provider ManagedTrackerProvider) {
+	r.mu.Lock()
+	r.trackerProvider = provider
+	r.mu.Unlock()
+}
+
+// SetTrackerObserver attaches the passive observation sink used by Resolve and
+// OpenBestCandidate. Observation is independent of injection and always on.
+func (r *StreamResolver) SetTrackerObserver(observer TrackerObserver) {
+	r.mu.Lock()
+	r.trackerObserver = observer
+	r.mu.Unlock()
+}
+
+// SetTrackerInjectionEnabled toggles managed-tracker injection. Default false
+// (gated). The app enables it only for a guard-capable daemon in Option B.
+func (r *StreamResolver) SetTrackerInjectionEnabled(enabled bool) {
+	r.mu.Lock()
+	r.trackerInjection = enabled
+	r.mu.Unlock()
+}
+
+// TrackerInjectionMode reports "gated" or "active" for trackers.usage.
+func (r *StreamResolver) TrackerInjectionMode() string {
+	r.mu.RLock()
+	enabled := r.trackerInjection
+	r.mu.RUnlock()
+	if enabled {
+		return TrackerInjectionActive
+	}
+	return TrackerInjectionGated
+}
+
+// TrackerInspectLearning reports the inferred inspect Trackers-field support.
+func (r *StreamResolver) TrackerInspectLearning() string {
+	r.mu.RLock()
+	learning := r.trackerInspectLearn
+	r.mu.RUnlock()
+	if learning == "" {
+		return inspectLearningUnknown
+	}
+	return learning
+}
+
+// ResetTrackerInspectLearning forgets the inferred state (daemon reconnect or
+// address change).
+func (r *StreamResolver) ResetTrackerInspectLearning() {
+	r.mu.Lock()
+	r.trackerInspectLearn = inspectLearningUnknown
+	r.trackerInspectEpochMS = 0
+	r.mu.Unlock()
+}
+
+// SyncTrackerInspectEpoch resets the inferred inspect state when the daemon
+// capability probe epoch changes, so a restart/upgrade at the same address does
+// not keep a stale supported/unsupported note. A zero epoch (older daemon that
+// does not report a probe time) is ignored; reconnects call the explicit reset.
+func (r *StreamResolver) SyncTrackerInspectEpoch(probedAtUnixMS int64) {
+	if probedAtUnixMS <= 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.trackerInspectEpochMS != probedAtUnixMS {
+		r.trackerInspectLearn = inspectLearningUnknown
+		r.trackerInspectEpochMS = probedAtUnixMS
+	}
+	r.mu.Unlock()
+}
+
+func (r *StreamResolver) trackerObserverSnapshot() TrackerObserver {
+	r.mu.RLock()
+	observer := r.trackerObserver
+	r.mu.RUnlock()
+	return observer
+}
+
+// buildRequestTrackers returns the request-local tracker list: source-first,
+// managed public second, strict combined cap, or the source untouched when
+// injection is gated, background-disabled, providerless, empty, or failing.
+// The source slice is never mutated.
+func (r *StreamResolver) buildRequestTrackers(ctx context.Context, source []string) ([]string, []string) {
+	r.mu.RLock()
+	provider := r.trackerProvider
+	enabled := r.trackerInjection
+	r.mu.RUnlock()
+	if !enabled || provider == nil || managedTrackersDisabled(ctx) {
+		return source, nil
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, trackerProviderLookupTimeout)
+	managed, err := provider.EnabledOpenTrackers(lookupCtx, trackerMaxRequestTrackers)
+	cancel()
+	if err != nil {
+		r.log().Warn("managed tracker lookup failed", "error", err)
+		return source, nil
+	}
+	if len(managed) == 0 {
+		return source, nil
+	}
+	merged, added := mergeManagedTrackers(source, managed)
+	return merged, added
 }
 
 // NetworkSnapshot reports the effective offline/metered state for prefetch gating.
@@ -439,6 +550,12 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		return res, nil
 	}
 
+	// M14: passive tracker observation is per resolver flow, created after the
+	// offline early branch and flushed once after all candidates are collected.
+	observer := r.trackerObserverSnapshot()
+	recorderCtx, _ := withTrackerRecorder(ctx, observer)
+	defer flushTrackerRecorder(recorderCtx, r.log())
+
 	providers, loadErr := r.activeExternalResolvers(ctx)
 	if loadErr != nil {
 		res.ProviderErrors = append(res.ProviderErrors, ProviderError{
@@ -483,7 +600,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	}
 
 	resolveStart := time.Now()
-	traceCtx, tc := withTraceCollector(ctx)
+	traceCtx, tc := withTraceCollector(recorderCtx)
 
 	peerPolisCount := len(candidates)
 	externalCount := 0
@@ -497,6 +614,21 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 
 	if r.debrid != nil && res.ExternalQueried {
 		candidates = r.debrid.Enrich(ctx, candidates)
+	}
+
+	// Record every TierExternal candidate's source trackers (origin magnet)
+	// before the candidate list is truncated. Group/pool candidates are never
+	// observed here: only TierExternal crosses the public swarm plane.
+	for i := range candidates {
+		cand := &candidates[i]
+		if cand.Tier != TierExternal {
+			continue
+		}
+		infoHash := normalizeInfoHash(cand.InfoHash)
+		if infoHash == "" {
+			infoHash = extractInfoHashFromMagnet(cand.MagnetURI)
+		}
+		recordTrackers(recorderCtx, trackerOriginMagnet, infoHash, cand.Trackers)
 	}
 
 	preferDebrid := false
@@ -616,6 +748,13 @@ func (r *StreamResolver) OpenBestCandidate(
 	if maxAttempts > 5 {
 		maxAttempts = 5
 	}
+
+	// M14: one recorder for the whole attempt queue, so a tracker echoed by
+	// several attempts is observed once, and one flush at the end.
+	observer := r.trackerObserverSnapshot()
+	recorderCtx, _ := withTrackerRecorder(ctx, observer)
+	defer flushTrackerRecorder(recorderCtx, r.log())
+	ctx = recorderCtx
 
 	// Deduplicate candidate list while preserving caller order.
 	queue := make([]StreamCandidate, 0, min(len(candidates), maxAttempts))
@@ -796,11 +935,28 @@ func (r *StreamResolver) openSingleCandidate(
 		debridSvc := r.debrid
 		r.mu.RUnlock()
 		if debridSvc != nil {
-			result, derr := debridSvc.OpenCandidate(ctx, candidate, track, quality)
+			// Seed the recorder with the source trackers first, then build the
+			// request-local merged list for the inspect/open RPCs. The Debrid
+			// service restores the source-only list on the returned candidate.
+			sourceTrackers := append([]string(nil), candidate.Trackers...)
+			seedHash := normalizeInfoHash(candidate.InfoHash)
+			if seedHash == "" {
+				seedHash = extractInfoHashFromMagnet(candidate.MagnetURI)
+			}
+			recordTrackers(ctx, trackerOriginMagnet, seedHash, sourceTrackers)
+			requestTrackers, injectedURLs := r.buildRequestTrackers(ctx, sourceTrackers)
+			injected := len(injectedURLs)
+			ignoreTrackerURLs(ctx, injectedURLs)
+			debridCandidate := candidate
+			debridCandidate.Trackers = requestTrackers
+			debridCtx := withDebridSourceTrackers(ctx, sourceTrackers)
+			result, derr := debridSvc.OpenCandidate(debridCtx, debridCandidate, track, quality)
 			if derr != nil {
 				trace.Error = derr.Error()
 				return OpenCandidateResult{}, trace, derr
 			}
+			result.Candidate.Trackers = append([]string(nil), sourceTrackers...)
+			result.Candidate.InjectedTrackers = injected
 			trace.StreamURL = result.Candidate.StreamURL
 			trace.OK = true
 			return result, trace, nil
@@ -835,13 +991,16 @@ func (r *StreamResolver) openSingleCandidate(
 			trace.Error = outErr.Error()
 			return OpenCandidateResult{}, trace, outErr
 		}
+		// Record resolved metainfo/magnet trackers before merging so .torrent
+		// announce entries keep metainfo provenance and a flow never counts twice.
+		recordResolvedDownloadTrackers(ctx, resolved)
 		magnet = resolved.MagnetURI
 		infoHash = resolved.InfoHash
 		if resolved.InfoHashV2Hex != "" {
 			v2Hash = resolved.InfoHashV2Hex
 			candidate.InfoHashV2Hex = resolved.InfoHashV2Hex
 		}
-		candidate.Trackers = dedupNonEmptyStrings(append(candidate.Trackers, resolved.Trackers...))
+		candidate.Trackers = dedupNonEmptyStrings(append(append([]string(nil), candidate.Trackers...), resolved.Trackers...))
 		candidate.MagnetURI = magnet
 		candidate.InfoHash = infoHash
 		r.log().Info("resolved lazy download_url for candidate",
@@ -851,6 +1010,25 @@ func (r *StreamResolver) openSingleCandidate(
 			"trackers", len(candidate.Trackers),
 		)
 	}
+
+	// M14 ordering: lazy download resolution has already happened; seed the
+	// recorder with the full source list, then (only when injection is active and
+	// this is not a background flow) read the provider and build a request-local
+	// list. The caller's candidate tracker slice is never mutated.
+	sourceTrackers := append([]string(nil), candidate.Trackers...)
+	seedHash := infoHash
+	if seedHash == "" {
+		seedHash = extractInfoHashFromMagnet(magnet)
+	}
+	seedTrackers := sourceTrackers
+	if len(seedTrackers) == 0 && magnet != "" {
+		seedTrackers = collectTrackers(nil, nil, magnet)
+	}
+	recordTrackers(ctx, trackerOriginMagnet, seedHash, seedTrackers)
+	requestTrackers, injectedURLs := r.buildRequestTrackers(ctx, sourceTrackers)
+	injected := len(injectedURLs)
+	ignoreTrackerURLs(ctx, injectedURLs)
+
 	if magnet == "" && (infoHash != "" || v2Hash != "") {
 		v1 := infoHash
 		if len(v1) == 64 {
@@ -859,14 +1037,14 @@ func (r *StreamResolver) openSingleCandidate(
 			}
 			v1 = ""
 		}
-		magnet = buildHybridMagnetURI(v1, v2Hash, firstNonEmpty(candidate.ReleaseTitle, track.Title), candidate.Trackers)
+		magnet = buildHybridMagnetURI(v1, v2Hash, firstNonEmpty(candidate.ReleaseTitle, track.Title), requestTrackers)
 	}
 	if magnet == "" && infoHash == "" {
 		err := errors.New("external stream candidate requires magnet_uri, info_hash, or download_url")
 		trace.Error = err.Error()
 		return OpenCandidateResult{}, trace, err
 	}
-	trace.MagnetSummary = fmt.Sprintf("hash=%s trackers=%d", infoHash, len(candidate.Trackers))
+	trace.MagnetSummary = fmt.Sprintf("hash=%s trackers=%d", infoHash, len(requestTrackers))
 
 	var (
 		selectedIndex   int32 = -1
@@ -885,7 +1063,7 @@ func (r *StreamResolver) openSingleCandidate(
 		inspectResp, err := bridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
 			MagnetUri: magnet,
 			InfoHash:  infoHash,
-			Trackers:  candidate.Trackers,
+			Trackers:  requestTrackers,
 			TimeoutMs: defaultInspectTimeout,
 		})
 		inspectCancel()
@@ -906,6 +1084,10 @@ func (r *StreamResolver) openSingleCandidate(
 		if ih := normalizeInfoHash(inspectResp.GetInfoHash()); ih != "" {
 			infoHash = ih
 		}
+		// M14: record the inspect echo and infer whether this daemon honors the
+		// Trackers field, keyed to the current capability-probe epoch.
+		recordInspectTrackers(ctx, infoHash, inspectResp.GetTrackers())
+		r.noteTrackerInspectResult(requestTrackers, inspectResp.GetTrackers())
 
 		matchRes, topScored, err := r.matcher.MatchDetailed(inspectResp.GetFiles(), track, quality, 5)
 		if len(topScored) > 0 {
@@ -960,7 +1142,7 @@ func (r *StreamResolver) openSingleCandidate(
 	openResp, err := bridge.OpenExternalPublicStream(ctx, &pbv1.OpenExternalPublicStreamRequest{
 		MagnetUri: magnet,
 		InfoHash:  infoHash,
-		Trackers:  candidate.Trackers,
+		Trackers:  requestTrackers,
 		FileIndex: selectedIndex,
 	})
 	trace.OpenMS = time.Since(openStart).Milliseconds()
@@ -977,6 +1159,10 @@ func (r *StreamResolver) openSingleCandidate(
 
 	idxCopy := openResp.GetFileIndex()
 	updated := candidate
+	// Managed URLs are request-local only: the returned ABI payload stays
+	// source-only and only exposes the injected count.
+	updated.Trackers = append([]string(nil), sourceTrackers...)
+	updated.InjectedTrackers = injected
 	updated.Tier = TierExternal
 	updated.AvailabilityTier = metadata.AvailabilityExternal
 	updated.Visibility = "PUBLIC_OPEN"
@@ -1024,6 +1210,7 @@ func (r *StreamResolver) openSingleCandidate(
 		"file_path", matchedFilePath,
 		"seeders", updated.Seeders,
 		"peers", updated.ActivePeers,
+		"injected", injected,
 		"open_ms", trace.OpenMS,
 	)
 

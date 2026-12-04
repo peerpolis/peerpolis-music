@@ -182,7 +182,10 @@ func (m *PrefetchManager) Submit(req PrefetchRequest) (PrefetchWarm, bool, strin
 }
 
 func (m *PrefetchManager) warm(ctx context.Context, entry *prefetchEntry, resolveOnly bool) {
-	workCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	// M14/F7: prefetch is a background flow. It may still learn trackers
+	// passively, but it must never read the managed provider or merge managed
+	// trackers into inspect/open requests before the user presses play.
+	workCtx, cancel := context.WithTimeout(withManagedTrackersDisabled(ctx), 45*time.Second)
 	defer cancel()
 
 	prefs := m.preferences()

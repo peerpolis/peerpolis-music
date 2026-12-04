@@ -827,6 +827,7 @@ func (c *Client) setConnectedStatus(conn *grpc.ClientConn, svc pbv1.DaemonServic
 		st.GroupCount = ns.GetGroupCount()
 		st.ActivePrivateSwarms = ns.GetActivePrivateSwarms()
 		st.ActivePublicSwarms = ns.GetActivePublicSwarms()
+		st.TrackerGroupMergeGuard = ns.GetTrackerGroupMergeGuard()
 	} else if ping != nil {
 		st.Version = ping.GetVersion()
 		st.UptimeSeconds = ping.GetUptimeSeconds()
@@ -855,6 +856,7 @@ func (c *Client) applyNodeStatus(ns *pbv1.GetNodeStatusResponse) {
 	c.status.GroupCount = ns.GetGroupCount()
 	c.status.ActivePrivateSwarms = ns.GetActivePrivateSwarms()
 	c.status.ActivePublicSwarms = ns.GetActivePublicSwarms()
+	c.status.TrackerGroupMergeGuard = ns.GetTrackerGroupMergeGuard()
 	c.status.UpdatedAtUnixMS = time.Now().UTC().UnixMilli()
 	c.mu.Unlock()
 }

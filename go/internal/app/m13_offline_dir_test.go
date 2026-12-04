@@ -221,7 +221,7 @@ func TestOfflineResetDirRestoresDefault(t *testing.T) {
 func TestSettingsUpdateCannotChangeOfflineDir(t *testing.T) {
 	_, store := newOfflineDirTestDeps(t, nil)
 	r := testRouter()
-	raw := r.handleSettingsUpdate(store, nil, nil, nil, nil, nil, nil, nil, nil,
+	raw := r.handleSettingsUpdate(store, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		[]byte(`{"offline":{"dir":"/tmp/evil"},"playback":{"quality_profile":"balanced"}}`))
 	env := decodeOfflineDirEnvelope(t, raw)
 	if !env.OK {

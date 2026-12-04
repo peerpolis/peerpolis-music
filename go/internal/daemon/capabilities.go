@@ -147,6 +147,14 @@ func (c *Client) SupportsDebridStreams() bool {
 	return c.SupportsFeature(context.Background(), FeatureDebrid)
 }
 
+// TrackerGroupMergeGuard reports the connected daemon's G6 merge-guard signal.
+// Managed tracker injection stays gated unless this is true; an older daemon that
+// does not expose the status field reports false.
+func (c *Client) TrackerGroupMergeGuard() bool {
+	st := c.Status()
+	return st.Connected && st.TrackerGroupMergeGuard
+}
+
 // localDaemon reports whether the connected endpoint is local by construction.
 // It is a heuristic: a tunneled daemon reached through loopback is indistinguishable.
 func (c *Client) LocalDaemon() bool {

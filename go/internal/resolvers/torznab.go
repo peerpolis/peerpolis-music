@@ -692,6 +692,9 @@ func (r *TorznabResolver) resolvePendingDownloads(
 				)
 				return
 			}
+			// M14: record .torrent announce list / magnet redirect trackers with
+			// their source origin before they are merged into the candidate.
+			recordResolvedDownloadTrackers(ctx, resolved)
 
 			cand := pItem.candidate
 			cand.InfoHash = resolved.InfoHash

@@ -23,6 +23,7 @@ type mockDaemonServer struct {
 	hits       []*pbv1.SearchHit
 	events     []*pbv1.WatchEvent
 	watchCount int
+	guard      bool
 }
 
 func (m *mockDaemonServer) Ping(_ context.Context, _ *pbv1.PingRequest) (*pbv1.PingResponse, error) {
@@ -35,15 +36,16 @@ func (m *mockDaemonServer) GetNodeStatus(_ context.Context, _ *pbv1.GetNodeStatu
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return &pbv1.GetNodeStatusResponse{
-		Version:             m.version,
-		UptimeSeconds:       120,
-		UserId:              "user-local-1",
-		NodePeerId:          "12D3KooWTestPeer",
-		DeviceName:          "workstation",
-		HttpStreamBaseUrl:   m.streamBase,
-		GroupCount:          uint32(len(m.groups)),
-		ActivePrivateSwarms: 1,
-		ActivePublicSwarms:  2,
+		Version:                m.version,
+		UptimeSeconds:          120,
+		UserId:                 "user-local-1",
+		NodePeerId:             "12D3KooWTestPeer",
+		DeviceName:             "workstation",
+		HttpStreamBaseUrl:      m.streamBase,
+		GroupCount:             uint32(len(m.groups)),
+		ActivePrivateSwarms:    1,
+		ActivePublicSwarms:     2,
+		TrackerGroupMergeGuard: m.guard,
 	}, nil
 }
 

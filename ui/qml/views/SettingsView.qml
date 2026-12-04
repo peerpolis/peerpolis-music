@@ -168,6 +168,7 @@ ScrollView {
         pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
         pendingAlbumCacheStatusReqId = coreBridge.callAsyncParams("cache.album.status", {})
         coreBridge.fetchDaemonStatus()
+        trackerSettings.load()
     }
 
     function refreshAlbumCacheStatus() {
@@ -1889,6 +1890,16 @@ ScrollView {
                     helpKey: "action.manage_addons"
                 }
             }
+        }
+
+        // Trackers Card (UI Milestone 14)
+        TrackerSettingsSection {
+            id: trackerSettings
+            objectName: "trackerSettingsSection"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            offlineMode: settingsView.offlineModeForced
         }
 
         // Audiophile Playback Engine Card (UI Milestone 6)

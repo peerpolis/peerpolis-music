@@ -51,23 +51,26 @@ const (
 
 // StreamCandidate represents a single audio stream candidate resolved across Tiers 1-4.
 type StreamCandidate struct {
-	CandidateID        string                    `json:"candidate_id"`
-	Tier               int                       `json:"tier"`
-	AvailabilityTier   string                    `json:"availability_tier"`
-	SourceLabel        string                    `json:"source_label"`
-	ProviderID         string                    `json:"provider_id,omitempty"`
-	ProviderKind       string                    `json:"provider_kind,omitempty"`
-	ProviderName       string                    `json:"provider_name,omitempty"`
-	ProviderPriority   int                       `json:"provider_priority,omitempty"`
-	GroupID            string                    `json:"group_id,omitempty"`
-	GroupName          string                    `json:"group_name,omitempty"`
-	Visibility         string                    `json:"visibility"`
-	InfoHash           string                    `json:"info_hash,omitempty"`
-	InfoHashV2Hex      string                    `json:"info_hash_v2_hex,omitempty"`
-	PiecesRoot         string                    `json:"pieces_root,omitempty"`
-	MagnetURI          string                    `json:"magnet_uri,omitempty"`
-	DownloadURL        string                    `json:"download_url,omitempty"`
-	Trackers           []string                  `json:"trackers,omitempty"`
+	CandidateID      string   `json:"candidate_id"`
+	Tier             int      `json:"tier"`
+	AvailabilityTier string   `json:"availability_tier"`
+	SourceLabel      string   `json:"source_label"`
+	ProviderID       string   `json:"provider_id,omitempty"`
+	ProviderKind     string   `json:"provider_kind,omitempty"`
+	ProviderName     string   `json:"provider_name,omitempty"`
+	ProviderPriority int      `json:"provider_priority,omitempty"`
+	GroupID          string   `json:"group_id,omitempty"`
+	GroupName        string   `json:"group_name,omitempty"`
+	Visibility       string   `json:"visibility"`
+	InfoHash         string   `json:"info_hash,omitempty"`
+	InfoHashV2Hex    string   `json:"info_hash_v2_hex,omitempty"`
+	PiecesRoot       string   `json:"pieces_root,omitempty"`
+	MagnetURI        string   `json:"magnet_uri,omitempty"`
+	DownloadURL      string   `json:"download_url,omitempty"`
+	Trackers         []string `json:"trackers,omitempty"`
+	// InjectedTrackers is the number of managed tracker URLs that survived the
+	// strict request cap for this open. Trackers itself stays source-only.
+	InjectedTrackers   int                       `json:"injected_trackers,omitempty"`
 	FileIndex          *int32                    `json:"file_index,omitempty"`
 	StreamURL          string                    `json:"stream_url,omitempty"`
 	ReleaseTitle       string                    `json:"release_title,omitempty"`
@@ -147,6 +150,21 @@ type ResolveResult struct {
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.
 type OfflinePinLookup interface {
 	FindPinnedTrack(ctx context.Context, trackKey, recordingMBID, artist, title string) (*library.OfflinePin, bool, error)
+}
+
+// ManagedTrackerProvider is the narrow read seam for enabled managed trackers.
+// The app-side adapter reads live tracker settings, so preference changes take
+// effect without another resolver setter. It must return only public, enabled,
+// user-approved trackers (never private or non-public hosts).
+type ManagedTrackerProvider interface {
+	EnabledOpenTrackers(ctx context.Context, limit int) ([]string, error)
+}
+
+// TrackerObserver receives one deduplicated observation batch per resolver flow.
+// Origins are derived from where the sighting was resolved (magnet, metainfo,
+// inspect). The observer must never log or echo the raw URLs.
+type TrackerObserver interface {
+	ObserveTrackers(ctx context.Context, sightings []library.TrackerSighting) error
 }
 
 // OpenCandidateResult is returned by stream.openCandidate once a stream URL is ready.

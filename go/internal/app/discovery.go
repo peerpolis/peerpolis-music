@@ -25,6 +25,9 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 	if a == nil || a.resolver == nil {
 		return nil, errors.New("stream resolver is not initialized")
 	}
+	// Offline pinning resolves/downloads in the background: never inject managed
+	// trackers. Passive observation still happens.
+	ctx = resolvers.WithManagedTrackersDisabled(ctx)
 	incExt := true
 	res, err := a.resolver.Resolve(ctx, metadata.TrackMeta{
 		RecordingMBID: track.RecordingMBID,
@@ -383,7 +386,7 @@ func (r *Router) handleOfflinePin(
 			if resolver == nil {
 				return EncodeErrorCode("internal", errors.New("stream resolver is not initialized"))
 			}
-			opened, openErr := resolver.OpenCandidate(ctx, cand, metadata.TrackMeta{
+			opened, openErr := resolver.OpenCandidate(resolvers.WithManagedTrackersDisabled(ctx), cand, metadata.TrackMeta{
 				RecordingMBID: spec.RecordingMBID,
 				Title:         spec.Title,
 				ArtistName:    spec.ArtistName,
