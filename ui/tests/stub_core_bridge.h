@@ -384,6 +384,9 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool buffering MEMBER buffering NOTIFY propertyChanged)
     Q_PROPERTY(int bufferPercent MEMBER bufferPercent NOTIFY propertyChanged)
     Q_PROPERTY(QString bufferStatusText MEMBER bufferStatusText NOTIFY propertyChanged)
+    // UI Milestone 21 buffer contract (mirrors AudioController).
+    Q_PROPERTY(qint64 bufferedEndMs MEMBER bufferedEndMs NOTIFY propertyChanged)
+    Q_PROPERTY(QString bufferState MEMBER bufferState NOTIFY propertyChanged)
     Q_PROPERTY(QString downloadSpeedText MEMBER downloadSpeedText NOTIFY propertyChanged)
     Q_PROPERTY(int activeDownloadsCount MEMBER activeDownloadsCount NOTIFY propertyChanged)
     Q_PROPERTY(QString currentTrackKey MEMBER currentTrackKey NOTIFY propertyChanged)
@@ -461,6 +464,19 @@ public:
         nowPlayingActive = active && !track.isEmpty();
         paused = pausedState;
         ++currentTrackRevision;
+        emit propertyChanged();
+    }
+
+    // UI Milestone 21 helpers: publish the mock buffered range and playback progress.
+    void setBufferState(const QString& state, qint64 endMs) {
+        bufferState = state;
+        bufferedEndMs = endMs;
+        emit propertyChanged();
+    }
+
+    void setPlaybackProgress(qint64 posMs, qint64 durMs) {
+        positionMs = posMs;
+        durationMs = durMs;
         emit propertyChanged();
     }
 
@@ -610,6 +626,8 @@ public:
     bool buffering = false;
     int bufferPercent = 100;
     QString bufferStatusText;
+    qint64 bufferedEndMs = -1;
+    QString bufferState = QStringLiteral("unknown");
     QString downloadSpeedText;
     int activeDownloadsCount = 0;
     QString currentTrackKey;

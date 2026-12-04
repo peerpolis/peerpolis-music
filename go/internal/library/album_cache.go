@@ -26,6 +26,19 @@ const (
 	AlbumTrackStateSkippedPinned = "skipped_pinned"
 	AlbumTrackStateError         = "error"
 	AlbumTrackStateCanceled      = "canceled"
+
+	AlbumCacheOriginAuto   = "auto"
+	AlbumCacheOriginManual = "manual"
+
+	// AlbumCacheAutoDisabledError is the stable terminal reason recorded when an
+	// auto-origin job starts while playback.album_auto_cache is disabled.
+	AlbumCacheAutoDisabledError = "auto_cache_disabled"
+
+	// albumCacheRetryCooldownSeconds bounds how often a failed/canceled auto job is
+	// re-queued by repeated plays, limiting provider and network retry pressure.
+	albumCacheRetryCooldownSeconds = 600
+	// albumCacheMaxConsecutiveFailures trips the per-job source breaker.
+	albumCacheMaxConsecutiveFailures = 3
 )
 
 // AlbumCacheTrack is one queued track inside an album auto-cache job.
@@ -58,6 +71,32 @@ type AlbumCacheJob struct {
 	UpdatedAt       int64  `json:"updated_at"`
 	ExpiresAt       int64  `json:"expires_at"`
 	LastError       string `json:"last_error"`
+	Origin          string `json:"origin"`
+
+	// Source identity is internal state: it is persisted for the coherent warm planner
+	// but never projected into status/events (privacy: no hashes/root/group in payloads).
+	SourceInfoHash   string `json:"-"`
+	SourceInfoHashV2 string `json:"-"`
+	SourcePiecesRoot string `json:"-"`
+	SourceGroupID    string `json:"-"`
+
+	SourceVisibility string `json:"source_visibility"`
+	SourceTier       int    `json:"source_tier"`
+	SourceRelease    string `json:"source_release"`
+	SourceMixed      bool   `json:"source_mixed"`
+}
+
+// SourceHint returns the persisted playback source hint for this job.
+func (j AlbumCacheJob) SourceHint() AlbumSourceHint {
+	return NormalizeAlbumSourceHint(AlbumSourceHint{
+		InfoHash:     j.SourceInfoHash,
+		InfoHashV2:   j.SourceInfoHashV2,
+		PiecesRoot:   j.SourcePiecesRoot,
+		GroupID:      j.SourceGroupID,
+		Visibility:   j.SourceVisibility,
+		Tier:         j.SourceTier,
+		ReleaseTitle: j.SourceRelease,
+	})
 }
 
 // AlbumCacheStore persists album auto-cache jobs and tracks.
@@ -107,18 +146,22 @@ func (s *AlbumCacheStore) Enqueue(ctx context.Context, job AlbumCacheJob, tracks
 			SET state = ?, album_mbid = CASE WHEN ? <> '' THEN ? ELSE album_mbid END,
 			    artist_name = CASE WHEN ? <> '' THEN ? ELSE artist_name END,
 			    album_title = CASE WHEN ? <> '' THEN ? ELSE album_title END,
-			    updated_at = ?, expires_at = ?, last_error = ''
+			    updated_at = ?, expires_at = ?, last_error = '',
+			    origin = ?, source_info_hash = '', source_info_hash_v2 = '',
+			    source_pieces_root = '', source_group_id = '', source_visibility = '',
+			    source_tier = 0, source_release = '', source_mixed = 0
 			WHERE album_key = ?`,
 			AlbumCacheStateQueued, job.AlbumMBID, job.AlbumMBID, job.ArtistName, job.ArtistName,
-			job.AlbumTitle, job.AlbumTitle, now, now+7*86400, job.AlbumKey); err != nil {
+			job.AlbumTitle, job.AlbumTitle, now, now+7*86400, AlbumCacheOriginManual, job.AlbumKey); err != nil {
 			return false, fmt.Errorf("requeue album cache job: %w", err)
 		}
 	} else {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO album_cache_jobs
-				(album_key, album_mbid, artist_name, album_title, state, enqueued_at, updated_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			job.AlbumKey, job.AlbumMBID, job.ArtistName, job.AlbumTitle, AlbumCacheStateQueued, now, now, now+7*86400); err != nil {
+				(album_key, album_mbid, artist_name, album_title, state, enqueued_at, updated_at, expires_at, origin)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			job.AlbumKey, job.AlbumMBID, job.ArtistName, job.AlbumTitle, AlbumCacheStateQueued, now, now, now+7*86400,
+			AlbumCacheOriginManual); err != nil {
 			return false, fmt.Errorf("insert album cache job: %w", err)
 		}
 	}
@@ -145,6 +188,145 @@ func (s *AlbumCacheStore) Enqueue(ctx context.Context, job AlbumCacheJob, tracks
 		return false, fmt.Errorf("commit album cache enqueue: %w", err)
 	}
 	return exists == 0, nil
+}
+
+// EnqueueAuto inserts or re-queues an auto-origin album cache job race-safely.
+//
+// The state machine keeps exactly one job per album and never restarts queued,
+// running, or done jobs. Failed/canceled jobs are re-queued after a retry cooldown
+// (except an auto-cache-disabled terminal reason, which retries immediately) and
+// only their failed/canceled tracks become queued again. The stored job origin is
+// preserved so manual rows keep the legacy per-track warm path.
+func (s *AlbumCacheStore) EnqueueAuto(ctx context.Context, job AlbumCacheJob, hint AlbumSourceHint) (created, requeued bool, err error) {
+	if s == nil || s.db == nil {
+		return false, false, errors.New("album cache store is not initialized")
+	}
+	ctx = defaultCtx(ctx)
+	hint = NormalizeAlbumSourceHint(hint)
+	created, requeued, err = s.enqueueAutoOnce(ctx, job, hint)
+	if err != nil && isSQLiteBusyError(err) {
+		// One bounded retry after the connection busy timeout: a contended play event
+		// must not be silently dropped.
+		return s.enqueueAutoOnce(ctx, job, hint)
+	}
+	return created, requeued, err
+}
+
+func (s *AlbumCacheStore) enqueueAutoOnce(ctx context.Context, job AlbumCacheJob, hint AlbumSourceHint) (bool, bool, error) {
+	job.AlbumKey = strings.TrimSpace(job.AlbumKey)
+	if job.AlbumKey == "" {
+		return false, false, errors.New("album_key is required")
+	}
+	now := s.now().Unix()
+	tx, err := s.db.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, false, fmt.Errorf("begin album auto-cache tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO album_cache_jobs
+			(album_key, album_mbid, artist_name, album_title, state, enqueued_at, updated_at, expires_at,
+			 origin, source_info_hash, source_info_hash_v2, source_pieces_root, source_group_id,
+			 source_visibility, source_tier, source_release, source_mixed)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(album_key) DO NOTHING`,
+		job.AlbumKey, strings.TrimSpace(job.AlbumMBID), strings.TrimSpace(job.ArtistName),
+		strings.TrimSpace(job.AlbumTitle), AlbumCacheStateQueued, now, now, now+7*86400,
+		AlbumCacheOriginAuto, hint.InfoHash, hint.InfoHashV2, hint.PiecesRoot, hint.GroupID,
+		hint.Visibility, hint.Tier, hint.ReleaseTitle, 0)
+	if err != nil {
+		return false, false, fmt.Errorf("insert album auto-cache job: %w", err)
+	}
+	if inserted, _ := res.RowsAffected(); inserted == 1 {
+		if err := tx.Commit(); err != nil {
+			return false, false, fmt.Errorf("commit album auto-cache insert: %w", err)
+		}
+		return true, false, nil
+	}
+
+	var (
+		state   string
+		origin  string
+		updated int64
+		lastErr string
+		stored  AlbumSourceHint
+	)
+	if err := tx.QueryRowContext(ctx, `
+		SELECT state, origin, updated_at, last_error, source_info_hash, source_info_hash_v2,
+		       source_pieces_root, source_group_id, source_visibility, source_tier, source_release
+		FROM album_cache_jobs WHERE album_key = ?`, job.AlbumKey).
+		Scan(&state, &origin, &updated, &lastErr, &stored.InfoHash, &stored.InfoHashV2,
+			&stored.PiecesRoot, &stored.GroupID, &stored.Visibility, &stored.Tier, &stored.ReleaseTitle); err != nil {
+		return false, false, fmt.Errorf("load album auto-cache job: %w", err)
+	}
+	stored = NormalizeAlbumSourceHint(stored)
+	if strings.TrimSpace(origin) == "" {
+		origin = AlbumCacheOriginAuto
+	}
+	requeued := false
+
+	switch state {
+	case AlbumCacheStateQueued:
+		// A queued job keeps its track rows; only a missing hint is filled in.
+		if stored.IsEmpty() && hint.HasIdentity() {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE album_cache_jobs
+				SET source_info_hash = ?, source_info_hash_v2 = ?, source_pieces_root = ?,
+				    source_group_id = ?, source_visibility = ?, source_tier = ?, source_release = ?
+				WHERE album_key = ?`,
+				hint.InfoHash, hint.InfoHashV2, hint.PiecesRoot, hint.GroupID, hint.Visibility,
+				hint.Tier, hint.ReleaseTitle, job.AlbumKey); err != nil {
+				return false, false, fmt.Errorf("fill album auto-cache hint: %w", err)
+			}
+		}
+	case AlbumCacheStateRunning, AlbumCacheStateDone:
+		// A running job keeps its source snapshot; a done job must never restart.
+	case AlbumCacheStateError, AlbumCacheStateCanceled:
+		retryAllowed := strings.TrimSpace(lastErr) == AlbumCacheAutoDisabledError ||
+			now-updated >= albumCacheRetryCooldownSeconds
+		if !retryAllowed {
+			break
+		}
+		hintToWrite := stored
+		if hint.HasIdentity() {
+			hintToWrite = hint
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE album_cache_jobs
+			SET state = ?, origin = ?, source_info_hash = ?, source_info_hash_v2 = ?,
+			    source_pieces_root = ?, source_group_id = ?, source_visibility = ?,
+			    source_tier = ?, source_release = ?, source_mixed = 0,
+			    last_error = '', enqueued_at = ?, updated_at = ?
+			WHERE album_key = ?`,
+			AlbumCacheStateQueued, origin, hintToWrite.InfoHash, hintToWrite.InfoHashV2,
+			hintToWrite.PiecesRoot, hintToWrite.GroupID, hintToWrite.Visibility,
+			hintToWrite.Tier, hintToWrite.ReleaseTitle, now, now, job.AlbumKey); err != nil {
+			return false, false, fmt.Errorf("requeue album auto-cache job: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE album_cache_tracks SET state = ?, last_error = '', updated_at = ?
+			WHERE album_key = ? AND state IN (?, ?)`,
+			AlbumTrackStateQueued, now, job.AlbumKey, AlbumTrackStateError, AlbumTrackStateCanceled); err != nil {
+			return false, false, fmt.Errorf("requeue album auto-cache tracks: %w", err)
+		}
+		requeued = true
+	default:
+		return false, false, fmt.Errorf("unknown album cache job state %q", state)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, false, fmt.Errorf("commit album auto-cache enqueue: %w", err)
+	}
+	return false, requeued, nil
+}
+
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked")
 }
 
 // Tracks returns the queued tracks for a job in track order.
@@ -178,13 +360,9 @@ func (s *AlbumCacheStore) NextQueuedJob(ctx context.Context) (AlbumCacheJob, boo
 	}
 	ctx = defaultCtx(ctx)
 	row := s.db.sqlDB.QueryRowContext(ctx, `
-		SELECT album_key, album_mbid, artist_name, album_title, state, total_tracks,
-		       completed_tracks, failed_tracks, bytes_done, bytes_total, enqueued_at, updated_at, expires_at, last_error
+		SELECT `+albumCacheJobColumns+`
 		FROM album_cache_jobs WHERE state = ? ORDER BY enqueued_at ASC LIMIT 1`, AlbumCacheStateQueued)
-	var job AlbumCacheJob
-	err := row.Scan(&job.AlbumKey, &job.AlbumMBID, &job.ArtistName, &job.AlbumTitle, &job.State,
-		&job.TotalTracks, &job.CompletedTracks, &job.FailedTracks, &job.BytesDone, &job.BytesTotal,
-		&job.EnqueuedAt, &job.UpdatedAt, &job.ExpiresAt, &job.LastError)
+	job, err := scanAlbumCacheJob(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AlbumCacheJob{}, false, nil
 	}
@@ -201,13 +379,9 @@ func (s *AlbumCacheStore) GetJob(ctx context.Context, albumKey string) (AlbumCac
 	}
 	ctx = defaultCtx(ctx)
 	row := s.db.sqlDB.QueryRowContext(ctx, `
-		SELECT album_key, album_mbid, artist_name, album_title, state, total_tracks,
-		       completed_tracks, failed_tracks, bytes_done, bytes_total, enqueued_at, updated_at, expires_at, last_error
+		SELECT `+albumCacheJobColumns+`
 		FROM album_cache_jobs WHERE album_key = ?`, strings.TrimSpace(albumKey))
-	var job AlbumCacheJob
-	err := row.Scan(&job.AlbumKey, &job.AlbumMBID, &job.ArtistName, &job.AlbumTitle, &job.State,
-		&job.TotalTracks, &job.CompletedTracks, &job.FailedTracks, &job.BytesDone, &job.BytesTotal,
-		&job.EnqueuedAt, &job.UpdatedAt, &job.ExpiresAt, &job.LastError)
+	job, err := scanAlbumCacheJob(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AlbumCacheJob{}, false, nil
 	}
@@ -223,8 +397,7 @@ func (s *AlbumCacheStore) ListJobs(ctx context.Context, albumKey string) ([]Albu
 		return nil, errors.New("album cache store is not initialized")
 	}
 	ctx = defaultCtx(ctx)
-	query := `SELECT album_key, album_mbid, artist_name, album_title, state, total_tracks,
-	       completed_tracks, failed_tracks, bytes_done, bytes_total, enqueued_at, updated_at, expires_at, last_error
+	query := `SELECT ` + albumCacheJobColumns + `
 		FROM album_cache_jobs`
 	args := []any{}
 	if strings.TrimSpace(albumKey) != "" {
@@ -239,15 +412,35 @@ func (s *AlbumCacheStore) ListJobs(ctx context.Context, albumKey string) ([]Albu
 	defer func() { _ = rows.Close() }()
 	var out []AlbumCacheJob
 	for rows.Next() {
-		var job AlbumCacheJob
-		if err := rows.Scan(&job.AlbumKey, &job.AlbumMBID, &job.ArtistName, &job.AlbumTitle, &job.State,
-			&job.TotalTracks, &job.CompletedTracks, &job.FailedTracks, &job.BytesDone, &job.BytesTotal,
-			&job.EnqueuedAt, &job.UpdatedAt, &job.ExpiresAt, &job.LastError); err != nil {
+		job, err := scanAlbumCacheJob(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan album cache job: %w", err)
 		}
 		out = append(out, job)
 	}
 	return out, rows.Err()
+}
+
+const albumCacheJobColumns = `album_key, album_mbid, artist_name, album_title, state, total_tracks,
+	completed_tracks, failed_tracks, bytes_done, bytes_total, enqueued_at, updated_at, expires_at, last_error,
+	origin, source_info_hash, source_info_hash_v2, source_pieces_root, source_group_id,
+	source_visibility, source_tier, source_release, source_mixed`
+
+// albumCacheJobScanner is satisfied by both *sql.Row and *sql.Rows.
+type albumCacheJobScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAlbumCacheJob(scanner albumCacheJobScanner) (AlbumCacheJob, error) {
+	var job AlbumCacheJob
+	var mixed int
+	err := scanner.Scan(&job.AlbumKey, &job.AlbumMBID, &job.ArtistName, &job.AlbumTitle, &job.State,
+		&job.TotalTracks, &job.CompletedTracks, &job.FailedTracks, &job.BytesDone, &job.BytesTotal,
+		&job.EnqueuedAt, &job.UpdatedAt, &job.ExpiresAt, &job.LastError,
+		&job.Origin, &job.SourceInfoHash, &job.SourceInfoHashV2, &job.SourcePiecesRoot, &job.SourceGroupID,
+		&job.SourceVisibility, &job.SourceTier, &job.SourceRelease, &mixed)
+	job.SourceMixed = mixed != 0
+	return job, err
 }
 
 // SetJobState updates the job state and error.
@@ -259,6 +452,30 @@ func (s *AlbumCacheStore) SetJobState(ctx context.Context, albumKey, state, last
 	_, err := s.db.sqlDB.ExecContext(ctx, `
 		UPDATE album_cache_jobs SET state = ?, last_error = ?, updated_at = ? WHERE album_key = ?`,
 		normalizeAlbumJobState(state), strings.TrimSpace(lastErr), s.now().Unix(), strings.TrimSpace(albumKey))
+	return err
+}
+
+// SetJobSourceResolved persists the logical source chosen by the warm planner on the
+// durable job row (projection fields only; the stored hint hashes are left untouched
+// except for the resolved primary info hash).
+func (s *AlbumCacheStore) SetJobSourceResolved(ctx context.Context, albumKey string, plan AlbumWarmPlan) error {
+	if s == nil || s.db == nil {
+		return errors.New("album cache store is not initialized")
+	}
+	ctx = defaultCtx(ctx)
+	mixed := 0
+	if plan.Mixed {
+		mixed = 1
+	}
+	_, err := s.db.sqlDB.ExecContext(ctx, `
+		UPDATE album_cache_jobs
+		SET source_info_hash = CASE WHEN ? <> '' THEN ? ELSE source_info_hash END,
+		    source_visibility = ?, source_tier = ?, source_release = ?, source_mixed = ?,
+		    updated_at = ?
+		WHERE album_key = ?`,
+		strings.ToLower(strings.TrimSpace(plan.InfoHash)), strings.ToLower(strings.TrimSpace(plan.InfoHash)),
+		strings.TrimSpace(plan.SourceVisibility), plan.SourceTier, strings.TrimSpace(plan.SourceRelease),
+		mixed, s.now().Unix(), strings.TrimSpace(albumKey))
 	return err
 }
 
@@ -427,6 +644,7 @@ type AlbumCacheManager struct {
 	store      *AlbumCacheStore
 	warmer     AlbumWarmSource
 	tracklists AlbumTracklistProvider
+	planner    AlbumWarmPlanner
 	isPinned   func(ctx context.Context, spec OfflineTrackSpec) (bool, error)
 	policy     func() (offline bool, metered bool)
 	pinBusy    func() bool
@@ -436,6 +654,7 @@ type AlbumCacheManager struct {
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
+	sources map[string]albumCacheEventSource
 	wake    chan struct{}
 	ctx     context.Context
 	stop    context.CancelFunc
@@ -448,6 +667,7 @@ func NewAlbumCacheManager(store *AlbumCacheStore, warmer AlbumWarmSource) *Album
 		store:      store,
 		warmer:     warmer,
 		cancels:    make(map[string]context.CancelFunc),
+		sources:    make(map[string]albumCacheEventSource),
 		wake:       make(chan struct{}, 1),
 		httpClient: &http.Client{Timeout: 0},
 	}
@@ -456,6 +676,13 @@ func NewAlbumCacheManager(store *AlbumCacheStore, warmer AlbumWarmSource) *Album
 // WithTracklists sets the canonical tracklist provider.
 func (m *AlbumCacheManager) WithTracklists(p AlbumTracklistProvider) *AlbumCacheManager {
 	m.tracklists = p
+	return m
+}
+
+// WithSourcePlanner sets the coherent album warm planner used for auto-origin jobs.
+// Manual jobs and managers without a planner keep the legacy per-track warm path.
+func (m *AlbumCacheManager) WithSourcePlanner(p AlbumWarmPlanner) *AlbumCacheManager {
+	m.planner = p
 	return m
 }
 
@@ -582,6 +809,15 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 		}
 	}
 
+	// UI M21 (C5): the enabled policy is checked at job start for auto jobs only.
+	// A disabled auto job performs no track work and never blocks the single worker;
+	// a later play re-queues it through EnqueueAuto. Manual jobs are never gated.
+	if job.Origin == AlbumCacheOriginAuto && m.enabled != nil && !m.enabled() {
+		_ = m.store.SetJobState(ctx, job.AlbumKey, AlbumCacheStateError, AlbumCacheAutoDisabledError)
+		m.emitUpdate(job.AlbumKey, AlbumCacheStateError, AlbumCacheAutoDisabledError, 0, 0)
+		return
+	}
+
 	jobCtx, cancel := context.WithCancel(ctx)
 	m.mu.Lock()
 	m.cancels[job.AlbumKey] = cancel
@@ -593,20 +829,27 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 		m.mu.Unlock()
 	}()
 
+	m.setEventSource(job.AlbumKey, albumCacheEventSource{
+		Origin: job.Origin, Release: job.SourceRelease, Tier: job.SourceTier,
+		Visibility: job.SourceVisibility, Mixed: job.SourceMixed,
+	})
+	defer m.clearEventSource(job.AlbumKey)
+
 	_ = m.store.SetJobState(jobCtx, job.AlbumKey, AlbumCacheStateRunning, "")
 	m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
 
 	tracks, err := m.store.Tracks(jobCtx, job.AlbumKey)
+	var providedSpecs []OfflineTrackSpec
 	if err == nil && len(tracks) == 0 && strings.TrimSpace(job.AlbumMBID) != "" && m.tracklists != nil {
 		mbidCtx, mbidCancel := context.WithTimeout(jobCtx, 10*time.Second)
-		specs, terr := m.tracklists.AlbumTracks(mbidCtx, job.AlbumMBID)
+		providedSpecs, err = m.tracklists.AlbumTracks(mbidCtx, job.AlbumMBID)
 		mbidCancel()
-		if terr != nil {
+		if err != nil {
 			_ = m.store.SetJobState(jobCtx, job.AlbumKey, AlbumCacheStateError, "tracklist unavailable")
 			m.emitUpdate(job.AlbumKey, AlbumCacheStateError, "tracklist unavailable", 0, 0)
 			return
 		}
-		_ = m.store.AddTracks(jobCtx, job.AlbumKey, specs)
+		_ = m.store.AddTracks(jobCtx, job.AlbumKey, providedSpecs)
 		tracks, err = m.store.Tracks(jobCtx, job.AlbumKey)
 	}
 	if err != nil || len(tracks) == 0 {
@@ -614,9 +857,45 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 		m.emitUpdate(job.AlbumKey, AlbumCacheStateError, "no tracks", 0, 0)
 		return
 	}
+	specs := albumCacheWarmSpecs(providedSpecs, tracks, job)
+
+	// The coherent planner is used only for auto-origin jobs. Manual jobs keep the
+	// legacy per-track warm path; auto jobs never fall back to it.
+	var plan *AlbumWarmPlan
+	if m.planner != nil && job.Origin == AlbumCacheOriginAuto {
+		planned, perr := m.planner.PlanAlbumWarm(jobCtx, AlbumWarmPlanRequest{
+			AlbumKey: job.AlbumKey, AlbumMBID: job.AlbumMBID, ArtistName: job.ArtistName,
+			AlbumTitle: job.AlbumTitle, Tracks: specs, Hint: job.SourceHint(),
+		})
+		if perr != nil {
+			if jobCtx.Err() != nil {
+				// Canceled: never overwrite the canceled state with an error.
+				return
+			}
+			reason := "source_resolve_failed"
+			if errors.Is(perr, ErrAlbumWarmNoSource) {
+				reason = "no_source"
+			}
+			_ = m.store.SetJobState(jobCtx, job.AlbumKey, AlbumCacheStateError, reason)
+			m.emitUpdate(job.AlbumKey, AlbumCacheStateError, reason, 0, 0)
+			return
+		}
+		plan = &planned
+		if serr := m.store.SetJobSourceResolved(jobCtx, job.AlbumKey, planned); serr == nil {
+			m.setEventSource(job.AlbumKey, albumCacheEventSource{
+				Origin: job.Origin, Release: planned.SourceRelease, Tier: planned.SourceTier,
+				Visibility: planned.SourceVisibility, Mixed: planned.Mixed,
+			})
+		}
+		m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
+	}
 
 	failed := 0
-	for _, tr := range tracks {
+	unmatched := 0
+	sourceFailed := false
+	consecutive := 0
+	for idx := 0; idx < len(tracks); idx++ {
+		tr := tracks[idx]
 		if jobCtx.Err() != nil {
 			return
 		}
@@ -637,10 +916,7 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 				return
 			}
 		}
-		spec := OfflineTrackSpec{
-			TrackKey: tr.TrackKey, Title: tr.Title, ArtistName: tr.Artist,
-			AlbumTitle: job.AlbumTitle,
-		}
+		spec := albumCacheTrackSpec(tr, job)
 		if m.isPinned != nil {
 			if pinned, _ := m.isPinned(jobCtx, spec); pinned {
 				_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateSkippedPinned, 0, 0, "")
@@ -648,20 +924,83 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 				continue
 			}
 		}
-		if m.warmer == nil {
-			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "no warmer")
-			failed++
+
+		if plan == nil {
+			// Legacy per-track warm path (manual jobs or no planner configured).
+			if m.warmer == nil {
+				_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "no warmer")
+				failed++
+				continue
+			}
+			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarming, 0, 0, "")
+			urlStr, rerr := m.warmer.ResolveWarmURL(jobCtx, spec)
+			if rerr != nil {
+				_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "resolve failed")
+				failed++
+				continue
+			}
+			if isLocalWarmURL(urlStr) {
+				_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarmed, 0, 0, "")
+				continue
+			}
+			var written int64
+			werr := m.warmURL(jobCtx, urlStr, func(n int64) {
+				written = n
+				_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarming, n, 0, "")
+				m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", n, 0)
+			})
+			if werr != nil {
+				_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, written, 0, "warm failed")
+				failed++
+				continue
+			}
+			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarmed, written, written, "")
+			m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", written, written)
+			continue
+		}
+
+		target, ok := plan.Targets[tr.TrackKey]
+		if !ok || target.Open == nil {
+			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "unmatched")
+			unmatched++
+			m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
 			continue
 		}
 		_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarming, 0, 0, "")
-		urlStr, rerr := m.warmer.ResolveWarmURL(jobCtx, spec)
-		if rerr != nil {
-			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "resolve failed")
+		m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
+		src, oerr := target.Open(jobCtx, spec)
+		if oerr != nil {
+			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "open_failed")
 			failed++
+			consecutive++
+			m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
+			if consecutive >= albumCacheMaxConsecutiveFailures {
+				m.failRemainingTracks(jobCtx, job.AlbumKey, tracks[idx+1:], "source_failed")
+				sourceFailed = true
+				break
+			}
+			continue
+		}
+		urlStr := ""
+		if src != nil {
+			urlStr = strings.TrimSpace(src.StreamURL)
+		}
+		if urlStr != "" && !isLocalWarmURL(urlStr) && !IsLoopbackStreamURL(urlStr) {
+			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "unsafe_url")
+			failed++
+			consecutive++
+			m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
+			if consecutive >= albumCacheMaxConsecutiveFailures {
+				m.failRemainingTracks(jobCtx, job.AlbumKey, tracks[idx+1:], "source_failed")
+				sourceFailed = true
+				break
+			}
 			continue
 		}
 		if isLocalWarmURL(urlStr) {
 			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarmed, 0, 0, "")
+			m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
+			consecutive = 0
 			continue
 		}
 		var written int64
@@ -671,22 +1010,101 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 			m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", n, 0)
 		})
 		if werr != nil {
-			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, written, 0, "warm failed")
+			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, written, 0, "warm_failed")
 			failed++
+			consecutive++
+			m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", written, 0)
+			if consecutive >= albumCacheMaxConsecutiveFailures {
+				m.failRemainingTracks(jobCtx, job.AlbumKey, tracks[idx+1:], "source_failed")
+				sourceFailed = true
+				break
+			}
 			continue
 		}
 		_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarmed, written, written, "")
 		m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", written, written)
+		consecutive = 0
 	}
 
 	finalState := AlbumCacheStateDone
 	lastErr := ""
-	if failed > 0 {
+	switch {
+	case sourceFailed:
+		finalState = AlbumCacheStateError
+		lastErr = "source_failed"
+	case failed > 0:
 		finalState = AlbumCacheStateError
 		lastErr = "some tracks failed"
+	case unmatched > 0:
+		finalState = AlbumCacheStateError
+		lastErr = "unmatched_tracks"
 	}
 	_ = m.store.SetJobState(jobCtx, job.AlbumKey, finalState, lastErr)
 	m.emitUpdate(job.AlbumKey, finalState, lastErr, 0, 0)
+}
+
+// albumCacheTrackSpec synthesizes an OfflineTrackSpec from a persisted track row.
+func albumCacheTrackSpec(tr AlbumCacheTrack, job AlbumCacheJob) OfflineTrackSpec {
+	spec := OfflineTrackSpec{
+		TrackKey: strings.TrimSpace(tr.TrackKey), Title: tr.Title, ArtistName: tr.Artist,
+		AlbumTitle: job.AlbumTitle,
+	}
+	if isUUIDShape(spec.TrackKey) {
+		spec.RecordingMBID = spec.TrackKey
+	}
+	return spec
+}
+
+// albumCacheWarmSpecs keeps the in-memory canonical tracklist (when the worker just
+// fetched it) aligned with the persisted track rows, without an extra metadata call.
+func albumCacheWarmSpecs(provided []OfflineTrackSpec, tracks []AlbumCacheTrack, job AlbumCacheJob) []OfflineTrackSpec {
+	byKey := make(map[string]OfflineTrackSpec, len(provided))
+	order := make([]string, 0, len(provided))
+	for _, spec := range provided {
+		spec = normalizeOfflineTrackSpec(spec)
+		if spec.TrackKey == "" {
+			continue
+		}
+		if spec.AlbumTitle == "" {
+			spec.AlbumTitle = job.AlbumTitle
+		}
+		if _, ok := byKey[spec.TrackKey]; !ok {
+			order = append(order, spec.TrackKey)
+		}
+		byKey[spec.TrackKey] = spec
+	}
+	seen := make(map[string]bool, len(tracks))
+	out := make([]OfflineTrackSpec, 0, len(tracks)+len(order))
+	for _, tr := range tracks {
+		key := strings.TrimSpace(tr.TrackKey)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if spec, ok := byKey[key]; ok {
+			out = append(out, spec)
+			continue
+		}
+		out = append(out, albumCacheTrackSpec(tr, job))
+	}
+	for _, key := range order {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, byKey[key])
+	}
+	return out
+}
+
+// failRemainingTracks marks still-queued tracks of an aborted plan with a stable code.
+func (m *AlbumCacheManager) failRemainingTracks(ctx context.Context, albumKey string, remaining []AlbumCacheTrack, code string) {
+	for _, tr := range remaining {
+		if tr.State != AlbumTrackStateQueued {
+			continue
+		}
+		_ = m.store.SetTrackState(ctx, albumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, code)
+	}
 }
 
 func isLocalWarmURL(raw string) bool {
@@ -767,30 +1185,71 @@ func sleepContext(ctx context.Context, d time.Duration) {
 	}
 }
 
+// albumCacheEventSource is the privacy-safe source projection carried by cache.album.updated.
+// It deliberately omits hashes, pieces root and group id.
+type albumCacheEventSource struct {
+	Origin     string
+	Release    string
+	Tier       int
+	Visibility string
+	Mixed      bool
+}
+
+func (m *AlbumCacheManager) setEventSource(albumKey string, src albumCacheEventSource) {
+	m.mu.Lock()
+	if m.sources == nil {
+		m.sources = make(map[string]albumCacheEventSource)
+	}
+	m.sources[albumKey] = src
+	m.mu.Unlock()
+}
+
+func (m *AlbumCacheManager) clearEventSource(albumKey string) {
+	m.mu.Lock()
+	delete(m.sources, albumKey)
+	m.mu.Unlock()
+}
+
 func (m *AlbumCacheManager) emitUpdate(albumKey, state, lastErr string, bytesDone, bytesTotal int64) {
 	if m.emit == nil {
 		return
 	}
-	m.emit("cache.album.updated", map[string]any{
+	payload := map[string]any{
 		"album_key":   albumKey,
 		"state":       state,
 		"last_error":  lastErr,
 		"bytes_done":  bytesDone,
 		"bytes_total": bytesTotal,
-	})
+	}
+	m.mu.Lock()
+	src, ok := m.sources[albumKey]
+	m.mu.Unlock()
+	if ok {
+		payload["origin"] = src.Origin
+		payload["source_release"] = src.Release
+		payload["source_tier"] = src.Tier
+		payload["source_visibility"] = src.Visibility
+		payload["source_mixed"] = src.Mixed
+	}
+	m.emit("cache.album.updated", payload)
 }
 
 // StatusItem is the JSON projection for cache.album.status.
 type AlbumCacheStatusItem struct {
-	AlbumKey        string `json:"album_key"`
-	State           string `json:"state"`
-	TotalTracks     int    `json:"total_tracks"`
-	CompletedTracks int    `json:"completed_tracks"`
-	FailedTracks    int    `json:"failed_tracks"`
-	BytesDone       int64  `json:"bytes_done"`
-	BytesTotal      int64  `json:"bytes_total"`
-	LastError       string `json:"last_error"`
-	UpdatedAt       int64  `json:"updated_at_unix"`
+	AlbumKey         string `json:"album_key"`
+	State            string `json:"state"`
+	TotalTracks      int    `json:"total_tracks"`
+	CompletedTracks  int    `json:"completed_tracks"`
+	FailedTracks     int    `json:"failed_tracks"`
+	BytesDone        int64  `json:"bytes_done"`
+	BytesTotal       int64  `json:"bytes_total"`
+	LastError        string `json:"last_error"`
+	UpdatedAt        int64  `json:"updated_at_unix"`
+	Origin           string `json:"origin"`
+	SourceRelease    string `json:"source_release"`
+	SourceTier       int    `json:"source_tier"`
+	SourceVisibility string `json:"source_visibility"`
+	SourceMixed      bool   `json:"source_mixed"`
 }
 
 // Status returns jobs as JSON items.
@@ -808,6 +1267,8 @@ func (m *AlbumCacheManager) Status(ctx context.Context, albumKey string) ([]Albu
 			AlbumKey: j.AlbumKey, State: j.State, TotalTracks: j.TotalTracks,
 			CompletedTracks: j.CompletedTracks, FailedTracks: j.FailedTracks,
 			BytesDone: j.BytesDone, BytesTotal: j.BytesTotal, LastError: j.LastError, UpdatedAt: j.UpdatedAt,
+			Origin: j.Origin, SourceRelease: j.SourceRelease, SourceTier: j.SourceTier,
+			SourceVisibility: j.SourceVisibility, SourceMixed: j.SourceMixed,
 		})
 	}
 	return out, nil
@@ -838,6 +1299,22 @@ func (m *AlbumCacheManager) Enqueue(ctx context.Context, job AlbumCacheJob, trac
 	}
 	m.Kick()
 	return created, nil
+}
+
+// EnqueueAuto stores or re-queues an auto-origin job and only kicks the worker when
+// the job was created or actually re-queued (dedupe/cooldown no-ops never wake it).
+func (m *AlbumCacheManager) EnqueueAuto(ctx context.Context, job AlbumCacheJob, hint AlbumSourceHint) (created, requeued bool, err error) {
+	if m == nil || m.store == nil {
+		return false, false, errors.New("album cache manager is not initialized")
+	}
+	created, requeued, err = m.store.EnqueueAuto(ctx, job, hint)
+	if err != nil {
+		return false, false, err
+	}
+	if created || requeued {
+		m.Kick()
+	}
+	return created, requeued, nil
 }
 
 // Store exposes the store (tests).

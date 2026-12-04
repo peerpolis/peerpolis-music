@@ -756,6 +756,14 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		return dec
 	})
 
+	// UI M21: the album-source resolver and the source/result store must exist before the
+	// album cache manager starts so the coherent warm planner can be wired before Start.
+	// The router fields assigned below reuse these exact instances (no duplicate stores).
+	// Start deliberately performs no Kick: recovery jobs run on the first later kick, once
+	// every dependency below has been assigned.
+	albumSourceResolver := resolvers.NewAlbumSourceResolver(streamResolver)
+	sourceSessions := newSourceSessionStore()
+
 	albumCacheMgr := library.NewAlbumCacheManager(library.NewAlbumCacheStore(db), &albumWarmAdapter{resolver: streamResolver})
 	albumCacheMgr.WithTracklists(&albumTracklistAdapter{agg: aggregator})
 	albumCacheMgr.WithPinLookup(func(ctx context.Context, spec library.OfflineTrackSpec) (bool, error) {
@@ -770,6 +778,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	})
 	albumCacheMgr.WithPinPriority(offlineMgr.Busy)
 	albumCacheMgr.WithEnabled(func() bool { return settingsStore.Get().Playback.AlbumAutoCache })
+	albumCacheMgr.WithSourcePlanner(r.newAlbumCacheSourcePlanner(albumSourceResolver, sourceSessions, streamResolver))
 	albumCacheMgr.WithEmitter(func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
 	})
@@ -847,8 +856,6 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		emit:            func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
 	})
 	albumWarmupMgr.Start(rootCtx)
-	r.albumSources = resolvers.NewAlbumSourceResolver(streamResolver)
-	r.sourceSessions = newSourceSessionStore()
 	r.downloadsStore = library.NewDownloadSessionStore(db)
 	_, _ = r.downloadsStore.MarkActiveInterrupted(rootCtx)
 	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
@@ -902,6 +909,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.debridCloud = cloudMgr
 	r.albumCache = albumCacheMgr
 	r.albumWarmup = albumWarmupMgr
+	r.albumSources = albumSourceResolver
+	r.sourceSessions = sourceSessions
 	r.prefetchMgr = prefetchMgr
 	r.transferWatcher = transferWatcher
 	r.scrobbleStore = scrobbleStore
@@ -2905,16 +2914,25 @@ func (r *Router) handleLibraryHistoryRecord(ctx context.Context, libStore *libra
 	if libStore == nil {
 		return EncodeError(errors.New("library store is not initialized"))
 	}
-	var entry library.PlayHistoryEntry
-	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &entry); err != nil {
+	// UI M21: the payload is additive (nested `source` hint). The hint is deliberately
+	// NOT persisted to play_history; it only seeds the durable album-cache job, so a
+	// future reader must not add a play_history migration for it.
+	var req historyRecordRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
 		return EncodeError(fmt.Errorf("invalid library.history.record request: %w", err))
 	}
-	recorded, err := libStore.RecordPlay(ctx, entry)
+	recorded, err := libStore.RecordPlay(ctx, req.PlayHistoryEntry)
 	if err != nil {
 		return EncodeError(fmt.Errorf("library.history.record: %w", err))
 	}
 	_ = r.Emit("library.updated", map[string]any{"section": "history", "track_key": recorded.TrackKey})
-	enqueueAlbumAutoCache(ctx, albumCache, settingsStore, recorded)
+	var hint library.AlbumSourceHint
+	if parsed, ok := parsePlaybackSourceHint(req.Source); ok {
+		hint = parsed
+	} else if len(bytes.TrimSpace(req.Source)) > 0 && r.logger != nil {
+		r.logger.Debug("ignoring malformed playback source hint")
+	}
+	enqueueAlbumAutoCache(ctx, albumCache, settingsStore, r.logger, recorded, hint)
 	return EncodeOK(recorded)
 }
 

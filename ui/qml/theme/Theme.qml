@@ -16,6 +16,10 @@ QtObject {
     readonly property color accent: "#1DB954"
     readonly property color accentHover: "#1ED760"
     readonly property color accentTint: "#221DB954"
+    // UI Milestone 21: buffered-ahead layer. 3.09:1 against bgHover (track); a 1 px
+    // track-coloured gap separates it from the accent played fill (supplementary state,
+    // also exposed through the seek slider's accessible description).
+    readonly property color bufferFill: "#5A7A63"
     readonly property color statusError: "#E5534B"
     readonly property color statusWarning: "#E3B341"
 

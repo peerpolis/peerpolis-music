@@ -59,6 +59,8 @@ public:
     }
     void emitBufferingForTest(bool buffering) { emit bufferingChanged(buffering); }
     void emitBufferProgressForTest(qreal fraction) { emit bufferProgressChanged(fraction); }
+    // UI Milestone 21: deterministic truthful buffered-range telemetry.
+    void emitBufferEndForTest(qint64 bufferedEndMs) { emit bufferEndChanged(bufferedEndMs); }
     void setAudioDevice(const QAudioDevice& /*device*/, const QString& encodedDeviceId) override {
         lastDeviceId = encodedDeviceId;
     }

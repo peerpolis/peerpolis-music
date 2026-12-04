@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
@@ -157,7 +158,9 @@ func (r *Router) handleCacheAlbumCancel(manager *library.AlbumCacheManager, reqJ
 
 // enqueueAlbumAutoCache is called from library.history.record after a successful play.
 // It requires an album MBID: local-tag-only albums cannot produce a canonical tracklist.
-func enqueueAlbumAutoCache(ctx context.Context, manager *library.AlbumCacheManager, store *config.SettingsStore, recorded library.PlayHistoryEntry) {
+// The optional playback source hint is persisted on the durable job so the background
+// warm planner can prefer the exact source that already played.
+func enqueueAlbumAutoCache(ctx context.Context, manager *library.AlbumCacheManager, store *config.SettingsStore, logger *slog.Logger, recorded library.PlayHistoryEntry, hint library.AlbumSourceHint) {
 	if manager == nil || store == nil {
 		return
 	}
@@ -173,10 +176,15 @@ func enqueueAlbumAutoCache(ctx context.Context, manager *library.AlbumCacheManag
 	if albumKey == "" {
 		return
 	}
-	_, _ = manager.Enqueue(ctx, library.AlbumCacheJob{
+	_, _, err := manager.EnqueueAuto(ctx, library.AlbumCacheJob{
 		AlbumKey: albumKey, AlbumMBID: mbid,
 		ArtistName: recorded.ArtistName, AlbumTitle: recorded.AlbumTitle,
-	}, nil)
+	}, hint)
+	if err != nil && logger != nil {
+		// Recording the listener history itself already succeeded; a failed cache enqueue
+		// must never be silent, but must never fail the play-history command either.
+		logger.Warn("album auto-cache enqueue failed", "album_key", albumKey, "error", err)
+	}
 }
 
 // albumTracklistAdapter resolves canonical album tracks for the auto-cache worker.

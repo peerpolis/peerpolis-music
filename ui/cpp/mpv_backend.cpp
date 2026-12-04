@@ -6,6 +6,7 @@
 #include <QLoggingCategory>
 #include <QMetaObject>
 #include <QPointer>
+#include <QTimer>
 
 #include <algorithm>
 #include <clocale>
@@ -24,9 +25,74 @@ enum PropertyReplyUserData : uint64_t {
     kPropDuration = 5,
     kPropPlaylistPos = 6,
     kPropCacheBufferingState = 7,
+    kPropDemuxerCacheState = 8,
 };
 
 } // namespace
+
+QVector<peerpolis::audio::BufferedRange> bufferRangesFromCacheNode(const mpv_node& node, qint64* eofCached) {
+    QVector<peerpolis::audio::BufferedRange> ranges;
+    if (eofCached != nullptr) {
+        *eofCached = 0;
+    }
+    if (node.format != MPV_FORMAT_NODE_MAP || node.u.list == nullptr) {
+        return ranges;
+    }
+
+    for (int i = 0; i < node.u.list->num; ++i) {
+        const char* key = node.u.list->keys[i];
+        const mpv_node& value = node.u.list->values[i];
+        if (key == nullptr) {
+            continue;
+        }
+        if (std::strcmp(key, "eof-cached") == 0) {
+            if (eofCached != nullptr && value.format == MPV_FORMAT_FLAG) {
+                *eofCached = (value.u.flag != 0) ? 1 : 0;
+            }
+            continue;
+        }
+        if (std::strcmp(key, "seekable-ranges") != 0) {
+            continue;
+        }
+        if (value.format != MPV_FORMAT_NODE_ARRAY || value.u.list == nullptr) {
+            continue;
+        }
+        for (int j = 0; j < value.u.list->num; ++j) {
+            const mpv_node& entry = value.u.list->values[j];
+            if (entry.format != MPV_FORMAT_NODE_MAP || entry.u.list == nullptr) {
+                continue;
+            }
+            bool hasStart = false;
+            bool hasEnd = false;
+            double startSec = 0.0;
+            double endSec = 0.0;
+            for (int k = 0; k < entry.u.list->num; ++k) {
+                const char* rangeKey = entry.u.list->keys[k];
+                const mpv_node& rangeValue = entry.u.list->values[k];
+                if (rangeKey == nullptr || rangeValue.format != MPV_FORMAT_DOUBLE) {
+                    continue;
+                }
+                if (std::strcmp(rangeKey, "start") == 0) {
+                    startSec = rangeValue.u.double_;
+                    hasStart = true;
+                } else if (std::strcmp(rangeKey, "end") == 0) {
+                    endSec = rangeValue.u.double_;
+                    hasEnd = true;
+                }
+            }
+            if (!hasStart || !hasEnd || !std::isfinite(startSec) || !std::isfinite(endSec)) {
+                continue;
+            }
+            const qint64 startMs = static_cast<qint64>(std::llround(startSec * 1000.0));
+            const qint64 endMs = static_cast<qint64>(std::llround(endSec * 1000.0));
+            if (endMs < startMs) {
+                continue; // Malformed range: never let it overstate playable data.
+            }
+            ranges.append(peerpolis::audio::BufferedRange{startMs, endMs});
+        }
+    }
+    return ranges;
+}
 
 MpvBackend::MpvBackend(QObject* parent)
     : AudioBackend(parent) {
@@ -64,6 +130,9 @@ MpvBackend::MpvBackend(QObject* parent)
     mpv_observe_property(m_mpv, kPropDuration, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, kPropPlaylistPos, "playlist-pos", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, kPropCacheBufferingState, "cache-buffering-state", MPV_FORMAT_INT64);
+    // UI Milestone 21: truthful buffered-range source. Seekable ranges describe media time that
+    // can be played without a network wait; eof-cached means the whole stream is cached.
+    mpv_observe_property(m_mpv, kPropDemuxerCacheState, "demuxer-cache-state", MPV_FORMAT_NODE);
 
     mpv_set_wakeup_callback(m_mpv, &MpvBackend::onMpvWakeup, this);
 
@@ -105,6 +174,12 @@ void MpvBackend::setSource(const QUrl& url) {
     m_lastPositionMs = -1;
     m_lastDurationMs = -1;
 
+    // UI Milestone 21: replacing the source unloads the demuxer, so the previous buffered range
+    // is meaningless. mpv does not send a cache-state notification after the unload, so clear the
+    // tracker and emit the explicit unknown value.
+    m_bufferTracker.onStop();
+    emit bufferEndChanged(-1);
+
     if (!url.isValid() || url.isEmpty()) {
         stop();
         return;
@@ -136,18 +211,35 @@ void MpvBackend::stop() {
         return;
     }
     m_nextUrl.clear();
+    m_lastPositionMs = -1;
+    m_lastDurationMs = -1;
     const char* cmd[] = {"stop", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
+
+    // UI Milestone 21: no cache-state event follows the demuxer unload, so stop must explicitly
+    // publish the unknown value (dirty state then stays clean until the next seek/media).
+    m_bufferTracker.onStop();
+    emit bufferEndChanged(-1);
 }
 
 void MpvBackend::seekToMs(qint64 positionMs) {
     if (m_mpv == nullptr) {
         return;
     }
-    const double sec = std::max<qint64>(0, positionMs) / 1000.0;
+    const qint64 targetMs = std::max<qint64>(0, positionMs);
+    const double sec = targetMs / 1000.0;
     const QByteArray secStr = peerpolis::audio::formatCLocaleDouble(sec, 3).toUtf8();
     const char* cmd[] = {"seek", secStr.constData(), "absolute", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
+
+    // UI Milestone 21: seeking inside already-cached data leaves the seekable range end unchanged
+    // and mpv does not notify the cache state on seek, so mark the range dirty, anchor the
+    // position at the seek target and force a synchronous re-read on PLAYBACK_RESTART plus a
+    // one-shot timer fallback for players that deliver no restart event.
+    m_lastPositionMs = targetMs;
+    m_bufferTracker.setMedia(targetMs, m_lastDurationMs);
+    m_bufferTracker.onSeek(targetMs);
+    QTimer::singleShot(250, this, &MpvBackend::refreshBufferState);
 }
 
 void MpvBackend::setVolume(qreal volume) {
@@ -236,6 +328,16 @@ void MpvBackend::drainEvents() {
             handlePropertyChange(static_cast<const mpv_event_property*>(ev->data));
             break;
 
+        case MPV_EVENT_PLAYBACK_RESTART:
+            // UI Milestone 21: seek inside cached data does not change the seekable range end and
+            // mpv does not emit a cache-state change for it. Playback-restart is the synchronous
+            // point where the new playhead is known; re-read the cache state so the buffered
+            // range is recomputed for the seek target and re-emitted when dirty.
+            if (m_bufferTracker.isDirty()) {
+                refreshBufferState();
+            }
+            break;
+
         case MPV_EVENT_END_FILE: {
             const auto* ef = static_cast<const mpv_event_end_file*>(ev->data);
             if (ef == nullptr) {
@@ -267,7 +369,18 @@ void MpvBackend::drainEvents() {
 }
 
 void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
-    if (prop == nullptr || prop->data == nullptr) {
+    if (prop == nullptr || prop->name == nullptr) {
+        return;
+    }
+
+    const bool isCacheState = std::strcmp(prop->name, "demuxer-cache-state") == 0;
+    if (prop->data == nullptr || prop->format == MPV_FORMAT_NONE) {
+        // UI Milestone 21: libmpv delivers an unavailable property as NONE/null. For the buffer
+        // contract that is an explicit "unknown" observation, not "no change"; every other
+        // property keeps the historical early return.
+        if (isCacheState) {
+            emitBufferEndForCacheState({}, false);
+        }
         return;
     }
 
@@ -280,6 +393,13 @@ void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
         } else if (std::strcmp(prop->name, "idle-active") == 0) {
             m_idleActive = flagVal;
             updatePlaybackState();
+            if (flagVal) {
+                // UI Milestone 21: idle unloads the media; publish the explicit unknown value.
+                m_lastPositionMs = -1;
+                m_lastDurationMs = -1;
+                m_bufferTracker.onStop();
+                emit bufferEndChanged(-1);
+            }
         } else if (std::strcmp(prop->name, "paused-for-cache") == 0) {
             if (m_buffering != flagVal) {
                 m_buffering = flagVal;
@@ -296,15 +416,31 @@ void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
         }
         const qint64 ms = static_cast<qint64>(std::llround(sec * 1000.0));
         if (std::strcmp(prop->name, "time-pos") == 0) {
+            m_bufferTracker.setMedia(ms, m_lastDurationMs);
             if (ms != m_lastPositionMs) {
                 m_lastPositionMs = ms;
                 emit positionChanged(ms);
             }
         } else if (std::strcmp(prop->name, "duration") == 0) {
+            m_bufferTracker.setMedia(m_lastPositionMs, ms);
             if (ms != m_lastDurationMs) {
                 m_lastDurationMs = ms;
                 emit durationChanged(ms);
             }
+        }
+        break;
+    }
+
+    case MPV_FORMAT_NODE: {
+        if (isCacheState) {
+            const auto* node = static_cast<const mpv_node*>(prop->data);
+            if (node == nullptr) {
+                emitBufferEndForCacheState({}, false);
+                break;
+            }
+            qint64 eofCached = 0;
+            const QVector<peerpolis::audio::BufferedRange> ranges = bufferRangesFromCacheNode(*node, &eofCached);
+            emitBufferEndForCacheState(ranges, eofCached != 0);
         }
         break;
     }
@@ -330,6 +466,30 @@ void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
 
     default:
         break;
+    }
+}
+
+void MpvBackend::refreshBufferState() {
+    if (m_mpv == nullptr || m_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    mpv_node node{};
+    if (mpv_get_property(m_mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &node) < 0) {
+        emitBufferEndForCacheState({}, false);
+        return;
+    }
+    qint64 eofCached = 0;
+    const QVector<peerpolis::audio::BufferedRange> ranges = bufferRangesFromCacheNode(node, &eofCached);
+    mpv_free_node_contents(&node);
+    emitBufferEndForCacheState(ranges, eofCached != 0);
+}
+
+void MpvBackend::emitBufferEndForCacheState(const QVector<peerpolis::audio::BufferedRange>& ranges, bool eofCached) {
+    const std::optional<qint64> value =
+        m_bufferTracker.onCacheState(ranges, eofCached, m_lastPositionMs, m_lastDurationMs);
+    if (value.has_value()) {
+        emit bufferEndChanged(*value);
     }
 }
 

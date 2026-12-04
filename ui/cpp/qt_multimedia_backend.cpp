@@ -34,6 +34,11 @@ QtMultimediaBackend::QtMultimediaBackend(QObject* parent)
         emit playbackStateChanged(s);
     });
 
+    // UI Milestone 21: Qt Multimedia exposes NO media-time buffered-range API. Its
+    // `bufferProgressChanged` is a byte/progress fill and must never be mapped to timeline
+    // media time (VBR could overstate playable data), so this backend deliberately never emits
+    // AudioBackend::bufferEndChanged and the controller keeps the truthful "unknown" state
+    // (spinner/text only). The existing buffer-progress forwarding is unchanged.
     connect(&m_player, &QMediaPlayer::bufferProgressChanged, this, [this](float progress) {
         emit bufferProgressChanged(progress);
     });

@@ -158,30 +158,13 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		}
 	}()
 
-	cacheKey := albumKey + "|ext="
-	if include {
-		cacheKey += "1"
-	} else {
-		cacheKey += "0"
-	}
-	cacheKey += "|tracks=" + strconv.Itoa(len(tracks))
-	cached := false
-	res, ok := r.sourceSessions.GetCached(cacheKey)
-	if !ok || req.ForceRefresh {
-		var err error
-		res, err = r.albumSources.Resolve(runCtx, resolvers.AlbumSourcesOptions{
-			Tracks: tracks, AlbumTitle: albumTitle, ArtistName: artistName,
-			IncludeExternal: include, Quality: "",
-		})
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return EncodeOK(map[string]any{"state": "canceled", "canceled": true, "album_key": albumKey})
-			}
-			return EncodeErrorCode("album_sources_failed", errors.New("Could not resolve album sources."))
+	res, cached, err := resolveAlbumSourcesForCache(runCtx, r.albumSources, r.sourceSessions,
+		albumKey, albumTitle, artistName, tracks, include, req.ForceRefresh, true)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return EncodeOK(map[string]any{"state": "canceled", "canceled": true, "album_key": albumKey})
 		}
-		r.sourceSessions.PutCached(cacheKey, res)
-	} else {
-		cached = true
+		return EncodeErrorCode("album_sources_failed", errors.New("Could not resolve album sources."))
 	}
 
 	sess, err := r.sourceSessions.Create(albumKey, req.AlbumMBID, req.ClientToken, tracks, res)
@@ -203,6 +186,54 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 	}
 	out.State = albumSourcesState(out.Sources)
 	return EncodeOK(out)
+}
+
+// albumSourcesResultCacheKey builds the shared album-source result cache key. The
+// external flag and the album track count are part of the key: a cached result is only
+// reused for a compatible ask. The interactive handler is the only cache writer; the
+// background warm planner reuses this cache read-only.
+func albumSourcesResultCacheKey(albumKey string, includeExternal bool, trackCount int) string {
+	cacheKey := albumKey + "|ext="
+	if includeExternal {
+		cacheKey += "1"
+	} else {
+		cacheKey += "0"
+	}
+	return cacheKey + "|tracks=" + strconv.Itoa(trackCount)
+}
+
+// resolveAlbumSourcesForCache resolves one album-source pass, reusing the shared result
+// cache when compatible. writeCache must only be true for the interactive
+// album.sources.resolve handler; the warm planner is strictly read-only so background
+// work can never evict or replace the result the user is looking at.
+func resolveAlbumSourcesForCache(
+	ctx context.Context,
+	resolver *resolvers.AlbumSourceResolver,
+	sessions *sourceSessionStore,
+	albumKey, albumTitle, artistName string,
+	tracks []metadata.TrackMeta,
+	includeExternal, forceRefresh, writeCache bool,
+) (resolvers.AlbumSourcesResult, bool, error) {
+	if resolver == nil || sessions == nil {
+		return resolvers.AlbumSourcesResult{}, false, errors.New("album source resolver is not initialized")
+	}
+	cacheKey := albumSourcesResultCacheKey(albumKey, includeExternal, len(tracks))
+	if !forceRefresh {
+		if res, ok := sessions.GetCached(cacheKey); ok {
+			return res, true, nil
+		}
+	}
+	res, err := resolver.Resolve(ctx, resolvers.AlbumSourcesOptions{
+		Tracks: tracks, AlbumTitle: albumTitle, ArtistName: artistName,
+		IncludeExternal: includeExternal, Quality: "",
+	})
+	if err != nil {
+		return resolvers.AlbumSourcesResult{}, false, err
+	}
+	if writeCache {
+		sessions.PutCached(cacheKey, res)
+	}
+	return res, false, nil
 }
 
 func albumSourcesState(sources []AlbumSourceDTO) string {

@@ -156,6 +156,14 @@ signals:
     void playbackStateChanged(const QString& state);
     void bufferingChanged(bool buffering);
     void bufferProgressChanged(qreal fraction);
+    // UI Milestone 21: truthful buffered-range telemetry.
+    // `bufferedEndMs` is the absolute media-time end (ms) of the contiguous data the backend can
+    // consume without a network wait, or -1 when unknown/unavailable (Qt Multimedia always
+    // reports -1; a byte/percent estimate is never converted for this signal). Backends emit it
+    // only on material changes (>= 500 ms), on known<->unknown transitions, and after a
+    // seek/stop invalidated the previously reported value. This is NOT cache fill health and
+    // must never be derived from byte counters or transfer progress.
+    void bufferEndChanged(qint64 bufferedEndMs);
     void positionChanged(qint64 positionMs);
     void durationChanged(qint64 durationMs);
     void endOfMedia();

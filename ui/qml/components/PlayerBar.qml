@@ -61,7 +61,6 @@ Rectangle {
     }
     readonly property bool currentTrackLiked: currentTrackKey.length > 0 && likedKeys && likedKeys[currentTrackKey] === true
     readonly property int transferCount: hasCtrl ? audioController.activeDownloadsCount : 0
-    readonly property string bufferText: hasCtrl && audioController.isBuffering ? audioController.bufferStatusText : ""
     readonly property url coverUrl: {
         if (!hasTrack || !hasBridge) return ""
         var p = currentTrack.cover_path ? currentTrack.cover_path : ""
@@ -71,6 +70,53 @@ Rectangle {
         if (!hasCtrl || audioController.durationMs <= 0) return 0
         return Math.max(0, Math.min(1, audioController.positionMs / audioController.durationMs))
     }
+    // UI Milestone 21: truthful buffered-ahead range. bufferedEndMs is an absolute media time
+    // provided by the audio backend (mpv demuxer cache); -1 means the metric is unknown (e.g.
+    // Qt Multimedia) and no fill is ever drawn from a guessed value.
+    readonly property real bufferFraction: {
+        if (!hasCtrl || !hasTrack) return -1
+        var dur = audioController.durationMs
+        if (dur <= 0) return -1
+        var end = audioController.bufferedEndMs
+        if (end === undefined || end === null || end < 0) return -1
+        return Math.max(0, Math.min(1, end / dur))
+    }
+    readonly property real bufferAheadMs: {
+        if (!hasCtrl || !hasTrack || bufferFraction < 0) return -1
+        var dur = audioController.durationMs
+        if (dur <= 0) return -1
+        return Math.max(0, bufferFraction * dur - audioController.positionMs)
+    }
+    readonly property bool bufferVisible: {
+        if (!hasCtrl || !hasTrack) return false
+        if (!audioController.bufferState || audioController.bufferState !== "partial") return false
+        if (bufferFraction <= 0) return false
+        if (seekSlider.pressed) return false
+        return (bufferFraction - progressFraction) > 0.001 && bufferFraction < 0.999
+    }
+    readonly property string bufferText: {
+        if (!hasCtrl) return ""
+        if (audioController.isBuffering) return audioController.bufferStatusText
+        if (bufferVisible && bufferAheadMs >= 0 && bufferAheadMs < 10000) {
+            if (!hasBridge) return qsTr("Low buffer")
+            return qsTr("Low buffer • %1").arg(coreBridge.formatDurationMs(bufferAheadMs))
+        }
+        return ""
+    }
+    readonly property string seekAccessibleName: qsTr("Seek")
+    readonly property string seekAccessibleDescription: {
+        if (!hasCtrl) return ""
+        var dur = audioController.durationMs
+        var pos = audioController.positionMs
+        var posText = hasBridge ? coreBridge.formatDurationMs(pos) : String(pos)
+        var durText = hasBridge ? coreBridge.formatDurationMs(dur) : String(dur)
+        var desc = qsTr("Position %1 of %2").arg(posText, durText)
+        if (bufferFraction >= 0 && bufferAheadMs >= 0) {
+            var aheadText = hasBridge ? coreBridge.formatDurationMs(bufferAheadMs) : String(bufferAheadMs)
+            desc += qsTr(". Buffered ahead %1").arg(aheadText)
+        }
+        return desc
+    }
 
     color: compactLayout ? Theme.bgElevated : Theme.bgCanvas
     border.color: Theme.borderSubtle
@@ -79,6 +125,7 @@ Rectangle {
 
     // Compact Mini-Player thin progress bar along top edge
     Rectangle {
+        objectName: "miniSeekTrack"
         visible: playerBar.compactLayout
         anchors.top: parent.top
         anchors.left: parent.left
@@ -87,6 +134,17 @@ Rectangle {
         color: Theme.bgHover
 
         Rectangle {
+            objectName: "miniSeekBuffered"
+            visible: playerBar.bufferVisible
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            x: playerBar.progressFraction * parent.width
+            width: Math.max(0, (playerBar.bufferFraction - playerBar.progressFraction) * parent.width)
+            color: Theme.bufferFill
+        }
+
+        Rectangle {
+            objectName: "miniSeekPlayed"
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
@@ -405,6 +463,7 @@ Rectangle {
 
         // Center: Transport Controls + Scrubbable Seek Bar
         ColumnLayout {
+            objectName: "centerControls"
             Layout.fillWidth: true
             spacing: 4
 
@@ -596,10 +655,13 @@ Rectangle {
 
                 Slider {
                     id: seekSlider
+                    objectName: "seekSlider"
                     Layout.fillWidth: true
                     enabled: playerBar.hasTrack && playerBar.canControlTransport && (playerBar.hasCtrl ? audioController.durationMs > 0 : false)
                     from: 0
                     to: (playerBar.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
+                    Accessible.name: playerBar.seekAccessibleName
+                    Accessible.description: playerBar.seekAccessibleDescription
                     onPressedChanged: {
                         if (!pressed && playerBar.hasCtrl && enabled) {
                             if (playerBar.isPartyMode) playerBar.partySeekToMs(Math.round(value))
@@ -610,6 +672,46 @@ Rectangle {
                     Binding on value {
                         when: !seekSlider.pressed
                         value: playerBar.hasCtrl ? Math.min(audioController.positionMs, seekSlider.to) : 0
+                    }
+
+                    // UI Milestone 21: three layers (track / buffered ahead / played). Explicit
+                    // geometry is required so QQuickControl does not stretch the background to the
+                    // control height, and children bind to parent.width (never their own width).
+                    background: Rectangle {
+                        objectName: "seekTrack"
+                        x: seekSlider.leftPadding
+                        y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
+                        width: seekSlider.availableWidth
+                        height: 4
+                        radius: 2
+                        color: seekSlider.enabled ? Theme.bgHover : Theme.borderSubtle
+
+                        Rectangle {
+                            id: seekPlayed
+                            objectName: "seekPlayed"
+                            x: 0
+                            y: 0
+                            height: parent.height
+                            width: Math.max(0, Math.min(seekSlider.visualPosition * parent.width, parent.width))
+                            radius: 2
+                            color: seekSlider.enabled ? Theme.accent : Theme.textMuted
+                        }
+
+                        Rectangle {
+                            objectName: "seekBuffered"
+                            visible: playerBar.bufferVisible && seekSlider.enabled
+                            x: Math.min(parent.width, seekPlayed.width + 1)
+                            y: 0
+                            height: parent.height
+                            width: Math.max(0, Math.min(
+                                (seekSlider.visualPosition + (playerBar.bufferFraction - playerBar.progressFraction)) * parent.width,
+                                parent.width) - seekPlayed.width - 1)
+                            radius: 2
+                            color: Theme.bufferFill
+                            Accessible.ignored: true
+                        }
+
+                        Accessible.ignored: true
                     }
                 }
 
@@ -624,18 +726,6 @@ Rectangle {
                 }
             }
 
-            Label {
-                objectName: "bufferStatusLabel"
-                Layout.fillWidth: true
-                Layout.maximumWidth: 540
-                Layout.alignment: Qt.AlignHCenter
-                visible: playerBar.hasCtrl && audioController.isBuffering
-                text: playerBar.hasCtrl ? audioController.bufferStatusText : ""
-                color: Theme.statusWarning
-                font.pixelSize: 10
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-            }
         }
 
         // Right: Active Source/Codec Pill + VisibilityBadge + Sources/Lyrics/Queue Toggles + Volume
@@ -1016,5 +1106,46 @@ Rectangle {
             coreBridge.callAsyncParams("transfers.close", { transfer_id: transferId })
         }
         onManageAllRequested: playerBar.openDownloadsRequested()
+    }
+
+    // UI Milestone 21: buffering / low-buffer text is an overlay, not a layout item. A reserved
+    // row would not fit the 84 px desktop bar, and Layout children cannot be anchored. The chip is
+    // non-interactive so drag/keyboard input continues to reach the seek slider.
+    Rectangle {
+        id: bufferStatusOverlay
+        objectName: "bufferStatusOverlay"
+        visible: playerBar.bufferText.length > 0 && !playerBar.compactLayout && !seekSlider.pressed
+        z: 5
+        height: 16
+        width: Math.min(260, Math.max(72, playerBar.width - 16))
+        radius: Theme.radiusPill
+        color: Theme.bgElevated
+        border.width: 1
+        border.color: Theme.borderSubtle
+        Accessible.ignored: true
+
+        x: {
+            var origin = seekSlider.mapToItem(playerBar, 0, 0)
+            return Math.max(4, Math.min(playerBar.width - width - 4,
+                                        origin.x + seekSlider.width / 2 - width / 2))
+        }
+        y: {
+            var origin = seekSlider.mapToItem(playerBar, 0, 0)
+            return Math.max(0, origin.y + seekSlider.height / 2 - height / 2)
+        }
+
+        Label {
+            id: bufferStatusLabel
+            objectName: "bufferStatusLabel"
+            anchors.fill: parent
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            text: playerBar.bufferText
+            color: Theme.statusWarning
+            font.pixelSize: 10
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
     }
 }

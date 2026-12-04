@@ -192,7 +192,20 @@ void AudioController::bindBackendSignals() {
         emit bufferingChanged();
     });
 
+    // UI Milestone 21: truthful buffered-range telemetry. Only mpv emits this signal; Qt
+    // Multimedia deliberately stays unknown (no media-time range API).
+    connect(m_backend.get(), &AudioBackend::bufferEndChanged, this, [this](qint64 bufferedEndMs) {
+        setBufferedEndMs(bufferedEndMs);
+    });
+    // A backend switch invalidates any range reported by the previous backend.
+    resetBufferState();
+
     connect(m_backend.get(), &AudioBackend::positionChanged, this, [this](qint64 pos) {
+        // UI Milestone 21: a backward jump means the previously reported buffered range no
+        // longer applies to the new playhead; hide it until the backend reports again.
+        if (m_positionMs > 0 && pos + 1000 < m_positionMs) {
+            resetBufferState();
+        }
         if (m_positionMs != pos) {
             m_positionMs = pos;
             emit positionMsChanged();
@@ -207,6 +220,14 @@ void AudioController::bindBackendSignals() {
         if (m_playerDurationMs != dur) {
             m_playerDurationMs = dur;
             emit durationMsChanged();
+        }
+        // UI Milestone 21: E is clamped to the known duration and the derived state (partial vs
+        // full) may change once the duration arrives, so re-notify when a range is known.
+        if (m_bufferedEndMs >= 0) {
+            if (dur > 0 && m_bufferedEndMs > dur) {
+                m_bufferedEndMs = dur;
+            }
+            emit bufferChanged();
         }
     });
 
@@ -446,6 +467,8 @@ void AudioController::stop() {
     setResolving(false);
     setOpeningCandidate(false);
     setBuffering(false);
+    // UI Milestone 21: nothing is buffered once playback is stopped.
+    resetBufferState();
     // UI Milestone 18 (D3): stop clears the list highlight but retains the loaded track so the
     // player bar stays useful and Play can restore the highlight.
     setNowPlayingActive(false);
@@ -475,6 +498,9 @@ void AudioController::seekToMs(qint64 posMs) {
 void AudioController::seekToMsInternal(qint64 posMs) {
     cancelCrossfade();
     invalidatePreload();
+    // UI Milestone 21: any seek invalidates the previous range; the backend re-acquires it after
+    // the seek (mpv: PLAYBACK_RESTART re-read + 250 ms fallback).
+    resetBufferState();
     const qint64 dur = durationMs();
     qint64 clamped = std::max<qint64>(0, posMs);
     if (dur > 0) {
@@ -1294,6 +1320,9 @@ void AudioController::seekToLyric(int index) {
 }
 
 void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
+    // UI Milestone 21: a new stream candidate invalidates the buffered range reported for the
+    // previous one; the backend starts unknown until it reports its own range.
+    resetBufferState();
     const QString urlStr = candidate.value(QStringLiteral("stream_url")).toString().trimmed();
     m_currentStreamUrl = QUrl(urlStr);
     m_streamGroupId = candidate.value(QStringLiteral("group_id")).toString();
@@ -1303,6 +1332,7 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
         m_streamInfoHash = m_streamInfoHashV2;
     }
     m_streamPiecesRoot = candidate.value(QStringLiteral("pieces_root")).toString();
+    m_streamReleaseTitle = candidate.value(QStringLiteral("release_title")).toString();
     m_streamFileIndex = candidate.value(QStringLiteral("file_index"), -1).toInt();
     m_matchedTransferId.clear();
     m_transferBufferPercent = -1;
@@ -1332,11 +1362,49 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
 void AudioController::recordCurrentPlayHistory() {
     emit recordPlayRequested(m_currentTrack, m_streamGroupId, m_streamVisibility);
     if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
-        QVariantMap histReq = m_currentTrack;
-        histReq.insert(QStringLiteral("source_group_id"), m_streamGroupId);
-        histReq.insert(QStringLiteral("swarm_visibility"), m_streamVisibility);
-        m_coreBridge->callAsyncParams(QStringLiteral("library.history.record"), histReq);
+        m_coreBridge->callAsyncParams(QStringLiteral("library.history.record"), buildHistoryRecordPayload());
     }
+}
+
+QVariantMap AudioController::buildHistoryRecordPayload() const {
+    QVariantMap payload = m_currentTrack;
+    // UI Milestone 21 (D4): the history payload never transports URLs, magnets, tracker lists,
+    // tokens, or filesystem paths. Strip defensively even if a caller smuggled one into the
+    // track map; only hashes/release identity/tier/visibility leave the client.
+    static const QStringList kSensitiveKeys = {
+        QStringLiteral("stream_url"),
+        QStringLiteral("magnet_uri"),
+        QStringLiteral("magnet"),
+        QStringLiteral("download_url"),
+        QStringLiteral("torrent_url"),
+        QStringLiteral("trackers"),
+        QStringLiteral("tracker_urls"),
+        QStringLiteral("tokens"),
+        QStringLiteral("stream_token"),
+        QStringLiteral("access_token"),
+    };
+    for (const QString& key : kSensitiveKeys) {
+        payload.remove(key);
+    }
+
+    payload.insert(QStringLiteral("source_group_id"), m_streamGroupId);
+    payload.insert(QStringLiteral("swarm_visibility"), m_streamVisibility);
+
+    const bool hasIdentity = !m_streamInfoHash.isEmpty() || !m_streamInfoHashV2.isEmpty() ||
+                             !m_streamPiecesRoot.isEmpty() || !m_streamGroupId.isEmpty() ||
+                             !m_streamVisibility.isEmpty() || !m_streamReleaseTitle.isEmpty();
+    if (hasIdentity) {
+        QVariantMap source;
+        source.insert(QStringLiteral("info_hash"), m_streamInfoHash);
+        source.insert(QStringLiteral("info_hash_v2"), m_streamInfoHashV2);
+        source.insert(QStringLiteral("pieces_root"), m_streamPiecesRoot);
+        source.insert(QStringLiteral("group_id"), m_streamGroupId);
+        source.insert(QStringLiteral("visibility"), m_streamVisibility);
+        source.insert(QStringLiteral("tier"), m_streamTier);
+        source.insert(QStringLiteral("release_title"), m_streamReleaseTitle);
+        payload.insert(QStringLiteral("source"), source);
+    }
+    return payload;
 }
 
 void AudioController::applyResolvedStream(const QVariantMap& candidate) {
@@ -1560,6 +1628,11 @@ void AudioController::applyPreloadedStream(quint64 token, const QVariantMap& can
 
 void AudioController::setSimulatedPositionMs(qint64 posMs) {
     const qint64 clamped = std::max<qint64>(0, posMs);
+    // UI Milestone 21: mirror the backend position lambda so the test hook also models the
+    // backward-jump reset (a stale buffered range must not survive a jump behind the playhead).
+    if (m_positionMs > 0 && clamped + 1000 < m_positionMs) {
+        resetBufferState();
+    }
     if (m_positionMs != clamped) {
         m_positionMs = clamped;
         emit positionMsChanged();
@@ -1575,6 +1648,14 @@ void AudioController::setSimulatedDurationMs(qint64 durMs) {
     if (m_playerDurationMs != clamped) {
         m_playerDurationMs = clamped;
         emit durationMsChanged();
+    }
+    // UI Milestone 21: keep the reported end inside the known duration and re-notify the derived
+    // state once a range is known.
+    if (m_bufferedEndMs >= 0) {
+        if (clamped > 0 && m_bufferedEndMs > clamped) {
+            m_bufferedEndMs = clamped;
+        }
+        emit bufferChanged();
     }
 }
 
@@ -1614,6 +1695,9 @@ void AudioController::activateTrack(const QVariantMap& track) {
     if (m_backend) {
         m_backend->stop();
     }
+    // UI Milestone 21: a track change starts with no known buffered range and no inherited
+    // release title from the previous track.
+    resetBufferState();
     m_playerDurationMs = 0;
     m_positionMs = 0;
     m_currentTrack = cleanTrack;
@@ -1624,6 +1708,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamInfoHash.clear();
     m_streamInfoHashV2.clear();
     m_streamPiecesRoot.clear();
+    m_streamReleaseTitle.clear();
     m_streamFileIndex = -1;
     m_transferBufferPercent = -1;
     m_transferBufferText.clear();
@@ -2572,6 +2657,48 @@ void AudioController::setBuffering(bool buffering) {
     emit bufferingChanged();
 }
 
+void AudioController::setBufferedEndMs(qint64 bufferedEndMs) {
+    qint64 clamped = (bufferedEndMs < 0) ? -1 : std::max<qint64>(0, bufferedEndMs);
+    const qint64 dur = durationMs();
+    if (clamped >= 0 && dur > 0) {
+        clamped = std::min(clamped, dur);
+    }
+    if (m_bufferedEndMs == clamped) {
+        return;
+    }
+    m_bufferedEndMs = clamped;
+    emit bufferChanged();
+}
+
+void AudioController::resetBufferState() {
+    if (m_bufferedEndMs == -1) {
+        return;
+    }
+    m_bufferedEndMs = -1;
+    emit bufferChanged();
+}
+
+QString AudioController::bufferState() const {
+    // UI Milestone 21 plan §3.2 / Appendix D: local files are always fully available; otherwise
+    // only a known absolute end can produce a fill. Transfer percentages never participate.
+    const QString scheme = m_currentStreamUrl.scheme().toLower();
+    if (scheme == QStringLiteral("file") || m_currentStreamUrl.isLocalFile()) {
+        return QStringLiteral("local");
+    }
+    const qint64 endMs = m_bufferedEndMs;
+    const qint64 dur = durationMs();
+    if (endMs < 0 || dur <= 0) {
+        return QStringLiteral("unknown");
+    }
+    if (endMs >= dur - 500) {
+        return QStringLiteral("full");
+    }
+    if (endMs > m_positionMs) {
+        return QStringLiteral("partial");
+    }
+    return QStringLiteral("unknown");
+}
+
 bool AudioController::isBuffering() const {
     const QString scheme = m_currentStreamUrl.scheme().toLower();
     if (scheme == QStringLiteral("file") || m_currentStreamUrl.isLocalFile()) {
@@ -2587,6 +2714,8 @@ bool AudioController::isBuffering() const {
     return m_buffering;
 }
 
+// UI Milestone 21: cache health percentage only. This is NOT a timeline fraction and must never
+// drive the seek bar; the truthful fill comes from bufferedEndMs/bufferState.
 int AudioController::bufferPercent() const {
     const QString scheme = m_currentStreamUrl.scheme().toLower();
     if (scheme == QStringLiteral("file") || m_currentStreamUrl.isLocalFile()) {
@@ -2646,6 +2775,9 @@ bool AudioController::isCurrentTrack(const QString& trackKey, const QString& rec
 }
 
 void AudioController::applyTransferTelemetry(const QVariantMap& snapshot) {
+    // UI Milestone 21: transfer telemetry drives the health percentage/text only. It must never
+    // set bufferedEndMs or create a partial/full timeline state (a 100 % ready transfer row is
+    // not media-time data).
     const QString previousSpeed = m_downloadSpeedText;
     const QString previousBuffer = m_transferBufferText;
     const int previousPercent = m_transferBufferPercent;

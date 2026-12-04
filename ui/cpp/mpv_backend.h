@@ -3,10 +3,18 @@
 #ifdef PEERPOLIS_HAS_MPV
 
 #include "audio_backend.h"
+#include "buffer_math.h"
 
 #include <mpv/client.h>
 
+#include <QVector>
+
 #include <atomic>
+
+// UI Milestone 21: converts a libmpv `demuxer-cache-state` node into absolute media-time ranges
+// (ms) and reports the `eof-cached` flag as 0/1. Declared here (inside the libmpv build guard)
+// so the C++ tests can cover the conversion without a live mpv instance.
+QVector<peerpolis::audio::BufferedRange> bufferRangesFromCacheNode(const mpv_node& node, qint64* eofCached);
 
 class MpvBackend : public AudioBackend {
     Q_OBJECT
@@ -45,6 +53,8 @@ private:
 
     void drainEvents();
     void handlePropertyChange(const mpv_event_property* prop);
+    void refreshBufferState();
+    void emitBufferEndForCacheState(const QVector<peerpolis::audio::BufferedRange>& ranges, bool eofCached);
     void updatePlaybackState();
     void applyEffectiveVolume();
     void applyFilterGraph();
@@ -61,6 +71,8 @@ private:
     bool m_buffering{false};
     qint64 m_lastPositionMs{-1};
     qint64 m_lastDurationMs{-1};
+    // UI Milestone 21: emission/throttle bookkeeping for the truthful buffered-range signal.
+    peerpolis::audio::BufferRangeTracker m_bufferTracker;
 
     qreal m_userVolume{0.8};
     double m_crossfadeSec{0.0};

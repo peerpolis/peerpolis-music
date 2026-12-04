@@ -25,6 +25,11 @@ class AudioController : public QObject {
     Q_PROPERTY(bool playing READ playing NOTIFY playbackStateChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY bufferingChanged)
     Q_PROPERTY(bool isBuffering READ isBuffering NOTIFY bufferingChanged)
+    // UI Milestone 21: truthful buffered-range telemetry (absolute media-time end, -1 unknown).
+    Q_PROPERTY(qint64 bufferedEndMs READ bufferedEndMs NOTIFY bufferChanged)
+    Q_PROPERTY(QString bufferState READ bufferState NOTIFY bufferChanged)
+    // Health percentage of the current stream cache, NOT a timeline fraction: UI Milestone 21
+    // must never map bufferPercent to the seek bar (use bufferedEndMs/bufferState instead).
     Q_PROPERTY(int bufferPercent READ bufferPercent NOTIFY bufferingChanged)
     Q_PROPERTY(QString bufferStatusText READ bufferStatusText NOTIFY transferTelemetryChanged)
     Q_PROPERTY(QString downloadSpeedText READ downloadSpeedText NOTIFY transferTelemetryChanged)
@@ -146,6 +151,11 @@ public:
     bool isBuffering() const;
     int bufferPercent() const;
     QString bufferStatusText() const;
+    qint64 bufferedEndMs() const { return m_bufferedEndMs; }
+    QString bufferState() const;
+    // UI Milestone 21: additive history payload carrying the privacy-safe source identity hint
+    // (used by recordCurrentPlayHistory and the C++ tests).
+    QVariantMap buildHistoryRecordPayload() const;
     QString downloadSpeedText() const { return m_downloadSpeedText; }
     int activeDownloadsCount() const { return m_activeDownloadsCount; }
     QString currentTrackKey() const;
@@ -328,6 +338,9 @@ public:
 signals:
     void playbackStateChanged();
     void bufferingChanged();
+    // UI Milestone 21: emitted when bufferedEndMs/bufferState change materially, when the
+    // duration makes the derived state change, or when the backend acknowledges a reset/seek.
+    void bufferChanged();
     void resolvingChanged();
     void errorStringChanged();
     void positionMsChanged();
@@ -438,6 +451,8 @@ private:
     void setErrorString(const QString& err);
     void setResolving(bool resolving);
     void setBuffering(bool buffering);
+    void setBufferedEndMs(qint64 bufferedEndMs);
+    void resetBufferState();
     void setOpeningCandidate(bool opening);
     // UI Milestone 18: single owner of the currentTrackChanged/revision emission and of the
     // nowPlayingActive activity flag.
@@ -458,6 +473,8 @@ private:
 
     QString m_playbackState{QStringLiteral("stopped")};
     bool m_buffering{false};
+    // UI Milestone 21: absolute buffered end in media time; -1 = unknown/no fill.
+    qint64 m_bufferedEndMs{-1};
     bool m_resolving{false};
     bool m_openingCandidate{false};
     QString m_errorString;
@@ -523,6 +540,7 @@ private:
     QString m_streamInfoHash;
     QString m_streamInfoHashV2;
     QString m_streamPiecesRoot;
+    QString m_streamReleaseTitle;
     int m_streamFileIndex{-1};
     QString m_streamVisibility;
     QString m_streamGroupName;

@@ -1,7 +1,11 @@
 #include "audio_backend.h"
 #include "audio_controller.h"
+#include "buffer_math.h"
 #include "core_bridge.h"
 #include "test_audio_backend.h"
+#ifdef PEERPOLIS_HAS_MPV
+#include "mpv_backend.h"
+#endif
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -101,6 +105,15 @@ private slots:
     void m18StrictIdentityPrecedence();
     void m18StopPauseActivity();
     void m18PartyRepeatTransitions();
+    // UI Milestone 21: truthful buffered-range telemetry and source-history payload.
+    void m21BufferRangeMath();
+    void m21BufferRangeTracker();
+    void m21ControllerBufferStateMachineAndReset();
+    void m21TransferTelemetryNeverOverstates();
+    void m21HistoryPayloadIdentityAndPrivacy();
+#ifdef PEERPOLIS_HAS_MPV
+    void m21MpvCacheNodeParsing();
+#endif
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -1349,6 +1362,393 @@ void TestAudioController::m18PartyRepeatTransitions()
     QVERIFY(repeat.isCurrentTrack(QString(), QStringLiteral("rep-1"), QStringLiteral("Artist R"), QStringLiteral("Rep One")));
     QVERIFY(!repeat.isCurrentTrack(QString(), QStringLiteral("rep-2"), QStringLiteral("Artist R"), QStringLiteral("Rep Two")));
 }
+
+// UI Milestone 21, T1 (plan §6.1): buffer math is unsorted/overlap aware, tolerant at range
+// boundaries and clamped to the known duration. No range containing the playhead => -1.
+void TestAudioController::m21BufferRangeMath()
+{
+    using peerpolis::audio::BufferedRange;
+    using peerpolis::audio::bufferedEndForPositionMs;
+
+    // Deliberately unsorted and overlapping: [0,60s], [40s,90s], [150s,200s].
+    const QVector<BufferedRange> ranges{
+        {40000, 90000},
+        {0, 60000},
+        {150000, 200000},
+    };
+
+    QCOMPARE(bufferedEndForPositionMs(30000, 120000, ranges), 60000LL);
+    QCOMPARE(bufferedEndForPositionMs(50000, 120000, ranges), 90000LL); // overlap => max end
+    QCOMPARE(bufferedEndForPositionMs(100000, 120000, ranges), -1LL);  // gap between ranges
+    QCOMPARE(bufferedEndForPositionMs(300000, 120000, ranges), -1LL);  // past all ranges
+
+    // ±50 ms boundary tolerance (avoids fill flicker at a range edge).
+    QCOMPARE(bufferedEndForPositionMs(90040, 120000, ranges), 90000LL);
+    QCOMPARE(bufferedEndForPositionMs(149980, 300000, ranges), 200000LL);
+    QCOMPARE(bufferedEndForPositionMs(149940, 300000, ranges), -1LL);
+
+    // Clamp to the known duration; no duration => raw range end.
+    QCOMPARE(bufferedEndForPositionMs(160000, 180000, ranges), 180000LL);
+    QCOMPARE(bufferedEndForPositionMs(160000, 0, ranges), 200000LL);
+
+    // No range at all => unknown.
+    QCOMPARE(bufferedEndForPositionMs(0, 120000, {}), -1LL);
+}
+
+// UI Milestone 21, T5 (plan §6.1): pure tracker emission rules, seek dirty re-acquisition and
+// explicit stop clearing are testable without libmpv.
+void TestAudioController::m21BufferRangeTracker()
+{
+    using peerpolis::audio::BufferedRange;
+    using peerpolis::audio::BufferRangeTracker;
+
+    BufferRangeTracker tracker;
+    const QVector<BufferedRange> ranges{{0, 60000}};
+
+    const auto first = tracker.onCacheState(ranges, false, 10000, 120000);
+    QVERIFY(first.has_value());
+    QCOMPARE(*first, 60000LL);
+
+    // Sub-threshold growth is throttled; >= 500 ms is material.
+    QVERIFY(!tracker.onCacheState(QVector<BufferedRange>{{0, 60499}}, false, 10000, 120000).has_value());
+    const auto grown = tracker.onCacheState(QVector<BufferedRange>{{0, 60500}}, false, 10000, 120000);
+    QVERIFY(grown.has_value());
+    QCOMPARE(*grown, 60500LL);
+    QVERIFY(!tracker.onCacheState(QVector<BufferedRange>{{0, 60500}}, false, 10000, 120000).has_value());
+
+    // A material shrink is emitted too.
+    const auto shrunk = tracker.onCacheState(QVector<BufferedRange>{{0, 55000}}, false, 10000, 120000);
+    QVERIFY(shrunk.has_value());
+    QCOMPARE(*shrunk, 55000LL);
+
+    // Known -> unknown transition; repeated unknown stays quiet.
+    const auto unknown = tracker.onCacheState({}, false, 10000, 120000);
+    QVERIFY(unknown.has_value());
+    QCOMPARE(*unknown, -1LL);
+    QVERIFY(!tracker.onCacheState({}, false, 10000, 120000).has_value());
+
+    // Seek inside cached data: the same end must be re-emitted because the UI reset the fill.
+    BufferRangeTracker seekTracker;
+    QVERIFY(seekTracker.onCacheState(ranges, false, 10000, 120000).has_value());
+    QVERIFY(!seekTracker.onCacheState(ranges, false, 12000, 120000).has_value());
+    seekTracker.setMedia(20000, 120000);
+    seekTracker.onSeek(20000);
+    QVERIFY(seekTracker.isDirty());
+    const auto reacquired = seekTracker.onCacheState(ranges, false, 20000, 120000);
+    QVERIFY(reacquired.has_value());
+    QCOMPARE(*reacquired, 60000LL);
+    QVERIFY(!seekTracker.isDirty());
+    QVERIFY(!seekTracker.onCacheState(ranges, false, 20000, 120000).has_value());
+
+    // Stop returns the explicit unknown; a stale post-stop read must not resurrect a fill.
+    const auto stopped = seekTracker.onStop();
+    QVERIFY(stopped.has_value());
+    QCOMPARE(*stopped, -1LL);
+    QVERIFY(!seekTracker.onCacheState(ranges, false, 20000, 120000).has_value());
+    // New media: unknown -> known transition re-emits.
+    seekTracker.setMedia(0, 120000);
+    const auto resumed = seekTracker.onCacheState(ranges, false, 5000, 120000);
+    QVERIFY(resumed.has_value());
+    QCOMPARE(*resumed, 60000LL);
+}
+
+// UI Milestone 21, T2 (plan §6.1): derived state machine (local/unknown/partial/full), resets on
+// track change and seek, re-acquisition after a seek inside cached data, and the shared
+// party-sync seek helper.
+void TestAudioController::m21ControllerBufferStateMachineAndReset()
+{
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    QSignalSpy bufferSpy(&ctrl, &AudioController::bufferChanged);
+
+    ctrl.playTrack(makeTrack(QStringLiteral("buf-t1"), QStringLiteral("Buffered One"), QStringLiteral("Artist B"), 120000));
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+
+    // Local files are always fully available => "local", never a fill.
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("buf-local"), QStringLiteral("file:///tmp/m21/track.flac")));
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("local"));
+    mock->emitBufferEndForTest(60000);
+    QCOMPARE(ctrl.bufferedEndMs(), 60000LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("local"));
+
+    // Remote (loopback) stream: unknown until the backend reports a range.
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("buf-remote"), QStringLiteral("http://127.0.0.1:17420/stream/grp/abc")));
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+
+    ctrl.seekToMs(30000);
+    mock->emitBufferEndForTest(60000);
+    QCOMPARE(ctrl.bufferedEndMs(), 60000LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("partial"));
+
+    // E >= D - 500 => full (hidden by the UI, never a complete bar).
+    mock->emitBufferEndForTest(119500);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("full"));
+
+    // E <= P => unknown, no fill behind the playhead.
+    mock->emitBufferEndForTest(30000);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+
+    // End beyond the duration is clamped to the duration.
+    mock->emitBufferEndForTest(999000);
+    QCOMPARE(ctrl.bufferedEndMs(), 120000LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("full"));
+
+    // A seek resets the range; a backend re-emit after the seek restores partial.
+    ctrl.seekToMs(45000);
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+    mock->emitBufferEndForTest(60000);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("partial"));
+
+    // Backward position jump > 1 s resets until the backend reports again.
+    ctrl.setSimulatedPositionMs(60000);
+    mock->emitBufferEndForTest(90000);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("partial"));
+    ctrl.setSimulatedPositionMs(30000);
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+    mock->emitBufferEndForTest(90000);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("partial"));
+
+    // Party-sync seeks share the same reset helper (seekToMsInternal path).
+    ctrl.setPartyMode(true, false);
+    ctrl.setSimulatedPositionMs(30000);
+    QVERIFY(ctrl.syncToPartyState(true, 50000, 400));
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+    ctrl.clearPartyMode();
+
+    // A track change resets the range too.
+    mock->emitBufferEndForTest(60000);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("partial"));
+    ctrl.playTrack(makeTrack(QStringLiteral("buf-t2"), QStringLiteral("Buffered Two"), QStringLiteral("Artist B"), 120000));
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+
+    QVERIFY(bufferSpy.count() > 0);
+    QVERIFY2(ctrl.bufferState() != QStringLiteral("partial"), "no stale buffered range after a track change");
+}
+
+// UI Milestone 21, T3 (plan §6.1): matched transfer `progress_percent` 90/100 is health text only
+// and must never create a partial/full timeline state.
+void TestAudioController::m21TransferTelemetryNeverOverstates()
+{
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    ctrl.playTrack(makeTrack(QStringLiteral("xfer-t1"), QStringLiteral("Transfer One"), QStringLiteral("Artist T"), 120000));
+    QVariantMap candidate = makeCandidate(QStringLiteral("xfer-c1"), QStringLiteral("http://127.0.0.1:17420/stream/grp/xfer"));
+    const QString infoHash = QString(40, QLatin1Char('a'));
+    const QString piecesRoot = QString(64, QLatin1Char('b'));
+    candidate.insert(QStringLiteral("info_hash"), infoHash);
+    candidate.insert(QStringLiteral("pieces_root"), piecesRoot);
+    candidate.insert(QStringLiteral("file_index"), 0);
+    ctrl.applyResolvedStream(candidate);
+
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+
+    QVariantMap row;
+    row.insert(QStringLiteral("kind"), QStringLiteral("stream"));
+    row.insert(QStringLiteral("origin"), QStringLiteral("stream"));
+    row.insert(QStringLiteral("transfer_id"), QStringLiteral("xfer-1"));
+    row.insert(QStringLiteral("pieces_root"), piecesRoot);
+    row.insert(QStringLiteral("info_hash"), infoHash);
+    row.insert(QStringLiteral("file_index"), 0);
+    row.insert(QStringLiteral("progress_percent"), 90);
+    row.insert(QStringLiteral("buffer_detail_text"), QStringLiteral("Buffering 90%"));
+    row.insert(QStringLiteral("speed_text"), QStringLiteral("2.4 MiB/s"));
+
+    QVariantMap snapshot;
+    snapshot.insert(QStringLiteral("active_downloads_count"), 1);
+    snapshot.insert(QStringLiteral("rows"), QVariantList{row});
+    ctrl.applyTransferTelemetry(snapshot);
+    QCOMPARE(ctrl.bufferPercent(), 90);
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QCOMPARE(ctrl.bufferState(), QStringLiteral("unknown"));
+
+    row.insert(QStringLiteral("progress_percent"), 100);
+    row.insert(QStringLiteral("buffer_detail_text"), QStringLiteral("Buffering 100%"));
+    snapshot.insert(QStringLiteral("rows"), QVariantList{row});
+    ctrl.applyTransferTelemetry(snapshot);
+    QCOMPARE(ctrl.bufferPercent(), 100);
+    QCOMPARE(ctrl.bufferedEndMs(), -1LL);
+    QVERIFY(ctrl.bufferState() != QStringLiteral("partial"));
+    QVERIFY(ctrl.bufferState() != QStringLiteral("full"));
+    Q_UNUSED(mock);
+}
+
+// UI Milestone 21, T4 (plan §6.1): the history payload carries the privacy-safe source identity
+// (v1/v2 hash, pieces root, group, tier, visibility, release) and never URLs/magnets/trackers.
+void TestAudioController::m21HistoryPayloadIdentityAndPrivacy()
+{
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    AudioController ctrl(std::move(mockOwner));
+
+    ctrl.playTrack(makeTrack(QStringLiteral("hist-t1"), QStringLiteral("History One"), QStringLiteral("Artist H"), 120000));
+    QVariantMap candidate = makeCandidate(QStringLiteral("hist-c1"), QStringLiteral("http://127.0.0.1:17420/stream/ext/hist"));
+    const QString infoHash = QString(40, QLatin1Char('a'));
+    const QString infoHashV2 = QString(64, QLatin1Char('b'));
+    const QString piecesRoot = QString(64, QLatin1Char('c'));
+    candidate.insert(QStringLiteral("info_hash"), infoHash);
+    candidate.insert(QStringLiteral("info_hash_v2_hex"), infoHashV2);
+    candidate.insert(QStringLiteral("pieces_root"), piecesRoot);
+    candidate.insert(QStringLiteral("group_id"), QStringLiteral("grp-42"));
+    candidate.insert(QStringLiteral("visibility"), QStringLiteral("PUBLIC"));
+    candidate.insert(QStringLiteral("tier"), 4);
+    candidate.insert(QStringLiteral("release_title"), QStringLiteral("Album (2024)"));
+    ctrl.applyResolvedStream(candidate);
+
+    const QVariantMap payload = ctrl.buildHistoryRecordPayload();
+    QCOMPARE(payload.value(QStringLiteral("source_group_id")).toString(), QStringLiteral("grp-42"));
+    QCOMPARE(payload.value(QStringLiteral("swarm_visibility")).toString(), QStringLiteral("PUBLIC"));
+    const QVariantMap source = payload.value(QStringLiteral("source")).toMap();
+    QCOMPARE(source.value(QStringLiteral("info_hash")).toString(), infoHash);
+    QCOMPARE(source.value(QStringLiteral("info_hash_v2")).toString(), infoHashV2);
+    QCOMPARE(source.value(QStringLiteral("pieces_root")).toString(), piecesRoot);
+    QCOMPARE(source.value(QStringLiteral("group_id")).toString(), QStringLiteral("grp-42"));
+    QCOMPARE(source.value(QStringLiteral("visibility")).toString(), QStringLiteral("PUBLIC"));
+    QCOMPARE(source.value(QStringLiteral("tier")).toInt(), 4);
+    QCOMPARE(source.value(QStringLiteral("release_title")).toString(), QStringLiteral("Album (2024)"));
+
+    const QString payloadJson =
+        QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(payload)).toJson(QJsonDocument::Compact));
+    QVERIFY(!payloadJson.contains(QStringLiteral("stream_url")));
+    QVERIFY(!payloadJson.contains(QStringLiteral("magnet_uri")));
+    QVERIFY(!payloadJson.contains(QStringLiteral("download_url")));
+    QVERIFY(!payloadJson.contains(QStringLiteral("trackers")));
+    QVERIFY(!payloadJson.contains(QStringLiteral("tokens")));
+    QVERIFY(!payloadJson.contains(QStringLiteral("127.0.0.1")));
+
+    // The release title never leaks into the next track's history payload.
+    ctrl.playTrack(makeTrack(QStringLiteral("hist-t2"), QStringLiteral("History Two"), QStringLiteral("Artist H"), 120000));
+    const QVariantMap nextPayload = ctrl.buildHistoryRecordPayload();
+    QVERIFY(nextPayload.value(QStringLiteral("source")).toMap().value(QStringLiteral("release_title")).toString().isEmpty());
+
+    // Defensive privacy: even if a track row smuggled URL/magnet/tracker fields, they are stripped.
+    QVariantMap leakyTrack = makeTrack(QStringLiteral("hist-t3"), QStringLiteral("History Three"), QStringLiteral("Artist H"), 120000);
+    leakyTrack.insert(QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/leak"));
+    leakyTrack.insert(QStringLiteral("magnet_uri"), QStringLiteral("magnet:?xt=urn:btih:deadbeef"));
+    leakyTrack.insert(QStringLiteral("trackers"), QStringList{QStringLiteral("udp://tracker.example:80")});
+    leakyTrack.insert(QStringLiteral("tokens"), QVariantMap{{QStringLiteral("access"), QStringLiteral("secret")}});
+    ctrl.playTrack(leakyTrack);
+    const QString leakyJson = QString::fromUtf8(
+        QJsonDocument(QJsonObject::fromVariantMap(ctrl.buildHistoryRecordPayload())).toJson(QJsonDocument::Compact));
+    QVERIFY(!leakyJson.contains(QStringLiteral("stream_url")));
+    QVERIFY(!leakyJson.contains(QStringLiteral("magnet_uri")));
+    QVERIFY(!leakyJson.contains(QStringLiteral("trackers")));
+    QVERIFY(!leakyJson.contains(QStringLiteral("tokens")));
+    QVERIFY(!leakyJson.contains(QStringLiteral("127.0.0.1")));
+    QVERIFY(!leakyJson.contains(QStringLiteral("tracker.example")));
+    QVERIFY(!leakyJson.contains(QStringLiteral("secret")));
+}
+
+#ifdef PEERPOLIS_HAS_MPV
+// UI Milestone 21, T6 (plan §6.1): fabricate a `demuxer-cache-state` mpv_node and verify the
+// conversion (unsorted/overlapping ranges, eof-cached) and the resulting emission, without libmpv
+// playback.
+void TestAudioController::m21MpvCacheNodeParsing()
+{
+    using peerpolis::audio::BufferedRange;
+    using peerpolis::audio::BufferRangeTracker;
+
+    const auto makeDouble = [](double value) {
+        mpv_node node{};
+        node.format = MPV_FORMAT_DOUBLE;
+        node.u.double_ = value;
+        return node;
+    };
+    const auto makeFlag = [](int value) {
+        mpv_node node{};
+        node.format = MPV_FORMAT_FLAG;
+        node.u.flag = value;
+        return node;
+    };
+
+    char keyStart[] = "start";
+    char keyEnd[] = "end";
+    char* rangeKeys[] = {keyStart, keyEnd};
+
+    mpv_node firstRangeValues[2] = {makeDouble(0.0), makeDouble(60.0)};
+    mpv_node_list firstRangeList{2, firstRangeValues, rangeKeys};
+    mpv_node firstRange{};
+    firstRange.format = MPV_FORMAT_NODE_MAP;
+    firstRange.u.list = &firstRangeList;
+
+    mpv_node secondRangeValues[2] = {makeDouble(40.0), makeDouble(90.0)};
+    mpv_node_list secondRangeList{2, secondRangeValues, rangeKeys};
+    mpv_node secondRange{};
+    secondRange.format = MPV_FORMAT_NODE_MAP;
+    secondRange.u.list = &secondRangeList;
+
+    // Deliberately unsorted node order.
+    mpv_node rangeEntries[2] = {secondRange, firstRange};
+    mpv_node_list rangesList{2, rangeEntries, nullptr};
+    mpv_node rangesNode{};
+    rangesNode.format = MPV_FORMAT_NODE_ARRAY;
+    rangesNode.u.list = &rangesList;
+
+    char keyEof[] = "eof-cached";
+    char keyRanges[] = "seekable-ranges";
+    char* cacheKeys[] = {keyEof, keyRanges};
+    mpv_node cacheValues[2] = {makeFlag(0), rangesNode};
+    mpv_node_list cacheList{2, cacheValues, cacheKeys};
+    mpv_node cacheNode{};
+    cacheNode.format = MPV_FORMAT_NODE_MAP;
+    cacheNode.u.list = &cacheList;
+
+    qint64 eofCached = -1;
+    const QVector<BufferedRange> ranges = bufferRangesFromCacheNode(cacheNode, &eofCached);
+    QCOMPARE(ranges.size(), 2);
+    QCOMPARE(eofCached, 0LL);
+    QCOMPARE(ranges.at(0).startMs, 40000LL);
+    QCOMPARE(ranges.at(0).endMs, 90000LL);
+    QCOMPARE(ranges.at(1).startMs, 0LL);
+    QCOMPARE(ranges.at(1).endMs, 60000LL);
+    QCOMPARE(peerpolis::audio::bufferedEndForPositionMs(50000, 120000, ranges), 90000LL);
+    QCOMPARE(peerpolis::audio::bufferedEndForPositionMs(100000, 120000, ranges), -1LL);
+
+    // eof-cached => the tracker reports the whole duration.
+    cacheValues[0] = makeFlag(1);
+    qint64 eofCachedFull = 0;
+    const QVector<BufferedRange> fullRanges = bufferRangesFromCacheNode(cacheNode, &eofCachedFull);
+    QCOMPARE(eofCachedFull, 1LL);
+    BufferRangeTracker tracker;
+    const auto fullEnd = tracker.onCacheState(fullRanges, eofCachedFull != 0, 150000, 120000);
+    QVERIFY(fullEnd.has_value());
+    QCOMPARE(*fullEnd, 120000LL);
+
+    // Missing/invalid node => no ranges, unknown, no crash.
+    const mpv_node emptyNode{};
+    qint64 emptyEof = 5;
+    QVERIFY(bufferRangesFromCacheNode(emptyNode, &emptyEof).isEmpty());
+    QCOMPARE(emptyEof, 0LL);
+    QVERIFY(bufferRangesFromCacheNode(emptyNode, nullptr).isEmpty());
+
+    // A malformed range (end before start) is ignored instead of overstating data.
+    mpv_node malformedValues[2] = {makeDouble(90.0), makeDouble(10.0)};
+    mpv_node_list malformedList{2, malformedValues, rangeKeys};
+    mpv_node malformedRange{};
+    malformedRange.format = MPV_FORMAT_NODE_MAP;
+    malformedRange.u.list = &malformedList;
+    mpv_node malformedEntries[1] = {malformedRange};
+    mpv_node_list malformedRangesList{1, malformedEntries, nullptr};
+    mpv_node malformedRangesNode{};
+    malformedRangesNode.format = MPV_FORMAT_NODE_ARRAY;
+    malformedRangesNode.u.list = &malformedRangesList;
+    mpv_node malformedCacheValues[2] = {makeFlag(0), malformedRangesNode};
+    mpv_node_list malformedCacheList{2, malformedCacheValues, cacheKeys};
+    mpv_node malformedCache{};
+    malformedCache.format = MPV_FORMAT_NODE_MAP;
+    malformedCache.u.list = &malformedCacheList;
+    qint64 malformedEof = 0;
+    QVERIFY(bufferRangesFromCacheNode(malformedCache, &malformedEof).isEmpty());
+}
+#endif
 
 QTEST_MAIN(TestAudioController)
 #include "test_audio_controller.moc"
