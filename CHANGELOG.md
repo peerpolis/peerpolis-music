@@ -6,6 +6,42 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
+### Milestone
+
+UI Milestone 20 — Album Source Selection, End-to-End Download Cancellation &
+Unified Downloads Manager
+([SPEC.md §8 UI M20](SPEC.md#ui-milestone-20-album-source-selection-end-to-end-download-cancellation--unified-downloads-manager)).
+
+### Added
+
+- Album-level release discovery (`album.sources.resolve`) with coherent
+  release grouping, visibility-plane isolation, track coverage, unmatched-track
+  disclosure, and bounded in-memory source sessions.
+- `AlbumSourcesDialog.qml` with "Choose Source…", per-source download, Debrid
+  cache-and-download, coverage/unmatched details, and expiry handling.
+- Lazy per-track source opening and single-source `offline.pin` downloads with
+  explicit partial/fallback semantics.
+- End-to-end `offline.cancel` orchestration over `transfers.close`, linked
+  Debrid cloud jobs, temp/orphan cleanup, completed-track retention, and an
+  explicit discard option.
+- Queue-level `offline.pause` / `offline.resume` for user multi-track downloads.
+- `012_download_manager.sql` plus `downloads.list/items/stats/verify/retry/
+  trackAction/removeOffline/clearHistory/bulk`.
+- `DownloadsView.qml` with Active/Completed/Failed tabs, per-track expansion,
+  verification, retry, remove, bulk actions, storage/bandwidth summary, and
+  Sidebar badge/`Ctrl+J` navigation.
+- Playback-ownership and other-download transfer guards so cancellation never
+  closes a transfer that playback or another download still needs.
+
+### Changed
+
+- `offline.pin` now opens selected sources lazily instead of opening every
+  track's transfer up front.
+- `TransferStatusPopover` exposes "Manage all downloads…" and transfer/cloud
+  cancel actions.
+
 ## [0.7.0] - 2026-12-04
 
 ### Milestone

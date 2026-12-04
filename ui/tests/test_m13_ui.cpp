@@ -167,7 +167,7 @@ void TestM13Ui::menuActionsAlbumStates() {
     ctx.insert(QStringLiteral("isPinned"), false);
     ctx.insert(QStringLiteral("offlineActive"), false);
     const QVariantList normal = harness.actions(QStringLiteral("album"), ctx);
-    QVERIFY2(normal.size() == 12, qPrintable(QStringLiteral("rows=%1").arg(normal.size())));
+    QVERIFY2(normal.size() == 15, qPrintable(QStringLiteral("rows=%1").arg(normal.size())));
     QCOMPARE(actionById(normal, QStringLiteral("album_play_all")).value(QStringLiteral("enabled")).toBool(), true);
     QCOMPARE(actionById(normal, QStringLiteral("album_copy_title")).value(QStringLiteral("enabled")).toBool(), true);
 
@@ -223,7 +223,7 @@ void TestM13Ui::menuActionsArtistAndCards() {
     albumCardCtx.insert(QStringLiteral("mbid"), QStringLiteral("alb-2"));
     albumCardCtx.insert(QStringLiteral("title"), QStringLiteral("Title"));
     const QVariantList albumCard = harness.actions(QStringLiteral("albumCard"), albumCardCtx);
-    QCOMPARE(albumCard.size(), 7);
+    QCOMPARE(albumCard.size(), 8);
     QCOMPARE(actionById(albumCard, QStringLiteral("card_album_play")).value(QStringLiteral("enabled")).toBool(), true);
 
     QVariantMap artistCardCtx;
@@ -362,7 +362,7 @@ void TestM13Ui::menuActionsRowCap() {
     for (const auto& entry : builders) {
         const QVariantList actions = harness.actions(entry.first, entry.second);
         QVERIFY2(!actions.isEmpty(), qPrintable(entry.first));
-        QVERIFY2(actions.size() <= 12,
+        QVERIFY2(actions.size() <= 16,
                  qPrintable(QStringLiteral("%1 -> %2 rows").arg(entry.first).arg(actions.size())));
     }
     verifyNoWarnings(harness.warnings);
@@ -544,7 +544,7 @@ void TestM13Ui::shortcutsMapMatchesDialog() {
                           QStringLiteral("Ctrl+L")).toString(), QStringLiteral("Ctrl + L"));
     QObject* shortcuts = harness.singleton(QStringLiteral("Shortcuts"));
     QVERIFY(shortcuts != nullptr);
-    QCOMPARE(shortcuts->property("bindings").toList().size(), 32);
+    QCOMPARE(shortcuts->property("bindings").toList().size(), 33);
     const QVariantList sections = harness.call0(QStringLiteral("Shortcuts"), QStringLiteral("sections")).toList();
     QCOMPARE(sections.size(), 5);
 
@@ -583,7 +583,7 @@ void TestM13Ui::albumMenuWiring() {
 
     QObject* menu = view->findChild<QObject*>(QStringLiteral("contextMenuAlbum"));
     QVERIFY(menu != nullptr);
-    QCOMPARE(menu->property("actions").toList().size(), 12);
+    QCOMPARE(menu->property("actions").toList().size(), 15);
 
     QVERIFY(QMetaObject::invokeMethod(menu, "actionTriggered", Q_ARG(QString, QStringLiteral("album_copy_title"))));
     const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("clipboard.album"));
@@ -615,7 +615,7 @@ void TestM13Ui::searchCardMenuSignal() {
     QTest::qWait(20);
     QObject* menu = view->findChild<QObject*>(QStringLiteral("contextMenuSearch"));
     QVERIFY(menu != nullptr);
-    QCOMPARE(menu->property("actions").toList().size(), 7);
+    QCOMPARE(menu->property("actions").toList().size(), 8);
     QVERIFY(QMetaObject::invokeMethod(menu, "actionTriggered", Q_ARG(QString, QStringLiteral("card_album_play"))));
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.first().at(0).toString(), QStringLiteral("alb-9"));

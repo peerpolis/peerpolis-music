@@ -12,6 +12,9 @@ Popup {
 
     signal cancelOfflineRequested(string scopeKey)
     signal cancelAlbumCacheRequested(string albumKey)
+    signal cancelCloudRequested(string jobId)
+    signal cancelTransferRequested(string transferId)
+    signal manageAllRequested()
 
     function refresh() {
         if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
@@ -56,6 +59,18 @@ Popup {
                 running: visible
                 implicitWidth: 20
                 implicitHeight: 20
+            }
+        }
+
+        Button {
+            objectName: "transfersManageAllButton"
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            text: qsTr("Manage all downloads…")
+            onClicked: {
+                root.close()
+                root.manageAllRequested()
             }
         }
 
@@ -167,12 +182,14 @@ Popup {
                                 }
                                 Button {
                                     objectName: "transferCancel_" + String(modelData.row_id || "")
-                                    visible: !!modelData.cancellable
+                                    visible: !!modelData.cancellable || (String(modelData.kind || "") === "stream" && String(modelData.transfer_id || "").length > 0)
                                     text: qsTr("Cancel")
                                     implicitHeight: 24
                                     onClicked: {
                                         if (modelData.kind === "download") root.cancelOfflineRequested(String(modelData.scope_key || ""))
                                         else if (modelData.kind === "album_cache") root.cancelAlbumCacheRequested(String(modelData.album_key || ""))
+                                        else if (modelData.kind === "cloud_cache") root.cancelCloudRequested(String(modelData.job_id || ""))
+                                        else if (modelData.kind === "transfer" || modelData.kind === "stream") root.cancelTransferRequested(String(modelData.transfer_id || ""))
                                     }
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 10 }

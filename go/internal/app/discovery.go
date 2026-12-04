@@ -130,10 +130,24 @@ func (t OfflinePinTrackInput) toSpec() library.OfflineTrackSpec {
 }
 
 type OfflinePinRequest struct {
-	ScopeType string                 `json:"scope_type"`
-	ScopeID   string                 `json:"scope_id,omitempty"`
-	Track     *OfflinePinTrackInput  `json:"track,omitempty"`
-	Tracks    []OfflinePinTrackInput `json:"tracks,omitempty"`
+	ScopeType       string                 `json:"scope_type"`
+	ScopeID         string                 `json:"scope_id,omitempty"`
+	Track           *OfflinePinTrackInput  `json:"track,omitempty"`
+	Tracks          []OfflinePinTrackInput `json:"tracks,omitempty"`
+	AlbumSourceID   string                 `json:"album_source_id,omitempty"`
+	SourceSessionID string                 `json:"source_session_id,omitempty"`
+	FillUnmatched   bool                   `json:"fill_unmatched,omitempty"`
+}
+
+// OfflinePinResponse augments PinResult with album-source fields.
+type OfflinePinResponse struct {
+	library.PinResult
+	DownloadID      string                     `json:"download_id,omitempty"`
+	Partial         bool                       `json:"partial,omitempty"`
+	MatchedTracks   int                        `json:"matched_tracks"`
+	TotalTracks     int                        `json:"total_tracks"`
+	UnmatchedTracks []library.OfflineTrackSpec `json:"unmatched_tracks,omitempty"`
+	MixedSources    bool                       `json:"mixed_sources,omitempty"`
 }
 
 type OfflineUnpinRequest struct {
@@ -366,59 +380,38 @@ func (r *Router) handleOfflinePin(
 		}
 	}
 
-	items := make([]library.OfflinePinItem, 0, len(specs))
-	for _, spec := range specs {
-		trackKey := library.CanonicalTrackKey(spec.RecordingMBID, spec.ArtistName, spec.Title)
-		candidateID := candidateIDs[trackKey]
-		var source *library.OfflineResolvedSource
-		if candidateID != "" {
-			if r.candidateCache == nil {
-				return EncodeErrorCode("candidate_expired", errors.New("source selection expired"))
-			}
-			cand, candErr := r.candidateCache.Get(candidateID, trackKey)
-			if candErr != nil {
-				code := "candidate_expired"
-				if errors.Is(candErr, errCandidateMismatch) {
-					code = "candidate_mismatch"
-				}
-				return EncodeErrorCode(code, candErr)
-			}
-			if resolver == nil {
-				return EncodeErrorCode("internal", errors.New("stream resolver is not initialized"))
-			}
-			opened, openErr := resolver.OpenCandidate(resolvers.WithManagedTrackersDisabled(ctx), cand, metadata.TrackMeta{
-				RecordingMBID: spec.RecordingMBID,
-				Title:         spec.Title,
-				ArtistName:    spec.ArtistName,
-				AlbumTitle:    spec.AlbumTitle,
-				DurationMS:    spec.DurationMS,
-			}, "")
-			if openErr != nil {
-				code, msg := library.OfflineErrorInfo(openErr)
-				if code == "unknown" {
-					code = "no_source"
-					msg = "No downloadable source found."
-				}
-				return EncodeErrorCode(code, errors.New(msg))
-			}
-			if !library.IsLoopbackStreamURL(opened.Candidate.StreamURL) && opened.Candidate.StreamURL != "" {
-				return EncodeErrorCode("unsafe_url", errors.New("source URL is not local"))
-			}
-			source = &library.OfflineResolvedSource{
-				Tier:          opened.Candidate.Tier,
-				GroupID:       opened.Candidate.GroupID,
-				InfoHashV2Hex: opened.Candidate.InfoHashV2Hex,
-				PiecesRoot:    opened.Candidate.PiecesRoot,
-				StreamURL:     opened.Candidate.StreamURL,
-				FileName:      opened.Candidate.FileName,
-				SizeBytes:     opened.Candidate.SizeBytes,
-			}
+	if r.downloadsStore != nil {
+		if paused, ok, _ := r.downloadsStore.FindActiveByScope(ctx, library.OfflineScopeKey(scopeType, req.ScopeID, "")); ok && paused.State == "paused" {
+			return EncodeErrorCode("paused_exists", errors.New("A download is paused for this album. Resume or cancel it first."))
 		}
-		items = append(items, library.OfflinePinItem{Spec: spec, Source: source})
 	}
-
-	res, err := mgr.PinItems(ctx, scopeType, req.ScopeID, items)
+	plan, code, planErr := r.buildOfflinePinPlan(ctx, req, specs, resolver, mgr, candidateIDs)
+	if planErr != nil {
+		return EncodeErrorCode(code, errors.New(planErr.Error()))
+	}
+	if len(plan.Items) == 0 {
+		msg := "Album is already available offline."
+		if len(plan.Unmatched) > 0 {
+			msg = "This release does not include any of the missing tracks."
+		}
+		return EncodeOK(OfflinePinResponse{
+			PinResult: library.PinResult{ScopeType: scopeType, ScopeID: req.ScopeID,
+				ScopeKey:    library.OfflineScopeKey(scopeType, req.ScopeID, ""),
+				PinnedCount: plan.Baseline, Message: msg},
+			Partial: len(plan.Unmatched) > 0, MatchedTracks: 0,
+			TotalTracks: plan.Total, UnmatchedTracks: plan.Unmatched, MixedSources: plan.Mixed,
+		})
+	}
+	title, subtitle := downloadSessionTitle(ctx, libStore, scopeType, req.ScopeID, specs)
+	sess, existing := r.createDownloadSession(ctx, req, plan, title, subtitle)
+	res, err := mgr.PinItemsWithOptions(ctx, scopeType, req.ScopeID, plan.Items, library.OfflinePinOptions{
+		ExpectedTotalTracks: plan.Total, CompletedBaseline: plan.Baseline,
+		UnmatchedTracks: len(plan.Unmatched),
+	})
 	if err != nil {
+		if sess != nil {
+			r.finalizeDownloadSession(ctx, sess, plan, library.PinResult{Canceled: false, Message: "Download failed."})
+		}
 		if errors.Is(err, library.ErrOfflineBusy) {
 			return EncodeErrorCode("busy", errors.New("Another download is already running."))
 		}
@@ -428,16 +421,35 @@ func (r *Router) handleOfflinePin(
 		code, msg := library.OfflineErrorInfo(err)
 		return EncodeErrorCode(code, errors.New(msg))
 	}
+	if sess != nil && existing {
+		_ = r.Emit("offline.updated", map[string]any{
+			"action": "pin", "scope_key": res.ScopeKey, "scope_type": res.ScopeType,
+			"scope_id": res.ScopeID, "canceled": res.Canceled, "message": "Download is already running.",
+			"stats": res.Stats, "download_id": sess.SessionID,
+		})
+		return EncodeOK(OfflinePinResponse{PinResult: res, DownloadID: sess.SessionID,
+			Partial: len(plan.Unmatched) > 0, MatchedTracks: plan.MatchedCount,
+			TotalTracks: plan.Total, UnmatchedTracks: plan.Unmatched, MixedSources: plan.Mixed})
+	}
+	if sess != nil {
+		r.finalizeDownloadSession(ctx, sess, plan, res)
+	}
+
+	downloadID := ""
+	if sess != nil {
+		downloadID = sess.SessionID
+	}
 	_ = r.Emit("offline.updated", map[string]any{
-		"action":     "pin",
-		"scope_key":  res.ScopeKey,
-		"scope_type": res.ScopeType,
-		"scope_id":   res.ScopeID,
-		"canceled":   res.Canceled,
-		"message":    res.Message,
-		"stats":      res.Stats,
+		"action": "pin", "scope_key": res.ScopeKey, "scope_type": res.ScopeType,
+		"scope_id": res.ScopeID, "canceled": res.Canceled, "message": res.Message,
+		"stats": res.Stats, "download_id": downloadID,
 	})
-	return EncodeOK(res)
+	return EncodeOK(OfflinePinResponse{
+		PinResult: res, DownloadID: downloadID,
+		Partial:       len(plan.Unmatched) > 0 || res.Paused,
+		MatchedTracks: plan.MatchedCount, TotalTracks: plan.Total,
+		UnmatchedTracks: plan.Unmatched, MixedSources: plan.Mixed,
+	})
 }
 
 func (r *Router) handleOfflineUnpin(ctx context.Context, mgr *library.OfflinePinManager, reqJSON []byte) []byte {

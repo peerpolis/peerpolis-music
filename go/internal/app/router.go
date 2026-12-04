@@ -440,6 +440,15 @@ type Router struct {
 	candidateCache     *candidateCache
 	telemetry          *transferTelemetryHub
 	albumWarmup        *albumWarmupManager
+	albumSources       *resolvers.AlbumSourceResolver
+	sourceSessions     *sourceSessionStore
+	downloadsStore     *library.DownloadSessionStore
+
+	albumSourcesInflightMu sync.Mutex
+	albumSourcesInflight   map[string]*albumSourcesInflight
+
+	playbackMu        sync.Mutex
+	playbackTransfers []playbackTransfer
 
 	// searchMu guards the catalog.search result cache, its LRU list, the
 	// in-flight single-flight set, the cache generation counter, and searchNow.
@@ -455,15 +464,16 @@ type Router struct {
 func NewRouter(cfg Config, emitter EventEmitter) *Router {
 	defLogger := newLogger(cfg.LogLevel)
 	return &Router{
-		cfg:            cfg,
-		emitter:        emitter,
-		logger:         defLogger,
-		defaultLogger:  defLogger,
-		candidateCache: newCandidateCache(),
-		searchCache:    make(map[searchCacheKey]*searchCacheEntry),
-		searchLRU:      list.New(),
-		searchFlights:  make(map[searchCacheKey]*searchFlight),
-		searchNow:      time.Now,
+		cfg:                  cfg,
+		emitter:              emitter,
+		logger:               defLogger,
+		defaultLogger:        defLogger,
+		candidateCache:       newCandidateCache(),
+		searchCache:          make(map[searchCacheKey]*searchCacheEntry),
+		searchLRU:            list.New(),
+		searchFlights:        make(map[searchCacheKey]*searchFlight),
+		searchNow:            time.Now,
+		albumSourcesInflight: make(map[string]*albumSourcesInflight),
 	}
 }
 
@@ -728,7 +738,13 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		func(eventType string, payload any) {
 			_ = r.Emit(eventType, payload)
 		},
-	)
+	).WithTransferCloser(func(ctx context.Context, transferID string) error {
+		if r.isPlaybackTransfer(transferID) || daemonClient == nil || !daemonClient.IsConnected() {
+			return nil
+		}
+		_, err := daemonClient.CloseTransfer(ctx, &pbv1.CloseTransferRequest{TransferId: transferID, DropCache: false})
+		return err
+	})
 
 	tier0Sync := library.NewTier0SyncManager(
 		libStore,
@@ -831,6 +847,10 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		emit:            func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
 	})
 	albumWarmupMgr.Start(rootCtx)
+	r.albumSources = resolvers.NewAlbumSourceResolver(streamResolver)
+	r.sourceSessions = newSourceSessionStore()
+	r.downloadsStore = library.NewDownloadSessionStore(db)
+	_, _ = r.downloadsStore.MarkActiveInterrupted(rootCtx)
 	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
 		prefetchMgr.OnTransferStatus(kind, st)
 		telemetryHub.OnTransfer(kind, st)
@@ -952,6 +972,9 @@ func (r *Router) Stop() {
 	if r.candidateCache != nil {
 		r.candidateCache.Clear()
 	}
+	if r.sourceSessions != nil {
+		r.sourceSessions.Clear()
+	}
 	if r.transferWatcher != nil {
 		r.transferWatcher.Stop()
 	}
@@ -1013,6 +1036,12 @@ func (r *Router) Stop() {
 	r.candidateCache = nil
 	r.telemetry = nil
 	r.albumWarmup = nil
+	r.albumSources = nil
+	r.sourceSessions = nil
+	r.downloadsStore = nil
+	r.playbackMu.Lock()
+	r.playbackTransfers = nil
+	r.playbackMu.Unlock()
 	r.netTracker = nil
 	r.settingsStore = nil
 	r.mu.Unlock()
@@ -1324,6 +1353,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.albumWarmup.handleWarmup(reqJSON)
 		case "album.warmup.cancel":
 			return r.albumWarmup.handleCancel(reqJSON)
+		case "album.sources.resolve":
+			return r.handleAlbumSourcesResolve(callCtx, reqJSON)
+		case "album.sources.cancel":
+			return r.handleAlbumSourcesCancel(reqJSON)
 		case "cache.album":
 			return r.handleCacheAlbum(r.albumCache, reqJSON)
 		case "cache.album.status":
@@ -1364,6 +1397,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleOfflinePin(callCtx, offlineMgr, resolver, libStore, agg, reqJSON)
 		case "offline.cancel":
 			return r.handleOfflineCancel(callCtx, offlineMgr, offlineStore, reqJSON)
+		case "offline.pause":
+			return r.handleOfflinePause(callCtx, reqJSON)
+		case "offline.resume":
+			return r.handleOfflineResume(callCtx, reqJSON)
 		case "offline.unpin":
 			return r.handleOfflineUnpin(callCtx, offlineMgr, reqJSON)
 		case "offline.list":
@@ -1372,6 +1409,24 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleOfflineStats(callCtx, offlineStore, offlineMgr, store, netTracker, paths, reqJSON)
 		case "offline.setMode":
 			return r.handleOfflineSetMode(store, netTracker, resolver, agg, reqJSON)
+		case "downloads.list":
+			return r.handleDownloadsList(callCtx, reqJSON)
+		case "downloads.items":
+			return r.handleDownloadsItems(callCtx, reqJSON)
+		case "downloads.stats":
+			return r.handleDownloadsStats(callCtx)
+		case "downloads.verify":
+			return r.handleDownloadsVerify(callCtx, reqJSON)
+		case "downloads.retry":
+			return r.handleDownloadRetry(callCtx, reqJSON)
+		case "downloads.trackAction":
+			return r.handleDownloadTrackAction(callCtx, reqJSON)
+		case "downloads.removeOffline":
+			return r.handleDownloadRemoveOffline(callCtx, reqJSON)
+		case "downloads.clearHistory":
+			return r.handleDownloadClearHistory(callCtx, reqJSON)
+		case "downloads.bulk":
+			return r.handleDownloadsBulk(callCtx, reqJSON)
 		case "offline.getDir":
 			return r.handleOfflineGetDir(offlineDirDeps{
 				settings: store, mgr: offlineMgr, store: offlineStore, paths: paths,
@@ -2275,6 +2330,7 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 			r.invalidateFailedPrefetched(resolver, req.Track, queue)
 			return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 		}
+		r.recordPlaybackTransfer(res, req.Track)
 		return EncodeOK(res)
 	}
 	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
@@ -2285,6 +2341,7 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 		}
 		return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 	}
+	r.recordPlaybackTransfer(res, req.Track)
 	return EncodeOK(res)
 }
 

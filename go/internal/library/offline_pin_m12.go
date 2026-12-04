@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -13,25 +14,171 @@ type offlinePinJob struct {
 	cancel   context.CancelFunc
 	scopeKey string
 	keys     map[string]struct{}
+
+	mu             sync.Mutex
+	transfers      map[string]struct{}
+	tempPaths      map[string]struct{}
+	destPaths      map[string]struct{}
+	destKeys       map[string]string
+	done           chan struct{}
+	closeOnce      sync.Once
+	pauseRequested bool
+	cancelReason   string
+	skipped        map[string]string
+}
+
+func (j *offlinePinJob) addTransfer(id string) {
+	if j == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	j.mu.Lock()
+	if j.transfers == nil {
+		j.transfers = map[string]struct{}{}
+	}
+	j.transfers[id] = struct{}{}
+	j.mu.Unlock()
+}
+
+func (j *offlinePinJob) addTemp(path string) {
+	if j == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	j.mu.Lock()
+	if j.tempPaths == nil {
+		j.tempPaths = map[string]struct{}{}
+	}
+	j.tempPaths[path] = struct{}{}
+	j.mu.Unlock()
+}
+
+func (j *offlinePinJob) removeTemp(path string) {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	delete(j.tempPaths, path)
+	j.mu.Unlock()
+}
+
+func (j *offlinePinJob) addDest(path string) {
+	j.addDestKey(path, "")
+}
+
+func (j *offlinePinJob) addDestKey(path, trackKey string) {
+	if j == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	j.mu.Lock()
+	if j.destPaths == nil {
+		j.destPaths = map[string]struct{}{}
+	}
+	if j.destKeys == nil {
+		j.destKeys = map[string]string{}
+	}
+	j.destPaths[path] = struct{}{}
+	j.destKeys[path] = trackKey
+	j.mu.Unlock()
+}
+
+func (j *offlinePinJob) destKeysLocked() map[string]string {
+	out := make(map[string]string, len(j.destKeys))
+	for k, v := range j.destKeys {
+		out[k] = v
+	}
+	return out
+}
+
+func (j *offlinePinJob) transferIDs() []string {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make([]string, 0, len(j.transfers))
+	for id := range j.transfers {
+		out = append(out, id)
+	}
+	return out
+}
+
+func (j *offlinePinJob) tempList() []string {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make([]string, 0, len(j.tempPaths))
+	for p := range j.tempPaths {
+		out = append(out, p)
+	}
+	return out
+}
+
+func (j *offlinePinJob) destList() []string {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make([]string, 0, len(j.destPaths))
+	for p := range j.destPaths {
+		out = append(out, p)
+	}
+	return out
+}
+
+func (j *offlinePinJob) requestPause() {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	j.pauseRequested = true
+	j.mu.Unlock()
+}
+
+func (j *offlinePinJob) paused() bool {
+	if j == nil {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.pauseRequested
+}
+
+func (j *offlinePinJob) finish() {
+	if j == nil {
+		return
+	}
+	j.closeOnce.Do(func() { close(j.done) })
 }
 
 type offlineScopeProgress struct {
-	scopeType string
-	scopeID   string
-	scopeKey  string
-	tracks    []OfflineTrackProgress
-	current   int
-	lastEmit  time.Time
-	terminal  string
+	scopeType     string
+	scopeID       string
+	scopeKey      string
+	tracks        []OfflineTrackProgress
+	current       int
+	lastEmit      time.Time
+	terminal      string
+	baseline      int
+	expectedTotal int
+	unmatched     int
 }
 
-func newOfflineScopeProgress(scopeType, scopeID string, specs []OfflineTrackSpec) *offlineScopeProgress {
+func newOfflineScopeProgress(scopeType, scopeID string, specs []OfflineTrackSpec, opts OfflinePinOptions) *offlineScopeProgress {
+	total := len(specs)
+	if opts.ExpectedTotalTracks > total {
+		total = opts.ExpectedTotalTracks
+	}
 	p := &offlineScopeProgress{
-		scopeType: scopeType,
-		scopeID:   scopeID,
-		scopeKey:  OfflineScopeKey(scopeType, scopeID, ""),
-		tracks:    make([]OfflineTrackProgress, 0, len(specs)),
-		current:   -1,
+		scopeType:     scopeType,
+		scopeID:       scopeID,
+		scopeKey:      OfflineScopeKey(scopeType, scopeID, ""),
+		tracks:        make([]OfflineTrackProgress, 0, len(specs)),
+		current:       -1,
+		baseline:      opts.CompletedBaseline,
+		expectedTotal: total,
+		unmatched:     opts.UnmatchedTracks,
 	}
 	for i, spec := range specs {
 		p.tracks = append(p.tracks, OfflineTrackProgress{
@@ -47,6 +194,7 @@ func newOfflineScopeProgress(scopeType, scopeID string, specs []OfflineTrackSpec
 }
 
 func (p *offlineScopeProgress) counts() (completed, failed, canceled, pending int) {
+	completed = p.baseline
 	for _, tr := range p.tracks {
 		switch tr.Status {
 		case OfflineStatusPinned:
@@ -66,7 +214,10 @@ func (p *offlineScopeProgress) counts() (completed, failed, canceled, pending in
 
 func (p *offlineScopeProgress) snapshot() OfflineProgressEvent {
 	completed, failed, canceled, pending := p.counts()
-	total := len(p.tracks)
+	total := p.expectedTotal
+	if total <= 0 {
+		total = len(p.tracks)
+	}
 	sum := float64(completed) * 100
 	for _, tr := range p.tracks {
 		if tr.Status != OfflineStatusPinned && tr.Percent >= 0 {
@@ -129,6 +280,11 @@ func (m *OfflinePinManager) PinTracks(ctx context.Context, scopeType, scopeID st
 
 // PinItems pins tracks with optional pre-resolved sources, emitting scope snapshots.
 func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID string, items []OfflinePinItem) (PinResult, error) {
+	return m.PinItemsWithOptions(ctx, scopeType, scopeID, items, OfflinePinOptions{})
+}
+
+// PinItemsWithOptions is PinItems plus album-level progress metadata.
+func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, scopeID string, items []OfflinePinItem, opts OfflinePinOptions) (PinResult, error) {
 	ctx = defaultCtx(ctx)
 	if m == nil || m.store == nil {
 		return PinResult{}, errors.New("offline pin manager is not initialized")
@@ -158,10 +314,16 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		scopeKey = OfflineScopeKey(normScope, sid, "")
 	}
 
-	// Deduplicate by canonical track key while preserving order.
 	specs := make([]OfflineTrackSpec, 0, len(items))
 	sources := make(map[string]*OfflineResolvedSource)
+	openers := make(map[string]OfflineSourceOpener)
+	skipCodes := make(map[string]string)
 	seen := make(map[string]bool)
+	if opts.SkipTracks != nil {
+		for k, v := range opts.SkipTracks {
+			skipCodes[k] = v
+		}
+	}
 	for _, item := range items {
 		key := canonicalSpecKey(item.Spec)
 		if key == "" || key == "track:|" || seen[key] {
@@ -172,16 +334,28 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		if item.Source != nil {
 			sources[key] = item.Source
 		}
+		if item.Opener != nil {
+			openers[key] = item.Opener
+		}
+		if item.SkipCode != "" {
+			skipCodes[key] = item.SkipCode
+		}
 	}
 	if len(specs) == 0 {
 		return PinResult{}, errors.New("offline.pin requires at least one track")
 	}
 
 	jobCtx, cancel := context.WithCancel(ctx)
-	job := &offlinePinJob{cancel: cancel, scopeKey: scopeKey, keys: make(map[string]struct{}, len(specs))}
+	job := &offlinePinJob{
+		cancel: cancel, scopeKey: scopeKey, keys: make(map[string]struct{}, len(specs)),
+		transfers: map[string]struct{}{}, tempPaths: map[string]struct{}{},
+		destPaths: map[string]struct{}{}, destKeys: map[string]string{}, done: make(chan struct{}),
+		skipped: skipCodes,
+	}
 	for _, spec := range specs {
 		job.keys[canonicalSpecKey(spec)] = struct{}{}
 	}
+	defer job.finish()
 
 	m.jobMu.Lock()
 	if _, exists := m.activeJobs[scopeKey]; exists {
@@ -199,7 +373,17 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		return PinResult{}, ErrOfflineBusy
 	}
 	m.activeJobs[scopeKey] = job
+	pendingReason := m.takePendingCancelLocked(scopeKey)
 	m.jobMu.Unlock()
+	if pendingReason != "" {
+		job.mu.Lock()
+		job.cancelReason = pendingReason
+		if pendingReason == "pause" {
+			job.pauseRequested = true
+		}
+		job.mu.Unlock()
+		cancel()
+	}
 	defer func() {
 		cancel()
 		m.jobMu.Lock()
@@ -207,27 +391,20 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		m.jobMu.Unlock()
 	}()
 
-	state := newOfflineScopeProgress(normScope, sid, specs)
+	state := newOfflineScopeProgress(normScope, sid, specs, opts)
 	state.scopeKey = scopeKey
 	result := PinResult{
-		ScopeType: normScope,
-		ScopeID:   sid,
-		ScopeKey:  scopeKey,
-		Pins:      make([]OfflinePin, 0, len(specs)),
+		ScopeType: normScope, ScopeID: sid, ScopeKey: scopeKey,
+		Pins: make([]OfflinePin, 0, len(specs)),
 	}
 
 	pins := make([]OfflinePin, len(specs))
 	for i, spec := range specs {
 		pin, ensureErr := m.store.EnsurePin(jobCtx, OfflinePin{
-			ScopeType:     normScope,
-			ScopeID:       sid,
-			TrackKey:      canonicalSpecKey(spec),
-			RecordingMBID: spec.RecordingMBID,
-			Title:         spec.Title,
-			Artist:        spec.ArtistName,
-			Album:         spec.AlbumTitle,
-			RootPath:      root,
-			Status:        OfflineStatusPending,
+			ScopeType: normScope, ScopeID: sid,
+			TrackKey: canonicalSpecKey(spec), RecordingMBID: spec.RecordingMBID,
+			Title: spec.Title, Artist: spec.ArtistName, Album: spec.AlbumTitle,
+			RootPath: root, Status: OfflineStatusPending,
 		})
 		if ensureErr != nil {
 			code, text := OfflineErrorInfo(ensureErr)
@@ -266,6 +443,17 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		if pin.PinID == "" {
 			continue
 		}
+		if code := job.skipCode(canonicalSpecKey(spec)); code != "" {
+			state.tracks[i].Phase = "skipped"
+			state.tracks[i].Status = OfflineStatusError
+			state.tracks[i].ErrorCode = code
+			state.tracks[i].ErrorText = "Skipped."
+			state.tracks[i].Percent = -1
+			_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, "", "", code)
+			result.ErrorCount++
+			m.emitSnapshot(state, true)
+			continue
+		}
 		state.current = i
 		state.tracks[i].Phase = "resolving"
 		state.tracks[i].Status = OfflineStatusDownloading
@@ -275,9 +463,66 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusDownloading, "", "", 0, "", "", "")
 		m.emitSnapshot(state, true)
 
-		src := sources[canonicalSpecKey(spec)]
-		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrackWithSource(
-			jobCtx, pin, spec, src, root,
+		key := canonicalSpecKey(spec)
+		src := sources[key]
+		if src == nil && openers[key] != nil {
+			opened, openErr := openers[key](jobCtx, spec)
+			if openErr != nil {
+				if jobCtx.Err() != nil {
+					canceled = true
+					break
+				}
+				code, text := OfflineErrorInfo(openErr)
+				_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, "", "", offlineDBErrorText(openErr))
+				state.tracks[i].Phase = "failed"
+				state.tracks[i].Status = OfflineStatusError
+				state.tracks[i].ErrorCode = code
+				state.tracks[i].ErrorText = text
+				state.tracks[i].Percent = -1
+				result.ErrorCount++
+				m.emitSnapshot(state, true)
+				continue
+			}
+			src = opened
+		}
+		if src == nil && m.resolver != nil {
+			resolved, resolveErr := m.resolver.ResolveOfflineSource(jobCtx, spec)
+			if resolveErr != nil {
+				if jobCtx.Err() != nil {
+					canceled = true
+					break
+				}
+				code, text := OfflineErrorInfo(resolveErr)
+				_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, "", "", offlineDBErrorText(resolveErr))
+				state.tracks[i].Phase = "failed"
+				state.tracks[i].Status = OfflineStatusError
+				state.tracks[i].ErrorCode = code
+				state.tracks[i].ErrorText = text
+				state.tracks[i].Percent = -1
+				result.ErrorCount++
+				m.emitSnapshot(state, true)
+				continue
+			}
+			src = resolved
+		}
+		if src == nil {
+			_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, "", "", "no_source: no downloadable source")
+			state.tracks[i].Phase = "failed"
+			state.tracks[i].Status = OfflineStatusError
+			state.tracks[i].ErrorCode = "no_source"
+			state.tracks[i].ErrorText = "No downloadable source found."
+			state.tracks[i].Percent = -1
+			result.ErrorCount++
+			m.emitSnapshot(state, true)
+			continue
+		}
+		if src.TransferID != "" {
+			job.addTransfer(src.TransferID)
+		}
+		state.tracks[i].SourceTier = src.Tier
+		state.tracks[i].SourceLabel = sourceLabelForTier(src.Tier)
+		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrackWithSourceJob(
+			jobCtx, pin, spec, src, root, job,
 			func(done, total int64) {
 				state.tracks[i].Phase = "downloading"
 				state.tracks[i].Status = OfflineStatusDownloading
@@ -286,7 +531,6 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 				state.tracks[i].Percent = OfflinePercent(done, total)
 				m.emitSnapshot(state, false)
 			},
-			0, 0,
 		)
 		if matErr != nil {
 			if jobCtx.Err() != nil || errors.Is(matErr, context.Canceled) || errors.Is(matErr, ErrOfflineCanceled) {
@@ -303,6 +547,7 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 			result.ErrorCount++
 			pin.Status = OfflineStatusError
 			pin.LastError = text
+			m.closeFailedTransfer(jobCtx, src.TransferID)
 			m.emitSnapshot(state, true)
 			continue
 		}
@@ -328,7 +573,20 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 		m.emitSnapshot(state, true)
 	}
 
-	if jobCtx.Err() != nil || canceled {
+	if canceled && job.paused() {
+		state.terminal = "paused"
+		if state.current >= 0 && state.current < len(state.tracks) {
+			if state.tracks[state.current].Status != OfflineStatusPinned {
+				state.tracks[state.current].Phase = "paused"
+				state.tracks[state.current].Status = OfflineStatusPending
+				state.tracks[state.current].Percent = -1
+				if pins[state.current].PinID != "" {
+					_ = m.store.UpdatePinState(context.Background(), pins[state.current].PinID, OfflineStatusPending, "", "", 0, "", "", "")
+				}
+			}
+		}
+		result.Paused = true
+	} else if jobCtx.Err() != nil || canceled {
 		canceled = true
 		_, _ = m.store.MarkScopeCanceled(context.Background(), normScope, sid)
 		state.terminal = "canceled"
@@ -342,6 +600,19 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 			}
 		}
 		result.Canceled = true
+	} else {
+		completed, failed, canceledN, pending := state.counts()
+		unmatched := opts.UnmatchedTracks
+		switch {
+		case completed == state.expectedTotal && state.expectedTotal > 0 && failed == 0 && canceledN == 0 && pending == 0:
+			state.terminal = "done"
+		case completed == 0 && failed > 0:
+			state.terminal = "error"
+		case failed > 0 || canceledN > 0 || unmatched > 0 || (completed+failed+canceledN+unmatched < state.expectedTotal):
+			state.terminal = "partial"
+		default:
+			state.terminal = "done"
+		}
 	}
 
 	if stats, sErr := m.store.Stats(context.Background()); sErr == nil {
@@ -349,10 +620,39 @@ func (m *OfflinePinManager) PinItems(ctx context.Context, scopeType, scopeID str
 	}
 	state.current = -1
 	final := state.snapshot()
+	result.Tracks = append([]OfflineTrackProgress(nil), final.Tracks...)
+	result.UnmatchedCount = opts.UnmatchedTracks
 	result.Message = offlinePinMessage(final)
 	result.ScopeKey = scopeKey
 	m.emitSnapshot(state, true)
 	return result, nil
+}
+
+func (j *offlinePinJob) skipCode(key string) string {
+	if j == nil {
+		return ""
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.skipped == nil {
+		return ""
+	}
+	return j.skipped[key]
+}
+
+func sourceLabelForTier(tier int) string {
+	switch tier {
+	case 1:
+		return "Local"
+	case 2:
+		return "Private Group"
+	case 3:
+		return "Public Group"
+	case 4:
+		return "External"
+	default:
+		return ""
+	}
 }
 
 func offlinePinMessage(ev OfflineProgressEvent) string {
@@ -360,9 +660,11 @@ func offlinePinMessage(ev OfflineProgressEvent) string {
 	case "done":
 		return fmt.Sprintf("Download complete: %d/%d tracks.", ev.CompletedTracks, ev.TotalTracks)
 	case "partial":
-		return fmt.Sprintf("Download finished with %d failed tracks.", ev.FailedTracks)
+		return fmt.Sprintf("Partial download: %d of %d tracks are available offline.", ev.CompletedTracks, ev.TotalTracks)
 	case "canceled":
 		return fmt.Sprintf("Download canceled: %d tracks kept offline.", ev.CompletedTracks)
+	case "paused":
+		return fmt.Sprintf("Download paused: %d of %d tracks are available offline.", ev.CompletedTracks, ev.TotalTracks)
 	case "error":
 		return "Download failed."
 	default:
@@ -370,9 +672,101 @@ func offlinePinMessage(ev OfflineProgressEvent) string {
 	}
 }
 
+// CancelTicket is the snapshot returned by BeginCancel/Pause.
+type CancelTicket struct {
+	ScopeKey  string
+	Done      <-chan struct{}
+	Transfers []string
+	TempPaths []string
+	DestPaths []string
+	DestKeys  map[string]string
+	Paused    bool
+}
+
+// BeginCancel/Pause ticket captures the job state before cancellation.
+func (m *OfflinePinManager) BeginCancel(scopeType, scopeID string, pause bool) (*CancelTicket, bool) {
+	if m == nil {
+		return nil, false
+	}
+	key := OfflineScopeKey(scopeType, scopeID, "")
+	m.jobMu.Lock()
+	job := m.activeJobs[key]
+	if job == nil {
+		if m.pendingCancels == nil {
+			m.pendingCancels = map[string]string{}
+		}
+		if pause {
+			m.pendingCancels[key] = "pause"
+		} else {
+			m.pendingCancels[key] = "cancel"
+		}
+		m.jobMu.Unlock()
+		return nil, false
+	}
+	m.jobMu.Unlock()
+	job.mu.Lock()
+	job.cancelReason = "cancel"
+	if pause {
+		job.cancelReason = "pause"
+		job.pauseRequested = true
+	}
+	ticket := &CancelTicket{
+		ScopeKey: key, Done: job.done, Transfers: job.transferIDsLocked(),
+		TempPaths: job.tempListLocked(), DestPaths: job.destListLocked(),
+		DestKeys: job.destKeysLocked(), Paused: pause,
+	}
+	job.mu.Unlock()
+	job.cancel()
+	return ticket, true
+}
+
+func (j *offlinePinJob) transferIDsLocked() []string {
+	out := make([]string, 0, len(j.transfers))
+	for id := range j.transfers {
+		out = append(out, id)
+	}
+	return out
+}
+
+func (j *offlinePinJob) tempListLocked() []string {
+	out := make([]string, 0, len(j.tempPaths))
+	for p := range j.tempPaths {
+		out = append(out, p)
+	}
+	return out
+}
+
+func (j *offlinePinJob) destListLocked() []string {
+	out := make([]string, 0, len(j.destPaths))
+	for p := range j.destPaths {
+		out = append(out, p)
+	}
+	return out
+}
+
+func (m *OfflinePinManager) takePendingCancelLocked(scopeKey string) string {
+	if m.pendingCancels == nil {
+		return ""
+	}
+	reason := m.pendingCancels[scopeKey]
+	delete(m.pendingCancels, scopeKey)
+	return reason
+}
+
 // Cancel requests cancellation of one active scope. It returns false when nothing is running.
 func (m *OfflinePinManager) Cancel(scopeType, scopeID string) bool {
-	if m == nil {
+	ticket, ok := m.BeginCancel(scopeType, scopeID, false)
+	return ok && ticket != nil
+}
+
+// Pause requests a pause of one active multi-track scope.
+func (m *OfflinePinManager) Pause(scopeType, scopeID string) (*CancelTicket, bool) {
+	return m.BeginCancel(scopeType, scopeID, true)
+}
+
+// SkipTrack marks a pending track in an active scope as skipped.
+func (m *OfflinePinManager) SkipTrack(scopeType, scopeID, trackKey string) bool {
+	if m == nil || strings.TrimSpace(trackKey) == "" {
 		return false
 	}
 	key := OfflineScopeKey(scopeType, scopeID, "")
@@ -382,8 +776,50 @@ func (m *OfflinePinManager) Cancel(scopeType, scopeID string) bool {
 	if job == nil {
 		return false
 	}
-	job.cancel()
+	job.mu.Lock()
+	if job.skipped == nil {
+		job.skipped = map[string]string{}
+	}
+	job.skipped[trackKey] = "skipped"
+	job.mu.Unlock()
 	return true
+}
+
+// TransferReferencedByOtherScope reports whether another active job still needs id.
+func (m *OfflinePinManager) TransferReferencedByOtherScope(scopeKey, transferID string) bool {
+	if m == nil || strings.TrimSpace(transferID) == "" {
+		return false
+	}
+	m.jobMu.Lock()
+	defer m.jobMu.Unlock()
+	for key, job := range m.activeJobs {
+		if key == scopeKey {
+			continue
+		}
+		for _, id := range job.transferIDs() {
+			if id == transferID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// WithTransferCloser installs the app-side failed-transfer cleanup callback.
+func (m *OfflinePinManager) WithTransferCloser(fn func(ctx context.Context, transferID string) error) *OfflinePinManager {
+	if m != nil {
+		m.transferCloser = fn
+	}
+	return m
+}
+
+func (m *OfflinePinManager) closeFailedTransfer(ctx context.Context, id string) {
+	if m == nil || m.transferCloser == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = m.transferCloser(closeCtx, id)
 }
 
 // ScopeActive reports whether a scope has an in-flight pin job.

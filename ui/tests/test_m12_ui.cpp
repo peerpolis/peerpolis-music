@@ -119,7 +119,7 @@ void TestM12Ui::albumOfflineProgressAndScopeState() {
 
     const auto buttons = findItems(view.get(), QStringLiteral("albumPinButton"));
     QCOMPARE(buttons.size(), 1);
-    QCOMPARE(buttons.first()->property("text").toString(), QStringLiteral("Downloading…"));
+    QCOMPARE(buttons.first()->property("text").toString(), QStringLiteral("Cancel Download"));
     const auto progressTexts = findItems(view.get(), QStringLiteral("offlineProgressText"));
     QCOMPARE(progressTexts.size(), 1);
     QCOMPARE(progressTexts.first()->property("text").toString(), QStringLiteral("4/12 • 38%"));

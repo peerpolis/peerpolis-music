@@ -21,7 +21,7 @@ Menu {
 
     readonly property int rowCount: actions.length
     // Builders must stay at or below this; the M12 TrackRow menu is frozen above it.
-    readonly property int maxRows: 12
+    readonly property int maxRows: 16
     property int openGeneration: 0
 
     signal actionTriggered(string actionId)

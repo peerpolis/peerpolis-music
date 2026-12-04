@@ -89,6 +89,8 @@ type OfflineTrackProgress struct {
 	ErrorCode     string `json:"error_code,omitempty"`
 	ErrorText     string `json:"error_text,omitempty"`
 	TrackProgress string `json:"track_progress_text,omitempty"`
+	SourceTier    int    `json:"source_tier,omitempty"`
+	SourceLabel   string `json:"source_label,omitempty"`
 }
 
 // OfflineProgressEvent is emitted non-blockingly as "offline.progress" during pinning.
@@ -131,10 +133,24 @@ type OfflineTrackSpec struct {
 	DurationMS    int64  `json:"duration_ms,omitempty"`
 }
 
-// OfflinePinItem binds a track spec to an optional pre-resolved source (source-menu downloads).
+// OfflineSourceOpener lazily opens a specific source for one track at download
+// time. Album-source pins use it to avoid opening every transfer up front.
+type OfflineSourceOpener func(ctx context.Context, spec OfflineTrackSpec) (*OfflineResolvedSource, error)
+
+// OfflinePinItem binds a track spec to an optional pre-resolved source or a lazy opener.
 type OfflinePinItem struct {
-	Spec   OfflineTrackSpec
-	Source *OfflineResolvedSource
+	Spec     OfflineTrackSpec
+	Source   *OfflineResolvedSource
+	Opener   OfflineSourceOpener
+	SkipCode string
+}
+
+// OfflinePinOptions carries album-level progress metadata.
+type OfflinePinOptions struct {
+	ExpectedTotalTracks int
+	CompletedBaseline   int
+	UnmatchedTracks     int
+	SkipTracks          map[string]string
 }
 
 var (
@@ -157,6 +173,9 @@ type OfflineResolvedSource struct {
 	StreamURL     string
 	FileName      string
 	SizeBytes     uint64
+	// TransferID is the deterministic daemon transfer opened for this source
+	// (external:<hash>:<index> or debrid:<hash>:<index>). Empty for group/file sources.
+	TransferID string
 }
 
 // OfflineSourceResolver abstracts Tier 1-3 stream resolution to avoid circular imports with resolvers/.
@@ -172,24 +191,29 @@ type OfflineDaemonDownloader interface {
 
 // PinResult summarizes a batch offline pinning request.
 type PinResult struct {
-	ScopeType      string       `json:"scope_type"`
-	ScopeID        string       `json:"scope_id"`
-	ScopeKey       string       `json:"scope_key"`
-	PinnedCount    int          `json:"pinned_count"`
-	ErrorCount     int          `json:"error_count"`
-	Canceled       bool         `json:"canceled"`
-	AlreadyRunning bool         `json:"already_running"`
-	TotalBytes     int64        `json:"total_bytes"`
-	Pins           []OfflinePin `json:"pins"`
-	Stats          OfflineStats `json:"stats"`
-	Message        string       `json:"message,omitempty"`
+	ScopeType      string                 `json:"scope_type"`
+	ScopeID        string                 `json:"scope_id"`
+	ScopeKey       string                 `json:"scope_key"`
+	PinnedCount    int                    `json:"pinned_count"`
+	ErrorCount     int                    `json:"error_count"`
+	Canceled       bool                   `json:"canceled"`
+	Paused         bool                   `json:"paused,omitempty"`
+	AlreadyRunning bool                   `json:"already_running"`
+	TotalBytes     int64                  `json:"total_bytes"`
+	Pins           []OfflinePin           `json:"pins"`
+	Tracks         []OfflineTrackProgress `json:"tracks,omitempty"`
+	Unmatched      []OfflineTrackSpec     `json:"unmatched,omitempty"`
+	UnmatchedCount int                    `json:"unmatched_count,omitempty"`
+	Stats          OfflineStats           `json:"stats"`
+	Message        string                 `json:"message,omitempty"`
 }
 
 // UnpinResult summarizes an offline unpin operation.
 type UnpinResult struct {
-	RemovedPins  int          `json:"removed_pins"`
-	RemovedFiles int          `json:"removed_files"`
-	Stats        OfflineStats `json:"stats"`
+	RemovedPins    int          `json:"removed_pins"`
+	RemovedFiles   int          `json:"removed_files"`
+	ReclaimedBytes int64        `json:"reclaimed_bytes"`
+	Stats          OfflineStats `json:"stats"`
 }
 
 // OfflinePinStore manages pure-Go SQLite persistence for offline_pins.
@@ -735,19 +759,21 @@ func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scop
 // OfflinePinManager coordinates pinning complete audio files into OfflineDir outside stream_cache TTL
 // and safely unpinning without ever touching user ShareMount source files.
 type OfflinePinManager struct {
-	mu         sync.Mutex
-	jobMu      sync.Mutex
-	dirMu      sync.RWMutex
-	activeJobs map[string]*offlinePinJob
-	busy       atomic.Bool // legacy path only; new PinItems uses activeJobs
-	store      *OfflinePinStore
-	offlineDir string
-	legacyDir  string // default root captured at construction, used for pre-M13 pins
-	resolver   OfflineSourceResolver
-	daemon     OfflineDaemonDownloader
-	httpClient *http.Client
-	emit       func(eventType string, payload any)
-	now        func() time.Time
+	mu             sync.Mutex
+	jobMu          sync.Mutex
+	dirMu          sync.RWMutex
+	activeJobs     map[string]*offlinePinJob
+	busy           atomic.Bool // legacy path only; new PinItems uses activeJobs
+	store          *OfflinePinStore
+	offlineDir     string
+	legacyDir      string // default root captured at construction, used for pre-M13 pins
+	resolver       OfflineSourceResolver
+	daemon         OfflineDaemonDownloader
+	httpClient     *http.Client
+	transferCloser func(ctx context.Context, transferID string) error
+	emit           func(eventType string, payload any)
+	now            func() time.Time
+	pendingCancels map[string]string
 }
 
 // NewOfflinePinManager constructs an OfflinePinManager targeting offlineDir.
@@ -759,15 +785,16 @@ func NewOfflinePinManager(
 	emit func(eventType string, payload any),
 ) *OfflinePinManager {
 	return &OfflinePinManager{
-		activeJobs: make(map[string]*offlinePinJob),
-		store:      store,
-		offlineDir: filepath.Clean(strings.TrimSpace(offlineDir)),
-		legacyDir:  filepath.Clean(strings.TrimSpace(offlineDir)),
-		resolver:   resolver,
-		daemon:     daemon,
-		httpClient: &http.Client{Timeout: 5 * time.Minute},
-		emit:       emit,
-		now:        func() time.Time { return time.Now().UTC() },
+		activeJobs:     make(map[string]*offlinePinJob),
+		store:          store,
+		offlineDir:     filepath.Clean(strings.TrimSpace(offlineDir)),
+		legacyDir:      filepath.Clean(strings.TrimSpace(offlineDir)),
+		resolver:       resolver,
+		daemon:         daemon,
+		httpClient:     &http.Client{Timeout: 5 * time.Minute},
+		emit:           emit,
+		now:            func() time.Time { return time.Now().UTC() },
+		pendingCancels: make(map[string]string),
 	}
 }
 
@@ -1050,6 +1077,7 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 	}
 
 	removedFiles := 0
+	var reclaimed int64
 	for _, ref := range pinRefs {
 		if strings.TrimSpace(ref.Path) == "" {
 			continue
@@ -1063,16 +1091,20 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 			// the pin, nor files whose name the pin manager did not produce.
 			continue
 		}
-		if rmErr := os.Remove(ref.Path); rmErr == nil {
-			removedFiles++
+		if info, statErr := os.Lstat(ref.Path); statErr == nil && info.Mode().IsRegular() {
+			if rmErr := os.Remove(ref.Path); rmErr == nil {
+				removedFiles++
+				reclaimed += info.Size()
+			}
 		}
 	}
 
 	stats, _ := m.store.Stats(ctx)
 	return UnpinResult{
-		RemovedPins:  removedPins,
-		RemovedFiles: removedFiles,
-		Stats:        stats,
+		RemovedPins:    removedPins,
+		RemovedFiles:   removedFiles,
+		ReclaimedBytes: reclaimed,
+		Stats:          stats,
 	}, nil
 }
 
@@ -1132,6 +1164,18 @@ func (m *OfflinePinManager) materializeTrackWithSource(
 	onProgress func(done, total int64),
 	completedTracks, totalTracks int,
 ) (localPath string, sizeBytes int64, groupID string, piecesRoot string, err error) {
+	return m.materializeTrackWithSourceJob(ctx, pin, spec, override, root, nil, onProgress)
+}
+
+func (m *OfflinePinManager) materializeTrackWithSourceJob(
+	ctx context.Context,
+	pin OfflinePin,
+	spec OfflineTrackSpec,
+	override *OfflineResolvedSource,
+	root string,
+	job *offlinePinJob,
+	onProgress func(done, total int64),
+) (localPath string, sizeBytes int64, groupID string, piecesRoot string, err error) {
 	src := override
 	if src == nil {
 		if m.resolver == nil {
@@ -1174,7 +1218,7 @@ func (m *OfflinePinManager) materializeTrackWithSource(
 	}
 
 	if strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://") {
-		written, dlErr := m.downloadHTTPToFile(ctx, streamURL, destPath, pin, int64(src.SizeBytes), onProgress)
+		written, dlErr := m.downloadHTTPToFile(ctx, streamURL, destPath, pin, int64(src.SizeBytes), onProgress, job)
 		if dlErr != nil {
 			return "", 0, groupID, piecesRoot, dlErr
 		}
@@ -1219,6 +1263,9 @@ func (m *OfflinePinManager) materializeTrackWithSource(
 		if copyErr != nil {
 			return "", 0, groupID, piecesRoot, copyErr
 		}
+		if job != nil {
+			job.addDestKey(destPath, pin.TrackKey)
+		}
 		return destPath, written, groupID, piecesRoot, nil
 	}
 
@@ -1231,6 +1278,7 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 	pin OfflinePin,
 	expectedBytes int64,
 	onProgress func(done, total int64),
+	job *offlinePinJob,
 ) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -1260,9 +1308,15 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 		return 0, fmt.Errorf("create temp offline file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
+	if job != nil {
+		job.addTemp(tmpPath)
+	}
 	cleanup := func() {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
+		if job != nil {
+			job.removeTemp(tmpPath)
+		}
 	}
 
 	buf := make([]byte, 64*1024)
@@ -1302,7 +1356,14 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
+		if job != nil {
+			job.removeTemp(tmpPath)
+		}
 		return 0, fmt.Errorf("finalize offline file: %w", err)
+	}
+	if job != nil {
+		job.removeTemp(tmpPath)
+		job.addDestKey(destPath, pin.TrackKey)
 	}
 	return written, nil
 }

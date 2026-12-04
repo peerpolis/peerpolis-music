@@ -1,0 +1,311 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+)
+
+// AlbumSourcesResolveRequest is the album.sources.resolve payload.
+type AlbumSourcesResolveRequest struct {
+	AlbumMBID           string               `json:"album_mbid,omitempty"`
+	AlbumTitle          string               `json:"album_title,omitempty"`
+	ArtistName          string               `json:"artist_name,omitempty"`
+	ArtistMBID          string               `json:"artist_mbid,omitempty"`
+	ClientToken         string               `json:"client_token,omitempty"`
+	AlbumTrackCount     int                  `json:"album_track_count,omitempty"`
+	Tracks              []metadata.TrackMeta `json:"tracks"`
+	IncludeExternal     *bool                `json:"include_external,omitempty"`
+	ForceRefresh        bool                 `json:"force_refresh,omitempty"`
+	IncludeCandidateIDs bool                 `json:"include_candidate_ids,omitempty"`
+}
+
+type AlbumSourcesCancelRequest struct {
+	AlbumMBID   string `json:"album_mbid,omitempty"`
+	ClientToken string `json:"client_token,omitempty"`
+}
+
+type AlbumSourcesQueryBudget struct {
+	ProviderQueriesUsed  int `json:"provider_queries_used"`
+	ProviderQueriesLimit int `json:"provider_queries_limit"`
+	InspectCallsUsed     int `json:"inspect_calls_used"`
+	InspectCallsLimit    int `json:"inspect_calls_limit"`
+}
+
+type AlbumSourceCoverage struct {
+	MatchedTracks int  `json:"matched_tracks"`
+	TotalTracks   int  `json:"total_tracks"`
+	Percent       int  `json:"percent"`
+	Complete      bool `json:"complete"`
+}
+
+type AlbumSourceDTO struct {
+	SourceID             string                     `json:"source_id"`
+	Rank                 int                        `json:"rank"`
+	ReleaseTitle         string                     `json:"release_title"`
+	Tier                 int                        `json:"tier"`
+	AvailabilityTier     string                     `json:"availability_tier,omitempty"`
+	Visibility           string                     `json:"visibility,omitempty"`
+	GroupID              string                     `json:"group_id,omitempty"`
+	GroupName            string                     `json:"group_name,omitempty"`
+	ProviderID           string                     `json:"provider_id,omitempty"`
+	ProviderKind         string                     `json:"provider_kind,omitempty"`
+	ProviderName         string                     `json:"provider_name,omitempty"`
+	InfoHash             string                     `json:"info_hash,omitempty"`
+	InfoHashV2           string                     `json:"info_hash_v2,omitempty"`
+	Delivery             string                     `json:"delivery,omitempty"`
+	Codec                string                     `json:"codec,omitempty"`
+	Quality              string                     `json:"quality,omitempty"`
+	SizeBytes            uint64                     `json:"size_bytes,omitempty"`
+	Seeders              int                        `json:"seeders"`
+	Coverage             AlbumSourceCoverage        `json:"coverage"`
+	UnmatchedCount       int                        `json:"unmatched_count"`
+	UnmatchedTracks      []resolvers.UnmatchedTrack `json:"unmatched_tracks,omitempty"`
+	DebridStatus         string                     `json:"debrid_status,omitempty"`
+	DebridProviderID     string                     `json:"debrid_provider_id,omitempty"`
+	DebridProviderName   string                     `json:"debrid_provider_name,omitempty"`
+	DebridCloudStatus    string                     `json:"debrid_cloud_status,omitempty"`
+	DebridCloudJobID     string                     `json:"debrid_cloud_job_id,omitempty"`
+	Downloadable         bool                       `json:"downloadable"`
+	RequiresDebridCache  bool                       `json:"requires_debrid_cache"`
+	DownloadDisabledText string                     `json:"download_disabled_reason,omitempty"`
+	TrackCandidateIDs    map[string]string          `json:"track_candidate_ids,omitempty"`
+}
+
+type AlbumSourcesResolveResponse struct {
+	SessionID      string                    `json:"session_id"`
+	AlbumMBID      string                    `json:"album_mbid,omitempty"`
+	AlbumKey       string                    `json:"album_key"`
+	ClientToken    string                    `json:"client_token,omitempty"`
+	State          string                    `json:"state"`
+	Cached         bool                      `json:"cached"`
+	TotalTracks    int                       `json:"total_tracks"`
+	ExpiresAtMS    int64                     `json:"expires_at_unix_ms"`
+	ExpiresInMS    int64                     `json:"expires_in_ms"`
+	ServerTimeMS   int64                     `json:"server_time_ms"`
+	TierMix        map[string]int            `json:"tier_mix"`
+	QueryBudget    AlbumSourcesQueryBudget   `json:"query_budget"`
+	Sources        []AlbumSourceDTO          `json:"sources"`
+	Warnings       []string                  `json:"warnings,omitempty"`
+	ProviderErrors []resolvers.ProviderError `json:"provider_errors,omitempty"`
+}
+
+type albumSourcesInflight struct {
+	cancel context.CancelFunc
+}
+
+func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) []byte {
+	if r.albumSources == nil || r.sourceSessions == nil {
+		return EncodeError(errors.New("album source resolver is not initialized"))
+	}
+	var req AlbumSourcesResolveRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid album.sources.resolve request."))
+	}
+	albumTitle := strings.TrimSpace(req.AlbumTitle)
+	artistName := strings.TrimSpace(req.ArtistName)
+	tracks := append([]metadata.TrackMeta(nil), req.Tracks...)
+	if len(tracks) > 100 {
+		tracks = tracks[:100]
+	}
+	for i := range tracks {
+		if strings.TrimSpace(tracks[i].AlbumTitle) == "" {
+			tracks[i].AlbumTitle = albumTitle
+		}
+		if strings.TrimSpace(tracks[i].ArtistName) == "" {
+			tracks[i].ArtistName = artistName
+		}
+	}
+	if len(tracks) == 0 {
+		return EncodeErrorCode("invalid_argument", errors.New("album.sources.resolve requires at least one track."))
+	}
+	albumKey := albumKeyFor(req.AlbumMBID, artistName, albumTitle)
+	if albumKey == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("album.sources.resolve requires album_mbid or album_title."))
+	}
+
+	include := true
+	if req.IncludeExternal != nil {
+		include = *req.IncludeExternal
+	} else if r.settingsStore != nil {
+		cur := r.settingsStore.Get()
+		if strings.EqualFold(strings.TrimSpace(cur.Playback.ExternalFallbackMode), "ask") {
+			include = false
+		}
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	inflightKey := albumKey + "|" + strings.TrimSpace(req.ClientToken)
+	if r.albumSourcesInflight != nil {
+		r.albumSourcesInflightMu.Lock()
+		r.albumSourcesInflight[inflightKey] = &albumSourcesInflight{cancel: cancel}
+		r.albumSourcesInflightMu.Unlock()
+	}
+	defer func() {
+		cancel()
+		if r.albumSourcesInflight != nil {
+			r.albumSourcesInflightMu.Lock()
+			delete(r.albumSourcesInflight, inflightKey)
+			r.albumSourcesInflightMu.Unlock()
+		}
+	}()
+
+	cached := false
+	res, ok := r.sourceSessions.GetCached(albumKey)
+	if !ok || req.ForceRefresh {
+		var err error
+		res, err = r.albumSources.Resolve(runCtx, resolvers.AlbumSourcesOptions{
+			Tracks: tracks, AlbumTitle: albumTitle, ArtistName: artistName,
+			IncludeExternal: include, Quality: "",
+		})
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return EncodeOK(map[string]any{"state": "canceled", "canceled": true, "album_key": albumKey})
+			}
+			return EncodeErrorCode("album_sources_failed", errors.New("Could not resolve album sources."))
+		}
+		r.sourceSessions.PutCached(albumKey, res)
+	} else {
+		cached = true
+	}
+
+	sess, err := r.sourceSessions.Create(albumKey, req.AlbumMBID, req.ClientToken, tracks, res)
+	if err != nil {
+		return EncodeErrorCode("session_error", errors.New("Could not create a source session."))
+	}
+	now := time.Now().UTC()
+	out := AlbumSourcesResolveResponse{
+		SessionID: sess.ID, AlbumMBID: req.AlbumMBID, AlbumKey: albumKey,
+		ClientToken: req.ClientToken, TotalTracks: len(tracks), Cached: cached,
+		ExpiresAtMS: sess.ExpiresAt.UnixMilli(), ExpiresInMS: sess.ExpiresAt.Sub(now).Milliseconds(),
+		ServerTimeMS: now.UnixMilli(), TierMix: res.TierMix,
+		QueryBudget: AlbumSourcesQueryBudget{
+			ProviderQueriesUsed: res.ProviderQueries, ProviderQueriesLimit: 8,
+			InspectCallsUsed: res.InspectCalls, InspectCallsLimit: 8,
+		},
+		Warnings: res.Warnings, ProviderErrors: res.ProviderErrors,
+		Sources: mapAlbumSources(r, res.Sources, req.IncludeCandidateIDs),
+	}
+	out.State = albumSourcesState(out.Sources)
+	return EncodeOK(out)
+}
+
+func albumSourcesState(sources []AlbumSourceDTO) string {
+	if len(sources) == 0 {
+		return "empty"
+	}
+	best := 0
+	for _, s := range sources {
+		if s.Downloadable && s.Coverage.Percent > best {
+			best = s.Coverage.Percent
+		}
+	}
+	if best >= 100 {
+		return "ready"
+	}
+	return "partial"
+}
+
+func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool) []AlbumSourceDTO {
+	out := make([]AlbumSourceDTO, 0, len(sources))
+	cloud := r.cloudJobsByHash()
+	for i, src := range sources {
+		dto := AlbumSourceDTO{
+			SourceID: src.SourceID, Rank: i + 1, ReleaseTitle: src.ReleaseTitle,
+			Tier: src.Tier, AvailabilityTier: src.AvailabilityTier, Visibility: src.Visibility,
+			GroupID: src.GroupID, GroupName: src.GroupName,
+			ProviderID: src.ProviderID, ProviderKind: src.ProviderKind, ProviderName: src.ProviderName,
+			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2, Delivery: src.Delivery,
+			Codec: src.Codec, Quality: src.Quality, SizeBytes: src.SizeBytes, Seeders: src.Seeders,
+			Coverage: AlbumSourceCoverage{
+				MatchedTracks: src.MatchedTracks, TotalTracks: src.TotalTracks,
+				Percent: src.Percent, Complete: src.CoverageComplete,
+			},
+			UnmatchedCount: src.UnmatchedCount, UnmatchedTracks: src.Unmatched,
+			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
+			DebridProviderName: src.DebridProvider, Downloadable: src.Downloadable,
+			RequiresDebridCache: src.RequiresDebrid, DownloadDisabledText: src.DisabledReason,
+		}
+		if job, ok := cloud[strings.ToLower(src.InfoHash)]; ok {
+			dto.DebridCloudStatus = job.Status
+			dto.DebridCloudJobID = job.JobID
+			if job.Status == library.DebridCloudReady {
+				dto.Downloadable = true
+				dto.RequiresDebridCache = false
+				dto.DownloadDisabledText = ""
+			}
+		}
+		if includeIDs {
+			ids := make(map[string]string, len(src.TrackCandidates))
+			for k, c := range src.TrackCandidates {
+				if c.CandidateID != "" {
+					ids[k] = c.CandidateID
+				}
+			}
+			dto.TrackCandidateIDs = ids
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+func (r *Router) cloudJobsByHash() map[string]library.DebridCloudJob {
+	out := map[string]library.DebridCloudJob{}
+	if r.debridCloud == nil {
+		return out
+	}
+	jobs, err := r.debridCloud.ListJobs(context.Background(), library.DebridCloudJobFilter{Limit: 200})
+	if err != nil {
+		return out
+	}
+	for _, j := range jobs {
+		hash := strings.ToLower(strings.TrimSpace(j.InfoHash))
+		if hash == "" {
+			continue
+		}
+		if old, ok := out[hash]; !ok || cloudJobRank(j.Status) < cloudJobRank(old.Status) {
+			out[hash] = j
+		}
+	}
+	return out
+}
+
+func cloudJobRank(state string) int {
+	switch state {
+	case library.DebridCloudReady:
+		return 0
+	case library.DebridCloudDownloading:
+		return 1
+	case library.DebridCloudQueued:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func (r *Router) handleAlbumSourcesCancel(reqJSON []byte) []byte {
+	var req AlbumSourcesCancelRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid album.sources.cancel request."))
+	}
+	albumKey := albumKeyFor(req.AlbumMBID, "", "")
+	key := albumKey + "|" + strings.TrimSpace(req.ClientToken)
+	if r.albumSourcesInflight == nil {
+		return EncodeOK(map[string]any{"canceled": false})
+	}
+	r.albumSourcesInflightMu.Lock()
+	ent := r.albumSourcesInflight[key]
+	r.albumSourcesInflightMu.Unlock()
+	if ent != nil {
+		ent.cancel()
+		return EncodeOK(map[string]any{"canceled": true, "album_key": albumKey})
+	}
+	return EncodeOK(map[string]any{"canceled": false})
+}

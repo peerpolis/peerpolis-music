@@ -13,6 +13,7 @@ Rectangle {
     property string daemonState: "disconnected"
     property bool partyActive: false
     property bool debugMode: false
+    property int downloadsActive: 0
 
     signal sectionSelected(string sectionId)
     signal toggleCollapsed()
@@ -22,6 +23,7 @@ Rectangle {
             { id: "Home", shortLabel: "H", label: qsTr("Home"), ready: true },
             { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
             { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
+            { id: "Downloads", shortLabel: "⇩", label: qsTr("Downloads"), ready: true },
             { id: "Stats", shortLabel: "R", label: qsTr("Stats"), ready: true },
             { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
             { id: "Party", shortLabel: "♫", label: qsTr("Party"), ready: true },

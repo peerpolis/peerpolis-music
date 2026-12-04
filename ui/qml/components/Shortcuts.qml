@@ -142,6 +142,10 @@ QtObject {
           label: qsTr("Download focused track for offline"),
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "focusedTrack", note: qsTr("Needs a focused track") },
+        { id: "openDownloads",    section: "Library & Downloads", sequence: "Ctrl+J",       alternates: [],
+          label: qsTr("Open Downloads"),
+          scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
+          requires: "none", note: "" },
 
         // --- Help (2) ---
         { id: "showShortcuts",    section: "Help", sequence: "?",      alternates: ["Shift+/"],

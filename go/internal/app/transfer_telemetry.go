@@ -37,6 +37,7 @@ type telemetryRow struct {
 	TransferID       string `json:"transfer_id,omitempty"`
 	PiecesRoot       string `json:"pieces_root,omitempty"`
 	InfoHash         string `json:"info_hash,omitempty"`
+	SourceKind       string `json:"source_kind,omitempty"`
 	FileIndex        int    `json:"file_index,omitempty"`
 	ErrorText        string `json:"error_text,omitempty"`
 	UpdatedAtMS      int64  `json:"updated_at_ms,omitempty"`
@@ -266,7 +267,8 @@ func (h *transferTelemetryHub) Snapshot(ctx context.Context) telemetrySnapshot {
 				State: strings.ToLower(daemon.FormatTransferState(st.GetState())),
 				Badge: "Stream", TransferID: st.GetTransferId(),
 				PiecesRoot: st.GetPiecesRoot(), InfoHash: st.GetInfoHash(),
-				FileIndex: int(st.GetFileIndex()), UpdatedAtMS: st.GetUpdatedAtMs(),
+				SourceKind: daemon.FormatTransferSourceKind(st.GetSourceKind()),
+				FileIndex:  int(st.GetFileIndex()), UpdatedAtMS: st.GetUpdatedAtMs(),
 				ErrorText: sanitizeTelemetryText(st.GetErrorMessage()),
 			}
 			if w, ok := prefetchTitles[st.GetTransferId()]; ok {
@@ -547,4 +549,43 @@ func prefetchBadge(w resolvers.PrefetchWarm) string {
 		return "Album warmup"
 	}
 	return "Next track"
+}
+
+// OfflineSnapshot returns the latest progress event for a scope.
+func (h *transferTelemetryHub) OfflineSnapshot(scopeKey string) (library.OfflineProgressEvent, bool) {
+	if h == nil {
+		return library.OfflineProgressEvent{}, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ev, ok := h.offlineScopes[scopeKey]
+	return ev, ok
+}
+
+// AggregateDownloadBPS sums the latest speed samples.
+func (h *transferTelemetryHub) AggregateDownloadBPS() int64 {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var total int64
+	for _, s := range h.speeds {
+		total += int64(s.value)
+	}
+	return total
+}
+
+// OfflineScopes returns all retained offline progress events.
+func (h *transferTelemetryHub) OfflineScopes() []library.OfflineProgressEvent {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]library.OfflineProgressEvent, 0, len(h.offlineScopes))
+	for _, ev := range h.offlineScopes {
+		out = append(out, ev)
+	}
+	return out
 }

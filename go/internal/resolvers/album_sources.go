@@ -1,0 +1,653 @@
+package resolvers
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+)
+
+const (
+	albumSourceMaxTracks        = 100
+	albumSourceMaxProviderCalls = 8
+	albumSourceMaxInspect       = 8
+	albumSourceMaxSources       = 20
+	albumSourceInspectTimeout   = 20 * time.Second
+	albumSourceTotalTimeout     = 45 * time.Second
+	albumSourceMaxFiles         = 2000
+)
+
+// AlbumSourcesOptions describes one album source scan.
+type AlbumSourcesOptions struct {
+	Tracks          []metadata.TrackMeta
+	AlbumTitle      string
+	ArtistName      string
+	IncludeExternal bool
+	Quality         string
+}
+
+// UnmatchedTrack explains why a release does not cover an album track.
+type UnmatchedTrack struct {
+	TrackKey string `json:"track_key"`
+	Title    string `json:"title"`
+	Reason   string `json:"reason"`
+}
+
+// AlbumSource is one coherent release discovered for an album.
+type AlbumSource struct {
+	SourceID         string                     `json:"source_id"`
+	ReleaseTitle     string                     `json:"release_title"`
+	Tier             int                        `json:"tier"`
+	AvailabilityTier string                     `json:"availability_tier"`
+	Visibility       string                     `json:"visibility"`
+	GroupID          string                     `json:"group_id,omitempty"`
+	GroupName        string                     `json:"group_name,omitempty"`
+	ProviderID       string                     `json:"provider_id,omitempty"`
+	ProviderKind     string                     `json:"provider_kind,omitempty"`
+	ProviderName     string                     `json:"provider_name,omitempty"`
+	InfoHash         string                     `json:"info_hash,omitempty"`
+	InfoHashV2       string                     `json:"info_hash_v2,omitempty"`
+	Delivery         string                     `json:"delivery,omitempty"`
+	Codec            string                     `json:"codec,omitempty"`
+	Quality          string                     `json:"quality,omitempty"`
+	SizeBytes        uint64                     `json:"size_bytes,omitempty"`
+	Seeders          int                        `json:"seeders"`
+	MatchedTracks    int                        `json:"matched_tracks"`
+	TotalTracks      int                        `json:"total_tracks"`
+	Percent          int                        `json:"coverage_percent"`
+	CoverageComplete bool                       `json:"coverage_complete"`
+	UnmatchedCount   int                        `json:"unmatched_count"`
+	Unmatched        []UnmatchedTrack           `json:"unmatched_tracks,omitempty"`
+	DebridStatus     string                     `json:"debrid_status,omitempty"`
+	DebridProviderID string                     `json:"debrid_provider_id,omitempty"`
+	DebridProvider   string                     `json:"debrid_provider_name,omitempty"`
+	Downloadable     bool                       `json:"downloadable"`
+	RequiresDebrid   bool                       `json:"requires_debrid_cache"`
+	DisabledReason   string                     `json:"download_disabled_reason,omitempty"`
+	TrackCandidates  map[string]StreamCandidate `json:"-"`
+}
+
+// AlbumSourcesResult is the complete scan output before session wrapping.
+type AlbumSourcesResult struct {
+	Sources         []AlbumSource
+	Warnings        []string
+	ProviderErrors  []ProviderError
+	TierMix         map[string]int
+	ProviderQueries int
+	InspectCalls    int
+}
+
+type inspectCacheEntry struct {
+	resp     *pbv1.InspectExternalTorrentResponse
+	magnet   string
+	trackers []string
+	at       time.Time
+}
+
+// AlbumSourceResolver groups per-track candidates into coherent releases.
+type AlbumSourceResolver struct {
+	resolver *StreamResolver
+	logger   *slog.Logger
+	now      func() time.Time
+
+	mu      sync.Mutex
+	inspect map[string]inspectCacheEntry
+}
+
+func NewAlbumSourceResolver(r *StreamResolver) *AlbumSourceResolver {
+	return &AlbumSourceResolver{
+		resolver: r,
+		logger:   slog.Default(),
+		now:      func() time.Time { return time.Now().UTC() },
+		inspect:  make(map[string]inspectCacheEntry),
+	}
+}
+
+func (a *AlbumSourceResolver) WithClock(fn func() time.Time) *AlbumSourceResolver {
+	if a != nil && fn != nil {
+		a.now = fn
+	}
+	return a
+}
+
+// Resolve performs the album-level pass. It never opens a stream; it only
+// resolves candidates, inspects external torrents and matches file lists.
+func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOptions) (AlbumSourcesResult, error) {
+	out := AlbumSourcesResult{TierMix: map[string]int{}}
+	if a == nil || a.resolver == nil {
+		return out, fmt.Errorf("album source resolver is not initialized")
+	}
+	ctx = WithManagedTrackersDisabled(ctx)
+	ctx, cancel := context.WithTimeout(ctx, albumSourceTotalTimeout)
+	defer cancel()
+
+	tracks := dedupeAlbumTracks(opts.Tracks, opts.AlbumTitle, opts.ArtistName)
+	if len(tracks) == 0 {
+		return out, fmt.Errorf("album has no tracks")
+	}
+	quality := strings.TrimSpace(opts.Quality)
+	if quality == "" {
+		_, quality = a.resolver.effectiveNetworkPolicyLocked()
+	}
+
+	type tagged struct {
+		track metadata.TrackMeta
+		cand  StreamCandidate
+	}
+	var taggedCands []tagged
+
+	// Tier 1-3: daemon-local, group and pool candidates. Concurrency 2.
+	incExt := false
+	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, tr := range tracks {
+		tr := tr
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			pp, err := a.resolver.resolvePeerPolisTiers(ctx, tr, ResolveOptions{
+				IncludeExternal: &incExt, MaxCandidates: 8,
+			}, quality)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			for _, c := range pp {
+				if c.Tier >= TierExternal {
+					continue
+				}
+				taggedCands = append(taggedCands, tagged{track: tr, cand: c})
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	// Tier 4: representative tracks only, bounded calls, concurrency 2.
+	if opts.IncludeExternal && a.resolver.externalBridge != nil && a.resolver.externalBridge.SupportsExternalStreams() {
+		providers, err := a.resolver.activeExternalResolvers(ctx)
+		if err != nil {
+			out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: "store", ProviderKind: "registry", ProviderName: "Addons", Error: "Provider registry unavailable."})
+		}
+		reps := representativeTracks(tracks)
+		calls := 0
+		for _, p := range providers {
+			if calls >= albumSourceMaxProviderCalls {
+				break
+			}
+			n := 1
+			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin {
+				n = len(reps)
+			}
+			if calls+n > albumSourceMaxProviderCalls {
+				n = albumSourceMaxProviderCalls - calls
+			}
+			for i := 0; i < n; i++ {
+				if ctx.Err() != nil {
+					break
+				}
+				calls++
+				out.ProviderQueries++
+				callCtx, callCancel := context.WithTimeout(ctx, 20*time.Second)
+				cands, err := safeInvokeExternalResolver(callCtx, p, reps[i], ResolveOptions{QualityProfile: quality, ProviderTimeout: 20 * time.Second})
+				callCancel()
+				if err != nil {
+					out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: p.ID(), ProviderKind: p.Kind(), ProviderName: p.Name(), Error: "Provider request failed."})
+					continue
+				}
+				for _, c := range cands {
+					if c.Tier == 0 {
+						c.Tier = TierExternal
+					}
+					taggedCands = append(taggedCands, tagged{track: reps[i], cand: c})
+				}
+			}
+		}
+	}
+
+	// Group candidates. Group and external planes are never merged.
+	groups := map[string]*albumGroup{}
+	for _, tc := range taggedCands {
+		key := albumReleaseKey(tc.cand)
+		g := groups[key]
+		if g == nil {
+			g = &albumGroup{key: key, plane: albumPlane(tc.cand), cands: make([]StreamCandidate, 0, 4), covers: map[string]bool{}}
+			groups[key] = g
+		}
+		g.add(tc.cand)
+		trKey := albumTrackKey(tc.track)
+		g.covers[trKey] = true
+		if g.trackCands == nil {
+			g.trackCands = map[string]StreamCandidate{}
+		}
+		if g.trackCands[trKey].CandidateID == "" {
+			g.trackCands[trKey] = tc.cand
+		}
+	}
+
+	// Inspect the top external groups once each.
+	ordered := make([]*albumGroup, 0, len(groups))
+	for _, g := range groups {
+		ordered = append(ordered, g)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].bestSeeders() > ordered[j].bestSeeders() })
+	inspected := 0
+	for _, g := range ordered {
+		if inspected >= albumSourceMaxInspect || ctx.Err() != nil {
+			break
+		}
+		if g.plane != "external" || g.primary.InfoHash == "" && g.primary.MagnetURI == "" {
+			continue
+		}
+		inspected++
+		out.InspectCalls++
+		ent, err := a.inspectGroup(ctx, g)
+		if err != nil || ent == nil {
+			g.inspectFailed = true
+			out.Warnings = append(out.Warnings, "A release could not be inspected; coverage may be incomplete.")
+			continue
+		}
+		for _, tr := range tracks {
+			match, _, mErr := a.resolver.matcher.MatchDetailed(ent.resp.GetFiles(), tr, quality, 0)
+			if mErr != nil {
+				continue
+			}
+			c := g.primary
+			idx := match.FileIndex
+			c.FileIndex = &idx
+			if match.Path != "" {
+				c.FileName = baseName(match.Path)
+			}
+			if match.SizeBytes > 0 {
+				c.SizeBytes = match.SizeBytes
+			}
+			if match.Codec != "" {
+				c.Codec = match.Codec
+			}
+			c.FileIndex = &idx
+			g.trackCands[albumTrackKey(tr)] = c
+			g.covers[albumTrackKey(tr)] = true
+		}
+		g.inspected = true
+	}
+
+	// Debrid instant-cache status for one representative per group.
+	if a.resolver.debrid != nil {
+		for _, g := range groups {
+			enriched := a.resolver.debrid.Enrich(ctx, []StreamCandidate{g.primary})
+			if len(enriched) > 0 {
+				g.primary.DebridStatus = enriched[0].DebridStatus
+				g.primary.DebridProviderID = enriched[0].DebridProviderID
+				g.primary.DebridProviderName = enriched[0].DebridProviderName
+				g.primary.DebridCloudStatus = enriched[0].DebridCloudStatus
+			}
+		}
+	}
+
+	sources := make([]AlbumSource, 0, len(groups))
+	for _, g := range groups {
+		src := g.toSource(tracks)
+		out.TierMix[fmt.Sprintf("%d", src.Tier)]++
+		sources = append(sources, src)
+	}
+	sortAlbumSources(sources)
+	if len(sources) > albumSourceMaxSources {
+		sources = sources[:albumSourceMaxSources]
+	}
+	out.Sources = sources
+	return out, nil
+}
+
+func dedupeAlbumTracks(in []metadata.TrackMeta, album, artist string) []metadata.TrackMeta {
+	seen := map[string]bool{}
+	out := make([]metadata.TrackMeta, 0, len(in))
+	for _, tr := range in {
+		if strings.TrimSpace(tr.AlbumTitle) == "" {
+			tr.AlbumTitle = album
+		}
+		if strings.TrimSpace(tr.ArtistName) == "" {
+			tr.ArtistName = artist
+		}
+		key := albumTrackKey(tr)
+		if key == "track:|" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, tr)
+		if len(out) >= albumSourceMaxTracks {
+			break
+		}
+	}
+	return out
+}
+
+func representativeTracks(tracks []metadata.TrackMeta) []metadata.TrackMeta {
+	if len(tracks) <= 3 {
+		return tracks
+	}
+	return []metadata.TrackMeta{tracks[0], tracks[len(tracks)/2], tracks[len(tracks)-1]}
+}
+
+func albumTrackKey(tr metadata.TrackMeta) string {
+	return library.CanonicalTrackKey(tr.RecordingMBID, tr.ArtistName, tr.Title)
+}
+
+func albumPlane(c StreamCandidate) string {
+	if c.Tier >= TierExternal {
+		return "external"
+	}
+	return "group"
+}
+
+func albumReleaseKey(c StreamCandidate) string {
+	if albumPlane(c) == "external" {
+		hash := canonicalAlbumHash(c)
+		if hash != "" {
+			return "external:hash:" + hash
+		}
+		return "external:ext:" + strings.ToLower(c.ProviderID) + ":" + normalizeAlbumText(firstNonEmpty(c.ReleaseTitle, c.FileName))
+	}
+	return "group:pp:" + strings.ToLower(firstNonEmpty(c.Visibility, "UNKNOWN")) + ":" +
+		strings.ToLower(c.GroupID) + ":" + normalizeAlbumText(firstNonEmpty(c.ReleaseTitle, c.FileName))
+}
+
+func canonicalAlbumHash(c StreamCandidate) string {
+	if h := normalizeInfoHash(c.InfoHashV2Hex); h != "" {
+		return h
+	}
+	if h := normalizeInfoHash(c.InfoHash); h != "" {
+		return h
+	}
+	if c.MagnetURI != "" {
+		return extractInfoHashFromMagnet(c.MagnetURI)
+	}
+	return ""
+}
+
+func normalizeAlbumText(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "_", " ")
+	for strings.Contains(s, "  ") {
+		s = strings.ReplaceAll(s, "  ", " ")
+	}
+	return s
+}
+
+type albumGroup struct {
+	key           string
+	plane         string
+	primary       StreamCandidate
+	cands         []StreamCandidate
+	covers        map[string]bool
+	trackCands    map[string]StreamCandidate
+	inspected     bool
+	inspectFailed bool
+	files         []*pbv1.ExternalTorrentFile
+}
+
+func (g *albumGroup) ensureMaps() {
+	if g.covers == nil {
+		g.covers = map[string]bool{}
+	}
+	if g.trackCands == nil {
+		g.trackCands = map[string]StreamCandidate{}
+	}
+}
+
+func (g *albumGroup) add(c StreamCandidate) {
+	g.ensureMaps()
+	if len(g.cands) == 0 {
+		g.primary = c
+	} else if albumSourceTier(c) < albumSourceTier(g.primary) {
+		g.primary = c
+	}
+	g.cands = append(g.cands, c)
+}
+
+func (g *albumGroup) bestSeeders() int {
+	best := 0
+	for _, c := range g.cands {
+		if c.Seeders > best {
+			best = c.Seeders
+		}
+	}
+	return best
+}
+
+func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
+	g.ensureMaps()
+	total := len(tracks)
+	unmatched := make([]UnmatchedTrack, 0)
+	for _, tr := range tracks {
+		key := albumTrackKey(tr)
+		if g.covers[key] || g.trackCands[key].CandidateID != "" {
+			continue
+		}
+		reason := "not_in_release"
+		if g.inspectFailed {
+			reason = "inspect_failed"
+		}
+		unmatched = append(unmatched, UnmatchedTrack{TrackKey: key, Title: tr.Title, Reason: reason})
+	}
+	matched := total - len(unmatched)
+	percent := 0
+	if total > 0 {
+		percent = matched * 100 / total
+	}
+	codec := dominantCodec(g.cands)
+	quality := "lossy"
+	if isLosslessCodec(codec) {
+		quality = "lossless"
+	}
+	size := uint64(0)
+	for _, c := range g.cands {
+		if c.SizeBytes > 0 {
+			size += c.SizeBytes
+		}
+	}
+	seeders := g.bestSeeders()
+	debr := bestDebrid(g.cands)
+	src := AlbumSource{
+		SourceID:         "src_" + fmt.Sprintf("%d", len(g.key)%997),
+		ReleaseTitle:     firstNonEmpty(g.primary.ReleaseTitle, g.primary.FileName, g.primary.ProviderName, "Release"),
+		Tier:             albumSourceTier(g.primary),
+		AvailabilityTier: g.primary.AvailabilityTier,
+		Visibility:       g.primary.Visibility,
+		GroupID:          g.primary.GroupID,
+		GroupName:        g.primary.GroupName,
+		ProviderID:       g.primary.ProviderID,
+		ProviderKind:     g.primary.ProviderKind,
+		ProviderName:     g.primary.ProviderName,
+		InfoHash:         g.primary.InfoHash,
+		InfoHashV2:       g.primary.InfoHashV2Hex,
+		Delivery:         g.primary.Delivery,
+		Codec:            codec,
+		Quality:          quality,
+		SizeBytes:        size,
+		Seeders:          seeders,
+		MatchedTracks:    matched,
+		TotalTracks:      total,
+		Percent:          percent,
+		CoverageComplete: len(unmatched) == 0,
+		UnmatchedCount:   len(unmatched),
+		Unmatched:        truncateUnmatched(unmatched),
+		DebridStatus:     debr.status,
+		DebridProviderID: debr.providerID,
+		DebridProvider:   debr.providerName,
+		TrackCandidates:  g.trackCands,
+	}
+	src.Downloadable = src.Tier < TierExternal || canonicalAlbumHash(g.primary) != ""
+	if src.Tier >= TierExternal && src.DebridStatus == DebridStatusNotCached {
+		src.Downloadable = false
+		src.RequiresDebrid = true
+		src.DisabledReason = "This Debrid source is not cached yet."
+	}
+	return src
+}
+
+func truncateUnmatched(in []UnmatchedTrack) []UnmatchedTrack {
+	if len(in) > 25 {
+		return in[:25]
+	}
+	return in
+}
+
+type albumDebrid struct {
+	status       string
+	providerID   string
+	providerName string
+}
+
+func bestDebrid(cands []StreamCandidate) albumDebrid {
+	best := albumDebrid{}
+	rank := func(s string) int {
+		switch s {
+		case DebridStatusCached:
+			return 0
+		case DebridStatusNotCached:
+			return 1
+		default:
+			return 2
+		}
+	}
+	for _, c := range cands {
+		if c.DebridStatus == "" {
+			continue
+		}
+		if best.status == "" || rank(c.DebridStatus) < rank(best.status) {
+			best.status = c.DebridStatus
+			best.providerID = c.DebridProviderID
+			best.providerName = c.DebridProviderName
+		}
+	}
+	return best
+}
+
+func albumSourceTier(c StreamCandidate) int {
+	if c.Tier > 0 {
+		return c.Tier
+	}
+	return TierExternal
+}
+
+func dominantCodec(cands []StreamCandidate) string {
+	counts := map[string]int{}
+	for _, c := range cands {
+		codec := strings.ToUpper(strings.TrimSpace(c.Codec))
+		if codec == "" {
+			continue
+		}
+		counts[codec]++
+	}
+	best := ""
+	bestN := 0
+	for codec, n := range counts {
+		if n > bestN || (n == bestN && codec < best) {
+			best, bestN = codec, n
+		}
+	}
+	return best
+}
+
+func isLosslessCodec(codec string) bool {
+	switch strings.ToUpper(strings.TrimSpace(codec)) {
+	case "FLAC", "ALAC", "WAV", "AIFF", "APE":
+		return true
+	}
+	return false
+}
+
+func sortAlbumSources(s []AlbumSource) {
+	sort.SliceStable(s, func(i, j int) bool {
+		a, b := s[i], s[j]
+		if a.Downloadable != b.Downloadable {
+			return a.Downloadable
+		}
+		if a.Percent != b.Percent {
+			return a.Percent > b.Percent
+		}
+		if a.Tier != b.Tier {
+			return a.Tier < b.Tier
+		}
+		if (a.DebridStatus == DebridStatusCached) != (b.DebridStatus == DebridStatusCached) {
+			return a.DebridStatus == DebridStatusCached
+		}
+		if a.Seeders != b.Seeders {
+			return a.Seeders > b.Seeders
+		}
+		return a.ReleaseTitle < b.ReleaseTitle
+	})
+	for i := range s {
+		s[i].SourceID = fmt.Sprintf("src_%d", i+1)
+	}
+}
+
+func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup) (*inspectCacheEntry, error) {
+	hash := canonicalAlbumHash(g.primary)
+	if hash == "" {
+		return nil, fmt.Errorf("no hash")
+	}
+	a.mu.Lock()
+	if ent, ok := a.inspect[hash]; ok && a.now().Sub(ent.at) < 10*time.Minute {
+		a.mu.Unlock()
+		g.files = ent.resp.GetFiles()
+		return &ent, nil
+	}
+	a.mu.Unlock()
+
+	c := g.primary
+	magnet := strings.TrimSpace(c.MagnetURI)
+	trackers := append([]string(nil), c.Trackers...)
+	if magnet == "" && c.DownloadURL != "" && a.resolver.downloadHTTPClient != nil {
+		resolved, err := resolveDownloadURL(ctx, a.resolver.downloadHTTPClient, a.resolver.userAgent, c.DownloadURL, firstNonEmpty(c.ReleaseTitle, c.FileName))
+		if err != nil {
+			return nil, err
+		}
+		magnet = resolved.MagnetURI
+		trackers = dedupNonEmptyStrings(append(trackers, resolved.Trackers...))
+	}
+	if magnet == "" && c.InfoHash != "" {
+		magnet = buildHybridMagnetURI(c.InfoHash, c.InfoHashV2Hex, firstNonEmpty(c.ReleaseTitle, "album"), trackers)
+	}
+	infoHash := c.InfoHash
+	inspectCtx, cancel := context.WithTimeout(ctx, albumSourceInspectTimeout)
+	defer cancel()
+	resp, err := a.resolver.externalBridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
+		MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers, TimeoutMs: 20000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	files := resp.GetFiles()
+	if len(files) > albumSourceMaxFiles {
+		files = files[:albumSourceMaxFiles]
+	}
+	ent := inspectCacheEntry{resp: &pbv1.InspectExternalTorrentResponse{Files: files, InfoHash: resp.GetInfoHash(), TorrentName: resp.GetTorrentName()}, magnet: magnet, trackers: trackers, at: a.now()}
+	a.mu.Lock()
+	a.inspect[hash] = ent
+	a.mu.Unlock()
+	g.files = files
+	return &ent, nil
+}
+
+func baseName(path string) string {
+	path = strings.TrimSpace(path)
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}

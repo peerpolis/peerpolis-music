@@ -41,6 +41,7 @@ Rectangle {
     signal partySeekToMs(double posMs)
     signal partyNext()
     signal openDebugTraceRequested()
+    signal openDownloadsRequested()
 
     readonly property bool isPartyMode: partyActive || (hasCtrl && audioController.partyModeActive)
     readonly property bool isPartyHost: isPartyMode && (partyIsHost || (hasCtrl && audioController.partyIsHost))
@@ -1006,5 +1007,14 @@ Rectangle {
             if (!playerBar.hasBridge) return
             coreBridge.callAsyncParams("cache.album.cancel", { album_key: albumKey })
         }
+        onCancelCloudRequested: function(jobId) {
+            if (!playerBar.hasBridge || !jobId) return
+            coreBridge.callAsyncParams("debrid.cloud.cancel", { job_id: jobId })
+        }
+        onCancelTransferRequested: function(transferId) {
+            if (!playerBar.hasBridge || !transferId) return
+            coreBridge.callAsyncParams("transfers.close", { transfer_id: transferId })
+        }
+        onManageAllRequested: playerBar.openDownloadsRequested()
     }
 }

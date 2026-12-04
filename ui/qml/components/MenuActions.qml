@@ -10,7 +10,7 @@ import QtQuick
 QtObject {
     id: menuActions
 
-    readonly property int maxRows: 12
+    readonly property int maxRows: 16
 
     function isLocalId(id) {
         return String(id || "").indexOf("local:") === 0
@@ -41,6 +41,7 @@ QtObject {
                                   : qsTr("This album has no tracks to play.")
         var pinned = c.isPinned === true
         var offlineActive = c.offlineActive === true
+        var offlinePaused = c.offlinePaused === true
         var localMbid = isLocalId(c.mbid)
         var actions = [
             { id: "album_play_all", label: qsTr("Play All"), enabled: hasTracks, reason: emptyReason },
@@ -51,9 +52,31 @@ QtObject {
             {
                 id: "album_offline",
                 label: pinned ? qsTr("Remove Offline Download") : qsTr("Download Album Offline"),
-                enabled: hasTracks && !offlineActive,
-                reason: offlineActive ? qsTr("A download is already running for this album.") : emptyReason,
+                enabled: hasTracks && !offlineActive && !offlinePaused,
+                reason: offlineActive ? qsTr("A download is already running for this album.")
+                                      : (offlinePaused ? qsTr("A download is paused for this album. Resume or cancel it first.") : emptyReason),
                 destructive: pinned
+            },
+            {
+                id: "album_choose_source",
+                label: qsTr("Choose Source…"),
+                enabled: hasTracks && !offlineActive && !offlinePaused && !pinned,
+                reason: pinned ? qsTr("Album is already available offline. Remove the offline copy to change its source.")
+                               : (offlineActive ? qsTr("A download is already running for this album.")
+                                                : (offlinePaused ? qsTr("A download is paused for this album. Resume or cancel it first.") : emptyReason))
+            },
+            {
+                id: "album_cancel_download",
+                label: qsTr("Cancel Download"),
+                enabled: offlineActive || offlinePaused,
+                reason: qsTr("No download is running for this album."),
+                destructive: true
+            },
+            {
+                id: "album_resume_download",
+                label: qsTr("Resume Download"),
+                enabled: offlinePaused,
+                reason: qsTr("No paused download for this album.")
             },
             {
                 id: "album_radio",
@@ -134,6 +157,9 @@ QtObject {
             { id: "card_album_shuffle", label: qsTr("Shuffle"), enabled: !loading && String(c.mbid || "").length > 0,
               reason: qsTr("Album details are still loading.") },
             { id: "card_album_offline", label: qsTr("Download Album Offline"),
+              enabled: !loading && String(c.mbid || "").length > 0,
+              reason: qsTr("Album details are still loading.") },
+            { id: "card_album_sources", label: qsTr("Download Album from Source…"),
               enabled: !loading && String(c.mbid || "").length > 0,
               reason: qsTr("Album details are still loading.") },
             separator(),

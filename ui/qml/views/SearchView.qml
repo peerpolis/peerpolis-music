@@ -1734,6 +1734,8 @@ ScrollView {
                 searchView.playAlbumRequested(searchView.menuCardMbid, true)
             } else if (actionId === "card_album_offline") {
                 searchView.pinOfflineRequested("album", searchView.menuCardMbid, [])
+            } else if (actionId === "card_album_sources") {
+                if (searchView.menuCardMbid.length > 0) searchView.openAlbum(searchView.menuCardMbid, { title: searchView.menuCardTitle, open_sources: true })
             } else if (actionId === "card_album_go") {
                 if (searchView.menuCardMbid.length > 0) searchView.openAlbum(searchView.menuCardMbid, { title: searchView.menuCardTitle })
             } else if (actionId === "card_album_copy_title") {

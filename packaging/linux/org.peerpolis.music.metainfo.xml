@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.8.0" date="2026-12-04">
+      <description>
+        <p>
+          Adds album-level release source selection with coherent track coverage,
+          end-to-end download cancellation across peerpolisd transfers and Debrid
+          cloud jobs, pause/resume for multi-track downloads, and a unified
+          Downloads Manager with active/completed/failed history, integrity
+          verification, and storage telemetry.
+        </p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-04">
       <description>
         <p>

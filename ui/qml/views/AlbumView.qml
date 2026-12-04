@@ -58,6 +58,8 @@ ScrollView {
     signal addToPartyQueueRequested(var track)
     signal playInPartyRequested(var track)
     signal cancelOfflineRequested(string scopeType, string scopeId)
+    signal resumeOfflineRequested(string scopeType, string scopeId)
+    signal pinAlbumFromSourceRequested(string sessionId, string sourceId, bool fillUnmatched, var tracks)
     signal playNextListRequested(var tracks)
     signal addAllToQueueRequested(var tracks)
     signal startRadioFromArtistRequested(string artistMbid, string artistName)
@@ -72,7 +74,8 @@ ScrollView {
             loading: albumView.loading,
             loaded: albumView.loaded,
             isPinned: albumView.isAlbumPinned,
-            offlineActive: albumView.offlineActive
+            offlineActive: albumView.offlineActive,
+            offlinePaused: albumView.offlinePaused
         }
     }
 
@@ -117,6 +120,8 @@ ScrollView {
         || offlineProgress.scope_state === "resolving"
         || offlineProgress.scope_state === "downloading"
         || offlineProgress.scope_state === "finalizing")
+    readonly property bool offlinePaused: !!offlineProgress && offlineProgress.scope_state === "paused"
+    property bool pendingOpenSources: false
     readonly property bool isAlbumPinned: {
         if (albumMbid.length === 0 || tracklistModel.count === 0) return false
         var keys = pinnedScopeTracks["album:" + albumMbid] || []
@@ -129,9 +134,15 @@ ScrollView {
         return true
     }
     readonly property string pinButtonText: {
-        if (offlineActive) return qsTr("Downloading…")
+        if (offlineActive) return qsTr("Cancel Download")
+        if (offlinePaused) return qsTr("Resume Download")
         if (offlineProgress && offlineProgress.progress_text) return offlineProgress.progress_text
         return isAlbumPinned ? qsTr("↓ Pinned Offline ✓") : qsTr("↓ Download for Offline")
+    }
+
+    function chooseSource() {
+        if (!canDownloadAlbum || offlineActive || offlinePaused || isAlbumPinned) return
+        sourcesDialog.openFor(albumMbid, albumTitle, artistName, tracksList())
     }
 
     function trackProgress(item) {
@@ -246,6 +257,7 @@ ScrollView {
         coverThumbPath = hint && hint.cover_thumb_path ? hint.cover_thumb_path : ""
         coverUrl = coverThumbPath.length > 0 && coreBridge ? coreBridge.toFileUrl(coverThumbPath) : ""
         accentHex = hint && hint.accent_hex ? hint.accent_hex : "#1DB954"
+        pendingOpenSources = hint && hint.open_sources === true
         isSaved = false
         tracklistModel.clear()
         albumTracksList.reset()
@@ -278,6 +290,10 @@ ScrollView {
         loaded = true
         pendingRequestId = ""
         startWarmup(data && data.tracks ? data.tracks : [], albumTitle, artistName)
+        if (pendingOpenSources) {
+            pendingOpenSources = false
+            chooseSource()
+        }
     }
 
     function loadAlbum(mbid, hint) {
@@ -584,14 +600,20 @@ ScrollView {
                         Button {
                             id: pinAlbumBtn
                             objectName: "albumPinButton"
-                            enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0 && !albumView.offlineActive
+                            enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0
                             text: albumView.pinButtonText
                             HoverToolTip {
-                                text: qsTr("Keep this album on disk for offline listening")
+                                text: albumView.offlineActive ? qsTr("Cancel this album download")
+                                    : (albumView.offlinePaused ? qsTr("Resume this album download")
+                                                               : qsTr("Keep this album on disk for offline listening"))
                                 shortcut: Shortcuts.label("downloadAlbum")
                             }
                             onClicked: {
-                                if (albumView.isAlbumPinned) {
+                                if (albumView.offlineActive) {
+                                    albumView.cancelOfflineRequested("album", albumView.albumMbid)
+                                } else if (albumView.offlinePaused) {
+                                    albumView.resumeOfflineRequested("album", albumView.albumMbid)
+                                } else if (albumView.isAlbumPinned) {
                                     albumView.unpinOfflineRequested("album", albumView.albumMbid, "")
                                 } else {
                                     albumView.pinOfflineRequested("album", albumView.albumMbid, albumView.tracksList())
@@ -611,6 +633,19 @@ ScrollView {
                                 leftPadding: Theme.spaceMd
                                 rightPadding: Theme.spaceMd
                             }
+                        }
+
+                        Button {
+                            id: albumChooseSourceBtn
+                            objectName: "albumChooseSourceButton"
+                            text: qsTr("Choose Source…")
+                            enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0
+                                && !albumView.offlineActive && !albumView.offlinePaused && !albumView.isAlbumPinned
+                            HoverToolTip {
+                                text: albumView.isAlbumPinned ? qsTr("Album is already available offline. Remove the offline copy to change its source.")
+                                                              : qsTr("Pick a release for this album")
+                            }
+                            onClicked: albumView.chooseSource()
                         }
 
                         ToolButton {
@@ -637,6 +672,14 @@ ScrollView {
                         }
                     }
 
+                    AlbumSourcesDialog {
+                        id: sourcesDialog
+                        objectName: "albumSourcesDialog"
+                        onDownloadRequested: function(sessionId, sourceId, fill) {
+                            albumView.pinAlbumFromSourceRequested(sessionId, sourceId, fill, albumView.tracksList())
+                        }
+                    }
+
                     OfflineDownloadProgress {
                         objectName: "albumOfflineProgress"
                         Layout.fillWidth: true
@@ -645,6 +688,11 @@ ScrollView {
                         progress: albumView.offlineProgress
                         starting: !!(albumView.offlineProgress && albumView.offlineProgress.scope_state === "starting")
                         onCancelRequested: albumView.cancelOfflineRequested("album", albumView.albumMbid)
+                        onPauseRequested: {
+                            if (coreBridge && coreBridge.coreConnected)
+                                coreBridge.callAsyncParams("offline.pause", { scope_type: "album", scope_id: albumView.albumMbid })
+                        }
+                        onResumeRequested: albumView.resumeOfflineRequested("album", albumView.albumMbid)
                         onRetryRequested: albumView.pinOfflineRequested("album", albumView.albumMbid, albumView.tracksList())
                         onDismissRequested: {
                             var copy = Object.assign({}, albumView.offlineStarting)
@@ -850,6 +898,12 @@ ScrollView {
                 } else {
                     albumView.pinOfflineRequested("album", albumView.albumMbid, albumView.tracksList())
                 }
+            } else if (actionId === "album_choose_source") {
+                albumView.chooseSource()
+            } else if (actionId === "album_cancel_download") {
+                albumView.cancelOfflineRequested("album", albumView.albumMbid)
+            } else if (actionId === "album_resume_download") {
+                albumView.resumeOfflineRequested("album", albumView.albumMbid)
             } else if (actionId === "album_radio") {
                 albumView.startRadioFromArtistRequested(albumView.artistMbid, albumView.artistName)
             } else if (actionId === "album_go_artist") {

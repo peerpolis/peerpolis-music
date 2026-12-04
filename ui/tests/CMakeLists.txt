@@ -341,3 +341,27 @@ add_test(
         "-DEXPECTED_VERSION=${PEERPOLIS_APP_VERSION}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_version.cmake"
 )
+
+# UI Milestone 20: album source chooser and downloads manager.
+qt_add_executable(test_m20_ui
+    test_m20_ui.cpp
+    test_keyboard_harness.h
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m20_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m20_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m20_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m20_ui COMMAND test_m20_ui)

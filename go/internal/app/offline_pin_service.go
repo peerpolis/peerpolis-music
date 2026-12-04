@@ -1,0 +1,351 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+)
+
+type offlinePinSourceInfo struct {
+	SourceID     string
+	ReleaseTitle string
+	Visibility   string
+	Tier         int
+	Provider     string
+	Mixed        bool
+}
+
+type offlinePinPlan struct {
+	Items        []library.OfflinePinItem
+	Specs        []library.OfflineTrackSpec
+	Unmatched    []library.OfflineTrackSpec
+	MatchedCount int
+	Total        int
+	Baseline     int
+	Mixed        bool
+	Source       offlinePinSourceInfo
+}
+
+func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest, specs []library.OfflineTrackSpec, resolver *resolvers.StreamResolver, mgr *library.OfflinePinManager, candidateIDs map[string]string) (*offlinePinPlan, string, error) {
+	plan := &offlinePinPlan{Total: len(specs)}
+	fill := req.FillUnmatched
+	scopeType := strings.ToLower(strings.TrimSpace(req.ScopeType))
+	scopeID := strings.TrimSpace(req.ScopeID)
+
+	var sess *sourceSession
+	var source resolvers.AlbumSource
+	if strings.TrimSpace(req.SourceSessionID) != "" {
+		got, err := r.sourceSessions.Get(strings.TrimSpace(req.SourceSessionID))
+		if err != nil {
+			if errors.Is(err, errSourceSessionExpired) {
+				return nil, "source_expired", errors.New("Source selection expired. Refresh sources and try again.")
+			}
+			return nil, "source_not_found", errors.New("That source is no longer available. Refresh sources.")
+		}
+		sess = got
+		wantKey := albumKeyFor(req.ScopeID, "", firstAlbumTitle(specs))
+		if scopeType != library.OfflineScopeAlbum || (wantKey != "" && got.AlbumKey != wantKey) {
+			return nil, "source_mismatch", errors.New("This source belongs to a different album.")
+		}
+		src, ok := got.SourceByID(strings.TrimSpace(req.AlbumSourceID))
+		if !ok {
+			return nil, "source_not_found", errors.New("That source is no longer available. Refresh sources.")
+		}
+		source = src
+		plan.Source = offlinePinSourceInfo{
+			SourceID: src.SourceID, ReleaseTitle: src.ReleaseTitle, Visibility: src.Visibility,
+			Tier: src.Tier, Provider: src.ProviderName,
+		}
+	}
+
+	// Existing pinned tracks are baseline, not new download items.
+	for _, spec := range specs {
+		key := canonicalSpecKey(spec)
+		if pin, found, err := r.offlineStore.GetPin(ctx, scopeType, scopeID, key); err == nil && found && pin.Status == library.OfflineStatusPinned && strings.TrimSpace(pin.LocalPath) != "" {
+			plan.Baseline++
+			continue
+		}
+		if sess == nil {
+			// Legacy track-level candidate cache path.
+			if cid := candidateIDs[key]; cid != "" {
+				if r.candidateCache == nil {
+					return nil, "candidate_expired", errors.New("Source selection expired.")
+				}
+				cand, err := r.candidateCache.Get(cid, key)
+				if err != nil {
+					code := "candidate_expired"
+					if strings.Contains(strings.ToLower(err.Error()), "another track") {
+						code = "candidate_mismatch"
+					}
+					return nil, code, err
+				}
+				plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, cand, spec)})
+			} else {
+				plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec})
+			}
+			continue
+		}
+		cand, ok := sess.CandidateForTrack(source.SourceID, key)
+		if !ok || cand.CandidateID == "" {
+			if fill {
+				if _, fb, found := sess.FallbackForTrack(source.SourceID, key); found {
+					plan.Mixed = true
+					plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, fb, spec)})
+					continue
+				}
+			}
+			plan.Unmatched = append(plan.Unmatched, spec)
+			continue
+		}
+		plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, cand, spec)})
+	}
+	plan.Specs = specs
+	plan.MatchedCount = len(plan.Items)
+	plan.Source.Mixed = plan.Mixed
+	return plan, "", nil
+}
+
+func firstAlbumTitle(specs []library.OfflineTrackSpec) string {
+	for _, s := range specs {
+		if strings.TrimSpace(s.AlbumTitle) != "" {
+			return s.AlbumTitle
+		}
+	}
+	return ""
+}
+
+func canonicalSpecKey(spec library.OfflineTrackSpec) string {
+	if k := strings.TrimSpace(spec.TrackKey); k != "" {
+		return k
+	}
+	return library.CanonicalTrackKey(spec.RecordingMBID, spec.ArtistName, spec.Title)
+}
+
+func openerForCandidate(resolver *resolvers.StreamResolver, cand resolvers.StreamCandidate, base library.OfflineTrackSpec) library.OfflineSourceOpener {
+	return func(ctx context.Context, spec library.OfflineTrackSpec) (*library.OfflineResolvedSource, error) {
+		if resolver == nil {
+			return nil, library.ErrOfflineNoSource
+		}
+		opened, err := resolver.OpenCandidate(resolvers.WithManagedTrackersDisabled(ctx), cand, metadata.TrackMeta{
+			RecordingMBID: spec.RecordingMBID, Title: spec.Title, ArtistName: spec.ArtistName,
+			AlbumTitle: spec.AlbumTitle, DurationMS: spec.DurationMS,
+		}, "")
+		if err != nil {
+			code, msg := library.OfflineErrorInfo(err)
+			_ = code
+			return nil, errors.New(msg)
+		}
+		oc := opened.Candidate
+		if strings.TrimSpace(oc.StreamURL) != "" && !library.IsLoopbackStreamURL(oc.StreamURL) {
+			return nil, library.ErrOfflineUnsafeURL
+		}
+		return &library.OfflineResolvedSource{
+			Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
+			PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
+			SizeBytes: oc.SizeBytes, TransferID: transferIDForOpenedCandidate(oc),
+		}, nil
+	}
+}
+
+func transferIDForOpenedCandidate(c resolvers.StreamCandidate) string {
+	if c.FileIndex == nil || *c.FileIndex < 0 {
+		return ""
+	}
+	hash := strings.ToLower(strings.TrimSpace(c.InfoHash))
+	if len(hash) != 40 && len(hash) != 64 {
+		return ""
+	}
+	prefix := "external:"
+	if c.Delivery == resolvers.DeliveryDebrid {
+		prefix = "debrid:"
+	}
+	return fmt.Sprintf("%s%s:%d", prefix, hash, *c.FileIndex)
+}
+
+func (r *Router) createDownloadSession(ctx context.Context, req OfflinePinRequest, plan *offlinePinPlan, title, subtitle string) (*library.DownloadSession, bool) {
+	if r.downloadsStore == nil {
+		return nil, false
+	}
+	scopeType := strings.ToLower(strings.TrimSpace(req.ScopeType))
+	scopeID := strings.TrimSpace(req.ScopeID)
+	scopeKey := library.OfflineScopeKey(scopeType, scopeID, "")
+	if existing, ok, _ := r.downloadsStore.FindActiveByScope(ctx, scopeKey); ok {
+		return &existing, true
+	}
+	kind := scopeType
+	if kind == "" {
+		kind = "track"
+	}
+	sess := library.DownloadSession{
+		ScopeType: scopeType, ScopeID: scopeID, ScopeKey: scopeKey, Kind: kind,
+		Title: title, Subtitle: subtitle, AlbumMBID: req.ScopeID, ArtistName: subtitle,
+		SourceKind: "user", State: "active", SourceTier: plan.Source.Tier,
+		SourceVisibility: plan.Source.Visibility, SourceProvider: plan.Source.Provider,
+		SourceRelease: plan.Source.ReleaseTitle, MixedSources: plan.Mixed,
+		TotalTracks: plan.Total, PendingTracks: len(plan.Items),
+		UnmatchedTracks: len(plan.Unmatched),
+		OfflineDir: func() string {
+			if r.offlineMgr != nil {
+				return r.offlineMgr.OfflineDir()
+			}
+			return ""
+		}(),
+		StartedAt: nowUnix(),
+	}
+	tracks := make([]library.DownloadSessionTrack, 0, plan.Total)
+	ordinal := 0
+	for _, spec := range plan.Specs {
+		key := canonicalSpecKey(spec)
+		pin, found, _ := r.offlineStore.GetPin(ctx, scopeType, scopeID, key)
+		st := "pending"
+		path := ""
+		size := int64(0)
+		if found && pin.Status == library.OfflineStatusPinned {
+			st = "pinned"
+			path = pin.LocalPath
+			size = pin.SizeBytes
+		}
+		tracks = append(tracks, library.DownloadSessionTrack{
+			Ordinal: ordinal, TrackKey: key, RecordingMBID: spec.RecordingMBID,
+			Title: spec.Title, ArtistName: spec.ArtistName, AlbumTitle: spec.AlbumTitle,
+			DurationMS: spec.DurationMS, State: st, Percent: -1, LocalPath: path,
+			FileSize: size, VerificationState: "unverified",
+		})
+		ordinal++
+	}
+	for _, spec := range plan.Unmatched {
+		tracks = append(tracks, library.DownloadSessionTrack{
+			Ordinal: ordinal, TrackKey: canonicalSpecKey(spec), RecordingMBID: spec.RecordingMBID,
+			Title: spec.Title, ArtistName: spec.ArtistName, AlbumTitle: spec.AlbumTitle,
+			DurationMS: spec.DurationMS, State: "unmatched", Percent: -1,
+			ErrorCode: "unmatched", ErrorText: "Not included in the selected release.", VerificationState: "unverified",
+		})
+		ordinal++
+	}
+	created, err := r.downloadsStore.Create(ctx, sess)
+	if err != nil {
+		if existing, ok, _ := r.downloadsStore.FindActiveByScope(ctx, scopeKey); ok {
+			return &existing, true
+		}
+		return nil, false
+	}
+	_ = r.downloadsStore.ReplaceTracks(ctx, created.SessionID, tracks)
+	return &created, false
+}
+
+func (r *Router) finalizeDownloadSession(ctx context.Context, sess *library.DownloadSession, plan *offlinePinPlan, res library.PinResult) {
+	if r.downloadsStore == nil || sess == nil {
+		return
+	}
+	tracks, _ := r.downloadsStore.ListItems(ctx, sess.SessionID, 0, 10000)
+	byKey := make(map[string]*library.DownloadSessionTrack, len(tracks))
+	for i := range tracks {
+		byKey[tracks[i].TrackKey] = &tracks[i]
+	}
+	for _, tr := range res.Tracks {
+		if item := byKey[tr.TrackKey]; item != nil {
+			item.State = tr.Status
+			switch tr.Status {
+			case library.OfflineStatusPinned:
+				item.State = "pinned"
+				item.Percent = 100
+			case library.OfflineStatusError:
+				if tr.Phase == "canceled" {
+					item.State = "canceled"
+				} else {
+					item.State = "failed"
+				}
+			}
+			item.Percent = tr.Percent
+			item.BytesDone = tr.BytesDone
+			item.BytesTotal = tr.TotalBytes
+			item.ErrorCode = tr.ErrorCode
+			item.ErrorText = tr.ErrorText
+			item.SourceTier = tr.SourceTier
+			item.SourceLabel = tr.SourceLabel
+		}
+	}
+	for _, pin := range res.Pins {
+		if item := byKey[pin.TrackKey]; item != nil {
+			item.State = "pinned"
+			item.Percent = 100
+			item.LocalPath = pin.LocalPath
+			item.FileSize = pin.SizeBytes
+		}
+	}
+	for _, spec := range plan.Unmatched {
+		if item := byKey[canonicalSpecKey(spec)]; item != nil {
+			item.State = "unmatched"
+			item.ErrorCode = "unmatched"
+			item.ErrorText = "Not included in the selected release."
+		}
+	}
+	completed, failed, unmatched, pending := 0, 0, 0, 0
+	for i := range tracks {
+		switch tracks[i].State {
+		case "pinned":
+			completed++
+		case "failed", "canceled":
+			failed++
+		case "unmatched":
+			unmatched++
+		default:
+			pending++
+		}
+	}
+	_ = r.downloadsStore.ReplaceTracks(ctx, sess.SessionID, tracks)
+	_ = r.downloadsStore.UpdateProgress(ctx, sess.SessionID, completed, failed, unmatched, pending, sess.BytesDone, sess.BytesTotal)
+	state := "completed"
+	switch {
+	case res.Paused:
+		state = "paused"
+	case res.Canceled:
+		state = "canceled"
+	case completed == 0 && failed > 0:
+		state = "failed"
+	case failed > 0 || unmatched > 0 || pending > 0:
+		state = "partial"
+	}
+	finished := int64(0)
+	if state == "completed" || state == "partial" || state == "canceled" || state == "failed" {
+		finished = nowUnix()
+	}
+	_ = r.downloadsStore.SetState(ctx, sess.SessionID, state, "", res.Message, finished)
+	_ = r.Emit("downloads.updated", map[string]any{
+		"download_id": sess.SessionID, "scope_key": sess.ScopeKey,
+		"action": "finalize", "state": state,
+	})
+}
+
+func downloadSessionTitle(ctx context.Context, libStore *library.LibraryStore, scopeType, scopeID string, specs []library.OfflineTrackSpec) (string, string) {
+	switch scopeType {
+	case library.OfflineScopePlaylist:
+		if libStore != nil && strings.TrimSpace(scopeID) != "" {
+			if pl, err := libStore.GetPlaylist(ctx, scopeID); err == nil {
+				return pl.Name, "Playlist"
+			}
+		}
+		return "Playlist", "Offline"
+	case library.OfflineScopeLiked:
+		return "Liked Songs", "Offline"
+	case library.OfflineScopeTrack:
+		if len(specs) > 0 {
+			return specs[0].Title, specs[0].ArtistName
+		}
+		return "Track", "Offline"
+	default:
+		if len(specs) > 0 {
+			title := specs[0].AlbumTitle
+			if title == "" {
+				title = scopeID
+			}
+			return title, specs[0].ArtistName
+		}
+		return scopeID, "Offline"
+	}
+}

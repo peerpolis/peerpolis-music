@@ -913,6 +913,8 @@ ScrollView {
                 artistView.playAlbumRequested(artistView.cardMenuMbid, true)
             } else if (actionId === "card_album_offline") {
                 artistView.pinOfflineRequested("album", artistView.cardMenuMbid, [])
+            } else if (actionId === "card_album_sources") {
+                if (artistView.cardMenuMbid.length > 0) artistView.openAlbum(artistView.cardMenuMbid, { title: artistView.cardMenuTitle, artist_name: artistView.artistName, artist_mbid: artistView.artistMbid, open_sources: true })
             } else if (actionId === "card_album_go") {
                 if (artistView.cardMenuMbid.length > 0) artistView.openAlbum(artistView.cardMenuMbid, { title: artistView.cardMenuTitle, artist_name: artistView.artistName, artist_mbid: artistView.artistMbid })
             } else if (actionId === "card_album_copy_title") {

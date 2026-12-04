@@ -115,6 +115,8 @@ ApplicationWindow {
     property var pinnedScopes: ({})
     property var pinnedScopeTracks: ({})
     property var offlineStats: null
+    property int downloadsActiveCount: 0
+    property string reqDownloadsStatsId: ""
     property var offlineStarting: ({})
     property var offlinePinRequests: ({})
     readonly property var offlineScopes: hasBridge ? coreBridge.offlineScopes : ({})
@@ -164,6 +166,11 @@ ApplicationWindow {
         if (currentRoute.view === "Album") return albumView.accentHex
         if (currentRoute.view === "Search") return searchView.accentHex
         return "#1DB954"
+    }
+
+    function refreshDownloadsBadge() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqDownloadsStatsId = coreBridge.callAsyncParams("downloads.stats", {})
     }
 
     function refreshSharedLibraryState() {
@@ -402,6 +409,40 @@ ApplicationWindow {
         if (root.offlineStarting[scopeKey] !== undefined) return root.offlineStarting[scopeKey]
         if (root.offlineScopes[scopeKey] !== undefined) return root.offlineScopes[scopeKey]
         return null
+    }
+
+    function pinOfflineFromAlbumSource(sessionId, sourceId, fillUnmatched, tracks) {
+        if (!hasBridge || !coreBridge.coreConnected) return ""
+        var list = tracks || []
+        var key = offlineScopeKey("album", albumView.albumMbid)
+        var starting = Object.assign({}, root.offlineStarting)
+        starting[key] = { scope_state: "starting", total_tracks: list.length, tracks: [] }
+        root.offlineStarting = starting
+        ToastService.show(qsTr("Download started."), "info", "offline-start:" + key)
+        var requestId = coreBridge.callAsyncParams("offline.pin", {
+            scope_type: "album",
+            scope_id: albumView.albumMbid,
+            album_source_id: sourceId,
+            source_session_id: sessionId,
+            fill_unmatched: fillUnmatched === true,
+            tracks: list
+        })
+        var requests = Object.assign({}, root.offlinePinRequests)
+        requests[requestId] = { action: "pin", scopeKey: key }
+        root.offlinePinRequests = requests
+        return requestId
+    }
+
+    function resumeOffline(scopeType, scopeId) {
+        if (!hasBridge || !coreBridge.coreConnected) return ""
+        var key = offlineScopeKey(scopeType, scopeId)
+        var requestId = coreBridge.callAsyncParams("offline.resume", {
+            scope_type: scopeType, scope_id: scopeId
+        })
+        var requests = Object.assign({}, root.offlinePinRequests)
+        requests[requestId] = { action: "resume", scopeKey: key }
+        root.offlinePinRequests = requests
+        return requestId
     }
 
     function cancelOffline(scopeType, scopeId) {
@@ -750,7 +791,8 @@ ApplicationWindow {
             artist_name: hint.artist_name ? String(hint.artist_name).slice(0, 256) : "",
             artist_mbid: hint.artist_mbid ? String(hint.artist_mbid).slice(0, 128) : "",
             cover_thumb_path: hint.cover_thumb_path ? String(hint.cover_thumb_path).slice(0, 1024) : "",
-            accent_hex: accent
+            accent_hex: accent,
+            open_sources: hint.open_sources === true
         }
     }
 
@@ -763,6 +805,9 @@ ApplicationWindow {
             settingsView.closeInlineOverlays()
             FocusContext.clearEscapeBlockers()
         }
+        if (prev && prev.view === "Downloads" && route.view !== "Downloads") {
+            downloadsView.leaveView()
+        }
         currentRoute = route
         if (route.view === "Search") {
             topBar.setSearchQuerySilently(route.query ? route.query : "")
@@ -773,6 +818,8 @@ ApplicationWindow {
             albumView.loadAlbum(route.id ? route.id : "", route.hint ? route.hint : null)
         } else if (route.view === "Library") {
             libraryView.refreshAll()
+        } else if (route.view === "Downloads") {
+            downloadsView.refresh()
         } else if (route.view === "Stats") {
             statsView.loadStats(statsView.selectedPeriod)
         } else if (route.view === "Groups") {
@@ -840,6 +887,7 @@ ApplicationWindow {
     Component.onCompleted: {
         refreshSharedLibraryState()
         refreshPartyStatus()
+        refreshDownloadsBadge()
     }
 
     // Periodic soft drift reconciliation while a Listening Party is playing
@@ -1027,6 +1075,13 @@ ApplicationWindow {
     }
 
     Shortcut {
+        objectName: "shortcut_openDownloads"
+        sequences: Shortcuts.sequences("openDownloads")
+        enabled: Shortcuts.isEnabled("openDownloads", root.shortcutContext)
+        onActivated: root.navigateTo("Downloads", {})
+    }
+
+    Shortcut {
         objectName: "shortcut_showShortcuts"
         sequences: Shortcuts.sequences("showShortcuts")
         enabled: Shortcuts.isEnabled("showShortcuts", root.shortcutContext) && !shortcutsDialog.opened
@@ -1050,7 +1105,7 @@ ApplicationWindow {
         target: root.hasBridge ? coreBridge : null
 
         function onCallCompleted(requestId, method, ok, data, error) {
-            if (method === "offline.pin" || method === "offline.unpin" || method === "offline.cancel") {
+            if (method === "offline.pin" || method === "offline.unpin" || method === "offline.cancel" || method === "offline.resume" || method === "offline.pause") {
                 var req = root.offlinePinRequests[requestId]
                 if (req) {
                     var requests = Object.assign({}, root.offlinePinRequests)
@@ -1076,9 +1131,20 @@ ApplicationWindow {
                         ToastService.show(qsTr("Removed offline copy."), "success")
                     } else if (req.action === "cancel") {
                         ToastService.show(data && data.message ? data.message : qsTr("Download canceled."), "info")
+                    } else if (req.action === "resume") {
+                        ToastService.show(data && data.message ? data.message : qsTr("Download resumed."), "info")
                     }
                     root.offlineStarting = starting
                     root.refreshOfflineAndNetworkState()
+                }
+                return
+            }
+            if (method === "downloads.stats" && requestId === root.reqDownloadsStatsId) {
+                root.reqDownloadsStatsId = ""
+                if (ok && data && data.counts) {
+                    var c = data.counts
+                    root.downloadsActiveCount = Number(c.active_tab || 0) + Number(c.cloud_cache || 0) +
+                        Number(c.auto_cache || 0) + Number(c.transfers || 0)
                 }
                 return
             }
@@ -1183,6 +1249,9 @@ ApplicationWindow {
                 // CoreBridge owns the per-scope progress snapshot; no list refresh per byte event.
             } else if (eventType === "offline.updated") {
                 root.refreshOfflineAndNetworkState()
+                root.refreshDownloadsBadge()
+            } else if (eventType === "downloads.updated" || eventType === "debrid.cloud.updated" || eventType === "transfers.updated") {
+                root.refreshDownloadsBadge()
             } else if (eventType === "network.state.updated" || eventType === "settings.updated") {
                 root.refreshOfflineAndNetworkState()
             } else if (eventType === "library.sync.updated") {
@@ -1432,6 +1501,7 @@ ApplicationWindow {
                 daemonState: root.hasBridge ? coreBridge.daemonState : "disconnected"
                 partyActive: root.partyActive
                 debugMode: root.hasBridge ? coreBridge.debugMode : false
+                downloadsActive: root.downloadsActiveCount
                 onSectionSelected: function(sectionId) {
                     root.navigateTo(sectionId, {})
                 }
@@ -1590,6 +1660,8 @@ ApplicationWindow {
                             onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
+                            onResumeOfflineRequested: function(st, sid) { root.resumeOffline(st, sid) }
+                            onPinAlbumFromSourceRequested: function(sessionId, sourceId, fill, tracks) { root.pinOfflineFromAlbumSource(sessionId, sourceId, fill, tracks) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                             onStartRadioFromArtistRequested: function(mbid, name) { root.startRadioFromArtist(mbid, name) }
                             onPlayNextListRequested: function(tracks) { if (root.hasCtrl) audioController.playNextList(tracks) }
@@ -1623,6 +1695,19 @@ ApplicationWindow {
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
+                        }
+
+                        DownloadsView {
+                            id: downloadsView
+                            objectName: "downloadsView"
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Downloads"
+                            onActiveCountChanged: function(n) { root.downloadsActiveCount = n }
+                            onPlayOfflineRequested: function(tracks) {
+                                if (root.hasCtrl && tracks && tracks.length > 0) audioController.playTrackList(tracks, 0, false)
+                            }
+                            onOpenSettingsRequested: root.navigateTo("Settings", {})
+                            onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) root.navigateTo("Album", { id: mbid }) }
                         }
 
                         StatsView {
@@ -1866,6 +1951,7 @@ ApplicationWindow {
                 debugView.selectTab("traces")
                 root.navigateTo("Debug", {})
             }
+            onOpenDownloadsRequested: root.navigateTo("Downloads", {})
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)

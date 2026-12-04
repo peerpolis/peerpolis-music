@@ -1,0 +1,302 @@
+package app
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+)
+
+const (
+	albumSourceSessionTTL        = 30 * time.Minute
+	albumSourceSessionMax        = 16
+	albumSourceSessionCandidates = 8192
+	albumSourceSessionPerAlbum   = 2048
+	albumSourceResultTTL         = 5 * time.Minute
+	albumSourceResultMax         = 2
+)
+
+var (
+	errSourceSessionExpired  = errors.New("source selection expired")
+	errSourceSessionMissing  = errors.New("source selection not found")
+	errSourceSessionMismatch = errors.New("source belongs to another album")
+)
+
+type sourceSession struct {
+	ID          string
+	AlbumKey    string
+	AlbumMBID   string
+	ClientToken string
+	Tracks      []metadata.TrackMeta
+	Result      resolvers.AlbumSourcesResult
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	LastUsedAt  time.Time
+}
+
+type cachedAlbumSources struct {
+	result    resolvers.AlbumSourcesResult
+	expiresAt time.Time
+}
+
+type sourceSessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]*sourceSession
+	byAlbum  map[string]string
+	cached   map[string]cachedAlbumSources
+	now      func() time.Time
+	seq      uint64
+}
+
+func newSourceSessionStore() *sourceSessionStore {
+	return &sourceSessionStore{
+		sessions: make(map[string]*sourceSession),
+		byAlbum:  make(map[string]string),
+		cached:   make(map[string]cachedAlbumSources),
+		now:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *sourceSessionStore) WithClock(fn func() time.Time) *sourceSessionStore {
+	if s != nil && fn != nil {
+		s.now = fn
+	}
+	return s
+}
+
+func newSourceSessionID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "as_fallback"
+	}
+	return "as_" + hex.EncodeToString(b[:])
+}
+
+func (s *sourceSessionStore) GetCached(albumKey string) (resolvers.AlbumSourcesResult, bool) {
+	if s == nil {
+		return resolvers.AlbumSourcesResult{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ent, ok := s.cached[albumKey]
+	if !ok || !ent.expiresAt.After(s.now()) {
+		delete(s.cached, albumKey)
+		return resolvers.AlbumSourcesResult{}, false
+	}
+	return ent.result, true
+}
+
+func (s *sourceSessionStore) PutCached(albumKey string, res resolvers.AlbumSourcesResult) {
+	if s == nil || albumKey == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if len(s.cached) >= albumSourceResultMax {
+		var oldestKey string
+		var oldest time.Time
+		for k, v := range s.cached {
+			if oldestKey == "" || v.expiresAt.Before(oldest) {
+				oldestKey, oldest = k, v.expiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.cached, oldestKey)
+		}
+	}
+	s.cached[albumKey] = cachedAlbumSources{result: res, expiresAt: now.Add(albumSourceResultTTL)}
+}
+
+func (s *sourceSessionStore) Create(albumKey, albumMBID, token string, tracks []metadata.TrackMeta, res resolvers.AlbumSourcesResult) (*sourceSession, error) {
+	if s == nil {
+		return nil, errSourceSessionMissing
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.pruneLocked(now)
+	// One live session per album key.
+	if oldID, ok := s.byAlbum[albumKey]; ok {
+		delete(s.sessions, oldID)
+		delete(s.byAlbum, albumKey)
+	}
+	id := newSourceSessionID()
+	sess := &sourceSession{
+		ID: id, AlbumKey: albumKey, AlbumMBID: albumMBID, ClientToken: token,
+		Tracks: append([]metadata.TrackMeta(nil), tracks...), Result: res,
+		CreatedAt: now, ExpiresAt: now.Add(albumSourceSessionTTL), LastUsedAt: now,
+	}
+	s.sessions[id] = sess
+	s.byAlbum[albumKey] = id
+	s.candidatePruneLocked()
+	return sess, nil
+}
+
+func (s *sourceSessionStore) Get(id string) (*sourceSession, error) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return nil, errSourceSessionMissing
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		return nil, errSourceSessionMissing
+	}
+	if !sess.ExpiresAt.After(s.now()) {
+		delete(s.sessions, id)
+		if s.byAlbum[sess.AlbumKey] == id {
+			delete(s.byAlbum, sess.AlbumKey)
+		}
+		return nil, errSourceSessionExpired
+	}
+	sess.LastUsedAt = s.now()
+	return sess, nil
+}
+
+func (s *sourceSessionStore) InvalidateAlbum(albumKey string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.byAlbum[albumKey]; ok {
+		delete(s.sessions, id)
+		delete(s.byAlbum, albumKey)
+	}
+	delete(s.cached, albumKey)
+}
+
+func (s *sourceSessionStore) Clear() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.sessions = make(map[string]*sourceSession)
+	s.byAlbum = make(map[string]string)
+	s.cached = make(map[string]cachedAlbumSources)
+	s.mu.Unlock()
+}
+
+func (s *sourceSessionStore) pruneLocked(now time.Time) {
+	for id, sess := range s.sessions {
+		if !sess.ExpiresAt.After(now) {
+			delete(s.sessions, id)
+			if s.byAlbum[sess.AlbumKey] == id {
+				delete(s.byAlbum, sess.AlbumKey)
+			}
+		}
+	}
+	for key, ent := range s.cached {
+		if !ent.expiresAt.After(now) {
+			delete(s.cached, key)
+		}
+	}
+}
+
+func (s *sourceSessionStore) candidateCountLocked() int {
+	n := 0
+	for _, sess := range s.sessions {
+		for _, src := range sess.Result.Sources {
+			n += len(src.TrackCandidates)
+		}
+	}
+	for _, ent := range s.cached {
+		for _, src := range ent.result.Sources {
+			n += len(src.TrackCandidates)
+		}
+	}
+	return n
+}
+
+func (s *sourceSessionStore) candidatePruneLocked() {
+	for s.candidateCountLocked() > albumSourceSessionCandidates || len(s.sessions) > albumSourceSessionMax {
+		var oldestID string
+		var oldest time.Time
+		for id, sess := range s.sessions {
+			if oldestID == "" || sess.LastUsedAt.Before(oldest) {
+				oldestID, oldest = id, sess.LastUsedAt
+			}
+		}
+		if oldestID == "" {
+			return
+		}
+		sess := s.sessions[oldestID]
+		delete(s.sessions, oldestID)
+		if s.byAlbum[sess.AlbumKey] == oldestID {
+			delete(s.byAlbum, sess.AlbumKey)
+		}
+	}
+}
+
+// CandidateForTrack resolves the selected source's candidate for a track key,
+// falling back to the recording MBID and normalized title forms.
+func (s *sourceSession) CandidateForTrack(sourceID, trackKey string) (resolvers.StreamCandidate, bool) {
+	if s == nil {
+		return resolvers.StreamCandidate{}, false
+	}
+	for _, src := range s.Result.Sources {
+		if src.SourceID != sourceID {
+			continue
+		}
+		if c, ok := src.TrackCandidates[trackKey]; ok {
+			return c, true
+		}
+		for _, tr := range s.Tracks {
+			key := library.CanonicalTrackKey(tr.RecordingMBID, tr.ArtistName, tr.Title)
+			if key == trackKey {
+				if c, ok := src.TrackCandidates[key]; ok {
+					return c, true
+				}
+			}
+		}
+	}
+	return resolvers.StreamCandidate{}, false
+}
+
+// FallbackForTrack returns the first other source in the session that covers the
+// track. Used by fill_unmatched without any provider query.
+func (s *sourceSession) FallbackForTrack(excludeSourceID, trackKey string) (string, resolvers.StreamCandidate, bool) {
+	if s == nil {
+		return "", resolvers.StreamCandidate{}, false
+	}
+	for _, src := range s.Result.Sources {
+		if src.SourceID == excludeSourceID {
+			continue
+		}
+		if c, ok := src.TrackCandidates[trackKey]; ok && c.CandidateID != "" {
+			return src.SourceID, c, true
+		}
+	}
+	return "", resolvers.StreamCandidate{}, false
+}
+
+func albumKeyFor(albumMBID, artist, album string) string {
+	key := library.CanonicalAlbumKey(albumMBID, artist, album)
+	if key == "" {
+		return "album:" + normalizeHint(album)
+	}
+	return key
+}
+
+func normalizeHint(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func (s *sourceSession) SourceByID(sourceID string) (resolvers.AlbumSource, bool) {
+	if s == nil {
+		return resolvers.AlbumSource{}, false
+	}
+	for _, src := range s.Result.Sources {
+		if src.SourceID == sourceID {
+			return src, true
+		}
+	}
+	return resolvers.AlbumSource{}, false
+}

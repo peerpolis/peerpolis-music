@@ -13,6 +13,8 @@ Rectangle {
     property string errorText: ""
 
     signal cancelRequested()
+    signal pauseRequested()
+    signal resumeRequested()
     signal retryRequested()
     signal dismissRequested()
 
@@ -20,6 +22,7 @@ Rectangle {
         || progress.scope_state === "resolving"
         || progress.scope_state === "downloading"
         || progress.scope_state === "finalizing"))
+    readonly property bool paused: !!progress && progress.scope_state === "paused"
     readonly property bool failed: !!progress && (progress.scope_state === "error"
         || progress.scope_state === "partial"
         || progress.scope_state === "canceled")
@@ -29,6 +32,7 @@ Rectangle {
         if (!progress) return ""
         if (progress.progress_text && progress.progress_text.length > 0) return progress.progress_text
         if (progress.scope_state === "done") return qsTr("Downloaded")
+        if (progress.scope_state === "paused") return qsTr("Paused")
         if (progress.scope_state === "canceled") return qsTr("Canceled")
         return qsTr("Downloading…")
     }
@@ -110,8 +114,28 @@ Rectangle {
             }
 
             Button {
-                objectName: "offlineCancelButton"
+                objectName: "offlinePauseButton"
                 visible: root.active
+                text: qsTr("Pause")
+                implicitHeight: 26
+                onClicked: root.pauseRequested()
+                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            }
+
+            Button {
+                objectName: "offlineResumeButton"
+                visible: root.paused
+                text: qsTr("Resume")
+                implicitHeight: 26
+                onClicked: root.resumeRequested()
+                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs }
+            }
+
+            Button {
+                objectName: "offlineCancelButton"
+                visible: root.active || root.paused
                 text: qsTr("Cancel Download")
                 implicitHeight: 26
                 onClicked: root.cancelRequested()
