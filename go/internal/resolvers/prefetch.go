@@ -11,6 +11,13 @@ import (
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
+// External policy values for album warmup submissions.
+const (
+	PrefetchExternalAuto  = "auto"
+	PrefetchExternalNever = "never"
+	PrefetchExternalForce = "force"
+)
+
 // PrefetchRequest is the JSON payload of stream.prefetch.
 type PrefetchRequest struct {
 	RequestToken   uint64             `json:"request_token"`
@@ -38,6 +45,26 @@ type PrefetchWarm struct {
 	OpenedAtUnixMS   int64  `json:"opened_at_unix_ms"`
 	ExpiresAtUnixMS  int64  `json:"expires_at_unix_ms"`
 	WarmState        string `json:"warm_state"`
+	QueueKind        string `json:"queue_kind,omitempty"`
+}
+
+// PrefetchUpdate is the typed prefetch.updated payload.
+type PrefetchUpdate struct {
+	RequestToken   uint64           `json:"request_token"`
+	TrackKey       string           `json:"track_key"`
+	WarmState      string           `json:"warm_state"`
+	Ready          bool             `json:"ready"`
+	TransferID     string           `json:"transfer_id,omitempty"`
+	QueueKind      string           `json:"queue_kind,omitempty"`
+	ProviderStatus int              `json:"provider_status,omitempty"`
+	Candidate      *StreamCandidate `json:"candidate,omitempty"`
+}
+
+// ProviderPressure is the internal prefetch.provider_error payload.
+type ProviderPressure struct {
+	RequestToken uint64 `json:"request_token"`
+	ProviderID   string `json:"provider_id,omitempty"`
+	HTTPStatus   int    `json:"http_status"`
 }
 
 // PrefetchPreferences are the live playback settings that gate prefetch.
@@ -48,23 +75,29 @@ type PrefetchPreferences struct {
 }
 
 type prefetchEntry struct {
-	mu          sync.Mutex
-	token       uint64
-	trackKey    string
-	request     PrefetchRequest
-	candidate   *StreamCandidate
-	infoHash    string
-	fileIndex   int32
-	delivery    string
-	transferID  string
-	state       string
-	ready       bool
-	bufferReady uint64
-	totalBytes  uint64
-	openedAt    time.Time
-	expiresAt   time.Time
-	cancel      context.CancelFunc
-	failed      bool
+	mu             sync.Mutex
+	token          uint64
+	trackKey       string
+	albumKey       string
+	externalPolicy string
+	allowOpen      bool
+	seeded         bool
+	request        PrefetchRequest
+	candidate      *StreamCandidate
+	infoHash       string
+	fileIndex      int32
+	delivery       string
+	transferID     string
+	state          string
+	ready          bool
+	bufferReady    uint64
+	totalBytes     uint64
+	openedAt       time.Time
+	expiresAt      time.Time
+	cancel         context.CancelFunc
+	failed         bool
+	done           bool
+	providerStatus int
 }
 
 // PrefetchManager owns the asynchronous warm-stream registry.
@@ -121,8 +154,13 @@ func (m *PrefetchManager) preferences() PrefetchPreferences {
 	return m.prefs
 }
 
-// Submit registers a prefetch request and returns immediately. The work runs in a goroutine
-// bounded to 45s and is cancellable through Cancel.
+type prefetchSubmitOptions struct {
+	albumKey       string
+	externalPolicy string
+	allowOpen      bool
+}
+
+// Submit registers a playback prefetch request and returns immediately.
 func (m *PrefetchManager) Submit(req PrefetchRequest) (PrefetchWarm, bool, string) {
 	if m == nil || m.resolver == nil {
 		return PrefetchWarm{}, false, "disabled"
@@ -154,104 +192,224 @@ func (m *PrefetchManager) Submit(req PrefetchRequest) (PrefetchWarm, bool, strin
 		return PrefetchWarm{}, false, "policy_offline"
 	}
 	resolveOnly := metered && !prefs.AllowMetered
+	policy := PrefetchExternalNever
+	if prefs.Tier4Enabled && !resolveOnly {
+		policy = PrefetchExternalForce
+	}
+	return m.submit(req, prefetchSubmitOptions{externalPolicy: policy, allowOpen: !resolveOnly})
+}
 
+// SubmitAlbumTrack registers a resolve-only album warm entry. It never opens a stream.
+func (m *PrefetchManager) SubmitAlbumTrack(albumKey string, track metadata.TrackMeta, token uint64, externalPolicy string) (PrefetchWarm, bool, string) {
+	if m == nil || m.resolver == nil {
+		return PrefetchWarm{}, false, "disabled"
+	}
+	albumKey = strings.TrimSpace(albumKey)
+	if albumKey == "" || token == 0 {
+		return PrefetchWarm{}, false, "invalid_argument"
+	}
+	switch strings.ToLower(strings.TrimSpace(externalPolicy)) {
+	case PrefetchExternalAuto, PrefetchExternalNever:
+	case "":
+		externalPolicy = PrefetchExternalNever
+	default:
+		return PrefetchWarm{}, false, "invalid_argument"
+	}
+	req := PrefetchRequest{RequestToken: token, NextTrack: track, QueueKind: "album"}
+	return m.submit(req, prefetchSubmitOptions{
+		albumKey:       albumKey,
+		externalPolicy: strings.ToLower(strings.TrimSpace(externalPolicy)),
+		allowOpen:      false,
+	})
+}
+
+func (m *PrefetchManager) submit(req PrefetchRequest, opt prefetchSubmitOptions) (PrefetchWarm, bool, string) {
+	prefs := m.preferences()
+	if !prefs.Enabled {
+		return PrefetchWarm{}, false, "disabled"
+	}
+	trackKey := prefetchTrackKey(req.NextTrack)
+	if trackKey == "" {
+		return PrefetchWarm{}, false, "no_candidate"
+	}
+	offline, _ := m.resolver.NetworkSnapshot()
+	if offline {
+		return PrefetchWarm{}, false, "policy_offline"
+	}
+
+	var seed *StreamCandidate
+	seedScore := -1
 	m.mu.Lock()
 	for _, e := range m.entries {
 		e.mu.Lock()
-		dup := e.trackKey == trackKey && !e.failed
-		e.mu.Unlock()
+		sameTrack := e.trackKey == trackKey
+		dup := sameTrack && !e.failed && !e.done
+		// Playback prefetch ignores album resolve-only entries so it can open;
+		// album warmup may adopt any live entry for the track.
+		if dup && opt.albumKey == "" && e.albumKey != "" {
+			dup = false
+		}
 		if dup {
+			e.mu.Unlock()
 			m.mu.Unlock()
 			return warmOf(e), false, "duplicate"
 		}
+		if sameTrack && opt.albumKey == "" && e.albumKey != "" && !e.failed && !e.done && e.candidate != nil {
+			score := entryScoreLocked(e)
+			if seed == nil || score > seedScore {
+				cp := *e.candidate
+				seed = &cp
+				seedScore = score
+			}
+		}
+		e.mu.Unlock()
 	}
+	m.mu.Unlock()
+	if seed != nil {
+		cp := *seed
+		seed = &cp
+	}
+	m.mu.Lock()
 	ctx, cancel := context.WithCancel(context.Background())
 	entry := &prefetchEntry{
-		token:    req.RequestToken,
-		trackKey: trackKey,
-		request:  req,
-		state:    "opening",
-		openedAt: time.Now().UTC(),
-		cancel:   cancel,
+		token:          req.RequestToken,
+		trackKey:       trackKey,
+		albumKey:       opt.albumKey,
+		externalPolicy: opt.externalPolicy,
+		allowOpen:      opt.allowOpen,
+		seeded:         seed != nil,
+		request:        req,
+		state:          "opening",
+		openedAt:       time.Now().UTC(),
+		cancel:         cancel,
+	}
+	if seed != nil {
+		entry.candidate = seed
+		entry.infoHash = strings.ToLower(strings.TrimSpace(seed.InfoHashV2Hex))
+		if entry.infoHash == "" {
+			entry.infoHash = strings.ToLower(strings.TrimSpace(seed.InfoHash))
+		}
+		if seed.FileIndex != nil {
+			entry.fileIndex = *seed.FileIndex
+		} else {
+			entry.fileIndex = -1
+		}
+		entry.delivery = seed.Delivery
 	}
 	m.entries[req.RequestToken] = entry
 	m.mu.Unlock()
 
-	go m.warm(ctx, entry, resolveOnly)
+	go m.warm(ctx, entry)
 	return warmOf(entry), true, ""
 }
 
-func (m *PrefetchManager) warm(ctx context.Context, entry *prefetchEntry, resolveOnly bool) {
+func (m *PrefetchManager) warm(ctx context.Context, entry *prefetchEntry) {
 	// M14/F7: prefetch is a background flow. It may still learn trackers
 	// passively, but it must never read the managed provider or merge managed
 	// trackers into inspect/open requests before the user presses play.
 	workCtx, cancel := context.WithTimeout(withManagedTrackersDisabled(ctx), 45*time.Second)
 	defer cancel()
 
-	prefs := m.preferences()
-	include := true
+	if entry == nil {
+		return
+	}
+	entry.mu.Lock()
+	seeded := entry.candidate
+	allowOpen := entry.allowOpen
+	albumKey := entry.albumKey
+	policy := entry.externalPolicy
+	track := entry.request.NextTrack
+	entry.mu.Unlock()
+	if entry.isDone() {
+		return
+	}
+
+	if seeded != nil {
+		m.finishCandidate(workCtx, entry, *seeded, nil, allowOpen, albumKey)
+		return
+	}
+
 	opts := ResolveOptions{MaxCandidates: 10}
-	if prefs.Tier4Enabled && !resolveOnly {
-		opts.IncludeExternal = &include
-	} else {
+	switch policy {
+	case PrefetchExternalForce:
+		yes := true
+		opts.IncludeExternal = &yes
+	case PrefetchExternalNever:
 		no := false
 		opts.IncludeExternal = &no
+	default:
+		// Auto: leave nil so the resolver applies its own prefer-group/fallback policy.
 	}
-	res, err := m.resolver.Resolve(workCtx, entry.request.NextTrack, opts)
+	res, err := m.resolver.Resolve(workCtx, track, opts)
 	if err != nil || res.Best == nil {
 		m.fail(entry, "no_candidate")
 		return
 	}
-	best := *res.Best
+	m.noteProviderPressure(entry, res.ProviderErrors)
+	if entry.isDone() {
+		return
+	}
+	m.finishCandidate(workCtx, entry, *res.Best, res.Candidates, allowOpen, albumKey)
+}
+
+func (m *PrefetchManager) finishCandidate(ctx context.Context, entry *prefetchEntry, best StreamCandidate, candidates []StreamCandidate, allowOpen bool, albumKey string) {
+	if entry == nil {
+		return
+	}
 	entry.muSetCandidate(&best, "resolved")
 	entry.muSetState("warming")
 
-	if best.Tier >= TierExternal && !resolveOnly && strings.TrimSpace(best.StreamURL) == "" {
+	if strings.TrimSpace(best.StreamURL) != "" {
+		entry.muSetReady(true, "ready")
+	} else if best.Tier >= TierExternal && allowOpen {
 		queue := []StreamCandidate{best}
-		for i := range res.Candidates {
-			if res.Candidates[i].CandidateID == best.CandidateID {
+		for i := range candidates {
+			if candidates[i].CandidateID == best.CandidateID {
 				continue
 			}
 			if len(queue) >= 3 {
 				break
 			}
-			queue = append(queue, res.Candidates[i])
+			queue = append(queue, candidates[i])
 		}
-		opened, oerr := m.resolver.OpenBestCandidate(workCtx, queue, entry.request.NextTrack, "", 2)
+		opened, oerr := m.resolver.OpenBestCandidate(ctx, queue, entry.request.NextTrack, "", 2)
 		if oerr != nil {
 			m.fail(entry, "error")
 			return
 		}
 		openedCandidate := opened.Candidate
-		best = openedCandidate
-		entry.muSetCandidate(&best, "ready")
-	} else if strings.TrimSpace(best.StreamURL) == "" {
+		entry.muSetCandidate(&openedCandidate, "ready")
+		entry.muSetReady(true, "ready")
+	} else if best.Tier >= TierExternal && albumKey != "" {
+		// Resolve-only album candidate: usable for Play, not buffered.
+		entry.muSetState("resolved")
+		entry.muSetReady(false, "resolved")
+	} else {
 		m.fail(entry, "no_candidate")
 		return
-	} else {
-		entry.muSetState("resolved")
 	}
 
-	entry.muSetReady(true, "ready")
 	entry.setExpiry(10 * time.Minute)
 	m.emitUpdate(entry, true)
-	// Warm entries expire after 10 minutes unless consumed/cancelled.
 	token := entry.token
 	time.AfterFunc(10*time.Minute, func() { m.Cancel(token) })
 }
 
 func (m *PrefetchManager) fail(entry *prefetchEntry, state string) {
-	if entry == nil {
+	if entry == nil || entry.isDone() {
 		return
 	}
-	entry.muSetState(state)
-	entry.setExpiry(0)
+	entry.mu.Lock()
+	entry.failed = true
+	entry.state = state
+	entry.expiresAt = time.Now()
+	entry.mu.Unlock()
 	m.emitUpdate(entry, false)
 	token := entry.token
 	time.AfterFunc(time.Minute, func() { m.Cancel(token) })
 }
 
-// Cancel removes a warm entry and cancels its work.
+// Cancel removes a warm entry, cancels its work, and emits one terminal update.
 func (m *PrefetchManager) Cancel(token uint64) bool {
 	if m == nil {
 		return false
@@ -260,12 +418,42 @@ func (m *PrefetchManager) Cancel(token uint64) bool {
 	entry, ok := m.entries[token]
 	if ok {
 		delete(m.entries, token)
+		entry.mu.Lock()
+		entry.done = true
+		entry.state = "canceled"
+		entry.ready = false
+		entry.mu.Unlock()
 	}
 	m.mu.Unlock()
-	if ok && entry.cancel != nil {
+	if !ok {
+		return false
+	}
+	if entry.cancel != nil {
 		entry.cancel()
 	}
-	return ok
+	m.emitUpdate(entry, false)
+	return true
+}
+
+// InvalidateTrack cancels all live entries for a track after a prefetched open failure.
+func (m *PrefetchManager) InvalidateTrack(trackKey string) int {
+	if m == nil || trackKey == "" {
+		return 0
+	}
+	m.mu.Lock()
+	var tokens []uint64
+	for token, e := range m.entries {
+		e.mu.Lock()
+		if e.trackKey == trackKey {
+			tokens = append(tokens, token)
+		}
+		e.mu.Unlock()
+	}
+	m.mu.Unlock()
+	for _, token := range tokens {
+		m.Cancel(token)
+	}
+	return len(tokens)
 }
 
 // CancelAll cancels every entry (Router.Stop).
@@ -274,13 +462,13 @@ func (m *PrefetchManager) CancelAll() {
 		return
 	}
 	m.mu.Lock()
-	entries := m.entries
-	m.entries = make(map[uint64]*prefetchEntry)
+	tokens := make([]uint64, 0, len(m.entries))
+	for token := range m.entries {
+		tokens = append(tokens, token)
+	}
 	m.mu.Unlock()
-	for _, e := range entries {
-		if e.cancel != nil {
-			e.cancel()
-		}
+	for _, token := range tokens {
+		m.Cancel(token)
 	}
 }
 
@@ -301,32 +489,30 @@ func (m *PrefetchManager) Status(token uint64) []PrefetchWarm {
 	return out
 }
 
-// Pinned returns a live warm candidate for trackKey (used by stream.resolve).
+// Pinned returns the best live warm candidate for trackKey (used by stream.resolve).
 func (m *PrefetchManager) Pinned(trackKey string) (*StreamCandidate, bool) {
 	if m == nil || trackKey == "" {
 		return nil, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, e := range m.entries {
-		e.mu.Lock()
-		if e.trackKey != trackKey || e.failed || e.candidate == nil {
-			e.mu.Unlock()
-			continue
-		}
-		state := e.state
-		ready := e.ready
-		var cp StreamCandidate
-		if ready || state == "opening" || state == "warming" || state == "resolved" || state == "ready" {
-			cp = *e.candidate
-		}
-		e.mu.Unlock()
-		if ready || state == "opening" || state == "warming" || state == "resolved" || state == "ready" {
-			cp.Prefetched = true
-			return &cp, true
-		}
+	e := m.bestEntryLocked(trackKey)
+	if e == nil {
+		return nil, false
 	}
-	return nil, false
+	e.mu.Lock()
+	if e.candidate == nil {
+		e.mu.Unlock()
+		return nil, false
+	}
+	cp := *e.candidate
+	state := e.state
+	e.mu.Unlock()
+	if state == "" {
+		return nil, false
+	}
+	cp.Prefetched = true
+	return &cp, true
 }
 
 // OnTransferStatus updates readiness from the daemon transfer watcher.
@@ -340,6 +526,9 @@ func (m *PrefetchManager) OnTransferStatus(kind string, st *pbv1.TransferStatus)
 			e.mu.Lock()
 			matched := e.matchesTransferLocked(st)
 			cancelFn := e.cancel
+			if matched {
+				e.done = true
+			}
 			e.mu.Unlock()
 			if matched {
 				delete(m.entries, token)
@@ -355,7 +544,7 @@ func (m *PrefetchManager) OnTransferStatus(kind string, st *pbv1.TransferStatus)
 	var changed []*prefetchEntry
 	for _, e := range m.entries {
 		e.mu.Lock()
-		if !e.matchesTransferLocked(st) {
+		if e.done || !e.matchesTransferLocked(st) {
 			e.mu.Unlock()
 			continue
 		}
@@ -394,19 +583,64 @@ func (m *PrefetchManager) WarmForToken(token uint64) (PrefetchWarm, bool) {
 	return warmOf(e), true
 }
 
-// WarmForTrack returns the warm entry for a track key.
+// WarmForTrack returns the best live warm entry for a track key.
 func (m *PrefetchManager) WarmForTrack(trackKey string) (PrefetchWarm, bool) {
 	if m == nil || trackKey == "" {
 		return PrefetchWarm{}, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	e := m.bestEntryLocked(trackKey)
+	if e == nil {
+		return PrefetchWarm{}, false
+	}
+	return warmOf(e), true
+}
+
+func (m *PrefetchManager) bestEntryLocked(trackKey string) *prefetchEntry {
+	var best *prefetchEntry
+	bestScore := -1
 	for _, e := range m.entries {
-		if e.trackKey == trackKey {
-			return warmOf(e), true
+		e.mu.Lock()
+		if e.trackKey != trackKey || e.failed || e.done || e.candidate == nil {
+			e.mu.Unlock()
+			continue
+		}
+		score := entryScoreLocked(e)
+		token := e.token
+		e.mu.Unlock()
+		if best == nil || score > bestScore || (score == bestScore && token < best.token) {
+			best = e
+			bestScore = score
 		}
 	}
-	return PrefetchWarm{}, false
+	return best
+}
+
+// entryScoreLocked ranks a live entry: playable URL > candidate > pending. The
+// caller must hold e.mu.
+func entryScoreLocked(e *prefetchEntry) int {
+	if e == nil {
+		return -1
+	}
+	if e.ready || (e.candidate != nil && strings.TrimSpace(e.candidate.StreamURL) != "") {
+		return 3
+	}
+	switch e.state {
+	case "opening", "warming", "resolved", "ready":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func (e *prefetchEntry) isDone() bool {
+	if e == nil {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.done
 }
 
 func (e *prefetchEntry) matchesTransferLocked(st *pbv1.TransferStatus) bool {
@@ -486,27 +720,70 @@ func (e *prefetchEntry) setExpiry(d time.Duration) {
 	e.expiresAt = time.Now().Add(d)
 }
 
+func (m *PrefetchManager) noteProviderPressure(entry *prefetchEntry, errs []ProviderError) {
+	if m == nil || m.emit == nil || entry == nil {
+		return
+	}
+	maxStatus := 0
+	providerID := ""
+	for _, pe := range errs {
+		if pe.HTTPStatus == 429 || pe.HTTPStatus == 503 {
+			if pe.HTTPStatus > maxStatus {
+				maxStatus = pe.HTTPStatus
+			}
+			if providerID == "" {
+				providerID = pe.ProviderID
+			}
+		}
+	}
+	if maxStatus == 0 {
+		return
+	}
+	entry.mu.Lock()
+	entry.providerStatus = maxStatus
+	token := entry.token
+	entry.mu.Unlock()
+	m.emit("prefetch.provider_error", ProviderPressure{
+		RequestToken: token,
+		ProviderID:   providerID,
+		HTTPStatus:   maxStatus,
+	})
+}
+
 func (m *PrefetchManager) emitUpdate(entry *prefetchEntry, includeCandidate bool) {
 	if m == nil || m.emit == nil || entry == nil {
 		return
 	}
-	warm := warmOf(entry)
-	payload := map[string]any{
-		"request_token": entry.token,
-		"track_key":     entry.trackKey,
-		"warm_state":    warm.WarmState,
-		"ready":         warm.Ready,
-		"transfer_id":   warm.TransferID,
+	warm, token := warmOfWithToken(entry)
+	payload := PrefetchUpdate{
+		RequestToken: token,
+		TrackKey:     warm.TrackKey,
+		WarmState:    warm.WarmState,
+		Ready:        warm.Ready,
+		TransferID:   warm.TransferID,
+		QueueKind:    warm.QueueKind,
 	}
-	if includeCandidate && entry.request.GaplessHandoff && entry.candidate != nil && entry.ready {
-		payload["candidate"] = entry.candidate
+	entry.mu.Lock()
+	payload.ProviderStatus = entry.providerStatus
+	gapless := entry.request.GaplessHandoff
+	cand := entry.candidate
+	ready := entry.ready
+	entry.mu.Unlock()
+	if includeCandidate && gapless && cand != nil && ready {
+		cp := *cand
+		payload.Candidate = &cp
 	}
 	m.emit("prefetch.updated", payload)
 }
 
 func warmOf(e *prefetchEntry) PrefetchWarm {
+	w, _ := warmOfWithToken(e)
+	return w
+}
+
+func warmOfWithToken(e *prefetchEntry) (PrefetchWarm, uint64) {
 	if e == nil {
-		return PrefetchWarm{}
+		return PrefetchWarm{}, 0
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -519,6 +796,7 @@ func warmOf(e *prefetchEntry) PrefetchWarm {
 		TotalBytes:       e.totalBytes,
 		OpenedAtUnixMS:   e.openedAt.UnixMilli(),
 		WarmState:        e.state,
+		QueueKind:        e.request.QueueKind,
 	}
 	if e.ready {
 		w.WarmState = "ready"
@@ -533,7 +811,7 @@ func warmOf(e *prefetchEntry) PrefetchWarm {
 	if !e.expiresAt.IsZero() {
 		w.ExpiresAtUnixMS = e.expiresAt.UnixMilli()
 	}
-	return w
+	return w, e.token
 }
 
 func prefetchTrackKey(track metadata.TrackMeta) string {

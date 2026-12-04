@@ -9,8 +9,8 @@ Popup {
     property string accentHex: "#1DB954"
     property var likedKeys: ({})
 
-    signal openArtist(string mbid)
-    signal openAlbum(string mbid)
+    signal openArtist(string mbid, var hint)
+    signal openAlbum(string mbid, var hint)
     signal toggleLikeTrack(var track)
     signal openAddons()
 
@@ -255,7 +255,7 @@ Popup {
                                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                     onClicked: {
                                         sheet.close()
-                                        sheet.openAlbum(sheet.currentTrack.album_mbid)
+                                        sheet.openAlbum(sheet.currentTrack.album_mbid, { title: sheet.currentTrack.album_title, artist_name: sheet.currentTrack.artist_name, artist_mbid: sheet.currentTrack.artist_mbid })
                                     }
                                 }
                             }
@@ -283,7 +283,7 @@ Popup {
                                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                     onClicked: {
                                         sheet.close()
-                                        sheet.openArtist(sheet.currentTrack.artist_mbid)
+                                        sheet.openArtist(sheet.currentTrack.artist_mbid, { title: sheet.currentTrack.artist_name })
                                     }
                                 }
                             }

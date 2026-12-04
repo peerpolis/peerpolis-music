@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -330,4 +332,39 @@ func sleepOrDone(ctx context.Context, d time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// ErrCloseTransferUnsupported reports that the connected daemon predates core M14
+// CloseTransfer. Album warmup is resolve-only in UI M15 and must not rely on this
+// method; the wrapper exists as the only sanctioned close seam for future callers.
+var ErrCloseTransferUnsupported = errors.New("connected daemon does not support CloseTransfer")
+
+// CloseTransfer executes DaemonService.CloseTransfer. Callers must send exactly one
+// identifier (transfer_id, or info_hash plus file_index for a file-scoped close) and
+// must leave DropCache false when they only want to stop passive warmth. File-scoped
+// closes mark the file closed while the shared swarm survives; see the UI M15 review.
+func (c *Client) CloseTransfer(ctx context.Context, req *pbv1.CloseTransferRequest) (*pbv1.CloseTransferResponse, error) {
+	if c == nil {
+		return nil, errors.New("daemon client is not initialized")
+	}
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.CloseTransferRequest{}
+	}
+	resp, err := svc.CloseTransfer(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			st := c.Status()
+			return nil, fmt.Errorf("%w (connected daemon version=%q at %s): %v",
+				ErrCloseTransferUnsupported, st.Version, st.GRPCAddr, err)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned empty CloseTransfer response")
+	}
+	return resp, nil
 }

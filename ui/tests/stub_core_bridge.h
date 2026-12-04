@@ -40,6 +40,7 @@ class StubCoreBridge : public QObject {
     Q_PROPERTY(QString daemonUserId MEMBER daemonUserId NOTIFY daemonStatusChanged)
     Q_PROPERTY(bool debugMode MEMBER debugMode NOTIFY debugStatusChanged)
     Q_PROPERTY(QString debugLogFilePath MEMBER debugLogFilePath NOTIFY debugStatusChanged)
+    Q_PROPERTY(QString debugLogDir MEMBER debugLogDir NOTIFY debugStatusChanged)
     Q_PROPERTY(qint64 debugLogFileSizeBytes MEMBER debugLogFileSizeBytes NOTIFY debugStatusChanged)
 
 public:
@@ -215,6 +216,7 @@ public:
     QString daemonUserId;
     bool debugMode = false;
     QString debugLogFilePath;
+    QString debugLogDir;
     qint64 debugLogFileSizeBytes = 0;
     QVariantMap transferTelemetry;
     QVariantMap offlineScopes;
@@ -269,6 +271,7 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString streamVisibility MEMBER streamVisibility NOTIFY propertyChanged)
     Q_PROPERTY(bool supportsEqualizer MEMBER supportsEqualizer NOTIFY propertyChanged)
     Q_PROPERTY(bool isBuffering MEMBER isBuffering NOTIFY propertyChanged)
+    Q_PROPERTY(bool buffering MEMBER buffering NOTIFY propertyChanged)
     Q_PROPERTY(int bufferPercent MEMBER bufferPercent NOTIFY propertyChanged)
     Q_PROPERTY(QString bufferStatusText MEMBER bufferStatusText NOTIFY propertyChanged)
     Q_PROPERTY(QString downloadSpeedText MEMBER downloadSpeedText NOTIFY propertyChanged)
@@ -290,6 +293,18 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString radioSeedLabel MEMBER radioSeedLabel NOTIFY propertyChanged)
     Q_PROPERTY(bool partyModeActive MEMBER partyModeActive NOTIFY propertyChanged)
     Q_PROPERTY(bool partyIsHost MEMBER partyIsHost NOTIFY propertyChanged)
+    Q_PROPERTY(bool partySyncInProgress MEMBER partySyncInProgress NOTIFY propertyChanged)
+    Q_PROPERTY(int activeLyricIndex MEMBER activeLyricIndex NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantList eqBands MEMBER eqBands NOTIFY propertyChanged)
+    Q_PROPERTY(double eqPreampDb MEMBER eqPreampDb NOTIFY propertyChanged)
+    Q_PROPERTY(QString currentAudioDeviceId MEMBER currentAudioDeviceId NOTIFY propertyChanged)
+    Q_PROPERTY(QString currentAudioDeviceName MEMBER currentAudioDeviceName NOTIFY propertyChanged)
+    Q_PROPERTY(bool hasLyrics MEMBER hasLyrics NOTIFY propertyChanged)
+    Q_PROPERTY(bool hasSyncedLyrics MEMBER hasSyncedLyrics NOTIFY propertyChanged)
+    Q_PROPERTY(bool isInstrumental MEMBER isInstrumental NOTIFY propertyChanged)
+    Q_PROPERTY(bool lyricsLoading MEMBER lyricsLoading NOTIFY propertyChanged)
+    Q_PROPERTY(QString plainLyrics MEMBER plainLyrics NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantList syncedLines MEMBER syncedLines NOTIFY propertyChanged)
     Q_PROPERTY(qint64 partyDriftMs MEMBER partyDriftMs NOTIFY propertyChanged)
     Q_PROPERTY(QString replayGainMode MEMBER replayGainMode NOTIFY propertyChanged)
     Q_PROPERTY(bool replayGainApplied MEMBER replayGainApplied NOTIFY propertyChanged)
@@ -297,6 +312,9 @@ class StubAudioController : public QObject {
 
 signals:
     void propertyChanged();
+    void externalFallbackRequested();
+    void partyTrackEnded();
+    void partyTransportRequested();
 
 public:
     explicit StubAudioController(QObject* parent = nullptr)
@@ -333,6 +351,20 @@ public:
         ++playNextListCalls;
         lastListTracks = tracks;
     }
+    Q_INVOKABLE void addToQueue(const QVariant&) {}
+    Q_INVOKABLE void applyEqPreset(const QVariant&) {}
+    Q_INVOKABLE void refreshDeviceEq() {}
+    Q_INVOKABLE void resetEqFlat() {}
+    Q_INVOKABLE void seekToLyric(const QVariant&) {}
+    Q_INVOKABLE void setEqBand(int, double) {}
+    Q_INVOKABLE void setEqBands(const QVariantList&, double) {}
+    Q_INVOKABLE void setEqEnabled(bool) {}
+    Q_INVOKABLE void applyPartyTrack(const QVariant&, const QVariant&, bool, qint64, int) {}
+    Q_INVOKABLE void clearPartyMode() {}
+    Q_INVOKABLE void setPartyMode(bool, bool) {}
+    Q_INVOKABLE void startRadioQueue(const QVariant&, const QString&, const QVariant&, const QString&) {}
+    Q_INVOKABLE void syncToPartyState(bool, qint64, int) {}
+    Q_INVOKABLE void seekRelativeMs(qint64) {}
     Q_INVOKABLE void addToQueueList(const QVariantList& tracks) {
         ++addToQueueListCalls;
         lastListTracks = tracks;
@@ -398,6 +430,7 @@ public:
     QString streamVisibility;
     bool supportsEqualizer = false;
     bool isBuffering = false;
+    bool buffering = false;
     int bufferPercent = 100;
     QString bufferStatusText;
     QString downloadSpeedText;
@@ -419,6 +452,18 @@ public:
     QString radioSeedLabel;
     bool partyModeActive = false;
     bool partyIsHost = false;
+    bool partySyncInProgress = false;
+    int activeLyricIndex = -1;
+    QVariantList eqBands;
+    double eqPreampDb = 0.0;
+    QString currentAudioDeviceId;
+    QString currentAudioDeviceName;
+    bool hasLyrics = false;
+    bool hasSyncedLyrics = false;
+    bool isInstrumental = false;
+    bool lyricsLoading = false;
+    QString plainLyrics;
+    QVariantList syncedLines;
     qint64 partyDriftMs = 0;
     QString replayGainMode = QStringLiteral("off");
     bool replayGainApplied = false;

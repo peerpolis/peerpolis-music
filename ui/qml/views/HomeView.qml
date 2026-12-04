@@ -15,8 +15,8 @@ ScrollView {
     property var warnings: []
     property string accentHex: "#1DB954"
 
-    signal openAlbum(string mbid)
-    signal openArtist(string mbid)
+    signal openAlbum(string mbid, var hint)
+    signal openArtist(string mbid, var hint)
     signal openSearch()
     signal openSettings()
     signal openChannels()
@@ -374,9 +374,9 @@ ScrollView {
                         circular: entityType === "artist"
                         onClicked: {
                             if (entityType === "artist") {
-                                homeView.openArtist(itemId)
+                                homeView.openArtist(itemId, null)
                             } else {
-                                homeView.openAlbum(itemId)
+                                homeView.openAlbum(itemId, null)
                             }
                         }
                     }

@@ -52,6 +52,7 @@ type telemetrySnapshot struct {
 	ActiveDownloads    int            `json:"active_downloads_count"`
 	BackgroundCount    int            `json:"background_count"`
 	UpdatedAtMS        int64          `json:"updated_at_ms"`
+	Warmup             warmupCounters `json:"warmup"`
 	Rows               []telemetryRow `json:"rows"`
 }
 
@@ -264,7 +265,7 @@ func (h *transferTelemetryHub) Snapshot(ctx context.Context) telemetrySnapshot {
 			}
 			if w, ok := prefetchTitles[st.GetTransferId()]; ok {
 				row.Origin = "prefetch"
-				row.Badge = "Next track"
+				row.Badge = prefetchBadge(w)
 				row.Kind = "prefetch"
 				if w.TrackKey != "" {
 					row.Title = w.TrackKey
@@ -336,7 +337,7 @@ func (h *transferTelemetryHub) Snapshot(ctx context.Context) telemetrySnapshot {
 					RowID: "prefetch:" + fmt.Sprint(w.TrackKey), Kind: "prefetch", Origin: "prefetch",
 					Title: w.TrackKey, State: w.WarmState, StateText: stateText(w.WarmState),
 					ProgressPercent: library.OfflinePercent(int64(w.BufferReadyBytes), int64(w.TotalBytes)),
-					Badge:           "Next track", PiecesRoot: w.CandidateID,
+					Badge:           prefetchBadge(w), PiecesRoot: w.CandidateID,
 					BytesText: formatBytesText(int64(w.BufferReadyBytes), int64(w.TotalBytes)),
 				})
 				out.BackgroundCount++
@@ -532,4 +533,12 @@ func basenameOr(path, fallback string) string {
 		return b
 	}
 	return fallback
+}
+
+// prefetchBadge labels album warmup entries without exposing album metadata.
+func prefetchBadge(w resolvers.PrefetchWarm) string {
+	if strings.EqualFold(strings.TrimSpace(w.QueueKind), "album") {
+		return "Album warmup"
+	}
+	return "Next track"
 }

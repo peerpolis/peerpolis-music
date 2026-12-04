@@ -6,7 +6,15 @@ import (
 
 func (r *Router) handleTransfersSummary(ctx context.Context, hub *transferTelemetryHub) []byte {
 	if hub == nil {
-		return EncodeOK(telemetrySnapshot{Rows: []telemetryRow{}, ActiveDownloads: 0})
+		snap := telemetrySnapshot{Rows: []telemetryRow{}, ActiveDownloads: 0}
+		if r.albumWarmup != nil {
+			snap.Warmup = r.albumWarmup.Counters()
+		}
+		return EncodeOK(snap)
 	}
-	return EncodeOK(hub.Snapshot(ctx))
+	snap := hub.Snapshot(ctx)
+	if r.albumWarmup != nil {
+		snap.Warmup = r.albumWarmup.Counters()
+	}
+	return EncodeOK(snap)
 }

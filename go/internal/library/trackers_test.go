@@ -207,7 +207,7 @@ func TestTrackerMigrationUpgradeFrom008(t *testing.T) {
 	}
 	applied := 0
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") || entry.Name() == "009_trackers.sql" {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") || entry.Name() >= "009_" {
 			continue
 		}
 		sqlBytes, readErr := migrationsFS.ReadFile("migrations/" + entry.Name())

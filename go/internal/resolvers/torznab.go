@@ -476,7 +476,7 @@ func (r *TorznabResolver) executeQuery(
 		)
 		stepTrace.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		recordStep()
-		return nil, 0, resp.StatusCode, "", fmt.Errorf("torznab %s returned HTTP %d", r.record.Name, resp.StatusCode)
+		return nil, 0, resp.StatusCode, "", &ProviderHTTPError{Status: resp.StatusCode, Err: fmt.Errorf("torznab %s returned HTTP %d", r.record.Name, resp.StatusCode)}
 	}
 
 	body, err := readBoundedBody(resp.Body, maxTorznabBodyBytes)
@@ -553,7 +553,11 @@ func (r *TorznabResolver) executeQuery(
 			"description", apiErr.Description,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
-		return nil, 0, resp.StatusCode, apiErr.Code, fmt.Errorf("torznab %s error %s: %s", r.record.Name, apiErr.Code, apiErr.Description)
+		apiErrWrapped := error(fmt.Errorf("torznab %s error %s: %s", r.record.Name, apiErr.Code, apiErr.Description))
+		if code, parseErr := strconv.Atoi(strings.TrimSpace(apiErr.Code)); parseErr == nil && (code == 429 || code == 503) {
+			apiErrWrapped = &ProviderHTTPError{Status: code, Err: apiErrWrapped}
+		}
+		return nil, 0, resp.StatusCode, apiErr.Code, apiErrWrapped
 	}
 	feed := parsedResp.feed
 	stepTrace.RawItems = len(feed.Channel.Items)

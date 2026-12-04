@@ -82,7 +82,7 @@ ApplicationWindow {
     // Navigation history stack
     property var backStack: []
     property var forwardStack: []
-    property var currentRoute: ({ view: "Home", id: "", query: "" })
+    property var currentRoute: ({ view: "Home", id: "", query: "", hint: null })
     readonly property string activeSection: {
         if (currentRoute.view === "Artist" || currentRoute.view === "Album") {
             return "Search"
@@ -486,15 +486,33 @@ ApplicationWindow {
         }
     }
 
+    function sanitizeHint(hint) {
+        if (!hint) return null
+        var accent = hint.accent_hex ? String(hint.accent_hex) : ""
+        if (!/^#[0-9a-fA-F]{6}$/.test(accent)) accent = ""
+        return {
+            title: hint.title ? String(hint.title).slice(0, 512) : "",
+            subtitle: hint.subtitle ? String(hint.subtitle).slice(0, 256) : "",
+            artist_name: hint.artist_name ? String(hint.artist_name).slice(0, 256) : "",
+            artist_mbid: hint.artist_mbid ? String(hint.artist_mbid).slice(0, 128) : "",
+            cover_thumb_path: hint.cover_thumb_path ? String(hint.cover_thumb_path).slice(0, 1024) : "",
+            accent_hex: accent
+        }
+    }
+
     function applyRoute(route) {
+        var prev = currentRoute
+        if (prev && prev.view === "Album" && (route.view !== "Album" || route.id !== prev.id)) {
+            albumView.leaveView()
+        }
         currentRoute = route
         if (route.view === "Search") {
             topBar.setSearchQuerySilently(route.query ? route.query : "")
             searchView.runSearch(route.query ? route.query : "")
         } else if (route.view === "Artist") {
-            artistView.loadArtist(route.id ? route.id : "")
+            artistView.loadArtist(route.id ? route.id : "", route.hint ? route.hint : null)
         } else if (route.view === "Album") {
-            albumView.loadAlbum(route.id ? route.id : "")
+            albumView.loadAlbum(route.id ? route.id : "", route.hint ? route.hint : null)
         } else if (route.view === "Library") {
             libraryView.refreshAll()
         } else if (route.view === "Stats") {
@@ -521,11 +539,13 @@ ApplicationWindow {
         var nextRoute = {
             view: viewName,
             id: params && params.id ? params.id : "",
-            query: params && params.query ? params.query : ""
+            query: params && params.query ? params.query : "",
+            hint: sanitizeHint(params ? params.hint : null)
         }
         if (currentRoute.view === nextRoute.view &&
             currentRoute.id === nextRoute.id &&
             currentRoute.query === nextRoute.query) {
+            currentRoute = nextRoute
             applyRoute(nextRoute)
             return
         }
@@ -965,8 +985,8 @@ ApplicationWindow {
         parent: Overlay.overlay
         accentHex: root.ambientAccentHex
         likedKeys: root.likedKeys
-        onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
-        onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+        onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+        onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
         onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
         onOpenAddons: root.navigateTo("Addons", {})
     }
@@ -1141,8 +1161,8 @@ ApplicationWindow {
                             id: homeView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Home"
-                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
-                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
+                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onOpenSearch: root.navigateTo("Search", {})
                             onOpenSettings: root.navigateTo("Settings", {})
                             onOpenChannels: root.navigateTo("Channels", {})
@@ -1152,12 +1172,13 @@ ApplicationWindow {
 
                         SearchView {
                             id: searchView
+                            objectName: "searchView"
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Search"
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
-                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
-                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+                            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
@@ -1173,12 +1194,13 @@ ApplicationWindow {
 
                         ArtistView {
                             id: artistView
+                            objectName: "artistView"
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Artist"
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
-                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
-                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+                            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
@@ -1196,6 +1218,7 @@ ApplicationWindow {
 
                         AlbumView {
                             id: albumView
+                            objectName: "albumView"
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Album"
                             likedKeys: root.likedKeys
@@ -1206,7 +1229,7 @@ ApplicationWindow {
                             offlineStarting: root.offlineStarting
                             partyModeActive: root.partyActive
                             partyIsHost: root.partyIsHost
-                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
+                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
@@ -1235,8 +1258,8 @@ ApplicationWindow {
                             offlineScopes: root.offlineScopes
                             offlineStarting: root.offlineStarting
                             offlineStats: root.offlineStats
-                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
-                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+                            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
@@ -1254,8 +1277,8 @@ ApplicationWindow {
                             id: statsView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Stats"
-                            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
-                            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+                            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                         }
@@ -1423,8 +1446,10 @@ ApplicationWindow {
                         }
 
                         SourcesPanel {
+                            objectName: "sourcesPanel"
                             anchors.fill: parent
                             visible: root.activeDrawerTab === "Sources"
+                            albumWarmup: root.currentRoute.view === "Album" ? albumView.albumWarmup : ({})
                             onOpenAddons: root.navigateTo("Addons", {})
                             onPinSourceRequested: function(track, candidateId) {
                                 root.pinOfflineFromSource(track, candidateId)
@@ -1466,8 +1491,8 @@ ApplicationWindow {
             partyActive: root.partyActive
             partyIsHost: root.partyIsHost
             partyGroupName: root.partyGroupName
-            onOpenArtist: function(mbid) { root.navigateTo("Artist", { id: mbid }) }
-            onOpenAlbum: function(mbid) { root.navigateTo("Album", { id: mbid }) }
+            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
             onToggleDrawerTab: function(tabName) { root.toggleDrawerTab(tabName) }
             onExpandNowPlaying: root.openNowPlaying("Player")

@@ -301,6 +301,22 @@ func (r *StreamResolver) DebridService() *DebridService {
 }
 
 // SetPrefetchManager attaches the warm registry used to pin prefetched candidates.
+// InvalidatePrefetched drops all live warm entries for a track after a prefetched
+// candidate failed to open, so retries perform a normal resolve instead of pinning a
+// bad URL for the TTL.
+func (r *StreamResolver) InvalidatePrefetched(trackKey string) int {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	pm := r.prefetch
+	r.mu.RUnlock()
+	if pm == nil {
+		return 0
+	}
+	return pm.InvalidateTrack(trackKey)
+}
+
 func (r *StreamResolver) SetPrefetchManager(pm *PrefetchManager) {
 	r.mu.Lock()
 	r.prefetch = pm
@@ -581,6 +597,20 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		res.Warning = "peerpolisd is offline; start peerpolisd or check Settings to stream audio."
 	}
 
+	// UI M15: user playback may consume a live warm candidate before the Tier 4
+	// fan-out. Album warmup is resolve-only, so this is the only path that makes
+	// the cached provider work visible at Play time.
+	var warmFirst *StreamCandidate
+	if opts.WarmFirst && !effectiveOffline && r.prefetch != nil {
+		if pinned, ok := r.prefetch.Pinned(prefetchTrackKey(track)); ok && pinned != nil {
+			cp := *pinned
+			warmFirst = &cp
+			if warm, found := r.prefetch.WarmForTrack(prefetchTrackKey(track)); found {
+				res.Prefetch = &warm
+			}
+		}
+	}
+
 	shouldQueryExternal := false
 	if res.ExternalAvailable {
 		if opts.IncludeExternal != nil {
@@ -597,6 +627,10 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 				res.ExternalFallbackNeeded = true
 			}
 		}
+	}
+	if warmFirst != nil {
+		shouldQueryExternal = false
+		res.ExternalFallbackNeeded = false
 	}
 
 	resolveStart := time.Now()
@@ -645,7 +679,33 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		best := candidates[0]
 		res.Best = &best
 	}
-	if r.prefetch != nil {
+	if warmFirst != nil {
+		best := *warmFirst
+		if warmFirst.Tier >= TierExternal && strings.TrimSpace(warmFirst.StreamURL) == "" {
+			for i := range res.Candidates {
+				cand := res.Candidates[i]
+				if cand.Tier < TierExternal && strings.TrimSpace(cand.StreamURL) != "" {
+					best = cand
+					break
+				}
+			}
+		}
+		// Keep the warm candidate available to the audio controller as a fallback,
+		// without duplicating an identical candidate.
+		found := false
+		for i := range res.Candidates {
+			if res.Candidates[i].CandidateID == warmFirst.CandidateID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			res.Candidates = append(res.Candidates, *warmFirst)
+		}
+		res.Best = &best
+	} else if r.prefetch != nil && opts.IncludeExternal == nil {
+		// Internal/prefetch flows keep the historical late override, but an explicit
+		// include_external choice must never be overridden by a warm Tier 4 candidate.
 		if warmCandidate, ok := r.prefetch.Pinned(prefetchTrackKey(track)); ok && warmCandidate != nil {
 			res.Best = warmCandidate
 			if warm, found := r.prefetch.WarmForTrack(prefetchTrackKey(track)); found {
@@ -893,6 +953,25 @@ func (r *StreamResolver) openSingleCandidate(
 		RelevanceTier:   candidate.RelevanceTier,
 		RelevanceScore:  candidate.RelevanceScore,
 		RelevanceReason: candidate.RelevanceReason,
+	}
+
+	// UI M15: a next-track prefetched candidate that already has a daemon stream URL
+	// can be returned without a second inspect/open. Return the live registry copy,
+	// never the client-echoed URL, and never while offline.
+	if candidate.Prefetched && candidate.CandidateID != "" && strings.TrimSpace(candidate.StreamURL) != "" && r.prefetch != nil {
+		r.mu.RLock()
+		effectiveOffline, _ := r.effectiveNetworkPolicyLocked()
+		r.mu.RUnlock()
+		if !effectiveOffline {
+			trackKey := prefetchTrackKey(track)
+			if pin, ok := r.prefetch.Pinned(trackKey); ok && pin != nil && pin.CandidateID == candidate.CandidateID && strings.TrimSpace(pin.StreamURL) != "" {
+				cp := *pin
+				cp.Prefetched = true
+				trace.StreamURL = cp.StreamURL
+				trace.OK = true
+				return OpenCandidateResult{Candidate: cp}, trace, nil
+			}
+		}
 	}
 
 	if candidate.Tier > 0 && candidate.Tier < TierExternal {
@@ -1355,11 +1434,17 @@ func (r *StreamResolver) queryExternalProviders(
 				ProviderTimeout: timeout,
 			})
 			if err != nil {
+				status := 0
+				var httpErr *ProviderHTTPError
+				if errors.As(err, &httpErr) && httpErr != nil {
+					status = httpErr.Status
+				}
 				batches[idx].err = &ProviderError{
 					ProviderID:   p.ID(),
 					ProviderKind: p.Kind(),
 					ProviderName: p.Name(),
 					Error:        err.Error(),
+					HTTPStatus:   status,
 				}
 				return
 			}

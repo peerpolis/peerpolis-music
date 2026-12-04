@@ -108,6 +108,32 @@ type ProviderError struct {
 	ProviderKind string `json:"provider_kind"`
 	ProviderName string `json:"provider_name"`
 	Error        string `json:"error"`
+	HTTPStatus   int    `json:"http_status,omitempty"`
+}
+
+// ProviderHTTPError carries a numeric HTTP status from one Tier 4 provider.
+// Provider clients wrap non-2xx responses in this type so the prefetch scheduler can
+// apply 429/503 backoff without parsing free-form error text.
+type ProviderHTTPError struct {
+	Status int
+	Err    error
+}
+
+func (e *ProviderHTTPError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "provider HTTP error"
+}
+
+func (e *ProviderHTTPError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
 
 // ProviderTestResult captures diagnostic output for a single provider during addons.test.
@@ -129,6 +155,9 @@ type ResolveOptions struct {
 	PreferPeerPolisGroups *bool         `json:"prefer_peerpolis_groups,omitempty"`
 	ExternalFallbackMode  string        `json:"external_fallback_mode,omitempty"` // "auto" or "ask"
 	ProviderTimeout       time.Duration `json:"-"`
+	// WarmFirst consumes a live prefetched candidate before the Tier 4 fan-out.
+	// Internal only: never accepted from JSON.
+	WarmFirst bool `json:"-"`
 }
 
 // ResolveResult is the structured payload returned by stream.resolve.

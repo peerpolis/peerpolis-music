@@ -80,9 +80,9 @@ ScrollView {
         return ""
     }
 
-    signal openArtist(string mbid)
+    signal openArtist(string mbid, var hint)
     signal cancelOfflineRequested(string scopeType, string scopeId)
-    signal openAlbum(string mbid)
+    signal openAlbum(string mbid, var hint)
     signal playTrack(var track)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
     signal toggleLikeTrack(var track)
@@ -953,7 +953,7 @@ ScrollView {
                     isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                     onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
                     onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
-                    onArtistClicked: if (artistMbid.length > 0) libraryView.openArtist(artistMbid)
+                    onArtistClicked: if (artistMbid.length > 0) libraryView.openArtist(artistMbid, null)
                     onLikeToggled: libraryView.toggleLikeTrack(item)
                     onPlayNextRequested: libraryView.playNextTrack(item)
                     onAddToQueueRequested: libraryView.addToQueueTrack(item)
@@ -962,8 +962,8 @@ ScrollView {
                     onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(item), [item])
                     onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(item), libraryView.canonicalTrackKey(item))
                     onStartRadioRequested: libraryView.startRadioFromTrack(item)
-                    onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) libraryView.openAlbum(mbid) }
-                    onOpenArtistRequested: function(mbid) { if (mbid.length > 0) libraryView.openArtist(mbid) }
+                    onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
+                    onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
                 }
             }
 
@@ -1170,7 +1170,7 @@ ScrollView {
                         isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                         onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
-                        onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid)
+                        onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid, null)
                         onLikeToggled: libraryView.toggleLikeTrack(plTrackRow.item)
                         onPlayNextRequested: libraryView.playNextTrack(plTrackRow.item)
                         onAddToQueueRequested: libraryView.addToQueueTrack(plTrackRow.item)
@@ -1179,8 +1179,8 @@ ScrollView {
                         onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), [plTrackRow.item])
                         onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(plTrackRow.item), libraryView.canonicalTrackKey(plTrackRow.item))
                         onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
-                        onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) libraryView.openAlbum(mbid) }
-                        onOpenArtistRequested: function(mbid) { if (mbid.length > 0) libraryView.openArtist(mbid) }
+                        onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
+                        onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
                     }
 
                     ToolButton {
@@ -1263,7 +1263,7 @@ ScrollView {
                             : artistName
                         imageSource: coverUrl
                         badgeText: libraryView.hasScopeTracks("album", itemId) ? qsTr("Offline") : releaseType
-                        onClicked: libraryView.openAlbum(itemId)
+                        onClicked: libraryView.openAlbum(itemId, null)
                     }
                 }
             }
@@ -1299,7 +1299,7 @@ ScrollView {
                         subtitle: qsTr("Artist")
                         imageSource: coverUrl
                         circular: true
-                        onClicked: libraryView.openArtist(itemId)
+                        onClicked: libraryView.openArtist(itemId, null)
                     }
                 }
             }

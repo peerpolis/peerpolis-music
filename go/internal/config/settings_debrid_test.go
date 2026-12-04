@@ -14,7 +14,7 @@ func TestDebridSettingsDefaultsAndNormalization(t *testing.T) {
 	if !def.Debrid.Enabled {
 		t.Fatal("debrid should be enabled by default")
 	}
-	if !def.Playback.PrefetchEnabled || !def.Playback.PrefetchTier4 || def.Playback.AlbumAutoCache || !def.Playback.PreferDebridOverSwarm {
+	if !def.Playback.PrefetchEnabled || !def.Playback.PrefetchTier4 || def.Playback.WarmOnAlbumView || def.Playback.AlbumAutoCache || !def.Playback.PreferDebridOverSwarm {
 		t.Fatalf("unexpected playback debrid defaults: %+v", def.Playback)
 	}
 	if !def.Network.WiFiOnlyAlbumCache || def.Network.PrefetchOnMetered {

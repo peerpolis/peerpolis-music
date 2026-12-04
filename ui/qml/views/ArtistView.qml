@@ -24,9 +24,12 @@ ScrollView {
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
     property bool isFollowed: false
+    property bool loaded: false
+    property string pendingFollowToggleRequestId: ""
+    readonly property bool canUseHeaderActions: loaded
 
-    signal openArtist(string mbid)
-    signal openAlbum(string mbid)
+    signal openArtist(string mbid, var hint)
+    signal openAlbum(string mbid, var hint)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
     signal toggleLikeTrack(var track)
     signal playNextTrack(var track)
@@ -111,8 +114,9 @@ ScrollView {
     }
 
     function toggleFollow() {
-        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || artistMbid.length === 0) return
-        coreBridge.callAsyncParams("library.followedArtists.toggle", {
+        if (!loaded || typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || artistMbid.length === 0) return
+        if (pendingFollowToggleRequestId.length > 0) return
+        pendingFollowToggleRequestId = coreBridge.callAsyncParams("library.followedArtists.toggle", {
             mbid: artistMbid,
             name: artistName,
             disambiguation: disambiguation,
@@ -148,10 +152,69 @@ ScrollView {
         }
     }
 
-    function loadArtist(mbid) {
+    function resetForNavigation(mbid, hint) {
         artistMbid = mbid ? mbid.trim() : ""
+        loading = false
+        loaded = false
         errorMessage = ""
-        if (artistMbid.length === 0 || !coreBridge || !coreBridge.coreConnected) {
+        pendingRequestId = ""
+        pendingFollowToggleRequestId = ""
+        artistName = hint && hint.title ? hint.title : ""
+        disambiguation = hint && hint.subtitle ? hint.subtitle : ""
+        country = ""
+        bio = ""
+        genres = []
+        avatarLocalPath = hint && hint.cover_thumb_path ? hint.cover_thumb_path : ""
+        avatarUrl = avatarLocalPath.length > 0 && coreBridge ? coreBridge.toFileUrl(avatarLocalPath) : ""
+        bannerUrl = ""
+        accentHex = hint && hint.accent_hex ? hint.accent_hex : "#1DB954"
+        activeDiscographyTab = "Albums"
+        isFollowed = false
+        cardMenuKind = ""
+        cardMenuMbid = ""
+        cardMenuTitle = ""
+        popularTracksModel.clear()
+        albumsModel.clear()
+        singlesModel.clear()
+        compilationsModel.clear()
+        liveModel.clear()
+        relatedArtistsModel.clear()
+        if (contentItem) {
+            contentItem.contentY = 0
+            contentItem.contentX = 0
+        }
+    }
+
+    function applyArtist(data) {
+        artistName = data && data.name ? data.name : ""
+        disambiguation = data && data.disambiguation ? data.disambiguation : ""
+        country = data && data.country ? data.country : ""
+        bio = data && data.bio ? data.bio : ""
+        genres = data && data.genres ? data.genres : []
+        accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
+        avatarLocalPath = data && data.avatar_local_path ? data.avatar_local_path : ""
+        avatarUrl = avatarLocalPath.length > 0 && coreBridge ? coreBridge.toFileUrl(avatarLocalPath) : ""
+        bannerUrl = data && data.banner_local_path && coreBridge ? coreBridge.toFileUrl(data.banner_local_path) : ""
+        isFollowed = !!(data && data.is_followed)
+        popularTracksModel.setItems(data && data.popular_tracks ? data.popular_tracks : [])
+        albumsModel.setItems(data && data.albums ? data.albums : [])
+        singlesModel.setItems(data && data.singles_and_eps ? data.singles_and_eps : [])
+        compilationsModel.setItems(data && data.compilations ? data.compilations : [])
+        liveModel.setItems(data && data.live_albums ? data.live_albums : [])
+        relatedArtistsModel.setItems(data && data.similar_artists ? data.similar_artists : [])
+        if (albumsModel.count > 0) activeDiscographyTab = "Albums"
+        else if (singlesModel.count > 0) activeDiscographyTab = "Singles"
+        else if (compilationsModel.count > 0) activeDiscographyTab = "Compilations"
+        else if (liveModel.count > 0) activeDiscographyTab = "Live"
+        loaded = true
+        pendingRequestId = ""
+    }
+
+    function loadArtist(mbid, hint) {
+        resetForNavigation(mbid, hint)
+        if (artistMbid.length === 0) return
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) {
+            errorMessage = qsTr("Artist details are unavailable while the Go core is disconnected.")
             return
         }
         loading = true
@@ -161,45 +224,20 @@ ScrollView {
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
-                if (method === "library.followedArtists.toggle" && ok && data && data.artist_key === artistView.artistMbid) {
-                    artistView.isFollowed = !!data.followed
-                    return
-                }
-            if (requestId !== artistView.pendingRequestId || method !== "catalog.artist") {
+            if (method === "library.followedArtists.toggle" && requestId === artistView.pendingFollowToggleRequestId) {
+                artistView.pendingFollowToggleRequestId = ""
+                if (ok) artistView.isFollowed = !!(data && data.followed)
                 return
             }
+            if (requestId !== artistView.pendingRequestId || method !== "catalog.artist") return
             artistView.loading = false
             if (!ok) {
                 artistView.errorMessage = error
+                artistView.loaded = false
+                artistView.pendingRequestId = ""
                 return
             }
-            artistView.errorMessage = ""
-            artistView.artistName = data && data.name ? data.name : ""
-            artistView.disambiguation = data && data.disambiguation ? data.disambiguation : ""
-            artistView.country = data && data.country ? data.country : ""
-            artistView.bio = data && data.bio ? data.bio : ""
-            artistView.genres = data && data.genres ? data.genres : []
-            artistView.accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
-            artistView.avatarLocalPath = data && data.avatar_local_path ? data.avatar_local_path : ""
-            artistView.avatarUrl = artistView.avatarLocalPath.length > 0 ? coreBridge.toFileUrl(artistView.avatarLocalPath) : ""
-            artistView.bannerUrl = data && data.banner_local_path ? coreBridge.toFileUrl(data.banner_local_path) : ""
-
-            popularTracksModel.setItems(data && data.popular_tracks ? data.popular_tracks : [])
-            albumsModel.setItems(data && data.albums ? data.albums : [])
-            singlesModel.setItems(data && data.singles_and_eps ? data.singles_and_eps : [])
-            compilationsModel.setItems(data && data.compilations ? data.compilations : [])
-            liveModel.setItems(data && data.live_albums ? data.live_albums : [])
-            relatedArtistsModel.setItems(data && data.similar_artists ? data.similar_artists : [])
-
-            if (albumsModel.count > 0) {
-                artistView.activeDiscographyTab = "Albums"
-            } else if (singlesModel.count > 0) {
-                artistView.activeDiscographyTab = "Singles"
-            } else if (compilationsModel.count > 0) {
-                artistView.activeDiscographyTab = "Compilations"
-            } else if (liveModel.count > 0) {
-                artistView.activeDiscographyTab = "Live"
-            }
+            artistView.applyArtist(data)
         }
     }
 
@@ -279,11 +317,18 @@ ScrollView {
 
                     Label {
                         anchors.centerIn: parent
-                        visible: avatarImg.status !== Image.Ready
+                        visible: avatarImg.status !== Image.Ready && (artistView.artistName.length > 0 || !artistView.loading)
                         text: artistView.artistName.length > 0 ? artistView.artistName.charAt(0).toUpperCase() : "♪"
                         color: Theme.textPrimary
                         font.pixelSize: 52
                         font.bold: true
+                    }
+
+                    Skeleton {
+                        objectName: "artistHeaderSkeleton"
+                        anchors.fill: parent
+                        visible: artistView.artistMbid.length > 0 && artistView.loading && !artistView.loaded
+                        radius: width / 2
                     }
                 }
 
@@ -301,13 +346,21 @@ ScrollView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: artistView.artistName.length > 0
-                            ? artistView.artistName
-                            : (artistView.loading ? qsTr("Loading Artist...") : qsTr("Select an Artist"))
+                        visible: artistView.artistName.length > 0 || (!artistView.loading && artistView.artistMbid.length === 0)
+                        text: artistView.artistName.length > 0 ? artistView.artistName : qsTr("Select an Artist")
                         color: Theme.textPrimary
                         font.pixelSize: 36
                         font.bold: true
                         elide: Text.ElideRight
+                    }
+
+                    Skeleton {
+                        objectName: "artistNameSkeleton"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 38
+                        Layout.maximumWidth: 420
+                        variant: "text"
+                        visible: artistView.artistMbid.length > 0 && artistView.loading && !artistView.loaded
                     }
 
                     RowLayout {
@@ -363,7 +416,8 @@ ScrollView {
 
                         Button {
                             id: playTopBtn
-                            enabled: popularTracksModel.count > 0
+                            objectName: "artistPlayButton"
+                            enabled: artistView.canUseHeaderActions && popularTracksModel.count > 0
                             text: qsTr("▶ Play Top Tracks")
                             onClicked: artistView.playTrackList(artistView.popularTracksList(), 0, false)
                             background: Rectangle {
@@ -382,6 +436,8 @@ ScrollView {
 
                         Button {
                             id: followBtn
+                            objectName: "artistFollowButton"
+                            enabled: artistView.canUseHeaderActions
                             text: artistView.isFollowed ? qsTr("Following ✓") : qsTr("Follow")
                             onClicked: artistView.toggleFollow()
                             background: Rectangle {
@@ -402,7 +458,7 @@ ScrollView {
 
                         Button {
                             id: startArtistRadioBtn
-                            enabled: artistView.artistName.length > 0 || artistView.artistMbid.length > 0
+                            enabled: artistView.canUseHeaderActions
                             text: qsTr("◉ Start Radio")
                             HoverToolTip { text: qsTr("Start a radio station from this artist") }
                             onClicked: artistView.startRadioFromArtist(artistView.artistMbid, artistView.artistName)
@@ -445,11 +501,6 @@ ScrollView {
                     }
                 }
 
-                BusyIndicator {
-                    visible: artistView.loading
-                    running: artistView.loading
-                    Layout.alignment: Qt.AlignTop
-                }
             }
         }
 
@@ -463,6 +514,30 @@ ScrollView {
             color: Theme.statusError
             font.pixelSize: Theme.fontSm
             wrapMode: Text.Wrap
+        }
+
+        // Popular tracks skeleton
+        ColumnLayout {
+            visible: artistView.loading && !artistView.loaded
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+            Repeater {
+                model: 4
+                delegate: Item {
+                    required property int index
+                    objectName: "artistPopularSkeleton"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 54
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: Theme.spaceMd
+                        Skeleton { Layout.preferredWidth: 40; Layout.preferredHeight: 40 }
+                        Skeleton { Layout.fillWidth: true; Layout.preferredHeight: 14; variant: "text" }
+                    }
+                }
+            }
         }
 
         // Popular Tracks
@@ -516,8 +591,26 @@ ScrollView {
                     onPinOfflineRequested: artistView.pinOfflineRequested("track", artistView.canonicalTrackKey(item), [item])
                     onUnpinOfflineRequested: artistView.unpinOfflineRequested("track", artistView.canonicalTrackKey(item), artistView.canonicalTrackKey(item))
                     onStartRadioRequested: artistView.startRadioFromTrack(item)
-                    onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) artistView.openAlbum(mbid) }
-                    onOpenArtistRequested: function(mbid) { if (mbid.length > 0) artistView.openArtist(mbid) }
+                    onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) artistView.openAlbum(mbid, hint) }
+                    onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) artistView.openArtist(mbid, hint) }
+                }
+            }
+        }
+
+        // Discography skeleton
+        Flow {
+            visible: artistView.loading && !artistView.loaded
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceMd
+            Repeater {
+                model: 4
+                delegate: Skeleton {
+                    required property int index
+                    objectName: "artistDiscographySkeleton"
+                    implicitWidth: Theme.mediaCardWidth
+                    implicitHeight: Theme.mediaCardHeight
                 }
             }
         }
@@ -591,11 +684,12 @@ ScrollView {
                         required property string releaseDate
                         required property string releaseType
                         required property url coverUrl
+                        required property string coverPath
                         required accentHex
 
                         subtitle: releaseDate.length >= 4 ? releaseDate.slice(0, 4) + " • " + releaseType : releaseType
                         imageSource: coverUrl
-                        onClicked: artistView.openAlbum(itemId)
+                        onClicked: artistView.openAlbum(itemId, { title: title, subtitle: releaseDate, artist_name: artistView.artistName, artist_mbid: artistView.artistMbid, cover_thumb_path: coverPath, accent_hex: accentHex })
                         onMenuRequested: function(x, y) {
                             artistView.openCardMenu(albumCardDelegate, x, y, "album", itemId, title)
                         }
@@ -668,12 +762,13 @@ ScrollView {
                     required property string itemId
                     required title
                     required property url coverUrl
+                    required property string coverPath
                     required accentHex
 
                     subtitle: qsTr("Artist")
                     imageSource: coverUrl
                     circular: true
-                    onClicked: artistView.openArtist(itemId)
+                    onClicked: artistView.openArtist(itemId, { title: title, cover_thumb_path: coverPath, accent_hex: accentHex })
                     onMenuRequested: function(x, y) {
                         artistView.openCardMenu(relatedArtistDelegate, x, y, "artist", itemId, title)
                     }
@@ -729,7 +824,7 @@ ScrollView {
             } else if (actionId === "card_album_offline") {
                 artistView.pinOfflineRequested("album", artistView.cardMenuMbid, [])
             } else if (actionId === "card_album_go") {
-                if (artistView.cardMenuMbid.length > 0) artistView.openAlbum(artistView.cardMenuMbid)
+                if (artistView.cardMenuMbid.length > 0) artistView.openAlbum(artistView.cardMenuMbid, { title: artistView.cardMenuTitle, artist_name: artistView.artistName, artist_mbid: artistView.artistMbid })
             } else if (actionId === "card_album_copy_title") {
                 artistMenu.copyViaCore("clipboard.album", {
                     album_mbid: artistView.cardMenuMbid,
@@ -742,7 +837,7 @@ ScrollView {
                     field: "mbid"
                 }, qsTr("Copied MusicBrainz ID."))
             } else if (actionId === "card_artist_go") {
-                if (artistView.cardMenuMbid.length > 0) artistView.openArtist(artistView.cardMenuMbid)
+                if (artistView.cardMenuMbid.length > 0) artistView.openArtist(artistView.cardMenuMbid, { title: artistView.cardMenuTitle })
             }
         }
     }

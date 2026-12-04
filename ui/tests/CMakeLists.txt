@@ -169,3 +169,47 @@ set_target_properties(test_m14_ui PROPERTIES
 )
 
 add_test(NAME m14_ui COMMAND test_m14_ui)
+
+qt_add_executable(test_m15_ui
+    test_m15_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m15_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m15_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m15_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m15_ui COMMAND test_m15_ui)
+
+qt_add_executable(test_m15_navigation
+    test_m15_navigation.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m15_navigation PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m15_navigation PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m15_navigation PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m15_navigation COMMAND test_m15_navigation)

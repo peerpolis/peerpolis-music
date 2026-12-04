@@ -16,8 +16,20 @@ ScrollView {
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
 
-    signal openArtist(string mbid)
-    signal openAlbum(string mbid)
+    signal openArtist(string mbid, var hint)
+    signal openAlbum(string mbid, var hint)
+
+    function resultHint(result) {
+        if (!result) return null
+        return {
+            title: result.name ? result.name : (result.title ? result.title : ""),
+            subtitle: result.disambiguation ? result.disambiguation : "",
+            artist_name: result.artist_name ? result.artist_name : "",
+            artist_mbid: result.artist_mbid ? result.artist_mbid : "",
+            cover_thumb_path: result.avatar_local_path ? result.avatar_local_path : (result.cover_thumb_path ? result.cover_thumb_path : ""),
+            accent_hex: result.accent_hex ? result.accent_hex : ""
+        }
+    }
     signal playTrack(var track)
     signal toggleLikeTrack(var track)
     signal playNextTrack(var track)
@@ -106,15 +118,22 @@ ScrollView {
             activeFilter = filter
         }
         errorMessage = ""
+        loading = false
+        pendingRequestId = ""
+        topResult = null
+        tracksModel.clear()
+        artistsModel.clear()
+        albumsModel.clear()
+        accentHex = "#1DB954"
+        if (contentItem) {
+            contentItem.contentY = 0
+            contentItem.contentX = 0
+        }
         if (query.length === 0) {
-            loading = false
-            topResult = null
-            tracksModel.clear()
-            artistsModel.clear()
-            albumsModel.clear()
             return
         }
         if (!coreBridge || !coreBridge.coreConnected) {
+            errorMessage = qsTr("Search is unavailable while the Go core is disconnected.")
             return
         }
         loading = true
@@ -134,9 +153,11 @@ ScrollView {
             searchView.loading = false
             if (!ok) {
                 searchView.errorMessage = error
+                searchView.pendingRequestId = ""
                 return
             }
             searchView.errorMessage = ""
+            searchView.pendingRequestId = ""
             searchView.topResult = data && data.top_result ? data.top_result : null
             if (searchView.topResult && searchView.topResult.accent_hex) {
                 searchView.accentHex = searchView.topResult.accent_hex
@@ -325,13 +346,13 @@ ScrollView {
                             }
                             if (!searchView.topResult) return
                             if (searchView.topResult.entity_type === "artist") {
-                                searchView.openArtist(searchView.topResult.id)
+                                searchView.openArtist(searchView.topResult.id, resultHint(searchView.topResult))
                             } else if (searchView.topResult.entity_type === "album") {
-                                searchView.openAlbum(searchView.topResult.id)
+                                searchView.openAlbum(searchView.topResult.id, resultHint(searchView.topResult))
                             } else if (searchView.topResult.album_mbid) {
-                                searchView.openAlbum(searchView.topResult.album_mbid)
+                                searchView.openAlbum(searchView.topResult.album_mbid, resultHint(searchView.topResult))
                             } else if (searchView.topResult.artist_mbid) {
-                                searchView.openArtist(searchView.topResult.artist_mbid)
+                                searchView.openArtist(searchView.topResult.artist_mbid, resultHint(searchView.topResult))
                             }
                         }
                         onPressAndHold: function(mouse) {
@@ -462,7 +483,7 @@ ScrollView {
                         onPlayRequested: searchView.playTrack(item)
                         onArtistClicked: {
                             if (artistMbid.length > 0) {
-                                searchView.openArtist(artistMbid)
+                                searchView.openArtist(artistMbid, null)
                             }
                         }
                         onLikeToggled: searchView.toggleLikeTrack(item)
@@ -473,8 +494,8 @@ ScrollView {
                         onPinOfflineRequested: searchView.pinOfflineRequested("track", searchView.canonicalTrackKey(item), [item])
                         onUnpinOfflineRequested: searchView.unpinOfflineRequested("track", searchView.canonicalTrackKey(item), searchView.canonicalTrackKey(item))
                         onStartRadioRequested: searchView.startRadioFromTrack(item)
-                        onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) searchView.openAlbum(mbid) }
-                        onOpenArtistRequested: function(mbid) { if (mbid.length > 0) searchView.openArtist(mbid) }
+                        onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openAlbum(mbid, hint) }
+                        onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openArtist(mbid, hint) }
                     }
                 }
             }
@@ -509,12 +530,13 @@ ScrollView {
                     required title
                     required property var item
                     required property url coverUrl
+                    required property string coverPath
                     required accentHex
 
                     subtitle: item && item.disambiguation ? item.disambiguation : qsTr("Artist")
                     imageSource: coverUrl
                     circular: true
-                    onClicked: searchView.openArtist(itemId)
+                    onClicked: searchView.openArtist(itemId, { title: title, subtitle: item && item.disambiguation ? item.disambiguation : "", cover_thumb_path: coverPath, accent_hex: accentHex })
                     onMenuRequested: function(x, y) {
                         searchView.openCardMenu(artistCardDelegate, x, y, "artist", itemId, title)
                     }
@@ -553,6 +575,7 @@ ScrollView {
                     required property string releaseDate
                     required property string releaseType
                     required property url coverUrl
+                    required property string coverPath
                     required accentHex
 
                     subtitle: releaseDate.length >= 4 && artistName.length > 0
@@ -560,7 +583,7 @@ ScrollView {
                         : artistName
                     imageSource: coverUrl
                     badgeText: releaseType
-                    onClicked: searchView.openAlbum(itemId)
+                    onClicked: searchView.openAlbum(itemId, { title: title, subtitle: releaseDate, artist_name: artistName, cover_thumb_path: coverPath, accent_hex: accentHex })
                     onMenuRequested: function(x, y) {
                         searchView.openCardMenu(albumCardDelegate, x, y, "album", itemId, title)
                     }
@@ -593,7 +616,7 @@ ScrollView {
             } else if (actionId === "card_album_offline") {
                 searchView.pinOfflineRequested("album", searchView.menuCardMbid, [])
             } else if (actionId === "card_album_go") {
-                if (searchView.menuCardMbid.length > 0) searchView.openAlbum(searchView.menuCardMbid)
+                if (searchView.menuCardMbid.length > 0) searchView.openAlbum(searchView.menuCardMbid, { title: searchView.menuCardTitle })
             } else if (actionId === "card_album_copy_title") {
                 searchMenu.copyViaCore("clipboard.album", {
                     album_mbid: searchView.menuCardMbid,
@@ -608,7 +631,7 @@ ScrollView {
             } else if (actionId === "card_artist_radio") {
                 searchView.startRadioFromArtist(searchView.menuCardMbid, searchView.menuCardTitle)
             } else if (actionId === "card_artist_go") {
-                if (searchView.menuCardMbid.length > 0) searchView.openArtist(searchView.menuCardMbid)
+                if (searchView.menuCardMbid.length > 0) searchView.openArtist(searchView.menuCardMbid, { title: searchView.menuCardTitle })
             } else if (actionId === "card_artist_copy_name") {
                 searchMenu.copyViaCore("clipboard.artist", {
                     artist_mbid: searchView.menuCardMbid,
@@ -622,11 +645,11 @@ ScrollView {
                 }, qsTr("Copied MusicBrainz ID."))
             } else if (actionId === "hero_go_album") {
                 if (searchView.topResult && searchView.topResult.album_mbid) {
-                    searchView.openAlbum(searchView.topResult.album_mbid)
+                    searchView.openAlbum(searchView.topResult.album_mbid, resultHint(searchView.topResult))
                 }
             } else if (actionId === "hero_go_artist") {
                 if (searchView.topResult && searchView.topResult.artist_mbid) {
-                    searchView.openArtist(searchView.topResult.artist_mbid)
+                    searchView.openArtist(searchView.topResult.artist_mbid, resultHint(searchView.topResult))
                 }
             }
         }

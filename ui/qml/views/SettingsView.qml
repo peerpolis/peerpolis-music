@@ -51,6 +51,7 @@ ScrollView {
     // UI Milestone 11: playback prefetch & album auto-cache
     property bool playbackPrefetchEnabled: true
     property bool playbackPrefetchTier4: true
+    property bool playbackWarmOnAlbumView: false
     property bool playbackPreferDebrid: true
     property bool playbackAlbumAutoCache: false
     property bool networkWifiOnlyAlbumCache: true
@@ -569,6 +570,7 @@ ScrollView {
                 replaygain_prevent_clipping: replayGainPreventClipping,
                 prefetch_enabled: playbackPrefetchEnabled,
                 prefetch_tier4: playbackPrefetchTier4,
+                warm_on_album_view: playbackWarmOnAlbumView,
                 prefer_debrid_over_swarm: playbackPreferDebrid,
                 album_auto_cache: playbackAlbumAutoCache
             },
@@ -653,6 +655,7 @@ ScrollView {
             replayGainPreventClipping = data.playback.replaygain_prevent_clipping !== undefined ? !!data.playback.replaygain_prevent_clipping : true
             playbackPrefetchEnabled = data.playback.prefetch_enabled !== undefined ? !!data.playback.prefetch_enabled : true
             playbackPrefetchTier4 = data.playback.prefetch_tier4 !== undefined ? !!data.playback.prefetch_tier4 : true
+            playbackWarmOnAlbumView = data.playback.warm_on_album_view !== undefined ? !!data.playback.warm_on_album_view : false
             playbackPreferDebrid = data.playback.prefer_debrid_over_swarm !== undefined ? !!data.playback.prefer_debrid_over_swarm : true
             playbackAlbumAutoCache = data.playback.album_auto_cache !== undefined ? !!data.playback.album_auto_cache : false
         }
@@ -1793,6 +1796,21 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "playback.prefetch_tier4"
+                }
+
+                SettingsToggle {
+                    objectName: "warmOnAlbumViewToggle"
+                    toggleText: qsTr("Warm album sources when an album view opens")
+                    checked: settingsView.playbackWarmOnAlbumView
+                    onToggled: {
+                        settingsView.playbackWarmOnAlbumView = checked
+                        settingsView.saveSettings()
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.warm_on_album_view"
                 }
 
                 SettingsToggle {

@@ -32,7 +32,15 @@ ScrollView {
     property bool partyModeActive: false
     property bool partyIsHost: false
 
-    signal openArtist(string mbid)
+    property bool loaded: false
+    property string pendingSaveToggleRequestId: ""
+    property var albumWarmup: ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
+    property string warmupClientToken: ""
+    property string warmupStartRequestId: ""
+    property int warmupTokenSeq: 0
+    readonly property bool canUseHeaderActions: loaded
+
+    signal openArtist(string mbid, var hint)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
     signal toggleLikeTrack(var track)
     signal playNextTrack(var track)
@@ -57,6 +65,7 @@ ScrollView {
             artistMbid: albumView.artistMbid,
             trackCount: tracklistModel.count,
             loading: albumView.loading,
+            loaded: albumView.loaded,
             isPinned: albumView.isAlbumPinned,
             offlineActive: albumView.offlineActive
         }
@@ -157,8 +166,9 @@ ScrollView {
     }
 
     function toggleSaveAlbum() {
-        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || albumMbid.length === 0) return
-        coreBridge.callAsyncParams("library.savedAlbums.toggle", {
+        if (!loaded || typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || albumMbid.length === 0) return
+        if (pendingSaveToggleRequestId.length > 0) return
+        pendingSaveToggleRequestId = coreBridge.callAsyncParams("library.savedAlbums.toggle", {
             release_group_mbid: albumMbid,
             title: albumTitle,
             artist_mbid: artistMbid,
@@ -170,6 +180,112 @@ ScrollView {
         })
     }
 
+    function applyWarmupPayload(payload) {
+        if (!payload || payload.client_token !== warmupClientToken) return
+        if (payload.album_mbid !== undefined && albumMbid.length > 0 && payload.album_mbid !== albumMbid) return
+        albumWarmup = payload
+    }
+
+    function startWarmup(tracks, title, artist) {
+        if (!loaded || albumMbid.length === 0 || !tracks || tracks.length === 0) return
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        warmupTokenSeq += 1
+        warmupClientToken = "w" + warmupTokenSeq
+        albumWarmup = { state: "warming", client_token: warmupClientToken, album_mbid: albumMbid, target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) }
+        warmupStartRequestId = coreBridge.callAsyncParams("album.warmup", {
+            album_mbid: albumMbid,
+            album_title: title ? title : albumTitle,
+            artist_name: artist ? artist : artistName,
+            album_track_count: tracks.length,
+            client_token: warmupClientToken,
+            tracks: tracks
+        })
+    }
+
+    function cancelWarmup() {
+        if (warmupClientToken.length === 0) return
+        var token = warmupClientToken
+        var mbid = albumMbid
+        warmupClientToken = ""
+        warmupStartRequestId = ""
+        albumWarmup = ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
+        if (typeof coreBridge !== "undefined" && coreBridge && coreBridge.coreConnected) {
+            coreBridge.callAsyncParams("album.warmup.cancel", { album_mbid: mbid, client_token: token })
+        }
+    }
+
+    function leaveView() {
+        cancelWarmup()
+        // A catalog response that lands after the route changed must not repaint
+        // the hidden view or start a warmup for an album the user already left.
+        pendingRequestId = ""
+        pendingSaveToggleRequestId = ""
+        loading = false
+    }
+
+    function resetForNavigation(mbid, hint) {
+        albumMbid = mbid ? mbid.trim() : ""
+        loading = false
+        loaded = false
+        errorMessage = ""
+        pendingRequestId = ""
+        pendingSaveToggleRequestId = ""
+        albumTitle = hint && hint.title ? hint.title : ""
+        artistName = hint && hint.artist_name ? hint.artist_name : ""
+        artistMbid = hint && hint.artist_mbid ? hint.artist_mbid : ""
+        releaseType = ""
+        releaseDate = ""
+        labelName = ""
+        trackCount = 0
+        totalDurationMs = 0
+        coverThumbPath = hint && hint.cover_thumb_path ? hint.cover_thumb_path : ""
+        coverUrl = coverThumbPath.length > 0 && coreBridge ? coreBridge.toFileUrl(coverThumbPath) : ""
+        accentHex = hint && hint.accent_hex ? hint.accent_hex : "#1DB954"
+        isSaved = false
+        tracklistModel.clear()
+        albumWarmup = ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
+        warmupClientToken = ""
+        warmupStartRequestId = ""
+        if (contentItem) {
+            contentItem.contentY = 0
+            contentItem.contentX = 0
+        }
+    }
+
+    function applyAlbum(data) {
+        albumTitle = data && data.title ? data.title : ""
+        artistMbid = data && data.artist_mbid ? data.artist_mbid : ""
+        artistName = data && data.artist_name ? data.artist_name : ""
+        releaseType = data && data.release_type ? data.release_type : "Album"
+        releaseDate = data && data.release_date ? data.release_date : ""
+        labelName = data && data.label ? data.label : ""
+        trackCount = data && data.track_count ? data.track_count : 0
+        totalDurationMs = data && data.total_duration_ms ? data.total_duration_ms : 0
+        accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
+        isSaved = !!(data && data.is_saved)
+        var coverPath = data && data.cover_full_path
+            ? data.cover_full_path
+            : (data && data.cover_thumb_path ? data.cover_thumb_path : "")
+        coverThumbPath = coverPath
+        coverUrl = coverPath.length > 0 && coreBridge ? coreBridge.toFileUrl(coverPath) : ""
+        tracklistModel.setItems(data && data.tracks ? data.tracks : [])
+        loaded = true
+        pendingRequestId = ""
+        startWarmup(data && data.tracks ? data.tracks : [], albumTitle, artistName)
+    }
+
+    function loadAlbum(mbid, hint) {
+        cancelWarmup()
+        resetForNavigation(mbid, hint)
+        if (albumMbid.length === 0) return
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) {
+            errorMessage = qsTr("Album details are unavailable while the Go core is disconnected.")
+            return
+        }
+        loading = true
+        pendingRequestId = coreBridge.callAsyncParams("catalog.album", { mbid: albumMbid })
+    }
+
     contentWidth: availableWidth
     clip: true
 
@@ -177,21 +293,28 @@ ScrollView {
         id: tracklistModel
     }
 
-    function loadAlbum(mbid) {
-        albumMbid = mbid ? mbid.trim() : ""
-        errorMessage = ""
-        if (albumMbid.length === 0 || !coreBridge || !coreBridge.coreConnected) {
-            return
-        }
-        loading = true
-        pendingRequestId = coreBridge.callAsyncParams("catalog.album", { mbid: albumMbid })
-    }
-
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
-            if (method === "library.savedAlbums.toggle" && ok && data && data.album_key === albumView.albumMbid) {
-                albumView.isSaved = !!data.saved
+            if (method === "library.savedAlbums.toggle" && requestId === albumView.pendingSaveToggleRequestId) {
+                albumView.pendingSaveToggleRequestId = ""
+                if (ok) albumView.isSaved = !!(data && data.saved)
+                return
+            }
+            if (method === "album.warmup" && requestId === albumView.warmupStartRequestId) {
+                albumView.warmupStartRequestId = ""
+                if (!ok || !data || !data.accepted) {
+                    if (data && data.client_token && data.client_token !== albumView.warmupClientToken) return
+                    if (albumView.warmupClientToken.length > 0) {
+                        albumView.warmupClientToken = ""
+                        albumView.albumWarmup = ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
+                    }
+                    return
+                }
+                if (data.client_token !== albumView.warmupClientToken) return
+                if (!albumView.albumWarmup || albumView.albumWarmup.target_tracks === 0) {
+                    albumView.albumWarmup = data
+                }
                 return
             }
             if (requestId !== albumView.pendingRequestId || method !== "catalog.album") {
@@ -200,26 +323,19 @@ ScrollView {
             albumView.loading = false
             if (!ok) {
                 albumView.errorMessage = error
+                albumView.loaded = false
+                albumView.pendingRequestId = ""
                 return
             }
-            albumView.errorMessage = ""
-            albumView.albumTitle = data && data.title ? data.title : ""
-            albumView.artistMbid = data && data.artist_mbid ? data.artist_mbid : ""
-            albumView.artistName = data && data.artist_name ? data.artist_name : ""
-            albumView.releaseType = data && data.release_type ? data.release_type : "Album"
-            albumView.releaseDate = data && data.release_date ? data.release_date : ""
-            albumView.labelName = data && data.label ? data.label : ""
-            albumView.trackCount = data && data.track_count ? data.track_count : 0
-            albumView.totalDurationMs = data && data.total_duration_ms ? data.total_duration_ms : 0
-            albumView.accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
+            albumView.applyAlbum(data)
+        }
 
-            var coverPath = data && data.cover_full_path
-                ? data.cover_full_path
-                : (data && data.cover_thumb_path ? data.cover_thumb_path : "")
-            albumView.coverThumbPath = coverPath
-            albumView.coverUrl = coverPath.length > 0 ? coreBridge.toFileUrl(coverPath) : ""
-
-            tracklistModel.setItems(data && data.tracks ? data.tracks : [])
+        function onCoreEvent(eventType, payloadJson) {
+            if (eventType !== "album.warmup") return
+            var payload = null
+            try { payload = JSON.parse(payloadJson) } catch (e) { return }
+            if (!payload) return
+            albumView.applyWarmupPayload(payload)
         }
     }
 
@@ -266,11 +382,18 @@ ScrollView {
 
                     Label {
                         anchors.centerIn: parent
-                        visible: coverImg.status !== Image.Ready
+                        visible: coverImg.status !== Image.Ready && (albumView.albumTitle.length > 0 || !albumView.loading)
                         text: albumView.albumTitle.length > 0 ? albumView.albumTitle.charAt(0).toUpperCase() : "♪"
                         color: Theme.textPrimary
                         font.pixelSize: 56
                         font.bold: true
+                    }
+
+                    Skeleton {
+                        objectName: "albumHeaderSkeleton"
+                        anchors.fill: parent
+                        visible: albumView.albumMbid.length > 0 && albumView.loading && !albumView.loaded
+                        radius: Theme.radiusMd
                     }
 
                     MouseArea {
@@ -303,15 +426,23 @@ ScrollView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: albumView.albumTitle.length > 0
-                            ? albumView.albumTitle
-                            : (albumView.loading ? qsTr("Loading Album...") : qsTr("Select an Album"))
+                        visible: albumView.albumTitle.length > 0 || (!albumView.loading && albumView.albumMbid.length === 0)
+                        text: albumView.albumTitle.length > 0 ? albumView.albumTitle : qsTr("Select an Album")
                         color: Theme.textPrimary
                         font.pixelSize: 32
                         font.bold: true
                         elide: Text.ElideRight
                         maximumLineCount: 2
                         wrapMode: Text.Wrap
+                    }
+
+                    Skeleton {
+                        objectName: "albumTitleSkeleton"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
+                        Layout.maximumWidth: 420
+                        variant: "text"
+                        visible: albumView.albumMbid.length > 0 && albumView.loading && !albumView.loaded
                     }
 
                     RowLayout {
@@ -332,7 +463,7 @@ ScrollView {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     if (albumView.artistMbid.length > 0) {
-                                        albumView.openArtist(albumView.artistMbid)
+                                        albumView.openArtist(albumView.artistMbid, { title: albumView.artistName, artist_mbid: albumView.artistMbid })
                                     }
                                 }
                             }
@@ -367,6 +498,15 @@ ScrollView {
                         font.pixelSize: Theme.fontXs
                     }
 
+                    Item {
+                        Layout.fillWidth: true
+                        implicitHeight: 24
+                        WarmupStatePill {
+                            objectName: "albumWarmupPill"
+                            warmup: albumView.albumWarmup
+                        }
+                    }
+
                     RowLayout {
                         visible: albumView.albumTitle.length > 0
                         spacing: Theme.spaceSm
@@ -374,7 +514,8 @@ ScrollView {
 
                         Button {
                             id: playAlbumBtn
-                            enabled: tracklistModel.count > 0
+                            objectName: "albumPlayButton"
+                            enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             text: qsTr("▶ Play")
                             HoverToolTip { text: qsTr("Play the album") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, false)
@@ -394,7 +535,7 @@ ScrollView {
 
                         Button {
                             id: shuffleAlbumBtn
-                            enabled: tracklistModel.count > 0
+                            enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             text: qsTr("⇄ Shuffle")
                             HoverToolTip { text: qsTr("Shuffle the album") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, true)
@@ -414,6 +555,8 @@ ScrollView {
 
                         Button {
                             id: saveAlbumBtn
+                            objectName: "albumSaveButton"
+                            enabled: albumView.canUseHeaderActions
                             text: albumView.isSaved ? qsTr("Saved ✓") : qsTr("Save Album")
                             onClicked: albumView.toggleSaveAlbum()
                             background: Rectangle {
@@ -435,7 +578,7 @@ ScrollView {
                         Button {
                             id: pinAlbumBtn
                             objectName: "albumPinButton"
-                            enabled: albumView.albumMbid.length > 0 && tracklistModel.count > 0 && !albumView.offlineActive
+                            enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0 && !albumView.offlineActive
                             text: albumView.pinButtonText
                             HoverToolTip { text: qsTr("Keep this album on disk for offline listening") }
                             onClicked: {
@@ -502,11 +645,6 @@ ScrollView {
                     }
                 }
 
-                BusyIndicator {
-                    visible: albumView.loading
-                    running: albumView.loading
-                    Layout.alignment: Qt.AlignTop
-                }
             }
         }
 
@@ -613,7 +751,7 @@ ScrollView {
                     onPlayRequested: albumView.playTrackList(albumView.tracksList(), index, false)
                     onArtistClicked: {
                         if (artistMbid.length > 0) {
-                            albumView.openArtist(artistMbid)
+                            albumView.openArtist(artistMbid, { title: albumView.artistName, artist_mbid: artistMbid })
                         }
                     }
                     onLikeToggled: albumView.toggleLikeTrack(item)
@@ -627,6 +765,26 @@ ScrollView {
                     onAddToPartyQueueRequested: albumView.addToPartyQueueRequested(item)
                     onPlayInPartyRequested: albumView.playInPartyRequested(item)
                 }
+            }
+
+            Repeater {
+                model: 6
+                delegate: Item {
+                    required property int index
+                    objectName: "albumTrackRowSkeleton"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 54
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spaceSm
+                        anchors.rightMargin: Theme.spaceSm
+                        spacing: Theme.spaceMd
+                        Skeleton { Layout.preferredWidth: 24; Layout.preferredHeight: 12; variant: "text" }
+                        Skeleton { Layout.fillWidth: true; Layout.preferredHeight: 14; variant: "text" }
+                        Skeleton { Layout.preferredWidth: 72; Layout.preferredHeight: 14; variant: "text" }
+                    }
+                }
+                visible: albumView.loading && !albumView.loaded
             }
         }
 
@@ -654,7 +812,7 @@ ScrollView {
             } else if (actionId === "album_radio") {
                 albumView.startRadioFromArtistRequested(albumView.artistMbid, albumView.artistName)
             } else if (actionId === "album_go_artist") {
-                if (albumView.artistMbid.length > 0) albumView.openArtist(albumView.artistMbid)
+                if (albumView.artistMbid.length > 0) albumView.openArtist(albumView.artistMbid, { title: albumView.artistName, artist_mbid: albumView.artistMbid })
             } else if (actionId === "album_copy_title") {
                 albumMenu.copyViaCore("clipboard.album", {
                     album_mbid: albumView.albumMbid,

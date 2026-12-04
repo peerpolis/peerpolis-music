@@ -73,8 +73,8 @@ Rectangle {
     signal startRadioRequested()
     signal addToPartyQueueRequested()
     signal playInPartyRequested()
-    signal openAlbumRequested(string mbid)
-    signal openArtistRequested(string mbid)
+    signal openAlbumRequested(string mbid, var hint)
+    signal openArtistRequested(string mbid, var hint)
 
     function trackKeyValue() {
         if (row.trackKey.length > 0) return row.trackKey
@@ -159,8 +159,8 @@ Rectangle {
                 else row.pinOfflineRequested()
             } else if (actionId === "playlist") row.addToPlaylistRequested()
             else if (actionId === "radio") row.startRadioRequested()
-            else if (actionId === "go_album") row.openAlbumRequested(row.albumMbid)
-            else if (actionId === "go_artist") row.openArtistRequested(row.artistMbid)
+            else if (actionId === "go_album") row.openAlbumRequested(row.albumMbid, { title: row.albumTitle, artist_name: row.artistName })
+            else if (actionId === "go_artist") row.openArtistRequested(row.artistMbid, { title: row.artistName })
             else if (actionId === "copy_info") {
                 trackMenu.copyViaCore("clipboard.track", {
                     track_key: row.trackKey, recording_mbid: row.recordingMbid,

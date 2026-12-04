@@ -21,12 +21,19 @@ ScrollView {
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    property var albumWarmup: ({})
     readonly property var targetTrack: {
         if (!hasCtrl) return ({})
         if (audioController.inspectedTrack && audioController.inspectedTrack.title) {
             return audioController.inspectedTrack
         }
         return audioController.currentTrack ? audioController.currentTrack : ({})
+    }
+    readonly property string targetAlbumMbid: targetTrack && targetTrack.album_mbid ? String(targetTrack.album_mbid) : ""
+    readonly property bool albumWarmupVisible: {
+        if (!albumWarmup || !albumWarmup.state) return false
+        if (albumWarmup.state !== "warming" && albumWarmup.state !== "ready" && albumWarmup.state !== "partial" && albumWarmup.state !== "failed") return false
+        return targetAlbumMbid.length > 0 && albumWarmup.album_mbid === targetAlbumMbid
     }
     readonly property bool hasTargetTrack: !!(targetTrack && (targetTrack.title || targetTrack.recording_mbid))
     readonly property var candidatesList: hasCtrl && audioController.resolvedCandidates ? audioController.resolvedCandidates : []
@@ -215,6 +222,19 @@ ScrollView {
             HoverToolTip {
                 objectName: "trackerUsageChipTooltip"
                 text: sourcesPanel.trackerChipTooltip
+            }
+        }
+
+        Item {
+            objectName: "albumWarmupChip"
+            visible: sourcesPanel.albumWarmupVisible
+            Layout.alignment: Qt.AlignLeft
+            implicitHeight: 24
+            implicitWidth: 260
+            WarmupStatePill {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                warmup: sourcesPanel.albumWarmup
             }
         }
 

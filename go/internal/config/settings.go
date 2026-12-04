@@ -69,6 +69,7 @@ type PlaybackSettings struct {
 	EQActivePresetID          string  `json:"eq_active_preset_id"`         // default "flat"
 	PrefetchEnabled           bool    `json:"prefetch_enabled"`            // default true
 	PrefetchTier4             bool    `json:"prefetch_tier4"`              // default true
+	WarmOnAlbumView           bool    `json:"warm_on_album_view"`          // default false
 	AlbumAutoCache            bool    `json:"album_auto_cache"`            // default false
 	PreferDebridOverSwarm     bool    `json:"prefer_debrid_over_swarm"`    // default true
 }
@@ -247,6 +248,7 @@ func DefaultSettings() Settings {
 			EQActivePresetID:          "flat",
 			PrefetchEnabled:           true,
 			PrefetchTier4:             true,
+			WarmOnAlbumView:           false,
 			AlbumAutoCache:            false,
 			PreferDebridOverSwarm:     true,
 		},

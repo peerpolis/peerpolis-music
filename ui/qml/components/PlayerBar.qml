@@ -15,8 +15,8 @@ Rectangle {
     property bool partyIsHost: false
     property string partyGroupName: ""
 
-    signal openArtist(string mbid)
-    signal openAlbum(string mbid)
+    signal openArtist(string mbid, var hint)
+    signal openAlbum(string mbid, var hint)
     signal toggleLikeTrack(var track)
     signal toggleDrawerTab(string tabName)
     signal expandNowPlaying()
@@ -313,7 +313,7 @@ Rectangle {
                         hoverEnabled: true
                         enabled: playerBar.hasTrack && !!(playerBar.currentTrack.album_mbid)
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: playerBar.openAlbum(playerBar.currentTrack.album_mbid)
+                        onClicked: playerBar.openAlbum(playerBar.currentTrack.album_mbid, { title: playerBar.currentTrack.album_title, artist_name: playerBar.currentTrack.artist_name, artist_mbid: playerBar.currentTrack.artist_mbid })
                     }
                 }
 
@@ -348,7 +348,7 @@ Rectangle {
                             if (desktopSubLbl.hasError) {
                                 playerBar.openDebugTraceRequested()
                             } else if (playerBar.hasTrack && playerBar.currentTrack.artist_mbid) {
-                                playerBar.openArtist(playerBar.currentTrack.artist_mbid)
+                                playerBar.openArtist(playerBar.currentTrack.artist_mbid, { title: playerBar.currentTrack.artist_name })
                             }
                         }
                     }

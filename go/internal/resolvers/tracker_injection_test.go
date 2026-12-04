@@ -601,13 +601,15 @@ func TestPrefetchBackgroundFlowDoesNotInject(t *testing.T) {
 
 	mgr := NewPrefetchManager(resolver, nil)
 	entry := &prefetchEntry{
-		token:    77,
-		trackKey: prefetchTrackKey(injectionTestTrack),
-		request:  PrefetchRequest{NextTrack: injectionTestTrack},
-		state:    "opening",
-		openedAt: time.Now(),
+		token:          77,
+		trackKey:       prefetchTrackKey(injectionTestTrack),
+		request:        PrefetchRequest{NextTrack: injectionTestTrack, QueueKind: "context"},
+		externalPolicy: PrefetchExternalForce,
+		allowOpen:      true,
+		state:          "opening",
+		openedAt:       time.Now(),
 	}
-	mgr.warm(context.Background(), entry, false)
+	mgr.warm(context.Background(), entry)
 
 	if provider.callCount() != 0 {
 		t.Fatalf("prefetch must not read the managed provider, got %d reads", provider.callCount())

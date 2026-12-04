@@ -1048,3 +1048,45 @@ func sanitizeFilename(name string) string {
 	}
 	return b.String()
 }
+
+// IsAlbumSaved reports whether the album key is present in the saved-albums table.
+// The key precedence matches ToggleSavedAlbum so catalog hydration and the toggle agree.
+func (s *LibraryStore) IsAlbumSaved(ctx context.Context, releaseGroupMBID, artistName, albumTitle string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	ctx = defaultCtx(ctx)
+	key := strings.TrimSpace(releaseGroupMBID)
+	if key == "" {
+		key = "album:" + strings.ToLower(strings.TrimSpace(artistName)) + "|" + strings.ToLower(strings.TrimSpace(albumTitle))
+	}
+	if key == "album:|" {
+		return false, nil
+	}
+	var count int
+	if err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM saved_albums WHERE album_key = ?`, key).Scan(&count); err != nil {
+		return false, fmt.Errorf("check saved album: %w", err)
+	}
+	return count > 0, nil
+}
+
+// IsArtistFollowed reports whether the artist key is present in the followed-artists table.
+// The key precedence matches ToggleFollowedArtist.
+func (s *LibraryStore) IsArtistFollowed(ctx context.Context, mbid, name string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	ctx = defaultCtx(ctx)
+	key := strings.TrimSpace(mbid)
+	if key == "" {
+		key = "artist:" + strings.ToLower(strings.TrimSpace(name))
+	}
+	if key == "artist:" {
+		return false, nil
+	}
+	var count int
+	if err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM followed_artists WHERE artist_key = ?`, key).Scan(&count); err != nil {
+		return false, fmt.Errorf("check followed artist: %w", err)
+	}
+	return count > 0, nil
+}

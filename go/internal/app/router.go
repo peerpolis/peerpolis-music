@@ -434,6 +434,7 @@ type Router struct {
 	radioGen           *metadata.RadioGenerator
 	candidateCache     *candidateCache
 	telemetry          *transferTelemetryHub
+	albumWarmup        *albumWarmupManager
 
 	searchMu           sync.Mutex
 	activeSearchSeq    uint64
@@ -749,6 +750,17 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		_ = r.Emit(eventType, payload)
 	})
 	r.telemetry = telemetryHub
+	albumWarmupMgr := newAlbumWarmupManager(albumWarmupDeps{
+		prefetch:        prefetchMgr,
+		store:           library.NewAlbumWarmupStore(db),
+		settings:        settingsStore,
+		resolver:        streamResolver,
+		albumCache:      albumCacheMgr,
+		pins:            offlineStore,
+		daemonConnected: func() bool { return daemonClient != nil && daemonClient.IsConnected() },
+		emit:            func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
+	})
+	albumWarmupMgr.Start(rootCtx)
 	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
 		prefetchMgr.OnTransferStatus(kind, st)
 		telemetryHub.OnTransfer(kind, st)
@@ -762,6 +774,17 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		_ = r.Emit(eventType, payload)
 	})
 	prefetchMgr.WithEmitter(func(eventType string, payload any) {
+		switch eventType {
+		case "prefetch.provider_error":
+			if pressure, ok := payload.(resolvers.ProviderPressure); ok {
+				albumWarmupMgr.OnProviderPressure(pressure)
+			}
+			return // internal only; never forwarded to QML
+		case "prefetch.updated":
+			if update, ok := payload.(resolvers.PrefetchUpdate); ok {
+				albumWarmupMgr.OnPrefetchUpdate(update)
+			}
+		}
 		telemetryHub.OnPrefetch(eventType, payload)
 		_ = r.Emit(eventType, payload)
 	})
@@ -784,6 +807,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.offlineMgr = offlineMgr
 	r.debridAvailability = debridAvailability
 	r.albumCache = albumCacheMgr
+	r.albumWarmup = albumWarmupMgr
 	r.prefetchMgr = prefetchMgr
 	r.transferWatcher = transferWatcher
 	r.scrobbleStore = scrobbleStore
@@ -856,6 +880,9 @@ func (r *Router) Stop() {
 	if r.albumCache != nil {
 		r.albumCache.Stop()
 	}
+	if r.albumWarmup != nil {
+		r.albumWarmup.Stop()
+	}
 	if r.prefetchMgr != nil {
 		r.prefetchMgr.CancelAll()
 	}
@@ -900,6 +927,7 @@ func (r *Router) Stop() {
 	r.radioGen = nil
 	r.candidateCache = nil
 	r.telemetry = nil
+	r.albumWarmup = nil
 	r.netTracker = nil
 	r.settingsStore = nil
 	r.mu.Unlock()
@@ -1184,6 +1212,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleStreamPrefetchCancel(r.prefetchMgr, reqJSON)
 		case "stream.prefetch.status":
 			return r.handleStreamPrefetchStatus(r.prefetchMgr, reqJSON)
+		case "album.warmup":
+			return r.albumWarmup.handleWarmup(reqJSON)
+		case "album.warmup.cancel":
+			return r.albumWarmup.handleCancel(reqJSON)
 		case "cache.album":
 			return r.handleCacheAlbum(r.albumCache, reqJSON)
 		case "cache.album.status":
@@ -1522,7 +1554,16 @@ func (r *Router) handleCatalogArtist(ctx context.Context, agg *metadata.Metadata
 	if err != nil {
 		return EncodeError(fmt.Errorf("catalog.artist: %w", err))
 	}
-	return EncodeOK(artist)
+	followed := false
+	if r.libraryStore != nil {
+		if v, ferr := r.libraryStore.IsArtistFollowed(ctx, artist.MBID, artist.Name); ferr == nil {
+			followed = v
+		}
+	}
+	return EncodeOK(struct {
+		*metadata.ArtistMeta
+		IsFollowed bool `json:"is_followed"`
+	}{ArtistMeta: artist, IsFollowed: followed})
 }
 
 func (r *Router) handleCatalogAlbum(ctx context.Context, agg *metadata.MetadataAggregator, reqJSON []byte) []byte {
@@ -1540,7 +1581,16 @@ func (r *Router) handleCatalogAlbum(ctx context.Context, agg *metadata.MetadataA
 	if err != nil {
 		return EncodeError(fmt.Errorf("catalog.album: %w", err))
 	}
-	return EncodeOK(album)
+	saved := false
+	if r.libraryStore != nil {
+		if v, serr := r.libraryStore.IsAlbumSaved(ctx, album.ReleaseGroupMBID, album.ArtistName, album.Title); serr == nil {
+			saved = v
+		}
+	}
+	return EncodeOK(struct {
+		*metadata.AlbumMeta
+		IsSaved bool `json:"is_saved"`
+	}{AlbumMeta: album, IsSaved: saved})
 }
 
 func (r *Router) handleCatalogLyrics(ctx context.Context, agg *metadata.MetadataAggregator, reqJSON []byte) []byte {
@@ -1657,6 +1707,9 @@ func (r *Router) handleSettingsUpdate(
 			Tier4Enabled: updated.Playback.PrefetchTier4,
 			AllowMetered: updated.Network.PrefetchOnMetered,
 		})
+	}
+	if r.albumWarmup != nil {
+		r.albumWarmup.OnSettingsChanged(updated)
 	}
 	if r.albumCache != nil && updated.Playback.AlbumAutoCache {
 		r.albumCache.Kick()
@@ -1865,7 +1918,9 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 		return EncodeError(errors.New("stream.resolve requires track title or recording_mbid"))
 	}
 
-	res, err := resolver.Resolve(ctx, track, req.resolvedOptions())
+	resolveOpts := req.resolvedOptions()
+	resolveOpts.WarmFirst = resolveOpts.IncludeExternal == nil
+	res, err := resolver.Resolve(ctx, track, resolveOpts)
 	if err != nil {
 		return EncodeErrorCode("stream_resolve_failed", errors.New("Stream resolution failed."))
 	}
@@ -1916,15 +1971,40 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 		}
 		res, err := resolver.OpenBestCandidate(ctx, queue, req.Track, req.QualityProfile, maxAttempts)
 		if err != nil {
+			r.invalidateFailedPrefetched(resolver, req.Track, queue)
 			return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 		}
 		return EncodeOK(res)
 	}
 	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
 	if err != nil {
+		r.invalidateFailedPrefetched(resolver, req.Track, []resolvers.StreamCandidate{req.Candidate})
 		return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 	}
 	return EncodeOK(res)
+}
+
+// invalidateFailedPrefetched cancels live warm entries for a track after an open failure.
+// It is safe to call for non-prefetched candidates; only a prefetched candidate triggers it.
+func (r *Router) invalidateFailedPrefetched(resolver *resolvers.StreamResolver, track metadata.TrackMeta, candidates []resolvers.StreamCandidate) {
+	if resolver == nil {
+		return
+	}
+	prefetched := false
+	for _, cand := range candidates {
+		if cand.Prefetched {
+			prefetched = true
+			break
+		}
+	}
+	if !prefetched {
+		return
+	}
+	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+	if trackKey == "" {
+		return
+	}
+	resolver.InvalidatePrefetched(trackKey)
 }
 
 func buildAddonsListResponse(snap library.AddonsSnapshot, daemonClient *daemon.Client, paths config.Paths) AddonsListResponse {

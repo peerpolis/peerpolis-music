@@ -6,8 +6,8 @@ import PeerPolis.Music
 Item {
     id: statsView
 
-    signal openArtist(string mbid)
-    signal openAlbum(string mbid)
+    signal openArtist(string mbid, var hint)
+    signal openAlbum(string mbid, var hint)
     signal playTrack(var track)
     signal startRadioFromTrack(var track)
 
@@ -568,7 +568,7 @@ Item {
                                     hoverEnabled: true
                                     enabled: !!(modelData.artist_mbid && modelData.artist_mbid.length > 0)
                                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: statsView.openArtist(modelData.artist_mbid)
+                                    onClicked: statsView.openArtist(modelData.artist_mbid, null)
                                 }
 
                                 RowLayout {
@@ -647,7 +647,7 @@ Item {
                                     hoverEnabled: true
                                     enabled: !!(modelData.album_mbid && modelData.album_mbid.length > 0)
                                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: statsView.openAlbum(modelData.album_mbid)
+                                    onClicked: statsView.openAlbum(modelData.album_mbid, null)
                                 }
 
                                 RowLayout {

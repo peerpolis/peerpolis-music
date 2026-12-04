@@ -242,7 +242,7 @@ func (r *HTTPAddonResolver) Resolve(ctx context.Context, track metadata.TrackMet
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("addon %s returned HTTP %d", r.record.Name, resp.StatusCode)
+			lastErr = &ProviderHTTPError{Status: resp.StatusCode, Err: fmt.Errorf("addon %s returned HTTP %d", r.record.Name, resp.StatusCode)}
 			continue
 		}
 		if readErr != nil {

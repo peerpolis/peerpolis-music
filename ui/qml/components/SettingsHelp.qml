@@ -71,6 +71,11 @@ QtObject {
         "playback.prefetch_tier4": {
             text: qsTr("Let prefetch use external public sources.")
         },
+        "playback.warm_on_album_view": {
+            text: qsTr("Resolve the first few album tracks when an album view opens, so Play skips the provider search."),
+            note: qsTr("Resolve-only: no files are saved for offline use, nothing is pinned, and warming uses only peerpolisd's existing stream cache when you press Play. External sources follow the prefetch policy."),
+            noteLevel: "warning"
+        },
         "playback.prefer_debrid_over_swarm": {
             text: qsTr("Use a Debrid link when the provider has it cached.")
         },
