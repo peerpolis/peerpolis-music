@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=../peerpolis
-core_commit=777f35b5285bfdd3e0a7608b3321ab85ad55eb62
-core_commit_subject=fix(m14): keep request trackers out of existing public swarms
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=7103b3611415054072eaec37353c3464f207aa50
+core_commit_subject=docs: add project README with vision, protocol concepts, build and usage
 api_proto_sha256=85f020babbae835e2e2627cb506292f61e053c404ee164c060a93d623589a5bf
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=67
