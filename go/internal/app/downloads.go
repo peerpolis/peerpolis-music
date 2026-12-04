@@ -703,6 +703,37 @@ func (r *Router) handleDownloadsBulk(ctx context.Context, reqJSON []byte) []byte
 				started = append(started, s.SessionID)
 			}
 		}
+		if r.debridCloud != nil {
+			if jobs, err := r.debridCloud.ListJobs(ctx, library.DebridCloudJobFilter{Limit: 200}); err == nil {
+				for _, job := range jobs {
+					if job.Status == library.DebridCloudQueued || job.Status == library.DebridCloudDownloading {
+						if _, err := r.debridCloud.Cancel(ctx, job.JobID); err == nil {
+							started = append(started, "cloud:"+job.JobID)
+						}
+					}
+				}
+			}
+		}
+		if r.albumCache != nil {
+			if jobs, err := r.albumCache.Status(ctx, ""); err == nil {
+				for _, job := range jobs {
+					if job.State == library.AlbumCacheStateQueued || job.State == library.AlbumCacheStateRunning {
+						_ = r.albumCache.Cancel(ctx, job.AlbumKey)
+						started = append(started, "auto:"+job.AlbumKey)
+					}
+				}
+			}
+		}
+		if r.telemetry != nil {
+			for _, row := range r.telemetry.Snapshot(ctx).Rows {
+				if row.Kind == "stream" && row.TransferID != "" &&
+					(row.SourceKind == "external_torrent" || row.SourceKind == "debrid_hybrid") {
+					if _, _, warn := r.closeOneTransfer(ctx, row.TransferID, false); warn == "" {
+						started = append(started, "transfer:"+row.TransferID)
+					}
+				}
+			}
+		}
 		return EncodeOK(map[string]any{"started": started})
 	case "retry_all_failed":
 		failed, _, _ := r.downloadsStore.List(ctx, library.DownloadSessionFilter{Tab: "failed", Limit: 50})

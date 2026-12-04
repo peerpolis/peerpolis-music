@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -157,8 +158,15 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		}
 	}()
 
+	cacheKey := albumKey + "|ext="
+	if include {
+		cacheKey += "1"
+	} else {
+		cacheKey += "0"
+	}
+	cacheKey += "|tracks=" + strconv.Itoa(len(tracks))
 	cached := false
-	res, ok := r.sourceSessions.GetCached(albumKey)
+	res, ok := r.sourceSessions.GetCached(cacheKey)
 	if !ok || req.ForceRefresh {
 		var err error
 		res, err = r.albumSources.Resolve(runCtx, resolvers.AlbumSourcesOptions{
@@ -171,7 +179,7 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 			}
 			return EncodeErrorCode("album_sources_failed", errors.New("Could not resolve album sources."))
 		}
-		r.sourceSessions.PutCached(albumKey, res)
+		r.sourceSessions.PutCached(cacheKey, res)
 	} else {
 		cached = true
 	}

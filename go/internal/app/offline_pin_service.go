@@ -181,9 +181,17 @@ func (r *Router) createDownloadSession(ctx context.Context, req OfflinePinReques
 	if kind == "" {
 		kind = "track"
 	}
+	albumMBID := ""
+	artistName := ""
+	if len(plan.Specs) > 0 {
+		artistName = plan.Specs[0].ArtistName
+	}
+	if scopeType == library.OfflineScopeAlbum {
+		albumMBID = scopeID
+	}
 	sess := library.DownloadSession{
 		ScopeType: scopeType, ScopeID: scopeID, ScopeKey: scopeKey, Kind: kind,
-		Title: title, Subtitle: subtitle, AlbumMBID: req.ScopeID, ArtistName: subtitle,
+		Title: title, Subtitle: subtitle, AlbumMBID: albumMBID, ArtistName: artistName,
 		SourceKind: "user", State: "active", SourceTier: plan.Source.Tier,
 		SourceVisibility: plan.Source.Visibility, SourceProvider: plan.Source.Provider,
 		SourceRelease: plan.Source.ReleaseTitle, MixedSources: plan.Mixed,
