@@ -93,29 +93,46 @@ cmake --build build/ui
 QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --output-on-failure
 make version-surfaces
 make release-check
+
+# 6. Verify parallel milestone branch/worktree automation & hooks offline
+make workflow-test
+
+# Milestone branch + sibling worktree lifecycle
+make milestone-start ID=ui-m21 SLUG=short-slug
+make milestone-status
+make milestone-finish ID=ui-m21
 ```
 
 * **Hermetic Tests Only:** Automated `go test` and `ctest` suites must **never** hit live external APIs (MusicBrainz, LRCLIB, Torznab, or public trackers). Always test metadata providers, rate limiters, Stremio addons, Torznab XML parsers, and subprocess plugins against local fixtures and `httptest.NewServer` in Go.
 
-### 4.1. Automated Commit Gates (Git Hooks)
+### 4.1. Automated Commit & Merge Gates (Git Hooks)
 
-`./scripts/install-git-hooks.sh` installs the versioned hooks in `.githooks/` (sets `core.hooksPath`). They run on every local commit:
+`./scripts/install-git-hooks.sh` installs the versioned hooks in `.githooks/` (sets `core.hooksPath`, inherited automatically by every linked `git worktree`):
 
-* **`pre-commit` → `scripts/proto-gate.sh --hook`:** keeps the mirrored contract and generated stubs in lockstep with `../peerpolis` as described in Section 1. It stages exactly `proto/peerpolis/v1/` (including `.synced-from`) and `pkg/protocol/v1/`, and it never mirrors a dirty core contract.
-* **`post-commit` → `scripts/post-commit-build.sh`:** rebuilds `build/lib/libmusiccore.so` (`make core-lib`) and the Qt6/QML app (`cmake --build build/ui`) from the new commit, so the newest version is always ready to launch. Log: `build/hooks/post-commit-build.log`.
-* Rebuild the same artifacts on demand with `make build` (`core-lib` + `build-ui`); the post-commit hook performs the equivalent automatically.
+* **`pre-commit` → `scripts/branch-guard.sh` + `scripts/proto-gate.sh --hook`:**
+  * `branch-guard.sh` blocks accidental direct non-doc commits onto `main` so `main` stays permanently clean as the integration branch for parallel milestone worktrees (doc-only commits `*.md`, real merges, and explicit human override `PEERPOLIS_ALLOW_MAIN_COMMIT=1` are allowed).
+  * `proto-gate.sh --hook` keeps the mirrored contract and generated stubs in lockstep with `../peerpolis` as described in Section 1. It stages exactly `proto/peerpolis/v1/` (including `.synced-from`) and `pkg/protocol/v1/`, and it never mirrors a dirty core contract.
+* **`post-commit` → `scripts/post-commit-build.sh`:** rebuilds `build/lib/libmusiccore.so` (`make core-lib`) and the Qt6/QML app (`cmake --build build/ui`) from the new commit in the active worktree, so the newest version is always ready to launch. Log: `build/hooks/post-commit-build.log`.
+* **`post-merge` → `scripts/post-commit-build.sh`:** rebuilds `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main` immediately after a fast-forward milestone landing (`./scripts/milestone.sh finish <id>` / `git merge --ff-only`), since Git does not invoke `post-commit` on fast-forward merges.
+* Rebuild the same artifacts on demand with `make build` (`core-lib` + `build-ui`); the post-commit and post-merge hooks perform the equivalent automatically.
 * Escape hatches (emergency only): `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` skips the whole build; `PEERPOLIS_POST_COMMIT_BUILD_UI=0` rebuilds only the Go core.
 * Never use `git commit --no-verify` unless a human explicitly asks; fix the failure instead.
 
 ---
 
-## 5. Agent Execution Workflow
+## 5. Agent Execution Workflow (Branch + Sibling Worktree Isolated)
 
-1. **One UI Milestone at a Time:** Follow `SPEC.md` Section 8 strictly (**UI Milestone 0 → UI Milestone 5**).
-2. **Plan Before Coding:** Output a concise file-by-file plan before writing code, confirming exact Go packages, C-ABI touchpoints, thin C++ files, QML views, and hermetic Go + Qt tests.
-3. **Verify Before Finishing:** Run the full Section 4 verification loop (Go `CGO_ENABLED=0`, Go `-race`, `go vet`, `make core-lib`, CMake build, and offscreen `ctest`). Fix all errors, warnings, or data races before concluding.
-4. **Git Staging & Local Commit:**
-   * Inspect `git status` and `git diff --stat` to confirm `build/`, `.db` files, and compiled binaries are excluded.
-   * Stage files (`git add -A`) and commit locally using Conventional Commits (e.g., `feat(ui-m0): scaffold Go c-shared bridge and Qt6/QML shell`).
-   * Commit normally; the installed hooks run the proto gate automatically and rebuild the testable artifacts afterwards. Inspect their output and never pass `--no-verify`.
-   * **DO NOT** run `git push`, `git reset --hard`, or modify `../peerpolis/`.
+1. **Start Every UI Milestone in an Isolated Branch + Direct Sibling Worktree:**
+   * Keep the primary `peerpolis-music/` checkout **permanently clean on `main`** (the integration branch). Never develop milestone code directly inside `peerpolis-music/` on `main`.
+   * Start each milestone from clean `main` using `./scripts/milestone.sh start ui-m<N> [slug]` (or `make milestone-start ID=ui-m<N> SLUG=<slug>`), which creates branch `milestone/ui-m<N>[-<slug>]` checked out in the **direct sibling** directory `../peerpolis-music-ui-m<N>` and ensures `.githooks` are installed.
+   * **Sibling-Directory Invariant:** Every worktree MUST live directly beside `peerpolis/` inside `peerpolis-org/` (never nested under a subfolder) so `replace github.com/peerpolis/peerpolis => ../peerpolis` in `go.mod` and the default `../peerpolis` path in `scripts/proto-gate.sh` resolve identically across all parallel milestones.
+   * Run all edits, builds, tests, and commits exclusively inside `../peerpolis-music-ui-m<N>`. Inspect active worktrees anytime with `./scripts/milestone.sh status` (`make milestone-status`).
+2. **One UI Milestone at a Time:** Follow `SPEC.md` Section 8 strictly for the active UI milestone.
+3. **Plan Before Coding:** Output a concise file-by-file plan before writing code, confirming exact Go packages, C-ABI touchpoints, thin C++ files, QML views, and hermetic Go + Qt tests.
+4. **Verify Inside the Worktree Before Finishing:** Run the full Section 4 verification loop (Go `CGO_ENABLED=0`, Go `-race`, `go vet`, `make core-lib`, CMake build, offscreen `ctest`, `make version-check`, `make release-check`) inside the milestone worktree. Fix all errors, warnings, or data races before concluding.
+5. **Parallel Hotspot Discipline, Rebase & Fast-Forward Landing:**
+   * When multiple UI milestones run concurrently, defer `VERSION` / `go/internal/version/version_gen.go` / `android/version.properties` / `CHANGELOG.md` / `packaging/linux/org.peerpolis.music.metainfo.xml` bumps and reconcile sequential SQLite migration numbering (`go/internal/library/migrations/`) during the final rebase onto `main` inside the worktree so parallel branches never collide on shared counters.
+   * Inside the milestone worktree, inspect `git status` and `git diff --stat` to confirm `build/`, `.db` files, and compiled binaries are excluded, stage files (`git add -A`), and commit locally using Conventional Commits (e.g., `feat(ui-m21): ...`). The installed hooks (`pre-commit`, `post-commit`) run automatically; never pass `--no-verify`.
+   * If `main` advanced while you worked, rebase inside the worktree (`git rebase main`), resolve any conflicts/migrations/version bumps there, and **re-run the full Section 4 verification loop** before landing.
+   * Land onto `main` via `./scripts/milestone.sh finish ui-m<N>` (or `make milestone-finish ID=ui-m<N>`). This verifies clean worktree & clean `main`, requires fast-forward eligibility (`git merge --ff-only`), triggers `.githooks/post-merge` to rebuild `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main`, removes the sibling worktree, and safely deletes the merged branch (`git branch -d`).
+   * **DO NOT** run `git push`, `git reset --hard`, commit milestone code directly to `main`, or modify `../peerpolis/`.

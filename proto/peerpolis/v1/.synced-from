@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=7103b3611415054072eaec37353c3464f207aa50
-core_commit_subject=docs: add project README with vision, protocol concepts, build and usage
+core_commit=bc6d06774b8108e3d121dfdc68af5536ee1a7c39
+core_commit_subject=chore(workflow): add parallel milestone branch/worktree automation and main guard
 api_proto_sha256=85f020babbae835e2e2627cb506292f61e053c404ee164c060a93d623589a5bf
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=67

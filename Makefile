@@ -1,4 +1,4 @@
-.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check clean hooks-install
+.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -78,6 +78,24 @@ build: core-lib build-ui
 
 hooks-install:
 	./scripts/install-git-hooks.sh
+
+milestone-start:
+	@if [ -z "$(ID)" ]; then echo "usage: make milestone-start ID=<id> [SLUG=<slug>]" >&2; exit 2; fi
+	./scripts/milestone.sh start "$(ID)" $(if $(SLUG),"$(SLUG)",)
+
+milestone-status:
+	./scripts/milestone.sh status
+
+milestone-finish:
+	@if [ -z "$(ID)" ]; then echo "usage: make milestone-finish ID=<id>" >&2; exit 2; fi
+	./scripts/milestone.sh finish "$(ID)"
+
+milestone-abort:
+	@if [ -z "$(ID)" ]; then echo "usage: make milestone-abort ID=<id> [FORCE=1]" >&2; exit 2; fi
+	./scripts/milestone.sh abort "$(ID)" $(if $(filter 1,$(FORCE)),--force,)
+
+workflow-test:
+	./scripts/milestone-workflow-test.sh
 
 build-android:
 	@if [ -z "$(ANDROID_NDK_ROOT)" ] || [ ! -d "$(ANDROID_NDK_ROOT)" ]; then \

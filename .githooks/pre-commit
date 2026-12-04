@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# PeerPolis Music proto gate.
+# PeerPolis Music pre-commit gate.
 # Installed by scripts/install-git-hooks.sh (git config core.hooksPath .githooks).
-# Keeps the mirrored contract (proto/, .synced-from) and generated stubs (pkg/) in
-# lockstep with the sibling core repository, syncing automatically when it moves.
+# 1. Blocks accidental direct non-doc commits to `main` (use a milestone worktree).
+# 2. Keeps the mirrored contract (proto/, .synced-from) and generated stubs (pkg/) in
+#    lockstep with the sibling core repository, syncing automatically when it moves.
 set -euo pipefail
 
 repo="$(git rev-parse --show-toplevel)"
+"${repo}/scripts/branch-guard.sh"
 exec "${repo}/scripts/proto-gate.sh" --hook

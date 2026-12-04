@@ -12,12 +12,16 @@ git config core.hooksPath .githooks
 
 cat <<EOF
 Installed versioned Git hooks from ${REPO}/.githooks (core.hooksPath=.githooks):
-  pre-commit  -> scripts/proto-gate.sh --hook
+  pre-commit  -> scripts/branch-guard.sh + scripts/proto-gate.sh --hook
   post-commit -> scripts/post-commit-build.sh
+  post-merge  -> scripts/post-commit-build.sh
+
+Start isolated milestone branches/worktrees with:
+  ./scripts/milestone.sh start <id> [slug]   (or: make milestone-start ID=<id>)
 
 The pre-commit gate never mirrors a dirty core contract: if ../peerpolis has
 uncommitted proto changes it stops and asks for a decision.
 
-Disable the post-commit build temporarily with:
+Disable the post-commit/post-merge build temporarily with:
   PEERPOLIS_SKIP_POST_COMMIT_BUILD=1 git commit ...
 EOF
