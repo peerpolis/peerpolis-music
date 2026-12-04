@@ -1135,12 +1135,17 @@ Item {
                                         radius: Theme.radiusSm
                                         color: trMouse.containsMouse ? Theme.bgHover : Theme.bgSurface
 
-                                        readonly property bool isCurrent: channelsView.hasCtrl
-                                            && audioController.isCurrentTrack(
-                                                trRow.modelData.track_key ? String(trRow.modelData.track_key) : "",
-                                                trRow.modelData.recording_mbid ? String(trRow.modelData.recording_mbid) : "",
-                                                trRow.modelData.artist_name ? String(trRow.modelData.artist_name) : "",
-                                                trRow.modelData.title ? String(trRow.modelData.title) : "")
+                                        // UI Milestone 18: shared reactive identity; the view never
+                                        // calls the C++ predicate directly (grep gate).
+                                        NowPlayingScope {
+                                            id: trNowPlaying
+                                            trackKey: trRow.modelData.track_key ? String(trRow.modelData.track_key) : ""
+                                            recordingMbid: trRow.modelData.recording_mbid ? String(trRow.modelData.recording_mbid) : ""
+                                            artistName: trRow.modelData.artist_name ? String(trRow.modelData.artist_name) : ""
+                                            title: trRow.modelData.title ? String(trRow.modelData.title) : ""
+                                        }
+
+                                        readonly property bool isCurrent: trNowPlaying.isCurrent
 
                                         RowLayout {
                                             anchors.fill: parent
@@ -1162,7 +1167,7 @@ Item {
                                                     anchors.centerIn: parent
                                                     visible: trRow.isCurrent
                                                     active: trRow.isCurrent
-                                                    paused: channelsView.hasCtrl && !audioController.playing
+                                                    paused: trNowPlaying.isPaused
                                                 }
                                             }
 

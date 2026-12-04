@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -436,9 +437,14 @@ type Router struct {
 	telemetry          *transferTelemetryHub
 	albumWarmup        *albumWarmupManager
 
-	searchMu           sync.Mutex
-	activeSearchSeq    uint64
-	activeSearchCancel context.CancelFunc
+	// searchMu guards the catalog.search result cache, its LRU list, the
+	// in-flight single-flight set, the cache generation counter, and searchNow.
+	searchMu       sync.Mutex
+	searchCache    map[searchCacheKey]*searchCacheEntry
+	searchLRU      *list.List // *searchCacheKey values; front is most recently used
+	searchFlights  map[searchCacheKey]*searchFlight
+	searchCacheGen uint64
+	searchNow      func() time.Time
 }
 
 // NewRouter creates a new pure-Go command router.
@@ -450,6 +456,10 @@ func NewRouter(cfg Config, emitter EventEmitter) *Router {
 		logger:         defLogger,
 		defaultLogger:  defLogger,
 		candidateCache: newCandidateCache(),
+		searchCache:    make(map[searchCacheKey]*searchCacheEntry),
+		searchLRU:      list.New(),
+		searchFlights:  make(map[searchCacheKey]*searchFlight),
+		searchNow:      time.Now,
 	}
 }
 
@@ -887,10 +897,15 @@ func (r *Router) Stop() {
 		r.prefetchMgr.CancelAll()
 	}
 	r.searchMu.Lock()
-	if r.activeSearchCancel != nil {
-		r.activeSearchCancel()
-		r.activeSearchCancel = nil
+	for _, flight := range r.searchFlights {
+		if flight.cancel != nil {
+			flight.cancel()
+		}
 	}
+	r.searchFlights = nil
+	r.searchCache = make(map[searchCacheKey]*searchCacheEntry)
+	r.searchLRU = list.New()
+	r.searchCacheGen++
 	r.searchMu.Unlock()
 
 	r.mu.Lock()
@@ -1501,6 +1516,209 @@ func (r *Router) handleCatalogHome(ctx context.Context, agg *metadata.MetadataAg
 	return EncodeOK(feed)
 }
 
+const (
+	// searchCacheMaxEntries bounds the router-level catalog.search result cache.
+	searchCacheMaxEntries = 32
+	// searchCacheTTL is how long a successful search result is reused.
+	searchCacheTTL = 60 * time.Second
+	// searchCacheDegradedTTL is the shorter TTL for partial/offline results so a
+	// recovered provider is retried quickly.
+	searchCacheDegradedTTL = 10 * time.Second
+)
+
+// searchCacheKey identifies one cached catalog.search result. The query is
+// trimmed, the filter normalized, and the limit clamped so every equivalent
+// request maps to the same entry (and to the same single-flight group).
+type searchCacheKey struct {
+	Query  string
+	Filter string
+	Limit  int
+}
+
+func newSearchCacheKey(req SearchRequest) searchCacheKey {
+	return searchCacheKey{
+		Query:  strings.TrimSpace(req.Query),
+		Filter: metadata.NormalizeSearchFilter(req.Filter),
+		Limit:  metadata.ClampSearchLimit(req.Limit),
+	}
+}
+
+// searchCacheEntry is one cached catalog.search response with its own TTL.
+type searchCacheEntry struct {
+	results  metadata.SearchResults
+	storedAt time.Time
+	ttl      time.Duration
+	elem     *list.Element
+}
+
+// searchFlight is one in-flight aggregation shared by every caller with the
+// identical cache key. Waiters block on done; the leader owns the provider call.
+type searchFlight struct {
+	cancel  context.CancelFunc
+	done    chan struct{}
+	waiters int
+	results metadata.SearchResults
+	err     error
+}
+
+// ensureSearchCacheLocked lazily allocates the cache structures (Stop clears
+// them) and must be called with searchMu held.
+func (r *Router) ensureSearchCacheLocked() {
+	if r.searchCache == nil {
+		r.searchCache = make(map[searchCacheKey]*searchCacheEntry)
+	}
+	if r.searchLRU == nil {
+		r.searchLRU = list.New()
+	}
+	if r.searchFlights == nil {
+		r.searchFlights = make(map[searchCacheKey]*searchFlight)
+	}
+}
+
+// searchClockLocked returns the injectable cache clock; tests install a fake to
+// make TTL/LRU behavior deterministic. Must be called with searchMu held.
+func (r *Router) searchClockLocked() time.Time {
+	if r.searchNow == nil {
+		return time.Now()
+	}
+	return r.searchNow()
+}
+
+// searchCacheLookupLocked returns a live cache entry and marks it most recently
+// used. Must be called with searchMu held.
+func (r *Router) searchCacheLookupLocked(key searchCacheKey) (metadata.SearchResults, bool) {
+	entry, ok := r.searchCache[key]
+	if !ok {
+		return metadata.SearchResults{}, false
+	}
+	if r.searchClockLocked().Sub(entry.storedAt) >= entry.ttl {
+		r.searchCacheDeleteLocked(key, entry)
+		return metadata.SearchResults{}, false
+	}
+	r.searchLRU.MoveToFront(entry.elem)
+	return entry.results, true
+}
+
+func (r *Router) searchCacheDeleteLocked(key searchCacheKey, entry *searchCacheEntry) {
+	delete(r.searchCache, key)
+	if entry != nil && entry.elem != nil {
+		r.searchLRU.Remove(entry.elem)
+		entry.elem = nil
+	}
+}
+
+// searchCacheStoreLocked inserts a successful result, evicting the least
+// recently used entry beyond the bound. gen guards against a result that was
+// already in flight when the cache was invalidated.
+func (r *Router) searchCacheStoreLocked(key searchCacheKey, results metadata.SearchResults, gen uint64) {
+	if gen != r.searchCacheGen {
+		return
+	}
+	ttl := searchCacheTTL
+	if results.Degraded {
+		ttl = searchCacheDegradedTTL
+	}
+	now := r.searchClockLocked()
+	if entry, ok := r.searchCache[key]; ok {
+		entry.results = results
+		entry.storedAt = now
+		entry.ttl = ttl
+		r.searchLRU.MoveToFront(entry.elem)
+		return
+	}
+	entry := &searchCacheEntry{results: results, storedAt: now, ttl: ttl}
+	entry.elem = r.searchLRU.PushFront(key)
+	r.searchCache[key] = entry
+	for r.searchLRU.Len() > searchCacheMaxEntries {
+		oldest := r.searchLRU.Back()
+		if oldest == nil {
+			break
+		}
+		oldKey, _ := oldest.Value.(searchCacheKey)
+		r.searchLRU.Remove(oldest)
+		delete(r.searchCache, oldKey)
+	}
+}
+
+// invalidateSearchCache drops every cached result and bumps the generation so
+// results still in flight cannot repopulate a stale entry. Called on
+// settings.update, cache.clear (metadata/all), daemon.reconnect and Stop.
+func (r *Router) invalidateSearchCache() {
+	r.searchMu.Lock()
+	defer r.searchMu.Unlock()
+	r.searchCache = make(map[searchCacheKey]*searchCacheEntry)
+	r.searchLRU = list.New()
+	r.searchCacheGen++
+}
+
+// cancelSupersededSearchesLocked cancels in-flight searches for a different
+// query (typing responsiveness) while preserving same-query filter switches and
+// leaders that currently have waiters. Must be called with searchMu held.
+func (r *Router) cancelSupersededSearchesLocked(query string) {
+	for key, flight := range r.searchFlights {
+		if key.Query == query || flight.waiters > 0 || flight.cancel == nil {
+			continue
+		}
+		flight.cancel()
+	}
+}
+
+// runSearch serves catalog.search from the result cache, joins an identical
+// in-flight search, or becomes the single-flight leader. Successful (including
+// degraded) results are cached under the normalized key.
+func (r *Router) runSearch(ctx context.Context, agg *metadata.MetadataAggregator, key searchCacheKey) (metadata.SearchResults, error) {
+	r.searchMu.Lock()
+	r.ensureSearchCacheLocked()
+	if results, ok := r.searchCacheLookupLocked(key); ok {
+		r.cancelSupersededSearchesLocked(key.Query)
+		r.searchMu.Unlock()
+		return results, nil
+	}
+	if flight, ok := r.searchFlights[key]; ok {
+		// Duplicate request: join the leader instead of hitting providers again.
+		flight.waiters++
+		r.searchMu.Unlock()
+		defer func() {
+			r.searchMu.Lock()
+			flight.waiters--
+			r.searchMu.Unlock()
+		}()
+		select {
+		case <-flight.done:
+			return flight.results, flight.err
+		case <-ctx.Done():
+			return metadata.SearchResults{}, ctx.Err()
+		}
+	}
+
+	flightCtx, cancel := context.WithCancel(ctx)
+	flight := &searchFlight{cancel: cancel, done: make(chan struct{})}
+	gen := r.searchCacheGen
+	r.searchFlights[key] = flight
+	r.cancelSupersededSearchesLocked(key.Query)
+	r.searchMu.Unlock()
+
+	defer func() {
+		cancel()
+		r.searchMu.Lock()
+		if r.searchFlights[key] == flight {
+			delete(r.searchFlights, key)
+		}
+		close(flight.done)
+		r.searchMu.Unlock()
+	}()
+
+	results, err := agg.Search(flightCtx, key.Query, key.Filter, key.Limit)
+	flight.results, flight.err = results, err
+	if err == nil {
+		r.searchMu.Lock()
+		r.ensureSearchCacheLocked()
+		r.searchCacheStoreLocked(key, results, gen)
+		r.searchMu.Unlock()
+	}
+	return results, err
+}
+
 func (r *Router) handleCatalogSearch(ctx context.Context, agg *metadata.MetadataAggregator, reqJSON []byte) []byte {
 	var req SearchRequest
 	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
@@ -1512,27 +1730,7 @@ func (r *Router) handleCatalogSearch(ctx context.Context, agg *metadata.Metadata
 		return EncodeError(errors.New("metadata aggregator is not initialized"))
 	}
 
-	// Cancel any previously active search immediately so fast typing never queues stale lookups.
-	searchCtx, cancel := context.WithCancel(ctx)
-	r.searchMu.Lock()
-	if r.activeSearchCancel != nil {
-		r.activeSearchCancel()
-	}
-	r.activeSearchSeq++
-	mySeq := r.activeSearchSeq
-	r.activeSearchCancel = cancel
-	r.searchMu.Unlock()
-
-	defer func() {
-		cancel()
-		r.searchMu.Lock()
-		if r.activeSearchSeq == mySeq {
-			r.activeSearchCancel = nil
-		}
-		r.searchMu.Unlock()
-	}()
-
-	results, err := agg.Search(searchCtx, req.Query, req.Filter, req.Limit)
+	results, err := r.runSearch(ctx, agg, newSearchCacheKey(req))
 	if err != nil {
 		return EncodeError(fmt.Errorf("catalog.search: %w", err))
 	}
@@ -1666,6 +1864,9 @@ func (r *Router) handleSettingsUpdate(
 	if err != nil {
 		return EncodeError(fmt.Errorf("persist settings: %w", err))
 	}
+	// Provider toggles/keys/metadata settings changed: cached search results may
+	// no longer match the active configuration.
+	r.invalidateSearchCache()
 	if agg != nil {
 		agg.UpdateSettings(updated.Metadata)
 	}
@@ -1898,6 +2099,9 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 	// gate injection before the reconnect starts so a status event that arrives
 	// mid-reconnect cannot be undone by a later reset.
 	r.resetTrackerInjectionGate(resolver, trackerRuntime)
+	// Local PeerPolis fallback results are daemon-scoped, so reconnects must not
+	// reuse search results assembled against the previous daemon session.
+	r.invalidateSearchCache()
 	daemonClient.Start(baseCtx)
 	st := daemonClient.ReconnectMode(addrPtr, overridePtr)
 	return EncodeOK(st)
@@ -2607,6 +2811,11 @@ func (r *Router) handleCacheClear(ctx context.Context, agg *metadata.MetadataAgg
 	cleared, err := agg.ClearCache(ctx, req.Target)
 	if err != nil {
 		return EncodeError(fmt.Errorf("cache.clear: %w", err))
+	}
+	// Metadata (or "all") cache clears must also drop the router-level search
+	// result cache so the next search reflects the cleared provider cache.
+	if target := strings.ToLower(strings.TrimSpace(req.Target)); target == "" || target == "all" || target == "metadata" {
+		r.invalidateSearchCache()
 	}
 	stats, err := agg.CacheStats(ctx)
 	if err != nil {

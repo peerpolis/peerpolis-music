@@ -229,13 +229,8 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 		ctx = context.Background()
 	}
 	q := strings.TrimSpace(query)
-	normFilter := normalizeSearchFilter(filter)
-	if limit <= 0 {
-		limit = 10
-	}
-	if limit > 30 {
-		limit = 30
-	}
+	normFilter := NormalizeSearchFilter(filter)
+	limit = ClampSearchLimit(limit)
 
 	res := SearchResults{
 		Query:   q,
@@ -269,6 +264,9 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 
 	if a.isOffline() {
 		res.Degraded = true
+		for _, category := range searchFilterCategories(normFilter) {
+			res.AddDegradedCategory(category)
+		}
 		res.Warnings = append(res.Warnings, "Offline mode active; showing local catalog matches only.")
 		res.TopResult = computeTopResult(q, res)
 		return res, nil
@@ -305,6 +303,7 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 					return res, ctx.Err()
 				}
 				res.Degraded = true
+				res.AddDegradedCategory("artists")
 				res.Warnings = append(res.Warnings, fmt.Sprintf("MusicBrainz artist search failed: %v", err))
 			} else {
 				res.Artists = mergeUniqueArtists(res.Artists, artists)
@@ -320,6 +319,7 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 					return res, ctx.Err()
 				}
 				res.Degraded = true
+				res.AddDegradedCategory("albums")
 				res.Warnings = append(res.Warnings, fmt.Sprintf("MusicBrainz album search failed: %v", err))
 			} else {
 				res.Albums = mergeUniqueAlbums(res.Albums, albums)
@@ -335,6 +335,7 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 					return res, ctx.Err()
 				}
 				res.Degraded = true
+				res.AddDegradedCategory("tracks")
 				res.Warnings = append(res.Warnings, fmt.Sprintf("MusicBrainz track search failed: %v", err))
 			} else {
 				res.Tracks = mergeUniqueTracks(res.Tracks, tracks)
@@ -711,9 +712,13 @@ func (a *MetadataAggregator) populateHomeItemCovers(ctx context.Context, release
 	wg.Wait()
 }
 
-func normalizeSearchFilter(filter string) string {
+// NormalizeSearchFilter maps UI/search filter spellings onto the canonical
+// category keys ("all", "tracks", "artists", "albums"). Inputs "", "Artist",
+// " ARTISTS ", and "song" therefore map deterministically, and the router plus
+// the aggregated response echo use exactly the same keys as the QML layer.
+func NormalizeSearchFilter(filter string) string {
 	switch strings.ToLower(strings.TrimSpace(filter)) {
-	case "tracks", "track", "songs":
+	case "tracks", "track", "songs", "song":
 		return "tracks"
 	case "artists", "artist":
 		return "artists"
@@ -721,6 +726,33 @@ func normalizeSearchFilter(filter string) string {
 		return "albums"
 	default:
 		return "all"
+	}
+}
+
+// ClampSearchLimit applies the shared search limit bounds so the router cache
+// key and the aggregator agree on the effective limit for a request.
+func ClampSearchLimit(limit int) int {
+	if limit <= 0 {
+		return 10
+	}
+	if limit > 30 {
+		return 30
+	}
+	return limit
+}
+
+// searchFilterCategories returns the canonical categories selected by a
+// normalized filter, in the stable order used for DegradedCategories.
+func searchFilterCategories(normFilter string) []string {
+	switch normFilter {
+	case "artists":
+		return []string{"artists"}
+	case "albums":
+		return []string{"albums"}
+	case "tracks":
+		return []string{"tracks"}
+	default:
+		return []string{"artists", "albums", "tracks"}
 	}
 }
 

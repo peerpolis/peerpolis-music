@@ -65,6 +65,16 @@ class AudioController : public QObject {
 
     Q_PROPERTY(QVariantMap currentTrack READ currentTrack NOTIFY currentTrackChanged)
     Q_PROPERTY(bool hasCurrentTrack READ hasCurrentTrack NOTIFY currentTrackChanged)
+
+    // UI Milestone 18: reactive now-playing highlight contract.
+    // currentTrackRevision is a dependency token bumped on every currentTrackChanged (monotonic
+    // for the process lifetime). nowPlayingActive gates list highlights (cleared by stop() only)
+    // while paused drives the animated indicator. QML reads all three properties explicitly so
+    // the binding is re-evaluated on playback transitions instead of relying on a side effect
+    // of invoking isCurrentTrack().
+    Q_PROPERTY(quint64 currentTrackRevision READ currentTrackRevision NOTIFY currentTrackChanged)
+    Q_PROPERTY(bool nowPlayingActive READ nowPlayingActive NOTIFY nowPlayingActiveChanged)
+    Q_PROPERTY(bool paused READ paused NOTIFY playbackStateChanged)
     Q_PROPERTY(QUrl currentStreamUrl READ currentStreamUrl NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamVisibility READ streamVisibility NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamGroupName READ streamGroupName NOTIFY currentStreamChanged)
@@ -173,6 +183,9 @@ public:
 
     QVariantMap currentTrack() const { return m_currentTrack; }
     bool hasCurrentTrack() const { return !m_currentTrack.isEmpty(); }
+    quint64 currentTrackRevision() const { return m_currentTrackRevision; }
+    bool nowPlayingActive() const { return m_nowPlayingActive; }
+    bool paused() const { return m_playbackState == QStringLiteral("paused"); }
     QUrl currentStreamUrl() const { return m_currentStreamUrl; }
     QString streamVisibility() const { return m_streamVisibility; }
     QString streamGroupName() const { return m_streamGroupName; }
@@ -332,6 +345,7 @@ signals:
     void replayGainChanged();
     void eqChanged();
     void currentTrackChanged();
+    void nowPlayingActiveChanged();
     void currentStreamChanged();
     void openingCandidateChanged();
     void sourcesChanged();
@@ -425,6 +439,10 @@ private:
     void setResolving(bool resolving);
     void setBuffering(bool buffering);
     void setOpeningCandidate(bool opening);
+    // UI Milestone 18: single owner of the currentTrackChanged/revision emission and of the
+    // nowPlayingActive activity flag.
+    void emitCurrentTrackChanged();
+    void setNowPlayingActive(bool active);
     void requestLyricsForTrack(const QVariantMap& track);
     void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track, const QVariantList& fallbackCandidates = {});
     void seekToMsInternal(qint64 positionMs);
@@ -497,6 +515,9 @@ private:
     QVariantMap m_lastPrefetchRequest;
 
     QVariantMap m_currentTrack;
+    // UI Milestone 18: reactive now-playing contract state.
+    quint64 m_currentTrackRevision{0};
+    bool m_nowPlayingActive{false};
     QUrl m_currentStreamUrl;
     QString m_streamGroupId;
     QString m_streamInfoHash;

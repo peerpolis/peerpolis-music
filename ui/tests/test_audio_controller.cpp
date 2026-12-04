@@ -1,6 +1,7 @@
 #include "audio_backend.h"
 #include "audio_controller.h"
 #include "core_bridge.h"
+#include "test_audio_backend.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -66,114 +67,6 @@ QString makeOfflineCoreConfig(const QTemporaryDir& tempDir) {
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
-class MockAudioBackend : public AudioBackend {
-    Q_OBJECT
-
-public:
-    explicit MockAudioBackend(bool gapless = true, bool crossfade = true, bool eq = true, QObject* parent = nullptr)
-        : AudioBackend(parent)
-        , m_gapless(gapless)
-        , m_crossfade(crossfade)
-        , m_eq(eq) {}
-
-    QString backendName() const override { return QStringLiteral("mock"); }
-    bool supportsGapless() const override { return m_gapless; }
-    bool supportsCrossfade() const override { return m_crossfade; }
-    bool supportsEqualizer() const override { return m_eq; }
-
-    void setSource(const QUrl& url) override {
-        lastSource = url;
-        ++setSourceCalls;
-    }
-    void play() override {
-        ++playCalls;
-        emit playbackStateChanged(QStringLiteral("playing"));
-    }
-    void pause() override {
-        ++pauseCalls;
-        emit playbackStateChanged(QStringLiteral("paused"));
-    }
-    void stop() override {
-        ++stopCalls;
-        emit playbackStateChanged(QStringLiteral("stopped"));
-    }
-    void seekToMs(qint64 positionMs) override {
-        ++seekCalls;
-        lastSeekMs = positionMs;
-    }
-    void setVolume(qreal volume) override {
-        lastVolume = volume;
-    }
-    void setMuted(bool muted) override {
-        lastMuted = muted;
-    }
-    void emitBufferingForTest(bool buffering) { emit bufferingChanged(buffering); }
-    void emitBufferProgressForTest(qreal fraction) { emit bufferProgressChanged(fraction); }
-    void setAudioDevice(const QAudioDevice& /*device*/, const QString& encodedDeviceId) override {
-        lastDeviceId = encodedDeviceId;
-    }
-    void setNextSource(const QUrl& url) override {
-        nextSource = url;
-        ++setNextSourceCalls;
-    }
-    void clearNextSource() override {
-        nextSource.clear();
-        ++clearNextSourceCalls;
-    }
-    void setCrossfadeSeconds(double seconds) override {
-        lastCrossfadeSec = seconds;
-    }
-    void setCrossfadeGain(double gain) override {
-        lastCrossfadeGain = gain;
-        crossfadeGains.append(gain);
-    }
-    void setReplayGain(double gainDb, double peak, bool preventClipping) override {
-        lastReplayGainDb = gainDb;
-        lastReplayGainPeak = peak;
-        lastPreventClipping = preventClipping;
-    }
-    void setEqualizer(bool enabled, const std::array<double, 10>& bandsDb, double preampDb) override {
-        lastEqEnabled = enabled;
-        lastEqBands = bandsDb;
-        lastEqPreampDb = preampDb;
-    }
-
-    void triggerGaplessTransition(const QUrl& url) {
-        emit gaplessTransitioned(url);
-    }
-
-    void triggerEndOfMedia() {
-        emit endOfMedia();
-    }
-
-    bool m_gapless{true};
-    bool m_crossfade{true};
-    bool m_eq{true};
-
-    QUrl lastSource;
-    QUrl nextSource;
-    int setSourceCalls{0};
-    int playCalls{0};
-    int pauseCalls{0};
-    int stopCalls{0};
-    int seekCalls{0};
-    int setNextSourceCalls{0};
-    int clearNextSourceCalls{0};
-    qint64 lastSeekMs{-1};
-    qreal lastVolume{0.8};
-    bool lastMuted{false};
-    QString lastDeviceId;
-    double lastCrossfadeSec{0.0};
-    double lastCrossfadeGain{1.0};
-    QList<double> crossfadeGains;
-    double lastReplayGainDb{0.0};
-    double lastReplayGainPeak{1.0};
-    bool lastPreventClipping{true};
-    bool lastEqEnabled{false};
-    std::array<double, 10> lastEqBands{};
-    double lastEqPreampDb{0.0};
-};
-
 } // namespace
 
 class TestAudioController : public QObject {
@@ -204,6 +97,10 @@ private slots:
     void partyDriftToleranceAndFeedbackLoopGuard();
     void m12TelemetryPropertiesAndMatching();
     void m12NowPlayingIdentityAndQueueListOps();
+    void m18ReactiveRevision();
+    void m18StrictIdentityPrecedence();
+    void m18StopPauseActivity();
+    void m18PartyRepeatTransitions();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -1216,6 +1113,241 @@ void TestAudioController::m12NowPlayingIdentityAndQueueListOps()
     ctrl.playQueueItem(0);
     QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("q3"));
     QCOMPARE(ctrl.manualQueueCount(), 2);
+}
+
+// UI Milestone 18, T1 (plan §8): currentTrackRevision is monotonic across every real track
+// change, nowPlayingActive tracks stop/play, and paused mirrors the backend playback state.
+void TestAudioController::m18ReactiveRevision()
+{
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    QSignalSpy trackSpy(&ctrl, &AudioController::currentTrackChanged);
+    QSignalSpy activeSpy(&ctrl, &AudioController::nowPlayingActiveChanged);
+
+    QCOMPARE(ctrl.currentTrackRevision(), quint64(0));
+    QCOMPARE(ctrl.nowPlayingActive(), false);
+    QCOMPARE(ctrl.paused(), false);
+
+    // First selection: track published, revision bumped, activity flips exactly once.
+    ctrl.playTrack(makeTrack(QStringLiteral("rev-a"), QStringLiteral("Track A"), QStringLiteral("Artist A")));
+    QCOMPARE(ctrl.currentTrackRevision(), quint64(1));
+    QCOMPARE(trackSpy.count(), 1);
+    QCOMPARE(activeSpy.count(), 1);
+    QCOMPARE(ctrl.nowPlayingActive(), true);
+    QCOMPARE(ctrl.paused(), false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("rev-c-a"), QStringLiteral("http://127.0.0.1:17420/stream/rev/a")));
+    QVERIFY(ctrl.playing());
+
+    // Advancing to a different track bumps the revision again; activity stays true (no duplicate signal).
+    ctrl.playTrack(makeTrack(QStringLiteral("rev-b"), QStringLiteral("Track B"), QStringLiteral("Artist A")));
+    QCOMPARE(ctrl.currentTrackRevision(), quint64(2));
+    QCOMPARE(trackSpy.count(), 2);
+    QCOMPARE(activeSpy.count(), 1);
+    QCOMPARE(ctrl.nowPlayingActive(), true);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("rev-c-b"), QStringLiteral("http://127.0.0.1:17420/stream/rev/b")));
+
+    // Pause flips `paused` only: the row stays highlighted and no track revision is produced.
+    ctrl.pause();
+    QCOMPARE(ctrl.paused(), true);
+    QCOMPARE(ctrl.playing(), false);
+    QCOMPARE(ctrl.nowPlayingActive(), true);
+    QCOMPARE(ctrl.currentTrackRevision(), quint64(2));
+    QCOMPARE(trackSpy.count(), 2);
+
+    // Resume flips `paused` back without touching the revision.
+    ctrl.play();
+    QCOMPARE(ctrl.paused(), false);
+    QCOMPARE(ctrl.nowPlayingActive(), true);
+    QCOMPARE(ctrl.currentTrackRevision(), quint64(2));
+
+    // Stop clears activity but retains the loaded track and the revision.
+    ctrl.stop();
+    QCOMPARE(ctrl.nowPlayingActive(), false);
+    QCOMPARE(ctrl.paused(), false);
+    QVERIFY(ctrl.hasCurrentTrack());
+    QCOMPARE(ctrl.currentTrackRevision(), quint64(2));
+    QCOMPARE(activeSpy.count(), 2);
+
+    // Play restores activity for the retained track; it is not a track change.
+    ctrl.play();
+    QCOMPARE(ctrl.nowPlayingActive(), true);
+    QCOMPARE(ctrl.currentTrackRevision(), quint64(2));
+    QCOMPARE(activeSpy.count(), 3);
+}
+
+// UI Milestone 18, T2 (plan §8): presence of a track_key/recording_mbid is decisive and never
+// falls through to the (artist, title) fallback; the fallback is NFC + case/whitespace folded.
+void TestAudioController::m18StrictIdentityPrecedence()
+{
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+
+    // Tier 2: both sides carry a non-empty recording_mbid -> presence is decisive.
+    ctrl.playTrack(makeTrack(QStringLiteral("mbid-a"), QStringLiteral("One More Time"), QStringLiteral("Daft Punk")));
+    QVERIFY(ctrl.isCurrentTrack(QString(), QStringLiteral("MBID-A"), QString(), QString())); // case-insensitive MBID
+    QVERIFY(!ctrl.isCurrentTrack(QString(), QStringLiteral("mbid-b"), QStringLiteral("Daft Punk"), QStringLiteral("One More Time")));
+
+    // Tier 1: both sides carry a non-empty track_key -> exact equality wins over MBID/artist/title.
+    QVariantMap keyedCurrent = makeTrack(QStringLiteral("mbid-a"), QStringLiteral("One More Time"), QStringLiteral("Daft Punk"));
+    keyedCurrent.insert(QStringLiteral("track_key"), QStringLiteral("key:one"));
+    ctrl.playTrack(keyedCurrent);
+    QVERIFY(ctrl.isCurrentTrack(QStringLiteral("key:one"), QStringLiteral("mbid-z"), QString(), QString()));
+    QVERIFY(ctrl.isCurrentTrack(QStringLiteral("key:one"), QStringLiteral("mbid-a"), QStringLiteral("Other"), QStringLiteral("Other")));
+    // A different non-empty key must not fall through to a matching MBID or matching artist/title.
+    QVERIFY(!ctrl.isCurrentTrack(QStringLiteral("key:two"), QStringLiteral("mbid-a"),
+                                 QStringLiteral("Daft Punk"), QStringLiteral("One More Time")));
+
+    // Tier 3: fully keyless pairs use normalized (artist, title); diacritics stay significant.
+    QVariantMap localTrack;
+    localTrack.insert(QStringLiteral("artist_name"), QStringLiteral("Sigur Rós"));
+    localTrack.insert(QStringLiteral("title"), QStringLiteral("Hoppípolla"));
+    ctrl.playTrack(localTrack);
+    QVERIFY(ctrl.currentTrackKey().startsWith(QStringLiteral("track:")));
+    QCOMPARE(ctrl.currentTrackKey(), QStringLiteral("track:sigur rós|hoppípolla"));
+    QVERIFY(ctrl.isCurrentTrack(QString(), QString(), QStringLiteral("  sigur rós  "), QStringLiteral("hoppípolla")));
+    // Internal whitespace is collapsed by simplified().
+    QVERIFY(ctrl.isCurrentTrack(QString(), QString(), QStringLiteral("Sigur   Rós"), QStringLiteral("Hoppípolla")));
+    // A decomposed NFD title normalizes to the same NFC form.
+    const QString decomposedTitle = QStringLiteral("Hoppi") + QChar(0x0301) + QStringLiteral("polla");
+    QVERIFY(ctrl.isCurrentTrack(QString(), QString(), QStringLiteral("Sigur Rós"), decomposedTitle));
+    // Diacritics are NOT stripped: these are different identities.
+    QVERIFY(!ctrl.isCurrentTrack(QString(), QString(), QStringLiteral("Sigur Ros"), QStringLiteral("Hoppipolla")));
+    QVERIFY(!ctrl.isCurrentTrack(QString(), QString(), QStringLiteral("Sigur Rós"), QStringLiteral("Hoppipolla")));
+}
+
+// UI Milestone 18, T3 (plan §8): pause keeps activity, stop clears only the highlight, play
+// restores it, an explicit clear flips activity off, and repeat-one EOF keeps the row active.
+void TestAudioController::m18StopPauseActivity()
+{
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("stop-1"), QStringLiteral("Stop One"), QStringLiteral("Artist S")));
+    tracks.append(makeTrack(QStringLiteral("stop-2"), QStringLiteral("Stop Two"), QStringLiteral("Artist S")));
+    ctrl.playTrackList(tracks, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("stop-c1"), QStringLiteral("http://127.0.0.1:17420/stream/stop/1")));
+    QVERIFY(ctrl.playing());
+    QVERIFY(ctrl.nowPlayingActive());
+    QVERIFY(!ctrl.paused());
+
+    ctrl.pause();
+    QVERIFY(ctrl.paused());
+    QVERIFY(ctrl.nowPlayingActive());
+    const quint64 revBefore = ctrl.currentTrackRevision();
+
+    ctrl.play();
+    QVERIFY(!ctrl.paused());
+    QVERIFY(ctrl.nowPlayingActive());
+    QCOMPARE(ctrl.currentTrackRevision(), revBefore);
+
+    ctrl.stop();
+    QVERIFY(!ctrl.nowPlayingActive());
+    QVERIFY(!ctrl.paused());
+    QVERIFY(ctrl.hasCurrentTrack());
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Stop One"));
+    QCOMPARE(ctrl.currentTrackRevision(), revBefore);
+
+    ctrl.play();
+    QVERIFY(ctrl.nowPlayingActive());
+
+    // Explicitly clearing the current track (empty party apply) also clears activity.
+    ctrl.applyPartyTrack(QVariantMap(), QVariantMap(), false, 0);
+    QVERIFY(!ctrl.hasCurrentTrack());
+    QVERIFY(!ctrl.nowPlayingActive());
+    QVERIFY(!ctrl.paused());
+    ctrl.clearPartyMode();
+
+    // Repeat-one natural EOF replays the same track and keeps the same row active.
+    auto repeatMockOwner = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* repeatMock = repeatMockOwner.get();
+    AudioController repeat(std::move(repeatMockOwner));
+    QVariantList repeatTracks;
+    repeatTracks.append(makeTrack(QStringLiteral("repeat-1"), QStringLiteral("Repeat One"), QStringLiteral("Artist R"), 60000));
+    repeatTracks.append(makeTrack(QStringLiteral("repeat-2"), QStringLiteral("Repeat Two"), QStringLiteral("Artist R"), 60000));
+    repeat.playTrackList(repeatTracks, 0, false);
+    repeat.applyResolvedStream(makeCandidate(QStringLiteral("repeat-c1"), QStringLiteral("http://127.0.0.1:17420/stream/repeat/1")));
+    repeat.setRepeatMode(QStringLiteral("one"));
+    const quint64 revRepeat = repeat.currentTrackRevision();
+    const int seeksBefore = repeatMock->seekCalls;
+
+    repeatMock->triggerEndOfMedia();
+    QVERIFY(repeat.nowPlayingActive());
+    QVERIFY(repeat.isCurrentTrack(QString(), QStringLiteral("repeat-1"), QStringLiteral("Artist R"), QStringLiteral("Repeat One")));
+    QCOMPARE(repeat.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Repeat One"));
+    QCOMPARE(repeat.currentTrackRevision(), revRepeat);
+    QCOMPARE(repeatMock->seekCalls, seeksBefore + 1);
+    QCOMPARE(mock->stopCalls > 0, true);
+}
+
+// UI Milestone 18, plan §8 (party/repeat transitions): remote party switches are track changes
+// with activity on; remote pause keeps the highlight; an empty host track clears both; repeat-one
+// EOF and a same-track refresh never drop activity.
+void TestAudioController::m18PartyRepeatTransitions()
+{
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    QSignalSpy activeSpy(&ctrl, &AudioController::nowPlayingActiveChanged);
+
+    ctrl.setPartyMode(true, false);
+    QCOMPARE(ctrl.partyModeActive(), true);
+
+    ctrl.applyPartyTrack(makeTrack(QStringLiteral("party-a"), QStringLiteral("Party A"), QStringLiteral("Host Artist")),
+                         makeCandidate(QStringLiteral("party-c-a"), QStringLiteral("http://127.0.0.1:17420/stream/party/a")),
+                         true, 0);
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("party-a"));
+    QVERIFY(ctrl.nowPlayingActive());
+    QVERIFY(ctrl.playing());
+    QVERIFY(ctrl.isCurrentTrack(QString(), QStringLiteral("party-a"), QStringLiteral("Host Artist"), QStringLiteral("Party A")));
+    const quint64 revA = ctrl.currentTrackRevision();
+    const int activeEmissions = activeSpy.count();
+
+    // Remote switch moves the highlight, bumps the revision, and keeps activity on.
+    ctrl.applyPartyTrack(makeTrack(QStringLiteral("party-b"), QStringLiteral("Party B"), QStringLiteral("Host Artist")),
+                         makeCandidate(QStringLiteral("party-c-b"), QStringLiteral("http://127.0.0.1:17420/stream/party/b")),
+                         true, 0);
+    QVERIFY(ctrl.currentTrackRevision() > revA);
+    QVERIFY(ctrl.nowPlayingActive());
+    QVERIFY(ctrl.isCurrentTrack(QString(), QStringLiteral("party-b"), QStringLiteral("Host Artist"), QStringLiteral("Party B")));
+    QVERIFY(!ctrl.isCurrentTrack(QString(), QStringLiteral("party-a"), QStringLiteral("Host Artist"), QStringLiteral("Party A")));
+    QCOMPARE(activeSpy.count(), activeEmissions);
+
+    // Remote pause keeps activity but flips paused.
+    ctrl.syncToPartyState(false, 0, 400);
+    QVERIFY(ctrl.nowPlayingActive());
+    QVERIFY(ctrl.paused());
+    const quint64 revPaused = ctrl.currentTrackRevision();
+
+    // Same-track host refresh (metadata only) keeps activity and does not reset it.
+    QVariantMap partyBUpdated = makeTrack(QStringLiteral("party-b"), QStringLiteral("Party B"), QStringLiteral("Host Artist"));
+    partyBUpdated.insert(QStringLiteral("duration_ms"), 999000);
+    ctrl.applyPartyTrack(partyBUpdated,
+                         makeCandidate(QStringLiteral("party-c-b"), QStringLiteral("http://127.0.0.1:17420/stream/party/b")),
+                         true, 0);
+    QVERIFY(ctrl.nowPlayingActive());
+    QVERIFY(ctrl.currentTrackRevision() >= revPaused);
+
+    // Host leaves / stops sharing: the empty track clears both the track and the highlight.
+    ctrl.applyPartyTrack(QVariantMap(), QVariantMap(), false, 0);
+    QVERIFY(!ctrl.hasCurrentTrack());
+    QVERIFY(!ctrl.nowPlayingActive());
+    QVERIFY(!ctrl.paused());
+    ctrl.clearPartyMode();
+
+    // Local repeat-one EOF is not a track change: same row stays active, revision is stable.
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController repeat(std::move(mockOwner));
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("rep-1"), QStringLiteral("Rep One"), QStringLiteral("Artist R"), 60000));
+    tracks.append(makeTrack(QStringLiteral("rep-2"), QStringLiteral("Rep Two"), QStringLiteral("Artist R"), 60000));
+    repeat.playTrackList(tracks, 0, false);
+    repeat.applyResolvedStream(makeCandidate(QStringLiteral("rep-c1"), QStringLiteral("http://127.0.0.1:17420/stream/rep/1")));
+    repeat.setRepeatMode(QStringLiteral("one"));
+    const quint64 revRepeat = repeat.currentTrackRevision();
+    mock->triggerEndOfMedia();
+    QVERIFY(repeat.nowPlayingActive());
+    QCOMPARE(repeat.currentTrackRevision(), revRepeat);
+    QVERIFY(repeat.isCurrentTrack(QString(), QStringLiteral("rep-1"), QStringLiteral("Artist R"), QStringLiteral("Rep One")));
+    QVERIFY(!repeat.isCurrentTrack(QString(), QStringLiteral("rep-2"), QStringLiteral("Artist R"), QStringLiteral("Rep Two")));
 }
 
 QTEST_MAIN(TestAudioController)

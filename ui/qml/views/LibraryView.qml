@@ -997,9 +997,6 @@ ScrollView {
                         isPinned: libraryView.isTrackPinned(item)
                         recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                         trackKey: libraryView.canonicalTrackKey(item)
-                        isCurrent: typeof audioController !== "undefined" && audioController
-                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                         onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
                         onClicked: {
                             libraryLikedList.focusIndex(index)
@@ -1254,9 +1251,6 @@ ScrollView {
                             isPinned: libraryView.isTrackPinned(plTrackRow.item)
                             recordingMbid: plTrackRow.item && plTrackRow.item.recording_mbid ? String(plTrackRow.item.recording_mbid) : ""
                             trackKey: libraryView.canonicalTrackKey(plTrackRow.item)
-                            isCurrent: typeof audioController !== "undefined" && audioController
-                                && audioController.isCurrentTrack(trackKey, recordingMbid, plTrackRow.artistName, plTrackRow.title)
-                            isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                             onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
                             onClicked: {
                                 libraryPlaylistList.focusIndex(plTrackRow.index)

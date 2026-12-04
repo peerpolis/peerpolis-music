@@ -107,10 +107,14 @@ ScrollView {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXs
+                        // UI Milestone 18: nowPlayingActive is the highlight gate (Stop clears
+                        // it while the retained track text stays); `paused` is authoritative
+                        // and is never derived from !playing.
                         NowPlayingIndicator {
-                            active: queuePanel.hasCtrl && audioController.hasCurrentTrack
-                            paused: queuePanel.hasCtrl && !audioController.playing
-                            visible: queuePanel.hasCtrl && audioController.hasCurrentTrack
+                            active: queuePanel.hasCtrl && audioController.hasCurrentTrack && audioController.nowPlayingActive
+                            paused: queuePanel.hasCtrl && audioController.paused
+                            // Stop clears the highlight but keeps the retained track text below.
+                            visible: queuePanel.hasCtrl && audioController.hasCurrentTrack && audioController.nowPlayingActive
                         }
                         Label {
                             Layout.fillWidth: true
@@ -234,6 +238,16 @@ ScrollView {
                         required property string artistName
                         required property string trackKey
 
+                        // UI Milestone 18: shared reactive identity for the queue row.
+                        NowPlayingScope {
+                            id: qNowPlaying
+                            trackKey: qRow.trackKey
+                            recordingMbid: qRow.item && qRow.item.recording_mbid ? String(qRow.item.recording_mbid) : ""
+                            artistName: qRow.artistName
+                            title: qRow.title
+                        }
+
+                        readonly property bool isCurrent: qNowPlaying.isCurrent
                         readonly property bool keyboardFocused: queueManualList.keyboardActive && queueManualList.currentIndex === qRow.index
                         readonly property bool selected: queueManualList.currentIndex === qRow.index
                         readonly property string accessibleName: qRow.artistName.length > 0
@@ -242,7 +256,10 @@ ScrollView {
                         Layout.fillWidth: true
                         implicitHeight: 46
                         radius: Theme.radiusSm
-                        color: qRow.keyboardFocused ? Theme.bgHover : Theme.bgElevated
+                        color: qRow.isCurrent ? Theme.tintColor(Theme.accent, 0.10)
+                            : (qRow.keyboardFocused ? Theme.bgHover : Theme.bgElevated)
+                        border.width: qRow.isCurrent ? 1 : 0
+                        border.color: Theme.accent
 
                         Accessible.role: Accessible.ListItem
                         Accessible.name: qRow.accessibleName
@@ -275,6 +292,14 @@ ScrollView {
                             anchors.rightMargin: Theme.spaceXs
                             spacing: 4
 
+                            NowPlayingIndicator {
+                                Layout.preferredWidth: 16
+                                Layout.preferredHeight: 16
+                                visible: qRow.isCurrent
+                                active: qRow.isCurrent
+                                paused: qNowPlaying.isPaused
+                            }
+
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 1
@@ -282,7 +307,7 @@ ScrollView {
                                 Label {
                                     Layout.fillWidth: true
                                     text: qRow.title
-                                    color: Theme.textPrimary
+                                    color: qRow.isCurrent ? Theme.accent : Theme.textPrimary
                                     font.pixelSize: Theme.fontXs
                                     font.bold: true
                                     elide: Text.ElideRight
@@ -427,6 +452,16 @@ ScrollView {
                         required property string durationText
                         required property string trackKey
 
+                        // UI Milestone 18: shared reactive identity for the up-next row.
+                        NowPlayingScope {
+                            id: upNowPlaying
+                            trackKey: upRow.trackKey
+                            recordingMbid: upRow.item && upRow.item.recording_mbid ? String(upRow.item.recording_mbid) : ""
+                            artistName: upRow.artistName
+                            title: upRow.title
+                        }
+
+                        readonly property bool isCurrent: upNowPlaying.isCurrent
                         readonly property bool keyboardFocused: queueUpNextList.keyboardActive && queueUpNextList.currentIndex === upRow.index
                         readonly property bool selected: queueUpNextList.currentIndex === upRow.index
                         readonly property string accessibleName: {
@@ -440,7 +475,10 @@ ScrollView {
                         Layout.fillWidth: true
                         implicitHeight: 44
                         radius: Theme.radiusSm
-                        color: (upMouse.containsMouse || upRow.keyboardFocused) ? Theme.bgHover : "transparent"
+                        color: upRow.isCurrent ? Theme.tintColor(Theme.accent, 0.10)
+                            : ((upMouse.containsMouse || upRow.keyboardFocused) ? Theme.bgHover : "transparent")
+                        border.width: upRow.isCurrent ? 1 : 0
+                        border.color: Theme.accent
 
                         Accessible.role: Accessible.ListItem
                         Accessible.name: upRow.accessibleName
@@ -479,6 +517,14 @@ ScrollView {
                             anchors.rightMargin: Theme.spaceSm
                             spacing: Theme.spaceSm
 
+                            NowPlayingIndicator {
+                                Layout.preferredWidth: 16
+                                Layout.preferredHeight: 16
+                                visible: upRow.isCurrent
+                                active: upRow.isCurrent
+                                paused: upNowPlaying.isPaused
+                            }
+
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 1
@@ -486,7 +532,7 @@ ScrollView {
                                 Label {
                                     Layout.fillWidth: true
                                     text: upRow.title
-                                    color: Theme.textPrimary
+                                    color: upRow.isCurrent ? Theme.accent : Theme.textPrimary
                                     font.pixelSize: Theme.fontXs
                                     elide: Text.ElideRight
                                 }

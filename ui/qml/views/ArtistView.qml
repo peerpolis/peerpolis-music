@@ -614,9 +614,6 @@ ScrollView {
                         isPinned: artistView.isTrackPinned(item)
                         recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                         trackKey: artistView.canonicalTrackKey(item)
-                        isCurrent: typeof audioController !== "undefined" && audioController
-                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                         onClicked: {
                             artistPopularList.focusIndex(index)
                             artistView.playTrackList(artistView.popularTracksList(), index, false)

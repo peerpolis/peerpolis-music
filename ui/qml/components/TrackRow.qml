@@ -18,9 +18,14 @@ Rectangle {
     property string availabilityTier: "unknown"
     property bool showCover: false
     property bool showAlbum: true
-    property bool isCurrent: false
-    property bool isCurrentPaused: false
-    property bool isPlaying: isCurrent
+    // UI Milestone 18: now-playing state is derived from the single reactive predicate
+    // (NowPlayingScope) instead of being a per-view binding. `forcedCurrent`/`forcedPaused`
+    // exist only so tests and design previews can pin the visual state without a controller.
+    property bool forcedCurrent: false
+    property bool forcedPaused: false
+    readonly property bool isCurrent: forcedCurrent || nowPlaying.isCurrent
+    readonly property bool isCurrentPaused: isCurrent && (forcedCurrent ? forcedPaused : nowPlaying.isPaused)
+    readonly property bool isPlaying: isCurrent
     property bool isLiked: false
     property bool isPinned: false
     property string trackKey: ""
@@ -76,6 +81,17 @@ Rectangle {
             return row.artistName.length > 0 ? (row.artistName + " • " + row.albumTitle) : row.albumTitle
         }
         return row.artistName
+    }
+
+    // UI Milestone 18: the only consumer of the AudioController now-playing contract for
+    // track rows. Reading currentTrackRevision/nowPlayingActive inside the scope registers
+    // the NOTIFY dependency, so the row re-evaluates on every playback transition.
+    NowPlayingScope {
+        id: nowPlaying
+        trackKey: row.trackKey
+        recordingMbid: row.recordingMbid
+        artistName: row.artistName
+        title: row.title
     }
 
     signal clicked()

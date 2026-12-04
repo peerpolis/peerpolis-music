@@ -554,7 +554,7 @@ ApplicationWindow {
 
     function focusPrimaryList() {
         if (currentRoute.view === "Album" && albumView.focusTracks()) return true
-        if (currentRoute.view === "Search" && searchView.focusTracks()) return true
+        if (currentRoute.view === "Search" && searchView.focusPrimaryResult()) return true
         if (currentRoute.view === "Artist" && artistView.focusPopular()) return true
         if (currentRoute.view === "Library" && libraryView.focusActiveList()) return true
         contentFocusScope.forceActiveFocus()
@@ -1487,8 +1487,12 @@ ApplicationWindow {
                         onNetworkBadgeClicked: root.navigateTo("Settings", {})
                         onSearchSubmitted: function(q) {
                             if (root.currentRoute.view === "Search") {
+                                // Submitting the same query again forces a refresh
+                                // (Enter = revalidate); a different query starts a
+                                // fresh search. The active filter is preserved.
+                                var force = q === searchView.query
                                 root.currentRoute = { view: "Search", id: "", query: q }
-                                searchView.runSearch(q)
+                                searchView.runSearch(q, undefined, force)
                             } else if (q.length > 0) {
                                 root.navigateTo("Search", { query: q })
                             }

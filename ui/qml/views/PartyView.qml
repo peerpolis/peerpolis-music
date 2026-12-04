@@ -992,11 +992,25 @@ Item {
                                         required property int index
                                         required property var modelData
 
+                                        // UI Milestone 18: the collaborative queue row consumes the
+                                        // same reactive identity predicate as every other surface.
+                                        NowPlayingScope {
+                                            id: qNowPlaying
+                                            trackKey: qItemCard.modelData.track_key ? String(qItemCard.modelData.track_key) : ""
+                                            recordingMbid: qItemCard.modelData.recording_mbid ? String(qItemCard.modelData.recording_mbid) : ""
+                                            artistName: qItemCard.modelData.artist_name
+                                                ? String(qItemCard.modelData.artist_name)
+                                                : (qItemCard.modelData.artist ? String(qItemCard.modelData.artist) : "")
+                                            title: qItemCard.modelData.title ? String(qItemCard.modelData.title) : ""
+                                        }
+
+                                        readonly property bool isCurrent: qNowPlaying.isCurrent
+
                                         Layout.fillWidth: true
                                         implicitHeight: 52
                                         radius: Theme.radiusSm
-                                        color: Theme.bgSurface
-                                        border.color: Theme.borderSubtle
+                                        color: qItemCard.isCurrent ? Theme.tintColor(Theme.accent, 0.10) : Theme.bgSurface
+                                        border.color: qItemCard.isCurrent ? Theme.accent : Theme.borderSubtle
 
                                         RowLayout {
                                             anchors.fill: parent
@@ -1004,13 +1018,25 @@ Item {
                                             anchors.rightMargin: Theme.spaceSm
                                             spacing: Theme.spaceSm
 
-                                            Label {
+                                            Item {
                                                 Layout.preferredWidth: 22
-                                                horizontalAlignment: Text.AlignHCenter
-                                                text: String(qItemCard.index + 1)
-                                                color: Theme.textMuted
-                                                font.pixelSize: Theme.fontXs
-                                                font.bold: true
+                                                Layout.preferredHeight: 22
+
+                                                Label {
+                                                    anchors.centerIn: parent
+                                                    visible: !qItemCard.isCurrent
+                                                    text: String(qItemCard.index + 1)
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: Theme.fontXs
+                                                    font.bold: true
+                                                }
+
+                                                NowPlayingIndicator {
+                                                    anchors.centerIn: parent
+                                                    visible: qItemCard.isCurrent
+                                                    active: qItemCard.isCurrent
+                                                    paused: qNowPlaying.isPaused
+                                                }
                                             }
 
                                             ColumnLayout {
@@ -1022,7 +1048,7 @@ Item {
                                                     Layout.fillWidth: true
                                                     Layout.minimumWidth: 40
                                                     text: qItemCard.modelData.title || qsTr("Untitled")
-                                                    color: Theme.textPrimary
+                                                    color: qItemCard.isCurrent ? Theme.accent : Theme.textPrimary
                                                     font.pixelSize: Theme.fontSm
                                                     font.bold: true
                                                     elide: Text.ElideRight

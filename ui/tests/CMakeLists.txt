@@ -41,6 +41,7 @@ add_test(NAME json_list_model COMMAND test_json_list_model)
 
 qt_add_executable(test_audio_controller
     test_audio_controller.cpp
+    test_audio_backend.h
 )
 
 target_compile_options(test_audio_controller PRIVATE
@@ -81,6 +82,7 @@ set_target_properties(test_m11_ui PROPERTIES
 )
 
 add_test(NAME m11_ui COMMAND test_m11_ui)
+
 
 if(PEERPOLIS_HAS_DBUS)
     qt_add_executable(test_mpris_controller
@@ -263,3 +265,27 @@ set_target_properties(test_m16_focus PROPERTIES
 )
 
 add_test(NAME m16_focus COMMAND test_m16_focus)
+
+qt_add_executable(test_m18_ui
+    test_m18_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+    test_audio_backend.h
+)
+
+target_compile_options(test_m18_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m18_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m18_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m18_ui COMMAND test_m18_ui)

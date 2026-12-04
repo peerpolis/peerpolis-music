@@ -16,6 +16,73 @@ ScrollView {
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
 
+    // UI Milestone 18 presentation state. Counts come from the applied response
+    // slices, never from the models (which are cleared while loading).
+    property int trackResultCount: -1
+    property int artistResultCount: -1
+    property int albumResultCount: -1
+    property bool degraded: false
+    property var degradedCategories: []
+    property var warnings: []
+
+    // QML session snapshot cache keyed by query + normalized filter. Cleared
+    // whenever the query changes; bounded to 16 entries.
+    property var resultCache: ({})
+    property var cacheOrder: []
+
+    readonly property int cacheLimit: 16
+
+    readonly property var filterKeys: ["all", "tracks", "artists", "albums"]
+    readonly property var filterOptions: [
+        { key: "all", label: qsTr("All") },
+        { key: "tracks", label: qsTr("Tracks") },
+        { key: "artists", label: qsTr("Artists") },
+        { key: "albums", label: qsTr("Albums") }
+    ]
+
+    readonly property bool offlineResults: {
+        for (var i = 0; i < warnings.length; ++i) {
+            var text = String(warnings[i] || "").toLowerCase()
+            if (text.indexOf("offline") >= 0) return true
+        }
+        return false
+    }
+    readonly property string primaryWarning: warnings.length > 0 ? String(warnings[0]) : ""
+    readonly property bool activeBranchDegraded: filterIsDegraded(activeFilter)
+    readonly property bool activeBranchOffline: activeBranchDegraded && offlineResults
+    readonly property string degradedNoticeText: qsTr("Some metadata sources are unavailable — results may be partial.")
+    readonly property string offlineNoticeText: qsTr("Offline: showing local PeerPolis matches only.")
+
+    // Cold load (no snapshot for the active tab yet) shows skeletons instead of
+    // a blank results canvas.
+    readonly property bool showRowsSkeleton: loading
+        && tracksModel.count === 0
+        && (activeFilter === "all" || activeFilter === "tracks")
+    readonly property bool showGridSkeleton: loading
+        && ((activeFilter === "artists" && artistsModel.count === 0)
+            || (activeFilter === "albums" && albumsModel.count === 0))
+
+    // Per-branch empty state: a sibling slice can never suppress it.
+    readonly property bool activeBranchEmptyByCounts: {
+        if (activeFilter === "tracks") return trackResultCount === 0
+        if (activeFilter === "artists") return artistResultCount === 0
+        if (activeFilter === "albums") return albumResultCount === 0
+        return topResult === null
+            && trackResultCount <= 0
+            && artistResultCount <= 0
+            && albumResultCount <= 0
+    }
+    readonly property bool showEmptyState: query.length > 0
+        && !loading
+        && errorMessage.length === 0
+        && activeBranchEmptyByCounts
+    readonly property string emptyStateText: {
+        if (activeFilter === "tracks") return qsTr("No tracks matched for \"%1\".").arg(query)
+        if (activeFilter === "artists") return qsTr("No artists matched for \"%1\".").arg(query)
+        if (activeFilter === "albums") return qsTr("No albums matched for \"%1\".").arg(query)
+        return qsTr("No catalog matches found for \"%1\".").arg(query)
+    }
+
     signal openArtist(string mbid, var hint)
     signal openAlbum(string mbid, var hint)
 
@@ -96,50 +163,348 @@ ScrollView {
         return likedKeys["track:" + a + "|" + t] === true
     }
 
-    contentWidth: availableWidth
-    clip: true
+    // -----------------------------------------------------------------------
+    // M18 filter state machine + session snapshot cache
+    // -----------------------------------------------------------------------
 
-    readonly property var filterOptions: [
-        { key: "all", label: qsTr("All") },
-        { key: "tracks", label: qsTr("Tracks") },
-        { key: "artists", label: qsTr("Artists") },
-        { key: "albums", label: qsTr("Albums") }
-    ]
-
-    JsonListModel { id: tracksModel }
-    JsonListModel { id: artistsModel }
-    JsonListModel { id: albumsModel }
-
-    function focusTracks() {
-        return searchTracksList.focusFirst()
+    function normalizeFilterKey(filter) {
+        if (filter === undefined || filter === null) return "all"
+        var key = String(filter).trim().toLowerCase()
+        if (key === "" || key === "all" || key === "*") return "all"
+        if (key === "track" || key === "tracks" || key === "song" || key === "songs") return "tracks"
+        if (key === "artist" || key === "artists") return "artists"
+        if (key === "album" || key === "albums") return "albums"
+        return "all"
     }
 
-    function runSearch(q, filter) {
-        if (q !== undefined) {
-            query = q.trim()
+    function cacheKey(q, filterKey) {
+        return String(q) + "\u0000" + String(filterKey)
+    }
+
+    function countForFilter(filterKey) {
+        if (filterKey === "tracks") return trackResultCount
+        if (filterKey === "artists") return artistResultCount
+        if (filterKey === "albums") return albumResultCount
+        if (trackResultCount < 0 || artistResultCount < 0 || albumResultCount < 0) return -1
+        return trackResultCount + artistResultCount + albumResultCount
+    }
+
+    function countBadgeText(filterKey) {
+        var value = countForFilter(filterKey)
+        if (value >= 0) return String(value)
+        return loading ? "\u2026" : ""
+    }
+
+    function countBadgeVisible(filterKey) {
+        return countForFilter(filterKey) >= 0 || loading
+    }
+
+    function filterIsDegraded(filterKey) {
+        if (!degraded) return false
+        if (filterKey === "all") return true
+        return degradedCategories.indexOf(filterKey) >= 0
+    }
+
+    function warningForFilter(filterKey) {
+        if (!filterIsDegraded(filterKey)) return ""
+        return primaryWarning
+    }
+
+    function snapshotCompleteFor(snapshot, category) {
+        if (!snapshot) return false
+        if (snapshot.filter === "all") {
+            if (!snapshot.degraded) return true
+            return snapshot.degradedCategories.indexOf(category) < 0
         }
-        if (filter !== undefined) {
-            activeFilter = filter
+        return snapshot.filter === category && !snapshot.degraded
+    }
+
+    function buildSnapshot(data, filterKey) {
+        return {
+            filter: filterKey,
+            topResult: data && data.top_result ? data.top_result : null,
+            tracks: data && data.tracks ? data.tracks : [],
+            artists: data && data.artists ? data.artists : [],
+            albums: data && data.albums ? data.albums : [],
+            degraded: !!(data && data.degraded),
+            degradedCategories: data && data.degraded_categories ? data.degraded_categories : [],
+            warnings: data && data.warnings ? data.warnings : []
         }
-        errorMessage = ""
-        loading = false
-        pendingRequestId = ""
-        topResult = null
-        tracksModel.clear()
-        artistsModel.clear()
-        albumsModel.clear()
-        searchTracksList.reset()
-        accentHex = "#1DB954"
+    }
+
+    function storeSnapshot(key, snapshot) {
+        if (!resultCache) resultCache = ({})
+        resultCache[key] = snapshot
+        var order = cacheOrder.slice()
+        var existing = order.indexOf(key)
+        if (existing >= 0) order.splice(existing, 1)
+        order.push(key)
+        while (order.length > cacheLimit) {
+            var dropped = order.shift()
+            delete resultCache[dropped]
+        }
+        cacheOrder = order
+    }
+
+    function resetTargetViews(filterKey) {
+        if (filterKey === "all") {
+            if (searchTracksList) searchTracksList.reset()
+            if (searchArtistsGrid) searchArtistsGrid.reset()
+            if (searchAlbumsGrid) searchAlbumsGrid.reset()
+            if (artistsCarousel) {
+                artistsCarousel.currentIndex = -1
+                artistsCarousel.contentX = 0
+            }
+            if (albumsCarousel) {
+                albumsCarousel.currentIndex = -1
+                albumsCarousel.contentX = 0
+            }
+        } else if (filterKey === "tracks") {
+            if (searchTracksList) searchTracksList.reset()
+        } else if (filterKey === "artists") {
+            if (searchArtistsGrid) searchArtistsGrid.reset()
+        } else if (filterKey === "albums") {
+            if (searchAlbumsGrid) searchAlbumsGrid.reset()
+        }
+    }
+
+    function resetViewsAndScroll() {
+        if (searchTracksList) searchTracksList.reset()
+        if (searchArtistsGrid) searchArtistsGrid.reset()
+        if (searchAlbumsGrid) searchAlbumsGrid.reset()
+        if (artistsCarousel) {
+            artistsCarousel.currentIndex = -1
+            artistsCarousel.contentX = 0
+        }
+        if (albumsCarousel) {
+            albumsCarousel.currentIndex = -1
+            albumsCarousel.contentX = 0
+        }
         if (contentItem) {
             contentItem.contentY = 0
             contentItem.contentX = 0
         }
+    }
+
+    function applySnapshot(snapshot) {
+        if (!snapshot) return
+        degraded = snapshot.degraded
+        degradedCategories = snapshot.degradedCategories ? snapshot.degradedCategories.slice(0) : []
+        warnings = snapshot.warnings ? snapshot.warnings.slice(0) : []
+        if (snapshot.filter === "all") {
+            topResult = snapshot.topResult
+            accentHex = snapshot.topResult && snapshot.topResult.accent_hex
+                ? snapshot.topResult.accent_hex : "#1DB954"
+            tracksModel.setItems(snapshot.tracks)
+            artistsModel.setItems(snapshot.artists)
+            albumsModel.setItems(snapshot.albums)
+            trackResultCount = snapshot.tracks.length
+            artistResultCount = snapshot.artists.length
+            albumResultCount = snapshot.albums.length
+        } else if (snapshot.filter === "tracks") {
+            tracksModel.setItems(snapshot.tracks)
+            trackResultCount = snapshot.tracks.length
+        } else if (snapshot.filter === "artists") {
+            artistsModel.setItems(snapshot.artists)
+            artistResultCount = snapshot.artists.length
+        } else if (snapshot.filter === "albums") {
+            albumsModel.setItems(snapshot.albums)
+            albumResultCount = snapshot.albums.length
+        }
+        resetTargetViews(snapshot.filter)
+    }
+
+    // Instant, zero-request projection of a cached All snapshot onto a filtered
+    // tab (plan section 5.2 step 3).
+    function applySnapshotProjection(allSnapshot, category) {
+        if (!allSnapshot) return
+        degraded = allSnapshot.degraded
+        degradedCategories = allSnapshot.degradedCategories ? allSnapshot.degradedCategories.slice(0) : []
+        warnings = allSnapshot.warnings ? allSnapshot.warnings.slice(0) : []
+        if (category === "tracks") {
+            tracksModel.setItems(allSnapshot.tracks)
+            trackResultCount = allSnapshot.tracks.length
+        } else if (category === "artists") {
+            artistsModel.setItems(allSnapshot.artists)
+            artistResultCount = allSnapshot.artists.length
+        } else if (category === "albums") {
+            albumsModel.setItems(allSnapshot.albums)
+            albumResultCount = allSnapshot.albums.length
+        }
+        resetTargetViews(category)
+    }
+
+    // Keep the cached All snapshot in lockstep with a filtered response so the
+    // All badge/carousel can never disagree with the filtered grid.
+    function patchAllSnapshot(category, filteredSnapshot) {
+        var allKey = cacheKey(query, "all")
+        var allSnapshot = resultCache[allKey]
+        if (!allSnapshot) return
+        var patched = {
+            filter: "all",
+            topResult: allSnapshot.topResult,
+            tracks: allSnapshot.tracks,
+            artists: allSnapshot.artists,
+            albums: allSnapshot.albums,
+            degraded: allSnapshot.degraded,
+            degradedCategories: allSnapshot.degradedCategories ? allSnapshot.degradedCategories.slice(0) : [],
+            warnings: allSnapshot.warnings ? allSnapshot.warnings.slice(0) : []
+        }
+        if (category === "tracks") patched.tracks = filteredSnapshot.tracks
+        else if (category === "artists") patched.artists = filteredSnapshot.artists
+        else if (category === "albums") patched.albums = filteredSnapshot.albums
+        if (!filteredSnapshot.degraded) {
+            var remaining = []
+            for (var i = 0; i < patched.degradedCategories.length; ++i) {
+                if (String(patched.degradedCategories[i]) !== category) {
+                    remaining.push(patched.degradedCategories[i])
+                }
+            }
+            patched.degradedCategories = remaining
+            patched.degraded = remaining.length > 0
+        }
+        storeSnapshot(allKey, patched)
+    }
+
+    function applyResults(data) {
+        var echoedFilter = activeFilter
+        if (data && data.filter !== undefined && data.filter !== null) {
+            var rawFilter = String(data.filter).trim().toLowerCase()
+            var canonical = rawFilter === "all" || rawFilter === "tracks" || rawFilter === "track"
+                || rawFilter === "song" || rawFilter === "songs"
+                || rawFilter === "artists" || rawFilter === "artist"
+                || rawFilter === "albums" || rawFilter === "album"
+            if (canonical) {
+                echoedFilter = normalizeFilterKey(rawFilter)
+                activeFilter = echoedFilter
+            }
+        }
+        var snapshot = buildSnapshot(data, echoedFilter)
+        if (echoedFilter !== "all") patchAllSnapshot(echoedFilter, snapshot)
+        storeSnapshot(cacheKey(query, echoedFilter), snapshot)
+
+        degraded = snapshot.degraded
+        degradedCategories = snapshot.degradedCategories.slice(0)
+        warnings = snapshot.warnings.slice(0)
+
+        if (echoedFilter === "all") {
+            topResult = snapshot.topResult
+            accentHex = snapshot.topResult && snapshot.topResult.accent_hex
+                ? snapshot.topResult.accent_hex : "#1DB954"
+            tracksModel.setItems(snapshot.tracks)
+            artistsModel.setItems(snapshot.artists)
+            albumsModel.setItems(snapshot.albums)
+            trackResultCount = snapshot.tracks.length
+            artistResultCount = snapshot.artists.length
+            albumResultCount = snapshot.albums.length
+        } else {
+            var allSnapshot = resultCache[cacheKey(query, "all")]
+            if (echoedFilter === "tracks") {
+                tracksModel.setItems(snapshot.tracks)
+                trackResultCount = snapshot.tracks.length
+                if (!allSnapshot) {
+                    artistsModel.clear()
+                    albumsModel.clear()
+                }
+            } else if (echoedFilter === "artists") {
+                artistsModel.setItems(snapshot.artists)
+                artistResultCount = snapshot.artists.length
+                if (!allSnapshot) {
+                    tracksModel.clear()
+                    albumsModel.clear()
+                }
+            } else if (echoedFilter === "albums") {
+                albumsModel.setItems(snapshot.albums)
+                albumResultCount = snapshot.albums.length
+                if (!allSnapshot) {
+                    tracksModel.clear()
+                    artistsModel.clear()
+                }
+            }
+        }
+        resetTargetViews(echoedFilter)
+        loading = false
+        pendingRequestId = ""
+    }
+
+    function runSearch(q, filter) {
+        var force = arguments.length > 2 && arguments[2] !== undefined ? !!arguments[2] : false
+        if (q !== undefined) {
+            var trimmedQuery = String(q).trim()
+            if (trimmedQuery !== query) {
+                query = trimmedQuery
+                resultCache = ({})
+                cacheOrder = []
+                trackResultCount = -1
+                artistResultCount = -1
+                albumResultCount = -1
+                topResult = null
+                accentHex = "#1DB954"
+                degraded = false
+                degradedCategories = []
+                warnings = []
+                tracksModel.clear()
+                artistsModel.clear()
+                albumsModel.clear()
+            }
+        }
+        if (filter !== undefined) {
+            activeFilter = normalizeFilterKey(filter)
+        }
+        errorMessage = ""
+        resetViewsAndScroll()
+
         if (query.length === 0) {
+            loading = false
+            pendingRequestId = ""
+            tracksModel.clear()
+            artistsModel.clear()
+            albumsModel.clear()
+            topResult = null
+            trackResultCount = -1
+            artistResultCount = -1
+            albumResultCount = -1
+            degraded = false
+            degradedCategories = []
+            warnings = []
             return
         }
         if (!coreBridge || !coreBridge.coreConnected) {
+            loading = false
+            pendingRequestId = ""
             errorMessage = qsTr("Search is unavailable while the Go core is disconnected.")
             return
+        }
+
+        var key = cacheKey(query, activeFilter)
+        var snapshot = resultCache[key] ? resultCache[key] : null
+        if (!force) {
+            if (snapshot) {
+                // Exact snapshot: instant, zero extra provider request.
+                applySnapshot(snapshot)
+                loading = false
+                pendingRequestId = ""
+                return
+            }
+            if (activeFilter !== "all") {
+                var allSnapshot = resultCache[cacheKey(query, "all")]
+                if (allSnapshot && snapshotCompleteFor(allSnapshot, activeFilter)) {
+                    // Same-query All snapshot projection: instant, zero request.
+                    applySnapshotProjection(allSnapshot, activeFilter)
+                    loading = false
+                    pendingRequestId = ""
+                    return
+                }
+            }
+        }
+
+        // Revalidate: keep any displayable snapshot visible while the request is
+        // in flight; only a cold key falls through to the skeletons.
+        if (snapshot) {
+            applySnapshot(snapshot)
+        } else if (!force && activeFilter !== "all") {
+            var degradedAll = resultCache[cacheKey(query, "all")]
+            if (degradedAll) applySnapshotProjection(degradedAll, activeFilter)
         }
         loading = true
         pendingRequestId = coreBridge.callAsyncParams("catalog.search", {
@@ -149,29 +514,70 @@ ScrollView {
         })
     }
 
+    // C++/harness helper: force a revalidation of (q, filter) without needing a
+    // three-argument runSearch() invocation (QML functions must keep the frozen
+    // two-parameter meta-object signature used by the M15 tests).
+    function runSearchForced(q, filter) {
+        runSearch(q, filter, true)
+    }
+
+    // C++/harness helper: force-refresh the current query/filter in place.
+    function refreshCurrentSearch() {
+        runSearch(undefined, undefined, true)
+    }
+
+    function focusTracks() {
+        return searchTracksList.focusFirst()
+    }
+
+    // Main.focusPrimaryList() dispatch for the Search view (plan section 6.3).
+    function focusPrimaryResult() {
+        if (query.length === 0) return false
+        if (activeFilter === "artists") {
+            if (artistsModel.count <= 0) return false
+            return searchArtistsGrid.focusFirst()
+        }
+        if (activeFilter === "albums") {
+            if (albumsModel.count <= 0) return false
+            return searchAlbumsGrid.focusFirst()
+        }
+        if (searchTracksList.count > 0 && searchTracksList.focusFirst()) return true
+        if (activeFilter === "all") {
+            if (artistsCarousel.count > 0) {
+                artistsCarousel.forceActiveFocus()
+                if (artistsCarousel.currentIndex < 0) artistsCarousel.currentIndex = 0
+                return true
+            }
+            if (albumsCarousel.count > 0) {
+                albumsCarousel.forceActiveFocus()
+                if (albumsCarousel.currentIndex < 0) albumsCarousel.currentIndex = 0
+                return true
+            }
+        }
+        return false
+    }
+
+    contentWidth: availableWidth
+    clip: true
+
+    JsonListModel { id: tracksModel }
+    JsonListModel { id: artistsModel }
+    JsonListModel { id: albumsModel }
+
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
             if (requestId !== searchView.pendingRequestId || method !== "catalog.search") {
                 return
             }
+            searchView.pendingRequestId = ""
             searchView.loading = false
             if (!ok) {
                 searchView.errorMessage = error
-                searchView.pendingRequestId = ""
                 return
             }
             searchView.errorMessage = ""
-            searchView.pendingRequestId = ""
-            searchView.topResult = data && data.top_result ? data.top_result : null
-            if (searchView.topResult && searchView.topResult.accent_hex) {
-                searchView.accentHex = searchView.topResult.accent_hex
-            } else {
-                searchView.accentHex = "#1DB954"
-            }
-            tracksModel.setItems(data && data.tracks ? data.tracks : [])
-            artistsModel.setItems(data && data.artists ? data.artists : [])
-            albumsModel.setItems(data && data.albums ? data.albums : [])
+            searchView.applyResults(data)
         }
     }
 
@@ -200,35 +606,283 @@ ScrollView {
             RowLayout {
                 spacing: Theme.spaceSm
 
-                Repeater {
-                    model: searchView.filterOptions
+                Button {
+                    id: chip_All
+                    objectName: "searchFilterChip_all"
+                    readonly property string filterKey: "all"
+                    readonly property bool selected: searchView.activeFilter === filterKey
+                    readonly property int filterCount: searchView.countForFilter(filterKey)
+                    readonly property string filterWarning: searchView.warningForFilter(filterKey)
 
-                    delegate: Button {
-                        id: chipBtn
-                        required property var modelData
-                        readonly property bool selected: searchView.activeFilter === modelData.key
+                    text: qsTr("All")
+                    implicitHeight: 32
+                    onClicked: searchView.runSearch(searchView.query, filterKey)
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: chip_All.selected
+                            ? Theme.textPrimary
+                            : (chip_All.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: chip_All.selected ? Theme.textPrimary : Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: RowLayout {
+                        spacing: Theme.spaceXs
 
-                        text: modelData.label
-                        implicitHeight: 32
-                        onClicked: searchView.runSearch(searchView.query, modelData.key)
-                        background: Rectangle {
-                            radius: Theme.radiusPill
-                            color: chipBtn.selected
-                                ? Theme.textPrimary
-                                : (chipBtn.hovered ? Theme.bgHover : Theme.bgElevated)
-                            border.color: chipBtn.selected ? Theme.textPrimary : Theme.borderSubtle
-                            border.width: 1
-                        }
-                        contentItem: Label {
-                            text: chipBtn.text
-                            color: chipBtn.selected ? Theme.bgCanvas : Theme.textPrimary
+                        Label {
+                            text: chip_All.text
+                            color: chip_All.selected ? Theme.bgCanvas : Theme.textPrimary
                             font.pixelSize: Theme.fontXs
-                            font.bold: chipBtn.selected
+                            font.bold: chip_All.selected
                             leftPadding: Theme.spaceMd
-                            rightPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceXs
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
+
+                        Label {
+                            objectName: "searchCount_all"
+                            visible: searchView.countBadgeVisible(chip_All.filterKey)
+                            text: searchView.countBadgeText(chip_All.filterKey)
+                            color: chip_All.selected ? Theme.bgCanvas : Theme.textSecondary
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            visible: searchView.loading && chip_All.filterCount >= 0
+                            text: "\u2022"
+                            color: chip_All.selected ? Theme.bgCanvas : Theme.textMuted
+                            font.pixelSize: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            objectName: "searchCountPartial_all"
+                            visible: chip_All.filterWarning.length > 0
+                            text: qsTr("partial")
+                            color: Theme.statusWarning
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+
+                            HoverHandler { id: partialAllHover }
+                            ToolTip.visible: partialAllHover.hovered && chip_All.filterWarning.length > 0
+                            ToolTip.text: chip_All.filterWarning
+                            ToolTip.delay: 400
+                        }
+
+                        Item { Layout.preferredWidth: Theme.spaceMd }
+                    }
+                }
+
+                Button {
+                    id: chip_Tracks
+                    objectName: "searchFilterChip_tracks"
+                    readonly property string filterKey: "tracks"
+                    readonly property bool selected: searchView.activeFilter === filterKey
+                    readonly property int filterCount: searchView.countForFilter(filterKey)
+                    readonly property string filterWarning: searchView.warningForFilter(filterKey)
+
+                    text: qsTr("Tracks")
+                    implicitHeight: 32
+                    onClicked: searchView.runSearch(searchView.query, filterKey)
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: chip_Tracks.selected
+                            ? Theme.textPrimary
+                            : (chip_Tracks.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: chip_Tracks.selected ? Theme.textPrimary : Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: RowLayout {
+                        spacing: Theme.spaceXs
+
+                        Label {
+                            text: chip_Tracks.text
+                            color: chip_Tracks.selected ? Theme.bgCanvas : Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: chip_Tracks.selected
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceXs
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            objectName: "searchCount_tracks"
+                            visible: searchView.countBadgeVisible(chip_Tracks.filterKey)
+                            text: searchView.countBadgeText(chip_Tracks.filterKey)
+                            color: chip_Tracks.selected ? Theme.bgCanvas : Theme.textSecondary
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            visible: searchView.loading && chip_Tracks.filterCount >= 0
+                            text: "\u2022"
+                            color: chip_Tracks.selected ? Theme.bgCanvas : Theme.textMuted
+                            font.pixelSize: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            objectName: "searchCountPartial_tracks"
+                            visible: chip_Tracks.filterWarning.length > 0
+                            text: qsTr("partial")
+                            color: Theme.statusWarning
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+
+                            HoverHandler { id: partialTracksHover }
+                            ToolTip.visible: partialTracksHover.hovered && chip_Tracks.filterWarning.length > 0
+                            ToolTip.text: chip_Tracks.filterWarning
+                            ToolTip.delay: 400
+                        }
+
+                        Item { Layout.preferredWidth: Theme.spaceMd }
+                    }
+                }
+
+                Button {
+                    id: chip_Artists
+                    objectName: "searchFilterChip_artists"
+                    readonly property string filterKey: "artists"
+                    readonly property bool selected: searchView.activeFilter === filterKey
+                    readonly property int filterCount: searchView.countForFilter(filterKey)
+                    readonly property string filterWarning: searchView.warningForFilter(filterKey)
+
+                    text: qsTr("Artists")
+                    implicitHeight: 32
+                    onClicked: searchView.runSearch(searchView.query, filterKey)
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: chip_Artists.selected
+                            ? Theme.textPrimary
+                            : (chip_Artists.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: chip_Artists.selected ? Theme.textPrimary : Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: RowLayout {
+                        spacing: Theme.spaceXs
+
+                        Label {
+                            text: chip_Artists.text
+                            color: chip_Artists.selected ? Theme.bgCanvas : Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: chip_Artists.selected
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceXs
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            objectName: "searchCount_artists"
+                            visible: searchView.countBadgeVisible(chip_Artists.filterKey)
+                            text: searchView.countBadgeText(chip_Artists.filterKey)
+                            color: chip_Artists.selected ? Theme.bgCanvas : Theme.textSecondary
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            visible: searchView.loading && chip_Artists.filterCount >= 0
+                            text: "\u2022"
+                            color: chip_Artists.selected ? Theme.bgCanvas : Theme.textMuted
+                            font.pixelSize: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            objectName: "searchCountPartial_artists"
+                            visible: chip_Artists.filterWarning.length > 0
+                            text: qsTr("partial")
+                            color: Theme.statusWarning
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+
+                            HoverHandler { id: partialArtistsHover }
+                            ToolTip.visible: partialArtistsHover.hovered && chip_Artists.filterWarning.length > 0
+                            ToolTip.text: chip_Artists.filterWarning
+                            ToolTip.delay: 400
+                        }
+
+                        Item { Layout.preferredWidth: Theme.spaceMd }
+                    }
+                }
+
+                Button {
+                    id: chip_Albums
+                    objectName: "searchFilterChip_albums"
+                    readonly property string filterKey: "albums"
+                    readonly property bool selected: searchView.activeFilter === filterKey
+                    readonly property int filterCount: searchView.countForFilter(filterKey)
+                    readonly property string filterWarning: searchView.warningForFilter(filterKey)
+
+                    text: qsTr("Albums")
+                    implicitHeight: 32
+                    onClicked: searchView.runSearch(searchView.query, filterKey)
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: chip_Albums.selected
+                            ? Theme.textPrimary
+                            : (chip_Albums.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: chip_Albums.selected ? Theme.textPrimary : Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: RowLayout {
+                        spacing: Theme.spaceXs
+
+                        Label {
+                            text: chip_Albums.text
+                            color: chip_Albums.selected ? Theme.bgCanvas : Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: chip_Albums.selected
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceXs
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            objectName: "searchCount_albums"
+                            visible: searchView.countBadgeVisible(chip_Albums.filterKey)
+                            text: searchView.countBadgeText(chip_Albums.filterKey)
+                            color: chip_Albums.selected ? Theme.bgCanvas : Theme.textSecondary
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            visible: searchView.loading && chip_Albums.filterCount >= 0
+                            text: "\u2022"
+                            color: chip_Albums.selected ? Theme.bgCanvas : Theme.textMuted
+                            font.pixelSize: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            objectName: "searchCountPartial_albums"
+                            visible: chip_Albums.filterWarning.length > 0
+                            text: qsTr("partial")
+                            color: Theme.statusWarning
+                            font.pixelSize: 10
+                            font.bold: true
+                            verticalAlignment: Text.AlignVCenter
+
+                            HoverHandler { id: partialAlbumsHover }
+                            ToolTip.visible: partialAlbumsHover.hovered && chip_Albums.filterWarning.length > 0
+                            ToolTip.text: chip_Albums.filterWarning
+                            ToolTip.delay: 400
+                        }
+
+                        Item { Layout.preferredWidth: Theme.spaceMd }
                     }
                 }
 
@@ -299,17 +953,141 @@ ScrollView {
             }
         }
 
-        // Top Result + Songs split row
-        GridLayout {
-            visible: searchView.query.length > 0 && (searchView.topResult !== null || tracksModel.count > 0)
+        // Degraded / offline metadata notice (per active branch)
+        Rectangle {
+            objectName: "searchDegradedNotice"
+            visible: searchView.activeBranchDegraded && !searchView.activeBranchOffline
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
-            columns: searchView.availableWidth > 860 ? 2 : 1
+            implicitHeight: degradedNoticeColumn.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.tintColor(Theme.statusWarning, 0.16)
+            border.color: Theme.statusWarning
+            border.width: 1
+            Accessible.role: Accessible.Alert
+            Accessible.name: searchView.degradedNoticeText
+
+            ColumnLayout {
+                id: degradedNoticeColumn
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceXs
+
+                Label {
+                    Layout.fillWidth: true
+                    text: searchView.degradedNoticeText
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: searchView.primaryWarning.length > 0
+                    text: searchView.primaryWarning
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // Offline / local-only notice
+        Rectangle {
+            objectName: "searchOfflineNotice"
+            visible: searchView.activeBranchOffline
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: offlineNoticeColumn.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.tintColor(Theme.statusWarning, 0.16)
+            border.color: Theme.statusWarning
+            border.width: 1
+            Accessible.role: Accessible.Alert
+            Accessible.name: searchView.offlineNoticeText
+
+            ColumnLayout {
+                id: offlineNoticeColumn
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceXs
+
+                Label {
+                    Layout.fillWidth: true
+                    text: searchView.offlineNoticeText
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: searchView.primaryWarning.length > 0
+                    text: searchView.primaryWarning
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // Cold-load skeleton for the songs/all branch
+        ColumnLayout {
+            objectName: "searchSkeletonRows"
+            visible: searchView.showRowsSkeleton
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Repeater {
+                model: 4
+
+                delegate: RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Skeleton {
+                        implicitWidth: 40
+                        implicitHeight: 40
+                        variant: "circle"
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXs
+
+                        Skeleton {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 14
+                            variant: "text"
+                        }
+
+                        Skeleton {
+                            Layout.preferredWidth: 140
+                            Layout.preferredHeight: 12
+                            variant: "text"
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top Result + Songs split row (shared by the All and Tracks branches)
+        GridLayout {
+            visible: searchView.query.length > 0 && (
+                (searchView.activeFilter === "all" && (searchView.topResult !== null || tracksModel.count > 0))
+                || (searchView.activeFilter === "tracks" && tracksModel.count > 0))
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            columns: searchView.activeFilter === "tracks" ? 1 : (searchView.availableWidth > 860 ? 2 : 1)
             columnSpacing: Theme.spaceLg
             rowSpacing: Theme.spaceLg
 
-            // Top Result Hero Card
+            // Top Result Hero Card (All branch only)
             ColumnLayout {
                 visible: searchView.topResult !== null && searchView.activeFilter === "all"
                 Layout.fillWidth: true
@@ -442,7 +1220,8 @@ ScrollView {
 
             // Songs List
             ColumnLayout {
-                visible: tracksModel.count > 0 && (searchView.activeFilter === "all" || searchView.activeFilter === "tracks")
+                visible: tracksModel.count > 0
+                    && (searchView.activeFilter === "all" || searchView.activeFilter === "tracks")
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignTop
                 spacing: Theme.spaceSm
@@ -454,96 +1233,286 @@ ScrollView {
                     font.bold: true
                 }
 
-                KeyboardList {
-                    id: searchTracksList
+                // Test/automation alias: exposes the shared KeyboardList API
+                // under the documented `searchTracksList` object name while the
+                // inner KeyboardList keeps its frozen M16 object name.
+                Item {
+                    id: searchTracksListContainer
+                    objectName: "searchTracksList"
                     Layout.fillWidth: true
-                    listId: "searchTracks"
-                    region: "content"
-                    accessibleTitle: qsTr("Search Songs")
-                    flickable: searchView.contentItem
-                    count: tracksModel.count
-                    itemAt: function(i) { return tracksModel.get(i) }
-                    payloadAt: function(i) {
-                        var it = tracksModel.get(i)
-                        if (!it) return null
-                        return {
-                            kind: "track",
-                            track: it,
-                            trackKey: searchView.canonicalTrackKey(it),
-                            title: it.title ? String(it.title) : "",
-                            artist: it.artist_name ? String(it.artist_name) : ""
-                        }
-                    }
-                    onActivated: function(i, it) {
-                        if (it) searchView.playTrack(it)
-                    }
-                    onMenuRequested: function(i, it, rowItem) {
-                        if (rowItem && typeof rowItem.openTrackMenu === "function") {
-                            rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
-                        }
-                    }
+                    implicitHeight: searchTracksList.implicitHeight
+                    readonly property int count: searchTracksList.count
+                    readonly property int currentIndex: searchTracksList.currentIndex
+                    readonly property var payload: searchTracksList.payload
+                    readonly property bool keyboardActive: searchTracksList.keyboardActive
+                    readonly property string listId: searchTracksList.listId
 
-                    Repeater {
-                        model: tracksModel
+                    function focusFirst() { return searchTracksList.focusFirst() }
+                    function focusLast() { return searchTracksList.focusLast() }
+                    function focusIndex(i) { return searchTracksList.focusIndex(i) }
+                    function move(delta) { return searchTracksList.move(delta) }
+                    function reset() { return searchTracksList.reset() }
+                    function reveal(i) { return searchTracksList.reveal(i) }
+                    function delegateItem(i) { return searchTracksList.delegateItem(i) }
+                    function activateCurrent() { return searchTracksList.activateCurrent() }
+                    function openMenuCurrent() { return searchTracksList.openMenuCurrent() }
 
-                        delegate: TrackRow {
-                            required property int index
-                            required property var item
-                            required title
-                            required artistName
-                            required property string artistMbid
-                            required albumTitle
-                            required property string albumMbid
-                            required coverUrl
-                            required durationMs
-                            required durationText
-                            required availabilityTier
-
-                            visible: searchView.activeFilter === "tracks" || index < 5
-                            Layout.fillWidth: true
-                            rowIndex: index
-                            trackNumber: index + 1
-                            showCover: true
-                            showAlbum: searchView.activeFilter === "tracks"
-                            keyboardFocused: searchTracksList.keyboardActive && searchTracksList.currentIndex === index
-                            selected: searchTracksList.currentIndex === index
-                            isLiked: searchView.isTrackLiked(item)
-                            isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
-                                || searchView.pinnedTrackKeys[item.track_key] === true)
-                            recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
-                            trackKey: searchView.canonicalTrackKey(item)
-                            isCurrent: typeof audioController !== "undefined" && audioController
-                                && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                            isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
-                            onClicked: {
-                                searchTracksList.focusIndex(index)
-                                searchView.playTrack(item)
+                    KeyboardList {
+                        id: searchTracksList
+                        anchors.fill: parent
+                        listId: "searchTracks"
+                        region: "content"
+                        accessibleTitle: qsTr("Search Songs")
+                        flickable: searchView.contentItem
+                        count: tracksModel.count
+                        itemAt: function(i) { return tracksModel.get(i) }
+                        payloadAt: function(i) {
+                            var it = tracksModel.get(i)
+                            if (!it) return null
+                            return {
+                                kind: "track",
+                                track: it,
+                                trackKey: searchView.canonicalTrackKey(it),
+                                title: it.title ? String(it.title) : "",
+                                artist: it.artist_name ? String(it.artist_name) : ""
                             }
-                            onPlayRequested: searchView.playTrack(item)
-                            onArtistClicked: {
-                                if (artistMbid.length > 0) {
-                                    searchView.openArtist(artistMbid, null)
+                        }
+                        onActivated: function(i, it) {
+                            if (it) searchView.playTrack(it)
+                        }
+                        onMenuRequested: function(i, it, rowItem) {
+                            if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                                rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                            }
+                        }
+
+                        Repeater {
+                            model: tracksModel
+
+                            delegate: TrackRow {
+                                required property int index
+                                required property var item
+                                required title
+                                required artistName
+                                required property string artistMbid
+                                required albumTitle
+                                required property string albumMbid
+                                required coverUrl
+                                required durationMs
+                                required durationText
+                                required availabilityTier
+
+                                visible: searchView.activeFilter === "tracks" || index < 5
+                                Layout.fillWidth: true
+                                rowIndex: index
+                                trackNumber: index + 1
+                                showCover: true
+                                showAlbum: searchView.activeFilter === "tracks"
+                                keyboardFocused: searchTracksList.keyboardActive && searchTracksList.currentIndex === index
+                                selected: searchTracksList.currentIndex === index
+                                isLiked: searchView.isTrackLiked(item)
+                                isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
+                                    || searchView.pinnedTrackKeys[item.track_key] === true)
+                                recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
+                                trackKey: searchView.canonicalTrackKey(item)
+                                onClicked: {
+                                    searchTracksList.focusIndex(index)
+                                    searchView.playTrack(item)
                                 }
+                                onPlayRequested: searchView.playTrack(item)
+                                onArtistClicked: {
+                                    if (artistMbid.length > 0) {
+                                        searchView.openArtist(artistMbid, null)
+                                    }
+                                }
+                                onLikeToggled: searchView.toggleLikeTrack(item)
+                                onPlayNextRequested: searchView.playNextTrack(item)
+                                onAddToQueueRequested: searchView.addToQueueTrack(item)
+                                onChooseStreamSourceRequested: searchView.chooseStreamSourceRequested(item)
+                                onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
+                                onPinOfflineRequested: searchView.pinOfflineRequested("track", searchView.canonicalTrackKey(item), [item])
+                                onUnpinOfflineRequested: searchView.unpinOfflineRequested("track", searchView.canonicalTrackKey(item), searchView.canonicalTrackKey(item))
+                                onStartRadioRequested: searchView.startRadioFromTrack(item)
+                                onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openAlbum(mbid, hint) }
+                                onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openArtist(mbid, hint) }
                             }
-                            onLikeToggled: searchView.toggleLikeTrack(item)
-                            onPlayNextRequested: searchView.playNextTrack(item)
-                            onAddToQueueRequested: searchView.addToQueueTrack(item)
-                            onChooseStreamSourceRequested: searchView.chooseStreamSourceRequested(item)
-                            onAddToPlaylistRequested: searchView.addToPlaylistRequested(item)
-                            onPinOfflineRequested: searchView.pinOfflineRequested("track", searchView.canonicalTrackKey(item), [item])
-                            onUnpinOfflineRequested: searchView.unpinOfflineRequested("track", searchView.canonicalTrackKey(item), searchView.canonicalTrackKey(item))
-                            onStartRadioRequested: searchView.startRadioFromTrack(item)
-                            onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openAlbum(mbid, hint) }
-                            onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openArtist(mbid, hint) }
                         }
                     }
                 }
             }
         }
 
-        // Artists Carousel
+        // Cold-load skeleton for the filtered Artists/Albums branches
+        Flow {
+            objectName: "searchSkeletonGrid"
+            visible: searchView.showGridSkeleton
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceMd
+
+            Repeater {
+                model: 6
+
+                delegate: Skeleton {
+                    implicitWidth: 168
+                    implicitHeight: 236
+                }
+            }
+        }
+
+        // Artists filter view: responsive grid
         ColumnLayout {
-            visible: artistsModel.count > 0 && (searchView.activeFilter === "all" || searchView.activeFilter === "artists")
+            visible: searchView.activeFilter === "artists" && artistsModel.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Label {
+                text: qsTr("Artists")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontLg
+                font.bold: true
+            }
+
+            ResponsiveMediaGrid {
+                id: searchArtistsGrid
+                objectName: "searchArtistsGrid"
+                Layout.fillWidth: true
+                listId: "searchArtists"
+                region: "content"
+                accessibleName: qsTr("Search Artists")
+                flickable: searchView.contentItem
+                model: artistsModel
+                payloadAt: function(i) {
+                    var it = artistsModel.get(i)
+                    if (!it) return null
+                    return {
+                        kind: "artist",
+                        item: it,
+                        itemId: it.itemId ? String(it.itemId) : (it.mbid ? String(it.mbid) : ""),
+                        title: it.title ? String(it.title) : (it.name ? String(it.name) : "")
+                    }
+                }
+
+                delegate: Component {
+                    MediaCard {
+                        id: artistGridCard
+                        required property int index
+                        required property string itemId
+                        required title
+                        required property var item
+                        required property url coverUrl
+                        required property string coverPath
+                        required accentHex
+
+                        width: searchArtistsGrid.cellWidth
+                        height: searchArtistsGrid.cellHeight
+                        tabFocusable: false
+                        keyboardFocused: searchArtistsGrid.activeFocus && searchArtistsGrid.currentIndex === index
+                        selected: searchArtistsGrid.currentIndex === index
+                        subtitle: item && item.disambiguation ? item.disambiguation : qsTr("Artist")
+                        imageSource: coverUrl
+                        circular: true
+                        onClicked: {
+                            searchArtistsGrid.currentIndex = index
+                            searchArtistsGrid.forceActiveFocus()
+                            searchView.openArtist(itemId, {
+                                title: title,
+                                subtitle: item && item.disambiguation ? item.disambiguation : "",
+                                cover_thumb_path: coverPath,
+                                accent_hex: accentHex
+                            })
+                        }
+                        onMenuRequested: function(x, y) {
+                            searchView.openCardMenu(artistGridCard, x, y, "artist", itemId, title)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Albums filter view: responsive grid
+        ColumnLayout {
+            visible: searchView.activeFilter === "albums" && albumsModel.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Label {
+                text: qsTr("Albums")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontLg
+                font.bold: true
+            }
+
+            ResponsiveMediaGrid {
+                id: searchAlbumsGrid
+                objectName: "searchAlbumsGrid"
+                Layout.fillWidth: true
+                listId: "searchAlbums"
+                region: "content"
+                accessibleName: qsTr("Search Albums")
+                flickable: searchView.contentItem
+                model: albumsModel
+                payloadAt: function(i) {
+                    var it = albumsModel.get(i)
+                    if (!it) return null
+                    return {
+                        kind: "album",
+                        item: it,
+                        itemId: it.itemId ? String(it.itemId) : (it.release_group_mbid ? String(it.release_group_mbid) : ""),
+                        title: it.title ? String(it.title) : ""
+                    }
+                }
+
+                delegate: Component {
+                    MediaCard {
+                        id: albumGridCard
+                        required property int index
+                        required property string itemId
+                        required title
+                        required property string artistName
+                        required property string releaseDate
+                        required property string releaseType
+                        required property url coverUrl
+                        required property string coverPath
+                        required accentHex
+
+                        width: searchAlbumsGrid.cellWidth
+                        height: searchAlbumsGrid.cellHeight
+                        tabFocusable: false
+                        keyboardFocused: searchAlbumsGrid.activeFocus && searchAlbumsGrid.currentIndex === index
+                        selected: searchAlbumsGrid.currentIndex === index
+                        subtitle: releaseDate.length >= 4 && artistName.length > 0
+                            ? releaseDate.slice(0, 4) + " • " + artistName
+                            : artistName
+                        imageSource: coverUrl
+                        badgeText: releaseType
+                        onClicked: {
+                            searchAlbumsGrid.currentIndex = index
+                            searchAlbumsGrid.forceActiveFocus()
+                            searchView.openAlbum(itemId, {
+                                title: title,
+                                subtitle: releaseDate,
+                                artist_name: artistName,
+                                cover_thumb_path: coverPath,
+                                accent_hex: accentHex
+                            })
+                        }
+                        onMenuRequested: function(x, y) {
+                            searchView.openCardMenu(albumGridCard, x, y, "album", itemId, title)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Artists Carousel (All view only; preserves the M16 object name/keys)
+        ColumnLayout {
+            visible: artistsModel.count > 0 && searchView.activeFilter === "all"
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
@@ -637,9 +1606,9 @@ ScrollView {
             }
         }
 
-        // Albums Carousel
+        // Albums Carousel (All view only; preserves the M16 object name/keys)
         ColumnLayout {
-            visible: albumsModel.count > 0 && (searchView.activeFilter === "all" || searchView.activeFilter === "albums")
+            visible: albumsModel.count > 0 && searchView.activeFilter === "all"
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
@@ -737,15 +1706,19 @@ ScrollView {
             }
         }
 
-        // No results state
+        // Per-branch empty state (never suppressed by a sibling slice)
         Label {
-            visible: searchView.query.length > 0 && !searchView.loading && searchView.errorMessage.length === 0
-                && tracksModel.count === 0 && artistsModel.count === 0 && albumsModel.count === 0
+            objectName: "searchEmptyState"
+            visible: searchView.showEmptyState
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Theme.spaceLg
-            text: qsTr("No catalog matches found for \"%1\".").arg(searchView.query)
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            text: searchView.emptyStateText
             color: Theme.textSecondary
             font.pixelSize: Theme.fontMd
+            wrapMode: Text.Wrap
+            Accessible.name: text
         }
 
         Item { implicitHeight: Theme.spaceLg }

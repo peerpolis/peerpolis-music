@@ -81,7 +81,9 @@ private slots:
     void initTestCase();
     void albumOfflineProgressAndScopeState();
     void trackRowNowPlayingAndDownloadBadge();
+    void trackRowReactiveNowPlaying();
     void playerBarBufferAndTransfersButton();
+    void m18WiredSurfacesLoad();
     void tooltipDefaults();
 };
 
@@ -149,7 +151,7 @@ void TestM12Ui::trackRowNowPlayingAndDownloadBadge() {
     host.attach(view.get());
     view->setProperty("title", QStringLiteral("One More Time"));
     view->setProperty("artistName", QStringLiteral("Daft Punk"));
-    view->setProperty("isCurrent", true);
+    view->setProperty("forcedCurrent", true);  // M18: isCurrent is derived; forcedCurrent pins the preview state
     view->setProperty("downloadStatus", QStringLiteral("downloading"));
     view->setProperty("downloadPercent", 62);
     view->setProperty("downloadText", QStringLiteral("62%"));
@@ -170,6 +172,74 @@ void TestM12Ui::trackRowNowPlayingAndDownloadBadge() {
     QObject* menu = view->findChild<QObject*>(QStringLiteral("contextMenuHelper"));
     QVERIFY(menu != nullptr);
     QVERIFY(menu->property("actions").toList().size() >= 8);
+
+    verifyNoWarnings(harness.warnings);
+}
+
+// UI Milestone 18 regression guard: TrackRow derives isCurrent/isCurrentPaused from the
+// reactive AudioController contract (currentTrackRevision + nowPlayingActive + paused) through
+// NowPlayingScope, so a playback transition re-evaluates the row binding. nowPlayingActive is
+// the stop gate; paused must never be derived from !playing.
+void TestM12Ui::trackRowReactiveNowPlaying() {
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    Harness harness;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+    QVERIFY(host.ready());
+
+    auto component = harness.comp(QStringLiteral("TrackRow"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+    QVERIFY(view != nullptr);
+    host.attach(view.get());
+    view->setProperty("title", QStringLiteral("One More Time"));
+    view->setProperty("artistName", QStringLiteral("Daft Punk"));
+    view->setProperty("trackKey", QStringLiteral("rec-1"));
+    QTest::qWait(20);
+
+    QVariantMap track;
+    track.insert(QStringLiteral("title"), QStringLiteral("One More Time"));
+    track.insert(QStringLiteral("artist_name"), QStringLiteral("Daft Punk"));
+    track.insert(QStringLiteral("track_key"), QStringLiteral("rec-1"));
+    QCOMPARE(view->property("isCurrent").toBool(), false);
+
+    ctrl.setNowPlayingTrack(track, true, false);
+    QTest::qWait(20);
+    QCOMPARE(view->property("isCurrent").toBool(), true);
+    QCOMPARE(view->property("isCurrentPaused").toBool(), false);
+    auto indicators = findItems(view.get(), QStringLiteral("nowPlayingIndicator"));
+    QCOMPARE(indicators.size(), 1);
+    QCOMPARE(indicators.first()->property("visible").toBool(), true);
+    QCOMPARE(indicators.first()->property("paused").toBool(), false);
+
+    // Pause keeps the row current but shows the static indicator.
+    ctrl.setNowPlayingTrack(track, true, true);
+    QTest::qWait(20);
+    QCOMPARE(view->property("isCurrent").toBool(), true);
+    QCOMPARE(view->property("isCurrentPaused").toBool(), true);
+    QCOMPARE(indicators.first()->property("paused").toBool(), true);
+
+    // Advancing to a different track moves the highlight off this row.
+    QVariantMap other = track;
+    other.insert(QStringLiteral("track_key"), QStringLiteral("rec-2"));
+    other.insert(QStringLiteral("title"), QStringLiteral("Aerodynamic"));
+    ctrl.setNowPlayingTrack(other, true, false);
+    QTest::qWait(20);
+    QCOMPARE(view->property("isCurrent").toBool(), false);
+    QCOMPARE(view->property("isCurrentPaused").toBool(), false);
+    QCOMPARE(indicators.first()->property("visible").toBool(), false);
+
+    // Stop clears the highlight (nowPlayingActive gate) while the track stays retained.
+    ctrl.setNowPlayingTrack(track, false, false);
+    QTest::qWait(20);
+    QCOMPARE(view->property("isCurrent").toBool(), false);
+
+    // Play restores the highlight for the retained track.
+    ctrl.setNowPlayingTrack(track, true, false);
+    QTest::qWait(20);
+    QCOMPARE(view->property("isCurrent").toBool(), true);
+    QCOMPARE(indicators.first()->property("visible").toBool(), true);
 
     verifyNoWarnings(harness.warnings);
 }
@@ -198,6 +268,48 @@ void TestM12Ui::playerBarBufferAndTransfersButton() {
     QCOMPARE(labels.size(), 1);
     QCOMPARE(labels.first()->property("text").toString(), QStringLiteral("Buffering 64% • 2.4 MiB/s"));
 
+    verifyNoWarnings(harness.warnings);
+}
+
+// UI Milestone 18: every wired row surface must still instantiate cleanly with the reactive
+// scope embedded (LibraryView liked + playlist rows, ChannelsView inline rows, PartyView
+// collaborative queue, QueuePanel manual/up-next rows, Album/Artist TrackRow delegates).
+void TestM12Ui::m18WiredSurfacesLoad() {
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    // Publish one active track and populate both queue models before the views load so the
+    // delegate-embedded NowPlayingScope instances are actually materialized.
+    QVariantMap track;
+    track.insert(QStringLiteral("title"), QStringLiteral("One More Time"));
+    track.insert(QStringLiteral("artist_name"), QStringLiteral("Daft Punk"));
+    track.insert(QStringLiteral("track_key"), QStringLiteral("rec-1"));
+    ctrl.setNowPlayingTrack(track, true, false);
+    ctrl.setManualQueue(QVariantList{track});
+    ctrl.setUpNext(QVariantList{track});
+    Harness harness;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+    QVERIFY(host.ready());
+
+    const QStringList surfaces = {
+        QStringLiteral("LibraryView"),
+        QStringLiteral("ChannelsView"),
+        QStringLiteral("PartyView"),
+        QStringLiteral("QueuePanel"),
+        QStringLiteral("AlbumView"),
+        QStringLiteral("ArtistView"),
+    };
+    for (const QString& name : surfaces) {
+        auto component = harness.comp(name);
+        QVERIFY2(component->status() == QQmlComponent::Ready,
+                 qPrintable(QStringLiteral("%1: %2").arg(name, component->errorString())));
+        QScopedPointer<QObject> object(component->create(harness.engine.rootContext()));
+        QVERIFY2(object != nullptr, qPrintable(name));
+        if (auto* item = qobject_cast<QQuickItem*>(object.data())) {
+            host.attach(item);
+        }
+        QTest::qWait(10);
+    }
     verifyNoWarnings(harness.warnings);
 }
 

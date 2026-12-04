@@ -134,11 +134,15 @@ public:
     Q_INVOKABLE QString formatUnixTimestamp(qint64 unixSeconds) const { return QStringLiteral("%1").arg(unixSeconds); }
 
     // Test helpers -----------------------------------------------------------
-    void reply(const QString& requestId, const QString& method, const QVariantMap& data) {
+    // requestId is taken by value on purpose: the QML callCompleted handlers may
+    // synchronously append to m_calls (offline.list/network.state.get), reallocating
+    // the QList that a caller's `call->requestId` reference points into. Copying
+    // before emission keeps the signal argument valid for the whole dispatch.
+    void reply(QString requestId, const QString& method, const QVariantMap& data) {
         emit callCompleted(requestId, method, true, data, QString());
     }
 
-    void fail(const QString& requestId, const QString& method, const QString& error) {
+    void fail(QString requestId, const QString& method, const QString& error) {
         emit callCompleted(requestId, method, false, QVariantMap(), error);
     }
 
@@ -334,6 +338,10 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QVariantList audioDevices MEMBER audioDevices NOTIFY propertyChanged)
     Q_PROPERTY(QUrl currentStreamUrl MEMBER currentStreamUrl NOTIFY propertyChanged)
     Q_PROPERTY(QVariantMap currentTrack MEMBER currentTrack NOTIFY propertyChanged)
+    // UI Milestone 18 reactive highlight contract (mirrors the real AudioController API).
+    Q_PROPERTY(quint64 currentTrackRevision MEMBER currentTrackRevision NOTIFY propertyChanged)
+    Q_PROPERTY(bool nowPlayingActive MEMBER nowPlayingActive NOTIFY propertyChanged)
+    Q_PROPERTY(bool paused MEMBER paused NOTIFY propertyChanged)
     Q_PROPERTY(bool eqEnabled MEMBER eqEnabled NOTIFY propertyChanged)
     Q_PROPERTY(QString eqActivePresetId MEMBER eqActivePresetId NOTIFY propertyChanged)
     Q_PROPERTY(bool externalAvailable MEMBER externalAvailable NOTIFY propertyChanged)
@@ -420,6 +428,22 @@ public:
 
     void setUpNext(const QVariantList& items) {
         m_upNextModel->setItems(items);
+        emit propertyChanged();
+    }
+
+    // UI Milestone 18: one helper that publishes a playback transition atomically. Bumps the
+    // monotonic revision exactly like AudioController::emitCurrentTrackChanged() and emits a
+    // single propertyChanged so every NOTIFY binding re-evaluates once.
+    void setNowPlayingTrack(const QVariantMap& track, bool active, bool pausedState) {
+        currentTrack = track;
+        currentTrackKey = track.value(QStringLiteral("track_key")).toString().trimmed();
+        if (currentTrackKey.isEmpty()) {
+            currentTrackKey = track.value(QStringLiteral("recording_mbid")).toString().trimmed();
+        }
+        hasCurrentTrack = !track.isEmpty();
+        nowPlayingActive = active && !track.isEmpty();
+        paused = pausedState;
+        ++currentTrackRevision;
         emit propertyChanged();
     }
 
@@ -541,6 +565,9 @@ public:
     QVariantList audioDevices;
     QUrl currentStreamUrl;
     QVariantMap currentTrack;
+    quint64 currentTrackRevision = 0;
+    bool nowPlayingActive = false;
+    bool paused = false;
     bool eqEnabled = false;
     QString eqActivePresetId;
     bool externalAvailable = false;

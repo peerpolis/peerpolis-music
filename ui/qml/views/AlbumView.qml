@@ -779,9 +779,6 @@ ScrollView {
                         albumMbid: albumView.albumMbid
                         recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                         trackKey: albumView.canonicalTrackKey(item)
-                        isCurrent: typeof audioController !== "undefined" && audioController
-                            && audioController.isCurrentTrack(trackKey, recordingMbid, artistName, title)
-                        isCurrentPaused: typeof audioController !== "undefined" && audioController && !audioController.playing
                         downloadStatus: albumView.trackDownloadStatus(item)
                         downloadPercent: albumView.trackDownloadPercent(item)
                         downloadText: albumView.trackDownloadText(item)

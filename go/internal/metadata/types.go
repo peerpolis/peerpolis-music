@@ -1,6 +1,9 @@
 package metadata
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 const (
 	AvailabilityLocal        = "local"
@@ -191,7 +194,26 @@ type SearchResults struct {
 	Artists   []ArtistSummary `json:"artists"`
 	Albums    []AlbumMeta     `json:"albums"`
 	Degraded  bool            `json:"degraded,omitempty"`
-	Warnings  []string        `json:"warnings,omitempty"`
+	// DegradedCategories lists the canonical category keys ("artists", "albums",
+	// "tracks") that could not be resolved remotely for this response, so the UI
+	// can surface a per-category partial/offline notice without parsing Warnings.
+	DegradedCategories []string `json:"degraded_categories,omitempty"`
+	Warnings           []string `json:"warnings,omitempty"`
+}
+
+// AddDegradedCategory records a category as partially or fully unavailable,
+// keeping the list deduplicated and in first-failure order.
+func (r *SearchResults) AddDegradedCategory(category string) {
+	category = strings.ToLower(strings.TrimSpace(category))
+	if category == "" {
+		return
+	}
+	for _, existing := range r.DegradedCategories {
+		if existing == category {
+			return
+		}
+	}
+	r.DegradedCategories = append(r.DegradedCategories, category)
 }
 
 // HomeItem is a card item displayed on a HomeView discovery shelf.

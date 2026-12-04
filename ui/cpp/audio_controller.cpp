@@ -28,6 +28,42 @@ QVariantMap sanitizeTrackMap(const QVariantMap& raw) {
     return out;
 }
 
+// UI Milestone 18: canonical comparison form for the keyless identity fallback.
+// NFC normalizes composed/decomposed accents; trim + casefold + simplified make case and
+// whitespace insignificant. Diacritics are deliberately preserved (not stripped) so distinct
+// artists/titles never collapse into the same identity.
+QString normalizedIdentityText(const QString& value) {
+    return value.normalized(QString::NormalizationForm_C).trimmed().toCaseFolded().simplified();
+}
+
+// Single source of truth for track identity (UI Milestone 18, D2). Presence of a canonical
+// key or MusicBrainz recording ID is decisive: when both sides carry one, the comparison stops
+// there and never falls through to artist/title, which prevents cover/tribute/duplicate-title
+// false highlights. Only fully keyless pairs use the normalized (artist, title) fallback.
+bool trackIdentitiesMatch(const QVariantMap& a, const QVariantMap& b) {
+    if (a.isEmpty() || b.isEmpty()) {
+        return false;
+    }
+    const QString keyA = a.value(QStringLiteral("track_key")).toString().trimmed();
+    const QString keyB = b.value(QStringLiteral("track_key")).toString().trimmed();
+    if (!keyA.isEmpty() && !keyB.isEmpty()) {
+        return keyA == keyB;
+    }
+    const QString mbidA = a.value(QStringLiteral("recording_mbid")).toString().trimmed();
+    const QString mbidB = b.value(QStringLiteral("recording_mbid")).toString().trimmed();
+    if (!mbidA.isEmpty() && !mbidB.isEmpty()) {
+        return mbidA.compare(mbidB, Qt::CaseInsensitive) == 0;
+    }
+    const QString artistA = normalizedIdentityText(a.value(QStringLiteral("artist_name")).toString());
+    const QString artistB = normalizedIdentityText(b.value(QStringLiteral("artist_name")).toString());
+    const QString titleA = normalizedIdentityText(a.value(QStringLiteral("title")).toString());
+    const QString titleB = normalizedIdentityText(b.value(QStringLiteral("title")).toString());
+    if (artistA.isEmpty() || artistB.isEmpty() || titleA.isEmpty() || titleB.isEmpty()) {
+        return false;
+    }
+    return artistA == artistB && titleA == titleB;
+}
+
 QString normalizeBackendPref(const QString& pref) {
     const QString norm = pref.trimmed().toLower();
     if (norm == QStringLiteral("mpv") || norm == QStringLiteral("qt")) {
@@ -370,6 +406,7 @@ void AudioController::play() {
     if (!hasCurrentTrack()) {
         return;
     }
+    setNowPlayingActive(true);
     if (m_currentStreamUrl.isEmpty()) {
         activateTrack(m_currentTrack);
         return;
@@ -409,6 +446,9 @@ void AudioController::stop() {
     setResolving(false);
     setOpeningCandidate(false);
     setBuffering(false);
+    // UI Milestone 18 (D3): stop clears the list highlight but retains the loaded track so the
+    // player bar stays useful and Play can restore the highlight.
+    setNowPlayingActive(false);
     if (m_backend) {
         m_backend->stop();
     }
@@ -932,7 +972,8 @@ void AudioController::applyPartyTrack(
             m_partyDriftMs = 0;
             emit partyDriftMsChanged();
         }
-        emit currentTrackChanged();
+        emitCurrentTrackChanged();
+        setNowPlayingActive(false);
         emit currentStreamChanged();
         emit positionMsChanged();
         emit durationMsChanged();
@@ -954,7 +995,7 @@ void AudioController::applyPartyTrack(
         m_currentTrack = cleanTrack;
         m_inspectedTrack = m_currentTrack;
         m_currentStreamUrl.clear();
-        emit currentTrackChanged();
+        emitCurrentTrackChanged();
         emit currentStreamChanged();
         emit positionMsChanged();
         emit durationMsChanged();
@@ -962,8 +1003,10 @@ void AudioController::applyPartyTrack(
         requestLyricsForTrack(m_currentTrack);
     } else if (m_currentTrack != cleanTrack) {
         m_currentTrack = cleanTrack;
-        emit currentTrackChanged();
+        emitCurrentTrackChanged();
     }
+    // A non-empty party track is always an active remote selection.
+    setNowPlayingActive(true);
 
     if (nextUrlStr.isEmpty()) {
         const bool isResolvingStream = cleanTrack.value(QStringLiteral("stream_resolving")).toBool();
@@ -1304,6 +1347,13 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
         applyResolveError(QStringLiteral("Resolved candidate did not contain a playable stream URL."));
         return;
     }
+    // UI Milestone 18: applying a playable stream for the loaded track is an active
+    // playback transition even when it started from a stopped/source-picker state
+    // (stop() clears the highlight but retains the track). Without this the backend
+    // would play while the list row stayed unhighlighted.
+    if (hasCurrentTrack()) {
+        setNowPlayingActive(true);
+    }
 
     setErrorString(QString());
     applyCandidateMetadata(candidate);
@@ -1466,7 +1516,7 @@ void AudioController::selectStreamCandidate(const QVariantMap& candidate, const 
         m_playerDurationMs = 0;
         m_positionMs = 0;
         m_currentTrack = effectiveTrack;
-        emit currentTrackChanged();
+        emitCurrentTrackChanged();
         emit positionMsChanged();
         emit durationMsChanged();
         clearLyrics();
@@ -1602,7 +1652,10 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_externalQueried = false;
     m_sourcesLoading = true;
 
-    emit currentTrackChanged();
+    emitCurrentTrackChanged();
+    // Ordering (UI Milestone 18): the new track is published first, then activity flips, so a
+    // single event-loop turn ends with the new track and nowPlayingActive=true.
+    setNowPlayingActive(!cleanTrack.isEmpty());
     emit currentStreamChanged();
     emit sourcesChanged();
     emit positionMsChanged();
@@ -1847,7 +1900,8 @@ void AudioController::onBackendGaplessTransitioned(const QUrl& newUrl) {
     setErrorString(QString());
 
     syncQueueModels();
-    emit currentTrackChanged();
+    emitCurrentTrackChanged();
+    setNowPlayingActive(true);
     emit positionMsChanged();
     emit durationMsChanged();
 
@@ -2129,18 +2183,9 @@ void AudioController::openCandidateViaCore(const QVariantMap& candidate, const Q
 }
 
 bool AudioController::tracksMatch(const QVariantMap& a, const QVariantMap& b) {
-    if (a.isEmpty() || b.isEmpty()) {
-        return false;
-    }
-    const QString mbidA = a.value(QStringLiteral("recording_mbid")).toString().trimmed();
-    const QString mbidB = b.value(QStringLiteral("recording_mbid")).toString().trimmed();
-    if (!mbidA.isEmpty() && !mbidB.isEmpty()) {
-        return mbidA == mbidB;
-    }
-    return a.value(QStringLiteral("title")).toString().trimmed().compare(
-               b.value(QStringLiteral("title")).toString().trimmed(), Qt::CaseInsensitive) == 0 &&
-           a.value(QStringLiteral("artist_name")).toString().trimmed().compare(
-               b.value(QStringLiteral("artist_name")).toString().trimmed(), Qt::CaseInsensitive) == 0;
+    // UI Milestone 18: route through the same strict identity core as isCurrentTrack() so the
+    // precedence rules used for queue/prefetch/gapless reuse cannot drift from the UI predicate.
+    return trackIdentitiesMatch(a, b);
 }
 
 void AudioController::advanceNext(bool autoAdvance) {
@@ -2215,7 +2260,8 @@ void AudioController::advanceNext(bool autoAdvance) {
         m_positionMs = 0;
         m_currentTrack = sanitizeTrackMap(nextTrack);
         m_inspectedTrack = m_currentTrack;
-        emit currentTrackChanged();
+        emitCurrentTrackChanged();
+        setNowPlayingActive(true);
         emit positionMsChanged();
         emit durationMsChanged();
         clearLyrics();
@@ -2580,8 +2626,8 @@ QString AudioController::currentTrackKey() const {
     if (!mbid.isEmpty()) {
         return mbid;
     }
-    const QString artist = m_currentTrack.value(QStringLiteral("artist_name")).toString().trimmed().toCaseFolded();
-    const QString title = m_currentTrack.value(QStringLiteral("title")).toString().trimmed().toCaseFolded();
+    const QString artist = normalizedIdentityText(m_currentTrack.value(QStringLiteral("artist_name")).toString());
+    const QString title = normalizedIdentityText(m_currentTrack.value(QStringLiteral("title")).toString());
     if (artist.isEmpty() && title.isEmpty()) {
         return QString();
     }
@@ -2590,22 +2636,13 @@ QString AudioController::currentTrackKey() const {
 
 bool AudioController::isCurrentTrack(const QString& trackKey, const QString& recordingMbid,
                                      const QString& artistName, const QString& title) const {
-    if (m_currentTrack.isEmpty()) {
-        return false;
-    }
-    const QString currentKey = m_currentTrack.value(QStringLiteral("track_key")).toString().trimmed();
-    if (!trackKey.trimmed().isEmpty() && !currentKey.isEmpty() && trackKey.trimmed() == currentKey) {
-        return true;
-    }
-    const QString currentMbid = m_currentTrack.value(QStringLiteral("recording_mbid")).toString().trimmed();
-    if (!recordingMbid.trimmed().isEmpty() && !currentMbid.isEmpty() && recordingMbid.trimmed() == currentMbid) {
-        return true;
-    }
-    const QString rowArtist = artistName.trimmed().toCaseFolded();
-    const QString rowTitle = title.trimmed().toCaseFolded();
-    const QString curArtist = m_currentTrack.value(QStringLiteral("artist_name")).toString().trimmed().toCaseFolded();
-    const QString curTitle = m_currentTrack.value(QStringLiteral("title")).toString().trimmed().toCaseFolded();
-    return !rowArtist.isEmpty() && !rowTitle.isEmpty() && rowArtist == curArtist && rowTitle == curTitle;
+    // UI Milestone 18 (D2): presence-decisive strict precedence through the shared identity core.
+    QVariantMap row;
+    row.insert(QStringLiteral("track_key"), trackKey);
+    row.insert(QStringLiteral("recording_mbid"), recordingMbid);
+    row.insert(QStringLiteral("artist_name"), artistName);
+    row.insert(QStringLiteral("title"), title);
+    return trackIdentitiesMatch(m_currentTrack, row);
 }
 
 void AudioController::applyTransferTelemetry(const QVariantMap& snapshot) {
@@ -2657,6 +2694,21 @@ void AudioController::setOpeningCandidate(bool opening) {
     }
     m_openingCandidate = opening;
     emit openingCandidateChanged();
+}
+
+void AudioController::emitCurrentTrackChanged() {
+    // UI Milestone 18: every currentTrackChanged emission also bumps the monotonic revision so
+    // QML bindings that read currentTrackRevision are re-evaluated on playback transitions.
+    ++m_currentTrackRevision;
+    emit currentTrackChanged();
+}
+
+void AudioController::setNowPlayingActive(bool active) {
+    if (m_nowPlayingActive == active) {
+        return;
+    }
+    m_nowPlayingActive = active;
+    emit nowPlayingActiveChanged();
 }
 
 void AudioController::onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error) {
