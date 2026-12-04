@@ -1,5 +1,6 @@
 #include "audio_controller.h"
 #include "core_bridge.h"
+#include "peerpolis_version.h"
 #ifdef PEERPOLIS_HAS_DBUS
 #include "mpris_controller.h"
 #endif
@@ -21,6 +22,7 @@
 #include <atomic>
 #include <clocale>
 #include <cstdio>
+#include <cstring>
 
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
@@ -108,11 +110,19 @@ bool envFlagEnabled(const char* name) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] != nullptr && std::strcmp(argv[i], "--version") == 0) {
+            std::printf("peerpolis-music %s\n", PEERPOLIS_APP_VERSION);
+            return 0;
+        }
+    }
+
     QGuiApplication app(argc, argv);
     // Required by libmpv: QGuiApplication sets LC_ALL="", whereas mpv_create()
     // requires LC_NUMERIC="C" on POSIX systems (e.g. pt_BR.UTF-8).
     std::setlocale(LC_NUMERIC, "C");
     QGuiApplication::setApplicationName(QStringLiteral("PeerPolis Music"));
+    QGuiApplication::setApplicationVersion(QStringLiteral(PEERPOLIS_APP_VERSION));
     QGuiApplication::setOrganizationName(QStringLiteral("PeerPolis"));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.peerpolis.music"));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/org.peerpolis.music.svg")));
@@ -120,6 +130,11 @@ int main(int argc, char* argv[]) {
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("PeerPolis Music cross-platform client"));
     parser.addHelpOption();
+    const QCommandLineOption versionOpt(
+        QStringLiteral("version"),
+        QStringLiteral("Print the client program version and exit.")
+    );
+    parser.addOption(versionOpt);
 
     const QCommandLineOption grpcAddrOpt(
         QStringList{QStringLiteral("grpc-addr"), QStringLiteral("daemon-addr")},

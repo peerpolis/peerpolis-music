@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/version"
 )
 
 const (
@@ -26,10 +28,10 @@ const (
 )
 
 // DefaultUserAgent builds the mandatory descriptive User-Agent header per AGENTS.md §2.7.
-func DefaultUserAgent(version string) string {
-	v := strings.TrimSpace(version)
+func DefaultUserAgent(ver string) string {
+	v := strings.TrimSpace(ver)
 	if v == "" {
-		v = "0.3.0-draft"
+		v = version.Release()
 	}
 	return fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", v)
 }

@@ -103,7 +103,7 @@ func NewTorznabResolver(rec library.TorznabIndexerRecord, httpClient *http.Clien
 		httpClient = &http.Client{Timeout: defaultTorznabTimeout}
 	}
 	if strings.TrimSpace(userAgent) == "" {
-		userAgent = defaultUserAgentBase
+		userAgent = defaultUserAgent()
 	}
 	return &TorznabResolver{
 		record:     rec,

@@ -111,6 +111,7 @@ func NewClient(opts ClientOptions) *Client {
 			GRPCAddr:              initialDisplayAddr,
 			StreamBaseURLOverride: override,
 			UpdatedAtUnixMS:       time.Now().UTC().UnixMilli(),
+			Compatibility:         EvaluateCompatibility(false, "", Capabilities{}),
 		},
 	}
 }
@@ -832,6 +833,7 @@ func (c *Client) setConnectedStatus(conn *grpc.ClientConn, svc pbv1.DaemonServic
 		st.Version = ping.GetVersion()
 		st.UptimeSeconds = ping.GetUptimeSeconds()
 	}
+	st.Compatibility = EvaluateCompatibility(true, st.Version, c.capabilities)
 	c.status = st
 	c.mu.Unlock()
 
@@ -857,6 +859,10 @@ func (c *Client) applyNodeStatus(ns *pbv1.GetNodeStatusResponse) {
 	c.status.ActivePrivateSwarms = ns.GetActivePrivateSwarms()
 	c.status.ActivePublicSwarms = ns.GetActivePublicSwarms()
 	c.status.TrackerGroupMergeGuard = ns.GetTrackerGroupMergeGuard()
+	c.capabilities.DaemonVersion = c.status.Version
+	c.status.Capabilities = c.capabilities
+	c.status.CapabilityMessages = c.capabilities.Messages()
+	c.status.Compatibility = EvaluateCompatibility(c.status.Connected, c.status.Version, c.capabilities)
 	c.status.UpdatedAtUnixMS = time.Now().UTC().UnixMilli()
 	c.mu.Unlock()
 }
@@ -873,6 +879,7 @@ func (c *Client) setDisconnectedStatus(state, addr, lastErr string) {
 		UpdatedAtUnixMS:       time.Now().UTC().UnixMilli(),
 		Capabilities:          c.capabilities,
 		CapabilityMessages:    c.capabilities.Messages(),
+		Compatibility:         EvaluateCompatibility(false, "", c.capabilities),
 	}
 	st := c.status
 	c.mu.Unlock()

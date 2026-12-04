@@ -1,4 +1,4 @@
-.PHONY: proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check clean hooks-install
+.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check clean hooks-install
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -6,6 +6,28 @@ PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
 ANDROID_API ?= 26
 ANDROID_NDK_HOST ?= linux-x86_64
 ANDROID_NDK_CC ?= $(if $(ANDROID_NDK_ROOT),$(ANDROID_NDK_ROOT)/toolchains/llvm/prebuilt/$(ANDROID_NDK_HOST)/bin/aarch64-linux-android$(ANDROID_API)-clang,)
+PEERPOLIS_RELEASE_BUILD ?= 0
+
+version:
+	go run ./go/internal/version/versiongen
+
+version-check:
+	./scripts/version-check.sh
+
+version-check-test:
+	./scripts/version-check-test.sh
+
+version-surfaces: build-ui
+	./scripts/verify-version-surfaces.sh --binary build/ui/peerpolis-music
+
+bump-version:
+	@if [ -z "$(NEW_VERSION)" ]; then \
+		echo "usage: make bump-version NEW_VERSION=X.Y.Z" >&2; \
+		exit 2; \
+	fi
+	./scripts/bump-version.sh "$(NEW_VERSION)"
+
+release-check: version-check version-check-test validate-packaging
 
 proto:
 	mkdir -p pkg/protocol/v1
@@ -36,9 +58,17 @@ core-lib-android:
 		exit 1; \
 	fi
 	mkdir -p build/android/arm64-v8a
-	GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$(ANDROID_NDK_CC)" \
-		go build -buildmode=c-shared -tags embedded_node -ldflags='-s -w -extldflags=-Wl,-soname,libmusiccore.so' \
-		-o build/android/arm64-v8a/libmusiccore.so ./go/capi
+	@if [ "$(PEERPOLIS_RELEASE_BUILD)" = "1" ]; then \
+		APP_VERSION="$$(tr -d '\n' < VERSION)"; \
+		GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$(ANDROID_NDK_CC)" \
+			go build -trimpath -buildvcs=false -buildmode=c-shared -tags embedded_node \
+			-ldflags="-s -w -buildid= -X $(PROTO_MODULE)/go/internal/version.Version=$$APP_VERSION -extldflags=-Wl,-soname,libmusiccore.so" \
+			-o build/android/arm64-v8a/libmusiccore.so ./go/capi; \
+	else \
+		GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$(ANDROID_NDK_CC)" \
+			go build -buildmode=c-shared -tags embedded_node -ldflags='-s -w -extldflags=-Wl,-soname,libmusiccore.so' \
+			-o build/android/arm64-v8a/libmusiccore.so ./go/capi; \
+	fi
 
 build-ui: core-lib
 	cmake -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
@@ -60,9 +90,10 @@ build-android:
 		echo "  See packaging/android/README.md for Android NDK + Qt6 Android setup." >&2; \
 		exit 1; \
 	fi
-	$(MAKE) core-lib-android
+	$(MAKE) core-lib-android PEERPOLIS_RELEASE_BUILD=$(PEERPOLIS_RELEASE_BUILD)
 	"$(QT_ANDROID_DIR)/bin/qt-cmake" -S . -B build/android-ui -G Ninja \
 		-DCMAKE_BUILD_TYPE=Release \
+		-DPEERPOLIS_RELEASE_BUILD=$(if $(filter 1,$(PEERPOLIS_RELEASE_BUILD)),ON,OFF) \
 		-DBUILD_TESTING=OFF \
 		-DQT_ANDROID_ABIS=arm64-v8a \
 		-DANDROID_NDK="$(ANDROID_NDK_ROOT)"
@@ -93,7 +124,7 @@ validate-packaging: build-ui
 	rm -rf build/stage
 	cmake --install build/ui --prefix build/stage
 
-check: proto test-go test-go-embedded core-lib build-ui test-ui validate-packaging
+check: version-check version-check-test proto test-go test-go-embedded core-lib build-ui test-ui validate-packaging
 
 clean:
 	rm -rf build

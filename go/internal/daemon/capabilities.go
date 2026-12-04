@@ -13,7 +13,8 @@ import (
 )
 
 // Feature identifies a peerpolisd capability area that this client probes at runtime.
-// No semantic-version comparison is used: the core reports 0.10.0-dev across M11 and M12.
+// Runtime probes remain authoritative; semantic version comparison is an explanation
+// layer only and treats the pre-M15 0.10.0(-dev) string as a legacy sentinel.
 type Feature string
 
 const (
@@ -50,6 +51,8 @@ func (c Capabilities) Supports(f Feature) bool {
 }
 
 // Messages expands the capability snapshot into the canonical per-feature copy used by QML.
+// When a feature is unsupported and the daemon reported a known non-legacy version below
+// the feature minimum, an upgrade hint is appended; supported probes never emit warnings.
 func (c Capabilities) Messages() map[string]string {
 	out := make(map[string]string, len(AllFeatures))
 	for _, f := range AllFeatures {
@@ -57,7 +60,7 @@ func (c Capabilities) Messages() map[string]string {
 			out[string(f)] = ""
 			continue
 		}
-		out[string(f)] = FeatureDisabledMessage(f)
+		out[string(f)] = FeatureMessageForVersion(f, c.DaemonVersion)
 	}
 	return out
 }
@@ -272,6 +275,7 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 	}
 	c.status.Capabilities = c.capabilities
 	c.status.CapabilityMessages = c.capabilities.Messages()
+	c.status.Compatibility = EvaluateCompatibility(c.status.Connected, version, c.capabilities)
 	c.mu.Unlock()
 }
 
@@ -281,5 +285,6 @@ func (c *Client) resetCapabilities() {
 	c.capabilities = Capabilities{Features: map[Feature]bool{}}
 	c.status.Capabilities = c.capabilities
 	c.status.CapabilityMessages = c.capabilities.Messages()
+	c.status.Compatibility = EvaluateCompatibility(false, "", c.capabilities)
 	c.mu.Unlock()
 }

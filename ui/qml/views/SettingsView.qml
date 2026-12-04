@@ -3685,8 +3685,10 @@ ScrollView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Version: %1  •  Go: %2  •  Status: %3")
+                        text: qsTr("Client: %1  •  Core: %2  •  ABI: %3  •  Go: %4  •  Status: %5")
+                            .arg(Qt.application.version && Qt.application.version.length > 0 ? Qt.application.version : "unknown")
                             .arg(settingsView.hasBridge ? coreBridge.coreVersion : "unknown")
+                            .arg(settingsView.hasBridge && coreBridge.abiVersion > 0 ? coreBridge.abiVersion : "unknown")
                             .arg(settingsView.hasBridge ? coreBridge.goVersion : "unknown")
                             .arg(settingsView.hasBridge ? coreBridge.lastPingStatus : "offline")
                         color: Theme.textSecondary
@@ -3720,6 +3722,13 @@ ScrollView {
                     helpKey: "action.debug_console"
                 }
             }
+        }
+
+        AboutSection {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceLg
         }
     }
 

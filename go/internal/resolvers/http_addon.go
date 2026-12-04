@@ -17,13 +17,17 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/version"
 )
 
 const (
 	defaultHTTPAddonTimeout = 8 * time.Second
 	maxHTTPAddonBodyBytes   = 2 << 20 // 2 MiB
-	defaultUserAgentBase    = "PeerPolisMusic/0.3.0-draft (+https://github.com/peerpolis/peerpolis-music)"
 )
+
+func defaultUserAgent() string {
+	return metadata.DefaultUserAgent(version.Release())
+}
 
 var (
 	reBTIHHex  = regexp.MustCompile(`(?i)urn:btih:([a-f0-9]{40})`)
@@ -101,7 +105,7 @@ func FetchHTTPAddonManifest(ctx context.Context, httpClient *http.Client, userAg
 		httpClient = &http.Client{Timeout: defaultHTTPAddonTimeout}
 	}
 	if strings.TrimSpace(userAgent) == "" {
-		userAgent = defaultUserAgentBase
+		userAgent = defaultUserAgent()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
@@ -187,7 +191,7 @@ func NewHTTPAddonResolver(rec library.HTTPAddonRecord, httpClient *http.Client, 
 		httpClient = &http.Client{Timeout: defaultHTTPAddonTimeout}
 	}
 	if strings.TrimSpace(userAgent) == "" {
-		userAgent = defaultUserAgentBase
+		userAgent = defaultUserAgent()
 	}
 	return &HTTPAddonResolver{
 		record:     rec,

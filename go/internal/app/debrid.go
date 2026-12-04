@@ -12,7 +12,9 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+	"github.com/peerpolis/peerpolis-music/go/internal/version"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -460,7 +462,7 @@ func (r *Router) handleDebridTest(ctx context.Context, store *config.SettingsSto
 	p, err := resolvers.NewDebridProvider(resolvers.DebridProviderConfig{
 		ID: providerCfg.ID, Kind: providerCfg.Kind, Name: providerCfg.Name,
 		BaseURL: providerCfg.BaseURL, Token: providerCfg.Token,
-		Priority: providerCfg.PriorityOrder, UserAgent: fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion),
+		Priority: providerCfg.PriorityOrder, UserAgent: metadata.DefaultUserAgent(version.Release()),
 		Metrics: r.debridMetrics,
 	})
 	if err != nil || p == nil {
@@ -570,7 +572,7 @@ func (r *Router) refreshDebridAfterSettingsChange(ctx context.Context, store *co
 		return
 	}
 	settings := store.Get()
-	reg, err := buildDebridRegistry(settings, fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion), r.debridMetrics)
+	reg, err := buildDebridRegistry(settings, metadata.DefaultUserAgent(version.Release()), r.debridMetrics)
 	if err != nil {
 		r.logger.Warn("debrid registry rebuild failed", "error", err)
 		reg = &resolvers.DebridProviderRegistry{}

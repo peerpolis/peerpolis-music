@@ -1,6 +1,16 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(peerpolis-music VERSION 0.3.0 LANGUAGES CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+    message(FATAL_ERROR "VERSION file not found at ${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+endif()
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _PEERPOLIS_VERSION_RAW)
+string(STRIP "${_PEERPOLIS_VERSION_RAW}" PEERPOLIS_VERSION)
+if(NOT PEERPOLIS_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
+    message(FATAL_ERROR "VERSION must be bare MAJOR.MINOR.PATCH (got '${PEERPOLIS_VERSION}')")
+endif()
+
+project(peerpolis-music VERSION ${PEERPOLIS_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +20,19 @@ include(GNUInstallDirs)
 
 option(BUILD_TESTING "Build Qt/C++ and QML offscreen tests" ON)
 option(PEERPOLIS_ENABLE_MPV "Enable optional libmpv audiophile backend when available" ON)
+option(PEERPOLIS_RELEASE_BUILD "Build release version without the +dev suffix" OFF)
+
+if(PEERPOLIS_RELEASE_BUILD)
+    set(PEERPOLIS_APP_VERSION "${PEERPOLIS_VERSION}")
+else()
+    set(PEERPOLIS_APP_VERSION "${PEERPOLIS_VERSION}+dev")
+endif()
+
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/cpp/peerpolis_version.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/peerpolis_version.h"
+    @ONLY
+)
 
 find_package(Qt6 REQUIRED COMPONENTS
     Core
@@ -174,6 +197,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/ToastService.qml
         ui/qml/components/ToastHost.qml
         ui/qml/components/CapabilityNotice.qml
+        ui/qml/components/AboutSection.qml
         ui/qml/components/GlobalShareStateChip.qml
         ui/qml/components/StoragePathCard.qml
         ui/qml/components/PartyBanner.qml
@@ -204,6 +228,7 @@ qt_add_qml_module(peerpolis_music_ui
 
 target_include_directories(peerpolis_music_ui PUBLIC
     "${CMAKE_SOURCE_DIR}/ui/cpp"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
 
 target_compile_options(peerpolis_music_ui PRIVATE

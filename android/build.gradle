@@ -15,6 +15,21 @@ repositories {
 
 apply plugin: qtGradlePluginType
 
+def versionProps = new Properties()
+def versionPropsFile = file('version.properties')
+if (!versionPropsFile.exists()) {
+    throw new GradleException("Missing ${versionPropsFile}; run 'make version' to generate android/version.properties")
+}
+versionPropsFile.withInputStream { stream ->
+    versionProps.load(stream)
+}
+def appVersionName = versionProps.getProperty('versionName')?.trim()
+def appVersionCodeRaw = versionProps.getProperty('versionCode')?.trim()
+if (!appVersionName || !appVersionCodeRaw || !appVersionCodeRaw.isInteger() || appVersionCodeRaw.toInteger() <= 0) {
+    throw new GradleException("Invalid versionName/versionCode in ${versionPropsFile}; run 'make version'")
+}
+def appVersionCode = appVersionCodeRaw.toInteger()
+
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
 }
@@ -28,8 +43,8 @@ android {
         applicationId 'org.peerpolis.music'
         minSdkVersion qtMinSdkVersion.toInteger()
         targetSdkVersion qtTargetSdkVersion.toInteger()
-        versionCode 1
-        versionName '0.3.0'
+        versionCode appVersionCode
+        versionName appVersionName
         ndk {
             abiFilters 'arm64-v8a'
         }

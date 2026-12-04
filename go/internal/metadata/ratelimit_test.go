@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/version"
 )
 
 func TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent(t *testing.T) {
@@ -162,5 +164,23 @@ func TestRateLimitedHTTPClientImmediateContextCancellation(t *testing.T) {
 	}
 	if elapsed > 400*time.Millisecond {
 		t.Fatalf("cancelled request waited too long: %v", elapsed)
+	}
+}
+
+func TestDefaultUserAgentUsesBareRelease(t *testing.T) {
+	t.Parallel()
+
+	got := DefaultUserAgent("")
+	want := "PeerPolisMusic/" + version.Release() + " (+https://github.com/peerpolis/peerpolis-music)"
+	if got != want {
+		t.Fatalf("DefaultUserAgent(\"\") = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "+dev") || strings.Contains(got, "-dev") {
+		t.Fatalf("DefaultUserAgent(\"\") must be bare, got %q", got)
+	}
+
+	explicit := DefaultUserAgent("1.2.3")
+	if explicit != "PeerPolisMusic/1.2.3 (+https://github.com/peerpolis/peerpolis-music)" {
+		t.Fatalf("DefaultUserAgent(\"1.2.3\") = %q", explicit)
 	}
 }

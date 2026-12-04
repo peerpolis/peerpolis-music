@@ -311,3 +311,33 @@ set_target_properties(test_m18_ui PROPERTIES
 )
 
 add_test(NAME m18_ui COMMAND test_m18_ui)
+
+qt_add_executable(test_m17_ui
+    test_m17_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m17_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m17_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m17_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m17_ui COMMAND test_m17_ui)
+
+add_test(
+    NAME cli_version
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPEERPOLIS_BIN=$<TARGET_FILE:peerpolis-music>"
+        "-DEXPECTED_VERSION=${PEERPOLIS_APP_VERSION}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_version.cmake"
+)

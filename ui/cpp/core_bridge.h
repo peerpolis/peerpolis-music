@@ -14,6 +14,7 @@ class CoreBridge : public QObject {
 
     Q_PROPERTY(bool coreConnected READ coreConnected NOTIFY coreConnectedChanged)
     Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY coreVersionChanged)
+    Q_PROPERTY(int abiVersion READ abiVersion NOTIFY abiVersionChanged)
     Q_PROPERTY(QString goVersion READ goVersion NOTIFY goVersionChanged)
     Q_PROPERTY(QString lastPingStatus READ lastPingStatus NOTIFY lastPingStatusChanged)
     Q_PROPERTY(QString lastEventSummary READ lastEventSummary NOTIFY lastEventSummaryChanged)
@@ -31,11 +32,12 @@ class CoreBridge : public QObject {
     Q_PROPERTY(int daemonGroupCount READ daemonGroupCount NOTIFY daemonStatusChanged)
     Q_PROPERTY(int daemonActiveSwarms READ daemonActiveSwarms NOTIFY daemonStatusChanged)
 
-    // UI Milestone 11: runtime capability probe snapshot (never a version-string check).
+    // Runtime capability probe snapshot; version is a hint and probes are authoritative.
     // Shape: { external_streams: {supported, message}, transfers: {...}, debrid: {...},
     //          global_shares: {...}, storage_config: {...}, probed: bool, daemon_version: string }.
     Q_PROPERTY(QVariantMap daemonCapabilities READ daemonCapabilities NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap daemonCapabilityMessages READ daemonCapabilityMessages NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QVariantMap daemonCompatibility READ daemonCompatibility NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap transferTelemetry READ transferTelemetry NOTIFY transferTelemetryChanged)
     Q_PROPERTY(QVariantMap offlineScopes READ offlineScopes NOTIFY offlineScopesChanged)
 
@@ -56,6 +58,7 @@ public:
 
     bool coreConnected() const { return m_coreConnected; }
     QString coreVersion() const { return m_coreVersion; }
+    int abiVersion() const { return m_abiVersion; }
     QString goVersion() const { return m_goVersion; }
     QString lastPingStatus() const { return m_lastPingStatus; }
     QString lastEventSummary() const { return m_lastEventSummary; }
@@ -74,6 +77,7 @@ public:
     int daemonActiveSwarms() const { return m_daemonActiveSwarms; }
     QVariantMap daemonCapabilities() const { return m_daemonCapabilities; }
     QVariantMap daemonCapabilityMessages() const { return m_daemonCapabilityMessages; }
+    QVariantMap daemonCompatibility() const { return m_daemonCompatibility; }
     QVariantMap transferTelemetry() const { return m_transferTelemetry; }
     QVariantMap offlineScopes() const { return m_offlineScopes; }
 
@@ -113,6 +117,7 @@ signals:
 
     void coreConnectedChanged();
     void coreVersionChanged();
+    void abiVersionChanged();
     void goVersionChanged();
     void lastPingStatusChanged();
     void lastEventSummaryChanged();
@@ -130,6 +135,7 @@ private:
 
     void setCoreConnected(bool connected);
     void setCoreVersion(const QString& version);
+    void setAbiVersion(int abiVersion);
     void setGoVersion(const QString& goVersion);
     void setLastPingStatus(const QString& status);
     void setLastEventSummary(const QString& summary);
@@ -147,6 +153,7 @@ private:
 
     bool m_coreConnected{false};
     QString m_coreVersion{QStringLiteral("unknown")};
+    int m_abiVersion{0};
     QString m_goVersion{QStringLiteral("unknown")};
     QString m_lastPingStatus{QStringLiteral("Waiting for Go core...")};
     QString m_lastEventSummary{QStringLiteral("No push events received yet")};
@@ -165,6 +172,7 @@ private:
     int m_daemonActiveSwarms{0};
     QVariantMap m_daemonCapabilities;
     QVariantMap m_daemonCapabilityMessages;
+    QVariantMap m_daemonCompatibility;
     QVariantMap m_transferTelemetry;
     QVariantMap m_offlineScopes;
 };

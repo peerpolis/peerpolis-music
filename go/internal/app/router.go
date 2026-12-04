@@ -23,12 +23,12 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+	"github.com/peerpolis/peerpolis-music/go/internal/version"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 const (
 	AppName    = "PeerPolis Music"
-	AppVersion = "0.3.0-draft"
 	ABIVersion = 1
 )
 
@@ -623,7 +623,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		},
 	})
 	addonHTTPClient := &http.Client{Timeout: 20 * time.Second}
-	addonUserAgent := fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)
+	addonUserAgent := metadata.DefaultUserAgent(version.Release())
 	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
 	streamResolver.SetLogger(r.logger)
 	streamResolver.SetTrackerProvider(trackerRuntime)
@@ -669,11 +669,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	)
 	localFallback := metadata.NewPeerPolisLocalFallback(daemonClient)
 
-	httpClient := metadata.NewRateLimitedHTTPClient(AppVersion, nil)
+	httpClient := metadata.NewRateLimitedHTTPClient(version.Release(), nil)
 	artworkCache := metadata.NewArtworkCache(paths.ArtworkDir, httpClient)
 	initialOffline := r.cfg.OfflineMode || curSettings.Network.OfflineModeForced
 	aggregator := metadata.NewAggregator(metadata.AggregatorOptions{
-		Version:               AppVersion,
+		Version:               version.Release(),
 		Endpoints:             r.cfg.Endpoints,
 		Settings:              curSettings.Metadata,
 		Cache:                 metaCache,
@@ -912,7 +912,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	res := StartResult{
 		App:               AppName,
-		Version:           AppVersion,
+		Version:           version.Version,
 		GoVersion:         runtime.Version(),
 		ABIVersion:        ABIVersion,
 		StartedAtUnixMS:   r.startedAt.UnixMilli(),
@@ -1567,7 +1567,7 @@ func (r *Router) handlePing(_ context.Context, reqJSON []byte, startedAt time.Ti
 	res := PingResult{
 		Pong:            true,
 		Message:         req.Message,
-		Version:         AppVersion,
+		Version:         version.Version,
 		TimestampUnixMS: now.UnixMilli(),
 		UptimeMS:        max(int64(0), now.Sub(startedAt).Milliseconds()),
 	}
@@ -1588,7 +1588,7 @@ func (r *Router) handleVersion(_ context.Context, reqJSON []byte) []byte {
 
 	return EncodeOK(VersionResult{
 		App:        AppName,
-		Version:    AppVersion,
+		Version:    version.Version,
 		GoVersion:  runtime.Version(),
 		ABIVersion: ABIVersion,
 	})
@@ -1969,7 +1969,7 @@ func (r *Router) handleSettingsUpdate(
 			updated.Playback.PreferPeerPolisGroups,
 			updated.Playback.ExternalFallbackMode,
 		)
-		if reg, regErr := buildDebridRegistry(updated, fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion), r.debridMetrics); regErr == nil {
+		if reg, regErr := buildDebridRegistry(updated, metadata.DefaultUserAgent(version.Release()), r.debridMetrics); regErr == nil {
 			resolver.SetDebridRegistry(reg)
 			if r.debridCloud != nil {
 				r.debridCloud.SetRegistry(reg)
@@ -2342,7 +2342,7 @@ func (r *Router) handleAddonsHTTPInstall(ctx context.Context, store *library.Add
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
 		return EncodeError(fmt.Errorf("invalid addons.http.install request: %w", err))
 	}
-	ua := fmt.Sprintf("PeerPolisMusic/%s (+https://github.com/peerpolis/peerpolis-music)", AppVersion)
+	ua := metadata.DefaultUserAgent(version.Release())
 	manifest, err := resolvers.FetchHTTPAddonManifest(ctx, httpClient, ua, req.ManifestURL)
 	if err != nil {
 		return EncodeError(fmt.Errorf("addons.http.install: %w", err))

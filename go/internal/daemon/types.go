@@ -51,11 +51,12 @@ type DaemonStatus struct {
 	// TrackerGroupMergeGuard reports that the connected peerpolisd applies
 	// request-supplied trackers only when it creates a new external swarm, so a
 	// managed-tracker request cannot merge into an existing group-owned torrent.
-	TrackerGroupMergeGuard bool              `json:"tracker_group_merge_guard"`
-	LastError              string            `json:"last_error,omitempty"`
-	UpdatedAtUnixMS        int64             `json:"updated_at_unix_ms"`
-	Capabilities           Capabilities      `json:"capabilities"`
-	CapabilityMessages     map[string]string `json:"capability_messages,omitempty"`
+	TrackerGroupMergeGuard bool                `json:"tracker_group_merge_guard"`
+	LastError              string              `json:"last_error,omitempty"`
+	UpdatedAtUnixMS        int64               `json:"updated_at_unix_ms"`
+	Capabilities           Capabilities        `json:"capabilities"`
+	CapabilityMessages     map[string]string   `json:"capability_messages,omitempty"`
+	Compatibility          DaemonCompatibility `json:"compatibility"`
 }
 
 // GroupEventSummary is the JSON projection of a WatchEvent group_event.

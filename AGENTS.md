@@ -32,8 +32,14 @@ This document governs AI coding agents (including Antigravity) developing **Peer
    * Never describe group pool storage as a private/blind encrypted vault; donated pool space hosts group-readable shared content for collective seeding.
    * Always enforce `GroupContract.allow_public_swarm_bridge` in sharing/publishing dialogs (`GROUP_TIER_SELF` is permanently `ISOLATED`).
 7. **External API Etiquette:**
-   * Always send `User-Agent: PeerPolisMusic/<version> (+https://github.com/peerpolis/peerpolis-music)` to MusicBrainz, Cover Art Archive, ListenBrainz, and LRCLIB.
+   * Always send `User-Agent: PeerPolisMusic/<version> (+https://github.com/peerpolis/peerpolis-music)` to MusicBrainz, Cover Art Archive, ListenBrainz, and LRCLIB using the bare release version (`version.Release()` — never `+dev` or `-dev`).
    * Strictly enforce the **1 req/sec** rate limit on `musicbrainz.org` in `go/internal/metadata/ratelimit.go` and cache responses aggressively in local SQLite.
+8. **Single-Source Versioning & Release Hygiene:**
+   * `VERSION` at the repository root is the sole source of truth for the client program version (bare `MAJOR.MINOR.PATCH`, LF-terminated). Never duplicate program version literals in Go, CMake, Gradle, or packaging scripts.
+   * Never hand-edit generated files `go/internal/version/version_gen.go` or `android/version.properties`; regenerate them via `make version` (or bump via `make bump-version NEW_VERSION=X.Y.Z`, then update `CHANGELOG.md` and `packaging/linux/org.peerpolis.music.metainfo.xml`).
+   * Keep `ABIVersion = 1` in `go/internal/app/router.go` independent of the program version.
+   * Development builds report `<version>+dev` (`core.version`, `core.ping`, `StartResult`, `peerpolis-music --version`, and Settings → About); release packaging injects the bare version.
+   * Never create, move, delete, or push Git tags; see `RELEASING.md`.
 
 ---
 
@@ -59,6 +65,10 @@ This document governs AI coding agents (including Antigravity) developing **Peer
 Maintain these exact `Makefile` targets (scaffolded in UI Milestone 0) and run the full check before concluding any milestone:
 
 ```bash
+# 0. Verify single-source version surfaces and offline drift tests
+make version-check
+make version-check-test
+
 # 1. Regenerate Go Protobuf & gRPC stubs (required after proto sync)
 make proto
 
@@ -79,8 +89,10 @@ make core-lib
 cmake -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 cmake --build build/ui
 
-# 5. Run Qt/C++ & QML offscreen test suite (100% headless & offline)
+# 5. Run Qt/C++ & QML offscreen test suite (100% headless & offline) + runtime --version check
 QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --output-on-failure
+make version-surfaces
+make release-check
 ```
 
 * **Hermetic Tests Only:** Automated `go test` and `ctest` suites must **never** hit live external APIs (MusicBrainz, LRCLIB, Torznab, or public trackers). Always test metadata providers, rate limiters, Stremio addons, Torznab XML parsers, and subprocess plugins against local fixtures and `httptest.NewServer` in Go.

@@ -43,7 +43,7 @@ func resolveDownloadURL(ctx context.Context, baseClient *http.Client, userAgent,
 		return resolvedDownload{}, fmt.Errorf("invalid download URL: %w", err)
 	}
 	if strings.TrimSpace(userAgent) == "" {
-		userAgent = defaultUserAgentBase
+		userAgent = defaultUserAgent()
 	}
 
 	dlCtx, cancel := context.WithTimeout(ctx, defaultDownloadResolveTimeout)

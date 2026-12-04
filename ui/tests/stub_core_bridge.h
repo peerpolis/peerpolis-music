@@ -27,9 +27,11 @@ class StubCoreBridge : public QObject {
     Q_PROPERTY(bool daemonConnected READ daemonConnected NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap daemonCapabilities READ daemonCapabilities NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap daemonCapabilityMessages READ daemonCapabilityMessages NOTIFY daemonStatusChanged)
+    Q_PROPERTY(QVariantMap daemonCompatibility READ daemonCompatibility NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap transferTelemetry MEMBER transferTelemetry NOTIFY transferTelemetryChanged)
     Q_PROPERTY(QVariantMap offlineScopes MEMBER offlineScopes NOTIFY offlineScopesChanged)
     Q_PROPERTY(QString coreVersion MEMBER coreVersion NOTIFY coreVersionChanged)
+    Q_PROPERTY(int abiVersion MEMBER abiVersion NOTIFY abiVersionChanged)
     Q_PROPERTY(QString goVersion MEMBER goVersion NOTIFY goVersionChanged)
     Q_PROPERTY(QString lastPingStatus MEMBER lastPingStatus NOTIFY lastPingStatusChanged)
     Q_PROPERTY(QString daemonVersion MEMBER daemonVersion NOTIFY daemonStatusChanged)
@@ -54,12 +56,24 @@ public:
     explicit StubCoreBridge(QObject* parent = nullptr)
         : QObject(parent) {
         resetCapabilities(false);
+        m_compatibility.insert(QStringLiteral("state"), QStringLiteral("legacy"));
+        m_compatibility.insert(QStringLiteral("daemon_version"), daemonVersion);
+        m_compatibility.insert(QStringLiteral("parsed_version"), QStringLiteral("0.10.0"));
+        m_compatibility.insert(QStringLiteral("legacy"), true);
+        m_compatibility.insert(QStringLiteral("missing_features"), QVariantList());
+        m_compatibility.insert(QStringLiteral("message"), QStringLiteral("Legacy peerpolisd build (reports 0.10.0-dev); features are probed individually."));
     }
 
     bool coreConnected() const { return m_coreConnected; }
     bool daemonConnected() const { return m_daemonConnected; }
     QVariantMap daemonCapabilities() const { return m_capabilities; }
     QVariantMap daemonCapabilityMessages() const { return m_capabilityMessages; }
+    QVariantMap daemonCompatibility() const { return m_compatibility; }
+
+    void setDaemonCompatibility(const QVariantMap& compat) {
+        m_compatibility = compat;
+        emit daemonStatusChanged();
+    }
 
     const QList<Call>& calls() const { return m_calls; }
 
@@ -204,12 +218,14 @@ signals:
     void coreConnectedChanged();
     void daemonStatusChanged();
     void coreVersionChanged();
+    void abiVersionChanged();
     void goVersionChanged();
     void lastPingStatusChanged();
     void debugStatusChanged();
 
 public:
     QString coreVersion = QStringLiteral("stub");
+    int abiVersion = 1;
     QString goVersion = QStringLiteral("stub-go");
     QString lastPingStatus;
     QString daemonVersion = QStringLiteral("0.10.0-dev");
@@ -242,6 +258,7 @@ private:
     bool m_daemonConnected = true;
     QVariantMap m_capabilities;
     QVariantMap m_capabilityMessages;
+    QVariantMap m_compatibility;
     QList<Call> m_calls;
     int m_nextRequestId = 0;
 };

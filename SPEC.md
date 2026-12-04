@@ -1,6 +1,6 @@
 # PeerPolis Music Technical Specification (`SPEC.md`)
 
-**Version:** 0.3.0-draft  
+**Version:** 0.3.0-draft *(document revision only; the client program version lives in `VERSION`)*  
 **Status:** Architecture & Product Baseline  
 **Target Stack:** Go 1.23+ (Application Core compiled as `c-shared` library), Pure-Go gRPC + SQLite (`modernc.org/sqlite`), Thin C++20 Bridge (~10% LOC), Qt 6 (QML / Qt Quick Controls 2 / Qt Multimedia FFmpeg), CMake + Ninja  
 **Core Protocol Contract:** `proto/peerpolis/v1/api.proto` & `core.proto` (mirrored from sibling repo `peerpolis`)

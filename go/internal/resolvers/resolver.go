@@ -111,7 +111,7 @@ func NewStoreProviderLoader(store *library.AddonsStore, httpClient *http.Client,
 		httpClient = &http.Client{Timeout: defaultProviderTimeout}
 	}
 	if strings.TrimSpace(userAgent) == "" {
-		userAgent = defaultUserAgentBase
+		userAgent = defaultUserAgent()
 	}
 	return &StoreProviderLoader{
 		store:      store,
@@ -200,7 +200,7 @@ func NewStreamResolver(daemonClient DaemonClient, defaultQuality string) *Stream
 		daemon:                daemonClient,
 		matcher:               NewTrackMatcher(),
 		logger:                slog.Default(),
-		userAgent:             defaultUserAgentBase,
+		userAgent:             defaultUserAgent(),
 		defaultQuality:        normalizeQuality(defaultQuality),
 		preferPeerPolisGroups: true,
 		externalFallbackMode:  FallbackAuto,

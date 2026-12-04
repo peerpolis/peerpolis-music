@@ -1,0 +1,239 @@
+package daemon
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	CompatStateDisconnected = "disconnected"
+	CompatStateUnknown      = "unknown"
+	CompatStateLegacy       = "legacy"
+	CompatStateOK           = "ok"
+	CompatStateLimited      = "limited"
+)
+
+// SemVer is a parsed daemon semantic version. Precedence comparisons use only
+// Major, Minor, and Patch; Prerelease and Build are kept as descriptive markers.
+type SemVer struct {
+	Major      int
+	Minor      int
+	Patch      int
+	Prerelease string
+	Build      string
+}
+
+// String returns the bare MAJOR.MINOR.PATCH core string.
+func (v SemVer) String() string {
+	return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
+}
+
+// DaemonCompatibility is the JSON-serializable compatibility projection exposed
+// inside daemon.status. Runtime capability probes remain authoritative; version
+// comparison serves only as an explanation layer and never hard-fails calls.
+type DaemonCompatibility struct {
+	State           string   `json:"state"`
+	DaemonVersion   string   `json:"daemon_version,omitempty"`
+	ParsedVersion   string   `json:"parsed_version,omitempty"`
+	Legacy          bool     `json:"legacy"`
+	MissingFeatures []string `json:"missing_features,omitempty"`
+	Message         string   `json:"message"`
+}
+
+var (
+	semverCoreRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+	// Documented peerpolisd minimum versions by feature area (UI M17 §9.1).
+	// External streams are pre-versioning (probe-only).
+	minVersionDebrid        = SemVer{Major: 0, Minor: 11, Patch: 0}
+	minVersionTransfers     = SemVer{Major: 0, Minor: 11, Patch: 0}
+	minVersionGlobalShares  = SemVer{Major: 0, Minor: 12, Patch: 0}
+	minVersionStorageConfig = SemVer{Major: 0, Minor: 12, Patch: 0}
+
+	// Non-probed protocol milestones documented for reference:
+	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
+	//   CloseTransfer (detected at call time via ErrCloseTransferUnsupported): 0.14.0
+)
+
+// ParseDaemonVersion leniently extracts MAJOR.MINOR.PATCH from a peerpolisd
+// version string, tolerating an optional leading v/V, trailing tokens,
+// -prerelease, and +build suffixes.
+func ParseDaemonVersion(raw string) (SemVer, bool) {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return SemVer{}, false
+	}
+	token := fields[0]
+	if strings.HasPrefix(token, "v") || strings.HasPrefix(token, "V") {
+		token = token[1:]
+	}
+
+	var build string
+	if idx := strings.IndexByte(token, '+'); idx >= 0 {
+		build = token[idx+1:]
+		token = token[:idx]
+	}
+
+	var prerelease string
+	if idx := strings.IndexByte(token, '-'); idx >= 0 {
+		prerelease = token[idx+1:]
+		token = token[:idx]
+	}
+
+	m := semverCoreRE.FindStringSubmatch(token)
+	if m == nil {
+		return SemVer{}, false
+	}
+	major, err := strconv.Atoi(m[1])
+	if err != nil {
+		return SemVer{}, false
+	}
+	minor, err := strconv.Atoi(m[2])
+	if err != nil {
+		return SemVer{}, false
+	}
+	patch, err := strconv.Atoi(m[3])
+	if err != nil {
+		return SemVer{}, false
+	}
+	return SemVer{
+		Major:      major,
+		Minor:      minor,
+		Patch:      patch,
+		Prerelease: prerelease,
+		Build:      build,
+	}, true
+}
+
+// CompareCore compares only MAJOR.MINOR.PATCH, ignoring prerelease and build
+// metadata (so +dev/-dev channel markers do not invert ordering).
+func CompareCore(a, b SemVer) int {
+	if a.Major != b.Major {
+		if a.Major < b.Major {
+			return -1
+		}
+		return 1
+	}
+	if a.Minor != b.Minor {
+		if a.Minor < b.Minor {
+			return -1
+		}
+		return 1
+	}
+	if a.Patch != b.Patch {
+		if a.Patch < b.Patch {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// IsLegacyVersion reports whether v matches the pre-M15 peerpolisd sentinel
+// (0.10.0, with or without -dev/+dev). All pre-M15 core milestones reported
+// 0.10.0-dev regardless of feature set, so it must never be used to claim a
+// daemon is too old.
+func IsLegacyVersion(v SemVer) bool {
+	return v.Major == 0 && v.Minor == 10 && v.Patch == 0
+}
+
+// FeatureMinimumVersion returns the documented minimum peerpolisd version for
+// a probed feature, or false when the feature is probe-only.
+func FeatureMinimumVersion(f Feature) (SemVer, bool) {
+	switch f {
+	case FeatureDebrid:
+		return minVersionDebrid, true
+	case FeatureTransfers:
+		return minVersionTransfers, true
+	case FeatureGlobalShares:
+		return minVersionGlobalShares, true
+	case FeatureStorageConfig:
+		return minVersionStorageConfig, true
+	default:
+		return SemVer{}, false
+	}
+}
+
+// FeatureMessageForVersion builds the disabled-state copy for an unavailable
+// feature, appending a version upgrade hint only when the daemon reported a
+// known, non-legacy SemVer strictly below the feature's minimum version.
+func FeatureMessageForVersion(f Feature, daemonVersion string) string {
+	base := FeatureDisabledMessage(f)
+	minVer, hasMin := FeatureMinimumVersion(f)
+	if !hasMin {
+		return base
+	}
+	parsed, ok := ParseDaemonVersion(daemonVersion)
+	if !ok || IsLegacyVersion(parsed) {
+		return base
+	}
+	if CompareCore(parsed, minVer) < 0 {
+		return fmt.Sprintf("%s (Connected peerpolisd reports %s; this feature requires peerpolisd %s or newer.)",
+			base, strings.TrimSpace(daemonVersion), minVer.String())
+	}
+	return base
+}
+
+// EvaluateCompatibility computes the single-line compatibility summary for
+// daemon.status and Settings -> About. Probes remain authoritative.
+func EvaluateCompatibility(connected bool, daemonVersion string, caps Capabilities) DaemonCompatibility {
+	if !connected {
+		return DaemonCompatibility{
+			State:   CompatStateDisconnected,
+			Message: "Daemon disconnected.",
+		}
+	}
+
+	trimmed := strings.TrimSpace(daemonVersion)
+	var missing []string
+	if caps.Probed {
+		for _, f := range AllFeatures {
+			if !caps.Supports(f) {
+				missing = append(missing, string(f))
+			}
+		}
+	}
+
+	parsed, ok := ParseDaemonVersion(trimmed)
+	if !ok {
+		return DaemonCompatibility{
+			State:           CompatStateUnknown,
+			DaemonVersion:   trimmed,
+			Legacy:          false,
+			MissingFeatures: missing,
+			Message:         "peerpolisd did not report a parseable version; features are probed individually.",
+		}
+	}
+
+	if IsLegacyVersion(parsed) {
+		return DaemonCompatibility{
+			State:           CompatStateLegacy,
+			DaemonVersion:   trimmed,
+			ParsedVersion:   parsed.String(),
+			Legacy:          true,
+			MissingFeatures: missing,
+			Message:         fmt.Sprintf("Legacy peerpolisd build (reports %s); features are probed individually.", trimmed),
+		}
+	}
+
+	if len(missing) > 0 {
+		return DaemonCompatibility{
+			State:           CompatStateLimited,
+			DaemonVersion:   trimmed,
+			ParsedVersion:   parsed.String(),
+			Legacy:          false,
+			MissingFeatures: missing,
+			Message:         fmt.Sprintf("Limited: %d feature(s) unavailable on peerpolisd %s.", len(missing), trimmed),
+		}
+	}
+
+	return DaemonCompatibility{
+		State:         CompatStateOK,
+		DaemonVersion: trimmed,
+		ParsedVersion: parsed.String(),
+		Legacy:        false,
+		Message:       fmt.Sprintf("Compatible with peerpolisd %s.", trimmed),
+	}
+}

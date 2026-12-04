@@ -85,13 +85,25 @@ models list data, and drives audio playback.
   folders with per-group overrides, and synchronized group Listening Parties.
 - **Trackers:** a managed tracker list learned from observed torrents and magnets,
   applied only to external public streams.
+- **Keyboard-first navigation:** predictable focus rings, deterministic `Escape`
+  hierarchy, `Enter` activation, context-sensitive shortcuts, and a grouped shortcuts
+  reference dialog.
+- **Reactive playback & search:** live now-playing row indicators across all tracklist
+  transitions and responsive wrapping category grids for Artists and Albums in Search.
+- **Debrid cloud caching & diagnostics:** server-side album torrent caching with slot
+  governance, plus redacted provider health, cache hit-rate, and reciprocal-seeding
+  telemetry in the Diagnostics view.
 - **Diagnostics:** connection state, transfer telemetry, buffering feedback, debug mode
-  with log redaction, and an in-app diagnostics view.
+  with log redaction, an in-app diagnostics view, and **Settings → About** with
+  Client/Core/ABI/Go versions and daemon compatibility summary.
+- **Versioning & release hygiene:** single-source `VERSION` file driving Go, CMake,
+  Android, AppImage, and Flatpak metadata, headless `peerpolis-music --version`, and
+  offline drift verification (`make version-check`, `make release-check`).
 
 ### Planned
 
-- A fully keyboard-driven experience (UI M16).
-- Per-milestone versioning and release automation (UI M17).
+- Album source selection, end-to-end download cancellation, and a unified Downloads
+  Manager (UI M20).
 - Mature Android integration (MediaSession, Android Auto, doze/battery tuning).
 
 ---
@@ -242,9 +254,13 @@ settings and is never rewritten by the client.
 ## Tests
 
 ```bash
+make version-check      # offline version drift guard
+make version-check-test # 31-case version drift negative test harness
 make test-go            # pure-Go packages, CGO_ENABLED=0
 make test-go-embedded   # embedded-node build tags
 make test-ui            # Qt/C++ and QML tests, offscreen
+make version-surfaces   # runtime --version check against VERSION
+make release-check      # release-manager version & packaging gate
 make check              # full local verification loop
 ```
 

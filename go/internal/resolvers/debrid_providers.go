@@ -135,7 +135,7 @@ func NewDebridProvider(cfg DebridProviderConfig) (DebridProvider, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
-		ua = defaultUserAgentBase
+		ua = defaultUserAgent()
 	}
 	switch kind {
 	case "realdebrid":

@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.0" date="2026-12-04">
+      <description>
+        <p>
+          Adds keyboard-first navigation and focus rings, reactive now-playing
+          highlighting and responsive search category grids, Debrid server-side
+          cloud caching and diagnostics telemetry, single-source program
+          versioning, the headless --version CLI flag, Settings About and daemon
+          compatibility reporting, and offline version drift guards across Go,
+          CMake, Android, AppImage, and Flatpak packaging.
+        </p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-01">
       <description>
         <p>

@@ -22,6 +22,7 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+	"github.com/peerpolis/peerpolis-music/go/internal/version"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc"
 )
@@ -64,7 +65,7 @@ func TestRouterPingAndVersion(t *testing.T) {
 	}
 	defer router.Stop()
 
-	if startRes.App != AppName || startRes.Version != AppVersion || startRes.ABIVersion != ABIVersion {
+	if startRes.App != AppName || startRes.Version != version.Version || startRes.ABIVersion != ABIVersion {
 		t.Fatalf("unexpected start result: %+v", startRes)
 	}
 
@@ -77,7 +78,7 @@ func TestRouterPingAndVersion(t *testing.T) {
 	if err := json.Unmarshal(rawPing, &pingEnv); err != nil {
 		t.Fatalf("unmarshal ping response: %v (raw=%s)", err, string(rawPing))
 	}
-	if !pingEnv.OK || !pingEnv.Data.Pong || pingEnv.Data.Message != "hello" || pingEnv.Data.Version != AppVersion {
+	if !pingEnv.OK || !pingEnv.Data.Pong || pingEnv.Data.Message != "hello" || pingEnv.Data.Version != version.Version {
 		t.Fatalf("unexpected ping envelope: %+v", pingEnv)
 	}
 
@@ -102,7 +103,7 @@ func TestRouterPingAndVersion(t *testing.T) {
 	if err := json.Unmarshal(rawVer, &verEnv); err != nil {
 		t.Fatalf("unmarshal version response: %v", err)
 	}
-	if !verEnv.OK || verEnv.Data.App != AppName || verEnv.Data.Version != AppVersion || verEnv.Data.GoVersion == "" {
+	if !verEnv.OK || verEnv.Data.App != AppName || verEnv.Data.Version != version.Version || verEnv.Data.GoVersion == "" {
 		t.Fatalf("unexpected version envelope: %+v", verEnv)
 	}
 }

@@ -58,6 +58,17 @@ QVariantMap defaultDaemonCapabilityMessages() {
     return out;
 }
 
+QVariantMap defaultDaemonCompatibility() {
+    QVariantMap out;
+    out.insert(QStringLiteral("state"), QStringLiteral("disconnected"));
+    out.insert(QStringLiteral("daemon_version"), QString());
+    out.insert(QStringLiteral("parsed_version"), QString());
+    out.insert(QStringLiteral("legacy"), false);
+    out.insert(QStringLiteral("missing_features"), QVariantList());
+    out.insert(QStringLiteral("message"), QStringLiteral("Daemon disconnected."));
+    return out;
+}
+
 QString takeCoreString(char* raw) {
     MusicCoreStringPtr owned(raw);
     if (!owned) {
@@ -71,7 +82,8 @@ QString takeCoreString(char* raw) {
 CoreBridge::CoreBridge(QObject* parent)
     : QObject(parent)
     , m_daemonCapabilities(defaultDaemonCapabilities())
-    , m_daemonCapabilityMessages(defaultDaemonCapabilityMessages()) {
+    , m_daemonCapabilityMessages(defaultDaemonCapabilityMessages())
+    , m_daemonCompatibility(defaultDaemonCompatibility()) {
     m_workerPool.setMaxThreadCount(4);
     m_logPool.setMaxThreadCount(1);
 }
@@ -102,6 +114,7 @@ bool CoreBridge::start(const QString& configJson) {
     m_started.store(true, std::memory_order_release);
     const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
     setCoreVersion(data.value(QStringLiteral("version")).toString(QStringLiteral("unknown")));
+    setAbiVersion(data.value(QStringLiteral("abi_version")).toInt(m_abiVersion));
     setGoVersion(data.value(QStringLiteral("go_version")).toString(QStringLiteral("unknown")));
     if (data.contains(QStringLiteral("debug_mode")) || data.contains(QStringLiteral("debug_log_file"))) {
         QJsonObject dbg;
@@ -355,6 +368,7 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
 
         if (method == QStringLiteral("core.version")) {
             setCoreVersion(data.value(QStringLiteral("version")).toString(m_coreVersion));
+            setAbiVersion(data.value(QStringLiteral("abi_version")).toInt(m_abiVersion));
             setGoVersion(data.value(QStringLiteral("go_version")).toString(m_goVersion));
         } else if (method == QStringLiteral("core.ping")) {
             const qint64 uptimeMs = static_cast<qint64>(data.value(QStringLiteral("uptime_ms")).toDouble(0));
@@ -521,6 +535,19 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
         nextCapabilities.insert(QStringLiteral("probed"), caps.value(QStringLiteral("probed")).toBool(false));
         nextCapabilities.insert(QStringLiteral("daemon_version"), caps.value(QStringLiteral("daemon_version")).toString());
     }
+    QVariantMap nextCompatibility = m_daemonCompatibility;
+    if (obj.contains(QStringLiteral("compatibility")) && obj.value(QStringLiteral("compatibility")).isObject()) {
+        const QJsonObject compat = obj.value(QStringLiteral("compatibility")).toObject();
+        nextCompatibility = defaultDaemonCompatibility();
+        nextCompatibility.insert(QStringLiteral("state"), compat.value(QStringLiteral("state")).toString(nextConnected ? QStringLiteral("unknown") : QStringLiteral("disconnected")));
+        nextCompatibility.insert(QStringLiteral("daemon_version"), compat.value(QStringLiteral("daemon_version")).toString(nextVersion));
+        nextCompatibility.insert(QStringLiteral("parsed_version"), compat.value(QStringLiteral("parsed_version")).toString());
+        nextCompatibility.insert(QStringLiteral("legacy"), compat.value(QStringLiteral("legacy")).toBool(false));
+        nextCompatibility.insert(QStringLiteral("missing_features"), compat.value(QStringLiteral("missing_features")).toVariant());
+        nextCompatibility.insert(QStringLiteral("message"), compat.value(QStringLiteral("message")).toString());
+    } else if (!nextConnected) {
+        nextCompatibility = defaultDaemonCompatibility();
+    }
     if (!nextConnected) {
         // Disconnected daemons must never leave a stale "supported" snapshot on screen.
         nextCapabilities.insert(QStringLiteral("probed"), false);
@@ -538,7 +565,8 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
         m_daemonGroupCount == nextGroups &&
         m_daemonActiveSwarms == nextSwarms &&
         m_daemonCapabilities == nextCapabilities &&
-        m_daemonCapabilityMessages == nextCapabilityMessages) {
+        m_daemonCapabilityMessages == nextCapabilityMessages &&
+        m_daemonCompatibility == nextCompatibility) {
         return;
     }
 
@@ -555,6 +583,7 @@ void CoreBridge::applyDaemonStatusObject(const QJsonObject& obj) {
     m_daemonActiveSwarms = nextSwarms;
     m_daemonCapabilities = nextCapabilities;
     m_daemonCapabilityMessages = nextCapabilityMessages;
+    m_daemonCompatibility = nextCompatibility;
     emit daemonStatusChanged();
 }
 
@@ -583,6 +612,14 @@ void CoreBridge::setCoreVersion(const QString& version) {
     }
     m_coreVersion = version;
     emit coreVersionChanged();
+}
+
+void CoreBridge::setAbiVersion(int abiVersion) {
+    if (m_abiVersion == abiVersion) {
+        return;
+    }
+    m_abiVersion = abiVersion;
+    emit abiVersionChanged();
 }
 
 void CoreBridge::setGoVersion(const QString& goVersion) {
