@@ -19,6 +19,12 @@ ScrollView {
     property string reqSourceAskId: ""
     property string reqSourceDismissId: ""
     property string reqSourcePeersId: ""
+    property string reqSourceStatusId: ""
+    property string reqSourceCancelId: ""
+    property string cancelRequestId: ""
+    // Core M18.1 lifecycle: true when the local daemon can actually cancel a
+    // requester request (CancelDebridSource). False keeps legacy "Stop waiting".
+    property bool sourceRequestsCancelable: false
     property var sourcePeerList: []
     readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool sourceFeatureSupported: !!(sourceCaps.probed && sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
@@ -109,6 +115,34 @@ ScrollView {
         })
     }
 
+    function refreshSourceCancelability() {
+        if (!hasBridge) return
+        sourcesPanel.reqSourceStatusId = coreBridge.callAsyncParams("debrid.source.status", {})
+    }
+
+    function cancelSourceRequest(requestId) {
+        if (!hasBridge || !requestId) return
+        sourcesPanel.sourceRequestBanner = qsTr("Asking the source peer to cancel...")
+        sourcesPanel.cancelRequestId = String(requestId)
+        sourcesPanel.reqSourceCancelId = coreBridge.callAsyncParams("debrid.source.request.cancel", {
+            request_id: String(requestId)
+        })
+    }
+
+    function cancelBannerCopy(request) {
+        if (!request) return qsTr("Tracking stopped on this device.")
+        if (request.retention_continues) {
+            return qsTr("Tracking stopped. The source peer keeps the retained copy until it expires.")
+        }
+        if (request.owner_fill_may_continue) {
+            return qsTr("Tracking stopped on this device. The source peer may still be working on this request.")
+        }
+        if (request.cancel_confirmed) {
+            return qsTr("Request cancelled. The source peer stopped working on it.")
+        }
+        return qsTr("Tracking stopped on this device.")
+    }
+
     function playSourceRequest(request) {
         if (!sourcesPanel.hasCtrl || !request || !request.play_candidate) return
         audioController.selectStreamCandidate(request.play_candidate, request.track ? request.track : sourcesPanel.targetTrack)
@@ -122,7 +156,9 @@ ScrollView {
         case "VERIFIED": return qsTr("Ready to stream")
         case "EXPIRED": return qsTr("Source peer stopped retaining it")
         case "FAILED": return qsTr("Failed")
-        case "CANCELLED": return qsTr("Cancelled")
+        case "CANCELLED": return request && request.revoked_after_verified
+            ? qsTr("Revoked by the source peer")
+            : qsTr("Cancelled")
         case "REJECTED": return qsTr("Declined by the source peer")
         default: return String(request.state || "")
         }
@@ -331,16 +367,26 @@ ScrollView {
                         }
 
                         Button {
-                            objectName: "sourceRequestStopWaiting_" + index
+                            objectName: sourcesPanel.sourceRequestsCancelable
+                                ? "sourceRequestCancel_" + index
+                                : "sourceRequestStopWaiting_" + index
                             visible: !modelData.dismissed && modelData.state !== "VERIFIED" &&
                                      modelData.state !== "EXPIRED" && modelData.state !== "FAILED" &&
                                      modelData.state !== "CANCELLED" && modelData.state !== "REJECTED"
-                            text: qsTr("Stop waiting")
-                            Accessible.name: qsTr("Stop tracking this source request")
-                            onClicked: sourcesPanel.dismissSourceRequest(modelData.request_id)
+                            text: sourcesPanel.sourceRequestsCancelable ? qsTr("Cancel request") : qsTr("Stop waiting")
+                            Accessible.name: sourcesPanel.sourceRequestsCancelable
+                                ? qsTr("Cancel this source request")
+                                : qsTr("Stop tracking this source request")
+                            onClicked: sourcesPanel.sourceRequestsCancelable
+                                ? sourcesPanel.cancelSourceRequest(modelData.request_id)
+                                : sourcesPanel.dismissSourceRequest(modelData.request_id)
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 10; leftPadding: 8; rightPadding: 8 }
-                            HoverToolTip { text: qsTr("Stops tracking on this device only; the source peer may still spend provider quota on this request") }
+                            HoverToolTip {
+                                text: sourcesPanel.sourceRequestsCancelable
+                                    ? qsTr("Asks the source peer to stop; a retained verified copy may stay available until it expires")
+                                    : qsTr("Stops tracking on this device only; the source peer may still spend provider quota on this request")
+                            }
                         }
                     }
                 }
@@ -1002,6 +1048,7 @@ ScrollView {
     Component.onCompleted: {
         sourcesPanel.refreshTrackerUsage()
         sourcesPanel.refreshSourceRequests()
+        sourcesPanel.refreshSourceCancelability()
     }
 
     // The panel owns its tracker-usage subscription; Main.qml does not route it.
@@ -1037,6 +1084,27 @@ ScrollView {
                     sourcesPanel.sourceRequestBanner = qsTr("Request sent. The source peer may spend provider quota if it accepts.")
                 } else {
                     sourcesPanel.sourceRequestBanner = error ? error : qsTr("Could not send the source request.")
+                }
+                return
+            }
+            if (requestId.length > 0 && requestId === sourcesPanel.reqSourceStatusId && method === "debrid.source.status") {
+                sourcesPanel.reqSourceStatusId = ""
+                if (ok && data) sourcesPanel.sourceRequestsCancelable = data.requests_cancelable === true
+                return
+            }
+            if (requestId.length > 0 && requestId === sourcesPanel.reqSourceCancelId && method === "debrid.source.request.cancel") {
+                sourcesPanel.reqSourceCancelId = ""
+                if (ok) {
+                    sourcesPanel.applySourceRequests(data)
+                    var request = data && data.request ? data.request : null
+                    if (data && data.requests && !request) {
+                        for (var i = 0; i < data.requests.length; i++) {
+                            if (String(data.requests[i].request_id) === String(sourcesPanel.cancelRequestId)) request = data.requests[i]
+                        }
+                    }
+                    sourcesPanel.sourceRequestBanner = sourcesPanel.cancelBannerCopy(request)
+                } else {
+                    sourcesPanel.sourceRequestBanner = error ? error : qsTr("Could not cancel the source request.")
                 }
                 return
             }

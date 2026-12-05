@@ -10,6 +10,58 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.16.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 26.1 — Debrid Source Completion (Core M18.1 Adoption)
+([SPEC.md §8 UI M26.1](SPEC.md#ui-milestone-261-debrid-source-completion-core-m181-adoption)).
+
+### Added
+
+- Request cancellation through Core M18.1 `CancelDebridSource`: the Sources
+  panel shows "Cancel request" when the local daemon supports it, reports
+  truthful stop/retained/local-only/already-terminal/unsupported outcomes, and
+  keeps the legacy "Stop waiting" action for older daemons.
+- Durable request and owner-activity hydration through
+  `ListDebridSourceRequests`, so the lifecycle survives a client restart without
+  client-side persistence or requester identities.
+- A `requests_cancelable` capability probe (one `ListDebridSourceRequests` call;
+  `Unimplemented` disables the new action for the process).
+- Copy for `METAINFO_UNAVAILABLE`, `UNVERIFIED`, `INTERRUPTED`,
+  `ALREADY_TERMINAL`, `NOT_CANCELLABLE` and `UNSUPPORTED`, plus a
+  "Revoked by the source peer" state for retained fills the owner revokes.
+
+### Changed
+
+- Owner fills now use the daemon-resolved `file_path`/`file_size`/`mime_type`
+  from `DebridSourceFillEvent` directly and only fall back to
+  `InspectExternalTorrent` when the event has no path; metainfo is forwarded to
+  the inspect fallback when available.
+- A Core M18.1 event with `metadata_source = NONE` that cannot resolve a path
+  declines with `METAINFO_UNAVAILABLE` before any provider call instead of a
+  misleading `PROVIDER_UNAVAILABLE`; legacy daemon events keep the old category.
+- Hydrated active requests resume polling; hydrated terminal rows stop polling.
+
+### Fixed
+
+- The requester no longer claims a source peer stopped when only local tracking
+  was removed: retained-copy and unconfirmed outcomes are surfaced explicitly.
+- A verified request revoked by the owner is displayed as a revocation instead
+  of being silently mapped to a generic cancelled state.
+
+### Verification
+
+- Hermetic Go tests with a mock gRPC daemon and a fake provider cover
+  resolved-path fills without inspect, metainfo fallback, metadata-unavailable
+  declines without provider calls, legacy-event fallback, cancel projection,
+  unsupported-daemon degradation, restart hydration, revocation copy and the
+  new error taxonomy (`CGO_ENABLED=0`, `-race`, `vet`).
+- Offscreen QML tests cover the cancel/capability gate, the truthful cancel
+  banner and the revocation state copy.
+- `make verify`, `make proto-check`, `make version-check` and
+  `make release-check` pass.
+
 ## [0.15.0] - 2026-12-05
 
 ### Milestone

@@ -91,8 +91,17 @@ type debridSourceRequestDTO struct {
 	CreatedAtMS   int64          `json:"created_at_ms"`
 	UpdatedAtMS   int64          `json:"updated_at_ms"`
 	Dismissed     bool           `json:"dismissed,omitempty"`
+	Terminal      bool           `json:"terminal,omitempty"`
 	PlayCandidate map[string]any `json:"play_candidate,omitempty"`
 	Track         map[string]any `json:"track,omitempty"`
+
+	// UI M26.1 honest cancellation projection. The client never claims the
+	// source peer stopped when only local tracking did.
+	CancelConfirmed      bool   `json:"cancel_confirmed,omitempty"`
+	OwnerFillMayContinue bool   `json:"owner_fill_may_continue,omitempty"`
+	RetentionContinues   bool   `json:"retention_continues,omitempty"`
+	CancelOutcome        string `json:"cancel_outcome,omitempty"`
+	RevokedAfterVerified bool   `json:"revoked_after_verified,omitempty"`
 }
 
 // debridSourceStatusDTO is the aggregate owner+requester snapshot.
@@ -117,6 +126,11 @@ type debridSourceStatusDTO struct {
 	CacheBytes        uint64 `json:"cache_bytes"`
 	CacheMaxBytes     uint64 `json:"cache_max_bytes"`
 	BudgetWarning     bool   `json:"budget_warning"`
+
+	// RequestsCancelable reports whether the connected daemon exposes Core M18.1
+	// CancelDebridSource/ListDebridSourceRequests. When false the UI keeps the
+	// legacy local-only "Stop waiting" action.
+	RequestsCancelable bool `json:"requests_cancelable"`
 
 	Providers []debridSourceProviderDTO `json:"providers"`
 	Peers     []debridSourcePeerDTO     `json:"peers"`
@@ -158,6 +172,12 @@ type debridSourceRequest struct {
 	Candidate     map[string]any
 	Track         map[string]any
 	Terminal      bool
+
+	CancelConfirmed      bool
+	OwnerFillMayContinue bool
+	RetentionContinues   bool
+	CancelOutcome        string
+	RevokedAfterVerified bool
 }
 
 type debridSourceManager struct {
@@ -178,6 +198,10 @@ type debridSourceManager struct {
 	fillXfers   map[string]string
 	info        *pbv1.GetDebridSourceInfoResponse
 	infoAt      time.Time
+
+	// UI M26.1 lifecycle capability/probe state (Core M18.1 RPCs).
+	lifecycleProbed    bool
+	lifecycleSupported bool
 
 	wake     chan struct{}
 	wg       sync.WaitGroup
@@ -224,10 +248,11 @@ func (m *debridSourceManager) Start(ctx context.Context) {
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.started = true
 	root := m.ctx
-	m.wg.Add(2)
+	m.wg.Add(3)
 	m.mu.Unlock()
 	go m.subscriptionLoop(root)
 	go m.pollLoop(root)
+	go m.hydrateLoop(root)
 }
 
 // SetRegistry installs the current provider registry (provider settings changed).
@@ -645,7 +670,7 @@ func (m *debridSourceManager) pollRequest(ctx context.Context, snapshot *debridS
 	resp, err := m.client.GetDebridSourceStatus(callCtx, &pbv1.GetDebridSourceStatusRequest{RequestId: snapshot.RequestID})
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			m.applyStatus(snapshot.RequestID, pbv1.DebridSourceState_DEBRID_SOURCE_STATE_EXPIRED, 0, nil, "", true)
+			m.applyStatus(snapshot.RequestID, pbv1.DebridSourceState_DEBRID_SOURCE_STATE_EXPIRED, 0, nil, "", true, "")
 			return
 		}
 		// Transport/interruption: keep the last known state (never downgrade a
@@ -656,10 +681,10 @@ func (m *debridSourceManager) pollRequest(ctx context.Context, snapshot *debridS
 		resp.GetState() == pbv1.DebridSourceState_DEBRID_SOURCE_STATE_FAILED ||
 		resp.GetState() == pbv1.DebridSourceState_DEBRID_SOURCE_STATE_CANCELLED ||
 		resp.GetState() == pbv1.DebridSourceState_DEBRID_SOURCE_STATE_REJECTED
-	m.applyStatus(snapshot.RequestID, resp.GetState(), resp.GetVerifiedBytes(), resp.GetSwarmHints(), resp.GetErrorCode(), terminal)
+	m.applyStatus(snapshot.RequestID, resp.GetState(), resp.GetVerifiedBytes(), resp.GetSwarmHints(), resp.GetErrorCode(), terminal, resp.GetCancelOutcome())
 }
 
-func (m *debridSourceManager) applyStatus(requestID string, state pbv1.DebridSourceState, verified uint64, hints []string, errorCode string, terminal bool) {
+func (m *debridSourceManager) applyStatus(requestID string, state pbv1.DebridSourceState, verified uint64, hints []string, errorCode string, terminal bool, cancelOutcome string) {
 	name := formatDebridSourceState(state)
 	m.mu.Lock()
 	req := m.requests[requestID]
@@ -673,6 +698,12 @@ func (m *debridSourceManager) applyStatus(requestID string, state pbv1.DebridSou
 		m.mu.Unlock()
 		return
 	}
+	if req.State == "VERIFIED" && name == "CANCELLED" {
+		// Core M18.1 owner revocation after verification is a real transition: the
+		// retained copy is gone, so surface it as a revocation rather than a silent
+		// downgrade.
+		req.RevokedAfterVerified = true
+	}
 	req.State = name
 	if verified > req.VerifiedBytes {
 		req.VerifiedBytes = verified
@@ -682,6 +713,19 @@ func (m *debridSourceManager) applyStatus(requestID string, state pbv1.DebridSou
 	}
 	req.ErrorCode = strings.TrimSpace(errorCode)
 	req.UpdatedAt = m.now()
+	if cancelOutcome = strings.TrimSpace(cancelOutcome); cancelOutcome != "" {
+		req.CancelOutcome = cancelOutcome
+	}
+	switch req.CancelOutcome {
+	case "STOPPED":
+		req.CancelConfirmed = true
+		req.OwnerFillMayContinue = false
+		req.RetentionContinues = false
+	case "CONTINUES_RETENTION":
+		req.CancelConfirmed = true
+		req.OwnerFillMayContinue = true
+		req.RetentionContinues = true
+	}
 	if terminal || name == "VERIFIED" || name == "EXPIRED" {
 		req.Terminal = terminal
 		if terminal {
@@ -689,11 +733,224 @@ func (m *debridSourceManager) applyStatus(requestID string, state pbv1.DebridSou
 		}
 	}
 	terminalNow := req.Terminal
+	stateNow := req.State
+	categoryNow := req.ErrorCode
 	m.mu.Unlock()
 	if terminalNow {
-		m.emitEvent("requester_status", requestID, name, req.ErrorCode)
+		m.emitEvent("requester_status", requestID, stateNow, categoryNow)
 	} else {
-		m.emitEvent("requester_status", requestID, name, "")
+		m.emitEvent("requester_status", requestID, stateNow, "")
+	}
+}
+
+// lifecycleCancelable reports (and caches) whether the connected daemon exposes
+// the Core M18.1 cancellation/list RPCs. Probing is one cheap List call; an
+// Unimplemented response permanently disables the new actions for this process.
+func (m *debridSourceManager) lifecycleCancelable(ctx context.Context) bool {
+	if m == nil || m.client == nil || !m.client.IsConnected() {
+		return false
+	}
+	m.mu.Lock()
+	probed, supported := m.lifecycleProbed, m.lifecycleSupported
+	m.mu.Unlock()
+	if probed {
+		return supported
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, err := m.client.ListDebridSourceRequests(callCtx, &pbv1.ListDebridSourceRequestsRequest{
+		Role:  pbv1.DebridSourceRole_DEBRID_SOURCE_ROLE_REQUESTER,
+		Limit: 1,
+	})
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			m.setLifecycleSupport(false)
+			return false
+		}
+		// Transport/other failures stay unprobed so a later status can retry.
+		return false
+	}
+	m.setLifecycleSupport(true)
+	return true
+}
+
+func (m *debridSourceManager) setLifecycleSupport(supported bool) {
+	m.mu.Lock()
+	m.lifecycleProbed = true
+	m.lifecycleSupported = supported
+	m.mu.Unlock()
+}
+
+// hydrateLoop restores and refreshes the persisted lifecycle from the daemon so
+// a client restart no longer loses request/fill history (Core M18.1).
+func (m *debridSourceManager) hydrateLoop(ctx context.Context) {
+	defer m.wg.Done()
+	m.hydrateOnce(ctx)
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.hydrateOnce(ctx)
+		}
+	}
+}
+
+func (m *debridSourceManager) hydrateOnce(ctx context.Context) {
+	if m.client == nil || !m.client.IsConnected() {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	resp, err := m.client.ListDebridSourceRequests(callCtx, &pbv1.ListDebridSourceRequestsRequest{
+		Role:  pbv1.DebridSourceRole_DEBRID_SOURCE_ROLE_REQUESTER,
+		Limit: 100,
+	})
+	cancel()
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			m.setLifecycleSupport(false)
+		}
+		return
+	}
+	m.setLifecycleSupport(true)
+	m.mergeRequesterRows(resp.GetRequests())
+
+	callCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+	ownerResp, ownerErr := m.client.ListDebridSourceRequests(callCtx, &pbv1.ListDebridSourceRequestsRequest{
+		Role:  pbv1.DebridSourceRole_DEBRID_SOURCE_ROLE_OWNER,
+		Limit: 50,
+	})
+	cancel()
+	if ownerErr == nil {
+		m.mergeOwnerRows(ownerResp.GetRequests())
+	}
+}
+
+// mergeRequesterRows merges persisted requester rows without disturbing local
+// candidate/track context or a more precise live state.
+func (m *debridSourceManager) mergeRequesterRows(rows []*pbv1.DebridSourceRequestInfo) {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	order := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.GetRole() != pbv1.DebridSourceRole_DEBRID_SOURCE_ROLE_REQUESTER {
+			continue
+		}
+		id := strings.TrimSpace(row.GetRequestId())
+		if id == "" || strings.TrimSpace(row.GetInfoHash()) == "" {
+			continue
+		}
+		name := formatDebridSourceState(row.GetState())
+		updated := time.UnixMilli(row.GetUpdatedAtMs())
+		created := time.UnixMilli(row.GetCreatedAtMs())
+		existing := m.requests[id]
+		if existing == nil {
+			existing = &debridSourceRequest{RequestID: id}
+			m.requests[id] = existing
+		}
+		existing.PeerID = strings.TrimSpace(row.GetPeerId())
+		existing.InfoHash = strings.TrimSpace(row.GetInfoHash())
+		existing.FileIndex = row.GetFileIndex()
+		existing.ExpectedSize = row.GetExpectedSize()
+		if row.GetVerifiedBytes() > existing.VerifiedBytes {
+			existing.VerifiedBytes = row.GetVerifiedBytes()
+		}
+		existing.State = name
+		existing.ErrorCode = strings.TrimSpace(row.GetErrorCode())
+		if created.UnixMilli() > 0 {
+			existing.CreatedAt = created
+		}
+		if updated.UnixMilli() > 0 {
+			existing.UpdatedAt = updated
+		}
+		existing.Terminal = row.GetTerminal()
+		if existing.NextPoll.IsZero() && !existing.Terminal {
+			existing.NextPoll = now.Add(2 * time.Second)
+		}
+		if row.GetCancelConfirmed() || row.GetProviderSpendStopped() || row.GetCancelSource() != "" {
+			existing.CancelConfirmed = row.GetCancelConfirmed()
+			if row.GetCancelSource() != "" {
+				existing.CancelOutcome = strings.ToUpper(strings.TrimSpace(row.GetCancelSource()))
+			}
+			if name == "CANCELLED" && !row.GetCancelConfirmed() && row.GetCancelSource() == "requester" {
+				// The owner did not acknowledge: local tracking stopped only.
+				existing.OwnerFillMayContinue = true
+			}
+		}
+		order = append(order, id)
+	}
+	if len(order) > 0 {
+		seen := make(map[string]struct{}, len(order))
+		merged := make([]string, 0, len(order)+len(m.requestIDs))
+		for _, id := range order {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			merged = append(merged, id)
+		}
+		for _, id := range m.requestIDs {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			if _, ok := m.requests[id]; !ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			merged = append(merged, id)
+		}
+		if len(merged) > sourceActiveRequestMax*2 {
+			for _, id := range merged[sourceActiveRequestMax*2:] {
+				delete(m.requests, id)
+			}
+			merged = merged[:sourceActiveRequestMax*2]
+		}
+		m.requestIDs = merged
+	}
+}
+
+// mergeOwnerRows restores owner activity after a client restart. Live activity
+// rows are never overwritten; persisted terminal rows are only added once.
+func (m *debridSourceManager) mergeOwnerRows(rows []*pbv1.DebridSourceRequestInfo) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	known := make(map[string]struct{}, len(m.activity))
+	for _, a := range m.activity {
+		known[a.RequestID] = struct{}{}
+	}
+	for _, row := range rows {
+		if row.GetRole() != pbv1.DebridSourceRole_DEBRID_SOURCE_ROLE_OWNER {
+			continue
+		}
+		id := strings.TrimSpace(row.GetRequestId())
+		if id == "" {
+			continue
+		}
+		if _, ok := known[id]; ok {
+			continue
+		}
+		state := formatDebridSourceState(row.GetState())
+		at := time.UnixMilli(row.GetUpdatedAtMs())
+		completed := row.GetTerminal()
+		m.activity = append(m.activity, &debridSourceActivity{
+			RequestID:       id,
+			InfoHash:        strings.TrimSpace(row.GetInfoHash()),
+			FileIndex:       row.GetFileIndex(),
+			ExpectedSize:    row.GetExpectedSize(),
+			State:           state,
+			Category:        strings.TrimSpace(row.GetErrorCode()),
+			RequesterUserID: strings.TrimSpace(row.GetRequesterUserId()),
+			RequesterPeerID: strings.TrimSpace(row.GetRequesterPeerId()),
+			At:              at,
+			Completed:       completed,
+		})
+		known[id] = struct{}{}
+	}
+	if len(m.activity) > sourceActivityMax {
+		m.activity = m.activity[len(m.activity)-sourceActivityMax:]
 	}
 }
 
@@ -720,6 +977,9 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 		out.Probed = caps.Probed
 		out.Supported = caps.Supports(daemon.FeatureDebridSource)
 		out.Message = caps.Messages()[string(daemon.FeatureDebridSource)]
+	}
+	if out.DaemonConnected && out.Supported {
+		out.RequestsCancelable = m.lifecycleCancelable(ctx)
 	}
 	if out.DaemonConnected {
 		if info, err := m.refreshInfo(ctx, false); err == nil && info != nil {
@@ -818,6 +1078,10 @@ func (m *debridSourceManager) requestsDTO() []debridSourceRequestDTO {
 }
 
 func (m *debridSourceManager) requestDTO(req *debridSourceRequest) debridSourceRequestDTO {
+	copyText := sourceCategoryCopy(req.ErrorCode)
+	if req.RevokedAfterVerified {
+		copyText = "The source peer revoked the retained copy."
+	}
 	dto := debridSourceRequestDTO{
 		RequestID:     req.RequestID,
 		PeerID:        req.PeerID,
@@ -827,10 +1091,17 @@ func (m *debridSourceManager) requestDTO(req *debridSourceRequest) debridSourceR
 		VerifiedBytes: req.VerifiedBytes,
 		State:         req.State,
 		ErrorCode:     req.ErrorCode,
-		Copy:          sourceCategoryCopy(req.ErrorCode),
+		Copy:          copyText,
 		CreatedAtMS:   req.CreatedAt.UnixMilli(),
 		UpdatedAtMS:   req.UpdatedAt.UnixMilli(),
 		Dismissed:     req.Dismissed,
+		Terminal:      req.Terminal,
+
+		CancelConfirmed:      req.CancelConfirmed,
+		OwnerFillMayContinue: req.OwnerFillMayContinue,
+		RetentionContinues:   req.RetentionContinues,
+		CancelOutcome:        req.CancelOutcome,
+		RevokedAfterVerified: req.RevokedAfterVerified,
 	}
 	dto.PlayCandidate = buildSourcePlayCandidate(req)
 	if req.Track != nil {
@@ -1171,6 +1442,116 @@ func (r *Router) handleDebridSourceRequest(ctx context.Context, store *config.Se
 	})
 }
 
+type debridSourceCancelRequest struct {
+	RequestID string `json:"request_id"`
+}
+
+// handleDebridSourceRequestCancel cancels a requester-side request through Core
+// M18.1 CancelDebridSource and projects the daemon's honest outcome. It never
+// reports a stop that the source peer did not confirm.
+func (r *Router) handleDebridSourceRequestCancel(ctx context.Context, reqJSON []byte) []byte {
+	m := r.debridSource
+	if m == nil || m.client == nil {
+		return EncodeErrorCode("source_unavailable", errors.New("Debrid source peer is not available."))
+	}
+	var req debridSourceCancelRequest
+	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.request.cancel request."))
+	}
+	requestID := strings.TrimSpace(req.RequestID)
+	if requestID == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("request_id is required."))
+	}
+	m.mu.Lock()
+	record := m.requests[requestID]
+	m.mu.Unlock()
+	if record == nil {
+		return EncodeErrorCode("not_found", errors.New("Source request not found."))
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, err := m.client.CancelDebridSource(callCtx, &pbv1.CancelDebridSourceRequest{
+		RequestId: requestID,
+		Role:      pbv1.DebridSourceRole_DEBRID_SOURCE_ROLE_REQUESTER,
+	})
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version cannot cancel source requests; use Stop waiting instead."))
+		}
+		switch status.Code(err) {
+		case codes.NotFound:
+			m.applyStatus(requestID, pbv1.DebridSourceState_DEBRID_SOURCE_STATE_EXPIRED, 0, nil, "", true, "")
+			return EncodeOK(map[string]any{"requests": m.requestsDTO()})
+		case codes.FailedPrecondition:
+			// The request already reached a terminal state on the daemon; refresh
+			// the truthful state instead of surfacing a cancel failure.
+			statusCtx, statusCancel := context.WithTimeout(ctx, 5*time.Second)
+			if statusResp, statusErr := m.client.GetDebridSourceStatus(statusCtx, &pbv1.GetDebridSourceStatusRequest{RequestId: requestID}); statusErr == nil {
+				terminal := isTerminalDebridSourceState(statusResp.GetState())
+				m.applyStatus(requestID, statusResp.GetState(), statusResp.GetVerifiedBytes(), statusResp.GetSwarmHints(), statusResp.GetErrorCode(), terminal, statusResp.GetCancelOutcome())
+			}
+			statusCancel()
+			return EncodeOK(map[string]any{"requests": m.requestsDTO()})
+		default:
+			return EncodeErrorCode("source_unreachable", errors.New("Could not reach peerpolisd to cancel the request."))
+		}
+	}
+	var outcome *pbv1.DebridSourceCancelOutcome
+	for _, candidate := range resp.GetOutcomes() {
+		if candidate.GetRole() == pbv1.DebridSourceRole_DEBRID_SOURCE_ROLE_REQUESTER {
+			outcome = candidate
+			break
+		}
+	}
+	if outcome == nil && len(resp.GetOutcomes()) > 0 {
+		outcome = resp.GetOutcomes()[0]
+	}
+	now := m.now()
+	m.mu.Lock()
+	if rec := m.requests[requestID]; rec != nil {
+		rec.State = formatDebridSourceState(outcome.GetState())
+		rec.ErrorCode = strings.TrimSpace(outcome.GetErrorCode())
+		rec.CancelConfirmed = outcome.GetCancelConfirmed()
+		rec.OwnerFillMayContinue = outcome.GetOwnerFillMayContinue()
+		rec.RetentionContinues = outcome.GetRetentionContinues()
+		switch {
+		case outcome.GetRetentionContinues():
+			rec.CancelOutcome = "CONTINUES_RETENTION"
+		case outcome.GetCancelConfirmed():
+			rec.CancelOutcome = "STOPPED"
+		default:
+			rec.CancelOutcome = "LOCAL_ONLY"
+		}
+		rec.Terminal = isTerminalDebridSourceState(outcome.GetState()) || rec.State == "CANCELLED"
+		rec.UpdatedAt = now
+	}
+	var requestCopy *debridSourceRequestDTO
+	if rec := m.requests[requestID]; rec != nil {
+		dto := m.requestDTO(rec)
+		requestCopy = &dto
+	}
+	requests := m.requestsDTOLocked()
+	m.mu.Unlock()
+	m.emitEvent("requester_status", requestID, "CANCELLED", "")
+	payload := map[string]any{"requests": requests}
+	if requestCopy != nil {
+		payload["request"] = *requestCopy
+	}
+	return EncodeOK(payload)
+}
+
+func isTerminalDebridSourceState(state pbv1.DebridSourceState) bool {
+	switch state {
+	case pbv1.DebridSourceState_DEBRID_SOURCE_STATE_EXPIRED,
+		pbv1.DebridSourceState_DEBRID_SOURCE_STATE_FAILED,
+		pbv1.DebridSourceState_DEBRID_SOURCE_STATE_CANCELLED,
+		pbv1.DebridSourceState_DEBRID_SOURCE_STATE_REJECTED:
+		return true
+	default:
+		return false
+	}
+}
+
 func (r *Router) handleDebridSourceRequestDismiss(reqJSON []byte) []byte {
 	m := r.debridSource
 	if m == nil {
@@ -1344,9 +1725,10 @@ func debridSourceRequestError(err error) (string, string) {
 	message := strings.ToUpper(status.Convert(err).Message())
 	for _, token := range []string{
 		"UNAUTHORIZED", "POLICY_DENIED", "QUOTA_EXCEEDED", "BUDGET_EXHAUSTED",
-		"INVALID_HASH", "INVALID_METAINFO", "FILE_TOO_LARGE", "QUEUE_FULL",
+		"INVALID_HASH", "INVALID_METAINFO", "METAINFO_UNAVAILABLE", "FILE_TOO_LARGE", "QUEUE_FULL",
 		"SOURCE_OWNER_OFFLINE", "PROVIDER_UNAVAILABLE", "PROVIDER_RATE_LIMITED",
 		"PROVIDER_NO_CACHE", "TIMEOUT", "CANCELLED", "INTERNAL",
+		"UNVERIFIED", "INTERRUPTED", "ALREADY_TERMINAL", "NOT_CANCELLABLE", "UNSUPPORTED",
 	} {
 		if containsCategoryToken(message, token) {
 			return strings.ToLower(token), sourceCategoryCopy(token)
@@ -1412,6 +1794,18 @@ func sourceCategoryCopy(category string) string {
 		return "The torrent hash was rejected."
 	case "INVALID_METAINFO":
 		return "The requested file did not match the torrent."
+	case "METAINFO_UNAVAILABLE":
+		return "No verified torrent metadata is available for this file, so the source peer cannot fetch or share it."
+	case "UNVERIFIED":
+		return "The source peer fetched the file but could not verify it against the torrent, so it is not shared."
+	case "INTERRUPTED":
+		return "The source peer restarted and lost this request."
+	case "ALREADY_TERMINAL":
+		return "This request already finished."
+	case "NOT_CANCELLABLE":
+		return "This request can no longer be cancelled."
+	case "UNSUPPORTED":
+		return "This peerpolisd version does not support this action."
 	case "FILE_TOO_LARGE":
 		return "The file is above the source peer's size limit."
 	case "QUEUE_FULL":

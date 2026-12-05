@@ -141,6 +141,56 @@ func (c *Client) GetDebridSourceInfo(ctx context.Context) (*pbv1.GetDebridSource
 	return resp, nil
 }
 
+// CancelDebridSource cancels the local requester request for an id. The
+// response is built from the daemon's post-transition state and never claims a
+// stop that did not happen.
+func (c *Client) CancelDebridSource(ctx context.Context, req *pbv1.CancelDebridSourceRequest) (*pbv1.CancelDebridSourceResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.CancelDebridSourceRequest{}
+	}
+	if strings.TrimSpace(req.GetRequestId()) == "" {
+		return nil, errors.New("debrid source cancel: request_id is required")
+	}
+	resp, err := svc.CancelDebridSource(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty debrid source cancel response")
+	}
+	return resp, nil
+}
+
+// ListDebridSourceRequests returns the persisted requester requests and/or
+// owner fills. An older daemon returns FeatureUnsupportedError on Unimplemented.
+func (c *Client) ListDebridSourceRequests(ctx context.Context, req *pbv1.ListDebridSourceRequestsRequest) (*pbv1.ListDebridSourceRequestsResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.ListDebridSourceRequestsRequest{}
+	}
+	resp, err := svc.ListDebridSourceRequests(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty debrid source request list")
+	}
+	return resp, nil
+}
+
 // SupportsDebridSource reports whether the connected daemon exposes the M18
 // Debrid source-peer RPCs (probe-cached; no I/O).
 func (c *Client) SupportsDebridSource() bool {

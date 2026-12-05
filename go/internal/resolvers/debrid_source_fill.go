@@ -34,6 +34,9 @@ const (
 	sourceFillMaxExpectedBytes = 8 << 30
 	// sourceFillMaxMetainfo bounds the optional metainfo carried by the event.
 	sourceFillMaxMetainfo = 2 << 20
+	// sourceFillMaxFilePath caps the daemon-resolved display path accepted from
+	// an event; it is display-only and never joined to a local filesystem path.
+	sourceFillMaxFilePath = 4096
 	// sourceFillMaxFileIndex is a defensive upper bound for file_index.
 	sourceFillMaxFileIndex = 1_000_000
 	// sourceFillSeenTTL bounds request-id dedupe memory.
@@ -72,6 +75,16 @@ type SourceFillJob struct {
 	RequesterPeerID string
 	HasMetainfo     bool
 	Key             string
+
+	// Core M18.1 daemon-resolved file identity. When FilePath is non-empty the
+	// worker must mint the provider link from it directly (no public-swarm
+	// inspect). MetadataSource distinguishes a 0.20+ event (NONE means "no
+	// usable metainfo anywhere") from a legacy event (UNSPECIFIED).
+	FilePath       string
+	FileSize       uint64
+	MimeType       string
+	MetadataSource pbv1.DebridSourceMetadataSource
+	Metainfo       []byte
 }
 
 // SourceFillOutcome is the result of one fill attempt.
@@ -216,6 +229,25 @@ func (w *SourceFillWorker) validate(ev *pbv1.DebridSourceFillEvent) (SourceFillJ
 	if len(ev.GetMetainfo()) > sourceFillMaxMetainfo {
 		return SourceFillJob{}, "INVALID_METAINFO"
 	}
+	filePath := strings.TrimSpace(ev.GetFilePath())
+	if len(filePath) > sourceFillMaxFilePath {
+		return SourceFillJob{}, "INVALID_METAINFO"
+	}
+	switch ev.GetMetadataSource() {
+	case pbv1.DebridSourceMetadataSource_DEBRID_SOURCE_METADATA_SOURCE_UNSPECIFIED,
+		pbv1.DebridSourceMetadataSource_DEBRID_SOURCE_METADATA_SOURCE_NONE:
+	case pbv1.DebridSourceMetadataSource_DEBRID_SOURCE_METADATA_SOURCE_REQUEST,
+		pbv1.DebridSourceMetadataSource_DEBRID_SOURCE_METADATA_SOURCE_MANIFEST_CACHE:
+		if filePath == "" {
+			// A daemon that claims resolved metadata must also supply the path.
+			return SourceFillJob{}, "INVALID_METAINFO"
+		}
+	default:
+		return SourceFillJob{}, "INVALID_METAINFO"
+	}
+	if ev.GetFileSize() > 0 && ev.GetExpectedSize() > 0 && ev.GetFileSize() != ev.GetExpectedSize() {
+		return SourceFillJob{}, "INVALID_METAINFO"
+	}
 	now := w.clock()
 	created := time.UnixMilli(ev.GetCreatedAtMs())
 	if ev.GetCreatedAtMs() <= 0 || created.Before(now.Add(-15*time.Minute)) || created.After(now.Add(2*time.Minute)) {
@@ -235,7 +267,54 @@ func (w *SourceFillWorker) validate(ev *pbv1.DebridSourceFillEvent) (SourceFillJ
 		RequesterPeerID: strings.TrimSpace(ev.GetRequesterPeerId()),
 		HasMetainfo:     len(ev.GetMetainfo()) > 0,
 		Key:             FillKey(hash, fileIndex),
+		FilePath:        filePath,
+		FileSize:        ev.GetFileSize(),
+		MimeType:        strings.TrimSpace(ev.GetMimeType()),
+		MetadataSource:  ev.GetMetadataSource(),
+		Metainfo:        append([]byte(nil), ev.GetMetainfo()...),
 	}, ""
+}
+
+// resolveFillFile returns the file identity for a fill. A Core M18.1 event
+// already carries the daemon-resolved path; only when it does not does the
+// worker fall back to the local daemon's inspect RPC. The returned category is
+// non-empty on failure and is already truthful for the remote peer.
+func (w *SourceFillWorker) resolveFillFile(ctx context.Context, job SourceFillJob) (string, uint64, string, string) {
+	if job.FilePath != "" {
+		size := job.FileSize
+		if size == 0 {
+			size = job.ExpectedSize
+		}
+		return job.FilePath, size, job.MimeType, ""
+	}
+	req := &pbv1.InspectExternalTorrentRequest{
+		InfoHash:  job.InfoHash,
+		TimeoutMs: uint32(sourceFillInspectTimeout / time.Millisecond),
+	}
+	if len(job.Metainfo) > 0 {
+		// A requester-supplied or client-obtained .torrent lets the daemon resolve
+		// the file without public-swarm metadata (Core M18.1).
+		req.Metainfo = job.Metainfo
+	}
+	inspectCtx, cancel := context.WithTimeout(ctx, sourceFillInspectDeadline)
+	inspect, err := w.control.InspectExternalTorrent(inspectCtx, req)
+	cancel()
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
+			return "", 0, "", "TIMEOUT"
+		}
+		if job.MetadataSource == pbv1.DebridSourceMetadataSource_DEBRID_SOURCE_METADATA_SOURCE_NONE {
+			// Core M18.1 explicitly reports that the daemon has no usable metainfo;
+			// do not pretend this is a provider outage.
+			return "", 0, "", "METAINFO_UNAVAILABLE"
+		}
+		return "", 0, "", "PROVIDER_UNAVAILABLE"
+	}
+	path, size, ok := sourceFillFile(inspect, job.FileIndex)
+	if !ok {
+		return "", 0, "", "INVALID_METAINFO"
+	}
+	return path, size, "", ""
 }
 
 // Execute runs one validated fill against the opted-in providers. It never
@@ -268,21 +347,12 @@ func (w *SourceFillWorker) Execute(ctx context.Context, job SourceFillJob, provi
 		usable = usable[:sourceFillProviderAttempts]
 	}
 
-	inspectCtx, cancel := context.WithTimeout(ctx, sourceFillInspectDeadline)
-	inspect, err := w.control.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
-		InfoHash:  job.InfoHash,
-		TimeoutMs: uint32(sourceFillInspectTimeout / time.Millisecond),
-	})
-	cancel()
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
-			return SourceFillOutcome{Category: "TIMEOUT", Err: err}
-		}
-		return SourceFillOutcome{Category: "PROVIDER_UNAVAILABLE", Err: fmt.Errorf("resolve torrent metadata: %w", err)}
+	path, size, mime, category := w.resolveFillFile(ctx, job)
+	if category != "" {
+		return SourceFillOutcome{Category: category, Err: errors.New("resolve torrent metadata")}
 	}
-	path, size, ok := sourceFillFile(inspect, job.FileIndex)
-	if !ok {
-		return SourceFillOutcome{Category: "INVALID_METAINFO", Err: errors.New("requested file index is not in the torrent")}
+	if path == "" {
+		return SourceFillOutcome{Category: "INVALID_METAINFO", Err: errors.New("daemon resolved an empty file path")}
 	}
 	if job.ExpectedSize > 0 && size > 0 && job.ExpectedSize != size {
 		return SourceFillOutcome{Category: "INVALID_METAINFO", Err: fmt.Errorf("file size mismatch: expected %d, torrent has %d", job.ExpectedSize, size)}
@@ -354,7 +424,7 @@ func (w *SourceFillWorker) Execute(ctx context.Context, job SourceFillJob, provi
 			FilePath:    path,
 			SizeBytes:   link.SizeBytes,
 			HttpsUrl:    link.URL,
-			MimeType:    link.MimeType,
+			MimeType:    firstNonEmpty(link.MimeType, mime),
 			HttpHeaders: link.Headers,
 		})
 		handoffCancel()

@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.16.0" date="2026-12-05">
+      <description>
+        <p>
+          Adopts Core M18.1 Debrid source completion: owner fills use the
+          daemon-resolved file identity instead of always inspecting the public
+          swarm, source requests can be cancelled with truthful stopped vs
+          retained outcomes, the request and owner-activity list is restored
+          from the daemon across restarts, and metadata-unavailable or revoked
+          fills are reported with precise copy.
+        </p>
+      </description>
+    </release>
     <release version="0.15.0" date="2026-12-05">
       <description>
         <p>

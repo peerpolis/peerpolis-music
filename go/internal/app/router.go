@@ -1392,6 +1392,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDebridSourceRequestsList()
 		case "debrid.source.request.dismiss":
 			return r.handleDebridSourceRequestDismiss(reqJSON)
+		case "debrid.source.request.cancel":
+			return r.handleDebridSourceRequestCancel(callCtx, reqJSON)
 		case "debrid.source.activity.clear":
 			return r.handleDebridSourceActivityClear()
 		case "transfers.close":

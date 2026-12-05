@@ -415,6 +415,111 @@ private slots:
         verifyNoWarnings(harness.warnings);
     }
 
+    void requestCancelUsesDaemonCancellation()
+    {
+        StubCoreBridge bridge;
+        StubAudioController audio;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        harness.exposeAudio(&audio);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+
+        // The panel probes debrid.source.status for M18.1 cancelability.
+        const QString statusRequest = bridge.lastRequestIdFor(QStringLiteral("debrid.source.status"));
+        QVERIFY(!statusRequest.isEmpty());
+        bridge.reply(statusRequest, QStringLiteral("debrid.source.status"), QVariantMap {
+            { QStringLiteral("requests_cancelable"), true },
+        });
+        QTest::qWait(20);
+        QVERIFY(view->property("sourceRequestsCancelable").toBool());
+
+        QVariantMap queued = verifiedRequest();
+        queued.insert(QStringLiteral("state"), QStringLiteral("QUEUED"));
+        queued.remove(QStringLiteral("play_candidate"));
+        view->setProperty("sourceRequests", QVariantList { queued });
+        QTest::qWait(30);
+        QQuickItem* cancel = firstItem(view, QStringLiteral("sourceRequestCancel_0"));
+        QVERIFY(cancel != nullptr && cancel->isVisible());
+        QCOMPARE(cancel->property("text").toString(), QStringLiteral("Cancel request"));
+        QVERIFY(clickItem(cancel));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.request.cancel"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(call->params.value(QStringLiteral("request_id")).toString(), QStringLiteral("sr-1"));
+
+        QVariantMap cancelled = queued;
+        cancelled.insert(QStringLiteral("state"), QStringLiteral("CANCELLED"));
+        cancelled.insert(QStringLiteral("cancel_confirmed"), true);
+        cancelled.insert(QStringLiteral("retention_continues"), true);
+        cancelled.insert(QStringLiteral("owner_fill_may_continue"), true);
+        bridge.reply(call->requestId, QStringLiteral("debrid.source.request.cancel"), QVariantMap {
+            { QStringLiteral("requests"), QVariantList { cancelled } },
+            { QStringLiteral("request"), cancelled },
+        });
+        QTest::qWait(30);
+        const QString banner = view->property("sourceRequestBanner").toString();
+        QVERIFY2(banner.contains(QStringLiteral("retained")), qPrintable(banner));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void legacyDaemonKeepsStopWaiting()
+    {
+        StubCoreBridge bridge;
+        StubAudioController audio;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        harness.exposeAudio(&audio);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+        const QString statusRequest = bridge.lastRequestIdFor(QStringLiteral("debrid.source.status"));
+        bridge.reply(statusRequest, QStringLiteral("debrid.source.status"), QVariantMap {
+            { QStringLiteral("requests_cancelable"), false },
+        });
+        QTest::qWait(20);
+        QVERIFY(!view->property("sourceRequestsCancelable").toBool());
+
+        QVariantMap queued = verifiedRequest();
+        queued.insert(QStringLiteral("state"), QStringLiteral("QUEUED"));
+        queued.remove(QStringLiteral("play_candidate"));
+        view->setProperty("sourceRequests", QVariantList { queued });
+        QTest::qWait(30);
+        QQuickItem* stop = firstItem(view, QStringLiteral("sourceRequestStopWaiting_0"));
+        QVERIFY(stop != nullptr && stop->isVisible());
+        QVERIFY(firstItem(view, QStringLiteral("sourceRequestCancel_0")) == nullptr);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void revokedVerifiedRequestShowsRevocationCopy()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+        QVariantMap revoked = verifiedRequest();
+        revoked.insert(QStringLiteral("state"), QStringLiteral("CANCELLED"));
+        revoked.insert(QStringLiteral("revoked_after_verified"), true);
+        revoked.insert(QStringLiteral("error_copy"), QStringLiteral("The source peer revoked the retained copy."));
+        view->setProperty("sourceRequests", QVariantList { revoked });
+        QTest::qWait(30);
+        QVERIFY2(labelTexts(view).contains(QStringLiteral("Revoked by the source peer")),
+                 "revocation state copy missing");
+        verifyNoWarnings(harness.warnings);
+    }
+
     void hintRegistryHasM26Entries()
     {
         Harness harness;
@@ -429,6 +534,7 @@ private slots:
                  QStringLiteral("sourcePeerAddButton"),
                  QStringLiteral("sourceRequestPlay_"),
                  QStringLiteral("sourceRequestStopWaiting_"),
+                 QStringLiteral("sourceRequestCancel_"),
                  QStringLiteral("debridSourceCopyUserId_"),
              }) {
             QVERIFY2(keyList.contains(expected), qPrintable(QStringLiteral("missing %1").arg(expected)));

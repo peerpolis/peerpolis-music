@@ -36,6 +36,13 @@ type m26SourceMockServer struct {
 	inspectResp *pbv1.InspectExternalTorrentResponse
 	openResp    *pbv1.OpenDebridPublicStreamResponse
 
+	cancelResp *pbv1.CancelDebridSourceResponse
+	cancelErr  error
+	cancelReqs []*pbv1.CancelDebridSourceRequest
+	listResp   *pbv1.ListDebridSourceRequestsResponse
+	listErr    error
+	listReqs   []*pbv1.ListDebridSourceRequestsRequest
+
 	reports  []*pbv1.ReportDebridSourceFillRequest
 	closes   []*pbv1.CloseTransferRequest
 	openReqs []*pbv1.OpenDebridPublicStreamRequest
@@ -109,6 +116,32 @@ func (m *m26SourceMockServer) RequestDebridSource(context.Context, *pbv1.Request
 		id = "sr_test_1"
 	}
 	return &pbv1.RequestDebridSourceResponse{RequestId: id, State: pbv1.DebridSourceState_DEBRID_SOURCE_STATE_QUEUED}, nil
+}
+
+func (m *m26SourceMockServer) CancelDebridSource(_ context.Context, req *pbv1.CancelDebridSourceRequest) (*pbv1.CancelDebridSourceResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancelReqs = append(m.cancelReqs, req)
+	if m.cancelErr != nil {
+		return nil, m.cancelErr
+	}
+	if m.cancelResp != nil {
+		return m.cancelResp, nil
+	}
+	return &pbv1.CancelDebridSourceResponse{}, nil
+}
+
+func (m *m26SourceMockServer) ListDebridSourceRequests(_ context.Context, req *pbv1.ListDebridSourceRequestsRequest) (*pbv1.ListDebridSourceRequestsResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listReqs = append(m.listReqs, req)
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	if m.listResp != nil {
+		return m.listResp, nil
+	}
+	return &pbv1.ListDebridSourceRequestsResponse{}, nil
 }
 
 func (m *m26SourceMockServer) GetDebridSourceStatus(context.Context, *pbv1.GetDebridSourceStatusRequest) (*pbv1.GetDebridSourceStatusResponse, error) {
@@ -339,7 +372,7 @@ func TestM26SourceVerifiedNeverDowngraded(t *testing.T) {
 	}
 	mgr.requestIDs = []string{"sr-1"}
 	mgr.mu.Unlock()
-	mgr.applyStatus("sr-1", pbv1.DebridSourceState_DEBRID_SOURCE_STATE_FAILED, 0, nil, "TIMEOUT", true)
+	mgr.applyStatus("sr-1", pbv1.DebridSourceState_DEBRID_SOURCE_STATE_FAILED, 0, nil, "TIMEOUT", true, "")
 	mgr.mu.Lock()
 	state := mgr.requests["sr-1"].State
 	mgr.mu.Unlock()

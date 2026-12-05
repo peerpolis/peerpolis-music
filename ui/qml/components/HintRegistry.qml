@@ -57,6 +57,7 @@ QtObject {
         "sourcesAskSourcePeer": { screen: "sources", tooltip: true, accessible: true, shortcutId: "", helpKey: "", group: false, exempt: false, destructive: false, maxLength: 80 },
         "sourceRequestPlay_": { screen: "sources", tooltip: true, accessible: true, shortcutId: "", helpKey: "", group: false, exempt: false, destructive: false, maxLength: 80 },
         "sourceRequestStopWaiting_": { screen: "sources", tooltip: true, accessible: true, shortcutId: "", helpKey: "", group: false, exempt: false, destructive: false, maxLength: 80 },
+        "sourceRequestCancel_": { screen: "sources", tooltip: true, accessible: true, shortcutId: "", helpKey: "", group: false, exempt: false, destructive: true, maxLength: 80 },
         "sourcePeerDialogAsk": { screen: "sources", tooltip: true, accessible: true, shortcutId: "", helpKey: "", group: false, exempt: false, destructive: false, maxLength: 80 },
         "debridTestButton": { screen: "addons", tooltip: true, accessible: true, shortcutId: "", helpKey: "", group: false, exempt: false, destructive: false, maxLength: 80 },
         "debugClearButton": { screen: "debug", tooltip: true, accessible: true, shortcutId: "", helpKey: "", group: false, exempt: false, destructive: false, maxLength: 80 },
