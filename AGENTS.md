@@ -40,6 +40,11 @@ This document governs AI coding agents (including Antigravity) developing **Peer
    * Keep `ABIVersion = 1` in `go/internal/app/router.go` independent of the program version.
    * Development builds report `<version>+dev` (`core.version`, `core.ping`, `StartResult`, `peerpolis-music --version`, and Settings → About); release packaging injects the bare version.
    * Never create, move, delete, or push Git tags; see `RELEASING.md`.
+   * **One minor per landed UI milestone:** every landed UI milestone increments `VERSION` by one minor in **landing order** (`0.<n+1>.0`), runs `make version`, adds exactly one `CHANGELOG.md` section for it (Milestone link to `SPEC.md` §8, Added, Changed, Fixed, Verification), adds the matching release entry to `packaging/linux/org.peerpolis.music.metainfo.xml`, and passes `make version-check` plus `make release-check`. A milestone is never reported complete with a stale `VERSION` or a missing changelog section.
+   * **In-flight drafting:** while a milestone is being developed, write its changelog content under `## [Unreleased]`; the landing promotes it to the new version heading. Deferred bumps are allowed **only** for parallel in-flight milestones and MUST be reconciled inside the worktree during `git rebase main`, never left for later.
+   * **Catch-up:** a UI milestone that already landed without its record is repaired by the next landing with one retrospective `## [x.y.z] - YYYY-MM-DD (retroactive, untagged)` section per missed milestone, in landing order, never collapsed into a single bump.
+   * **Backlog reconciliation:** every landing updates the workspace-root `../TODO.md` per the workspace `AGENTS.md` "Living Documentation & Backlog Hygiene" rule: check off closed client items annotated `(UI M<N>)`, narrow partial deliveries to what remains, and add new follow-ups. `TODO.md` belongs to neither repository and is untracked, so this edit is explicitly permitted and is never committed.
+   * **Gate limit:** `make version-check` proves that `VERSION`, `CHANGELOG.md`, generated files, `android/version.properties`, and packaging agree; it cannot detect a milestone that landed without any bump. That is a process violation repaired by the catch-up rule.
 
 ---
 

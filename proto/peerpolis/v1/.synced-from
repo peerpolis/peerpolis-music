@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=bb213e9e2044d054e082f310088a7fb70359d503
-core_commit_subject=feat(16): add UPnP/NAT-PMP port mapping and reachability diagnostics
+core_commit=5e97c0957830e760855f34415c8e64e409e39f8c
+core_commit_subject=docs(agents): require per-milestone version records and TODO reconciliation
 api_proto_sha256=d0bb3c194302cd536f91d7edff3e4865c8e3976f9bf73aed195a7b21cc75d063
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=67
