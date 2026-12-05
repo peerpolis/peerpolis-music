@@ -92,13 +92,63 @@ func (c *Client) SetBandwidthPolicy(ctx context.Context, policy *pbv1.BandwidthP
 	return resp.GetPolicy(), nil
 }
 
-// GetDiagnostics fetches live NAT, relay, DHT, Ultrapeer, storage hygiene, and active swarm diagnostics.
-func (c *Client) GetDiagnostics(ctx context.Context) (*pbv1.GetDiagnosticsResponse, error) {
+const (
+	// DefaultConnectionsLimit / MaxConnectionsLimit mirror the Core M17 contract.
+	DefaultConnectionsLimit uint32 = 50
+	MaxConnectionsLimit     uint32 = 200
+	// DefaultTrackersLimit / MaxTrackersLimit mirror the Core M17 contract.
+	DefaultTrackersLimit uint32 = 100
+	MaxTrackersLimit     uint32 = 500
+)
+
+// DiagnosticsPageRequest is the client-owned pagination request for
+// diagnostics.get. Zero limits ask for the daemon defaults.
+type DiagnosticsPageRequest struct {
+	ConnectionsOffset uint32
+	ConnectionsLimit  uint32
+	TrackersOffset    uint32
+	TrackersLimit     uint32
+}
+
+// NormalizeDiagnosticsPageRequest applies the documented defaults and clamps.
+// Offsets are passed through verbatim; an offset past the end is a valid page
+// that the daemon answers with empty slices and intact totals.
+func NormalizeDiagnosticsPageRequest(req DiagnosticsPageRequest) DiagnosticsPageRequest {
+	if req.ConnectionsLimit == 0 {
+		req.ConnectionsLimit = DefaultConnectionsLimit
+	}
+	if req.ConnectionsLimit > MaxConnectionsLimit {
+		req.ConnectionsLimit = MaxConnectionsLimit
+	}
+	if req.TrackersLimit == 0 {
+		req.TrackersLimit = DefaultTrackersLimit
+	}
+	if req.TrackersLimit > MaxTrackersLimit {
+		req.TrackersLimit = MaxTrackersLimit
+	}
+	return req
+}
+
+// GetDiagnosticsPage fetches live diagnostics with bounded connection/tracker
+// pagination. Zero limits use the daemon defaults (50/100), clamped to
+// [1..200]/[1..500].
+func (c *Client) GetDiagnosticsPage(ctx context.Context, req DiagnosticsPageRequest) (*pbv1.GetDiagnosticsResponse, error) {
 	svc, err := c.activeService()
 	if err != nil {
 		return nil, err
 	}
-	return svc.GetDiagnostics(ctx, &pbv1.GetDiagnosticsRequest{})
+	req = NormalizeDiagnosticsPageRequest(req)
+	return svc.GetDiagnostics(ctx, &pbv1.GetDiagnosticsRequest{
+		ConnectionsOffset: req.ConnectionsOffset,
+		ConnectionsLimit:  req.ConnectionsLimit,
+		TrackersOffset:    req.TrackersOffset,
+		TrackersLimit:     req.TrackersLimit,
+	})
+}
+
+// GetDiagnostics preserves the pre-M25 signature for existing callers.
+func (c *Client) GetDiagnostics(ctx context.Context) (*pbv1.GetDiagnosticsResponse, error) {
+	return c.GetDiagnosticsPage(ctx, DiagnosticsPageRequest{})
 }
 
 // RunStorageGC triggers a storage garbage collection pass on peerpolisd.
@@ -218,6 +268,104 @@ func FormatPortMappingEntryState(s pbv1.PortMappingEntryState) string {
 	case pbv1.PortMappingEntryState_PORT_MAPPING_ENTRY_STATE_CONFLICT,
 		pbv1.PortMappingEntryState_PORT_MAPPING_ENTRY_STATE_ERROR:
 		return "error"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPeerConnectionDirection maps the connection direction enum.
+func FormatPeerConnectionDirection(d pbv1.PeerConnectionDirection) string {
+	switch d {
+	case pbv1.PeerConnectionDirection_PEER_CONNECTION_DIRECTION_INBOUND:
+		return "inbound"
+	case pbv1.PeerConnectionDirection_PEER_CONNECTION_DIRECTION_OUTBOUND:
+		return "outbound"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPeerTransport maps the transport enum.
+func FormatPeerTransport(t pbv1.PeerTransport) string {
+	switch t {
+	case pbv1.PeerTransport_PEER_TRANSPORT_TCP:
+		return "tcp"
+	case pbv1.PeerTransport_PEER_TRANSPORT_QUIC:
+		return "quic"
+	case pbv1.PeerTransport_PEER_TRANSPORT_WEBTRANSPORT:
+		return "webtransport"
+	case pbv1.PeerTransport_PEER_TRANSPORT_OTHER:
+		return "other"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPeerDiscoverySource maps the discovery source enum.
+func FormatPeerDiscoverySource(s pbv1.PeerDiscoverySource) string {
+	switch s {
+	case pbv1.PeerDiscoverySource_PEER_DISCOVERY_SOURCE_INBOUND:
+		return "inbound"
+	case pbv1.PeerDiscoverySource_PEER_DISCOVERY_SOURCE_MDNS:
+		return "mdns"
+	case pbv1.PeerDiscoverySource_PEER_DISCOVERY_SOURCE_DHT:
+		return "dht"
+	case pbv1.PeerDiscoverySource_PEER_DISCOVERY_SOURCE_PRIVATE_PEX:
+		return "private_pex"
+	case pbv1.PeerDiscoverySource_PEER_DISCOVERY_SOURCE_MANUAL:
+		return "manual"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatTrackerProtocol maps the tracker protocol enum.
+func FormatTrackerProtocol(p pbv1.TrackerProtocol) string {
+	switch p {
+	case pbv1.TrackerProtocol_TRACKER_PROTOCOL_HTTP:
+		return "http"
+	case pbv1.TrackerProtocol_TRACKER_PROTOCOL_HTTPS:
+		return "https"
+	case pbv1.TrackerProtocol_TRACKER_PROTOCOL_UDP:
+		return "udp"
+	case pbv1.TrackerProtocol_TRACKER_PROTOCOL_WS:
+		return "ws"
+	case pbv1.TrackerProtocol_TRACKER_PROTOCOL_WSS:
+		return "wss"
+	case pbv1.TrackerProtocol_TRACKER_PROTOCOL_OTHER:
+		return "other"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatTrackerOrigin maps the tracker origin enum.
+func FormatTrackerOrigin(o pbv1.TrackerOrigin) string {
+	switch o {
+	case pbv1.TrackerOrigin_TRACKER_ORIGIN_METAINFO:
+		return "metainfo"
+	case pbv1.TrackerOrigin_TRACKER_ORIGIN_MAGNET:
+		return "magnet"
+	case pbv1.TrackerOrigin_TRACKER_ORIGIN_REQUEST:
+		return "request"
+	case pbv1.TrackerOrigin_TRACKER_ORIGIN_CONFIG:
+		return "config"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatTrackerState maps the tracker state enum.
+func FormatTrackerState(s pbv1.TrackerState) string {
+	switch s {
+	case pbv1.TrackerState_TRACKER_STATE_ACTIVE:
+		return "active"
+	case pbv1.TrackerState_TRACKER_STATE_IDLE:
+		return "idle"
+	case pbv1.TrackerState_TRACKER_STATE_ERROR:
+		return "error"
+	case pbv1.TrackerState_TRACKER_STATE_DISABLED:
+		return "disabled"
 	default:
 		return "unknown"
 	}

@@ -245,7 +245,7 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 		}},
 	}
 
-	results := make(chan result, len(probes))
+	results := make(chan result, len(probes)+1)
 	run := func(p probe) {
 		go func() {
 			callCtx, callCancel := context.WithTimeout(probeCtx, 2*time.Second)
@@ -274,13 +274,37 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 		run(p)
 	}
 
+	// Capability-first Core M17 probe: request one connection and require the
+	// effective limit to be echoed. An M16 daemon ignores the unknown request
+	// field and reports 0. The landed M17 contract echoes the limit, so the probe
+	// path decides; the version fallback below exists only for a Core M17+
+	// contract that reports a known version but stops echoing the limit. It is
+	// never used for a transport/ambiguous error or a legacy 0.10.0 sentinel.
+	go func() {
+		callCtx, callCancel := context.WithTimeout(probeCtx, 2*time.Second)
+		defer callCancel()
+		resp, err := svc.GetDiagnostics(callCtx, &pbv1.GetDiagnosticsRequest{ConnectionsLimit: 1})
+		ok := err == nil && resp.GetConnectionsLimit() > 0
+		if !ok && err == nil {
+			if parsed, parsedOK := ParseDaemonVersion(version); parsedOK && !IsLegacyVersion(parsed) &&
+				CompareCore(parsed, minVersionNetworkDiagnostics) >= 0 {
+				ok = true
+			}
+		}
+		results <- result{
+			feature: FeatureNetworkDiagnostics,
+			ok:      ok,
+		}
+	}()
+
 	features := make(map[Feature]bool, len(AllFeatures))
-	for done := 0; done < len(probes); done++ {
+	probeCount := len(probes) + 1
+	for done := 0; done < probeCount; done++ {
 		select {
 		case res := <-results:
 			features[res.feature] = res.ok
 		case <-probeCtx.Done():
-			done = len(probes)
+			done = probeCount
 		}
 	}
 	for _, f := range AllFeatures {

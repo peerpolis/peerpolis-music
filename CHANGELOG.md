@@ -10,6 +10,53 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.13.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 25 — Rich Network Diagnostics UI
+([SPEC.md §8 UI M25](SPEC.md#ui-milestone-25-rich-network-diagnostics-ui)).
+
+### Added
+
+- `diagnostics.get` now projects Core M17 connection and tracker telemetry:
+  inbound/outbound inventories, transport, relay and limited flags, stream and
+  byte counters, discovery sources, the connection summary, sanitized tracker
+  hosts and states, totals/effective limits, and tracker-state counters.
+- Optional `connections_offset`, `connections_limit`, `trackers_offset`, and
+  `trackers_limit` request fields with documented defaults (50/100) and clamps
+  (200/500); empty pages keep totals intact and every slice serializes as `[]`.
+- A capability-first `network_diagnostics` probe (one-connection request plus
+  effective-limit echo), with a documented version fallback for a Core M17+
+  daemon that does not echo the limit; older daemons render the upgrade message.
+- `PortMappingCard.qml`, `ConnectionTable.qml`, and `TrackerTable.qml` under
+  `ui/qml/components/diagnostics/`, wired into `DiagnosticsView.qml` with
+  client-side direction/transport/relay and state/origin filters, "Load more"
+  pagination that appends and dedupes, and a stable expanded window across
+  auto-refresh.
+- Truthful `unsupported` / `empty` / `ok` / `error` presentations, per-table
+  "showing X of Y" lines, and hints/accessibility entries for every new control.
+
+### Changed
+
+- `DiagnosticsView` requests bounded pagination instead of an unbounded
+  snapshot and preserves the loaded window size on the 5-second auto-refresh.
+- Tracker hosts are rebuilt from scheme+host and `last_error` is reduced to a
+  single sanitized token; no URL, query string, passkey, or raw gateway body
+  reaches QML, logs, or JSON.
+
+### Fixed
+
+- Port-mapping errors are defensively re-sanitized and truncated to 120 runes
+  before display, including gateway control URLs with embedded credentials.
+
+### Verification
+
+- `make verify` (zero-CGo build/tests, `-race`, embedded tags, `vet`,
+  `make core-lib`, Qt build, 25/25 offscreen `ctest`, packaging validation)
+  passes; `make proto-check`, `make version-check`, `make release-check`, and
+  `make workflow-test` pass.
+
 ## [0.12.0] - 2026-12-05
 
 ### Milestone

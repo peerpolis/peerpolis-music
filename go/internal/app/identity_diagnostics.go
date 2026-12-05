@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -215,35 +216,131 @@ type PortMappingDTO struct {
 	Mappings       []PortMappingEntryDTO `json:"mappings"`
 }
 
+// ConnectionDTO is one live peer connection from Core M17 telemetry.
+type ConnectionDTO struct {
+	PeerID          string   `json:"peer_id"`
+	PeerIDShort     string   `json:"peer_id_short"`
+	UserID          string   `json:"user_id"`
+	Direction       string   `json:"direction"`
+	Transport       string   `json:"transport"`
+	Relayed         bool     `json:"relayed"`
+	Limited         bool     `json:"limited"`
+	RemoteAddr      string   `json:"remote_addr"`
+	OpenedAt        int64    `json:"opened_at"`
+	LastActivityAt  int64    `json:"last_activity_at"`
+	Protocols       []string `json:"protocols"`
+	ActiveStreams   uint32   `json:"active_streams"`
+	BytesIn         uint64   `json:"bytes_in"`
+	BytesOut        uint64   `json:"bytes_out"`
+	RateInBps       uint64   `json:"rate_in_bps"`
+	RateOutBps      uint64   `json:"rate_out_bps"`
+	DiscoverySource string   `json:"discovery_source"`
+}
+
+type ProtocolConnectionCounterDTO struct {
+	Protocol    string `json:"protocol"`
+	Connections uint32 `json:"connections"`
+	Inbound     uint32 `json:"inbound"`
+	Outbound    uint32 `json:"outbound"`
+}
+
+type PlaneConnectionCounterDTO struct {
+	Plane            string `json:"plane"`
+	ActivePeers      uint32 `json:"active_peers"`
+	ConnectedSeeders uint32 `json:"connected_seeders"`
+	BytesUploaded    uint64 `json:"bytes_uploaded"`
+	BytesDownloaded  uint64 `json:"bytes_downloaded"`
+}
+
+type DiscoverySourceCounterDTO struct {
+	Source string `json:"source"`
+	Peers  uint32 `json:"peers"`
+}
+
+// ConnectionSummaryDTO aggregates the loaded page. Slices are always non-nil.
+type ConnectionSummaryDTO struct {
+	Total         uint32                         `json:"total"`
+	Inbound       uint32                         `json:"inbound"`
+	Outbound      uint32                         `json:"outbound"`
+	Relayed       uint32                         `json:"relayed"`
+	BytesInTotal  uint64                         `json:"bytes_in_total"`
+	BytesOutTotal uint64                         `json:"bytes_out_total"`
+	ByProtocol    []ProtocolConnectionCounterDTO `json:"by_protocol"`
+	ByPlane       []PlaneConnectionCounterDTO    `json:"by_plane"`
+	ByDiscovery   []DiscoverySourceCounterDTO    `json:"by_discovery"`
+}
+
+// TrackerDTO is one sanitized tracker row from Core M17 telemetry. tracker_host
+// is rebuilt from scheme+host so paths, query strings and passkeys never reach QML.
+type TrackerDTO struct {
+	InfoHashHex          string `json:"info_hash_hex"`
+	TrackerID            string `json:"tracker_id"`
+	TrackerHost          string `json:"tracker_host"`
+	Protocol             string `json:"protocol"`
+	Tier                 uint32 `json:"tier"`
+	Origin               string `json:"origin"`
+	State                string `json:"state"`
+	LastResultAt         int64  `json:"last_result_at"`
+	LastError            string `json:"last_error"`
+	NextAnnounceEstimate int64  `json:"next_announce_estimate"`
+	SwarmSeeders         uint32 `json:"swarm_seeders"`
+	SwarmPeers           uint32 `json:"swarm_peers"`
+	Private              bool   `json:"private"`
+	Injected             bool   `json:"injected"`
+}
+
+type TrackerStateCountDTO struct {
+	State string `json:"state"`
+	Count uint32 `json:"count"`
+}
+
 type DiagnosticsDTO struct {
-	DaemonConnected          bool                  `json:"daemon_connected"`
-	NATReachability          string                `json:"nat_reachability"`
-	InternetReachability     string                `json:"internet_reachability"`
-	InternetReachable        bool                  `json:"internet_reachable"`
-	NATReachabilityForced    bool                  `json:"nat_reachability_forced"`
-	PortMapping              PortMappingDTO        `json:"port_mapping"`
-	ActiveRelayAddrs         []string              `json:"active_relay_addrs"`
-	DCUtRUpgradesTotal       uint64                `json:"dcutr_upgrades_total"`
-	DHTRoutingTableSize      uint32                `json:"dht_routing_table_size"`
-	DHTAvgLookupMS           float64               `json:"dht_avg_lookup_ms"`
-	UltrapeerHitRate         float64               `json:"ultrapeer_hit_rate"`
-	UltrapeerHitRatePct      float64               `json:"ultrapeer_hit_rate_pct"`
-	StreamCacheBytes         uint64                `json:"stream_cache_bytes"`
-	GroupPoolBytes           uint64                `json:"group_pool_bytes"`
-	LastGCAt                 int64                 `json:"last_gc_at"`
-	LastGCReclaimedBytes     uint64                `json:"last_gc_reclaimed_bytes"`
-	LastAuditAt              int64                 `json:"last_audit_at"`
-	LastAuditCorruptedChunks uint64                `json:"last_audit_corrupted_chunks"`
-	LastAuditRepairedChunks  uint64                `json:"last_audit_repaired_chunks"`
-	ActiveSwarms             []SwarmBottleneckDTO  `json:"active_swarms"`
-	BandwidthPolicy          BandwidthPolicyDTO    `json:"bandwidth_policy"`
-	HeadlessSeedbox          bool                  `json:"headless_seedbox"`
-	MetricsAddr              string                `json:"metrics_addr,omitempty"`
-	Debrid                   *DebridDiagnosticsDTO `json:"debrid,omitempty"`
+	DaemonConnected          bool                   `json:"daemon_connected"`
+	NATReachability          string                 `json:"nat_reachability"`
+	InternetReachability     string                 `json:"internet_reachability"`
+	InternetReachable        bool                   `json:"internet_reachable"`
+	NATReachabilityForced    bool                   `json:"nat_reachability_forced"`
+	PortMapping              PortMappingDTO         `json:"port_mapping"`
+	NetworkDiagnosticsState  string                 `json:"network_diagnostics_state"`
+	Connections              []ConnectionDTO        `json:"connections"`
+	ConnectionsTotal         uint32                 `json:"connections_total"`
+	ConnectionsLimit         uint32                 `json:"connections_limit"`
+	ConnectionSummary        ConnectionSummaryDTO   `json:"connections_summary"`
+	Trackers                 []TrackerDTO           `json:"trackers"`
+	TrackersTotal            uint32                 `json:"trackers_total"`
+	TrackersLimit            uint32                 `json:"trackers_limit"`
+	TrackerStates            []TrackerStateCountDTO `json:"tracker_states"`
+	ActiveRelayAddrs         []string               `json:"active_relay_addrs"`
+	DCUtRUpgradesTotal       uint64                 `json:"dcutr_upgrades_total"`
+	DHTRoutingTableSize      uint32                 `json:"dht_routing_table_size"`
+	DHTAvgLookupMS           float64                `json:"dht_avg_lookup_ms"`
+	UltrapeerHitRate         float64                `json:"ultrapeer_hit_rate"`
+	UltrapeerHitRatePct      float64                `json:"ultrapeer_hit_rate_pct"`
+	StreamCacheBytes         uint64                 `json:"stream_cache_bytes"`
+	GroupPoolBytes           uint64                 `json:"group_pool_bytes"`
+	LastGCAt                 int64                  `json:"last_gc_at"`
+	LastGCReclaimedBytes     uint64                 `json:"last_gc_reclaimed_bytes"`
+	LastAuditAt              int64                  `json:"last_audit_at"`
+	LastAuditCorruptedChunks uint64                 `json:"last_audit_corrupted_chunks"`
+	LastAuditRepairedChunks  uint64                 `json:"last_audit_repaired_chunks"`
+	ActiveSwarms             []SwarmBottleneckDTO   `json:"active_swarms"`
+	BandwidthPolicy          BandwidthPolicyDTO     `json:"bandwidth_policy"`
+	HeadlessSeedbox          bool                   `json:"headless_seedbox"`
+	MetricsAddr              string                 `json:"metrics_addr,omitempty"`
+	Debrid                   *DebridDiagnosticsDTO  `json:"debrid,omitempty"`
 }
 
 type DiagnosticsRunGCRequest struct {
 	DryRun bool `json:"dry_run,omitempty"`
+}
+
+// DiagnosticsGetRequest is the optional pagination payload for diagnostics.get.
+// Unknown keys are ignored by validateOptionalObject; zero limits use defaults.
+type DiagnosticsGetRequest struct {
+	ConnectionsOffset uint32 `json:"connections_offset,omitempty"`
+	ConnectionsLimit  uint32 `json:"connections_limit,omitempty"`
+	TrackersOffset    uint32 `json:"trackers_offset,omitempty"`
+	TrackersLimit     uint32 `json:"trackers_limit,omitempty"`
 }
 
 type DiagnosticsRunAuditRequest struct {
@@ -672,22 +769,39 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 	if err := validateOptionalObject(reqJSON, "diagnostics.get"); err != nil {
 		return EncodeError(err)
 	}
+	var req DiagnosticsGetRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid diagnostics.get request: %w", err))
+		}
+	}
+	pageReq := daemon.NormalizeDiagnosticsPageRequest(daemon.DiagnosticsPageRequest{
+		ConnectionsOffset: req.ConnectionsOffset,
+		ConnectionsLimit:  req.ConnectionsLimit,
+		TrackersOffset:    req.TrackersOffset,
+		TrackersLimit:     req.TrackersLimit,
+	})
 	debridSection := r.collectDebridDiagnostics(ctx)
 	if client == nil || !client.IsConnected() {
 		return EncodeOK(DiagnosticsDTO{
-			DaemonConnected:       false,
-			NATReachability:       "UNKNOWN",
-			InternetReachability:  "unknown",
-			InternetReachable:     false,
-			NATReachabilityForced: false,
-			PortMapping:           toPortMappingDTO(nil, time.Now().Unix()),
-			ActiveRelayAddrs:      []string{},
-			ActiveSwarms:          []SwarmBottleneckDTO{},
-			BandwidthPolicy:       toBandwidthPolicyDTO(nil),
-			Debrid:                &debridSection,
+			DaemonConnected:         false,
+			NATReachability:         "UNKNOWN",
+			InternetReachability:    "unknown",
+			InternetReachable:       false,
+			NATReachabilityForced:   false,
+			PortMapping:             toPortMappingDTO(nil, time.Now().Unix()),
+			NetworkDiagnosticsState: "unsupported",
+			Connections:             []ConnectionDTO{},
+			ConnectionSummary:       emptyConnectionSummaryDTO(),
+			Trackers:                []TrackerDTO{},
+			TrackerStates:           []TrackerStateCountDTO{},
+			ActiveRelayAddrs:        []string{},
+			ActiveSwarms:            []SwarmBottleneckDTO{},
+			BandwidthPolicy:         toBandwidthPolicyDTO(nil),
+			Debrid:                  &debridSection,
 		})
 	}
-	resp, err := client.GetDiagnostics(ctx)
+	resp, err := client.GetDiagnosticsPage(ctx, pageReq)
 	if err != nil {
 		return EncodeError(fmt.Errorf("diagnostics.get: %w", err))
 	}
@@ -720,6 +834,12 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 
 	hitRate := resp.GetUltrapeerHitRate()
 	now := time.Now().Unix()
+	networkState := "empty"
+	if !client.SupportsFeature(ctx, daemon.FeatureNetworkDiagnostics) {
+		networkState = "unsupported"
+	} else if resp.GetConnectionsTotal() > 0 || resp.GetTrackersTotal() > 0 {
+		networkState = "ok"
+	}
 	return EncodeOK(DiagnosticsDTO{
 		DaemonConnected:          true,
 		NATReachability:          daemon.FormatNATReachability(resp.GetNatReachability()),
@@ -727,6 +847,15 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		InternetReachable:        resp.GetInternetReachable(),
 		NATReachabilityForced:    resp.GetNatReachabilityForced(),
 		PortMapping:              toPortMappingDTO(resp.GetPortMapping(), now),
+		NetworkDiagnosticsState:  networkState,
+		Connections:              toConnectionsDTO(resp.GetConnections()),
+		ConnectionsTotal:         resp.GetConnectionsTotal(),
+		ConnectionsLimit:         resp.GetConnectionsLimit(),
+		ConnectionSummary:        toConnectionSummaryDTO(resp.GetConnectionSummary()),
+		Trackers:                 toTrackersDTO(resp.GetTrackers()),
+		TrackersTotal:            resp.GetTrackersTotal(),
+		TrackersLimit:            resp.GetTrackersLimit(),
+		TrackerStates:            deriveTrackerStates(resp.GetTrackers()),
 		ActiveRelayAddrs:         relays,
 		DCUtRUpgradesTotal:       resp.GetDcutrUpgradesTotal(),
 		DHTRoutingTableSize:      resp.GetDhtRoutingTableSize(),
@@ -1075,4 +1204,197 @@ func toPortMappingEntryDTO(m *pbv1.PortMappingInfo, nowUnix int64) PortMappingEn
 		Attempts:     m.GetAttemptCount(),
 		LastError:    sanitizeDiagnosticText(m.GetLastError()),
 	}
+}
+
+func toConnectionsDTO(in []*pbv1.PeerConnectionInfo) []ConnectionDTO {
+	out := make([]ConnectionDTO, 0, len(in))
+	for _, c := range in {
+		if c == nil {
+			continue
+		}
+		out = append(out, toConnectionDTO(c))
+	}
+	return out
+}
+
+func toConnectionDTO(c *pbv1.PeerConnectionInfo) ConnectionDTO {
+	peerID := strings.TrimSpace(c.GetPeerId())
+	short := strings.TrimSpace(c.GetPeerIdShort())
+	if short == "" && len(peerID) > 8 {
+		short = peerID[:8]
+	}
+	protocols := append([]string(nil), c.GetProtocols()...)
+	if protocols == nil {
+		protocols = []string{}
+	}
+	return ConnectionDTO{
+		PeerID:          peerID,
+		PeerIDShort:     short,
+		UserID:          strings.TrimSpace(c.GetUserId()),
+		Direction:       daemon.FormatPeerConnectionDirection(c.GetDirection()),
+		Transport:       daemon.FormatPeerTransport(c.GetTransport()),
+		Relayed:         c.GetRelayed(),
+		Limited:         c.GetLimited(),
+		RemoteAddr:      strings.TrimSpace(c.GetRemoteAddr()),
+		OpenedAt:        c.GetOpenedAt(),
+		LastActivityAt:  c.GetLastActivityAt(),
+		Protocols:       protocols,
+		ActiveStreams:   c.GetActiveStreams(),
+		BytesIn:         c.GetBytesIn(),
+		BytesOut:        c.GetBytesOut(),
+		RateInBps:       c.GetRateInBps(),
+		RateOutBps:      c.GetRateOutBps(),
+		DiscoverySource: daemon.FormatPeerDiscoverySource(c.GetDiscoverySource()),
+	}
+}
+
+func emptyConnectionSummaryDTO() ConnectionSummaryDTO {
+	return ConnectionSummaryDTO{
+		ByProtocol:  []ProtocolConnectionCounterDTO{},
+		ByPlane:     []PlaneConnectionCounterDTO{},
+		ByDiscovery: []DiscoverySourceCounterDTO{},
+	}
+}
+
+func toConnectionSummaryDTO(s *pbv1.ConnectionSummary) ConnectionSummaryDTO {
+	if s == nil {
+		return emptyConnectionSummaryDTO()
+	}
+	byProtocol := make([]ProtocolConnectionCounterDTO, 0, len(s.GetByProtocol()))
+	for _, p := range s.GetByProtocol() {
+		if p == nil {
+			continue
+		}
+		byProtocol = append(byProtocol, ProtocolConnectionCounterDTO{
+			Protocol:    strings.TrimSpace(p.GetProtocol()),
+			Connections: p.GetConnections(),
+			Inbound:     p.GetInbound(),
+			Outbound:    p.GetOutbound(),
+		})
+	}
+	byPlane := make([]PlaneConnectionCounterDTO, 0, len(s.GetByPlane()))
+	for _, p := range s.GetByPlane() {
+		if p == nil {
+			continue
+		}
+		byPlane = append(byPlane, PlaneConnectionCounterDTO{
+			Plane:            strings.TrimSpace(p.GetPlane()),
+			ActivePeers:      p.GetActivePeers(),
+			ConnectedSeeders: p.GetConnectedSeeders(),
+			BytesUploaded:    p.GetBytesUploaded(),
+			BytesDownloaded:  p.GetBytesDownloaded(),
+		})
+	}
+	byDiscovery := make([]DiscoverySourceCounterDTO, 0, len(s.GetByDiscovery()))
+	for _, d := range s.GetByDiscovery() {
+		if d == nil {
+			continue
+		}
+		byDiscovery = append(byDiscovery, DiscoverySourceCounterDTO{
+			Source: daemon.FormatPeerDiscoverySource(d.GetSource()),
+			Peers:  d.GetPeers(),
+		})
+	}
+	return ConnectionSummaryDTO{
+		Total:         s.GetTotal(),
+		Inbound:       s.GetInbound(),
+		Outbound:      s.GetOutbound(),
+		Relayed:       s.GetRelayed(),
+		BytesInTotal:  s.GetBytesInTotal(),
+		BytesOutTotal: s.GetBytesOutTotal(),
+		ByProtocol:    byProtocol,
+		ByPlane:       byPlane,
+		ByDiscovery:   byDiscovery,
+	}
+}
+
+func toTrackersDTO(in []*pbv1.TrackerStatusInfo) []TrackerDTO {
+	out := make([]TrackerDTO, 0, len(in))
+	for _, t := range in {
+		if t == nil {
+			continue
+		}
+		out = append(out, toTrackerDTO(t))
+	}
+	return out
+}
+
+func toTrackerDTO(t *pbv1.TrackerStatusInfo) TrackerDTO {
+	return TrackerDTO{
+		InfoHashHex:          strings.ToLower(strings.TrimSpace(t.GetInfoHashHex())),
+		TrackerID:            strings.TrimSpace(t.GetTrackerId()),
+		TrackerHost:          sanitizeTrackerHost(t.GetTrackerHost()),
+		Protocol:             daemon.FormatTrackerProtocol(t.GetProtocol()),
+		Tier:                 t.GetTier(),
+		Origin:               daemon.FormatTrackerOrigin(t.GetOrigin()),
+		State:                daemon.FormatTrackerState(t.GetState()),
+		LastResultAt:         t.GetLastResultAt(),
+		LastError:            sanitizeDiagnosticText(t.GetLastError()),
+		NextAnnounceEstimate: t.GetNextAnnounceEstimate(),
+		SwarmSeeders:         t.GetSwarmSeeders(),
+		SwarmPeers:           t.GetSwarmPeers(),
+		Private:              t.GetPrivate(),
+		Injected:             t.GetInjected(),
+	}
+}
+
+// deriveTrackerStates counts the loaded page. Core M17 exposes no server-side
+// per-state totals, so these counts must never be presented as swarm-wide counts.
+func deriveTrackerStates(trackers []*pbv1.TrackerStatusInfo) []TrackerStateCountDTO {
+	counts := map[string]uint32{
+		"active":   0,
+		"idle":     0,
+		"error":    0,
+		"disabled": 0,
+	}
+	for _, t := range trackers {
+		if t == nil {
+			continue
+		}
+		state := daemon.FormatTrackerState(t.GetState())
+		if _, ok := counts[state]; ok {
+			counts[state]++
+		}
+	}
+	order := []string{"active", "idle", "error", "disabled"}
+	out := make([]TrackerStateCountDTO, 0, len(order))
+	for _, state := range order {
+		out = append(out, TrackerStateCountDTO{State: state, Count: counts[state]})
+	}
+	return out
+}
+
+// sanitizeTrackerHost rebuilds a tracker URL from scheme+host only. Paths,
+// userinfo, query strings and passkeys are discarded defensively even though
+// peerpolisd already redacts credential-bearing hosts.
+func sanitizeTrackerHost(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		// peerpolisd documents the credential-bearing form as "https://[redacted]",
+		// which is not a valid URL host literal. Preserve that display-only form.
+		if scheme, authority, ok := splitSchemeAndAuthority(trimmed); ok && strings.EqualFold(authority, "[redacted]") {
+			return scheme + "://[redacted]"
+		}
+		return sanitizeDiagnosticText(trimmed)
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+func splitSchemeAndAuthority(raw string) (string, string, bool) {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok || scheme == "" || rest == "" {
+		return "", "", false
+	}
+	authority := rest
+	if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+		authority = authority[:i]
+	}
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		authority = authority[i+1:]
+	}
+	return scheme, authority, authority != ""
 }

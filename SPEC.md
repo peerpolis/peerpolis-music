@@ -590,6 +590,7 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Packages:** `ui/qml/views/DiagnosticsView.qml`, `go/internal/app/` (diagnostics mapping), `go/internal/daemon/`, tests.
 * **Deliverables:** inbound/outbound connection tables (direction, transport, relay, streams), tracker status section (sanitized), UPnP/NAT-PMP card (protocol, external IP, mapped ports, lease, internet reachable), and offline/empty/error states.
 * **Verification:** Offscreen QML tests for populated/empty/offline states; no secret leakage; zero QML errors.
+* **Capability fallback:** `network_diagnostics` is probed at connect time; when the daemon does not echo pagination limits the client falls back to the daemon version, and an older daemon renders the upgrade message instead of empty tables.
 
 ### UI Milestone 26: Debrid Gateway Client Experience
 * **Goal:** Expose the gateway role and gateway-usage UX defined by Core M18.

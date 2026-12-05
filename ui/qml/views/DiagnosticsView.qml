@@ -50,6 +50,120 @@ Item {
     property bool natReachabilityForced: false
     property var portMapping: ({ mappings: [] })
 
+    // Connection & tracker telemetry (UI M25 / Core M17)
+    property string networkDiagnosticsState: "unknown" // unsupported|empty|ok|error
+    property var connections: []
+    property int connectionsTotal: 0
+    property int connectionsLimit: 0
+    property var connectionsSummary: ({})
+    property var trackers: []
+    property int trackersTotal: 0
+    property int trackersLimit: 0
+    property var trackerStates: []
+    property bool loadingMoreConnections: false
+    property bool loadingMoreTrackers: false
+    property bool connectionsExhausted: false
+    property bool trackersExhausted: false
+    property string reqConnectionsMoreId: ""
+    property string reqTrackersMoreId: ""
+
+    readonly property string networkDiagnosticsCapabilityMessage: {
+        if (!hasBridge || !coreBridge.daemonCapabilityMessages) return ""
+        return String(coreBridge.daemonCapabilityMessages.network_diagnostics || "")
+    }
+
+    readonly property string networkDiagnosticsUpgradeText: networkDiagnosticsCapabilityMessage.length > 0
+        ? networkDiagnosticsCapabilityMessage
+        : qsTr("Connection and tracker telemetry are not available from this peerpolisd build.")
+
+    function connectionKey(row) {
+        return String(row.peer_id || "") + "|" + String(row.remote_addr || "") + "|" + String(row.direction || "")
+    }
+
+    function trackerKey(row) {
+        return String(row.info_hash_hex || "") + "|" + String(row.tracker_id || "")
+    }
+
+    function appendUnique(existing, incoming, keyFn) {
+        var seen = ({})
+        var out = []
+        var base = existing && existing.length !== undefined ? existing : []
+        var next = incoming && incoming.length !== undefined ? incoming : []
+        for (var i = 0; i < base.length; ++i) {
+            var key = keyFn(base[i])
+            if (!seen[key]) {
+                seen[key] = true
+                out.push(base[i])
+            }
+        }
+        for (var j = 0; j < next.length; ++j) {
+            var nextKey = keyFn(next[j])
+            if (!seen[nextKey]) {
+                seen[nextKey] = true
+                out.push(next[j])
+            }
+        }
+        return out
+    }
+
+    function applyConnectionsPage(data) {
+        if (!data) return
+        var incoming = data.connections || []
+        connections = appendUnique(connections, incoming, connectionKey)
+        if (data.connections_total !== undefined && data.connections_total !== null) {
+            connectionsTotal = Number(data.connections_total)
+        }
+        if (incoming.length === 0) {
+            connectionsExhausted = true
+        }
+        loadingMoreConnections = false
+    }
+
+    function applyTrackersPage(data) {
+        if (!data) return
+        var incoming = data.trackers || []
+        trackers = appendUnique(trackers, incoming, trackerKey)
+        if (data.trackers_total !== undefined && data.trackers_total !== null) {
+            trackersTotal = Number(data.trackers_total)
+        }
+        if (incoming.length === 0) {
+            trackersExhausted = true
+        }
+        loadingMoreTrackers = false
+    }
+
+    function loadMoreConnections() {
+        if (!hasBridge || !coreBridge.coreConnected || loadingMoreConnections || reqDiagId !== "") return
+        if (connections.length >= connectionsTotal || connectionsExhausted) return
+        if (connections.length >= 200) {
+            connectionsExhausted = true
+            return
+        }
+        loadingMoreConnections = true
+        reqConnectionsMoreId = coreBridge.callAsyncParams("diagnostics.get", {
+            connections_offset: connections.length,
+            connections_limit: 50,
+            trackers_offset: 0,
+            trackers_limit: 1
+        })
+    }
+
+    function loadMoreTrackers() {
+        if (!hasBridge || !coreBridge.coreConnected || loadingMoreTrackers || reqDiagId !== "") return
+        if (trackers.length >= trackersTotal || trackersExhausted) return
+        if (trackers.length >= 500) {
+            trackersExhausted = true
+            return
+        }
+        loadingMoreTrackers = true
+        reqTrackersMoreId = coreBridge.callAsyncParams("diagnostics.get", {
+            connections_offset: 0,
+            connections_limit: 1,
+            trackers_offset: trackers.length,
+            trackers_limit: 100
+        })
+    }
+
     // Debrid telemetry (UI M19)
     property var debridStats: null
     property bool debridClearing: false
@@ -94,7 +208,16 @@ Item {
         if (!hasBridge || !coreBridge.coreConnected) return
         loading = true
         errorText = ""
-        reqDiagId = coreBridge.callAsyncParams("diagnostics.get", {})
+        connectionsExhausted = false
+        trackersExhausted = false
+        var connectionsWindow = Math.min(200, Math.max(50, connections.length))
+        var trackersWindow = Math.min(500, Math.max(100, trackers.length))
+        reqDiagId = coreBridge.callAsyncParams("diagnostics.get", {
+            connections_offset: 0,
+            connections_limit: connectionsWindow,
+            trackers_offset: 0,
+            trackers_limit: trackersWindow
+        })
         refreshDebrid()
     }
 
@@ -166,6 +289,15 @@ Item {
         internetReachable = !!data.internet_reachable
         natReachabilityForced = !!data.nat_reachability_forced
         portMapping = data.port_mapping || ({ mappings: [] })
+        networkDiagnosticsState = data.network_diagnostics_state || "unsupported"
+        connections = data.connections || []
+        connectionsTotal = Number(data.connections_total || 0)
+        connectionsLimit = Number(data.connections_limit || 0)
+        connectionsSummary = data.connections_summary || ({})
+        trackers = data.trackers || []
+        trackersTotal = Number(data.trackers_total || 0)
+        trackersLimit = Number(data.trackers_limit || 0)
+        trackerStates = data.tracker_states || []
     }
 
     onVisibleChanged: {
@@ -197,9 +329,28 @@ Item {
                 diagnosticsView.loading = false
                 if (!ok) {
                     diagnosticsView.errorText = error || qsTr("Failed to load daemon diagnostics.")
+                    diagnosticsView.networkDiagnosticsState = "error"
                     return
                 }
                 diagnosticsView.applyDiagnostics(data)
+            } else if (requestId === diagnosticsView.reqConnectionsMoreId && method === "diagnostics.get") {
+                diagnosticsView.reqConnectionsMoreId = ""
+                if (!ok) {
+                    diagnosticsView.loadingMoreConnections = false
+                    diagnosticsView.errorText = error || qsTr("Failed to load more connections.")
+                    diagnosticsView.networkDiagnosticsState = "error"
+                    return
+                }
+                diagnosticsView.applyConnectionsPage(data)
+            } else if (requestId === diagnosticsView.reqTrackersMoreId && method === "diagnostics.get") {
+                diagnosticsView.reqTrackersMoreId = ""
+                if (!ok) {
+                    diagnosticsView.loadingMoreTrackers = false
+                    diagnosticsView.errorText = error || qsTr("Failed to load more trackers.")
+                    diagnosticsView.networkDiagnosticsState = "error"
+                    return
+                }
+                diagnosticsView.applyTrackersPage(data)
             } else if (requestId === diagnosticsView.reqGCId && method === "diagnostics.runGC") {
                 diagnosticsView.reqGCId = ""
                 diagnosticsView.gcRunning = false
@@ -1199,6 +1350,120 @@ Item {
                             }
                         }
                     }
+                }
+            }
+
+            // Connection & tracker telemetry (UI M25 / Core M17)
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                spacing: Theme.spaceMd
+                visible: diagnosticsView.daemonOnline && diagnosticsView.networkDiagnosticsState !== "unknown"
+
+                Rectangle {
+                    objectName: "networkDiagnosticsUnsupportedNotice"
+                    visible: diagnosticsView.networkDiagnosticsState === "unsupported"
+                    Layout.fillWidth: true
+                    implicitHeight: unsupportedCol.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.tintColor(Theme.statusWarning, 0.12)
+                    border.color: Theme.statusWarning
+                    border.width: 1
+                    Accessible.role: Accessible.Pane
+                    Accessible.name: qsTr("Connection and tracker telemetry unsupported")
+
+                    ColumnLayout {
+                        id: unsupportedCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: 4
+                        Label {
+                            text: qsTr("Connection & tracker telemetry")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: diagnosticsView.networkDiagnosticsUpgradeText
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Rectangle {
+                    objectName: "networkDiagnosticsEmptyNotice"
+                    visible: diagnosticsView.networkDiagnosticsState === "empty"
+                    Layout.fillWidth: true
+                    implicitHeight: emptyRow.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+                    Accessible.role: Accessible.Pane
+                    Accessible.name: qsTr("No active connections or external trackers")
+
+                    RowLayout {
+                        id: emptyRow
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceMd
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Connected, but no active connections or external trackers.")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            wrapMode: Text.Wrap
+                        }
+
+                        Button {
+                            objectName: "networkDiagnosticsEmptyRefresh"
+                            text: qsTr("Refresh")
+                            Accessible.name: qsTr("Refresh network diagnostics")
+                            onClicked: diagnosticsView.refresh()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: parent.hovered ? Theme.accentHover : Theme.accent
+                            }
+                            contentItem: Label {
+                                text: parent.text
+                                color: Theme.bgCanvas
+                                font.pixelSize: Theme.fontXs
+                                font.bold: true
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
+                            HoverToolTip { text: qsTr("Re-request the connection and tracker inventory") }
+                        }
+                    }
+                }
+
+                ConnectionTable {
+                    visible: diagnosticsView.networkDiagnosticsState === "ok"
+                    Layout.fillWidth: true
+                    rows: diagnosticsView.connections
+                    summary: diagnosticsView.connectionsSummary
+                    total: diagnosticsView.connectionsTotal
+                    loaded: diagnosticsView.connections.length
+                    loadingMore: diagnosticsView.loadingMoreConnections
+                    exhausted: diagnosticsView.connectionsExhausted
+                    onLoadMoreRequested: diagnosticsView.loadMoreConnections()
+                }
+
+                TrackerTable {
+                    visible: diagnosticsView.networkDiagnosticsState === "ok"
+                    Layout.fillWidth: true
+                    rows: diagnosticsView.trackers
+                    stateCounts: diagnosticsView.trackerStates
+                    total: diagnosticsView.trackersTotal
+                    loaded: diagnosticsView.trackers.length
+                    loadingMore: diagnosticsView.loadingMoreTrackers
+                    exhausted: diagnosticsView.trackersExhausted
+                    onLoadMoreRequested: diagnosticsView.loadMoreTrackers()
                 }
             }
 

@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=faec102e4c3d703fe2445d98f0bb0546af645fa5
-core_commit_subject=chore(build): gate landings on make verify and build only at landing
-api_proto_sha256=d0bb3c194302cd536f91d7edff3e4865c8e3976f9bf73aed195a7b21cc75d063
+core_commit=00093026a4ab63ca9a05c80ba41c1e528919a16e
+core_commit_subject=feat(m17): add connection and tracker diagnostics telemetry
+api_proto_sha256=2c59bf446b521fb8ce315653c9ec4cceb98f2e395e2034e1651e6e94bd089040
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=67

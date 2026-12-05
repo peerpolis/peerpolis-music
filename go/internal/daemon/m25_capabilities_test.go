@@ -14,21 +14,31 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// m25CapsMockServer reports a Core M17 version while serving only the mirrored
-// Core M16 diagnostics contract. It proves the client cannot claim the
-// connection/tracker capability until the pagination-limit echo is mirrored.
+// m25CapsMockServer reports a Core M17 version. echoLimit controls whether the
+// GetDiagnostics response echoes the requested effective limit, which is the
+// capability-first signal the client requires.
 type m25CapsMockServer struct {
 	capsMockServer
-	diagErr   error
-	diagCalls int32
+	echoLimit            bool
+	diagErr              error
+	diagCalls            int32
+	lastConnectionsLimit uint32
+	lastTrackersLimit    uint32
 }
 
-func (m *m25CapsMockServer) GetDiagnostics(context.Context, *pbv1.GetDiagnosticsRequest) (*pbv1.GetDiagnosticsResponse, error) {
+func (m *m25CapsMockServer) GetDiagnostics(_ context.Context, req *pbv1.GetDiagnosticsRequest) (*pbv1.GetDiagnosticsResponse, error) {
 	atomic.AddInt32(&m.diagCalls, 1)
+	atomic.StoreUint32(&m.lastConnectionsLimit, req.GetConnectionsLimit())
+	atomic.StoreUint32(&m.lastTrackersLimit, req.GetTrackersLimit())
 	if m.diagErr != nil {
 		return nil, m.diagErr
 	}
-	return &pbv1.GetDiagnosticsResponse{}, nil
+	resp := &pbv1.GetDiagnosticsResponse{}
+	if m.echoLimit {
+		resp.ConnectionsLimit = req.GetConnectionsLimit()
+		resp.TrackersLimit = req.GetTrackersLimit()
+	}
+	return resp, nil
 }
 
 func startM25CapsClient(t *testing.T, mock *m25CapsMockServer) *Client {
@@ -113,39 +123,71 @@ func TestM25NetworkDiagnosticsFeatureContract(t *testing.T) {
 	}
 }
 
-// TestM25NetworkDiagnosticsProbeNeverClaimsSupport pins the blocking ground
-// truth: while the client mirror is Core M16 only, neither a successful
-// GetDiagnostics call nor any transport failure may flip the feature to
-// supported. The capability-first pagination-limit probe lands with Core M17.
-func TestM25NetworkDiagnosticsProbeNeverClaimsSupport(t *testing.T) {
+// TestM25NetworkDiagnosticsProbeCapabilityFirst proves that support is decided
+// by the effective-limit echo, never by the reported version:
+//   - an M17 daemon that echoes the requested limit is supported;
+//   - an M16 daemon (or any daemon that ignores the fields) reports 0 and is
+//     unsupported even when it claims version 0.17.0;
+//   - Unimplemented and ambiguous transport failures are unsupported.
+func TestM25NetworkDiagnosticsProbeCapabilityFirst(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name    string
-		diagErr error
+	cases := []struct {
+		name      string
+		version   string
+		echoLimit bool
+		diagErr   error
+		want      bool
 	}{
-		{name: "m17_version_successful_m16_response"},
-		{name: "ambiguous_transport_error", diagErr: status.Error(codes.Unavailable, "transport closing")},
-		{name: "unimplemented_diagnostics", diagErr: status.Error(codes.Unimplemented, "not implemented")},
-	} {
+		{name: "m17_echoes_effective_limit", version: "0.17.0", echoLimit: true, want: true},
+		{name: "m16_ignores_fields_zero_limit", version: "0.16.0", echoLimit: false, want: false},
+		{name: "m17_without_limit_echo_uses_version_fallback", version: "0.17.0", echoLimit: false, want: true},
+		{name: "ambiguous_transport_error", version: "0.17.0", diagErr: status.Error(codes.Unavailable, "transport closing"), want: false},
+		{name: "unimplemented_diagnostics", version: "0.17.0", diagErr: status.Error(codes.Unimplemented, "not implemented"), want: false},
+		{name: "invalid_argument_is_not_support", version: "0.17.0", diagErr: status.Error(codes.InvalidArgument, "bad request"), want: false},
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			mock := &m25CapsMockServer{diagErr: tc.diagErr}
-			mock.version = "0.17.0"
+			mock := &m25CapsMockServer{echoLimit: tc.echoLimit, diagErr: tc.diagErr}
+			mock.version = tc.version
 			client := startM25CapsClient(t, mock)
 
 			st := client.Status()
-			if st.Capabilities.Supports(FeatureNetworkDiagnostics) {
-				t.Fatal("network_diagnostics must stay unsupported until the Core M17 contract is mirrored")
+			if got := st.Capabilities.Supports(FeatureNetworkDiagnostics); got != tc.want {
+				t.Fatalf("network_diagnostics supported = %v, want %v (features=%+v)", got, tc.want, st.Capabilities.Features)
 			}
-			if st.CapabilityMessages[string(FeatureNetworkDiagnostics)] == "" {
+			message := st.CapabilityMessages[string(FeatureNetworkDiagnostics)]
+			if tc.want && message != "" {
+				t.Fatalf("supported feature must have empty message, got %q", message)
+			}
+			if !tc.want && message == "" {
 				t.Fatal("unsupported feature must expose the upgrade copy")
 			}
-			// The probe must not issue an unmodeled diagnostics RPC: the
-			// capability-first probe is enabled only with the mirrored M17
-			// contract.
-			if calls := atomic.LoadInt32(&mock.diagCalls); calls != 0 {
-				t.Fatalf("network_diagnostics probe issued %d diagnostics RPC(s)", calls)
+			if calls := atomic.LoadInt32(&mock.diagCalls); calls == 0 {
+				t.Fatal("network_diagnostics probe never issued GetDiagnostics")
+			}
+			if st.Capabilities.Supports(FeatureExternalStreams) != true {
+				t.Fatal("control feature external_streams should remain supported")
 			}
 		})
+	}
+}
+
+// TestM25NetworkDiagnosticsProbeRequest pins the minimal probe payload: one
+// connection, no offsets, no tracker page.
+func TestM25NetworkDiagnosticsProbeRequest(t *testing.T) {
+	t.Parallel()
+
+	mock := &m25CapsMockServer{echoLimit: true}
+	mock.version = "0.17.0"
+	_ = startM25CapsClient(t, mock)
+	if got := atomic.LoadInt32(&mock.diagCalls); got < 1 {
+		t.Fatalf("probe did not call GetDiagnostics")
+	}
+	if got := atomic.LoadUint32(&mock.lastConnectionsLimit); got != 1 {
+		t.Fatalf("probe connections_limit = %d, want 1", got)
+	}
+	if got := atomic.LoadUint32(&mock.lastTrackersLimit); got != 0 {
+		t.Fatalf("probe trackers_limit = %d, want 0", got)
 	}
 }

@@ -217,6 +217,136 @@ QQuickItem* createCard(Harness& harness, Host& host, const QVariantMap& properti
     return item;
 }
 
+QQuickItem* createConfigured(Harness& harness, Host& host, const QString& typeName,
+                             const QVariantMap& properties, bool& ok)
+{
+    auto component = harness.comp(typeName);
+    ok = component->status() == QQmlComponent::Ready;
+    if (!ok) {
+        qWarning() << component->errorString();
+        return nullptr;
+    }
+    auto* item = qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext()));
+    if (item == nullptr) {
+        ok = false;
+        return nullptr;
+    }
+    for (auto it = properties.constBegin(); it != properties.constEnd(); ++it) {
+        item->setProperty(it.key().toUtf8().constData(), it.value());
+    }
+    item->setSize(QSizeF(900, 520));
+    host.attach(item);
+    QTest::qWait(20);
+    return item;
+}
+
+int countVisible(QQuickItem* root, const QString& objectName)
+{
+    int count = 0;
+    for (QQuickItem* item : findItems(root, objectName)) {
+        if (item->isVisible()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool hasVisibleText(QQuickItem* root, const QString& needle)
+{
+    for (QQuickItem* item : allItems(root)) {
+        if (!item->isVisible()) {
+            continue;
+        }
+        const QVariant text = item->property("text");
+        if (text.isValid() && text.toString().contains(needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool clickItem(QQuickItem* item)
+{
+    return item != nullptr && QMetaObject::invokeMethod(item, "clicked");
+}
+
+QVariantMap fixtureDiagnosticsForTables()
+{
+    return fixtureDiagnostics();
+}
+
+QVariantList fixtureConnections()
+{
+    return fixtureDiagnostics().value(QStringLiteral("connections")).toList();
+}
+
+QVariantList fixtureTrackers()
+{
+    return fixtureDiagnostics().value(QStringLiteral("trackers")).toList();
+}
+
+QVariantMap fixtureSummary()
+{
+    return fixtureDiagnostics().value(QStringLiteral("connections_summary")).toMap();
+}
+
+QVariantList fixtureTrackerStates()
+{
+    return fixtureDiagnostics().value(QStringLiteral("tracker_states")).toList();
+}
+
+QVariantList makeConnectionRows(int count)
+{
+    QVariantList out;
+    for (int i = 0; i < count; ++i) {
+        QVariantMap row;
+        row.insert(QStringLiteral("peer_id"), QStringLiteral("12D3KooWGeneratedPeer%1").arg(i));
+        row.insert(QStringLiteral("peer_id_short"), QStringLiteral("gen%1").arg(i));
+        row.insert(QStringLiteral("user_id"), QString());
+        row.insert(QStringLiteral("direction"), i % 2 == 0 ? QStringLiteral("inbound") : QStringLiteral("outbound"));
+        row.insert(QStringLiteral("transport"), i % 3 == 0 ? QStringLiteral("quic") : QStringLiteral("tcp"));
+        row.insert(QStringLiteral("relayed"), i % 4 == 0);
+        row.insert(QStringLiteral("limited"), false);
+        row.insert(QStringLiteral("remote_addr"), QStringLiteral("/ip4/198.51.100.%1/tcp/4001").arg((i % 250) + 1));
+        row.insert(QStringLiteral("opened_at"), 1700000000 + i);
+        row.insert(QStringLiteral("last_activity_at"), 1700000100 + i);
+        row.insert(QStringLiteral("protocols"), QStringList { QStringLiteral("/peerpolis/sync/1.0.0") });
+        row.insert(QStringLiteral("active_streams"), 1);
+        row.insert(QStringLiteral("bytes_in"), 1024);
+        row.insert(QStringLiteral("bytes_out"), 2048);
+        row.insert(QStringLiteral("rate_in_bps"), 10);
+        row.insert(QStringLiteral("rate_out_bps"), 20);
+        row.insert(QStringLiteral("discovery_source"), QStringLiteral("dht"));
+        out.append(row);
+    }
+    return out;
+}
+
+QVariantMap networkDiagnosticsReply(const QVariantList& connections, int connectionsTotal,
+                                   const QVariantList& trackers, int trackersTotal,
+                                   const QString& state)
+{
+    const QVariantMap fixture = fixtureDiagnostics();
+    QVariantMap reply;
+    reply.insert(QStringLiteral("daemon_connected"), true);
+    reply.insert(QStringLiteral("internet_reachability"),
+                 fixture.value(QStringLiteral("internet_reachability")));
+    reply.insert(QStringLiteral("internet_reachable"), fixture.value(QStringLiteral("internet_reachable")));
+    reply.insert(QStringLiteral("nat_reachability_forced"),
+                 fixture.value(QStringLiteral("nat_reachability_forced")));
+    reply.insert(QStringLiteral("port_mapping"), fixture.value(QStringLiteral("port_mapping")));
+    reply.insert(QStringLiteral("network_diagnostics_state"), state);
+    reply.insert(QStringLiteral("connections"), connections);
+    reply.insert(QStringLiteral("connections_total"), connectionsTotal);
+    reply.insert(QStringLiteral("connections_limit"), 50);
+    reply.insert(QStringLiteral("connections_summary"), fixtureSummary());
+    reply.insert(QStringLiteral("trackers"), trackers);
+    reply.insert(QStringLiteral("trackers_total"), trackersTotal);
+    reply.insert(QStringLiteral("trackers_limit"), 100);
+    reply.insert(QStringLiteral("tracker_states"), fixtureTrackerStates());
+    return reply;
+}
+
 } // namespace
 
 class TestM25Ui : public QObject {
@@ -559,6 +689,491 @@ private slots:
             QVERIFY2(!text.contains(secret), "a fixture passkey reached a rendered label");
             QVERIFY2(!text.contains(QStringLiteral("passkey")), "a passkey parameter reached a rendered label");
             QVERIFY2(!text.contains(QStringLiteral("http://")), "a raw gateway URL reached a rendered label");
+        }
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void connectionTablePopulated()
+    {
+        StubCoreBridge bridge;
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        bool ok = false;
+        QQuickItem* table = createConfigured(harness, host, QStringLiteral("ConnectionTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureConnections()},
+            {QStringLiteral("summary"), fixtureSummary()},
+            {QStringLiteral("total"), 8},
+            {QStringLiteral("loaded"), 3},
+            {QStringLiteral("loadingMore"), false},
+        }, ok);
+        QVERIFY2(ok && table != nullptr, "ConnectionTable failed to instantiate");
+
+        QCOMPARE(findItems(table, QStringLiteral("connectionTable")).size(), 1);
+        QCOMPARE(findItems(table, QStringLiteral("connectionRow")).size(), 3);
+        QCOMPARE(findItems(table, QStringLiteral("connectionShowingLabel")).first()->property("text").toString(),
+                 QStringLiteral("showing 3 of 8"));
+        QCOMPARE(countVisible(table, QStringLiteral("connectionRelayBadge")), 1);
+        QCOMPARE(countVisible(table, QStringLiteral("connectionLimitedBadge")), 1);
+        QVERIFY(findItems(table, QStringLiteral("connectionLoadMoreButton")).first()->isVisible());
+        QVERIFY(hasVisibleText(table, QStringLiteral("WebTransport")));
+        QVERIFY(hasVisibleText(table, QStringLiteral("inbound")));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void connectionFilters()
+    {
+        StubCoreBridge bridge;
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        bool ok = false;
+        QQuickItem* table = createConfigured(harness, host, QStringLiteral("ConnectionTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureConnections()},
+            {QStringLiteral("summary"), fixtureSummary()},
+            {QStringLiteral("total"), 8},
+            {QStringLiteral("loaded"), 3},
+        }, ok);
+        QVERIFY2(ok && table != nullptr, "ConnectionTable failed to instantiate");
+
+        table->setProperty("directionFilter", QStringLiteral("inbound"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 1);
+        QCOMPARE(findItems(table, QStringLiteral("connectionRow")).size(), 1);
+
+        table->setProperty("directionFilter", QStringLiteral("all"));
+        table->setProperty("transportFilter", QStringLiteral("webtransport"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 1);
+        QCOMPARE(findItems(table, QStringLiteral("connectionRow")).size(), 1);
+
+        table->setProperty("transportFilter", QStringLiteral("all"));
+        table->setProperty("relayFilter", QStringLiteral("relayed"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 1);
+
+        table->setProperty("relayFilter", QStringLiteral("direct"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 2);
+        QCOMPARE(findItems(table, QStringLiteral("connectionRow")).size(), 2);
+
+        table->setProperty("relayFilter", QStringLiteral("all"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 3);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void connectionLoadMore()
+    {
+        StubCoreBridge bridge;
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        bool ok = false;
+        QQuickItem* table = createConfigured(harness, host, QStringLiteral("ConnectionTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureConnections()},
+            {QStringLiteral("summary"), fixtureSummary()},
+            {QStringLiteral("total"), 8},
+            {QStringLiteral("loaded"), 3},
+        }, ok);
+        QVERIFY2(ok && table != nullptr, "ConnectionTable failed to instantiate");
+
+        QSignalSpy spy(table, SIGNAL(loadMoreRequested()));
+        QVERIFY(clickItem(findItems(table, QStringLiteral("connectionLoadMoreButton")).first()));
+        QCOMPARE(spy.count(), 1);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void trackerTablePopulated()
+    {
+        StubCoreBridge bridge;
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        bool ok = false;
+        QQuickItem* table = createConfigured(harness, host, QStringLiteral("TrackerTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureTrackers()},
+            {QStringLiteral("stateCounts"), fixtureTrackerStates()},
+            {QStringLiteral("total"), 3},
+            {QStringLiteral("loaded"), 3},
+        }, ok);
+        QVERIFY2(ok && table != nullptr, "TrackerTable failed to instantiate");
+
+        QCOMPARE(findItems(table, QStringLiteral("trackerTable")).size(), 1);
+        QCOMPARE(findItems(table, QStringLiteral("trackerRow")).size(), 3);
+        QCOMPARE(findItems(table, QStringLiteral("trackerShowingLabel")).first()->property("text").toString(),
+                 QStringLiteral("showing 3 of 3"));
+        QCOMPARE(countVisible(table, QStringLiteral("trackerPrivateBadge")), 1);
+        QCOMPARE(countVisible(table, QStringLiteral("trackerInjectedBadge")), 1);
+        QVERIFY(hasVisibleText(table, QStringLiteral("https://[redacted]")));
+        QVERIFY(hasVisibleText(table, QStringLiteral("Next: unknown")));
+        QVERIFY(!findItems(table, QStringLiteral("trackerLoadMoreButton")).first()->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void trackerFilters()
+    {
+        StubCoreBridge bridge;
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        bool ok = false;
+        QQuickItem* table = createConfigured(harness, host, QStringLiteral("TrackerTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureTrackers()},
+            {QStringLiteral("stateCounts"), fixtureTrackerStates()},
+            {QStringLiteral("total"), 3},
+            {QStringLiteral("loaded"), 3},
+        }, ok);
+        QVERIFY2(ok && table != nullptr, "TrackerTable failed to instantiate");
+
+        table->setProperty("stateFilter", QStringLiteral("error"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 1);
+        QCOMPARE(findItems(table, QStringLiteral("trackerRow")).size(), 1);
+
+        table->setProperty("stateFilter", QStringLiteral("all"));
+        table->setProperty("originFilter", QStringLiteral("config"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 1);
+
+        table->setProperty("originFilter", QStringLiteral("all"));
+        table->setProperty("stateFilter", QStringLiteral("active"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 1);
+
+        table->setProperty("stateFilter", QStringLiteral("all"));
+        QTest::qWait(20);
+        QCOMPARE(table->property("filtered").toList().size(), 3);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void trackerLoadMore()
+    {
+        StubCoreBridge bridge;
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        bool ok = false;
+        QQuickItem* table = createConfigured(harness, host, QStringLiteral("TrackerTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureTrackers()},
+            {QStringLiteral("stateCounts"), fixtureTrackerStates()},
+            {QStringLiteral("total"), 5},
+            {QStringLiteral("loaded"), 3},
+        }, ok);
+        QVERIFY2(ok && table != nullptr, "TrackerTable failed to instantiate");
+
+        QSignalSpy spy(table, SIGNAL(loadMoreRequested()));
+        QVERIFY(clickItem(findItems(table, QStringLiteral("trackerLoadMoreButton")).first()));
+        QCOMPARE(spy.count(), 1);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void diagnosticsViewNetworkOk()
+    {
+        StubCoreBridge bridge;
+        bridge.setDaemonConnected(true);
+        bridge.setCapabilities(true,
+                                QVariantMap { {QStringLiteral("network_diagnostics"), true} },
+                                QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        auto component = harness.comp(QStringLiteral("DiagnosticsView"));
+        QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+        std::unique_ptr<QQuickItem> view(
+                qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+        QVERIFY(view != nullptr);
+        host.attach(view.get());
+        QTest::qWait(30);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "refresh"));
+        QTest::qWait(30);
+        const QString diagId = bridge.lastRequestIdFor(QStringLiteral("diagnostics.get"));
+        QVERIFY2(!diagId.isEmpty(), "diagnostics.get was not requested");
+        bridge.reply(diagId, QStringLiteral("diagnostics.get"), fixtureDiagnosticsForTables());
+        QTest::qWait(50);
+
+        QCOMPARE(findItems(view.get(), QStringLiteral("connectionTable")).size(), 1);
+        QVERIFY(findItems(view.get(), QStringLiteral("connectionTable")).first()->isVisible());
+        QCOMPARE(findItems(view.get(), QStringLiteral("connectionRow")).size(), 3);
+        QCOMPARE(findItems(view.get(), QStringLiteral("trackerTable")).size(), 1);
+        QVERIFY(findItems(view.get(), QStringLiteral("trackerTable")).first()->isVisible());
+        QCOMPARE(findItems(view.get(), QStringLiteral("trackerRow")).size(), 3);
+        QVERIFY(!findItems(view.get(), QStringLiteral("diagnosticsErrorBanner")).first()->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void diagnosticsViewNetworkEmpty()
+    {
+        StubCoreBridge bridge;
+        bridge.setDaemonConnected(true);
+        bridge.setCapabilities(true,
+                                QVariantMap { {QStringLiteral("network_diagnostics"), true} },
+                                QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        auto component = harness.comp(QStringLiteral("DiagnosticsView"));
+        QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+        std::unique_ptr<QQuickItem> view(
+                qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+        QVERIFY(view != nullptr);
+        host.attach(view.get());
+        QTest::qWait(30);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "refresh"));
+        QTest::qWait(30);
+        const QString diagId = bridge.lastRequestIdFor(QStringLiteral("diagnostics.get"));
+        QVERIFY2(!diagId.isEmpty(), "diagnostics.get was not requested");
+        bridge.reply(diagId, QStringLiteral("diagnostics.get"),
+                     networkDiagnosticsReply(QVariantList {}, 0, QVariantList {}, 0, QStringLiteral("empty")));
+        QTest::qWait(50);
+
+        QVERIFY(findItems(view.get(), QStringLiteral("networkDiagnosticsEmptyNotice")).first()->isVisible());
+        QCOMPARE(findItems(view.get(), QStringLiteral("networkDiagnosticsEmptyRefresh")).size(), 1);
+        QVERIFY(!findItems(view.get(), QStringLiteral("connectionTable")).first()->isVisible());
+        QVERIFY(!findItems(view.get(), QStringLiteral("trackerTable")).first()->isVisible());
+        QVERIFY(!findItems(view.get(), QStringLiteral("diagnosticsErrorBanner")).first()->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void diagnosticsViewNetworkUnsupported()
+    {
+        StubCoreBridge bridge;
+        bridge.setDaemonConnected(true);
+        const QString upgrade =
+                QStringLiteral("Connection and tracker telemetry require peerpolisd 0.17.0 or newer.");
+        bridge.setCapabilities(true,
+                                QVariantMap { {QStringLiteral("network_diagnostics"), false} },
+                                QVariantMap { {QStringLiteral("network_diagnostics"), upgrade} });
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        auto component = harness.comp(QStringLiteral("DiagnosticsView"));
+        QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+        std::unique_ptr<QQuickItem> view(
+                qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+        QVERIFY(view != nullptr);
+        host.attach(view.get());
+        QTest::qWait(30);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "refresh"));
+        QTest::qWait(30);
+        const QString diagId = bridge.lastRequestIdFor(QStringLiteral("diagnostics.get"));
+        QVERIFY2(!diagId.isEmpty(), "diagnostics.get was not requested");
+        bridge.reply(diagId, QStringLiteral("diagnostics.get"),
+                     networkDiagnosticsReply(QVariantList {}, 0, QVariantList {}, 0,
+                                             QStringLiteral("unsupported")));
+        QTest::qWait(50);
+
+        QVERIFY(findItems(view.get(), QStringLiteral("networkDiagnosticsUnsupportedNotice")).first()->isVisible());
+        QVERIFY(hasVisibleText(view.get(), QStringLiteral("0.17.0")));
+        QVERIFY(!findItems(view.get(), QStringLiteral("diagnosticsErrorBanner")).first()->isVisible());
+        QVERIFY(!findItems(view.get(), QStringLiteral("connectionTable")).first()->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void diagnosticsViewNetworkError()
+    {
+        StubCoreBridge bridge;
+        bridge.setDaemonConnected(true);
+        bridge.setCapabilities(true,
+                                QVariantMap { {QStringLiteral("network_diagnostics"), true} },
+                                QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        auto component = harness.comp(QStringLiteral("DiagnosticsView"));
+        QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+        std::unique_ptr<QQuickItem> view(
+                qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+        QVERIFY(view != nullptr);
+        host.attach(view.get());
+        QTest::qWait(30);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "refresh"));
+        QTest::qWait(30);
+        const QString diagId = bridge.lastRequestIdFor(QStringLiteral("diagnostics.get"));
+        QVERIFY2(!diagId.isEmpty(), "diagnostics.get was not requested");
+        bridge.fail(diagId, QStringLiteral("diagnostics.get"),
+                    QStringLiteral("diagnostics backend unavailable"));
+        QTest::qWait(30);
+
+        QVERIFY(findItems(view.get(), QStringLiteral("diagnosticsErrorBanner")).first()->isVisible());
+        QCOMPARE(view->property("networkDiagnosticsState").toString(), QStringLiteral("error"));
+        QVERIFY(!findItems(view.get(), QStringLiteral("connectionTable")).first()->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void paginationWindowPreserved()
+    {
+        StubCoreBridge bridge;
+        bridge.setDaemonConnected(true);
+        bridge.setCapabilities(true,
+                                QVariantMap { {QStringLiteral("network_diagnostics"), true} },
+                                QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        auto component = harness.comp(QStringLiteral("DiagnosticsView"));
+        QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+        std::unique_ptr<QQuickItem> view(
+                qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+        QVERIFY(view != nullptr);
+        host.attach(view.get());
+        QTest::qWait(30);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "refresh"));
+        QTest::qWait(30);
+        const QString diagId = bridge.lastRequestIdFor(QStringLiteral("diagnostics.get"));
+        QVERIFY2(!diagId.isEmpty(), "diagnostics.get was not requested");
+        bridge.reply(diagId, QStringLiteral("diagnostics.get"),
+                     networkDiagnosticsReply(makeConnectionRows(50), 60, QVariantList {}, 0,
+                                             QStringLiteral("ok")));
+        QTest::qWait(50);
+        QCOMPARE(view->property("connections").toList().size(), 50);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "loadMoreConnections"));
+        QTest::qWait(30);
+        const StubCoreBridge::Call* moreCall = bridge.lastCallFor(QStringLiteral("diagnostics.get"));
+        QVERIFY(moreCall != nullptr);
+        QCOMPARE(moreCall->params.value(QStringLiteral("connections_offset")).toInt(), 50);
+        QCOMPARE(moreCall->params.value(QStringLiteral("connections_limit")).toInt(), 50);
+        const QString moreId = bridge.lastRequestIdFor(QStringLiteral("diagnostics.get"));
+        QVERIFY(!moreId.isEmpty());
+        QVERIFY(moreId != diagId);
+
+        QVariantMap more;
+        more.insert(QStringLiteral("connections"), makeConnectionRows(60).mid(48, 12));
+        more.insert(QStringLiteral("connections_total"), 60);
+        bridge.reply(moreId, QStringLiteral("diagnostics.get"), more);
+        QTest::qWait(50);
+        QCOMPARE(view->property("connections").toList().size(), 60);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "refresh"));
+        QTest::qWait(30);
+        const StubCoreBridge::Call* refreshCall = bridge.lastCallFor(QStringLiteral("diagnostics.get"));
+        QVERIFY(refreshCall != nullptr);
+        QCOMPARE(refreshCall->params.value(QStringLiteral("connections_limit")).toInt(), 60);
+        QCOMPARE(refreshCall->params.value(QStringLiteral("trackers_limit")).toInt(), 100);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void networkTableHints()
+    {
+        StubCoreBridge bridge;
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        const QStringList tableNames {
+            QStringLiteral("connectionTable"),
+            QStringLiteral("connectionDirectionFilter"),
+            QStringLiteral("connectionTransportFilter"),
+            QStringLiteral("connectionRelayFilter"),
+            QStringLiteral("connectionLoadMoreButton"),
+            QStringLiteral("connectionRows"),
+            QStringLiteral("connectionEmptyNotice"),
+            QStringLiteral("connectionShowingLabel"),
+            QStringLiteral("trackerTable"),
+            QStringLiteral("trackerStateFilter"),
+            QStringLiteral("trackerOriginFilter"),
+            QStringLiteral("trackerLoadMoreButton"),
+            QStringLiteral("trackerRows"),
+            QStringLiteral("trackerEmptyNotice"),
+            QStringLiteral("trackerShowingLabel"),
+            QStringLiteral("trackerStateCounts"),
+            QStringLiteral("trackerPrivateBadge"),
+            QStringLiteral("trackerInjectedBadge"),
+        };
+        for (const QString& name : tableNames) {
+            const QVariantMap entry = harness.call(QStringLiteral("HintRegistry"),
+                                                   QStringLiteral("entry"), name).toMap();
+            QVERIFY2(!entry.isEmpty(), qPrintable(QStringLiteral("%1 missing from HintRegistry").arg(name)));
+            QCOMPARE(entry.value(QStringLiteral("screen")).toString(), QStringLiteral("diagnostics"));
+        }
+
+        const QStringList viewNames {
+            QStringLiteral("networkDiagnosticsUnsupportedNotice"),
+            QStringLiteral("networkDiagnosticsEmptyNotice"),
+            QStringLiteral("networkDiagnosticsEmptyRefresh"),
+        };
+        for (const QString& name : viewNames) {
+            const QVariantMap entry = harness.call(QStringLiteral("HintRegistry"),
+                                                   QStringLiteral("entry"), name).toMap();
+            QVERIFY2(!entry.isEmpty(), qPrintable(QStringLiteral("%1 missing from HintRegistry").arg(name)));
+            QCOMPARE(entry.value(QStringLiteral("screen")).toString(), QStringLiteral("diagnostics"));
+        }
+
+        bool ok = false;
+        QQuickItem* connections = createConfigured(harness, host, QStringLiteral("ConnectionTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureConnections()},
+            {QStringLiteral("summary"), fixtureSummary()},
+            {QStringLiteral("total"), 8},
+            {QStringLiteral("loaded"), 3},
+        }, ok);
+        QVERIFY2(ok && connections != nullptr, "ConnectionTable failed to instantiate");
+        for (const QString& name : QStringList {
+                 QStringLiteral("connectionTable"),
+                 QStringLiteral("connectionDirectionFilter"),
+                 QStringLiteral("connectionTransportFilter"),
+                 QStringLiteral("connectionRelayFilter"),
+                 QStringLiteral("connectionLoadMoreButton"),
+                 QStringLiteral("connectionRows"),
+                 QStringLiteral("connectionEmptyNotice"),
+                 QStringLiteral("connectionShowingLabel"),
+             }) {
+            const QList<QQuickItem*> items = findItems(connections, name);
+            QVERIFY2(!items.isEmpty(), qPrintable(QStringLiteral("%1 not instantiated").arg(name)));
+            QVERIFY2(!accessibleName(items.first()).isEmpty(),
+                     qPrintable(QStringLiteral("%1 has no accessible name").arg(name)));
+        }
+
+        QQuickItem* tracker = createConfigured(harness, host, QStringLiteral("TrackerTable"), QVariantMap {
+            {QStringLiteral("rows"), fixtureTrackers()},
+            {QStringLiteral("stateCounts"), fixtureTrackerStates()},
+            {QStringLiteral("total"), 3},
+            {QStringLiteral("loaded"), 3},
+        }, ok);
+        QVERIFY2(ok && tracker != nullptr, "TrackerTable failed to instantiate");
+        for (const QString& name : QStringList {
+                 QStringLiteral("trackerTable"),
+                 QStringLiteral("trackerStateFilter"),
+                 QStringLiteral("trackerOriginFilter"),
+                 QStringLiteral("trackerRows"),
+                 QStringLiteral("trackerEmptyNotice"),
+                 QStringLiteral("trackerShowingLabel"),
+                 QStringLiteral("trackerStateCounts"),
+                 QStringLiteral("trackerPrivateBadge"),
+                 QStringLiteral("trackerInjectedBadge"),
+             }) {
+            const QList<QQuickItem*> items = findItems(tracker, name);
+            QVERIFY2(!items.isEmpty(), qPrintable(QStringLiteral("%1 not instantiated").arg(name)));
+            QVERIFY2(!accessibleName(items.first()).isEmpty(),
+                     qPrintable(QStringLiteral("%1 has no accessible name").arg(name)));
         }
         verifyNoWarnings(harness.warnings);
     }
