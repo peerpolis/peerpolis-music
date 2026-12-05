@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.17.0" date="2026-12-05">
+      <description>
+        <p>
+          Adds metainfo acquisition for Debrid source requests: users can attach
+          a local .torrent, the client uses an indexer-provided download URL when
+          available, and owners can point the client at a folder of hash-named
+          .torrent files so metadata-dead fills can be verified and seeded
+          offline.
+        </p>
+      </description>
+    </release>
     <release version="0.16.0" date="2026-12-05">
       <description>
         <p>

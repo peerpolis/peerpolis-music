@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -100,9 +102,10 @@ func (o SourceFillOutcome) HandedOff() bool { return o.TransferID != "" && o.Cat
 
 // SourceFillWorker validates, dedupes and executes owner-side fills.
 type SourceFillWorker struct {
-	control SourceFillControl
-	logger  *slog.Logger
-	clock   func() time.Time
+	control     SourceFillControl
+	logger      *slog.Logger
+	clock       func() time.Time
+	metainfoDir func() string
 
 	mu     sync.Mutex
 	seen   map[string]time.Time
@@ -134,6 +137,40 @@ func (w *SourceFillWorker) WithClock(fn func() time.Time) *SourceFillWorker {
 // FillKey returns the single-flight key for one torrent file.
 func FillKey(infoHash string, fileIndex int32) string {
 	return strings.ToLower(strings.TrimSpace(infoHash)) + "|" + fmt.Sprintf("%d", fileIndex)
+}
+
+// SetMetainfoDirProvider installs an optional owner-side directory that may hold
+// hash-named .torrent files (<info_hash>.torrent). The fill worker treats it as
+// a local metainfo source for dead torrents; anything read is size capped and
+// verified by the daemon before use.
+func (w *SourceFillWorker) SetMetainfoDirProvider(provider func() string) {
+	if w == nil {
+		return
+	}
+	w.metainfoDir = provider
+}
+
+// localMetainfo returns verified-by-daemon-later metainfo bytes from the owner's
+// local metadata directory, or nil. It never logs paths or hashes.
+func (w *SourceFillWorker) localMetainfo(infoHash string) []byte {
+	if w == nil || w.metainfoDir == nil {
+		return nil
+	}
+	dir := strings.TrimSpace(w.metainfoDir())
+	hash := strings.ToLower(strings.TrimSpace(infoHash))
+	if dir == "" || hash == "" {
+		return nil
+	}
+	filePath := filepath.Join(dir, hash+".torrent")
+	info, err := os.Stat(filePath)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > sourceFillMaxMetainfo {
+		return nil
+	}
+	raw, err := os.ReadFile(filePath)
+	if err != nil || len(raw) == 0 || len(raw) > sourceFillMaxMetainfo {
+		return nil
+	}
+	return raw
 }
 
 // Begin validates an event and claims its single-flight slot. It returns:
@@ -287,14 +324,18 @@ func (w *SourceFillWorker) resolveFillFile(ctx context.Context, job SourceFillJo
 		}
 		return job.FilePath, size, job.MimeType, ""
 	}
+	metainfo := job.Metainfo
+	if len(metainfo) == 0 {
+		metainfo = w.localMetainfo(job.InfoHash)
+	}
 	req := &pbv1.InspectExternalTorrentRequest{
 		InfoHash:  job.InfoHash,
 		TimeoutMs: uint32(sourceFillInspectTimeout / time.Millisecond),
 	}
-	if len(job.Metainfo) > 0 {
-		// A requester-supplied or client-obtained .torrent lets the daemon resolve
-		// the file without public-swarm metadata (Core M18.1).
-		req.Metainfo = job.Metainfo
+	if len(metainfo) > 0 {
+		// A requester-supplied, client-obtained or owner-local .torrent lets the
+		// daemon resolve the file without public-swarm metadata (Core M18.1).
+		req.Metainfo = metainfo
 	}
 	inspectCtx, cancel := context.WithTimeout(ctx, sourceFillInspectDeadline)
 	inspect, err := w.control.InspectExternalTorrent(inspectCtx, req)
@@ -302,6 +343,10 @@ func (w *SourceFillWorker) resolveFillFile(ctx context.Context, job SourceFillJo
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
 			return "", 0, "", "TIMEOUT"
+		}
+		if len(metainfo) > 0 {
+			// Metadata was supplied but the daemon rejected it.
+			return "", 0, "", "INVALID_METAINFO"
 		}
 		if job.MetadataSource == pbv1.DebridSourceMetadataSource_DEBRID_SOURCE_METADATA_SOURCE_NONE {
 			// Core M18.1 explicitly reports that the daemon has no usable metainfo;

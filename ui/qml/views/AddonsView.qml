@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import PeerPolis.Music
 
@@ -59,6 +60,8 @@ ScrollView {
     property string reqSourcePeerRemoveId: ""
     property string reqSourceServeId: ""
     property string reqSourceActivityClearId: ""
+    property string reqSourceMetainfoId: ""
+    property string sourceMetainfoDir: ""
     readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool sourceProbed: !!sourceCaps.probed
     readonly property bool sourceSupported: !!(sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
@@ -235,6 +238,7 @@ ScrollView {
         sourceProviders = data.providers ? data.providers : []
         sourceActivity = data.activity ? data.activity : []
         sourceConcurrency = data.owner_max_concurrent_fills ? Number(data.owner_max_concurrent_fills) : 2
+        sourceMetainfoDir = data.metainfo_dir ? String(data.metainfo_dir) : ""
     }
 
     function setSourceConsent(enabled) {
@@ -251,6 +255,13 @@ ScrollView {
         reqSourceConsentId = coreBridge.callAsyncParams("debrid.source.consent.set", {
             enabled: addonsView.sourceConsentOn,
             max_concurrent_fills: v
+        })
+    }
+
+    function saveSourceMetainfoDir(path) {
+        if (!hasBridge) return
+        reqSourceMetainfoId = coreBridge.callAsyncParams("debrid.source.metainfo_dir.set", {
+            path: String(path || "")
         })
     }
 
@@ -566,6 +577,18 @@ ScrollView {
             if (requestId.length > 0 && requestId === addonsView.reqSourceStatusId && method === "debrid.source.status") {
                 addonsView.reqSourceStatusId = ""
                 if (ok && data) addonsView.applyDebridSourceStatus(data)
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceMetainfoId && method === "debrid.source.metainfo_dir.set") {
+                addonsView.reqSourceMetainfoId = ""
+                if (ok && data) {
+                    addonsView.applyDebridSourceStatus(data)
+                    addonsView.sourceMessage = addonsView.sourceMetainfoDir.length > 0
+                        ? qsTr("Torrent metadata folder saved. Fills without metadata will try it before asking the provider.")
+                        : qsTr("Torrent metadata folder cleared.")
+                } else {
+                    addonsView.sourceMessage = error || qsTr("Could not save the metadata folder.")
+                }
                 return
             }
             if (requestId.length > 0 && requestId === addonsView.reqSourceConsentId && method === "debrid.source.consent.set") {
@@ -1811,6 +1834,75 @@ ScrollView {
                         Accessible.name: qsTr("Maximum concurrent source fills")
                         onActivated: function(idx) { addonsView.setSourceConcurrency(model[idx]) }
                         HoverToolTip { text: qsTr("Bounds simultaneous provider-linked fills (1 to 4)") }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+                    visible: addonsView.sourceSupported
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Torrent metadata folder (optional):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        TextField {
+                            objectName: "debridSourceMetainfoDirField"
+                            Layout.fillWidth: true
+                            text: addonsView.sourceMetainfoDir
+                            placeholderText: qsTr("Folder with <info_hash>.torrent files")
+                            color: Theme.textPrimary
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            Accessible.name: qsTr("Torrent metadata folder")
+                            onTextEdited: addonsView.sourceMetainfoDir = text
+                        }
+                        Button {
+                            objectName: "debridSourceMetainfoDirBrowse"
+                            text: qsTr("Browse…")
+                            Accessible.name: qsTr("Choose torrent metadata folder")
+                            onClicked: sourceMetainfoFolderDialog.open()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+                        Button {
+                            objectName: "debridSourceMetainfoDirSave"
+                            text: qsTr("Save")
+                            Accessible.name: qsTr("Save torrent metadata folder")
+                            onClicked: addonsView.saveSourceMetainfoDir(addonsView.sourceMetainfoDir)
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                            contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+                        Button {
+                            objectName: "debridSourceMetainfoDirClear"
+                            text: qsTr("Clear")
+                            visible: addonsView.sourceMetainfoDir.length > 0
+                            Accessible.name: qsTr("Clear torrent metadata folder")
+                            onClicked: {
+                                addonsView.sourceMetainfoDir = ""
+                                addonsView.saveSourceMetainfoDir("")
+                            }
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("When a fill arrives without verified torrent metadata, this client looks for <info_hash>.torrent here and hands its bytes to peerpolisd over loopback. The folder path never leaves this device.")
+                        color: Theme.textMuted
+                        font.pixelSize: 10
+                        wrapMode: Text.Wrap
+                    }
+                    FolderDialog {
+                        id: sourceMetainfoFolderDialog
+                        title: qsTr("Choose torrent metadata folder")
+                        onAccepted: {
+                            addonsView.sourceMetainfoDir = coreBridge.toLocalPath(selectedFolder)
+                            addonsView.saveSourceMetainfoDir(addonsView.sourceMetainfoDir)
+                        }
                     }
                 }
 

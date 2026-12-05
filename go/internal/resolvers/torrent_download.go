@@ -30,6 +30,9 @@ type resolvedDownload struct {
 	Trackers      []string
 	DisplayName   string
 	Method        string // "redirect_magnet" or "torrent_file"
+	// TorrentBytes holds the raw bencoded .torrent when the response was one.
+	// It is never serialized/logged and is bounded by maxTorrentFileBytes.
+	TorrentBytes []byte
 }
 
 // resolveDownloadURL fetches a Jackett/Torznab HTTP download URL (e.g. /dl/...),
@@ -114,6 +117,7 @@ func resolveDownloadURL(ctx context.Context, baseClient *http.Client, userAgent,
 			if err != nil {
 				return resolvedDownload{}, err
 			}
+			res.TorrentBytes = append([]byte(nil), body...)
 			return res, nil
 		}
 
@@ -121,6 +125,31 @@ func resolveDownloadURL(ctx context.Context, baseClient *http.Client, userAgent,
 	}
 
 	return resolvedDownload{}, fmt.Errorf("exceeded %d redirects resolving download URL", maxDownloadRedirects)
+}
+
+// MaxSourceMetainfoBytes is the Core M18.1 cap for hash-verified metainfo. The
+// client never sends a larger blob to the daemon.
+const MaxSourceMetainfoBytes = 2 << 20
+
+// FetchTorrentFileBytes fetches a candidate/indexer download URL and returns the
+// raw bencoded .torrent bytes. A magnet redirect (no torrent file) yields an
+// error; callers fall back to a hash-only request. URLs and bodies are never
+// logged. The result is bounded by MaxSourceMetainfoBytes.
+func FetchTorrentFileBytes(ctx context.Context, client *http.Client, downloadURL string) ([]byte, error) {
+	if strings.TrimSpace(downloadURL) == "" {
+		return nil, errors.New("empty download URL")
+	}
+	res, err := resolveDownloadURL(ctx, client, "", downloadURL, "")
+	if err != nil {
+		return nil, err
+	}
+	if len(res.TorrentBytes) == 0 {
+		return nil, errors.New("download URL did not return torrent metadata")
+	}
+	if len(res.TorrentBytes) > MaxSourceMetainfoBytes {
+		return nil, errors.New("torrent metadata is too large")
+	}
+	return res.TorrentBytes, nil
 }
 
 func cloneHTTPClientNoRedirect(baseClient *http.Client) *http.Client {

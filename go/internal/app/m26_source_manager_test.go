@@ -28,10 +28,11 @@ type m26SourceMockServer struct {
 
 	version string
 
-	info      *pbv1.GetDebridSourceInfoResponse
-	status    *pbv1.GetDebridSourceStatusResponse
-	requestID string
-	requestEr error
+	info        *pbv1.GetDebridSourceInfoResponse
+	status      *pbv1.GetDebridSourceStatusResponse
+	requestID   string
+	requestEr   error
+	requestReqs []*pbv1.RequestDebridSourceRequest
 
 	inspectResp *pbv1.InspectExternalTorrentResponse
 	openResp    *pbv1.OpenDebridPublicStreamResponse
@@ -105,9 +106,10 @@ func (m *m26SourceMockServer) GetDebridSourceInfo(context.Context, *pbv1.GetDebr
 	return m.info, nil
 }
 
-func (m *m26SourceMockServer) RequestDebridSource(context.Context, *pbv1.RequestDebridSourceRequest) (*pbv1.RequestDebridSourceResponse, error) {
+func (m *m26SourceMockServer) RequestDebridSource(_ context.Context, req *pbv1.RequestDebridSourceRequest) (*pbv1.RequestDebridSourceResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.requestReqs = append(m.requestReqs, req)
 	if m.requestEr != nil {
 		return nil, m.requestEr
 	}

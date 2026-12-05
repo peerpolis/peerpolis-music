@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import PeerPolis.Music
 
@@ -18,6 +19,9 @@ Popup {
     property string oneShotMultiaddr: ""
     property int selectedPeerIndex: 0
     property string statusMessage: ""
+    // Optional user-chosen .torrent for a metadata-dead torrent. Only the path is
+    // handled here; the Go core reads the bytes and the daemon verifies the hash.
+    property string metainfoPath: ""
 
     readonly property var peerList: peers ? peers : []
     readonly property bool hasTarget: !!(candidate && candidate.info_hash)
@@ -38,6 +42,7 @@ Popup {
         root.oneShotMultiaddr = ""
         root.selectedPeerIndex = root.peers.length > 0 ? 0 : -1
         root.statusMessage = ""
+        root.metainfoPath = ""
         root.open()
     }
 
@@ -83,7 +88,8 @@ Popup {
             file_index: fileIndex,
             expected_size: candidate.size_bytes ? Number(candidate.size_bytes) : 0,
             candidate: candidate,
-            track: root.track ? root.track : ({})
+            track: root.track ? root.track : ({}),
+            metainfo_path: root.metainfoPath
         }
         root.askRequested(payload)
         root.close()
@@ -184,6 +190,62 @@ Popup {
             color: Theme.textPrimary
             background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
             Accessible.name: qsTr("One-shot source peer multiaddr")
+        }
+
+        ColumnLayout {
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            spacing: 2
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+                Label {
+                    Layout.fillWidth: true
+                    objectName: "sourcePeerDialogMetainfoLabel"
+                    text: root.metainfoPath.length > 0
+                        ? qsTr("Torrent metadata: %1").arg(root.metainfoPath)
+                        : qsTr("Torrent metadata (.torrent, optional)")
+                    color: root.metainfoPath.length > 0 ? Theme.textPrimary : Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
+                }
+                Button {
+                    objectName: "sourcePeerDialogMetainfoBrowse"
+                    text: qsTr("Choose…")
+                    Accessible.name: qsTr("Choose a torrent metadata file")
+                    onClicked: sourceMetainfoDialog.open()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                }
+                Button {
+                    objectName: "sourcePeerDialogMetainfoClear"
+                    text: qsTr("Clear")
+                    visible: root.metainfoPath.length > 0
+                    Accessible.name: qsTr("Clear the chosen torrent metadata file")
+                    onClicked: root.metainfoPath = ""
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Metadata-dead torrents need a .torrent file: choose one here and the source peer can verify and seed it. The file is read locally (max 2 MiB) and its bytes are sent to peerpolisd; the path is never shared.")
+                color: Theme.textMuted
+                font.pixelSize: 10
+                wrapMode: Text.Wrap
+            }
+        }
+
+        FileDialog {
+            id: sourceMetainfoDialog
+            title: qsTr("Choose torrent metadata")
+            nameFilters: [qsTr("Torrent metadata (*.torrent)"), qsTr("All files (*)")]
+            onAccepted: {
+                var local = coreBridge.toLocalPath(selectedFile)
+                if (local.length > 0) root.metainfoPath = local
+            }
         }
 
         Label {

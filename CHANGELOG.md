@@ -10,6 +10,49 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.17.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 26.2 — Debrid Source Metainfo Acquisition
+([SPEC.md §8 UI M26.2](SPEC.md#ui-milestone-262-debrid-source-metainfo-acquisition)).
+
+### Added
+
+- An optional `.torrent` file picker in the Ask-a-Source-Peer dialog: the Go
+  core reads the file locally (1 byte–2 MiB) and sends the bytes in
+  `RequestDebridSourceRequest.metainfo`; the local path never leaves the client.
+- Automatic metainfo acquisition from a candidate's indexer `download_url` when
+  the user did not choose a file; magnet redirects and fetch failures degrade to
+  the hash-only request, and URLs/bodies are never logged or returned.
+- An owner-side `debrid_source.metainfo_dir` setting: the fill worker reads
+  `<info_hash>.torrent` from that folder when an event carries no resolved path
+  and forwards the bytes to `InspectExternalTorrent` for offline verification.
+- `has_metainfo` on the requester request DTO and `metainfo_dir` on the source
+  status, so the UI can state whether a request carried metadata.
+
+### Changed
+
+- Owner fills with no path but usable local metadata now pass it to the
+  inspect fallback and decline `INVALID_METAINFO` if the daemon rejects it,
+  instead of a generic provider error.
+
+### Fixed
+
+- Dead-torrent requests no longer always fail with `METAINFO_UNAVAILABLE` when
+  the requester or owner can supply hash-verified torrent metadata.
+
+### Verification
+
+- Hermetic Go tests cover user-file forwarding without path leakage,
+  `download_url` metainfo fetching, failure degradation, invalid/oversized file
+  rejection before the daemon RPC, owner folder fallback/cap, and the
+  `metainfo_dir` command/status (`CGO_ENABLED=0`, `-race`, `vet`).
+- Offscreen QML tests cover the dialog payload, the owner folder save command
+  and the status-driven field.
+- `make verify`, `make proto-check`, `make version-check` and
+  `make release-check` pass.
+
 ## [0.16.0] - 2026-12-05
 
 ### Milestone

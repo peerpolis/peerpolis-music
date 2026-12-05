@@ -520,6 +520,68 @@ private slots:
         verifyNoWarnings(harness.warnings);
     }
 
+    void requestDialogForwardsTorrentMetadataPath()
+    {
+        StubCoreBridge bridge;
+        StubAudioController audio;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        harness.exposeAudio(&audio);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+
+        QVariantMap candidate;
+        candidate.insert(QStringLiteral("candidate_id"), QStringLiteral("cand-1"));
+        candidate.insert(QStringLiteral("info_hash"), QString(40, QLatin1Char('b')));
+        candidate.insert(QStringLiteral("file_index"), 3);
+        candidate.insert(QStringLiteral("size_bytes"), 4096);
+        QVERIFY(QMetaObject::invokeMethod(view, "askSourcePeer", Q_ARG(QVariant, QVariant(candidate))));
+        QTest::qWait(30);
+        QObject* dialog = view->findChild<QObject*>(QStringLiteral("sourcePeerDialog"));
+        QVERIFY(dialog != nullptr);
+        dialog->setProperty("oneShotPeerId", QStringLiteral("12D3KooWpeer"));
+        dialog->setProperty("metainfoPath", QStringLiteral("/tmp/dead.torrent"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "submit"));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.request"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(call->params.value(QStringLiteral("metainfo_path")).toString(), QStringLiteral("/tmp/dead.torrent"));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void ownerMetainfoDirSavesThroughCommand()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+        view->setProperty("sourceStatus", sourceStatus(true, true));
+        QTest::qWait(30);
+        QVERIFY(QMetaObject::invokeMethod(view, "saveSourceMetainfoDir", Q_ARG(QVariant, QVariant(QStringLiteral("/home/user/metainfo")))));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.metainfo_dir.set"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(call->params.value(QStringLiteral("path")).toString(), QStringLiteral("/home/user/metainfo"));
+
+        QVariantMap withDir = sourceStatus(true, true);
+        withDir.insert(QStringLiteral("metainfo_dir"), QStringLiteral("/srv/torrents"));
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(withDir))));
+        QTest::qWait(20);
+        QQuickItem* field = firstItem(view, QStringLiteral("debridSourceMetainfoDirField"));
+        QVERIFY(field != nullptr);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("/srv/torrents"));
+        verifyNoWarnings(harness.warnings);
+    }
+
     void hintRegistryHasM26Entries()
     {
         Harness harness;

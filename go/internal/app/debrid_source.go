@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +105,7 @@ type debridSourceRequestDTO struct {
 	RetentionContinues   bool   `json:"retention_continues,omitempty"`
 	CancelOutcome        string `json:"cancel_outcome,omitempty"`
 	RevokedAfterVerified bool   `json:"revoked_after_verified,omitempty"`
+	HasMetainfo          bool   `json:"has_metainfo,omitempty"`
 }
 
 // debridSourceStatusDTO is the aggregate owner+requester snapshot.
@@ -126,6 +130,9 @@ type debridSourceStatusDTO struct {
 	CacheBytes        uint64 `json:"cache_bytes"`
 	CacheMaxBytes     uint64 `json:"cache_max_bytes"`
 	BudgetWarning     bool   `json:"budget_warning"`
+
+	// MetainfoDir is the optional owner-side .torrent metadata directory.
+	MetainfoDir string `json:"metainfo_dir,omitempty"`
 
 	// RequestsCancelable reports whether the connected daemon exposes Core M18.1
 	// CancelDebridSource/ListDebridSourceRequests. When false the UI keeps the
@@ -178,6 +185,7 @@ type debridSourceRequest struct {
 	RetentionContinues   bool
 	CancelOutcome        string
 	RevokedAfterVerified bool
+	HasMetainfo          bool
 }
 
 type debridSourceManager struct {
@@ -232,6 +240,9 @@ func newDebridSourceManager(client *daemon.Client, settings *config.SettingsStor
 		wake:        make(chan struct{}, 1),
 	}
 	m.worker = resolvers.NewSourceFillWorker(client, logger)
+	m.worker.SetMetainfoDirProvider(func() string {
+		return m.currentSettings().DebridSource.MetainfoDir
+	})
 	return m
 }
 
@@ -1010,6 +1021,7 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 			ID: p.ID, Label: p.Label, PeerID: p.PeerID, Multiaddr: p.Multiaddr, CreatedAtUnix: p.CreatedAtUnix,
 		})
 	}
+	out.MetainfoDir = settings.DebridSource.MetainfoDir
 	out.Activity = m.activityDTO()
 	out.Requests = m.requestsDTO()
 	return out
@@ -1102,6 +1114,7 @@ func (m *debridSourceManager) requestDTO(req *debridSourceRequest) debridSourceR
 		RetentionContinues:   req.RetentionContinues,
 		CancelOutcome:        req.CancelOutcome,
 		RevokedAfterVerified: req.RevokedAfterVerified,
+		HasMetainfo:          req.HasMetainfo,
 	}
 	dto.PlayCandidate = buildSourcePlayCandidate(req)
 	if req.Track != nil {
@@ -1169,6 +1182,10 @@ type debridSourceRequestCreate struct {
 	ExpectedSize uint64         `json:"expected_size,omitempty"`
 	Candidate    map[string]any `json:"candidate,omitempty"`
 	Track        map[string]any `json:"track,omitempty"`
+	// MetainfoPath is an optional local .torrent chosen by the user for a
+	// metadata-dead torrent. The client reads it and sends the bytes to the
+	// daemon; the path itself never leaves this process.
+	MetainfoPath string `json:"metainfo_path,omitempty"`
 }
 
 type debridSourceServeRequest struct {
@@ -1344,6 +1361,90 @@ func (r *Router) handleDebridSourcePeerRemove(ctx context.Context, store *config
 	return EncodeOK(map[string]any{"peers": peersDTO(peers)})
 }
 
+// sourceRequestMetainfo returns hash-verified-later metainfo bytes for a source
+// request. Priority: a local .torrent explicitly chosen by the user, then the
+// candidate's indexer download URL (bounded, magnet redirects yield no bytes).
+// Only user-supplied-file failures are fatal; an indexer fetch failure silently
+// degrades to a hash-only request because alive torrents still resolve through
+// the public swarm.
+func (r *Router) sourceRequestMetainfo(ctx context.Context, req debridSourceRequestCreate) ([]byte, error) {
+	userPath := strings.TrimSpace(req.MetainfoPath)
+	if userPath != "" {
+		if len(userPath) > 4096 {
+			return nil, errors.New("The torrent file path is too long.")
+		}
+		raw, err := readSourceMetainfoFile(userPath)
+		if err != nil {
+			return nil, err
+		}
+		return raw, nil
+	}
+	if r == nil || r.debridSource == nil || r.debridSource.client == nil {
+		return nil, nil
+	}
+	downloadURL, _ := req.Candidate["download_url"].(string)
+	if strings.TrimSpace(downloadURL) == "" {
+		return nil, nil
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	raw, err := resolvers.FetchTorrentFileBytes(fetchCtx, &http.Client{Timeout: 15 * time.Second}, downloadURL)
+	if err != nil || len(raw) == 0 || len(raw) > resolvers.MaxSourceMetainfoBytes {
+		r.debridSource.logger.Debug("source request indexer metainfo unavailable")
+		return nil, nil
+	}
+	return raw, nil
+}
+
+// readSourceMetainfoFile reads a user-chosen .torrent with a hard 2 MiB cap.
+func readSourceMetainfoFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return nil, errors.New("The torrent file could not be read.")
+	}
+	if info.Size() <= 0 || info.Size() > resolvers.MaxSourceMetainfoBytes {
+		return nil, errors.New("The torrent file must be between 1 byte and 2 MiB.")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 || len(raw) > resolvers.MaxSourceMetainfoBytes {
+		return nil, errors.New("The torrent file could not be read.")
+	}
+	return raw, nil
+}
+
+type debridSourceMetainfoDirRequest struct {
+	Path string `json:"path,omitempty"`
+}
+
+// handleDebridSourceMetainfoDirSet stores the optional owner-side directory used
+// as a local .torrent source for dead torrents. The directory path is local
+// configuration and never leaves the client.
+func (r *Router) handleDebridSourceMetainfoDirSet(ctx context.Context, store *config.SettingsStore, reqJSON []byte) []byte {
+	m := r.debridSource
+	if m == nil || store == nil {
+		return EncodeErrorCode("source_unavailable", errors.New("Debrid source peer is not available."))
+	}
+	var req debridSourceMetainfoDirRequest
+	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.metainfo_dir.set request."))
+	}
+	dir := strings.TrimSpace(req.Path)
+	if len(dir) > 4096 {
+		return EncodeErrorCode("invalid_argument", errors.New("The metadata directory path is too long."))
+	}
+	if dir != "" && !filepath.IsAbs(dir) {
+		return EncodeErrorCode("invalid_argument", errors.New("The metadata directory must be an absolute path."))
+	}
+	if _, err := store.Mutate(func(s *config.Settings) error {
+		s.DebridSource.MetainfoDir = dir
+		return nil
+	}); err != nil {
+		return EncodeError(err)
+	}
+	m.emitEvent("owner_info", "", "metainfo_dir", "")
+	return EncodeOK(m.status(ctx))
+}
+
 func (r *Router) handleDebridSourceRequest(ctx context.Context, store *config.SettingsStore, reqJSON []byte) []byte {
 	m := r.debridSource
 	if m == nil || m.client == nil || store == nil {
@@ -1392,6 +1493,10 @@ func (r *Router) handleDebridSourceRequest(ctx context.Context, store *config.Se
 		return EncodeErrorCode("request_limit", fmt.Errorf("Too many active source requests (max %d).", sourceActiveRequestMax))
 	}
 	timeoutMS := m.currentSettings().DebridSource.RequestTimeoutMS
+	metainfo, metaErr := r.sourceRequestMetainfo(ctx, req)
+	if metaErr != nil {
+		return EncodeErrorCode("invalid_metainfo", metaErr)
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	resp, err := m.client.RequestDebridSource(callCtx, &pbv1.RequestDebridSourceRequest{
@@ -1401,6 +1506,7 @@ func (r *Router) handleDebridSourceRequest(ctx context.Context, store *config.Se
 		FileIndex:    req.FileIndex,
 		ExpectedSize: req.ExpectedSize,
 		TimeoutMs:    timeoutMS,
+		Metainfo:     metainfo,
 	})
 	if err != nil {
 		code, copyText := debridSourceRequestError(err)
@@ -1420,6 +1526,7 @@ func (r *Router) handleDebridSourceRequest(ctx context.Context, store *config.Se
 		NextPoll:     now.Add(2 * time.Second),
 		Candidate:    sanitizeSourceCandidate(req.Candidate),
 		Track:        sanitizeSourceTrack(req.Track),
+		HasMetainfo:  len(metainfo) > 0,
 	}
 	if record.RequestID == "" {
 		return EncodeErrorCode("source_unavailable", errors.New("peerpolisd returned an empty request id."))

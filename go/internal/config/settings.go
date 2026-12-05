@@ -162,6 +162,10 @@ type DebridSourceSettings struct {
 	RequesterPeers []DebridSourcePeer `json:"requester_peers"`
 	// RequestTimeoutMS overrides the source-request timeout; 0 = daemon default.
 	RequestTimeoutMS uint32 `json:"request_timeout_ms"`
+	// MetainfoDir is an optional owner-side directory of hash-named .torrent files
+	// (<info_hash>.torrent) used as a local metadata source for dead torrents. It
+	// is read-only and never sent to the daemon as a path.
+	MetainfoDir string `json:"metainfo_dir,omitempty"`
 }
 
 // UI M26 Debrid source-peer limits, shared by the app layer, UI copy and tests.
@@ -543,6 +547,10 @@ func normalizeSettings(s Settings) Settings {
 	}
 	if s.DebridSource.RequestTimeoutMS > DebridSourceRequestTimeoutMax {
 		s.DebridSource.RequestTimeoutMS = DebridSourceRequestTimeoutMax
+	}
+	s.DebridSource.MetainfoDir = strings.TrimSpace(s.DebridSource.MetainfoDir)
+	if len(s.DebridSource.MetainfoDir) > 4096 {
+		s.DebridSource.MetainfoDir = ""
 	}
 	peers := make([]DebridSourcePeer, 0, len(s.DebridSource.RequesterPeers))
 	seenPeers := make(map[string]struct{}, len(s.DebridSource.RequesterPeers))
