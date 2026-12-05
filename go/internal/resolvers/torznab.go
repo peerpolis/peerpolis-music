@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
@@ -29,6 +30,7 @@ const (
 	maxTorznabDownloadResolvesPerQuery  = 8
 	maxTorznabDownloadResolvesTotal     = 12
 	maxTorznabDownloadConcurrency       = 4
+	maxTorznabVariantSearchSteps        = 3
 	torznabSatisfactorySeededCandidates = 3
 	torznabLogBodyPrefixMaxChars        = 240
 	torznabLogBodyScanWindow            = 2048
@@ -231,12 +233,27 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		return nil, nil
 	}
 
+	// M23: external indexers cannot rank punctuation-only terms, so the display
+	// artist term is only used when it still has a letter/digit after
+	// normalization. The display term itself is never rewritten: only the extra
+	// name-like safe variant uses the normalized form.
+	artistPlan := metadata.BuildSearchQueryPlan(artist)
+	safeArtist := metadata.NormalizeSearchTerm(artist)
+	artistIndexable := safeArtist != ""
+	artistTerm := ""
+	if artistIndexable {
+		artistTerm = artist
+	}
+	isNormalArtist := artistPlan.Class == metadata.SearchQueryNormal
+	isNameLikeArtist := artistPlan.Class == metadata.SearchQueryNameLike
+
 	var (
 		allCandidates      []StreamCandidate
 		seenSearchQueries  = make(map[string]bool)
 		seenDownloadURLs   = make(map[string]bool)
 		remainingDLBudget  = maxTorznabDownloadResolvesTotal
 		firstNonFatalError error
+		variantSearchSteps int
 	)
 
 	runStep := func(queryType string, params url.Values, catOverride string, includeCat bool, relaxedCat bool) (fatalErr error) {
@@ -326,45 +343,102 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		return runStep(queryType, params, catOverride, includeCat, relaxedCat)
 	}
 
+	// runCascadeStep executes one album/track/safe-variant search. The variant cap
+	// only applies to non-normal classes; the normal cascade is never re-counted
+	// and must stay byte-identical to the pre-M23 behavior.
+	runCascadeStep := func(queryType, q string) error {
+		if strings.TrimSpace(q) == "" {
+			return nil
+		}
+		if !isNormalArtist && variantSearchSteps >= maxTorznabVariantSearchSteps {
+			r.log().Debug("torznab variant search cap reached",
+				"indexer", r.record.Name,
+				"query_type", queryType,
+				"search_class", artistPlan.Class,
+			)
+			return nil
+		}
+		if err := runSearchStep(queryType, q, cats, true, false); err != nil {
+			return err
+		}
+		variantSearchSteps++
+		return nil
+	}
+
 	// Step 1: Album search via t=search&q=<artist> <album> (primary real-world Jackett hit path).
+	// Symbol-only artists are not indexable, so the album term is used alone.
 	if album != "" {
-		albumQ := joinSpaceNonEmpty(artist, album)
-		if err := runSearchStep("search_album", albumQ, cats, true, false); err != nil {
+		albumQ := joinSpaceNonEmpty(artistTerm, album)
+		if err := runCascadeStep("search_album", albumQ); err != nil {
 			return nil, err
 		}
 	}
 
 	// Step 2: Track / single search via t=search&q=<artist> <title>.
 	if title != "" && countSeededCandidates(allCandidates) < torznabSatisfactorySeededCandidates {
-		trackQ := joinSpaceNonEmpty(artist, title)
-		if err := runSearchStep("search_track", trackQ, cats, true, false); err != nil {
+		trackQ := joinSpaceNonEmpty(artistTerm, title)
+		if err := runCascadeStep("search_track", trackQ); err != nil {
 			return nil, err
 		}
 	}
 
-	// Step 3: Discography fallback when still empty and artist is known.
-	if len(allCandidates) == 0 && artist != "" {
-		if err := runSearchStep("search_discography", artist+" discography", cats, true, false); err != nil {
+	// Step 3 (M23): exactly one punctuation-safe album-or-title variant for
+	// name-like artists (e.g. AC/DC -> "AC DC"). Only added when the normalized
+	// artist term differs from the display name and has at least two characters;
+	// a one-letter safe term such as C++ -> "C" is rejected as over-broad.
+	// Never added for normal or symbol-only classes.
+	if isNameLikeArtist && artistIndexable && len(allCandidates) == 0 &&
+		safeArtist != strings.TrimSpace(artist) && utf8.RuneCountInString(safeArtist) >= 2 {
+		safeTarget := album
+		if safeTarget == "" {
+			safeTarget = title
+		}
+		if err := runCascadeStep("search_safe_variant", joinSpaceNonEmpty(safeArtist, safeTarget)); err != nil {
 			return nil, err
 		}
 	}
 
-	// Step 4: Broad artist fallback (catches non-English discographies / complete collections).
-	if len(allCandidates) == 0 && artist != "" {
-		if err := runSearchStep("search_artist", artist, cats, true, false); err != nil {
-			return nil, err
+	// Steps 4/5: discography and bare-artist fallbacks are only meaningful for
+	// normal (indexable, multi-token or plain-word) artist names. They are
+	// skipped entirely for symbol-only and name-like classes.
+	if isNormalArtist {
+		// Step 4: Discography fallback when still empty and artist is known.
+		if len(allCandidates) == 0 && artist != "" {
+			if err := runSearchStep("search_discography", artist+" discography", cats, true, false); err != nil {
+				return nil, err
+			}
+		}
+
+		// Step 5: Broad artist fallback (catches non-English discographies / complete collections).
+		if len(allCandidates) == 0 && artist != "" {
+			if err := runSearchStep("search_artist", artist, cats, true, false); err != nil {
+				return nil, err
+			}
 		}
 	}
 
-	// Step 5: Category-relaxation fallback ONLY when primary configured-category queries returned
+	// Step 6: Category-relaxation fallback ONLY when primary configured-category queries returned
 	// zero relevant candidates (some Jackett indexers fail or return empty on multi-category cat=3000,3040).
 	if len(allCandidates) == 0 && firstNonFatalError == nil {
-		primaryQ := joinSpaceNonEmpty(artist, album)
-		if primaryQ == "" {
-			primaryQ = joinSpaceNonEmpty(artist, title)
-		}
-		if primaryQ == "" {
-			primaryQ = artist
+		var primaryQ string
+		if isNormalArtist {
+			// Pre-M23 derivation, preserved byte-for-byte for the normal cascade.
+			primaryQ = joinSpaceNonEmpty(artist, album)
+			if primaryQ == "" {
+				primaryQ = joinSpaceNonEmpty(artist, title)
+			}
+			if primaryQ == "" {
+				primaryQ = artist
+			}
+		} else {
+			// Derive the relaxed primary term from the available indexable terms.
+			primaryQ = album
+			if primaryQ == "" {
+				primaryQ = title
+			}
+			if primaryQ == "" && artistIndexable {
+				primaryQ = safeArtist
+			}
 		}
 		if primaryQ != "" {
 			if cats != "3000" {

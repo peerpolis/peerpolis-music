@@ -4,7 +4,10 @@ import QtQuick.Layouts
 import PeerPolis.Music
 
 Item {
-    id: statsView
+    id: musicTasteView
+    objectName: "musicTasteView"
+
+    Accessible.name: qsTr("Music Taste")
 
     signal openArtist(string mbid, var hint)
     signal openAlbum(string mbid, var hint)
@@ -94,23 +97,23 @@ Item {
     }
 
     Connections {
-        target: statsView.hasBridge ? coreBridge : null
+        target: musicTasteView.hasBridge ? coreBridge : null
 
         function onCoreConnectedChanged() {
             if (coreBridge.coreConnected) {
-                statsView.loadStats(statsView.selectedPeriod)
+                musicTasteView.loadStats(musicTasteView.selectedPeriod)
             }
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
-            if (method === "stats.summary" && requestId === statsView.pendingReqId) {
-                statsView.pendingReqId = ""
-                statsView.loading = false
+            if (method === "stats.summary" && requestId === musicTasteView.pendingReqId) {
+                musicTasteView.pendingReqId = ""
+                musicTasteView.loading = false
                 if (!ok) {
-                    statsView.errorText = error || qsTr("Failed to compute local listening stats.")
+                    musicTasteView.errorText = error || qsTr("Could not compute your Music Taste.")
                     return
                 }
-                statsView.applySummary(data)
+                musicTasteView.applySummary(data)
             }
         }
     }
@@ -137,14 +140,16 @@ Item {
                     spacing: 4
 
                     Label {
-                        text: qsTr("Retrospectiva • Listening Stats")
+                        objectName: "tasteHeaderTitle"
+                        text: qsTr("Music Taste")
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontXl
                         font.bold: true
+                        Accessible.name: qsTr("Music Taste")
                     }
 
                     Label {
-                        text: qsTr("100% local analytics computed directly from your SQLite play history — never leaves your device.")
+                        text: qsTr("Your listening history, analyzed on this device — it never leaves it.")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
                         wrapMode: Text.WordWrap
@@ -156,15 +161,15 @@ Item {
                     spacing: Theme.spaceXs
 
                     Repeater {
-                        model: statsView.periodOptions
+                        model: musicTasteView.periodOptions
 
                         delegate: Button {
                             id: periodBtn
                             required property var modelData
-                            readonly property bool isSelected: statsView.selectedPeriod === modelData.id
+                            readonly property bool isSelected: musicTasteView.selectedPeriod === modelData.id
                             text: modelData.label
                             implicitHeight: 34
-                            onClicked: statsView.loadStats(modelData.id)
+                            onClicked: musicTasteView.loadStats(modelData.id)
 
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -192,7 +197,7 @@ Item {
                         id: refreshBtn
                         text: qsTr("Refresh")
                         implicitHeight: 34
-                        onClicked: statsView.loadStats(statsView.selectedPeriod)
+                        onClicked: musicTasteView.loadStats(musicTasteView.selectedPeriod)
                         background: Rectangle {
                             radius: Theme.radiusPill
                             color: refreshBtn.hovered ? Theme.bgHover : Theme.bgElevated
@@ -214,11 +219,11 @@ Item {
 
             // Loading / Error Banner
             Label {
-                visible: statsView.errorText.length > 0
+                visible: musicTasteView.errorText.length > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
                 Layout.rightMargin: Theme.spaceLg
-                text: statsView.errorText
+                text: musicTasteView.errorText
                 color: Theme.statusError
                 font.pixelSize: Theme.fontSm
                 wrapMode: Text.WordWrap
@@ -226,7 +231,7 @@ Item {
 
             // Empty State
             Rectangle {
-                visible: !statsView.loading && statsView.totalPlays === 0
+                visible: !musicTasteView.loading && musicTasteView.totalPlays === 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
                 Layout.rightMargin: Theme.spaceLg
@@ -249,8 +254,9 @@ Item {
                     }
 
                     Label {
+                        objectName: "tasteEmptyState"
                         Layout.alignment: Qt.AlignHCenter
-                        text: qsTr("Play tracks across your library, PeerPolis groups, or channels to unlock your local Retrospectiva.")
+                        text: qsTr("Play tracks across your library, PeerPolis groups, or channels to build your Music Taste.")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSm
                     }
@@ -259,22 +265,22 @@ Item {
 
             // KPI Summary Cards Row
             GridLayout {
-                visible: statsView.totalPlays > 0
+                visible: musicTasteView.totalPlays > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
                 Layout.rightMargin: Theme.spaceLg
-                columns: statsView.width > 900 ? 4 : 2
+                columns: musicTasteView.width > 900 ? 4 : 2
                 columnSpacing: Theme.spaceMd
                 rowSpacing: Theme.spaceMd
 
                 Repeater {
                     model: [
-                        { label: qsTr("Listening Time"), value: statsView.formatHoursText(statsView.totalDurationMs), accent: Theme.accent },
-                        { label: qsTr("Total Plays"), value: String(statsView.totalPlays), accent: Theme.tierPrivateGroup },
-                        { label: qsTr("Unique Artists"), value: String(statsView.uniqueArtists), accent: Theme.tierPublicGroup },
+                        { label: qsTr("Listening Time"), value: musicTasteView.formatHoursText(musicTasteView.totalDurationMs), accent: Theme.accent },
+                        { label: qsTr("Total Plays"), value: String(musicTasteView.totalPlays), accent: Theme.tierPrivateGroup },
+                        { label: qsTr("Unique Artists"), value: String(musicTasteView.uniqueArtists), accent: Theme.tierPublicGroup },
                         {
                             label: qsTr("Unique Tracks • Peak Hour"),
-                            value: String(statsView.uniqueTracks) + (statsView.peakHour >= 0 ? (" • " + (statsView.peakHour < 10 ? "0" : "") + statsView.peakHour + ":00") : ""),
+                            value: String(musicTasteView.uniqueTracks) + (musicTasteView.peakHour >= 0 ? (" • " + (musicTasteView.peakHour < 10 ? "0" : "") + musicTasteView.peakHour + ":00") : ""),
                             accent: Theme.statusWarning
                         }
                     ]
@@ -316,7 +322,7 @@ Item {
 
             // Activity Timeline & Peak Listening Hours Charts
             RowLayout {
-                visible: statsView.totalPlays > 0
+                visible: musicTasteView.totalPlays > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
                 Layout.rightMargin: Theme.spaceLg
@@ -349,10 +355,10 @@ Item {
                             Layout.fillHeight: true
                             spacing: 4
 
-                            readonly property int maxVal: statsView.maxBucketPlays(statsView.timelineBuckets)
+                            readonly property int maxVal: musicTasteView.maxBucketPlays(musicTasteView.timelineBuckets)
 
                             Repeater {
-                                model: statsView.timelineBuckets
+                                model: musicTasteView.timelineBuckets
 
                                 delegate: ColumnLayout {
                                     required property var modelData
@@ -372,7 +378,7 @@ Item {
                                             height: {
                                                 var c = Number(modelData.play_count || 0)
                                                 if (c <= 0) return 3
-                                                return Math.max(8, Math.round(parent.height * (c / Math.max(1, statsView.maxBucketPlays(statsView.timelineBuckets)))))
+                                                return Math.max(8, Math.round(parent.height * (c / Math.max(1, musicTasteView.maxBucketPlays(musicTasteView.timelineBuckets)))))
                                             }
                                             radius: 3
                                             color: Number(modelData.play_count || 0) > 0 ? Theme.accent : Theme.bgHover
@@ -381,7 +387,7 @@ Item {
 
                                     Label {
                                         Layout.alignment: Qt.AlignHCenter
-                                        visible: statsView.timelineBuckets.length <= 14 || (index % 5 === 0)
+                                        visible: musicTasteView.timelineBuckets.length <= 14 || (index % 5 === 0)
                                         text: modelData.label || ""
                                         color: Theme.textMuted
                                         font.pixelSize: 9
@@ -420,7 +426,7 @@ Item {
                             spacing: 2
 
                             Repeater {
-                                model: statsView.peakHours
+                                model: musicTasteView.peakHours
 
                                 delegate: ColumnLayout {
                                     required property var modelData
@@ -440,10 +446,10 @@ Item {
                                             height: {
                                                 var c = Number(modelData.play_count || 0)
                                                 if (c <= 0) return 3
-                                                return Math.max(8, Math.round(parent.height * (c / Math.max(1, statsView.maxBucketPlays(statsView.peakHours)))))
+                                                return Math.max(8, Math.round(parent.height * (c / Math.max(1, musicTasteView.maxBucketPlays(musicTasteView.peakHours)))))
                                             }
                                             radius: 2
-                                            color: Number(modelData.hour) === statsView.peakHour && Number(modelData.play_count || 0) > 0
+                                            color: Number(modelData.hour) === musicTasteView.peakHour && Number(modelData.play_count || 0) > 0
                                                 ? Theme.statusWarning
                                                 : (Number(modelData.play_count || 0) > 0 ? Theme.tierPrivateGroup : Theme.bgHover)
                                         }
@@ -465,7 +471,7 @@ Item {
 
             // Top Genres Pills
             Rectangle {
-                visible: statsView.topGenres.length > 0
+                visible: musicTasteView.topGenres.length > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
                 Layout.rightMargin: Theme.spaceLg
@@ -493,7 +499,7 @@ Item {
                         spacing: Theme.spaceSm
 
                         Repeater {
-                            model: statsView.topGenres
+                            model: musicTasteView.topGenres
 
                             delegate: Rectangle {
                                 required property var modelData
@@ -520,7 +526,7 @@ Item {
 
             // Top Artists & Top Albums Side-by-Side
             RowLayout {
-                visible: statsView.totalPlays > 0
+                visible: musicTasteView.totalPlays > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
                 Layout.rightMargin: Theme.spaceLg
@@ -551,7 +557,7 @@ Item {
                         }
 
                         Repeater {
-                            model: statsView.topArtists
+                            model: musicTasteView.topArtists
 
                             delegate: Rectangle {
                                 id: artistRow
@@ -568,7 +574,7 @@ Item {
                                     hoverEnabled: true
                                     enabled: !!(modelData.artist_mbid && modelData.artist_mbid.length > 0)
                                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: statsView.openArtist(modelData.artist_mbid, null)
+                                    onClicked: musicTasteView.openArtist(modelData.artist_mbid, null)
                                 }
 
                                 RowLayout {
@@ -630,7 +636,7 @@ Item {
                         }
 
                         Repeater {
-                            model: statsView.topAlbums
+                            model: musicTasteView.topAlbums
 
                             delegate: Rectangle {
                                 id: albumRow
@@ -647,7 +653,7 @@ Item {
                                     hoverEnabled: true
                                     enabled: !!(modelData.album_mbid && modelData.album_mbid.length > 0)
                                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: statsView.openAlbum(modelData.album_mbid, null)
+                                    onClicked: musicTasteView.openAlbum(modelData.album_mbid, null)
                                 }
 
                                 RowLayout {
@@ -700,7 +706,7 @@ Item {
 
             // Top Tracks Section
             Rectangle {
-                visible: statsView.topTracks.length > 0
+                visible: musicTasteView.topTracks.length > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
                 Layout.rightMargin: Theme.spaceLg
@@ -725,7 +731,7 @@ Item {
                     }
 
                     Repeater {
-                        model: statsView.topTracks
+                        model: musicTasteView.topTracks
 
                         delegate: Rectangle {
                             id: trRow
@@ -741,7 +747,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: statsView.playTrack({
+                                onClicked: musicTasteView.playTrack({
                                     recording_mbid: modelData.recording_mbid || "",
                                     title: modelData.title || "",
                                     artist_mbid: modelData.artist_mbid || "",
@@ -799,7 +805,7 @@ Item {
                                     id: radioTrackBtn
                                     text: qsTr("Radio")
                                     implicitHeight: 26
-                                    onClicked: statsView.startRadioFromTrack({
+                                    onClicked: musicTasteView.startRadioFromTrack({
                                         recording_mbid: modelData.recording_mbid || "",
                                         title: modelData.title || "",
                                         artist_mbid: modelData.artist_mbid || "",

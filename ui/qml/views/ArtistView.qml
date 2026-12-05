@@ -26,6 +26,28 @@ ScrollView {
     property bool isFollowed: false
     property bool loaded: false
     property string pendingFollowToggleRequestId: ""
+    property string pendingFollowStateRequestId: ""
+    property bool followStateKnown: false
+    property bool followStateFailed: false
+    readonly property bool bridgeReady: typeof coreBridge !== "undefined" && coreBridge !== null && coreBridge.coreConnected
+    readonly property bool hasArtistIdentity: artistMbid.length > 0 || artistName.trim().length > 0
+    readonly property string displayName: artistName.length > 0
+        ? artistName
+        : (loading ? qsTr("Loading artist…") : qsTr("Artist"))
+    readonly property bool canFollow: hasArtistIdentity && bridgeReady && followStateKnown
+        && pendingFollowToggleRequestId.length === 0 && pendingFollowStateRequestId.length === 0
+    readonly property string followTooltip: {
+        if (!hasArtistIdentity) return qsTr("Select an artist to follow.")
+        if (!bridgeReady) return qsTr("Connect to the Go core to follow artists.")
+        if (pendingFollowToggleRequestId.length > 0) return qsTr("Saving…")
+        if (!followStateKnown) {
+            return followStateFailed
+                ? qsTr("Follow state unavailable until the artist loads.")
+                : qsTr("Checking follow state…")
+        }
+        return isFollowed ? qsTr("Unfollow \"%1\"").arg(displayName)
+                          : qsTr("Follow \"%1\"").arg(displayName)
+    }
     readonly property bool canUseHeaderActions: loaded
 
     function focusPopular() {
@@ -117,12 +139,21 @@ ScrollView {
         return list
     }
 
+    function requestFollowStatus() {
+        if (!bridgeReady || !hasArtistIdentity) return
+        if (pendingFollowStateRequestId.length > 0) return
+        followStateFailed = false
+        pendingFollowStateRequestId = coreBridge.callAsyncParams("library.followedArtists.status", {
+            mbid: artistMbid,
+            name: artistName
+        })
+    }
+
     function toggleFollow() {
-        if (!loaded || typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || artistMbid.length === 0) return
-        if (pendingFollowToggleRequestId.length > 0) return
+        if (!canFollow) return
         pendingFollowToggleRequestId = coreBridge.callAsyncParams("library.followedArtists.toggle", {
             mbid: artistMbid,
-            name: artistName,
+            name: artistName.length > 0 ? artistName : artistMbid,
             disambiguation: disambiguation,
             country: country,
             avatar_local_path: avatarLocalPath,
@@ -163,6 +194,9 @@ ScrollView {
         errorMessage = ""
         pendingRequestId = ""
         pendingFollowToggleRequestId = ""
+        pendingFollowStateRequestId = ""
+        followStateKnown = false
+        followStateFailed = false
         artistName = hint && hint.title ? hint.title : ""
         disambiguation = hint && hint.subtitle ? hint.subtitle : ""
         country = ""
@@ -188,6 +222,7 @@ ScrollView {
             contentItem.contentY = 0
             contentItem.contentX = 0
         }
+        requestFollowStatus()
     }
 
     function applyArtist(data) {
@@ -200,7 +235,12 @@ ScrollView {
         avatarLocalPath = data && data.avatar_local_path ? data.avatar_local_path : ""
         avatarUrl = avatarLocalPath.length > 0 && coreBridge ? coreBridge.toFileUrl(avatarLocalPath) : ""
         bannerUrl = data && data.banner_local_path && coreBridge ? coreBridge.toFileUrl(data.banner_local_path) : ""
-        isFollowed = !!(data && data.is_followed)
+        if (!followStateKnown) {
+            isFollowed = !!(data && data.is_followed)
+            followStateKnown = true
+            followStateFailed = false
+        }
+        if (artistName.length === 0 && data && data.name) artistName = data.name
         popularTracksModel.setItems(data && data.popular_tracks ? data.popular_tracks : [])
         albumsModel.setItems(data && data.albums ? data.albums : [])
         singlesModel.setItems(data && data.singles_and_eps ? data.singles_and_eps : [])
@@ -229,9 +269,31 @@ ScrollView {
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "library.followedArtists.status" && requestId === artistView.pendingFollowStateRequestId) {
+                artistView.pendingFollowStateRequestId = ""
+                if (ok) {
+                    artistView.followStateKnown = true
+                    artistView.followStateFailed = false
+                    artistView.isFollowed = !!(data && data.followed)
+                    if (artistView.artistName.length === 0 && data && data.name) {
+                        artistView.artistName = data.name
+                    }
+                } else {
+                    artistView.followStateKnown = false
+                    artistView.followStateFailed = true
+                }
+                return
+            }
             if (method === "library.followedArtists.toggle" && requestId === artistView.pendingFollowToggleRequestId) {
                 artistView.pendingFollowToggleRequestId = ""
-                if (ok) artistView.isFollowed = !!(data && data.followed)
+                if (ok) {
+                    artistView.isFollowed = !!(data && data.followed)
+                    artistView.followStateKnown = true
+                    artistView.followStateFailed = false
+                } else {
+                    ToastService.show(qsTr("Could not update follow state: %1").arg(error), "error",
+                                      "artist-follow-" + artistView.artistMbid)
+                }
                 return
             }
             if (requestId !== artistView.pendingRequestId || method !== "catalog.artist") return
@@ -243,6 +305,12 @@ ScrollView {
                 return
             }
             artistView.applyArtist(data)
+        }
+
+        function onCoreConnectedChanged() {
+            if (artistView.bridgeReady && artistView.hasArtistIdentity && !artistView.followStateKnown) {
+                artistView.requestFollowStatus()
+            }
         }
     }
 
@@ -352,7 +420,9 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         visible: artistView.artistName.length > 0 || (!artistView.loading && artistView.artistMbid.length === 0)
-                        text: artistView.artistName.length > 0 ? artistView.artistName : qsTr("Select an Artist")
+                        text: artistView.artistName.length > 0
+                            ? artistView.artistName
+                            : (artistView.artistMbid.length > 0 ? artistView.displayName : qsTr("Select an Artist"))
                         color: Theme.textPrimary
                         font.pixelSize: 36
                         font.bold: true
@@ -415,7 +485,7 @@ ScrollView {
                     }
 
                     RowLayout {
-                        visible: artistView.artistName.length > 0
+                        visible: artistView.hasArtistIdentity
                         spacing: Theme.spaceSm
                         Layout.topMargin: Theme.spaceXs
 
@@ -442,9 +512,17 @@ ScrollView {
                         Button {
                             id: followBtn
                             objectName: "artistFollowButton"
-                            enabled: artistView.canUseHeaderActions
+                            enabled: artistView.canFollow
                             text: artistView.isFollowed ? qsTr("Following ✓") : qsTr("Follow")
+                            Accessible.name: artistView.followTooltip
+                            Accessible.description: artistView.canFollow
+                                ? qsTr("Current state: %1").arg(followBtn.text)
+                                : artistView.followTooltip
                             onClicked: artistView.toggleFollow()
+                            HoverToolTip {
+                                objectName: "artistFollowTooltip"
+                                text: artistView.followTooltip
+                            }
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: artistView.isFollowed ? Theme.bgHover : Theme.bgSurface

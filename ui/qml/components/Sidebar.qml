@@ -24,7 +24,7 @@ Rectangle {
             { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
             { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
             { id: "Downloads", shortLabel: "⇩", label: qsTr("Downloads"), ready: true },
-            { id: "Stats", shortLabel: "R", label: qsTr("Stats"), ready: true },
+            { id: "Taste", shortLabel: "T", label: qsTr("Music Taste"), ready: true },
             { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
             { id: "Party", shortLabel: "♫", label: qsTr("Party"), ready: true },
             { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: true },
@@ -114,10 +114,13 @@ Rectangle {
                 id: navBtn
                 required property var modelData
                 readonly property bool isActive: sidebar.activeSection === modelData.id
+                readonly property string navAccessibleName: navBtn.modelData.label
 
+                objectName: "sidebarNav_" + modelData.id
                 Layout.fillWidth: true
                 implicitHeight: Theme.touchTargetMin
                 onClicked: sidebar.sectionSelected(modelData.id)
+                Accessible.name: navBtn.navAccessibleName
 
                 background: Rectangle {
                     radius: Theme.radiusSm

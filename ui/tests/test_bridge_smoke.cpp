@@ -335,7 +335,7 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
     QCoreApplication::processEvents();
 
     QVERIFY(QMetaObject::invokeMethod(rootObj, "navigateTo",
-        Q_ARG(QVariant, QStringLiteral("Stats")),
+        Q_ARG(QVariant, QStringLiteral("Taste")),
         Q_ARG(QVariant, QVariant::fromValue(QVariantMap{}))));
     QCoreApplication::processEvents();
 
@@ -391,7 +391,7 @@ void TestBridgeSmoke::mainQmlAndCatalogViewsLoadAndNavigateOffscreen() {
         QStringLiteral("PartyBanner"),
         QStringLiteral("ChannelsView"),
         QStringLiteral("AddonsView"),
-        QStringLiteral("StatsView"),
+        QStringLiteral("MusicTasteView"),
         QStringLiteral("DiagnosticsView"),
         QStringLiteral("DebugView"),
         QStringLiteral("PairingWizard"),

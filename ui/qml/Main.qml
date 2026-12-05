@@ -892,7 +892,16 @@ ApplicationWindow {
         }
     }
 
+    // Legacy route alias: the former "Stats" view was renamed to "Taste" (UI M23).
+    function normalizeRouteView(view) {
+        return view === "Stats" ? "Taste" : view
+    }
+
     function applyRoute(route) {
+        var routeView = normalizeRouteView(route.view)
+        if (routeView !== route.view) {
+            route = { view: routeView, id: route.id, query: route.query, hint: route.hint }
+        }
         var prev = currentRoute
         if (prev && prev.view === "Album" && (route.view !== "Album" || route.id !== prev.id)) {
             albumView.leaveView()
@@ -916,8 +925,8 @@ ApplicationWindow {
             libraryView.refreshAll()
         } else if (route.view === "Downloads") {
             downloadsView.refresh()
-        } else if (route.view === "Stats") {
-            statsView.loadStats(statsView.selectedPeriod)
+        } else if (route.view === "Taste") {
+            musicTasteView.loadStats(musicTasteView.selectedPeriod)
         } else if (route.view === "Groups") {
             groupsView.loadAll()
         } else if (route.view === "Party") {
@@ -939,7 +948,7 @@ ApplicationWindow {
 
     function navigateTo(viewName, params) {
         var nextRoute = {
-            view: viewName,
+            view: normalizeRouteView(viewName),
             id: params && params.id ? params.id : "",
             query: params && params.query ? params.query : "",
             hint: sanitizeHint(params ? params.hint : null)
@@ -1853,10 +1862,11 @@ ApplicationWindow {
                             onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) root.navigateTo("Album", { id: mbid }) }
                         }
 
-                        StatsView {
-                            id: statsView
+                        MusicTasteView {
+                            id: musicTasteView
+                            objectName: "musicTasteView"
                             anchors.fill: parent
-                            visible: root.currentRoute.view === "Stats"
+                            visible: root.currentRoute.view === "Taste"
                             onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }

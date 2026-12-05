@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
@@ -354,8 +355,9 @@ func buildAddonLookupIDs(track metadata.TrackMeta, allowedPrefixes []string) []s
 	if isrc := strings.TrimSpace(track.ISRC); isrc != "" {
 		all = append(all, "isrc:"+isrc)
 	}
-	queryText := buildTrackQueryString(track)
-	if queryText != "" {
+	// M23: raw query first, then at most one normalized query variant for
+	// symbol-only / name-like artists. Normal artists keep the raw query only.
+	for _, queryText := range buildTrackQueryVariants(track) {
 		all = append(all, "query:"+queryText)
 	}
 	if len(allowedPrefixes) == 0 {
@@ -370,10 +372,54 @@ func buildAddonLookupIDs(track metadata.TrackMeta, allowedPrefixes []string) []s
 			}
 		}
 	}
-	if len(filtered) == 0 && len(all) > 0 {
-		return all
-	}
+	// Honor the manifest's declared IDPrefixes strictly: when no available ID
+	// matches a declared prefix, the addon cannot answer this track at all.
 	return filtered
+}
+
+// buildTrackQueryVariants returns the ordered addon query texts for a track: the
+// historical raw "artist - title" string first, then (only for symbol-only or
+// name-like artist names) at most one normalized indexer-safe variant. Normal
+// artists return only the raw query so existing addon behavior is unchanged.
+func buildTrackQueryVariants(track metadata.TrackMeta) []string {
+	var variants []string
+	addVariant := func(candidate string) {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" {
+			return
+		}
+		for _, existing := range variants {
+			if existing == trimmed {
+				return
+			}
+		}
+		variants = append(variants, trimmed)
+	}
+
+	addVariant(buildTrackQueryString(track))
+
+	artist := strings.TrimSpace(track.ArtistName)
+	if artist == "" {
+		return variants
+	}
+	plan := metadata.BuildSearchQueryPlan(artist)
+	if plan.Class != metadata.SearchQuerySymbolOnly && plan.Class != metadata.SearchQueryNameLike {
+		return variants
+	}
+
+	title := strings.TrimSpace(track.Title)
+	album := strings.TrimSpace(track.AlbumTitle)
+	safeArtist := metadata.NormalizeSearchTerm(artist)
+	var normalized string
+	if utf8.RuneCountInString(safeArtist) >= 2 && title != "" {
+		normalized = safeArtist + " - " + title
+	} else if title != "" {
+		normalized = title
+	} else {
+		normalized = album
+	}
+	addVariant(normalized)
+	return variants
 }
 
 func buildTrackQueryString(track metadata.TrackMeta) string {

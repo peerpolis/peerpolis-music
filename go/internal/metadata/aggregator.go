@@ -22,6 +22,7 @@ type AggregatorOptions struct {
 	Artwork               *ArtworkCache
 	HTTPClient            *RateLimitedHTTPClient
 	LocalFallback         LocalCatalogFallback
+	KnownEntities         KnownEntitySource
 	AvailabilityAnnotator AvailabilityAnnotator
 	OfflineMode           bool
 	Logger                *slog.Logger
@@ -49,6 +50,7 @@ type MetadataAggregator struct {
 	lrc                   *LRCLIBClient
 	enrichers             *EnricherSuite
 	localFallback         LocalCatalogFallback
+	knownEntities         KnownEntitySource
 	availabilityAnnotator AvailabilityAnnotator
 }
 
@@ -80,6 +82,7 @@ func NewAggregator(opts AggregatorOptions) *MetadataAggregator {
 		lrc:                   NewLRCLIBClient(endpoints.LRCLIB, httpClient, opts.Cache),
 		enrichers:             NewEnricherSuite(endpoints, httpClient, opts.Cache),
 		localFallback:         fb,
+		knownEntities:         opts.KnownEntities,
 		availabilityAnnotator: opts.AvailabilityAnnotator,
 	}
 }
@@ -107,6 +110,19 @@ func (a *MetadataAggregator) SetLocalFallback(fb LocalCatalogFallback) {
 		return
 	}
 	a.localFallback = fb
+}
+
+// SetKnownEntities attaches a local library matcher used for symbol-only queries.
+func (a *MetadataAggregator) SetKnownEntities(src KnownEntitySource) {
+	a.mu.Lock()
+	a.knownEntities = src
+	a.mu.Unlock()
+}
+
+func (a *MetadataAggregator) getKnownEntities() KnownEntitySource {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.knownEntities
 }
 
 // SetAvailabilityAnnotator attaches a PeerPolis availability annotator for TrackMeta pills.
@@ -244,6 +260,7 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 	}
 
 	settings := a.Settings()
+	plan := BuildSearchQueryPlan(q)
 
 	wantArtists := normFilter == "all" || normFilter == "artists"
 	wantAlbums := normFilter == "all" || normFilter == "albums"
@@ -262,6 +279,19 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 		}
 	}
 
+	// The core FTS tokenizer drops punctuation-only terms, so known library
+	// entities are the only local source for symbol-only queries.
+	if plan.Class == SearchQuerySymbolOnly {
+		if known := a.getKnownEntities(); known != nil {
+			if artists, err := known.MatchKnownArtists(ctx, q, 10); err == nil && wantArtists {
+				res.Artists = mergeUniqueArtists(res.Artists, artists)
+			}
+			if albums, err := known.MatchKnownAlbums(ctx, q, 10); err == nil && wantAlbums {
+				res.Albums = mergeUniqueAlbums(res.Albums, albums)
+			}
+		}
+	}
+
 	if a.isOffline() {
 		res.Degraded = true
 		for _, category := range searchFilterCategories(normFilter) {
@@ -272,12 +302,16 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 		return res, nil
 	}
 
+	if plan.Class == SearchQuerySymbolOnly {
+		res.Warnings = appendWarningUnique(res.Warnings, "Symbol-only names can't be matched in your local files; showing online catalog and saved-library matches.")
+	}
+
 	// Optional Deezer quick-search runs concurrently to enrich artist portraits without blocking MB.
 	var (
 		deezerMu      sync.Mutex
 		deezerRes     DeezerQuickSearchResult
 		deezerDone    = make(chan struct{})
-		deezerEnabled = settings.DeezerEnabled && wantArtists
+		deezerEnabled = settings.DeezerEnabled && wantArtists && plan.Class != SearchQuerySymbolOnly
 	)
 	if deezerEnabled {
 		go func() {
@@ -297,7 +331,7 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			artists, err := a.mb.SearchArtists(ctx, q, limit)
+			artists, err := a.mb.searchArtists(ctx, plan, limit)
 			if err != nil {
 				if ctx.Err() != nil {
 					return res, ctx.Err()
@@ -313,7 +347,7 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			albums, err := a.mb.SearchReleaseGroups(ctx, q, limit)
+			albums, err := a.mb.searchReleaseGroups(ctx, plan, limit)
 			if err != nil {
 				if ctx.Err() != nil {
 					return res, ctx.Err()
@@ -329,7 +363,7 @@ func (a *MetadataAggregator) Search(ctx context.Context, query, filter string, l
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			tracks, err := a.mb.SearchRecordings(ctx, q, limit)
+			tracks, err := a.mb.searchRecordings(ctx, plan, limit)
 			if err != nil {
 				if ctx.Err() != nil {
 					return res, ctx.Err()
@@ -386,6 +420,7 @@ func (a *MetadataAggregator) GetArtist(ctx context.Context, mbid string) (*Artis
 		if localArtist, err := a.getLocalFallback().GetLocalArtist(ctx, id); err == nil && localArtist != nil {
 			return localArtist, nil
 		}
+		return nil, fmt.Errorf("local artist not found: %s", id)
 	}
 
 	settings := a.Settings()
@@ -526,6 +561,7 @@ func (a *MetadataAggregator) GetAlbum(ctx context.Context, mbid string) (*AlbumM
 		if localAlbum, err := a.getLocalFallback().GetLocalAlbum(ctx, id); err == nil && localAlbum != nil {
 			return localAlbum, nil
 		}
+		return nil, fmt.Errorf("local album not found: %s", id)
 	}
 
 	settings := a.Settings()
@@ -739,6 +775,16 @@ func ClampSearchLimit(limit int) int {
 		return 30
 	}
 	return limit
+}
+
+// appendWarningUnique appends msg unless an identical warning is already present.
+func appendWarningUnique(warnings []string, msg string) []string {
+	for _, existing := range warnings {
+		if existing == msg {
+			return warnings
+		}
+	}
+	return append(warnings, msg)
 }
 
 // searchFilterCategories returns the canonical categories selected by a

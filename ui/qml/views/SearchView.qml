@@ -52,6 +52,10 @@ ScrollView {
     readonly property bool activeBranchOffline: activeBranchDegraded && offlineResults
     readonly property string degradedNoticeText: qsTr("Some metadata sources are unavailable — results may be partial.")
     readonly property string offlineNoticeText: qsTr("Offline: showing local PeerPolis matches only.")
+    // Non-degraded informational warning (e.g. symbol-only local limitation).
+    readonly property string queryNoticeText: (!activeBranchDegraded && !activeBranchOffline && warnings.length > 0)
+        ? primaryWarning
+        : ""
 
     // Cold load (no snapshot for the active tab yet) shows skeletons instead of
     // a blank results canvas.
@@ -1030,6 +1034,32 @@ ScrollView {
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
                 }
+            }
+        }
+
+        // Non-degraded query notice (e.g. local files cannot match symbol-only names).
+        Rectangle {
+            objectName: "searchQueryNotice"
+            visible: searchView.queryNoticeText.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: queryNoticeLabel.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+            Accessible.role: Accessible.Alert
+            Accessible.name: searchView.queryNoticeText
+
+            Label {
+                id: queryNoticeLabel
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                text: searchView.queryNoticeText
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
             }
         }
 

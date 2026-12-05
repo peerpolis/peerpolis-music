@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"encoding/hex"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -129,6 +130,13 @@ func (p *PeerPolisLocalFallback) GetLocalArtist(ctx context.Context, id string) 
 	}
 	slug := strings.TrimPrefix(id, "local:artist:")
 	query := strings.ReplaceAll(slug, "-", " ")
+	if decoded, ok := decodeLocalEntitySlug(slug); ok {
+		query = decoded
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, nil
+	}
 
 	hits, err := p.source.Search(ctx, &pbv1.SearchRequest{
 		Query:          query,
@@ -210,7 +218,15 @@ func (p *PeerPolisLocalFallback) GetLocalAlbum(ctx context.Context, id string) (
 		return nil, nil
 	}
 	parts := strings.SplitN(strings.TrimPrefix(id, "local:album:"), ":", 2)
-	query := strings.ReplaceAll(parts[len(parts)-1], "-", " ")
+	titleSlug := parts[len(parts)-1]
+	query := strings.ReplaceAll(titleSlug, "-", " ")
+	if decoded, ok := decodeLocalEntitySlug(titleSlug); ok {
+		query = decoded
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, nil
+	}
 
 	hits, err := p.source.Search(ctx, &pbv1.SearchRequest{
 		Query:          query,
@@ -296,10 +312,10 @@ func hitToTrackMeta(hit *pbv1.SearchHit, groupTiers map[string]pbv1.GroupTier, l
 		}
 	}
 
-	artistID := "local:artist:" + slugify(artistName)
+	artistID := "local:artist:" + localEntitySlug(artistName)
 	albumID := ""
 	if albumTitle != "" {
-		albumID = "local:album:" + slugify(artistName) + ":" + slugify(albumTitle)
+		albumID = "local:album:" + localEntitySlug(artistName) + ":" + localEntitySlug(albumTitle)
 	}
 
 	recID := strings.TrimSpace(tags["recording_mbid"])
@@ -334,6 +350,39 @@ func hitToTrackMeta(hit *pbv1.SearchHit, groupTiers map[string]pbv1.GroupTier, l
 		AvailabilityTier: avail,
 	}
 	return tr, artistName, albumTitle
+}
+
+// localEntitySlug returns a stable, unique slug segment for a local entity
+// name. Names without any letter/digit (e.g. "@", "!!!") would all collapse to
+// slugify's "unknown" fallback, so they are hex-encoded with a "sym-" prefix.
+func localEntitySlug(name string) string {
+	slug := slugify(name)
+	if hasAlnumRune(name) {
+		return slug
+	}
+	return "sym-" + hex.EncodeToString([]byte(strings.ToLower(strings.TrimSpace(name))))
+}
+
+// decodeLocalEntitySlug decodes a "sym-<hex>" segment. It reports false for
+// ordinary slugs.
+func decodeLocalEntitySlug(slug string) (string, bool) {
+	if !strings.HasPrefix(slug, "sym-") {
+		return "", false
+	}
+	decoded, err := hex.DecodeString(strings.TrimPrefix(slug, "sym-"))
+	if err != nil {
+		return "", false
+	}
+	return string(decoded), true
+}
+
+func hasAlnumRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func slugify(s string) string {

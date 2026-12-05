@@ -263,6 +263,14 @@ type LocalCatalogFallback interface {
 	GetLocalAlbum(ctx context.Context, id string) (*AlbumMeta, error)
 }
 
+// KnownEntitySource matches locally known library entities by display text.
+// It lets Search surface followed/saved/liked artists and albums for queries
+// that the local FTS index cannot tokenize (symbol-only names).
+type KnownEntitySource interface {
+	MatchKnownArtists(ctx context.Context, needle string, limit int) ([]ArtistSummary, error)
+	MatchKnownAlbums(ctx context.Context, needle string, limit int) ([]AlbumMeta, error)
+}
+
 // NoopLocalFallback is the default Milestone 1 fallback when no daemon is attached.
 type NoopLocalFallback struct{}
 

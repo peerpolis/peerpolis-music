@@ -478,3 +478,27 @@ set_target_properties(test_m22_cache_ui PROPERTIES
 )
 
 add_test(NAME m22_cache_ui COMMAND test_m22_cache_ui)
+
+# UI Milestone 23: symbol/short search, Follow state, Music Taste rename.
+qt_add_executable(test_m23_ui
+    test_m23_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m23_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m23_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m23_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m23_ui COMMAND test_m23_ui)

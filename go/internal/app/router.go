@@ -690,6 +690,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		Artwork:               artworkCache,
 		HTTPClient:            httpClient,
 		LocalFallback:         localFallback,
+		KnownEntities:         newKnownEntitySource(libStore),
 		AvailabilityAnnotator: streamResolver,
 		OfflineMode:           initialOffline,
 		Logger:                r.logger,
@@ -1282,6 +1283,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryFollowedArtistsList(callCtx, libStore, reqJSON)
 		case "library.followedArtists.toggle":
 			return r.handleLibraryFollowedArtistsToggle(callCtx, libStore, reqJSON)
+		case "library.followedArtists.status":
+			return r.handleLibraryFollowedArtistsStatus(callCtx, libStore, reqJSON)
 		case "library.history.record":
 			return r.handleLibraryHistoryRecord(callCtx, libStore, r.albumCache, r.settingsStore, reqJSON)
 		case "library.history.list":

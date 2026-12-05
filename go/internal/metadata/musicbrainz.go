@@ -61,21 +61,44 @@ func (m *MusicBrainzClient) CoverArtURL(entityType, mbid string, size int) strin
 	return fmt.Sprintf("%s/%s/%s/front", m.caaBaseURL, et, url.PathEscape(id))
 }
 
-// SearchArtists searches MusicBrainz artists by query string.
+// SearchArtists searches MusicBrainz artists by query string. The query form is
+// chosen by the Go-owned SearchQueryPlan; callers still pass raw user text.
 func (m *MusicBrainzClient) SearchArtists(ctx context.Context, query string, limit int) ([]ArtistSummary, error) {
-	q := strings.TrimSpace(query)
-	if q == "" {
+	return m.searchArtists(ctx, BuildSearchQueryPlan(query), limit)
+}
+
+func (m *MusicBrainzClient) searchArtists(ctx context.Context, plan SearchQueryPlan, limit int) ([]ArtistSummary, error) {
+	primary := plan.MBQuery(MBEntityArtist)
+	if primary == "" {
 		return nil, nil
 	}
+	out, err := m.queryArtists(ctx, primary, limit, plan.VariantTTL(mbSearchTTL))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	fallback := plan.MBArtistFallback()
+	if fallback == "" || fallback == primary {
+		return out, nil
+	}
+	extra, fbErr := m.queryArtists(ctx, fallback, limit, plan.VariantTTL(mbSearchTTL))
+	if fbErr != nil {
+		return nil, fbErr
+	}
+	return mergeUniqueArtists(out, extra), nil
+}
+
+func (m *MusicBrainzClient) queryArtists(ctx context.Context, lucene string, limit int, ttl time.Duration) ([]ArtistSummary, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-
-	reqURL := fmt.Sprintf("%s/artist?query=%s&limit=%d&fmt=json", m.baseURL, url.QueryEscape(q), limit)
-	cacheKey := fmt.Sprintf("mb:search:artist:%s:%d", strings.ToLower(q), limit)
+	reqURL := fmt.Sprintf("%s/artist?query=%s&limit=%d&fmt=json", m.baseURL, url.QueryEscape(lucene), limit)
+	cacheKey := fmt.Sprintf("mb:search:artist:%s:%d", strings.ToLower(lucene), limit)
 
 	var payload mbArtistSearchResponse
-	if err := fetchCachedJSON(ctx, m.http, m.cache, providerMusicBrainz, "search_artist", cacheKey, reqURL, mbSearchTTL, &payload); err != nil {
+	if err := fetchCachedJSON(ctx, m.http, m.cache, providerMusicBrainz, "search_artist", cacheKey, reqURL, ttl, &payload); err != nil {
 		return nil, err
 	}
 
@@ -97,19 +120,26 @@ func (m *MusicBrainzClient) SearchArtists(ctx context.Context, query string, lim
 
 // SearchReleaseGroups searches MusicBrainz release-groups (albums, singles, EPs).
 func (m *MusicBrainzClient) SearchReleaseGroups(ctx context.Context, query string, limit int) ([]AlbumMeta, error) {
-	q := strings.TrimSpace(query)
-	if q == "" {
+	return m.searchReleaseGroups(ctx, BuildSearchQueryPlan(query), limit)
+}
+
+func (m *MusicBrainzClient) searchReleaseGroups(ctx context.Context, plan SearchQueryPlan, limit int) ([]AlbumMeta, error) {
+	primary := plan.MBQuery(MBEntityReleaseGroup)
+	if primary == "" {
 		return nil, nil
 	}
+	return m.queryReleaseGroups(ctx, primary, limit, plan.VariantTTL(mbSearchTTL))
+}
+
+func (m *MusicBrainzClient) queryReleaseGroups(ctx context.Context, lucene string, limit int, ttl time.Duration) ([]AlbumMeta, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-
-	reqURL := fmt.Sprintf("%s/release-group?query=%s&limit=%d&fmt=json", m.baseURL, url.QueryEscape(q), limit)
-	cacheKey := fmt.Sprintf("mb:search:release-group:%s:%d", strings.ToLower(q), limit)
+	reqURL := fmt.Sprintf("%s/release-group?query=%s&limit=%d&fmt=json", m.baseURL, url.QueryEscape(lucene), limit)
+	cacheKey := fmt.Sprintf("mb:search:release-group:%s:%d", strings.ToLower(lucene), limit)
 
 	var payload mbReleaseGroupSearchResponse
-	if err := fetchCachedJSON(ctx, m.http, m.cache, providerMusicBrainz, "search_album", cacheKey, reqURL, mbSearchTTL, &payload); err != nil {
+	if err := fetchCachedJSON(ctx, m.http, m.cache, providerMusicBrainz, "search_album", cacheKey, reqURL, ttl, &payload); err != nil {
 		return nil, err
 	}
 
@@ -134,19 +164,26 @@ func (m *MusicBrainzClient) SearchReleaseGroups(ctx context.Context, query strin
 
 // SearchRecordings searches MusicBrainz recordings (tracks).
 func (m *MusicBrainzClient) SearchRecordings(ctx context.Context, query string, limit int) ([]TrackMeta, error) {
-	q := strings.TrimSpace(query)
-	if q == "" {
+	return m.searchRecordings(ctx, BuildSearchQueryPlan(query), limit)
+}
+
+func (m *MusicBrainzClient) searchRecordings(ctx context.Context, plan SearchQueryPlan, limit int) ([]TrackMeta, error) {
+	primary := plan.MBQuery(MBEntityRecording)
+	if primary == "" {
 		return nil, nil
 	}
+	return m.queryRecordings(ctx, primary, limit, plan.VariantTTL(mbSearchTTL))
+}
+
+func (m *MusicBrainzClient) queryRecordings(ctx context.Context, lucene string, limit int, ttl time.Duration) ([]TrackMeta, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-
-	reqURL := fmt.Sprintf("%s/recording?query=%s&limit=%d&fmt=json", m.baseURL, url.QueryEscape(q), limit)
-	cacheKey := fmt.Sprintf("mb:search:recording:%s:%d", strings.ToLower(q), limit)
+	reqURL := fmt.Sprintf("%s/recording?query=%s&limit=%d&fmt=json", m.baseURL, url.QueryEscape(lucene), limit)
+	cacheKey := fmt.Sprintf("mb:search:recording:%s:%d", strings.ToLower(lucene), limit)
 
 	var payload mbRecordingSearchResponse
-	if err := fetchCachedJSON(ctx, m.http, m.cache, providerMusicBrainz, "search_track", cacheKey, reqURL, mbSearchTTL, &payload); err != nil {
+	if err := fetchCachedJSON(ctx, m.http, m.cache, providerMusicBrainz, "search_track", cacheKey, reqURL, ttl, &payload); err != nil {
 		return nil, err
 	}
 

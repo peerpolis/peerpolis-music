@@ -834,18 +834,70 @@ func (s *LibraryStore) ListSavedAlbums(ctx context.Context) ([]SavedAlbum, error
 	return out, rows.Err()
 }
 
+// ArtistFollowKey resolves the canonical followed-artists key. Precedence:
+// explicit artist_key, then mbid, then "artist:"+lower(name).
+func ArtistFollowKey(artistKey, mbid, name string) string {
+	if key := strings.TrimSpace(artistKey); key != "" {
+		return key
+	}
+	if key := strings.TrimSpace(mbid); key != "" {
+		return key
+	}
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return ""
+	}
+	return "artist:" + strings.ToLower(trimmedName)
+}
+
+// legacySymbolFollowKey finds a pre-M23 followed row for a symbol-only local
+// artist. Older clients keyed every such artist as local:artist:unknown, so the
+// row is identified by its stored display name instead.
+func (s *LibraryStore) legacySymbolFollowKey(ctx context.Context, mbid, name string) (string, string, bool, error) {
+	trimmedName := strings.TrimSpace(name)
+	trimmedMBID := strings.TrimSpace(mbid)
+	if trimmedName == "" {
+		return "", "", false, nil
+	}
+	if trimmedMBID != "" && !strings.HasPrefix(trimmedMBID, "local:artist:") {
+		return "", "", false, nil
+	}
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT artist_key, name FROM followed_artists
+		 WHERE artist_key LIKE 'local:artist:%' AND LOWER(name) = LOWER(?)
+		 LIMIT 2`, trimmedName)
+	if err != nil {
+		return "", "", false, fmt.Errorf("find legacy followed artist: %w", err)
+	}
+	defer rows.Close()
+	type match struct{ key, name string }
+	matches := make([]match, 0, 2)
+	for rows.Next() {
+		var m match
+		if err := rows.Scan(&m.key, &m.name); err != nil {
+			return "", "", false, err
+		}
+		matches = append(matches, m)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", false, err
+	}
+	if len(matches) != 1 {
+		return "", "", false, nil
+	}
+	return matches[0].key, matches[0].name, true, nil
+}
+
 // ToggleFollowedArtist follows or unfollows an artist in Your Library.
 func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist FollowedArtist) (bool, string, error) {
 	ctx = defaultCtx(ctx)
-	key := strings.TrimSpace(artist.ArtistKey)
+	key := ArtistFollowKey(artist.ArtistKey, artist.MBID, artist.Name)
 	if key == "" {
-		key = strings.TrimSpace(artist.MBID)
-	}
-	if key == "" {
-		key = "artist:" + strings.ToLower(strings.TrimSpace(artist.Name))
-	}
-	if key == "artist:" {
 		return false, "", errors.New("artist mbid or name is required")
+	}
+	displayName := strings.TrimSpace(artist.Name)
+	if displayName == "" {
+		displayName = key
 	}
 
 	nowUnix := s.now().UTC().Unix()
@@ -853,12 +905,22 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 	if err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM followed_artists WHERE artist_key = ?`, key).Scan(&exists); err != nil {
 		return false, key, err
 	}
-	if exists > 0 {
-		if _, err := s.db.SQL().ExecContext(ctx, `DELETE FROM followed_artists WHERE artist_key = ?`, key); err != nil {
+	effectiveKey := key
+	if exists == 0 {
+		if legacyKey, _, found, err := s.legacySymbolFollowKey(ctx, artist.MBID, artist.Name); err != nil {
 			return false, key, err
+		} else if found {
+			// A pre-M23 row already follows this artist; a toggle means unfollow.
+			exists = 1
+			effectiveKey = legacyKey
 		}
-		_ = s.recordTombstone(ctx, nil, TombstoneFollowedArtist, key, nowUnix)
-		return false, key, nil
+	}
+	if exists > 0 {
+		if _, err := s.db.SQL().ExecContext(ctx, `DELETE FROM followed_artists WHERE artist_key = ?`, effectiveKey); err != nil {
+			return false, effectiveKey, err
+		}
+		_ = s.recordTombstone(ctx, nil, TombstoneFollowedArtist, effectiveKey, nowUnix)
+		return false, effectiveKey, nil
 	}
 
 	accent := strings.TrimSpace(artist.AccentHex)
@@ -874,7 +936,7 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 		`INSERT INTO followed_artists (
 			artist_key, mbid, name, disambiguation, country, avatar_local_path, accent_hex, followed_at_unix
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		key, mbid, strings.TrimSpace(artist.Name), strings.TrimSpace(artist.Disambiguation),
+		key, mbid, displayName, strings.TrimSpace(artist.Disambiguation),
 		strings.TrimSpace(artist.Country), strings.TrimSpace(artist.AvatarLocalPath),
 		accent, nowUnix,
 	); err != nil {
@@ -882,6 +944,34 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 	}
 	_ = s.clearOlderTombstone(ctx, nil, TombstoneFollowedArtist, key, nowUnix)
 	return true, key, nil
+}
+
+// FollowedArtistStatus resolves the follow state and display name for an
+// artist identity without requiring full metadata.
+func (s *LibraryStore) FollowedArtistStatus(ctx context.Context, mbid, name string) (bool, string, string, error) {
+	if s == nil || s.db == nil {
+		return false, "", "", nil
+	}
+	ctx = defaultCtx(ctx)
+	key := ArtistFollowKey("", mbid, name)
+	if key == "" {
+		return false, "", "", errors.New("artist mbid or name is required")
+	}
+	var storedName string
+	err := s.db.SQL().QueryRowContext(ctx,
+		`SELECT name FROM followed_artists WHERE artist_key = ?`, key).Scan(&storedName)
+	switch {
+	case err == nil:
+		return true, key, storedName, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, key, "", fmt.Errorf("check followed artist: %w", err)
+	}
+	if legacyKey, legacyName, found, legacyErr := s.legacySymbolFollowKey(ctx, mbid, name); legacyErr != nil {
+		return false, key, "", legacyErr
+	} else if found {
+		return true, legacyKey, legacyName, nil
+	}
+	return false, key, "", nil
 }
 
 // ListFollowedArtists returns followed artists ordered newest-first.
@@ -1077,16 +1167,21 @@ func (s *LibraryStore) IsArtistFollowed(ctx context.Context, mbid, name string) 
 		return false, nil
 	}
 	ctx = defaultCtx(ctx)
-	key := strings.TrimSpace(mbid)
+	key := ArtistFollowKey("", mbid, name)
 	if key == "" {
-		key = "artist:" + strings.ToLower(strings.TrimSpace(name))
-	}
-	if key == "artist:" {
 		return false, nil
 	}
 	var count int
 	if err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM followed_artists WHERE artist_key = ?`, key).Scan(&count); err != nil {
 		return false, fmt.Errorf("check followed artist: %w", err)
 	}
-	return count > 0, nil
+	if count > 0 {
+		return true, nil
+	}
+	if _, _, found, err := s.legacySymbolFollowKey(ctx, mbid, name); err != nil {
+		return false, err
+	} else if found {
+		return true, nil
+	}
+	return false, nil
 }

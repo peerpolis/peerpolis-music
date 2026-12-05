@@ -222,6 +222,7 @@ The mirror is maintained automatically by `scripts/proto-gate.sh`, which re-sync
    * `GroupsView.qml`: Trust circles (Tier 0/1/N/Public), Create/Invite/Join, **Collective Storage Pool donation slider** (`UpdateGroupPoolCap`), `ShareMounts`, `allow_public_swarm_bridge` lock indicators, contract & reciprocity metrics.
    * `ChannelsView.qml`: Multi-author Push Channels, Subscribe & **Auto-Seed Supporter Mode** toggles, release timeline, Create Channel & Publish Release dialogs.
 8. **Addons & Settings (`AddonsView.qml` & `SettingsView.qml`):** Metadata provider toggles/API keys + cache stats; Stremio addon URLs, Torznab (Jackett/Prowlarr) indexers, local search plugins + live test button; daemon socket/TCP config, audio quality profile, fallback mode (`Auto` vs `Ask`), audio output device selector.
+9. **Music Taste (`MusicTasteView.qml`):** Local listening analytics computed entirely on this device — period selector, KPI cards, top genres/artists/albums/tracks, activity timeline, and peak listening hours (renamed in UI Milestone 23).
 
 ---
 
@@ -348,13 +349,13 @@ Three versioned Git hooks plus `scripts/milestone.sh` keep the client contract-c
 
 ### UI Milestone 7: Smart Offline Mode, Network Profiles, AcoustID & Discovery Intelligence
 * **Goal:** Make daily offline/mobile listening effortless, automate clean metadata tagging on shared folders, and add personal discovery features.
-* **Packages:** `go/internal/library/` (new sequential migration for offline pins, scrobble queue, and listening stats), `go/internal/metadata/` (`acoustid.go`, `scrobbler.go`, `radio.go`), `go/internal/config/`, `go/internal/app/router.go`, `ui/qml/views/` (`LibraryView.qml`, `StatsView.qml`, `SettingsView.qml`).
+* **Packages:** `go/internal/library/` (new sequential migration for offline pins, scrobble queue, and listening stats), `go/internal/metadata/` (`acoustid.go`, `scrobbler.go`, `radio.go`), `go/internal/config/`, `go/internal/app/router.go`, `ui/qml/views/` (`LibraryView.qml`, `MusicTasteView.qml`, `SettingsView.qml`).
 * **Deliverables:**
   * **Explicit Offline Mode & Pinning:** One-click **"Download for Offline"** on Albums, Playlists, and Liked Songs pinning complete files outside `stream_cache` TTL eviction (coordinated via `peerpolisd` `USER_PIN` leases or dedicated offline directory), with an Offline-Only filter toggle in `LibraryView`.
   * **Network-Aware Profiles:** Configurable rules for **Wi-Fi vs. Metered/Cellular** and **Charging-Only** states: defer Tier 0 sync and proactive seeding to Wi-Fi/charging, and automatically prefer `balanced` (Opus/MP3) on cellular while keeping `lossless` (FLAC) on Wi-Fi.
   * **AcoustID / Chromaprint Tag Enricher:** Pure-Go AcoustID client invoking `fpcalc` (when present, via safe timeout-bounded `exec.CommandContext` with zero CGo) before publishing a `ShareMount` or Channel release, fixing incomplete tags and binding tracks to canonical `MBID`s automatically.
-  * **Scrobbling, Auto-Radio & Local Stats ("Retrospectiva"):** Offline-queued scrobbling to **ListenBrainz** (and optional **Last.fm**), **Start Radio** from any track/artist generating a continuous queue via ListenBrainz similar artists/recordings, and a privacy-preserving **`StatsView.qml`** computing top artists, albums, tracks, genres, and listening-time charts 100% from local SQLite `play_history`.
-  * **Verification:** Hermetic Go tests using `httptest.NewServer` and `TestHelperProcess` (`fpcalc` mock) for AcoustID lookup, offline scrobble queue retry, Auto-Radio queue generation, network-profile quality switching, and SQLite stats aggregation (`CGO_ENABLED=0` + `-race`), plus offscreen QML tests for `StatsView.qml`.
+  * **Scrobbling, Auto-Radio & Local Stats ("Retrospectiva"):** Offline-queued scrobbling to **ListenBrainz** (and optional **Last.fm**), **Start Radio** from any track/artist generating a continuous queue via ListenBrainz similar artists/recordings, and a privacy-preserving **`MusicTasteView.qml`** computing top artists, albums, tracks, genres, and listening-time charts 100% from local SQLite `play_history`.
+  * **Verification:** Hermetic Go tests using `httptest.NewServer` and `TestHelperProcess` (`fpcalc` mock) for AcoustID lookup, offline scrobble queue retry, Auto-Radio queue generation, network-profile quality switching, and SQLite stats aggregation (`CGO_ENABLED=0` + `-race`), plus offscreen QML tests for `MusicTasteView.qml`.
 
 ### UI Milestone 8: Multi-Device Pairing, Identity Recovery & Network Diagnostics UI
 * **Goal:** Expose Core Milestones 7 and 8 cleanly inside `peerpolis-music` so users never need the CLI for onboarding, recovery, bandwidth limits, or troubleshooting.
@@ -567,7 +568,7 @@ Three versioned Git hooks plus `scripts/milestone.sh` keep the client contract-c
 
 ### UI Milestone 23: Search, Follow & Music Taste Naming
 * **Goal:** Fix short/symbol artist searches, make the Follow action behave correctly in every state, and rename the listening-stats view to avoid confusion with Diagnostics.
-* **Packages:** `go/internal/metadata/` (query building), `go/internal/resolvers/` (`torznab.go`, `http_addon.go`, `debrid.go`), `ui/qml/views/SearchView.qml`, `ArtistView.qml`, `StatsView.qml`, `ui/qml/components/Sidebar.qml`, `ui/qml/Main.qml`, tests.
+* **Packages:** `go/internal/metadata/` (query building), `go/internal/resolvers/` (`torznab.go`, `http_addon.go`, `debrid.go`), `ui/qml/views/SearchView.qml`, `ArtistView.qml`, `MusicTasteView.qml`, `ui/qml/components/Sidebar.qml`, `ui/qml/Main.qml`, tests.
 * **Deliverables:**
   * **Short/Symbol Queries:** normalize and escape queries such as `@` and one-character names across MusicBrainz/Lucene, Torznab, Stremio addons, and Debrid; add a local-catalog fallback and fixtures proving the artist is found.
   * **Follow Action:** disabled until metadata is actionable and working immediately after load; explicit error feedback on failure.
