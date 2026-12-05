@@ -582,6 +582,93 @@ private slots:
         verifyNoWarnings(harness.warnings);
     }
 
+    void seedingStateKeepsPlayAndShowsCopy()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+        QVariantMap seeding = verifiedRequest();
+        seeding.insert(QStringLiteral("state"), QStringLiteral("SEEDING"));
+        view->setProperty("sourceRequests", QVariantList { seeding });
+        QTest::qWait(30);
+        QVERIFY2(labelTexts(view).contains(QStringLiteral("Seeding the public swarm")), "seeding copy missing");
+        QQuickItem* play = firstItem(view, QStringLiteral("sourceRequestPlay_0"));
+        QVERIFY(play != nullptr && play->isVisible());
+        QVERIFY(firstItem(view, QStringLiteral("sourceRequestCancel_0")) == nullptr ||
+                !firstItem(view, QStringLiteral("sourceRequestCancel_0"))->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void sourceConfigDialogSavesThroughCommand()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+        QVariantMap status = sourceStatus(true, true);
+        status.insert(QStringLiteral("config_editable"), true);
+        status.insert(QStringLiteral("source_config"), QVariantMap {
+            { QStringLiteral("enabled"), true },
+            { QStringLiteral("policy"), QStringLiteral("open") },
+            { QStringLiteral("allowlist"), QVariantList {} },
+            { QStringLiteral("max_file_bytes"), qint64(1) << 30 },
+            { QStringLiteral("max_concurrent_fills"), 2 },
+            { QStringLiteral("queue_size"), 8 },
+            { QStringLiteral("requests_per_minute"), 3 },
+            { QStringLiteral("max_requests_per_day"), 40 },
+            { QStringLiteral("daily_budget_bytes"), qint64(1) << 31 },
+            { QStringLiteral("daily_max_fills"), 10 },
+            { QStringLiteral("retention_seconds"), 3600 },
+            { QStringLiteral("max_cache_bytes"), qint64(1) << 30 },
+            { QStringLiteral("fill_timeout_seconds"), 600 },
+            { QStringLiteral("verification_grace_seconds"), 300 },
+            { QStringLiteral("history_retention_seconds"), 604800 },
+            { QStringLiteral("history_max_entries"), 2000 },
+        });
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status))));
+        QTest::qWait(30);
+        QQuickItem* edit = firstItem(view, QStringLiteral("debridSourceConfigEditButton"));
+        QVERIFY(edit != nullptr && edit->isVisible());
+        QVERIFY(clickItem(edit));
+        QTest::qWait(30);
+        QObject* dialog = view->findChild<QObject*>(QStringLiteral("debridSourceConfigDialog"));
+        QVERIFY(dialog != nullptr);
+        QVERIFY(dialog->property("opened").toBool());
+        QQuickItem* concurrency = dialog->findChild<QQuickItem*>(QStringLiteral("debridSourceConfigConcurrency"));
+        QVERIFY(concurrency != nullptr);
+        concurrency->setProperty("text", QStringLiteral("3"));
+        QQuickItem* save = dialog->findChild<QQuickItem*>(QStringLiteral("debridSourceConfigDialogSave"));
+        QVERIFY(save != nullptr);
+        QVERIFY(clickItem(save));
+        QTest::qWait(30);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.config.set"));
+        QVERIFY(call != nullptr);
+        const QVariantMap sent = call->params.value(QStringLiteral("config")).toMap();
+        QCOMPARE(sent.value(QStringLiteral("max_concurrent_fills")).toInt(), 3);
+        QCOMPARE(sent.value(QStringLiteral("policy")).toString(), QStringLiteral("open"));
+
+        bridge.reply(call->requestId, QStringLiteral("debrid.source.config.set"), QVariantMap {
+            { QStringLiteral("status"), status },
+            { QStringLiteral("restart_required"), true },
+            { QStringLiteral("warnings"), QStringList { QStringLiteral("restart peerpolisd to apply") } },
+        });
+        QTest::qWait(30);
+        QQuickItem* notice = firstItem(view, QStringLiteral("debridSourceConfigRestartNotice"));
+        QVERIFY(notice != nullptr && notice->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
     void hintRegistryHasM26Entries()
     {
         Harness harness;
@@ -597,6 +684,8 @@ private slots:
                  QStringLiteral("sourceRequestPlay_"),
                  QStringLiteral("sourceRequestStopWaiting_"),
                  QStringLiteral("sourceRequestCancel_"),
+                 QStringLiteral("debridSourceConfigEditButton"),
+                 QStringLiteral("debridSourceConfigDialogSave"),
                  QStringLiteral("debridSourceCopyUserId_"),
              }) {
             QVERIFY2(keyList.contains(expected), qPrintable(QStringLiteral("missing %1").arg(expected)));

@@ -10,6 +10,46 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.18.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 26.3 — Debrid Source Seeding State & Configuration Editing
+([SPEC.md §8 UI M26.3](SPEC.md#ui-milestone-263-debrid-source-seeding-state--configuration-editing)).
+
+### Added
+
+- Owner-editable `[source]` policy and limits through the Core M18.2
+  `Get/SetDebridSourceConfig` RPCs: the client validates obvious ranges, asks
+  the daemon to write its TOML atomically, shows the normalized values, and
+  displays an explicit "restart peerpolisd to apply" notice.
+- `debrid.source.status` exposes `source_config`, `config_editable`,
+  `config_restart_required` and `config_warnings`; daemons without the RPC keep
+  the read-only TOML guidance.
+- A "Seeding the public swarm" source-request state.
+
+### Changed
+
+- A retained verified fill reported as `SEEDING` is treated as
+  verified-for-copy: the play action stays available, polling continues for
+  heartbeats/expiry, and a late requester-side failure cannot downgrade it.
+- Owner revocation after seeding is surfaced as "Revoked by the source peer".
+
+### Fixed
+
+- The requester UI no longer loses the play action or falsely times out while
+  the owner keeps seeding a retained fill.
+
+### Verification
+
+- Hermetic Go tests cover the SEEDING projection (play retained, failure
+  ignored, revocation surfaced) and the config command (probe, validation
+  before the daemon RPC, normalized response, restart flag).
+- Offscreen QML tests cover the seeding row copy/play gating, the config dialog
+  save payload and the restart notice.
+- `make verify`, `make proto-check`, `make version-check` and
+  `make release-check` pass.
+
 ## [0.17.0] - 2026-12-05
 
 ### Milestone

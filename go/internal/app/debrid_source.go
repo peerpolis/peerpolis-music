@@ -108,6 +108,26 @@ type debridSourceRequestDTO struct {
 	HasMetainfo          bool   `json:"has_metainfo,omitempty"`
 }
 
+// debridSourceConfigDTO is the editable [source] policy/limits projection.
+type debridSourceConfigDTO struct {
+	Enabled                  bool     `json:"enabled"`
+	Policy                   string   `json:"policy"`
+	Allowlist                []string `json:"allowlist"`
+	MaxFileBytes             uint64   `json:"max_file_bytes"`
+	MaxConcurrentFills       uint32   `json:"max_concurrent_fills"`
+	QueueSize                uint32   `json:"queue_size"`
+	RequestsPerMinute        uint32   `json:"requests_per_minute"`
+	MaxRequestsPerDay        uint32   `json:"max_requests_per_day"`
+	DailyBudgetBytes         uint64   `json:"daily_budget_bytes"`
+	DailyMaxFills            uint32   `json:"daily_max_fills"`
+	RetentionSeconds         uint64   `json:"retention_seconds"`
+	MaxCacheBytes            uint64   `json:"max_cache_bytes"`
+	FillTimeoutSeconds       uint32   `json:"fill_timeout_seconds"`
+	VerificationGraceSeconds uint64   `json:"verification_grace_seconds"`
+	HistoryRetentionSeconds  uint64   `json:"history_retention_seconds"`
+	HistoryMaxEntries        uint32   `json:"history_max_entries"`
+}
+
 // debridSourceStatusDTO is the aggregate owner+requester snapshot.
 type debridSourceStatusDTO struct {
 	Probed             bool   `json:"probed"`
@@ -133,6 +153,12 @@ type debridSourceStatusDTO struct {
 
 	// MetainfoDir is the optional owner-side .torrent metadata directory.
 	MetainfoDir string `json:"metainfo_dir,omitempty"`
+
+	// Core M18.2 [source] configuration projection.
+	SourceConfig          *debridSourceConfigDTO `json:"source_config,omitempty"`
+	ConfigEditable        bool                   `json:"config_editable"`
+	ConfigRestartRequired bool                   `json:"config_restart_required,omitempty"`
+	ConfigWarnings        []string               `json:"config_warnings,omitempty"`
 
 	// RequestsCancelable reports whether the connected daemon exposes Core M18.1
 	// CancelDebridSource/ListDebridSourceRequests. When false the UI keeps the
@@ -210,6 +236,14 @@ type debridSourceManager struct {
 	// UI M26.1 lifecycle capability/probe state (Core M18.1 RPCs).
 	lifecycleProbed    bool
 	lifecycleSupported bool
+
+	// Core M18.2 [source] configuration cache/probe state.
+	sourceConfig          *pbv1.DebridSourceConfig
+	sourceConfigAt        time.Time
+	sourceConfigProbed    bool
+	sourceConfigSupported bool
+	configRestartRequired bool
+	configWarnings        []string
 
 	wake     chan struct{}
 	wg       sync.WaitGroup
@@ -703,13 +737,13 @@ func (m *debridSourceManager) applyStatus(requestID string, state pbv1.DebridSou
 		m.mu.Unlock()
 		return
 	}
-	if req.State == "VERIFIED" && name == "FAILED" {
+	if (req.State == "VERIFIED" || req.State == "SEEDING") && name == "FAILED" {
 		// Core M18 does not heartbeat after VERIFIED; a requester-side timeout must
 		// never overwrite a verified request.
 		m.mu.Unlock()
 		return
 	}
-	if req.State == "VERIFIED" && name == "CANCELLED" {
+	if (req.State == "VERIFIED" || req.State == "SEEDING") && name == "CANCELLED" {
 		// Core M18.1 owner revocation after verification is a real transition: the
 		// retained copy is gone, so surface it as a revocation rather than a silent
 		// downgrade.
@@ -1022,9 +1056,205 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 		})
 	}
 	out.MetainfoDir = settings.DebridSource.MetainfoDir
+	out.ConfigRestartRequired = m.configRestartRequired
+	out.ConfigWarnings = append([]string(nil), m.configWarnings...)
+	if out.DaemonConnected && out.Supported {
+		if cfg := m.refreshSourceConfig(ctx, false); cfg != nil {
+			out.SourceConfig = sourceConfigDTOFromProto(cfg)
+			out.ConfigEditable = true
+		}
+	}
 	out.Activity = m.activityDTO()
 	out.Requests = m.requestsDTO()
 	return out
+}
+
+// refreshSourceConfig caches the daemon's running [source] configuration. A
+// daemon without the M18.2 RPCs reports Unimplemented; the editable card is then
+// hidden and the read-only TOML guidance stays.
+func (m *debridSourceManager) refreshSourceConfig(ctx context.Context, force bool) *pbv1.DebridSourceConfig {
+	if m == nil || m.client == nil || !m.client.IsConnected() {
+		return nil
+	}
+	m.mu.Lock()
+	cfg, at := m.sourceConfig, m.sourceConfigAt
+	m.mu.Unlock()
+	now := m.now()
+	if !force && cfg != nil && now.Sub(at) < 5*time.Second {
+		return cfg
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	resp, err := m.client.GetDebridSourceConfig(callCtx)
+	cancel()
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			m.mu.Lock()
+			m.sourceConfigProbed = true
+			m.sourceConfigSupported = false
+			m.mu.Unlock()
+			return nil
+		}
+		return nil
+	}
+	m.mu.Lock()
+	m.sourceConfig = resp.GetConfig()
+	m.sourceConfigAt = now
+	m.sourceConfigProbed = true
+	m.sourceConfigSupported = true
+	m.mu.Unlock()
+	return resp.GetConfig()
+}
+
+func sourceConfigDTOFromProto(in *pbv1.DebridSourceConfig) *debridSourceConfigDTO {
+	if in == nil {
+		return nil
+	}
+	return &debridSourceConfigDTO{
+		Enabled:                  in.GetEnabled(),
+		Policy:                   in.GetPolicy(),
+		Allowlist:                append([]string(nil), in.GetAllowlist()...),
+		MaxFileBytes:             in.GetMaxFileBytes(),
+		MaxConcurrentFills:       in.GetMaxConcurrentFills(),
+		QueueSize:                in.GetQueueSize(),
+		RequestsPerMinute:        in.GetRequestsPerMinute(),
+		MaxRequestsPerDay:        in.GetMaxRequestsPerDay(),
+		DailyBudgetBytes:         in.GetDailyBudgetBytes(),
+		DailyMaxFills:            in.GetDailyMaxFills(),
+		RetentionSeconds:         in.GetRetentionSeconds(),
+		MaxCacheBytes:            in.GetMaxCacheBytes(),
+		FillTimeoutSeconds:       in.GetFillTimeoutSeconds(),
+		VerificationGraceSeconds: in.GetVerificationGraceSeconds(),
+		HistoryRetentionSeconds:  in.GetHistoryRetentionSeconds(),
+		HistoryMaxEntries:        in.GetHistoryMaxEntries(),
+	}
+}
+
+func sourceConfigProtoFromDTO(in *debridSourceConfigDTO) *pbv1.DebridSourceConfig {
+	if in == nil {
+		return nil
+	}
+	return &pbv1.DebridSourceConfig{
+		Enabled:                  in.Enabled,
+		Policy:                   strings.ToLower(strings.TrimSpace(in.Policy)),
+		Allowlist:                append([]string(nil), in.Allowlist...),
+		MaxFileBytes:             in.MaxFileBytes,
+		MaxConcurrentFills:       in.MaxConcurrentFills,
+		QueueSize:                in.QueueSize,
+		RequestsPerMinute:        in.RequestsPerMinute,
+		MaxRequestsPerDay:        in.MaxRequestsPerDay,
+		DailyBudgetBytes:         in.DailyBudgetBytes,
+		DailyMaxFills:            in.DailyMaxFills,
+		RetentionSeconds:         in.RetentionSeconds,
+		MaxCacheBytes:            in.MaxCacheBytes,
+		FillTimeoutSeconds:       in.FillTimeoutSeconds,
+		VerificationGraceSeconds: in.VerificationGraceSeconds,
+		HistoryRetentionSeconds:  in.HistoryRetentionSeconds,
+		HistoryMaxEntries:        in.HistoryMaxEntries,
+	}
+}
+
+// validateSourceConfigDTO mirrors the daemon validation so obvious mistakes are
+// rejected before any file is written (the daemon remains authoritative).
+func validateSourceConfigDTO(cfg *debridSourceConfigDTO) (string, error) {
+	if cfg == nil {
+		return "invalid_argument", errors.New("The source configuration is required.")
+	}
+	if cfg.Policy != "open" && cfg.Policy != "allowlist" {
+		return "invalid_argument", errors.New("Policy must be open or allowlist.")
+	}
+	for _, id := range cfg.Allowlist {
+		if strings.TrimSpace(id) == "" {
+			return "invalid_argument", errors.New("Allowlist entries must not be empty.")
+		}
+	}
+	if cfg.MaxFileBytes < 1<<20 {
+		return "invalid_argument", errors.New("The maximum file size must be at least 1 MiB.")
+	}
+	if cfg.MaxConcurrentFills < 1 || cfg.MaxConcurrentFills > 64 {
+		return "invalid_argument", errors.New("Concurrent fills must be between 1 and 64.")
+	}
+	if cfg.QueueSize < 1 || cfg.QueueSize > 4096 {
+		return "invalid_argument", errors.New("Queue size must be between 1 and 4096.")
+	}
+	if cfg.RequestsPerMinute < 1 || cfg.RequestsPerMinute > 600 {
+		return "invalid_argument", errors.New("Requests per minute must be between 1 and 600.")
+	}
+	if cfg.MaxRequestsPerDay < 1 || cfg.MaxRequestsPerDay > 100000 {
+		return "invalid_argument", errors.New("Requests per day must be between 1 and 100000.")
+	}
+	if cfg.DailyBudgetBytes == 0 {
+		return "invalid_argument", errors.New("The daily budget must be greater than zero.")
+	}
+	if cfg.DailyMaxFills < 1 || cfg.DailyMaxFills > 100000 {
+		return "invalid_argument", errors.New("Daily max fills must be between 1 and 100000.")
+	}
+	if cfg.RetentionSeconds < 60 || cfg.RetentionSeconds > 30*24*3600 {
+		return "invalid_argument", errors.New("Retention must be between 60 and 2592000 seconds.")
+	}
+	if cfg.MaxCacheBytes < 1<<20 {
+		return "invalid_argument", errors.New("The maximum cache size must be at least 1 MiB.")
+	}
+	if cfg.FillTimeoutSeconds < 60 || cfg.FillTimeoutSeconds > 6*3600 {
+		return "invalid_argument", errors.New("Fill timeout must be between 60 and 21600 seconds.")
+	}
+	if cfg.VerificationGraceSeconds < 1 || cfg.VerificationGraceSeconds > 6*3600 {
+		return "invalid_argument", errors.New("Verification grace must be between 1 and 21600 seconds.")
+	}
+	if cfg.HistoryRetentionSeconds < 60 || cfg.HistoryRetentionSeconds > 90*24*3600 {
+		return "invalid_argument", errors.New("History retention must be between 60 and 7776000 seconds.")
+	}
+	if cfg.HistoryMaxEntries < 1 || cfg.HistoryMaxEntries > 100000 {
+		return "invalid_argument", errors.New("History entries must be between 1 and 100000.")
+	}
+	return "", nil
+}
+
+type debridSourceConfigSetRequest struct {
+	Config *debridSourceConfigDTO `json:"config"`
+}
+
+// handleDebridSourceConfigSet validates and writes the [source] table through
+// the daemon. The response is always explicit that a restart is required.
+func (r *Router) handleDebridSourceConfigSet(ctx context.Context, reqJSON []byte) []byte {
+	m := r.debridSource
+	if m == nil || m.client == nil {
+		return EncodeErrorCode("source_unavailable", errors.New("Debrid source peer is not available."))
+	}
+	var req debridSourceConfigSetRequest
+	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.config.set request."))
+	}
+	if code, verr := validateSourceConfigDTO(req.Config); verr != nil {
+		return EncodeErrorCode(code, verr)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := m.client.SetDebridSourceConfig(callCtx, sourceConfigProtoFromDTO(req.Config))
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version cannot edit the source configuration."))
+		}
+		if status.Code(err) == codes.InvalidArgument {
+			return EncodeErrorCode("invalid_argument", errors.New("peerpolisd rejected the source configuration."))
+		}
+		return EncodeErrorCode("source_unreachable", errors.New("Could not reach peerpolisd to save the source configuration."))
+	}
+	now := m.now()
+	m.mu.Lock()
+	m.sourceConfig = resp.GetConfig()
+	m.sourceConfigAt = now
+	m.sourceConfigProbed = true
+	m.sourceConfigSupported = true
+	m.configRestartRequired = resp.GetRestartRequired()
+	m.configWarnings = append([]string(nil), resp.GetWarnings()...)
+	m.mu.Unlock()
+	m.emitEvent("owner_info", "", "config", "")
+	return EncodeOK(map[string]any{
+		"status":           m.status(ctx),
+		"config":           sourceConfigDTOFromProto(resp.GetConfig()),
+		"restart_required": resp.GetRestartRequired(),
+		"warnings":         append([]string(nil), resp.GetWarnings()...),
+	})
 }
 
 func budgetNearLimit(info *pbv1.GetDebridSourceInfoResponse) bool {
@@ -1127,7 +1357,7 @@ func (m *debridSourceManager) requestDTO(req *debridSourceRequest) debridSourceR
 // AudioController::selectStreamCandidate when the request is VERIFIED. Only
 // public data leaves this function; no link/header/token exists in it.
 func buildSourcePlayCandidate(req *debridSourceRequest) map[string]any {
-	if req == nil || req.State != "VERIFIED" {
+	if req == nil || (req.State != "VERIFIED" && req.State != "SEEDING") {
 		return nil
 	}
 	candidate := make(map[string]any, 24)

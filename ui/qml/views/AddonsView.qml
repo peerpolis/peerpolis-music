@@ -61,7 +61,12 @@ ScrollView {
     property string reqSourceServeId: ""
     property string reqSourceActivityClearId: ""
     property string reqSourceMetainfoId: ""
+    property string reqSourceConfigSetId: ""
     property string sourceMetainfoDir: ""
+    property var sourceConfig: ({})
+    property bool sourceConfigEditable: false
+    property bool sourceConfigRestartRequired: false
+    property var sourceConfigWarnings: []
     readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool sourceProbed: !!sourceCaps.probed
     readonly property bool sourceSupported: !!(sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
@@ -239,6 +244,10 @@ ScrollView {
         sourceActivity = data.activity ? data.activity : []
         sourceConcurrency = data.owner_max_concurrent_fills ? Number(data.owner_max_concurrent_fills) : 2
         sourceMetainfoDir = data.metainfo_dir ? String(data.metainfo_dir) : ""
+        sourceConfig = data.source_config ? data.source_config : ({})
+        sourceConfigEditable = data.config_editable === true
+        sourceConfigRestartRequired = data.config_restart_required === true
+        sourceConfigWarnings = data.config_warnings ? data.config_warnings : []
     }
 
     function setSourceConsent(enabled) {
@@ -255,6 +264,18 @@ ScrollView {
         reqSourceConsentId = coreBridge.callAsyncParams("debrid.source.consent.set", {
             enabled: addonsView.sourceConsentOn,
             max_concurrent_fills: v
+        })
+    }
+
+    function editSourceConfig() {
+        if (!hasBridge) return
+        sourceConfigDialogHandle.openWith(addonsView.sourceConfig)
+    }
+
+    function saveSourceConfig(config) {
+        if (!hasBridge) return
+        reqSourceConfigSetId = coreBridge.callAsyncParams("debrid.source.config.set", {
+            config: config
         })
     }
 
@@ -577,6 +598,20 @@ ScrollView {
             if (requestId.length > 0 && requestId === addonsView.reqSourceStatusId && method === "debrid.source.status") {
                 addonsView.reqSourceStatusId = ""
                 if (ok && data) addonsView.applyDebridSourceStatus(data)
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceConfigSetId && method === "debrid.source.config.set") {
+                addonsView.reqSourceConfigSetId = ""
+                if (ok && data) {
+                    if (data.status) addonsView.applyDebridSourceStatus(data.status)
+                    addonsView.sourceConfigRestartRequired = data.restart_required === true
+                    addonsView.sourceConfigWarnings = data.warnings ? data.warnings : []
+                    addonsView.sourceMessage = data.restart_required === true
+                        ? qsTr("Source configuration saved. Restart peerpolisd to apply it.")
+                        : qsTr("Source configuration saved.")
+                } else {
+                    addonsView.sourceMessage = error || qsTr("Could not save the source configuration.")
+                }
                 return
             }
             if (requestId.length > 0 && requestId === addonsView.reqSourceMetainfoId && method === "debrid.source.metainfo_dir.set") {
@@ -1823,6 +1858,53 @@ ScrollView {
 
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: addonsView.sourceSupported && addonsView.sourceConfigEditable
+                    spacing: Theme.spaceSm
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Policy and limits can be edited here (peerpolisd writes the TOML and requires a restart):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                    Button {
+                        objectName: "debridSourceConfigEditButton"
+                        text: qsTr("Edit policy & limits…")
+                        Accessible.name: qsTr("Edit the source policy and limits")
+                        onClicked: addonsView.editSourceConfig()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    visible: addonsView.sourceConfigRestartRequired || addonsView.sourceConfigWarnings.length > 0
+                    Label {
+                        objectName: "debridSourceConfigRestartNotice"
+                        Layout.fillWidth: true
+                        visible: addonsView.sourceConfigRestartRequired
+                        text: qsTr("Configuration saved. Restart peerpolisd to apply the new [source] policy and limits.")
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: addonsView.sourceConfigWarnings
+                        delegate: Label {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: String(modelData)
+                            color: Theme.textMuted
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
                     visible: addonsView.sourceSupported
                     spacing: Theme.spaceSm
                     Label { text: qsTr("Concurrent fills:"); color: Theme.textSecondary; font.pixelSize: Theme.fontSm }
@@ -2328,4 +2410,11 @@ ScrollView {
             }
         }
     }
+
+    DebridSourceConfigDialog {
+        id: sourceConfigDialogHandle
+        parent: addonsView
+        onSaveRequested: function(config) { addonsView.saveSourceConfig(config) }
+    }
+
 }

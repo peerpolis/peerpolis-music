@@ -44,6 +44,13 @@ type m26SourceMockServer struct {
 	listErr    error
 	listReqs   []*pbv1.ListDebridSourceRequestsRequest
 
+	configEnabled bool
+	configResp    *pbv1.DebridSourceConfig
+	configErr     error
+	setConfigResp *pbv1.SetDebridSourceConfigResponse
+	setConfigErr  error
+	setConfigReqs []*pbv1.SetDebridSourceConfigRequest
+
 	reports  []*pbv1.ReportDebridSourceFillRequest
 	closes   []*pbv1.CloseTransferRequest
 	openReqs []*pbv1.OpenDebridPublicStreamRequest
@@ -118,6 +125,44 @@ func (m *m26SourceMockServer) RequestDebridSource(_ context.Context, req *pbv1.R
 		id = "sr_test_1"
 	}
 	return &pbv1.RequestDebridSourceResponse{RequestId: id, State: pbv1.DebridSourceState_DEBRID_SOURCE_STATE_QUEUED}, nil
+}
+
+func (m *m26SourceMockServer) GetDebridSourceConfig(context.Context, *pbv1.GetDebridSourceConfigRequest) (*pbv1.GetDebridSourceConfigResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.configEnabled {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	if m.configErr != nil {
+		return nil, m.configErr
+	}
+	cfg := m.configResp
+	if cfg == nil {
+		cfg = &pbv1.DebridSourceConfig{
+			Enabled: true, Policy: "open", MaxFileBytes: 1 << 30, MaxConcurrentFills: 2,
+			QueueSize: 8, RequestsPerMinute: 3, MaxRequestsPerDay: 40, DailyBudgetBytes: 1 << 31,
+			DailyMaxFills: 10, RetentionSeconds: 3600, MaxCacheBytes: 1 << 30,
+			FillTimeoutSeconds: 600, VerificationGraceSeconds: 300,
+			HistoryRetentionSeconds: 604800, HistoryMaxEntries: 2000,
+		}
+	}
+	return &pbv1.GetDebridSourceConfigResponse{Config: cfg, ConfigPath: "/etc/peerpolis/config.toml"}, nil
+}
+
+func (m *m26SourceMockServer) SetDebridSourceConfig(_ context.Context, req *pbv1.SetDebridSourceConfigRequest) (*pbv1.SetDebridSourceConfigResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.setConfigReqs = append(m.setConfigReqs, req)
+	if m.setConfigErr != nil {
+		return nil, m.setConfigErr
+	}
+	if m.setConfigResp != nil {
+		return m.setConfigResp, nil
+	}
+	return &pbv1.SetDebridSourceConfigResponse{
+		Config: req.GetConfig(), RestartRequired: true,
+		Warnings: []string{"restart peerpolisd to apply"},
+	}, nil
 }
 
 func (m *m26SourceMockServer) CancelDebridSource(_ context.Context, req *pbv1.CancelDebridSourceRequest) (*pbv1.CancelDebridSourceResponse, error) {

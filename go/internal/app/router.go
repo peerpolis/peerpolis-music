@@ -1382,6 +1382,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDebridSourceServeSet(callCtx, r.settingsStore, reqJSON)
 		case "debrid.source.metainfo_dir.set":
 			return r.handleDebridSourceMetainfoDirSet(callCtx, r.settingsStore, reqJSON)
+		case "debrid.source.config.set":
+			return r.handleDebridSourceConfigSet(callCtx, reqJSON)
 		case "debrid.source.peers.list":
 			return r.handleDebridSourcePeersList()
 		case "debrid.source.peers.save":

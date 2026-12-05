@@ -196,3 +196,45 @@ func (c *Client) ListDebridSourceRequests(ctx context.Context, req *pbv1.ListDeb
 func (c *Client) SupportsDebridSource() bool {
 	return c.SupportsFeature(context.Background(), FeatureDebridSource)
 }
+
+// GetDebridSourceConfig returns the daemon's RUNNING [source] configuration.
+func (c *Client) GetDebridSourceConfig(ctx context.Context) (*pbv1.GetDebridSourceConfigResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.GetDebridSourceConfig(ctx, &pbv1.GetDebridSourceConfigRequest{})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty debrid source config")
+	}
+	return resp, nil
+}
+
+// SetDebridSourceConfig validates and writes the [source] table; the daemon
+// reports restart_required because the role reads its policy at start.
+func (c *Client) SetDebridSourceConfig(ctx context.Context, cfg *pbv1.DebridSourceConfig) (*pbv1.SetDebridSourceConfigResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, errors.New("debrid source config is required")
+	}
+	resp, err := svc.SetDebridSourceConfig(ctx, &pbv1.SetDebridSourceConfigRequest{Config: cfg})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty debrid source config update")
+	}
+	return resp, nil
+}

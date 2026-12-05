@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.18.0" date="2026-12-05">
+      <description>
+        <p>
+          Adopts Core M18.2: retained verified source fills are shown as seeding,
+          keeping playback available while the owner keeps seeding, and the
+          owner can edit the daemon [source] policy and limits from the client
+          with an explicit restart requirement.
+        </p>
+      </description>
+    </release>
     <release version="0.17.0" date="2026-12-05">
       <description>
         <p>

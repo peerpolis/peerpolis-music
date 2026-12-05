@@ -32,7 +32,7 @@ ScrollView {
         var count = 0
         for (var i = 0; i < sourcesPanel.sourceRequests.length; i++) {
             var req = sourcesPanel.sourceRequests[i]
-            if (req && !req.dismissed && req.state !== "VERIFIED" && req.state !== "EXPIRED" &&
+            if (req && !req.dismissed && req.state !== "VERIFIED" && req.state !== "SEEDING" && req.state !== "EXPIRED" &&
                 req.state !== "FAILED" && req.state !== "CANCELLED" && req.state !== "REJECTED") count++
         }
         return count
@@ -154,6 +154,7 @@ ScrollView {
         case "QUEUED": return qsTr("Waiting for the source peer")
         case "FETCHING": return qsTr("Source peer is fetching")
         case "VERIFIED": return qsTr("Ready to stream")
+        case "SEEDING": return qsTr("Seeding the public swarm")
         case "EXPIRED": return qsTr("Source peer stopped retaining it")
         case "FAILED": return qsTr("Failed")
         case "CANCELLED": return request && request.revoked_after_verified
@@ -357,7 +358,7 @@ ScrollView {
 
                         Button {
                             objectName: "sourceRequestPlay_" + index
-                            visible: modelData.state === "VERIFIED" && !!modelData.play_candidate
+                            visible: (modelData.state === "VERIFIED" || modelData.state === "SEEDING") && !!modelData.play_candidate
                             text: qsTr("Play")
                             Accessible.name: qsTr("Play the verified source request")
                             onClicked: sourcesPanel.playSourceRequest(modelData)
@@ -371,7 +372,7 @@ ScrollView {
                                 ? "sourceRequestCancel_" + index
                                 : "sourceRequestStopWaiting_" + index
                             visible: !modelData.dismissed && modelData.state !== "VERIFIED" &&
-                                     modelData.state !== "EXPIRED" && modelData.state !== "FAILED" &&
+                                     modelData.state !== "SEEDING" && modelData.state !== "EXPIRED" && modelData.state !== "FAILED" &&
                                      modelData.state !== "CANCELLED" && modelData.state !== "REJECTED"
                             text: sourcesPanel.sourceRequestsCancelable ? qsTr("Cancel request") : qsTr("Stop waiting")
                             Accessible.name: sourcesPanel.sourceRequestsCancelable

@@ -221,6 +221,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/LyricsPanel.qml
         ui/qml/components/SourcesPanel.qml
         ui/qml/components/DebridCloudSettings.qml
+        ui/qml/components/DebridSourceConfigDialog.qml
         ui/qml/views/HomeView.qml
         ui/qml/views/SearchView.qml
         ui/qml/views/ArtistView.qml
