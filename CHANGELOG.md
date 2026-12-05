@@ -10,6 +10,42 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.19.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 26.4 — Signed Source-Peer Discovery
+([SPEC.md §8 UI M26.4](SPEC.md#ui-milestone-264-signed-source-peer-discovery)).
+
+### Added
+
+- Opt-in global source-peer discovery controls (find / advertise) with the
+  daemon's exposure warnings, default off, hidden on daemons without M18.3.
+- A verified discovered-peer list with a "Trust" action that adds the peer to
+  the existing manual source-peer list.
+- Signed out-of-band grants: create/copy a grant and verify/import a pasted
+  grant through `CreateSourcePeerGrant`/`ImportSourcePeerGrant`.
+- `debrid.source.status` discovery fields (`discover_global`,
+  `advertise_global`, `discovery_editable`, `discovery_warnings`,
+  `discovered_peers`).
+
+### Changed
+
+- Nothing is requested automatically from discovered peers: discovery only
+  surfaces verified identities and the user explicitly trusts one.
+
+### Fixed
+
+- Source peers no longer require exchanging peer IDs completely blind: signed
+  advertisements/grants provide verifiable discovery within the privacy model.
+
+### Verification
+
+- Hermetic Go tests for the discovery status/set/grants/trust commands;
+  offscreen QML tests for the switches, grant create/import and trust action.
+- `make verify`, `make proto-check`, `make version-check` and
+  `make release-check` pass.
+
 ## [0.18.0] - 2026-12-05
 
 ### Milestone

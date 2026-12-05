@@ -51,6 +51,13 @@ type m26SourceMockServer struct {
 	setConfigErr  error
 	setConfigReqs []*pbv1.SetDebridSourceConfigRequest
 
+	discoveryEnabled bool
+	discoveryCfg     *pbv1.GetDebridSourceDiscoveryConfigResponse
+	discoveredPeers  []*pbv1.DiscoveredSourcePeer
+	discoverySetReqs []*pbv1.SetDebridSourceDiscoveryConfigRequest
+	grantResp        *pbv1.CreateSourcePeerGrantResponse
+	importResp       *pbv1.ImportSourcePeerGrantResponse
+
 	reports  []*pbv1.ReportDebridSourceFillRequest
 	closes   []*pbv1.CloseTransferRequest
 	openReqs []*pbv1.OpenDebridPublicStreamRequest
@@ -163,6 +170,64 @@ func (m *m26SourceMockServer) SetDebridSourceConfig(_ context.Context, req *pbv1
 		Config: req.GetConfig(), RestartRequired: true,
 		Warnings: []string{"restart peerpolisd to apply"},
 	}, nil
+}
+
+func (m *m26SourceMockServer) GetDebridSourceDiscoveryConfig(context.Context, *pbv1.GetDebridSourceDiscoveryConfigRequest) (*pbv1.GetDebridSourceDiscoveryConfigResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.discoveryEnabled {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	if m.discoveryCfg != nil {
+		return m.discoveryCfg, nil
+	}
+	return &pbv1.GetDebridSourceDiscoveryConfigResponse{Warnings: []string{"global discovery is opt-in"}}, nil
+}
+
+func (m *m26SourceMockServer) SetDebridSourceDiscoveryConfig(_ context.Context, req *pbv1.SetDebridSourceDiscoveryConfigRequest) (*pbv1.SetDebridSourceDiscoveryConfigResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.discoveryEnabled {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	m.discoverySetReqs = append(m.discoverySetReqs, req)
+	return &pbv1.SetDebridSourceDiscoveryConfigResponse{
+		DiscoverGlobal: req.GetDiscoverGlobal(), AdvertiseGlobal: req.GetAdvertiseGlobal(),
+		Warnings: []string{"warning"},
+	}, nil
+}
+
+func (m *m26SourceMockServer) ListDiscoveredSourcePeers(context.Context, *pbv1.ListDiscoveredSourcePeersRequest) (*pbv1.ListDiscoveredSourcePeersResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.discoveryEnabled {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	return &pbv1.ListDiscoveredSourcePeersResponse{Peers: m.discoveredPeers}, nil
+}
+
+func (m *m26SourceMockServer) CreateSourcePeerGrant(context.Context, *pbv1.CreateSourcePeerGrantRequest) (*pbv1.CreateSourcePeerGrantResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.discoveryEnabled {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	if m.grantResp != nil {
+		return m.grantResp, nil
+	}
+	return &pbv1.CreateSourcePeerGrantResponse{Grant: "signed-grant", ExpiresAtMs: 1}, nil
+}
+
+func (m *m26SourceMockServer) ImportSourcePeerGrant(context.Context, *pbv1.ImportSourcePeerGrantRequest) (*pbv1.ImportSourcePeerGrantResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.discoveryEnabled {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	if m.importResp != nil {
+		return m.importResp, nil
+	}
+	return &pbv1.ImportSourcePeerGrantResponse{Peer: &pbv1.DiscoveredSourcePeer{PeerId: "12D3KooWgrant", Verified: true}}, nil
 }
 
 func (m *m26SourceMockServer) CancelDebridSource(_ context.Context, req *pbv1.CancelDebridSourceRequest) (*pbv1.CancelDebridSourceResponse, error) {

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.19.0" date="2026-12-05">
+      <description>
+        <p>
+          Adds opt-in signed source-peer discovery: users can find verified
+          source peers globally (or stay off), trust a discovered peer into the
+          manual list, and create/import out-of-band signed grants. No provider
+          or account data is ever advertised and nothing is requested
+          automatically.
+        </p>
+      </description>
+    </release>
     <release version="0.18.0" date="2026-12-05">
       <description>
         <p>

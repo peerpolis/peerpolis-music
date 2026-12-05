@@ -669,6 +669,72 @@ private slots:
         verifyNoWarnings(harness.warnings);
     }
 
+    void discoveryAndGrantControlsUseCommands()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+        QVariantMap status = sourceStatus(true, true);
+        status.insert(QStringLiteral("discovery_editable"), true);
+        status.insert(QStringLiteral("discovered_peers"), QVariantList {
+            QVariantMap {
+                { QStringLiteral("peer_id"), QStringLiteral("12D3KooWdisc") },
+                { QStringLiteral("user_id"), QStringLiteral("u-disc") },
+                { QStringLiteral("addresses"), QVariantList { QStringLiteral("/ip4/203.0.113.5/tcp/4001/p2p/12D3KooWdisc") } },
+                { QStringLiteral("scope"), QStringLiteral("GLOBAL") },
+            },
+        });
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status))));
+        QTest::qWait(30);
+
+        QQuickItem* discover = firstItem(view, QStringLiteral("debridSourceDiscoverGlobalSwitch"));
+        QVERIFY(discover != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(view, "setSourceDiscovery", Q_ARG(QVariant, true), Q_ARG(QVariant, false)));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* setCall = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(setCall != nullptr);
+        QVERIFY(setCall->params.value(QStringLiteral("discover_global")).toBool());
+
+        QQuickItem* create = firstItem(view, QStringLiteral("debridSourceGrantCreateButton"));
+        QVERIFY(create != nullptr);
+        QVERIFY(clickItem(create));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* createCall = bridge.lastCallFor(QStringLiteral("debrid.source.grant.create"));
+        QVERIFY(createCall != nullptr);
+        bridge.reply(createCall->requestId, QStringLiteral("debrid.source.grant.create"), QVariantMap {
+            { QStringLiteral("grant"), QStringLiteral("signed-grant") },
+            { QStringLiteral("expires_at_ms"), 1 },
+        });
+        QTest::qWait(20);
+        QQuickItem* grantField = firstItem(view, QStringLiteral("debridSourceGrantField"));
+        QVERIFY(grantField != nullptr);
+        QCOMPARE(grantField->property("text").toString(), QStringLiteral("signed-grant"));
+
+        QQuickItem* importField = firstItem(view, QStringLiteral("debridSourceGrantImportField"));
+        QVERIFY(importField != nullptr);
+        view->setProperty("sourceGrantImportText", QStringLiteral("signed-grant"));
+        QMetaObject::invokeMethod(view, "importSourceGrant");
+        QTest::qWait(20);
+        const StubCoreBridge::Call* importCall = bridge.lastCallFor(QStringLiteral("debrid.source.grant.import"));
+        QVERIFY(importCall != nullptr);
+        QCOMPARE(importCall->params.value(QStringLiteral("grant")).toString(), QStringLiteral("signed-grant"));
+
+        QQuickItem* trust = firstItem(view, QStringLiteral("debridSourceDiscoveredAdd_0"));
+        QVERIFY(trust != nullptr);
+        QVERIFY(clickItem(trust));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* saveCall = bridge.lastCallFor(QStringLiteral("debrid.source.peers.save"));
+        QVERIFY(saveCall != nullptr);
+        QCOMPARE(saveCall->params.value(QStringLiteral("peer_id")).toString(), QStringLiteral("12D3KooWdisc"));
+        verifyNoWarnings(harness.warnings);
+    }
+
     void hintRegistryHasM26Entries()
     {
         Harness harness;
@@ -686,6 +752,8 @@ private slots:
                  QStringLiteral("sourceRequestCancel_"),
                  QStringLiteral("debridSourceConfigEditButton"),
                  QStringLiteral("debridSourceConfigDialogSave"),
+                 QStringLiteral("debridSourceDiscoverGlobalSwitch"),
+                 QStringLiteral("debridSourceGrantImportButton"),
                  QStringLiteral("debridSourceCopyUserId_"),
              }) {
             QVERIFY2(keyList.contains(expected), qPrintable(QStringLiteral("missing %1").arg(expected)));

@@ -67,6 +67,17 @@ ScrollView {
     property bool sourceConfigEditable: false
     property bool sourceConfigRestartRequired: false
     property var sourceConfigWarnings: []
+    property bool sourceDiscoverGlobal: false
+    property bool sourceAdvertiseGlobal: false
+    property bool sourceDiscoveryEditable: false
+    property var sourceDiscoveredPeers: []
+    property var sourceDiscoveryWarnings: []
+    property string reqSourceDiscoveryId: ""
+    property string reqSourceGrantCreateId: ""
+    property string reqSourceGrantImportId: ""
+    property string sourceGrantText: ""
+    property real sourceGrantExpiresAt: 0
+    property string sourceGrantImportText: ""
     readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool sourceProbed: !!sourceCaps.probed
     readonly property bool sourceSupported: !!(sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
@@ -248,6 +259,11 @@ ScrollView {
         sourceConfigEditable = data.config_editable === true
         sourceConfigRestartRequired = data.config_restart_required === true
         sourceConfigWarnings = data.config_warnings ? data.config_warnings : []
+        sourceDiscoverGlobal = data.discover_global === true
+        sourceAdvertiseGlobal = data.advertise_global === true
+        sourceDiscoveryEditable = data.discovery_editable === true
+        sourceDiscoveredPeers = data.discovered_peers ? data.discovered_peers : []
+        sourceDiscoveryWarnings = data.discovery_warnings ? data.discovery_warnings : []
     }
 
     function setSourceConsent(enabled) {
@@ -276,6 +292,41 @@ ScrollView {
         if (!hasBridge) return
         reqSourceConfigSetId = coreBridge.callAsyncParams("debrid.source.config.set", {
             config: config
+        })
+    }
+
+    function setSourceDiscovery(discover, advertise) {
+        if (!hasBridge) return
+        reqSourceDiscoveryId = coreBridge.callAsyncParams("debrid.source.discovery.set", {
+            discover_global: !!discover,
+            advertise_global: !!advertise
+        })
+    }
+
+    function createSourceGrant() {
+        if (!hasBridge) return
+        reqSourceGrantCreateId = coreBridge.callAsyncParams("debrid.source.grant.create", {})
+    }
+
+    function importSourceGrant() {
+        if (!hasBridge) return
+        var text = String(addonsView.sourceGrantImportText || "").trim()
+        if (text.length === 0) {
+            addonsView.sourceMessage = qsTr("Paste a source-peer grant first.")
+            return
+        }
+        reqSourceGrantImportId = coreBridge.callAsyncParams("debrid.source.grant.import", { grant: text })
+    }
+
+    function addDiscoveredPeer(peer) {
+        if (!hasBridge || !peer) return
+        var peerId = peer.peer_id ? String(peer.peer_id) : ""
+        var addresses = peer.addresses ? peer.addresses : []
+        var multiaddr = addresses.length > 0 ? String(addresses[0]) : ""
+        reqSourcePeerSaveId = coreBridge.callAsyncParams("debrid.source.peers.save", {
+            label: qsTr("Discovered"),
+            peer_id: peerId,
+            multiaddr: multiaddr
         })
     }
 
@@ -598,6 +649,38 @@ ScrollView {
             if (requestId.length > 0 && requestId === addonsView.reqSourceStatusId && method === "debrid.source.status") {
                 addonsView.reqSourceStatusId = ""
                 if (ok && data) addonsView.applyDebridSourceStatus(data)
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceDiscoveryId && method === "debrid.source.discovery.set") {
+                addonsView.reqSourceDiscoveryId = ""
+                if (ok && data) {
+                    if (data.status) addonsView.applyDebridSourceStatus(data.status)
+                    addonsView.sourceMessage = qsTr("Discovery preferences saved.")
+                } else {
+                    addonsView.sourceMessage = error || qsTr("Could not save discovery preferences.")
+                }
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceGrantCreateId && method === "debrid.source.grant.create") {
+                addonsView.reqSourceGrantCreateId = ""
+                if (ok && data) {
+                    addonsView.sourceGrantText = data.grant ? String(data.grant) : ""
+                    addonsView.sourceGrantExpiresAt = data.expires_at_ms ? Number(data.expires_at_ms) : 0
+                    addonsView.sourceMessage = qsTr("Grant created. Share it only with people you trust as source peers.")
+                } else {
+                    addonsView.sourceMessage = error || qsTr("Could not create the grant.")
+                }
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceGrantImportId && method === "debrid.source.grant.import") {
+                addonsView.reqSourceGrantImportId = ""
+                if (ok && data) {
+                    if (data.status) addonsView.applyDebridSourceStatus(data.status)
+                    addonsView.sourceGrantImportText = ""
+                    addonsView.sourceMessage = qsTr("Source-peer grant verified and added to the discovered list.")
+                } else {
+                    addonsView.sourceMessage = error || qsTr("The source-peer grant is invalid or expired.")
+                }
                 return
             }
             if (requestId.length > 0 && requestId === addonsView.reqSourceConfigSetId && method === "debrid.source.config.set") {
@@ -1984,6 +2067,154 @@ ScrollView {
                         onAccepted: {
                             addonsView.sourceMetainfoDir = coreBridge.toLocalPath(selectedFolder)
                             addonsView.saveSourceMetainfoDir(addonsView.sourceMetainfoDir)
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    objectName: "debridSourceDiscoveryCard"
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+                    visible: addonsView.sourceSupported
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Signed discovery (Core M18.3)")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Global discovery is opt-in and default off. Advertisements carry only your peer ID, UserID and public addresses plus capability flags — never provider, account or budget data.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        Switch {
+                            objectName: "debridSourceDiscoverGlobalSwitch"
+                            enabled: addonsView.sourceDiscoveryEditable
+                            checked: addonsView.sourceDiscoverGlobal
+                            text: qsTr("Find source peers globally")
+                            onToggled: addonsView.setSourceDiscovery(checked, addonsView.sourceAdvertiseGlobal)
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing }
+                            HoverToolTip { text: qsTr("Subscribes to the public source-advertisement topic; your IP is visible to other participants") }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        Switch {
+                            objectName: "debridSourceAdvertiseGlobalSwitch"
+                            enabled: addonsView.sourceDiscoveryEditable && addonsView.sourceRoleEnabled
+                            checked: addonsView.sourceAdvertiseGlobal
+                            text: qsTr("Advertise this peer as a source")
+                            onToggled: addonsView.setSourceDiscovery(addonsView.sourceDiscoverGlobal, checked)
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing }
+                            HoverToolTip { text: qsTr("Publishes your source-peer role publicly; no provider or account data is included") }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Repeater {
+                        model: addonsView.sourceDiscoveryWarnings
+                        delegate: Label {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: String(modelData)
+                            color: Theme.statusWarning
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Discovered source peers (verified, unexpired):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        visible: addonsView.sourceDiscoveredPeers.length > 0
+                    }
+                    Repeater {
+                        model: addonsView.sourceDiscoveredPeers
+                        delegate: RowLayout {
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+                            Label {
+                                Layout.fillWidth: true
+                                text: (modelData.user_id ? String(modelData.user_id) : String(modelData.peer_id)) +
+                                      " • " + String(modelData.scope || "")
+                                color: Theme.textPrimary
+                                font.pixelSize: 10
+                                elide: Text.ElideMiddle
+                                textFormat: Text.PlainText
+                            }
+                            Button {
+                                objectName: "debridSourceDiscoveredAdd_" + index
+                                text: qsTr("Trust")
+                                Accessible.name: qsTr("Add this discovered peer to the source list")
+                                onClicked: addonsView.addDiscoveredPeer(modelData)
+                                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 10; leftPadding: 8; rightPadding: 8 }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        Button {
+                            objectName: "debridSourceGrantCreateButton"
+                            text: qsTr("Create grant")
+                            Accessible.name: qsTr("Create an out-of-band source-peer grant")
+                            onClicked: addonsView.createSourceGrant()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("A signed grant you can share out of band; the receiver can verify and trust this peer") }
+                        }
+                        TextField {
+                            objectName: "debridSourceGrantField"
+                            Layout.fillWidth: true
+                            readOnly: true
+                            text: addonsView.sourceGrantText
+                            placeholderText: qsTr("Signed grant appears here")
+                            color: Theme.textPrimary
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        }
+                        Button {
+                            objectName: "debridSourceGrantCopyButton"
+                            text: qsTr("Copy")
+                            enabled: addonsView.sourceGrantText.length > 0
+                            onClicked: coreBridge.copyToClipboard(addonsView.sourceGrantText)
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        TextField {
+                            objectName: "debridSourceGrantImportField"
+                            Layout.fillWidth: true
+                            text: addonsView.sourceGrantImportText
+                            placeholderText: qsTr("Paste a source-peer grant")
+                            color: Theme.textPrimary
+                            onTextEdited: addonsView.sourceGrantImportText = text
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            Accessible.name: qsTr("Source-peer grant to import")
+                        }
+                        Button {
+                            objectName: "debridSourceGrantImportButton"
+                            text: qsTr("Import")
+                            Accessible.name: qsTr("Verify and import the source-peer grant")
+                            onClicked: addonsView.importSourceGrant()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                            contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                         }
                     }
                 }

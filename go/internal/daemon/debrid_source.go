@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc"
@@ -235,6 +236,106 @@ func (c *Client) SetDebridSourceConfig(ctx context.Context, cfg *pbv1.DebridSour
 	}
 	if resp == nil {
 		return nil, errors.New("peerpolisd returned an empty debrid source config update")
+	}
+	return resp, nil
+}
+
+// GetDebridSourceDiscoveryConfig returns the live signed-discovery preferences.
+func (c *Client) GetDebridSourceDiscoveryConfig(ctx context.Context) (*pbv1.GetDebridSourceDiscoveryConfigResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.GetDebridSourceDiscoveryConfig(ctx, &pbv1.GetDebridSourceDiscoveryConfigRequest{})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty discovery config")
+	}
+	return resp, nil
+}
+
+// SetDebridSourceDiscoveryConfig applies discovery preferences live.
+func (c *Client) SetDebridSourceDiscoveryConfig(ctx context.Context, discoverGlobal, advertiseGlobal bool) (*pbv1.SetDebridSourceDiscoveryConfigResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.SetDebridSourceDiscoveryConfig(ctx, &pbv1.SetDebridSourceDiscoveryConfigRequest{
+		DiscoverGlobal: discoverGlobal, AdvertiseGlobal: advertiseGlobal,
+	})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty discovery config update")
+	}
+	return resp, nil
+}
+
+// ListDiscoveredSourcePeers returns verified, unexpired signed advertisements.
+func (c *Client) ListDiscoveredSourcePeers(ctx context.Context, includeGrants bool) (*pbv1.ListDiscoveredSourcePeersResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.ListDiscoveredSourcePeers(ctx, &pbv1.ListDiscoveredSourcePeersRequest{IncludeGrants: includeGrants})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return &pbv1.ListDiscoveredSourcePeersResponse{}, nil
+	}
+	return resp, nil
+}
+
+// CreateSourcePeerGrant signs an out-of-band discovery grant.
+func (c *Client) CreateSourcePeerGrant(ctx context.Context, ttl time.Duration) (*pbv1.CreateSourcePeerGrantResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.CreateSourcePeerGrant(ctx, &pbv1.CreateSourcePeerGrantRequest{TtlSeconds: uint64(ttl / time.Second)})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil || strings.TrimSpace(resp.GetGrant()) == "" {
+		return nil, errors.New("peerpolisd returned an empty source peer grant")
+	}
+	return resp, nil
+}
+
+// ImportSourcePeerGrant verifies an out-of-band grant.
+func (c *Client) ImportSourcePeerGrant(ctx context.Context, grant string) (*pbv1.ImportSourcePeerGrantResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(grant) == "" {
+		return nil, errors.New("source peer grant is required")
+	}
+	resp, err := svc.ImportSourcePeerGrant(ctx, &pbv1.ImportSourcePeerGrantRequest{Grant: strings.TrimSpace(grant)})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil || resp.GetPeer() == nil {
+		return nil, errors.New("peerpolisd returned an empty imported grant")
 	}
 	return resp, nil
 }

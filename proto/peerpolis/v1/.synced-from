@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=900a003233345d6eac85e945da5d5c7e5140ab80
-core_commit_subject=feat(m18.2): add debrid source seeding state and config RPC
-api_proto_sha256=a0e9d03ae650330c2e6eb31a69f7d2342f7175f3ffeb2c2f9f7d8d8e7cd69ab2
+core_commit=ff915aa4c7b1747ad51a5375ee5234ab456e28ca
+core_commit_subject=feat(m18.3): add signed source-peer discovery and grants
+api_proto_sha256=6d93b2f72d21630712ac299cbd6686da57485c0569c8b291d0629ea484a98163
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=87
+rpc_count=92

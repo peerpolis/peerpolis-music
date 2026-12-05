@@ -128,6 +128,16 @@ type debridSourceConfigDTO struct {
 	HistoryMaxEntries        uint32   `json:"history_max_entries"`
 }
 
+// discoveredSourcePeerDTO is one verified signed advertisement/grant.
+type discoveredSourcePeerDTO struct {
+	PeerID      string   `json:"peer_id"`
+	UserID      string   `json:"user_id,omitempty"`
+	Addresses   []string `json:"addresses,omitempty"`
+	Scope       string   `json:"scope"`
+	ExpiresAtMS int64    `json:"expires_at_ms"`
+	Verified    bool     `json:"verified"`
+}
+
 // debridSourceStatusDTO is the aggregate owner+requester snapshot.
 type debridSourceStatusDTO struct {
 	Probed             bool   `json:"probed"`
@@ -153,6 +163,13 @@ type debridSourceStatusDTO struct {
 
 	// MetainfoDir is the optional owner-side .torrent metadata directory.
 	MetainfoDir string `json:"metainfo_dir,omitempty"`
+
+	// Core M18.3 signed discovery projection.
+	DiscoverGlobal    bool                      `json:"discover_global"`
+	AdvertiseGlobal   bool                      `json:"advertise_global"`
+	DiscoveryEditable bool                      `json:"discovery_editable"`
+	DiscoveryWarnings []string                  `json:"discovery_warnings,omitempty"`
+	DiscoveredPeers   []discoveredSourcePeerDTO `json:"discovered_peers,omitempty"`
 
 	// Core M18.2 [source] configuration projection.
 	SourceConfig          *debridSourceConfigDTO `json:"source_config,omitempty"`
@@ -244,6 +261,14 @@ type debridSourceManager struct {
 	sourceConfigSupported bool
 	configRestartRequired bool
 	configWarnings        []string
+
+	// Core M18.3 discovery cache/probe state.
+	discoveryProbed    bool
+	discoverySupported bool
+	discoveryAt        time.Time
+	discoveryConfig    *pbv1.GetDebridSourceDiscoveryConfigResponse
+	discoveredPeers    []*pbv1.DiscoveredSourcePeer
+	discoveryWarnings  []string
 
 	wake     chan struct{}
 	wg       sync.WaitGroup
@@ -1059,6 +1084,16 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 	out.ConfigRestartRequired = m.configRestartRequired
 	out.ConfigWarnings = append([]string(nil), m.configWarnings...)
 	if out.DaemonConnected && out.Supported {
+		if cfg, peers, warnings := m.refreshDiscovery(ctx, false); cfg != nil {
+			out.DiscoverGlobal = cfg.GetDiscoverGlobal()
+			out.AdvertiseGlobal = cfg.GetAdvertiseGlobal()
+			out.DiscoveryEditable = true
+			out.DiscoveryWarnings = append(out.DiscoveryWarnings, warnings...)
+			_ = peers
+		}
+		out.DiscoveredPeers = m.currentDiscoveredPeers()
+	}
+	if out.DaemonConnected && out.Supported {
 		if cfg := m.refreshSourceConfig(ctx, false); cfg != nil {
 			out.SourceConfig = sourceConfigDTOFromProto(cfg)
 			out.ConfigEditable = true
@@ -1254,6 +1289,167 @@ func (r *Router) handleDebridSourceConfigSet(ctx context.Context, reqJSON []byte
 		"config":           sourceConfigDTOFromProto(resp.GetConfig()),
 		"restart_required": resp.GetRestartRequired(),
 		"warnings":         append([]string(nil), resp.GetWarnings()...),
+	})
+}
+
+// refreshDiscovery caches verified signed advertisements and discovery flags.
+func (m *debridSourceManager) refreshDiscovery(ctx context.Context, force bool) (*pbv1.GetDebridSourceDiscoveryConfigResponse, []*pbv1.DiscoveredSourcePeer, []string) {
+	if m == nil || m.client == nil || !m.client.IsConnected() {
+		return nil, nil, nil
+	}
+	m.mu.Lock()
+	cfg, at, peers, warnings := m.discoveryConfig, m.discoveryAt, m.discoveredPeers, m.discoveryWarnings
+	m.mu.Unlock()
+	now := m.now()
+	if !force && cfg != nil && now.Sub(at) < 5*time.Second {
+		return cfg, peers, append([]string(nil), warnings...)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	cfgResp, err := m.client.GetDebridSourceDiscoveryConfig(callCtx)
+	if err != nil {
+		cancel()
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			m.mu.Lock()
+			m.discoveryProbed = true
+			m.discoverySupported = false
+			m.mu.Unlock()
+		}
+		return nil, nil, nil
+	}
+	listResp, listErr := m.client.ListDiscoveredSourcePeers(callCtx, true)
+	cancel()
+	newPeers := peers
+	if listErr == nil && listResp != nil {
+		newPeers = listResp.GetPeers()
+	}
+	newWarnings := append([]string(nil), cfgResp.GetWarnings()...)
+	m.mu.Lock()
+	m.discoveryConfig = cfgResp
+	m.discoveredPeers = newPeers
+	m.discoveryWarnings = newWarnings
+	m.discoveryAt = now
+	m.discoveryProbed = true
+	m.discoverySupported = true
+	m.mu.Unlock()
+	return cfgResp, newPeers, newWarnings
+}
+
+func (m *debridSourceManager) currentDiscoveredPeers() []discoveredSourcePeerDTO {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]discoveredSourcePeerDTO, 0, len(m.discoveredPeers))
+	for _, p := range m.discoveredPeers {
+		if p == nil {
+			continue
+		}
+		scope := strings.TrimPrefix(p.GetScope().String(), "DEBRID_SOURCE_AD_SCOPE_")
+		out = append(out, discoveredSourcePeerDTO{
+			PeerID:      p.GetPeerId(),
+			UserID:      p.GetUserId(),
+			Addresses:   append([]string(nil), p.GetAddresses()...),
+			Scope:       scope,
+			ExpiresAtMS: p.GetExpiresAtMs(),
+			Verified:    p.GetVerified(),
+		})
+	}
+	return out
+}
+
+type debridSourceDiscoverySetRequest struct {
+	DiscoverGlobal  bool `json:"discover_global"`
+	AdvertiseGlobal bool `json:"advertise_global"`
+}
+
+// handleDebridSourceDiscoverySet applies signed-discovery preferences live.
+func (r *Router) handleDebridSourceDiscoverySet(ctx context.Context, reqJSON []byte) []byte {
+	m := r.debridSource
+	if m == nil || m.client == nil {
+		return EncodeErrorCode("source_unavailable", errors.New("Debrid source peer is not available."))
+	}
+	var req debridSourceDiscoverySetRequest
+	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.discovery.set request."))
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := m.client.SetDebridSourceDiscoveryConfig(callCtx, req.DiscoverGlobal, req.AdvertiseGlobal)
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version does not support signed discovery."))
+		}
+		return EncodeErrorCode("source_unreachable", errors.New("Could not reach peerpolisd to save discovery preferences."))
+	}
+	return EncodeOK(map[string]any{
+		"discover_global":  resp.GetDiscoverGlobal(),
+		"advertise_global": resp.GetAdvertiseGlobal(),
+		"warnings":         append([]string(nil), resp.GetWarnings()...),
+		"status":           m.status(ctx),
+	})
+}
+
+type debridSourceGrantCreateRequest struct {
+	TTLSeconds uint64 `json:"ttl_seconds,omitempty"`
+}
+
+func (r *Router) handleDebridSourceGrantCreate(ctx context.Context, reqJSON []byte) []byte {
+	m := r.debridSource
+	if m == nil || m.client == nil {
+		return EncodeErrorCode("source_unavailable", errors.New("Debrid source peer is not available."))
+	}
+	var req debridSourceGrantCreateRequest
+	if len(bytesTrim(reqJSON)) > 0 {
+		if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
+			return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.grant.create request."))
+		}
+	}
+	ttl := time.Duration(req.TTLSeconds) * time.Second
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := m.client.CreateSourcePeerGrant(callCtx, ttl)
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version does not support source peer grants."))
+		}
+		return EncodeErrorCode("source_unreachable", errors.New("Could not create the source peer grant."))
+	}
+	return EncodeOK(map[string]any{
+		"grant":         resp.GetGrant(),
+		"expires_at_ms": resp.GetExpiresAtMs(),
+	})
+}
+
+type debridSourceGrantImportRequest struct {
+	Grant string `json:"grant"`
+}
+
+func (r *Router) handleDebridSourceGrantImport(ctx context.Context, reqJSON []byte) []byte {
+	m := r.debridSource
+	if m == nil || m.client == nil {
+		return EncodeErrorCode("source_unavailable", errors.New("Debrid source peer is not available."))
+	}
+	var req debridSourceGrantImportRequest
+	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.grant.import request."))
+	}
+	if strings.TrimSpace(req.Grant) == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("Paste a source peer grant first."))
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := m.client.ImportSourcePeerGrant(callCtx, strings.TrimSpace(req.Grant))
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version does not support source peer grants."))
+		}
+		if status.Code(err) == codes.InvalidArgument {
+			return EncodeErrorCode("invalid_argument", errors.New("The source peer grant is invalid or expired."))
+		}
+		return EncodeErrorCode("source_unreachable", errors.New("Could not verify the source peer grant."))
+	}
+	m.refreshDiscovery(ctx, true)
+	return EncodeOK(map[string]any{
+		"peer":   resp.GetPeer(),
+		"status": m.status(ctx),
 	})
 }
 

@@ -652,6 +652,18 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * **Refusals:** no live reconfiguration claim; no provider/account data; the daemon remains the validator/writer of its own TOML; no new core surface beyond the mirrored M18.2 contract.
 * **Verification:** Hermetic Go tests cover the SEEDING projection (play retained, failure ignored, revocation surfaced) and the config command (probe, validation before RPC, normalized response, restart flag); offscreen QML tests cover the seeding row copy/play gating and the config dialog save path plus restart notice; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.
 
+### UI Milestone 26.4: Signed Source-Peer Discovery
+* **Goal:** Adopt Core M18.3: let the owner opt in to global signed discovery (or stay off), list verified discovered source peers, trust them into the manual peer list, and create/import out-of-band signed grants — without ever enabling remote content search or automatic requests.
+* **Dependency:** Core M18.3 (`peerpolis` >= 0.22.0; landed at `ff915aa`) and its `Get/SetDebridSourceDiscoveryConfig`, `ListDiscoveredSourcePeers`, `CreateSourcePeerGrant`/`ImportSourcePeerGrant` RPCs plus the `[source] discover_global`/`advertise_global` fields. Older daemons hide the whole section.
+* **Packages:** `go/internal/daemon/` (`debrid_source.go`), `go/internal/app/` (`debrid_source.go`, `router.go`), `ui/qml/views/AddonsView.qml`, `ui/qml/components/HintRegistry.qml`, `ui/tests/test_m26_ui.cpp`, tests.
+* **Deliverables:**
+  * **Discovery consent:** two explicit switches (find globally / advertise this peer) default off, disabled until the daemon reports `discovery_editable`, with the daemon's exposure warnings shown verbatim. Advertising is disabled unless the source role itself is enabled.
+  * **Verified peer list:** the owner card lists verified, unexpired discovered peers (UserID/peer ID, scope) and a "Trust" action that adds the peer to the existing manual source-peer list (no automatic requests; allowlist/budget unchanged).
+  * **Signed grants:** "Create grant" produces a signed out-of-band grant (copyable), and an import field verifies/imports a pasted grant through the daemon, surfacing invalid/expired grants as a truthful error.
+  * **State:** `debrid.source.status` gains `discover_global`, `advertise_global`, `discovery_editable`, `discovery_warnings` and `discovered_peers`.
+  * **Refusals:** no remote search, no automatic requests, no provider/account data in any advertisement or DTO; daemons < 0.22.0 keep discovery hidden.
+* **Verification:** Hermetic Go tests cover the discovery status projection, the set command (warning/restart-free), grant create/import validation and the trust action using the existing manual list; offscreen QML tests cover the switches, grant create/copy/import and the Trust action; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.
+
 ### UI Milestone 27: Unified Library Storage & Offline Migration
 * **Goal:** The client stops owning a second copy of downloaded audio. It pins content in the daemon's unified library, shows canonical artist/album paths, distinguishes deliberate downloads from cache/prefetch, migrates the legacy flat `offline/` directory, and never creates a duplicate file for content the daemon already holds.
 * **Dependency:** Core M19 RPCs synced via the pre-commit mirror gate. Co-located daemon only; a remote-daemon mirror keeps the same relative layout and is an explicit follow-up, not part of this milestone.
