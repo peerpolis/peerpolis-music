@@ -269,9 +269,17 @@ QtObject {
         var notCached = debridStatus === "not_cached"
         var cloudStatus = cand && cand.debrid_cloud_status ? String(cand.debrid_cloud_status) : ""
         var cloudBusy = cloudStatus === "queued" || cloudStatus === "downloading"
+        var canRequestPeer = c.sourceRequestsSupported === true
+        var hasFileIndex = cand && cand.file_index !== undefined && cand.file_index !== null
         return [
             { id: "source_play", label: qsTr("Play This Source"), enabled: hasTarget && candidateId.length > 0,
               reason: qsTr("No track is waiting for a source.") },
+            { id: "source_request_peer", label: qsTr("Ask a Source Peer…"),
+              enabled: canRequestPeer && hasTarget && infoHash.length === 40 && hasFileIndex,
+              reason: !canRequestPeer ? qsTr("Connect a peerpolisd 0.18.0 or newer daemon to ask a source peer.")
+                    : (!hasTarget ? qsTr("No track is waiting for a source.")
+                    : (infoHash.length !== 40 ? qsTr("Source requests need a v1 info hash.")
+                    : qsTr("This source has no file index to request."))) },
             { id: "source_cache_debrid", label: qsTr("Cache on Debrid"),
               enabled: hasTarget && candidateId.length > 0 && infoHash.length === 40 && !cloudBusy && debridStatus !== "cached",
               reason: cloudBusy ? qsTr("This source is already being cached on Debrid.")

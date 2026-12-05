@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# When invoked from a pre-commit hook, Git exports GIT_DIR/GIT_INDEX_FILE/GIT_WORK_TREE
+# for THIS repository; those variables would redirect `git -C ../peerpolis` to the
+# client repository and record a wrong provenance pin. Sanitize before any git call.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+
 CORE_REPO="${1:-../peerpolis}"
 SRC_DIR="${CORE_REPO}/proto/peerpolis/v1"
 DST_DIR="proto/peerpolis/v1"

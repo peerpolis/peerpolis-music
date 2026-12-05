@@ -12,6 +12,26 @@ ScrollView {
     property string reqCacheDebridId: ""
     property string debridBanner: ""
 
+    // UI M26 source-peer requests
+    property var sourceRequests: []
+    property string sourceRequestBanner: ""
+    property string reqSourceRequestsId: ""
+    property string reqSourceAskId: ""
+    property string reqSourceDismissId: ""
+    property string reqSourcePeersId: ""
+    property var sourcePeerList: []
+    readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+    readonly property bool sourceFeatureSupported: !!(sourceCaps.probed && sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
+    readonly property int sourceRequestActiveCount: {
+        var count = 0
+        for (var i = 0; i < sourcesPanel.sourceRequests.length; i++) {
+            var req = sourcesPanel.sourceRequests[i]
+            if (req && !req.dismissed && req.state !== "VERIFIED" && req.state !== "EXPIRED" &&
+                req.state !== "FAILED" && req.state !== "CANCELLED" && req.state !== "REJECTED") count++
+        }
+        return count
+    }
+
     property var menuCandidate: null
     property string keyboardRegion: "drawer"
     property string listIdPrefix: ""
@@ -56,8 +76,67 @@ ScrollView {
         sourcesPanel.menuCandidate = candidate
         sourceMenu.openFor(anchor, MenuActions.source({
             candidate: candidate,
-            hasTargetTrack: sourcesPanel.hasTargetTrack
+            hasTargetTrack: sourcesPanel.hasTargetTrack,
+            sourceRequestsSupported: sourcesPanel.sourceFeatureSupported
         }), x, y)
+    }
+
+    function refreshSourceRequests() {
+        if (!hasBridge || reqSourceRequestsId.length > 0) return
+        reqSourceRequestsId = coreBridge.callAsyncParams("debrid.source.requests.list", {})
+    }
+
+    function applySourceRequests(data) {
+        if (data && data.requests !== undefined) sourcesPanel.sourceRequests = data.requests ? data.requests : []
+    }
+
+    function askSourcePeer(candidate) {
+        if (!hasBridge || !candidate) return
+        sourcesPanel.reqSourcePeersId = coreBridge.callAsyncParams("debrid.source.peers.list", {})
+        sourcePeerDialogHandle.openFor(candidate, sourcesPanel.targetTrack, sourcesPanel.sourcePeerList)
+    }
+
+    function submitSourceRequest(payload) {
+        if (!hasBridge) return
+        sourcesPanel.sourceRequestBanner = qsTr("Asking the source peer...")
+        sourcesPanel.reqSourceAskId = coreBridge.callAsyncParams("debrid.source.request", payload)
+    }
+
+    function dismissSourceRequest(requestId) {
+        if (!hasBridge || !requestId) return
+        sourcesPanel.reqSourceDismissId = coreBridge.callAsyncParams("debrid.source.request.dismiss", {
+            request_id: String(requestId)
+        })
+    }
+
+    function playSourceRequest(request) {
+        if (!sourcesPanel.hasCtrl || !request || !request.play_candidate) return
+        audioController.selectStreamCandidate(request.play_candidate, request.track ? request.track : sourcesPanel.targetTrack)
+    }
+
+    function sourceRequestStateText(request) {
+        if (!request) return ""
+        switch (request.state) {
+        case "QUEUED": return qsTr("Waiting for the source peer")
+        case "FETCHING": return qsTr("Source peer is fetching")
+        case "VERIFIED": return qsTr("Ready to stream")
+        case "EXPIRED": return qsTr("Source peer stopped retaining it")
+        case "FAILED": return qsTr("Failed")
+        case "CANCELLED": return qsTr("Cancelled")
+        case "REJECTED": return qsTr("Declined by the source peer")
+        default: return String(request.state || "")
+        }
+    }
+
+    function sourceRequestSummary(request) {
+        if (!request) return ""
+        var parts = []
+        if (request.error_copy && String(request.error_copy).length > 0) parts.push(String(request.error_copy))
+        var hash = request.info_hash ? String(request.info_hash) : ""
+        if (hash.length > 12) hash = hash.substring(0, 8) + "…" + hash.substring(hash.length - 4)
+        if (hash.length > 0) parts.push(qsTr("%1 file %2").arg(hash).arg(Number(request.file_index || 0)))
+        if (request.state === "VERIFIED") parts.push(qsTr("retained by the source peer for a limited time"))
+        return parts.join(" • ")
     }
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -185,6 +264,98 @@ ScrollView {
             font.pixelSize: Theme.fontXs
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
+        }
+
+        ColumnLayout {
+            objectName: "sourcesRequestSection"
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spaceSm
+            visible: sourcesPanel.sourceFeatureSupported && sourcesPanel.sourceRequests.length > 0
+            spacing: 2
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Source requests")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSm
+                font.bold: true
+            }
+
+            Repeater {
+                model: sourcesPanel.sourceRequests
+                delegate: Rectangle {
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    implicitHeight: requestRow.implicitHeight + Theme.spaceXs * 2
+                    radius: Theme.radiusSm
+                    color: Theme.bgSurface
+                    border.color: Theme.borderSubtle
+
+                    RowLayout {
+                        id: requestRow
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spaceSm
+                        anchors.rightMargin: Theme.spaceSm
+                        spacing: Theme.spaceSm
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label {
+                                text: sourcesPanel.sourceRequestStateText(modelData)
+                                color: modelData.state === "VERIFIED" ? Theme.accent
+                                     : (modelData.state === "FAILED" || modelData.state === "REJECTED" ? Theme.statusError : Theme.textPrimary)
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: sourcesPanel.sourceRequestSummary(modelData)
+                                color: Theme.textSecondary
+                                font.pixelSize: 10
+                                elide: Text.ElideMiddle
+                                textFormat: Text.PlainText
+                            }
+                        }
+
+                        Button {
+                            objectName: "sourceRequestPlay_" + index
+                            visible: modelData.state === "VERIFIED" && !!modelData.play_candidate
+                            text: qsTr("Play")
+                            Accessible.name: qsTr("Play the verified source request")
+                            onClicked: sourcesPanel.playSourceRequest(modelData)
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                            contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: 10; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Stream from the source peer's public swarm") }
+                        }
+
+                        Button {
+                            objectName: "sourceRequestStopWaiting_" + index
+                            visible: !modelData.dismissed && modelData.state !== "VERIFIED" &&
+                                     modelData.state !== "EXPIRED" && modelData.state !== "FAILED" &&
+                                     modelData.state !== "CANCELLED" && modelData.state !== "REJECTED"
+                            text: qsTr("Stop waiting")
+                            Accessible.name: qsTr("Stop tracking this source request")
+                            onClicked: sourcesPanel.dismissSourceRequest(modelData.request_id)
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 10; leftPadding: 8; rightPadding: 8 }
+                            HoverToolTip { text: qsTr("Stops tracking on this device only; the source peer may still spend provider quota on this request") }
+                        }
+                    }
+                }
+            }
+
+            Label {
+                objectName: "sourcesSourceRequestBanner"
+                Layout.fillWidth: true
+                visible: sourcesPanel.sourceRequestBanner.length > 0
+                text: sourcesPanel.sourceRequestBanner
+                color: Theme.textSecondary
+                font.pixelSize: 10
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+            }
         }
 
         // Header + Refresh
@@ -830,6 +1001,7 @@ ScrollView {
 
     Component.onCompleted: {
         sourcesPanel.refreshTrackerUsage()
+        sourcesPanel.refreshSourceRequests()
     }
 
     // The panel owns its tracker-usage subscription; Main.qml does not route it.
@@ -848,6 +1020,31 @@ ScrollView {
                     : (error || qsTr("Could not queue the Debrid cache."))
                 return
             }
+            if (requestId.length > 0 && requestId === sourcesPanel.reqSourceRequestsId && method === "debrid.source.requests.list") {
+                sourcesPanel.reqSourceRequestsId = ""
+                if (ok) sourcesPanel.applySourceRequests(data)
+                return
+            }
+            if (requestId.length > 0 && requestId === sourcesPanel.reqSourcePeersId && method === "debrid.source.peers.list") {
+                sourcesPanel.reqSourcePeersId = ""
+                if (ok && data) sourcesPanel.sourcePeerList = data.peers ? data.peers : []
+                return
+            }
+            if (requestId.length > 0 && requestId === sourcesPanel.reqSourceAskId && method === "debrid.source.request") {
+                sourcesPanel.reqSourceAskId = ""
+                if (ok) {
+                    sourcesPanel.applySourceRequests(data)
+                    sourcesPanel.sourceRequestBanner = qsTr("Request sent. The source peer may spend provider quota if it accepts.")
+                } else {
+                    sourcesPanel.sourceRequestBanner = error ? error : qsTr("Could not send the source request.")
+                }
+                return
+            }
+            if (requestId.length > 0 && requestId === sourcesPanel.reqSourceDismissId && method === "debrid.source.request.dismiss") {
+                sourcesPanel.reqSourceDismissId = ""
+                if (ok) sourcesPanel.applySourceRequests(data)
+                return
+            }
             if (requestId.length === 0 || requestId !== sourcesPanel.trackerUsageReqId) return
             if (method !== "trackers.usage") return
             sourcesPanel.trackerUsageReqId = ""
@@ -862,7 +1059,15 @@ ScrollView {
             if (eventType === "trackers.updated" || eventType === "settings.updated") {
                 sourcesPanel.refreshTrackerUsage()
             }
+            if (eventType === "debrid.source.updated") {
+                sourcesPanel.refreshSourceRequests()
+            }
         }
+    }
+
+    SourcePeerDialog {
+        id: sourcePeerDialogHandle
+        onAskRequested: function(payload) { sourcesPanel.submitSourceRequest(payload) }
     }
 
     ContextMenuHelper {
@@ -874,6 +1079,8 @@ ScrollView {
             var candidateId = cand.candidate_id ? String(cand.candidate_id) : ""
             if (actionId === "source_play") {
                 if (sourcesPanel.hasCtrl) audioController.selectStreamCandidate(cand, sourcesPanel.targetTrack)
+            } else if (actionId === "source_request_peer") {
+                sourcesPanel.askSourcePeer(cand)
             } else if (actionId === "source_cache_debrid") {
                 sourcesPanel.cacheOnDebrid(cand)
             } else if (actionId === "source_offline") {

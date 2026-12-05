@@ -292,7 +292,7 @@ void TestM13Ui::menuActionsSource() {
     ctx.insert(QStringLiteral("candidate"), cached);
     ctx.insert(QStringLiteral("hasTargetTrack"), true);
     const QVariantList actions = harness.actions(QStringLiteral("source"), ctx);
-    QCOMPARE(actions.size(), 8);
+    QCOMPARE(actions.size(), 9);
     QCOMPARE(actionById(actions, QStringLiteral("source_play")).value(QStringLiteral("enabled")).toBool(), true);
     QCOMPARE(actionById(actions, QStringLiteral("source_cache_debrid")).value(QStringLiteral("enabled")).toBool(), false);
     QCOMPARE(actionById(actions, QStringLiteral("source_offline")).value(QStringLiteral("enabled")).toBool(), true);
@@ -687,7 +687,7 @@ void TestM13Ui::sourceMenuWiring() {
     QTest::qWait(20);
     QObject* menu = view->findChild<QObject*>(QStringLiteral("contextMenuSources"));
     QVERIFY(menu != nullptr);
-    QCOMPARE(menu->property("actions").toList().size(), 8);
+    QCOMPARE(menu->property("actions").toList().size(), 9);
 
     QVERIFY(QMetaObject::invokeMethod(menu, "actionTriggered", Q_ARG(QString, QStringLiteral("source_offline"))));
     QCOMPARE(pinSpy.count(), 1);

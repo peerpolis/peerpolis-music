@@ -1447,10 +1447,14 @@ ApplicationWindow {
                 if (perr && perr.error) {
                     root.partyError = perr.error
                 }
+            } else if (eventType === "debrid.source.fill" || eventType === "debrid.source.updated") {
+                if (typeof addonsView !== "undefined" && addonsView) addonsView.refreshDebridSource()
+                if (typeof sourcesPanel !== "undefined" && sourcesPanel) sourcesPanel.refreshSourceRequests()
             } else if (eventType === "daemon.status") {
                 if (root.hasBridge && coreBridge.daemonConnected) {
                     homeView.refreshChannelReleases()
                     root.refreshPartyStatus()
+                    if (typeof addonsView !== "undefined" && addonsView) addonsView.refreshDebridSource()
                     if (root.currentRoute.view === "Groups") groupsView.loadAll()
                     else if (root.currentRoute.view === "Party") root.refreshPartyEligibleGroups()
                     else if (root.currentRoute.view === "Channels") channelsView.loadAll()

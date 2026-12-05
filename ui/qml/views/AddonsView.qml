@@ -43,6 +43,34 @@ ScrollView {
         return msgs && msgs.debrid ? msgs.debrid : ""
     }
 
+    // Debrid source peer (UI Milestone 26)
+    property var sourceStatus: ({})
+    property var sourcePeers: []
+    property var sourceProviders: []
+    property var sourceActivity: []
+    property string sourceMessage: ""
+    property int sourceConcurrency: 2
+    property string sourcePeerLabel: ""
+    property string sourcePeerIdInput: ""
+    property string sourcePeerMultiaddrInput: ""
+    property string reqSourceStatusId: ""
+    property string reqSourceConsentId: ""
+    property string reqSourcePeerSaveId: ""
+    property string reqSourcePeerRemoveId: ""
+    property string reqSourceServeId: ""
+    property string reqSourceActivityClearId: ""
+    readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+    readonly property bool sourceProbed: !!sourceCaps.probed
+    readonly property bool sourceSupported: !!(sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
+    readonly property string sourceCapabilityMessage: {
+        if (!hasBridge) return ""
+        var msgs = coreBridge.daemonCapabilityMessages
+        return msgs && msgs.debrid_source ? msgs.debrid_source : ""
+    }
+    readonly property bool sourceRoleEnabled: !!(sourceStatus && sourceStatus.role_enabled)
+    readonly property bool sourceLocalDaemon: !(sourceStatus && sourceStatus.local_daemon === false)
+    readonly property bool sourceConsentOn: !!(sourceStatus && sourceStatus.owner_client_enabled)
+
     property string statusMessage: ""
     property bool statusIsError: false
     property var scanWarnings: []
@@ -195,6 +223,124 @@ ScrollView {
         }
     }
 
+    function refreshDebridSource() {
+        if (!hasBridge || reqSourceStatusId.length > 0) return
+        reqSourceStatusId = coreBridge.callAsyncParams("debrid.source.status", {})
+    }
+
+    function applyDebridSourceStatus(data) {
+        if (!data) return
+        sourceStatus = data
+        sourcePeers = data.peers ? data.peers : []
+        sourceProviders = data.providers ? data.providers : []
+        sourceActivity = data.activity ? data.activity : []
+        sourceConcurrency = data.owner_max_concurrent_fills ? Number(data.owner_max_concurrent_fills) : 2
+    }
+
+    function setSourceConsent(enabled) {
+        if (!hasBridge) return
+        reqSourceConsentId = coreBridge.callAsyncParams("debrid.source.consent.set", {
+            enabled: !!enabled,
+            max_concurrent_fills: addonsView.sourceConcurrency
+        })
+    }
+
+    function setSourceConcurrency(value) {
+        if (!hasBridge) return
+        var v = Math.max(1, Math.min(4, Number(value) || 2))
+        reqSourceConsentId = coreBridge.callAsyncParams("debrid.source.consent.set", {
+            enabled: addonsView.sourceConsentOn,
+            max_concurrent_fills: v
+        })
+    }
+
+    function setProviderSourceServe(providerId, enabled) {
+        if (!hasBridge || !providerId) return
+        reqSourceServeId = coreBridge.callAsyncParams("debrid.source.serve.set", {
+            provider_id: String(providerId), enabled: !!enabled
+        })
+    }
+
+    function addSourcePeer() {
+        if (!hasBridge) return
+        if (sourcePeerIdInput.trim().length === 0) {
+            sourceMessage = qsTr("Enter a libp2p peer ID.")
+            return
+        }
+        reqSourcePeerSaveId = coreBridge.callAsyncParams("debrid.source.peers.save", {
+            label: sourcePeerLabel.trim(),
+            peer_id: sourcePeerIdInput.trim(),
+            multiaddr: sourcePeerMultiaddrInput.trim()
+        })
+    }
+
+    function removeSourcePeer(peerRowId) {
+        if (!hasBridge || !peerRowId) return
+        reqSourcePeerRemoveId = coreBridge.callAsyncParams("debrid.source.peers.remove", { id: String(peerRowId) })
+    }
+
+    function copySourceConfigPath() {
+        if (!hasBridge) return
+        var path = sourceStatus && sourceStatus.config_path ? String(sourceStatus.config_path) : ""
+        if (path.length === 0) return
+        coreBridge.copyToClipboard(path)
+        sourceMessage = qsTr("Copied the peerpolisd config path.")
+    }
+
+    function copySourceUserId(userId) {
+        if (!hasBridge || !userId) return
+        coreBridge.copyToClipboard(String(userId))
+        sourceMessage = qsTr("Copied the requester UserID for allowlist management.")
+    }
+
+    function clearSourceActivity() {
+        if (!hasBridge) return
+        reqSourceActivityClearId = coreBridge.callAsyncParams("debrid.source.activity.clear", {})
+    }
+
+    function sourceRoleLabel() {
+        if (!sourceSupported) return qsTr("Unsupported daemon")
+        if (!sourceRoleEnabled) return qsTr("Role off in peerpolisd")
+        if (!sourceLocalDaemon) return qsTr("Requires a local peerpolisd")
+        if (!sourceConsentOn) return qsTr("This client is not contributing")
+        return qsTr("Contributing")
+    }
+
+    function sourceBudgetText() {
+        if (!sourceStatus) return ""
+        var used = Number(sourceStatus.bytes_fetched_today || 0)
+        var budget = Number(sourceStatus.budget_bytes_today || 0)
+        var fills = Number(sourceStatus.fills_today || 0)
+        var maxFills = Number(sourceStatus.max_fills_today || 0)
+        var parts = []
+        if (!addonsView.hasBridge) return ""
+        if (budget > 0) parts.push(qsTr("%1 of %2 today").arg(coreBridge.formatBytes(used)).arg(coreBridge.formatBytes(budget)))
+        else parts.push(qsTr("%1 today").arg(coreBridge.formatBytes(used)))
+        if (maxFills > 0) parts.push(qsTr("%1 / %2 fills").arg(fills).arg(maxFills))
+        else parts.push(qsTr("%1 fills").arg(fills))
+        return parts.join(" • ")
+    }
+
+    function sourceActivityStateText(row) {
+        if (!row) return ""
+        if (row.state === "handed_off") return qsTr("Handed off")
+        if (row.state === "failed") return qsTr("Failed")
+        if (row.state === "received") return qsTr("Received")
+        return String(row.state || "")
+    }
+
+    function sourceActivitySummary(row) {
+        if (!row) return ""
+        var parts = []
+        var hash = row.info_hash ? String(row.info_hash) : ""
+        if (hash.length > 12) hash = hash.substring(0, 8) + "…" + hash.substring(hash.length - 4)
+        if (hash.length > 0) parts.push(qsTr("%1 file %2").arg(hash).arg(Number(row.file_index || 0)))
+        if (row.error_copy && String(row.error_copy).length > 0) parts.push(String(row.error_copy))
+        else if (row.state === "handed_off") parts.push(qsTr("peerpolisd will verify and seed it"))
+        if (row.provider_name && String(row.provider_name).length > 0) parts.push(qsTr("via %1").arg(String(row.provider_name)))
+        return parts.join(" • ")
+    }
+
     function loadDebrid() {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqDebridListId = coreBridge.callAsyncParams("debrid.providers.list", {})
@@ -340,10 +486,21 @@ ScrollView {
     Component.onCompleted: {
         loadAll()
         loadDebrid()
+        refreshDebridSource()
     }
 
     Connections {
         target: addonsView.hasBridge ? coreBridge : null
+
+        function onDaemonStatusChanged() {
+            addonsView.refreshDebridSource()
+        }
+
+        function onCoreEvent(eventType, payloadJson) {
+            if (eventType === "debrid.providers.updated" || eventType === "debrid.source.updated") {
+                addonsView.refreshDebridSource()
+            }
+        }
 
         function onCallCompleted(requestId, method, ok, data, error) {
             if (requestId === addonsView.reqListId && method === "addons.list") {
@@ -404,6 +561,49 @@ ScrollView {
                     addonsView.statusMessage = error
                     addonsView.statusIsError = true
                 }
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceStatusId && method === "debrid.source.status") {
+                addonsView.reqSourceStatusId = ""
+                if (ok && data) addonsView.applyDebridSourceStatus(data)
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceConsentId && method === "debrid.source.consent.set") {
+                addonsView.reqSourceConsentId = ""
+                if (ok && data) {
+                    addonsView.applyDebridSourceStatus(data)
+                    addonsView.sourceMessage = data.owner_client_enabled
+                        ? qsTr("This client will now fulfil source fills for the local daemon.")
+                        : qsTr("Source-fill contribution stopped.")
+                }
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceServeId && method === "debrid.source.serve.set") {
+                addonsView.reqSourceServeId = ""
+                if (ok && data) addonsView.applyDebridSourceStatus(data)
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourcePeerSaveId && method === "debrid.source.peers.save") {
+                addonsView.reqSourcePeerSaveId = ""
+                if (ok) {
+                    addonsView.sourcePeers = data && data.peers ? data.peers : []
+                    addonsView.sourcePeerLabel = ""
+                    addonsView.sourcePeerIdInput = ""
+                    addonsView.sourcePeerMultiaddrInput = ""
+                    addonsView.sourceMessage = qsTr("Source peer saved.")
+                } else {
+                    addonsView.sourceMessage = error ? error : qsTr("Could not save the source peer.")
+                }
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourcePeerRemoveId && method === "debrid.source.peers.remove") {
+                addonsView.reqSourcePeerRemoveId = ""
+                if (ok && data) addonsView.sourcePeers = data && data.peers ? data.peers : []
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceActivityClearId && method === "debrid.source.activity.clear") {
+                addonsView.reqSourceActivityClearId = ""
+                if (ok) addonsView.sourceActivity = []
                 return
             }
             if (requestId === addonsView.reqDebridListId && method === "debrid.providers.list") {
@@ -1463,7 +1663,420 @@ ScrollView {
             }
         }
 
-        // 4. Live Test Query Card
+        // 4. Debrid Source Peer (owner contribution, UI Milestone 26)
+        Rectangle {
+            objectName: "debridSourceCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: sourceCardCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: sourceCardCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        text: qsTr("Debrid Source Peer")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+                    Item { Layout.fillWidth: true }
+                    Label {
+                        objectName: "debridSourceRoleChip"
+                        text: addonsView.sourceRoleLabel()
+                        color: addonsView.sourceConsentOn && addonsView.sourceRoleEnabled ? Theme.accent : Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Fulfil hash-only requests from other peers with your own Debrid account. The API key and the minted link never leave this device; peerpolisd only receives the link over loopback and seeds the result on the public BitTorrent swarm.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                CapabilityNotice {
+                    objectName: "debridSourceCapabilityNotice"
+                    Layout.fillWidth: true
+                    probed: addonsView.sourceProbed
+                    supported: addonsView.sourceSupported
+                    message: addonsView.sourceCapabilityMessage
+                }
+
+                ColumnLayout {
+                    objectName: "debridSourceRoleOffNotice"
+                    Layout.fillWidth: true
+                    spacing: 2
+                    visible: addonsView.sourceSupported && !addonsView.sourceRoleEnabled
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("The source-peer role is off in peerpolisd's configuration. Enable it in the daemon TOML and restart peerpolisd:")
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: "[source]\nenabled = true\npolicy = \"allowlist\"   # safer than \"open\"\nallowlist = [\"<verified user id>\"]\ndaily_budget_bytes = 21474836480\ndaily_max_fills = 50"
+                        color: Theme.textSecondary
+                        font.pixelSize: 10
+                        font.family: "monospace"
+                        textFormat: Text.PlainText
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        Label {
+                            Layout.fillWidth: true
+                            text: addonsView.sourceStatus && addonsView.sourceStatus.config_path
+                                ? qsTr("Config file: %1").arg(String(addonsView.sourceStatus.config_path))
+                                : qsTr("Config file path unavailable on this daemon.")
+                            color: Theme.textMuted
+                            font.pixelSize: 10
+                            elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
+                        }
+                        Button {
+                            objectName: "debridSourceConfigPathButton"
+                            text: qsTr("Copy path")
+                            enabled: !!(addonsView.sourceStatus && addonsView.sourceStatus.config_path)
+                            Accessible.name: qsTr("Copy peerpolisd config path")
+                            onClicked: addonsView.copySourceConfigPath()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Copy the peerpolisd config file path") }
+                        }
+                    }
+                }
+
+                Label {
+                    objectName: "debridSourceRemoteNotice"
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceSupported && !addonsView.sourceLocalDaemon
+                    text: qsTr("Owner contribution requires a local peerpolisd: the minted provider link is only ever handed over loopback, never to a remote daemon.")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Switch {
+                    objectName: "debridSourceConsentSwitch"
+                    enabled: addonsView.sourceSupported && addonsView.sourceRoleEnabled && addonsView.sourceLocalDaemon
+                    checked: addonsView.sourceConsentOn
+                    text: checked ? qsTr("Allow this client to fulfil source fills") : qsTr("Do not fulfil source fills")
+                    Accessible.name: qsTr("Allow this client to fulfil source fills for this daemon")
+                    onToggled: addonsView.setSourceConsent(checked)
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    HoverToolTip { text: qsTr("Explicit consent is required before this client spends your provider quota") }
+                }
+
+                Label {
+                    objectName: "debridSourceConsequenceText"
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceSupported
+                    text: qsTr("When this is on: your provider account spends real quota and may be rate-limited; your IP address and the requested info hash appear in the public BitTorrent swarm while seeding; this client must stay running; only the providers you opt in below are used, and peerpolisd's own policy, queue and daily budget still apply. Turning it off closes transfers this client started.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceSupported
+                    spacing: Theme.spaceSm
+                    Label { text: qsTr("Concurrent fills:"); color: Theme.textSecondary; font.pixelSize: Theme.fontSm }
+                    ComboBox {
+                        objectName: "debridSourceConcurrencySpin"
+                        implicitWidth: 80
+                        model: [1, 2, 3, 4]
+                        currentIndex: Math.max(0, Math.min(3, addonsView.sourceConcurrency - 1))
+                        Accessible.name: qsTr("Maximum concurrent source fills")
+                        onActivated: function(idx) { addonsView.setSourceConcurrency(model[idx]) }
+                        HoverToolTip { text: qsTr("Bounds simultaneous provider-linked fills (1 to 4)") }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Providers allowed to serve fills (per-account opt-in):")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    visible: addonsView.sourceSupported
+                }
+
+                Repeater {
+                    model: addonsView.sourceProviders
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        Label {
+                            Layout.fillWidth: true
+                            text: (modelData.name ? modelData.name : modelData.id) + (modelData.enabled ? "" : qsTr(" (disabled)"))
+                            color: modelData.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.pixelSize: Theme.fontSm
+                            elide: Text.ElideRight
+                        }
+                        Switch {
+                            objectName: "debridSourceServeToggle_" + (modelData.id ? modelData.id : "")
+                            enabled: !!modelData.enabled && !!modelData.token_set
+                            checked: !!modelData.source_serve
+                            Accessible.name: qsTr("Serve source fills with this provider")
+                            onToggled: addonsView.setProviderSourceServe(modelData.id, checked)
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceSupported && addonsView.sourceProviders.length === 0
+                    text: qsTr("No Debrid providers configured. Add one above before contributing fills.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "debridSourceCounters"
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceSupported
+                    text: addonsView.sourceBudgetText()
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "debridSourceBudgetWarning"
+                    Layout.fillWidth: true
+                    visible: !!(addonsView.sourceStatus && addonsView.sourceStatus.budget_warning)
+                    text: qsTr("Near the daily source-fill budget: new fills will soon be rejected by peerpolisd.")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Recent fills (memory only; requester peer IDs are dropped when a fill ends):")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    visible: addonsView.sourceSupported
+                }
+
+                ColumnLayout {
+                    objectName: "debridSourceActivityList"
+                    Layout.fillWidth: true
+                    spacing: 2
+                    visible: addonsView.sourceActivity.length > 0
+                    Repeater {
+                        model: addonsView.sourceActivity
+                        delegate: RowLayout {
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+                            Label {
+                                text: addonsView.sourceActivityStateText(modelData)
+                                color: modelData.state === "failed" ? Theme.statusError : Theme.textPrimary
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: addonsView.sourceActivitySummary(modelData)
+                                color: Theme.textSecondary
+                                font.pixelSize: 10
+                                elide: Text.ElideMiddle
+                            }
+                            Button {
+                                objectName: "debridSourceCopyUserId_" + index
+                                visible: !!modelData.requester_user_id
+                                text: qsTr("Copy UserID")
+                                Accessible.name: qsTr("Copy the verified requester UserID for allowlist management")
+                                onClicked: addonsView.copySourceUserId(modelData.requester_user_id)
+                                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 10; leftPadding: 8; rightPadding: 8 }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceSupported && addonsView.sourceActivity.length === 0
+                    text: qsTr("No fills served yet.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceActivity.length > 0
+                    Button {
+                        objectName: "debridSourceClearActivity"
+                        text: qsTr("Clear activity")
+                        Accessible.name: qsTr("Clear source-fill activity")
+                        onClicked: addonsView.clearSourceActivity()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusError }
+                        contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        HoverToolTip { text: qsTr("Remove recent fill rows and requester identifiers from memory") }
+                    }
+                }
+
+                Label {
+                    objectName: "debridSourceBanner"
+                    Layout.fillWidth: true
+                    visible: addonsView.sourceMessage.length > 0
+                    text: addonsView.sourceMessage
+                    color: Theme.accent
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
+            }
+        }
+
+        // 5. Manual source peers (requester side, UI Milestone 26)
+        Rectangle {
+            objectName: "sourcePeersCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: peersCardCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: peersCardCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Source Peers")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Ask peers you trust to fetch a specific torrent with their own Debrid account. Requests are hash-only: no search query is ever sent to the peer. The peer will see your account ID, peer ID, IP address and the requested hash.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+                    TextField {
+                        objectName: "sourcePeerLabelField"
+                        Layout.preferredWidth: 140
+                        placeholderText: qsTr("Label (optional)")
+                        text: addonsView.sourcePeerLabel
+                        onTextEdited: addonsView.sourcePeerLabel = text
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        Accessible.name: qsTr("Source peer label")
+                    }
+                    TextField {
+                        objectName: "sourcePeerIdField"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Peer ID (base58btc)")
+                        text: addonsView.sourcePeerIdInput
+                        onTextEdited: addonsView.sourcePeerIdInput = text
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        Accessible.name: qsTr("Source peer ID")
+                        HoverToolTip { text: qsTr("The source peer's libp2p peer ID; the daemon verifies it during the protocol handshake") }
+                    }
+                    TextField {
+                        objectName: "sourcePeerMultiaddrField"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Multiaddr (optional, public)")
+                        text: addonsView.sourcePeerMultiaddrInput
+                        onTextEdited: addonsView.sourcePeerMultiaddrInput = text
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        Accessible.name: qsTr("Source peer multiaddr")
+                        HoverToolTip { text: qsTr("Optional /ip4|ip6/.../tcp/.../p2p/<peer-id> public address; private and loopback addresses are rejected") }
+                    }
+                    Button {
+                        objectName: "sourcePeerAddButton"
+                        text: qsTr("Add")
+                        Accessible.name: qsTr("Add source peer")
+                        onClicked: addonsView.addSourcePeer()
+                        background: Rectangle { radius: Theme.radiusPill; color: addonsView.sourcePeerIdInput.trim().length > 0 ? Theme.accent : Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: addonsView.sourcePeerIdInput.trim().length > 0 ? Theme.bgCanvas : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                        HoverToolTip { text: qsTr("Save this source peer for the request dialog") }
+                    }
+                }
+
+                Repeater {
+                    model: addonsView.sourcePeers
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        Label {
+                            text: modelData.label && String(modelData.label).length > 0 ? String(modelData.label) : qsTr("Source peer")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: String(modelData.peer_id || "")
+                            color: Theme.textSecondary
+                            font.pixelSize: 10
+                            elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
+                        }
+                        Button {
+                            objectName: "sourcePeerRemove_" + (modelData.id ? modelData.id : "")
+                            text: qsTr("Remove")
+                            Accessible.name: qsTr("Remove source peer")
+                            onClicked: addonsView.removeSourcePeer(modelData.id)
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusError }
+                            contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 8; rightPadding: 8 }
+                            HoverToolTip { text: qsTr("Remove this peer from the manual list; existing requests are not affected") }
+                        }
+                    }
+                }
+
+                Label {
+                    objectName: "sourcePeersEmpty"
+                    Layout.fillWidth: true
+                    visible: addonsView.sourcePeers.length === 0
+                    text: qsTr("No source peers configured yet.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                }
+            }
+        }
+
+        // 6. Live Test Query Card
         Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg

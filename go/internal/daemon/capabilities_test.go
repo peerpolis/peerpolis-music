@@ -71,6 +71,15 @@ func (s *capsMockServer) GetStorageConfig(context.Context, *pbv1.GetStorageConfi
 	return &pbv1.GetStorageConfigResponse{StoreUuid: "store"}, nil
 }
 
+func (s *capsMockServer) GetDebridSourceInfo(context.Context, *pbv1.GetDebridSourceInfoRequest) (*pbv1.GetDebridSourceInfoResponse, error) {
+	if s.unimplemented["debrid_source"] {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	// A Core M18 daemon answers this RPC even while the role is disabled; that is
+	// exactly the signal the capability probe needs.
+	return &pbv1.GetDebridSourceInfoResponse{Enabled: false, Policy: "off"}, nil
+}
+
 func TestCapabilitiesProbeMapsUnimplementedCachedAndReset(t *testing.T) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -35,6 +35,7 @@ const QStringList& capabilityFeatureNames() {
         QStringLiteral("global_shares"),
         QStringLiteral("storage_config"),
         QStringLiteral("network_diagnostics"),
+        QStringLiteral("debrid_source"),
     };
     return names;
 }
@@ -398,7 +399,9 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
 void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloadJson) {
     if (eventType != QStringLiteral("debug.updated") &&
         eventType != QStringLiteral("transfers.updated") &&
-        eventType != QStringLiteral("offline.progress")) {
+        eventType != QStringLiteral("offline.progress") &&
+        eventType != QStringLiteral("debrid.source.fill") &&
+        eventType != QStringLiteral("debrid.source.updated")) {
         setLastEventSummary(QStringLiteral("%1 • %2").arg(eventType, payloadJson));
     }
     if (eventType == QStringLiteral("transfers.updated")) {

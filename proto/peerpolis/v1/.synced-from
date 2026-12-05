@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=00093026a4ab63ca9a05c80ba41c1e528919a16e
-core_commit_subject=feat(m17): add connection and tracker diagnostics telemetry
-api_proto_sha256=2c59bf446b521fb8ce315653c9ec4cceb98f2e395e2034e1651e6e94bd089040
+core_commit=f8dfe3047ea533f0ce9d643c4c460490dc594526
+core_commit_subject=feat(19): add unified content library and in-place pool seeding
+api_proto_sha256=52d65431654072605d4248e05007f8c9c7444cc6f2f9f3bbaf2c7b7945e48f6d
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=67
+rpc_count=83

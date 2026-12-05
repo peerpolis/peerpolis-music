@@ -171,6 +171,8 @@ Item {
     property bool debridBannerIsError: false
     property string reqDebridStatsId: ""
     property string reqDebridClearId: ""
+    property var sourcePeerStats: null
+    property string reqSourceStatsId: ""
     property string reqCloudCancelId: ""
     property string reqCloudDeleteId: ""
 
@@ -225,6 +227,9 @@ Item {
         if (!hasBridge || !coreBridge.coreConnected) return
         if (reqDebridStatsId !== "") return
         reqDebridStatsId = coreBridge.callAsyncParams("debrid.stats", {})
+        if (reqSourceStatsId === "") {
+            reqSourceStatsId = coreBridge.callAsyncParams("debrid.source.status", {})
+        }
     }
 
     function clearDebridCache() {
@@ -366,6 +371,9 @@ Item {
                 diagnosticsView.actionBanner = qsTr("Storage GC complete: reclaimed %1 across %2 file(s).").arg(reclaimed).arg(files)
                 diagnosticsView.actionBannerIsError = false
                 diagnosticsView.refresh()
+            } else if (requestId === diagnosticsView.reqSourceStatsId && method === "debrid.source.status") {
+                diagnosticsView.reqSourceStatsId = ""
+                if (ok && data) diagnosticsView.sourcePeerStats = data
             } else if (requestId === diagnosticsView.reqDebridStatsId && method === "debrid.stats") {
                 diagnosticsView.reqDebridStatsId = ""
                 if (ok && data) diagnosticsView.debridStats = data
@@ -819,6 +827,25 @@ Item {
                         color: Theme.statusWarning
                         font.pixelSize: Theme.fontXs
                     }
+                }
+                Label {
+                    objectName: "debridSourceCounters"
+                    Layout.fillWidth: true
+                    visible: !!(diagnosticsView.sourcePeerStats && diagnosticsView.sourcePeerStats.supported)
+                    readonly property var src: diagnosticsView.sourcePeerStats
+                    text: {
+                        if (!src) return ""
+                        if (!src.role_enabled) return qsTr("Source peer: the role is off in peerpolisd.")
+                        return qsTr("Source peer: peerpolisd reports %1 completed fills / %2 today • cache %3 of %4 • policy %5")
+                            .arg(Number(src.fills_today || 0))
+                            .arg(coreBridge.formatBytes(Number(src.bytes_fetched_today || 0)))
+                            .arg(coreBridge.formatBytes(Number(src.cache_bytes || 0)))
+                            .arg(coreBridge.formatBytes(Number(src.cache_max_bytes || 0)))
+                            .arg(src.policy ? String(src.policy) : qsTr("open"))
+                    }
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
                 }
                 Label {
                     Layout.fillWidth: true

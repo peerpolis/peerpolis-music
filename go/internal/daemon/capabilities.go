@@ -28,6 +28,10 @@ const (
 	// stable. The mirrored Core M16 contract cannot probe it yet; see
 	// probeCapabilities for the activation precondition.
 	FeatureNetworkDiagnostics Feature = "network_diagnostics"
+	// FeatureDebridSource gates the optional Core M18 owner-account source-peer
+	// role (fill event stream, hash-only request submission and owner counters).
+	// Appended last so existing feature ordering stays stable.
+	FeatureDebridSource Feature = "debrid_source"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -38,6 +42,7 @@ var AllFeatures = []Feature{
 	FeatureGlobalShares,
 	FeatureStorageConfig,
 	FeatureNetworkDiagnostics,
+	FeatureDebridSource,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -116,6 +121,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "Daemon storage settings require peerpolisd with Milestone 12. Paths cannot be changed from this client on this daemon."
 	case FeatureNetworkDiagnostics:
 		return "Connection and tracker telemetry require peerpolisd 0.17.0 or newer. This daemon does not report them; NAT reachability, port mapping and swarm diagnostics remain available."
+	case FeatureDebridSource:
+		return "The Debrid source-peer role requires peerpolisd 0.18.0 or newer. This daemon does not expose the source RPCs; owner contribution and hash requests are unavailable until peerpolisd is upgraded."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -243,6 +250,13 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 			_, err := svc.GetStorageConfig(ctx, &pbv1.GetStorageConfigRequest{})
 			return err
 		}},
+		{FeatureDebridSource, func(ctx context.Context) error {
+			// The only M18 RPC that is cheap, unary and succeeds while the role is
+			// disabled. It separates "daemon too old" (Unimplemented) from "role
+			// off" (enabled=false) without opening the fill stream.
+			_, err := svc.GetDebridSourceInfo(ctx, &pbv1.GetDebridSourceInfoRequest{})
+			return err
+		}},
 	}
 
 	results := make(chan result, len(probes)+1)
@@ -257,6 +271,13 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 			}
 			code := status.Code(err)
 			if code == codes.Unimplemented {
+				results <- result{feature: p.feature, ok: false}
+				return
+			}
+			if p.feature == FeatureDebridSource && code == codes.FailedPrecondition {
+				// The handler exists but no source service is wired (e.g. an
+				// embedded node without the role). Treat it as unsupported rather
+				// than claiming a capability every call would fail.
 				results <- result{feature: p.feature, ok: false}
 				return
 			}

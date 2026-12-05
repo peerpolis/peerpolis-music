@@ -38,6 +38,10 @@ case "${1:-}" in
     ;;
 esac
 
+# The pre-commit hook exports GIT_DIR/GIT_INDEX_FILE for this repository; sanitize so all
+# `git -C "${CORE_REPO}"` provenance/status calls address the core repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+
 REPO="$(git rev-parse --show-toplevel)"
 cd "${REPO}"
 

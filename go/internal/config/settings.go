@@ -98,12 +98,15 @@ type OfflineSettings struct {
 // Token is a secret: it is never logged, never returned to QML, and only used in
 // Authorization headers to the provider's configured base URL.
 type DebridProviderSettings struct {
-	ID             string `json:"id"`
-	Kind           string `json:"kind"` // realdebrid, torbox, alldebrid, generic
-	Name           string `json:"name"`
-	BaseURL        string `json:"base_url,omitempty"`
-	Token          string `json:"token,omitempty"`
-	Enabled        bool   `json:"enabled"`
+	ID      string `json:"id"`
+	Kind    string `json:"kind"` // realdebrid, torbox, alldebrid, generic
+	Name    string `json:"name"`
+	BaseURL string `json:"base_url,omitempty"`
+	Token   string `json:"token,omitempty"`
+	Enabled bool   `json:"enabled"`
+	// SourceServe opts this account into the UI M26 owner-account Debrid
+	// source-peer role. It never leaves this process and is not sent to a peer.
+	SourceServe    bool   `json:"source_serve,omitempty"`
 	PriorityOrder  int    `json:"priority_order"`
 	AccountLabel   string `json:"account_label,omitempty"`
 	Plan           string `json:"plan,omitempty"`
@@ -134,6 +137,42 @@ type DebridSettings struct {
 	Providers []DebridProviderSettings `json:"providers"`
 	Cloud     DebridCloudSettings      `json:"cloud"`
 }
+
+// DebridSourcePeer is one manually configured Core M18 source peer. Requests are
+// hash-only; the peer ID is validated by the app layer and never used as a
+// search transport.
+type DebridSourcePeer struct {
+	ID            string `json:"id"`
+	Label         string `json:"label,omitempty"`
+	PeerID        string `json:"peer_id"`
+	Multiaddr     string `json:"multiaddr,omitempty"`
+	CreatedAtUnix int64  `json:"created_at_unix,omitempty"`
+}
+
+// DebridSourceSettings is the client-side consent and requester configuration for
+// the Core M18 Debrid source-peer role. The daemon role itself is TOML-only;
+// these fields never enable it.
+type DebridSourceSettings struct {
+	// OwnerClientEnabled is the explicit human consent to fulfil source fills for
+	// the local daemon. It is never inferred from the daemon role and defaults off.
+	OwnerClientEnabled bool `json:"owner_client_enabled"`
+	// OwnerMaxConcurrentFills bounds simultaneous provider-linked fills (1..4).
+	OwnerMaxConcurrentFills int `json:"owner_max_concurrent_fills"`
+	// RequesterPeers is the manual source-peer list used by the request flow.
+	RequesterPeers []DebridSourcePeer `json:"requester_peers"`
+	// RequestTimeoutMS overrides the source-request timeout; 0 = daemon default.
+	RequestTimeoutMS uint32 `json:"request_timeout_ms"`
+}
+
+// UI M26 Debrid source-peer limits, shared by the app layer, UI copy and tests.
+const (
+	DefaultDebridSourceConcurrency = 2
+	DebridSourceConcurrencyMin     = 1
+	DebridSourceConcurrencyMax     = 4
+	DebridSourceMaxPeers           = 20
+	DebridSourcePeerLabelMax       = 64
+	DebridSourceRequestTimeoutMax  = 45 * 60 * 1000
+)
 
 // Cloud cache limits, exposed so the UI and handlers agree on the same range.
 const (
@@ -224,7 +263,10 @@ type Settings struct {
 	Scrobble ScrobbleSettings `json:"scrobble"`
 	Debug    DebugSettings    `json:"debug"`
 	Debrid   DebridSettings   `json:"debrid"`
-	Trackers TrackerSettings  `json:"trackers"`
+	// DebridSource is the UI M26 owner-consent and manual source-peer config for
+	// the Core M18 Debrid source-peer role.
+	DebridSource DebridSourceSettings `json:"debrid_source"`
+	Trackers     TrackerSettings      `json:"trackers"`
 }
 
 // RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
@@ -245,6 +287,10 @@ func (s Settings) RedactedForLog() Settings {
 	s.Scrobble.LastFMSessionKey = redact(s.Scrobble.LastFMSessionKey)
 	for i := range s.Debrid.Providers {
 		s.Debrid.Providers[i].Token = redact(s.Debrid.Providers[i].Token)
+	}
+	for i := range s.DebridSource.RequesterPeers {
+		s.DebridSource.RequesterPeers[i].PeerID = redact(s.DebridSource.RequesterPeers[i].PeerID)
+		s.DebridSource.RequesterPeers[i].Multiaddr = redact(s.DebridSource.RequesterPeers[i].Multiaddr)
 	}
 	return s
 }
@@ -351,6 +397,12 @@ func DefaultSettings() Settings {
 				PerProviderCap:         1,
 				AutoDownloadAfterCache: false,
 			},
+		},
+		DebridSource: DebridSourceSettings{
+			OwnerClientEnabled:      false,
+			OwnerMaxConcurrentFills: DefaultDebridSourceConcurrency,
+			RequesterPeers:          []DebridSourcePeer{},
+			RequestTimeoutMS:        0,
 		},
 		Trackers: TrackerSettings{
 			UseManagedTrackers:   true,
@@ -477,7 +529,60 @@ func normalizeSettings(s Settings) Settings {
 			s.Debrid.Providers[i].PlanExpiresAt = 0
 		}
 	}
+
+	// UI M26: Debrid source-peer consent and manual peer list. Invalid peer IDs are
+	// dropped here rather than failing startup; the app layer performs strict
+	// libp2p/multiaddr validation when the user adds a peer.
+	if s.DebridSource.OwnerMaxConcurrentFills <= 0 {
+		s.DebridSource.OwnerMaxConcurrentFills = DefaultDebridSourceConcurrency
+	}
+	if s.DebridSource.OwnerMaxConcurrentFills < DebridSourceConcurrencyMin {
+		s.DebridSource.OwnerMaxConcurrentFills = DebridSourceConcurrencyMin
+	} else if s.DebridSource.OwnerMaxConcurrentFills > DebridSourceConcurrencyMax {
+		s.DebridSource.OwnerMaxConcurrentFills = DebridSourceConcurrencyMax
+	}
+	if s.DebridSource.RequestTimeoutMS > DebridSourceRequestTimeoutMax {
+		s.DebridSource.RequestTimeoutMS = DebridSourceRequestTimeoutMax
+	}
+	peers := make([]DebridSourcePeer, 0, len(s.DebridSource.RequesterPeers))
+	seenPeers := make(map[string]struct{}, len(s.DebridSource.RequesterPeers))
+	for i := range s.DebridSource.RequesterPeers {
+		p := s.DebridSource.RequesterPeers[i]
+		p.ID = strings.TrimSpace(p.ID)
+		p.Label = truncateRunes(strings.TrimSpace(p.Label), DebridSourcePeerLabelMax)
+		p.PeerID = strings.TrimSpace(p.PeerID)
+		p.Multiaddr = strings.TrimSpace(p.Multiaddr)
+		if p.CreatedAtUnix < 0 {
+			p.CreatedAtUnix = 0
+		}
+		// A peer is only useful with a plausible base58btc peer ID; strict
+		// decoding happens in the app layer.
+		if p.PeerID == "" || len(p.PeerID) > 128 || len(p.Multiaddr) > 512 {
+			continue
+		}
+		if _, dup := seenPeers[p.PeerID]; dup {
+			continue
+		}
+		seenPeers[p.PeerID] = struct{}{}
+		peers = append(peers, p)
+		if len(peers) >= DebridSourceMaxPeers {
+			break
+		}
+	}
+	s.DebridSource.RequesterPeers = peers
 	return s
+}
+
+// truncateRunes bounds a user-provided label without splitting a UTF-8 rune.
+func truncateRunes(raw string, max int) string {
+	if max <= 0 || raw == "" {
+		return raw
+	}
+	runes := []rune(raw)
+	if len(runes) <= max {
+		return raw
+	}
+	return string(runes[:max])
 }
 
 // SettingsStore manages thread-safe JSON persistence for application settings.

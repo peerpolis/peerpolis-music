@@ -34,6 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.14.0" date="2026-12-05">
+      <description>
+        <p>
+          Adds the Core M18 Debrid source peer to the client: explicit owner
+          consent with per-provider opt-in and quota/swarm consequences, a
+          consent-gated fill worker that mints the link locally and hands it to
+          the daemon over loopback, manual source-peer hash requests with a
+          truthful status lifecycle, and read-only budget/cache counters.
+        </p>
+        <p>
+          No provider key or minted link is ever displayed, logged, copied or
+          persisted, and no search query or credential crosses peers.
+        </p>
+      </description>
+    </release>
     <release version="0.13.0" date="2026-12-05">
       <description>
         <p>

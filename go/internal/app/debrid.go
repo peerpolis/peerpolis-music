@@ -248,6 +248,8 @@ func (r *Router) handleDebridProvidersSave(ctx context.Context, store *config.Se
 		saved.LastTestOK = existing.LastTestOK
 		saved.LastError = existing.LastError
 		saved.PriorityOrder = existing.PriorityOrder
+		// UI M26: editing a provider must not silently revoke its source-fill opt-in.
+		saved.SourceServe = existing.SourceServe
 		if saved.Name == "" {
 			saved.Name = existing.Name
 		}
@@ -584,6 +586,9 @@ func (r *Router) refreshDebridAfterSettingsChange(ctx context.Context, store *co
 	if r.debridCloud != nil {
 		r.debridCloud.SetRegistry(reg)
 		r.debridCloud.Kick()
+	}
+	if r.debridSource != nil {
+		r.debridSource.SetRegistry(reg)
 	}
 	if providerID != "" && tokenChanged {
 		if resolver != nil {

@@ -205,6 +205,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/ToastService.qml
         ui/qml/components/ToastHost.qml
         ui/qml/components/CapabilityNotice.qml
+        ui/qml/components/SourcePeerDialog.qml
         ui/qml/components/AboutSection.qml
         ui/qml/components/GlobalShareStateChip.qml
         ui/qml/components/StoragePathCard.qml

@@ -285,6 +285,7 @@ private:
             QStringLiteral("global_shares"),
             QStringLiteral("storage_config"),
             QStringLiteral("network_diagnostics"),
+            QStringLiteral("debrid_source"),
         };
     }
 

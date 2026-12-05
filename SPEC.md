@@ -217,11 +217,11 @@ The mirror is maintained automatically by `scripts/proto-gate.sh`, which re-sync
 6. **Right Context Drawer:**
    * `QueuePanel.qml`: Active queue with reorder/remove.
    * `LyricsPanel.qml`: Auto-scrolling LRCLIB synced lyrics; clicking any line seeks `QMediaPlayer`.
-   * `SourcesPanel.qml`: Stremio-style stream picker displaying all candidates across Tiers 1–4 with visibility badge, codec/bitrate, seeders, and live swarm telemetry.
+   * `SourcesPanel.qml`: Stremio-style stream picker displaying all candidates across Tiers 1–4 with visibility badge, codec/bitrate, seeders, and live swarm telemetry. It also hosts the Debrid source-peer request surface: a manual peer list is configured in Addons, and a Tier-4 candidate with a v1 info hash can be requested by hash from a chosen source peer. Rows show queued/fetching/verified/expired/failed/cancelled/rejected, offer "Play when verified" through the normal Tier-4 path, and "Stop waiting" is explicitly local-only because M18 has no requester cancellation RPC.
 7. **PeerPolis Social & Network Views:**
    * `GroupsView.qml`: Trust circles (Tier 0/1/N/Public), Create/Invite/Join, **Collective Storage Pool donation slider** (`UpdateGroupPoolCap`), `ShareMounts`, `allow_public_swarm_bridge` lock indicators, contract & reciprocity metrics.
    * `ChannelsView.qml`: Multi-author Push Channels, Subscribe & **Auto-Seed Supporter Mode** toggles, release timeline, Create Channel & Publish Release dialogs.
-8. **Addons & Settings (`AddonsView.qml` & `SettingsView.qml`):** Metadata provider toggles/API keys + cache stats; Stremio addon URLs, Torznab (Jackett/Prowlarr) indexers, local search plugins + live test button; daemon socket/TCP config, audio quality profile, fallback mode (`Auto` vs `Ask`), audio output device selector.
+8. **Addons & Settings (`AddonsView.qml` & `SettingsView.qml`):** Metadata provider toggles/API keys + cache stats; Stremio addon URLs, Torznab (Jackett/Prowlarr) indexers, local search plugins + live test button; daemon socket/TCP config, audio quality profile, fallback mode (`Auto` vs `Ask`), audio output device selector. Debrid source-peer configuration (owner consent, per-provider opt-in, manual source-peer list, budget/policy status and TOML guidance) lives with the Debrid providers in Addons; no credential, minted link or header is ever displayed or copied.
 9. **Music Taste (`MusicTasteView.qml`):** Local listening analytics computed entirely on this device — period selector, KPI cards, top genres/artists/albums/tracks, activity timeline, and peak listening hours (renamed in UI Milestone 23).
 
 ---
@@ -276,7 +276,8 @@ peerpolis-music/
 │       │   ├── subprocess_plugin.go  # qBittorrent-style local JSON search plugins
 │       │   └── resolver.go           # 4-tier orchestrator & ranking engine
 │       └── app/
-│           └── router.go             # Dispatches JSON commands from C-ABI & emits push events
+│           ├── router.go             # Dispatches JSON commands from C-ABI & emits push events
+│           └── debrid_source.go      # UI M26 source-peer consent, fill subscription, requests
 └── ui/
     ├── cpp/
     │   ├── main.cpp                  # QGuiApplication, Wayland desktopFileName, QML engine
@@ -296,7 +297,8 @@ peerpolis-music/
     │   │   ├── VisibilityBadge.qml
     │   │   ├── QueuePanel.qml
     │   │   ├── LyricsPanel.qml
-    │   │   └── SourcesPanel.qml
+    │   │   ├── SourcesPanel.qml
+    │   │   └── SourcePeerDialog.qml
     │   └── views/
     │       ├── HomeView.qml
     │       ├── SearchView.qml
@@ -592,9 +594,17 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Verification:** Offscreen QML tests for populated/empty/offline states; no secret leakage; zero QML errors.
 * **Capability fallback:** `network_diagnostics` is probed at connect time; when the daemon does not echo pagination limits the client falls back to the daemon version, and an older daemon renders the upgrade message instead of empty tables.
 
-### UI Milestone 26: Debrid Gateway Client Experience
-* **Goal:** Expose the gateway role and gateway-usage UX defined by Core M18.
-* **Dependency:** Blocked on Core M18 design approval and its implementation milestone; scope is provisional until then.
-* **Packages:** `ui/qml/views/SettingsView.qml`, `SourcesPanel.qml`, `AlbumSourcesDialog.qml`, `go/internal/app/`, `go/internal/daemon/`.
-* **Deliverables:** opt-in settings (act as gateway / use gateway peers), gateway discovery/status, quota/limits and privacy copy, search-routing indicator, cache-request flow, and clear consent before credentials or bandwidth are committed.
-* **Verification:** QML tests with mocked gateway status; no credentials or signed URLs in UI or logs.
+### UI Milestone 26: Debrid Source Peer — Owner Contribution & Hash Requests
+* **Goal:** Integrate Core M18's owner-account Debrid source peer into the client. The owner's client can opt in to materialise requested hashes with the owner's own provider account and hand the minted link to the local peerpolisd; users can ask a manually configured source peer for one known Tier-4 file by hash. The account key and the minted link never leave the client process except as the loopback `OpenDebridPublicStream` request the handoff already uses; the data plane is the ordinary public BitTorrent swarm.
+* **Dependency:** Core M18 or newer (`peerpolis` >= 0.18.0; M18 landed at `e7be9c3`) and its five RPCs (`WatchDebridSourceFills`, `ReportDebridSourceFill`, `RequestDebridSource`, `GetDebridSourceStatus`, `GetDebridSourceInfo`) synced by the pre-commit mirror gate (the mirror tracks the sibling core, recorded in `proto/peerpolis/v1/.synced-from`). Owner contribution additionally requires a **local** peerpolisd; the requester flow works with any reachable M18+ daemon.
+* **Packages:** `go/internal/daemon/` (`debrid_source.go`, `capabilities.go`, `compat.go`), `go/internal/app/` (`debrid_source.go`, `router.go`), `go/internal/resolvers/` (`debrid_source_fill.go`), `go/internal/config/settings.go`, `ui/qml/views/` (`AddonsView.qml`, `DiagnosticsView.qml`), `ui/qml/components/` (`SourcesPanel.qml`, `MenuActions.qml`, `SourcePeerDialog.qml`, `HintRegistry.qml`), `ui/cpp/core_bridge.cpp` (event-summary exclusion), tests.
+* **Deliverables:**
+  * **Capability gate:** `debrid_source` is probed with one unary `GetDebridSourceInfo` call; `codes.Unimplemented` means unsupported, a pre-M18 daemon renders a disabled card with the `>= 0.18.0` upgrade hint and no source sections. The daemon-role-off state (`enabled=false` on an M18 daemon) is distinct from unsupported and shows the TOML guidance.
+  * **Owner contribution (actionable only after explicit consent):** a client master consent toggle plus a per-provider "serve source fills" opt-in, with verbatim consequence copy (the owner's provider account spends quota, the owner's IP and the requested hash appear in the public swarm, the client must stay running). `WatchDebridSourceFills` is hosted only while consent, a local daemon and `[source].enabled` all hold; each fill is validated, deduped, single-flighted, resolved through `InspectExternalTorrent`, minted with the existing `DebridProvider.ResolveLink`, and handed to `OpenDebridPublicStream`; failures call `ReportDebridSourceFill` with a category-only reason; revocation cancels the subscription, declines pending fills and closes started transfers with `CloseTransfer`.
+  * **Owner read-only status:** `GetDebridSourceInfo` counters (active/queued fills, bytes and fills today against the daily budget, cache bytes against the cache cap, policy) with a warning at 80% of a daily budget. When the role is off, the card shows `GetStorageConfig.config_path` and the exact `[source]` TOML block; the client never writes daemon configuration.
+  * **Requester flow:** a manual source-peer list (peer ID plus optional multiaddr, validated, no `UserID` input), an "Ask a Source Peer…" action on Tier-4 candidates that have a v1 info hash and file index, a polled request-status surface with the truthful lifecycle mapping (`queued`/`fetching`/`verified`/`expired`/`failed`/`cancelled`/`rejected`; `SEEDING` is never displayed because Core M18 does not emit it), and "Play when verified" through the existing Tier-4 path, enriching the magnet with the source peer's public `swarm_hints` as `x.pe`. "Stop waiting" is local only and says so: M18 has no requester cancellation RPC.
+  * **Events:** `debrid.source.fill` and `debrid.source.updated` are delivered off the Qt thread through the existing C-ABI event hook with documented JSON keys; requester identifiers are excluded from logs, exported debug snapshots and the generic event-summary badge.
+  * **Privacy and retention:** owner activity is memory-only and bounded (requester peer IDs dropped on completion; requester UserIDs kept at most one hour or ten completed entries for allowlist management); no request or fill history is persisted; the provider token, minted link and headers never appear in a DTO, QML property, log, clipboard payload or debug export.
+* **Refusals (explicit):** no gateway role; no remote search or search routing; no credential, signed-link, tracker or group-identifier transfer; no client-side relay of provider bytes; no automatic enable of the owner role; no UI that displays a provider link, token, header or account quota; no invented RPCs. The API-gap outcome is recorded below and the missing contract items are escalated to the core repository instead of faked in the client.
+* **API-gap outcome (as implemented):** `[source]` configuration is read-only/instructive (TOML + config path), because M18 exposes no config RPC; requester cancellation, request enumeration and source-peer discovery are not implemented, because M18 exposes no such RPCs; owner fills require public-swarm metadata because the fill event carries no file path, and v2-only hashes are declined because every bundled provider adapter requires a v1 hash. Two core follow-ups are recommended and not implemented client-side: resolve the fill file path daemon-side (or accept hash-verified metainfo in `InspectExternalTorrent`), and add `CancelDebridSource`/`ListDebridSourceRequests`.
+* **Verification:** hermetic Go tests (mock gRPC daemon + fake `DebridProvider`) cover capability states, fill validation/dedupe/concurrency, `OpenDebridPublicStream` field correctness, decline categories, revocation via `CloseTransfer`, requester peer validation, polling that never downgrades a verified request, redaction and settings normalization (`CGO_ENABLED=0`, `-race`, `vet`); offscreen QML tests cover owner-card and consent states, peer-list validation, request dialog and lifecycle rows, unsupported/empty/offline states, hint inventory, and the absence of tokens, links and requester identifiers; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.

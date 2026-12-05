@@ -106,6 +106,7 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureGlobalShares:       true,
 			FeatureStorageConfig:      true,
 			FeatureNetworkDiagnostics: true,
+			FeatureDebridSource:       true,
 		},
 	}
 	missingTwo := Capabilities{
@@ -117,6 +118,7 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureGlobalShares:       false,
 			FeatureStorageConfig:      false,
 			FeatureNetworkDiagnostics: true,
+			FeatureDebridSource:       true,
 		},
 	}
 

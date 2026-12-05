@@ -1,0 +1,475 @@
+// UI Milestone 26 offscreen tests: Debrid source-peer owner consent/activity and
+// requester request surfaces. All state is fed through the stub bridge; no daemon,
+// no provider and no network is involved.
+#include "stub_core_bridge.h"
+
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSignalSpy>
+#include <QtTest/QtTest>
+
+#include <memory>
+
+namespace {
+
+void collectItems(QQuickItem* root, QList<QQuickItem*>& out)
+{
+    if (root == nullptr) {
+        return;
+    }
+    out.append(root);
+    for (QQuickItem* child : root->childItems()) {
+        collectItems(child, out);
+    }
+}
+
+QList<QQuickItem*> allItems(QQuickItem* root)
+{
+    QList<QQuickItem*> out;
+    collectItems(root, out);
+    return out;
+}
+
+QList<QQuickItem*> findItems(QQuickItem* root, const QString& objectName)
+{
+    QList<QQuickItem*> out;
+    for (QQuickItem* item : allItems(root)) {
+        if (item->objectName() == objectName) {
+            out.append(item);
+        }
+    }
+    return out;
+}
+
+QQuickItem* firstItem(QQuickItem* root, const QString& objectName)
+{
+    const auto items = findItems(root, objectName);
+    return items.isEmpty() ? nullptr : items.first();
+}
+
+bool clickItem(QQuickItem* item)
+{
+    return item != nullptr && QMetaObject::invokeMethod(item, "clicked");
+}
+
+void verifyNoWarnings(const QList<QQmlError>& warnings)
+{
+    QStringList strings;
+    for (const QQmlError& error : warnings) {
+        strings.append(error.toString());
+    }
+    QVERIFY2(warnings.isEmpty(), qPrintable(strings.join(QStringLiteral("\n"))));
+}
+
+QStringList labelTexts(QQuickItem* root)
+{
+    QStringList out;
+    for (QQuickItem* item : allItems(root)) {
+        const QVariant text = item->property("text");
+        if (text.isValid() && !text.toString().isEmpty()) {
+            out.append(text.toString());
+        }
+    }
+    return out;
+}
+
+class Harness {
+public:
+    Harness()
+    {
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine,
+                         [this](const QList<QQmlError>& errors) { warnings.append(errors); });
+    }
+
+    void expose(QObject* bridge) { engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), bridge); }
+    void exposeAudio(QObject* controller) { engine.rootContext()->setContextProperty(QStringLiteral("audioController"), controller); }
+
+    std::unique_ptr<QQmlComponent> comp(const QString& name)
+    {
+        auto component = std::make_unique<QQmlComponent>(&engine);
+        component->loadFromModule(QStringLiteral("PeerPolis.Music"), name);
+        return component;
+    }
+
+    QObject* singleton(const QString& typeName)
+    {
+        return engine.singletonInstance<QObject*>(QStringLiteral("PeerPolis.Music"), typeName);
+    }
+
+    QQmlApplicationEngine engine;
+    QList<QQmlError> warnings;
+};
+
+class Host {
+public:
+    explicit Host(int width = 1100, int height = 800)
+    {
+        window.resize(width, height);
+        window.show();
+    }
+
+    bool ready() { return QTest::qWaitForWindowExposed(&window); }
+
+    void attach(QQuickItem* item)
+    {
+        item->setParentItem(window.contentItem());
+        item->setSize(QSizeF(window.width(), window.height()));
+    }
+
+    QQuickWindow window;
+};
+
+QQuickItem* createView(Harness& harness, Host& host, const QString& typeName, bool& ok)
+{
+    auto component = harness.comp(typeName);
+    ok = component->status() == QQmlComponent::Ready;
+    if (!ok) {
+        qWarning() << component->errorString();
+        return nullptr;
+    }
+    auto* item = qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext()));
+    if (item == nullptr) {
+        ok = false;
+        return nullptr;
+    }
+    item->setSize(QSizeF(1000, 760));
+    host.attach(item);
+    QTest::qWait(30);
+    return item;
+}
+
+QVariantMap sourceStatus(bool roleEnabled, bool consent, bool local = true)
+{
+    QVariantMap status;
+    status.insert(QStringLiteral("probed"), true);
+    status.insert(QStringLiteral("supported"), true);
+    status.insert(QStringLiteral("daemon_connected"), true);
+    status.insert(QStringLiteral("local_daemon"), local);
+    status.insert(QStringLiteral("role_enabled"), roleEnabled);
+    status.insert(QStringLiteral("policy"), QStringLiteral("allowlist"));
+    status.insert(QStringLiteral("config_path"), QStringLiteral("/etc/peerpolis/config.toml"));
+    status.insert(QStringLiteral("owner_client_enabled"), consent);
+    status.insert(QStringLiteral("owner_max_concurrent_fills"), 2);
+    status.insert(QStringLiteral("active_fills"), 0);
+    status.insert(QStringLiteral("queued_requests"), 0);
+    status.insert(QStringLiteral("bytes_fetched_today"), 0);
+    status.insert(QStringLiteral("budget_bytes_today"), 100);
+    status.insert(QStringLiteral("fills_today"), 0);
+    status.insert(QStringLiteral("max_fills_today"), 10);
+    status.insert(QStringLiteral("cache_bytes"), 0);
+    status.insert(QStringLiteral("cache_max_bytes"), 100);
+    status.insert(QStringLiteral("budget_warning"), false);
+    QVariantList providers;
+    QVariantMap provider;
+    provider.insert(QStringLiteral("id"), QStringLiteral("rd_main"));
+    provider.insert(QStringLiteral("kind"), QStringLiteral("realdebrid"));
+    provider.insert(QStringLiteral("name"), QStringLiteral("Real-Debrid"));
+    provider.insert(QStringLiteral("enabled"), true);
+    provider.insert(QStringLiteral("token_set"), true);
+    provider.insert(QStringLiteral("source_serve"), false);
+    providers.append(provider);
+    status.insert(QStringLiteral("providers"), providers);
+    status.insert(QStringLiteral("peers"), QVariantList {});
+    status.insert(QStringLiteral("activity"), QVariantList {});
+    status.insert(QStringLiteral("requests"), QVariantList {});
+    return status;
+}
+
+QVariantMap verifiedRequest()
+{
+    QVariantMap candidate;
+    candidate.insert(QStringLiteral("info_hash"), QString(40, QLatin1Char('a')));
+    candidate.insert(QStringLiteral("file_index"), 2);
+    candidate.insert(QStringLiteral("size_bytes"), 2222);
+    candidate.insert(QStringLiteral("tier"), 4);
+    candidate.insert(QStringLiteral("magnet_uri"), QStringLiteral("magnet:?xt=urn:btih:%1&x.pe=203.0.113.9%3A51413").arg(QString(40, QLatin1Char('a'))));
+    QVariantMap request;
+    request.insert(QStringLiteral("request_id"), QStringLiteral("sr-1"));
+    request.insert(QStringLiteral("peer_id"), QStringLiteral("12D3KooWpeer"));
+    request.insert(QStringLiteral("info_hash"), QString(40, QLatin1Char('a')));
+    request.insert(QStringLiteral("file_index"), 2);
+    request.insert(QStringLiteral("state"), QStringLiteral("VERIFIED"));
+    request.insert(QStringLiteral("play_candidate"), candidate);
+    request.insert(QStringLiteral("track"), QVariantMap { { QStringLiteral("title"), QStringLiteral("Song") } });
+    return request;
+}
+
+} // namespace
+
+class TestM26Ui : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle(QStringLiteral("Basic")); }
+
+    void ownerCardRoleStates()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        view->setProperty("sourceStatus", sourceStatus(false, false));
+        QTest::qWait(30);
+        QQuickItem* roleOff = firstItem(view, QStringLiteral("debridSourceRoleOffNotice"));
+        QVERIFY(roleOff != nullptr);
+        QVERIFY(roleOff->isVisible());
+        QQuickItem* consentSwitch = firstItem(view, QStringLiteral("debridSourceConsentSwitch"));
+        QVERIFY(consentSwitch != nullptr);
+        QVERIFY(!consentSwitch->property("enabled").toBool());
+
+        view->setProperty("sourceStatus", sourceStatus(true, false));
+        QTest::qWait(30);
+        QVERIFY(!firstItem(view, QStringLiteral("debridSourceRoleOffNotice"))->isVisible());
+        QVERIFY(consentSwitch->property("enabled").toBool());
+        QVERIFY(!consentSwitch->property("checked").toBool());
+
+        view->setProperty("sourceStatus", sourceStatus(true, true));
+        QTest::qWait(30);
+        QVERIFY(consentSwitch->property("checked").toBool());
+
+        view->setProperty("sourceStatus", sourceStatus(true, false, false));
+        QTest::qWait(30);
+        QVERIFY(firstItem(view, QStringLiteral("debridSourceRemoteNotice"))->isVisible());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void ownerConsequenceCopy()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY(ok && view != nullptr);
+        view->setProperty("sourceStatus", sourceStatus(true, false));
+        QTest::qWait(30);
+        const auto texts = labelTexts(view);
+        bool quota = false;
+        bool swarm = false;
+        bool running = false;
+        for (const QString& text : texts) {
+            if (text.contains(QStringLiteral("spends real quota"))) quota = true;
+            if (text.contains(QStringLiteral("public BitTorrent swarm"))) swarm = true;
+            if (text.contains(QStringLiteral("must stay running"))) running = true;
+        }
+        QVERIFY2(quota, "consent copy must mention provider quota");
+        QVERIFY2(swarm, "consent copy must mention public swarm exposure");
+        QVERIFY2(running, "consent copy must mention the client staying running");
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void sourcePeerListRemove()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY(ok && view != nullptr);
+        view->setProperty("sourcePeers", QVariantList {
+            QVariantMap {
+                { QStringLiteral("id"), QStringLiteral("sp_1") },
+                { QStringLiteral("label"), QStringLiteral("Living room") },
+                { QStringLiteral("peer_id"), QStringLiteral("12D3KooWpeer") },
+            },
+        });
+        QTest::qWait(30);
+        QQuickItem* remove = firstItem(view, QStringLiteral("sourcePeerRemove_sp_1"));
+        QVERIFY(remove != nullptr);
+        QVERIFY(clickItem(remove));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.peers.remove"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(call->params.value(QStringLiteral("id")).toString(), QStringLiteral("sp_1"));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void requestRowsAndPlayGating()
+    {
+        StubCoreBridge bridge;
+        StubAudioController audio;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        harness.exposeAudio(&audio);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+
+        view->setProperty("sourceRequests", QVariantList { verifiedRequest() });
+        QTest::qWait(30);
+        QQuickItem* play = firstItem(view, QStringLiteral("sourceRequestPlay_0"));
+        QVERIFY(play != nullptr);
+        QVERIFY(play->isVisible());
+        QQuickItem* stop = firstItem(view, QStringLiteral("sourceRequestStopWaiting_0"));
+        QVERIFY(stop == nullptr || !stop->isVisible());
+
+        QVERIFY(clickItem(play));
+        QTest::qWait(20);
+        QCOMPARE(audio.selectCandidateCalls, 1);
+        QCOMPARE(audio.selectedCandidate.value(QStringLiteral("info_hash")).toString(), QString(40, QLatin1Char('a')));
+
+        QVariantMap failed = verifiedRequest();
+        failed.insert(QStringLiteral("state"), QStringLiteral("FAILED"));
+        failed.insert(QStringLiteral("error_copy"), QStringLiteral("The source peer's provider does not have this file."));
+        failed.remove(QStringLiteral("play_candidate"));
+        view->setProperty("sourceRequests", QVariantList { failed });
+        QTest::qWait(30);
+        QVERIFY(!firstItem(view, QStringLiteral("sourceRequestPlay_0"))->isVisible());
+
+        QVariantMap queued = verifiedRequest();
+        queued.insert(QStringLiteral("state"), QStringLiteral("QUEUED"));
+        queued.remove(QStringLiteral("play_candidate"));
+        view->setProperty("sourceRequests", QVariantList { queued });
+        QTest::qWait(30);
+        QQuickItem* stopWaiting = firstItem(view, QStringLiteral("sourceRequestStopWaiting_0"));
+        QVERIFY(stopWaiting != nullptr && stopWaiting->isVisible());
+        QVERIFY(clickItem(stopWaiting));
+        QTest::qWait(20);
+        QVERIFY(bridge.lastCallFor(QStringLiteral("debrid.source.request.dismiss")) != nullptr);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void askDialogSubmitsHashOnlyRequest()
+    {
+        StubCoreBridge bridge;
+        StubAudioController audio;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        harness.exposeAudio(&audio);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+
+        QVariantMap candidate;
+        candidate.insert(QStringLiteral("candidate_id"), QStringLiteral("cand-1"));
+        candidate.insert(QStringLiteral("info_hash"), QString(40, QLatin1Char('b')));
+        candidate.insert(QStringLiteral("file_index"), 3);
+        candidate.insert(QStringLiteral("size_bytes"), 4096);
+        const bool invoked = QMetaObject::invokeMethod(view, "askSourcePeer", Q_ARG(QVariant, QVariant(candidate)));
+        QVERIFY(invoked);
+        QTest::qWait(30);
+
+        QObject* dialog = view->findChild<QObject*>(QStringLiteral("sourcePeerDialog"));
+        QVERIFY(dialog != nullptr);
+        QVERIFY(dialog->property("opened").toBool());
+        dialog->setProperty("oneShotPeerId", QStringLiteral("12D3KooWpeer"));
+        const bool submitted = QMetaObject::invokeMethod(dialog, "submit");
+        QVERIFY(submitted);
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.request"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(call->params.value(QStringLiteral("peer_id")).toString(), QStringLiteral("12D3KooWpeer"));
+        QCOMPARE(call->params.value(QStringLiteral("info_hash")).toString(), QString(40, QLatin1Char('b')));
+        QCOMPARE(call->params.value(QStringLiteral("file_index")).toInt(), 3);
+        QCOMPARE(call->params.value(QStringLiteral("expected_size")).toInt(), 4096);
+        QVERIFY(!dialog->property("opened").toBool());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void eventTriggersRequesterRefresh()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("SourcesPanel"), ok);
+        QVERIFY(ok && view != nullptr);
+        const QString pending = bridge.lastRequestIdFor(QStringLiteral("debrid.source.requests.list"));
+        QVERIFY(!pending.isEmpty());
+        bridge.reply(pending, QStringLiteral("debrid.source.requests.list"), QVariantMap {
+            { QStringLiteral("requests"), QVariantList {} },
+        });
+        QTest::qWait(20);
+        const int before = bridge.requestCount(QStringLiteral("debrid.source.requests.list"));
+        bridge.emitCoreEvent(QStringLiteral("debrid.source.updated"), QStringLiteral("{\"kind\":\"requester_status\"}"));
+        QTest::qWait(30);
+        QVERIFY(bridge.requestCount(QStringLiteral("debrid.source.requests.list")) > before);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void hintRegistryHasM26Entries()
+    {
+        Harness harness;
+        QObject* registry = harness.singleton(QStringLiteral("HintRegistry"));
+        QVERIFY(registry != nullptr);
+        QVariant keys;
+        QMetaObject::invokeMethod(registry, "keys", Q_RETURN_ARG(QVariant, keys));
+        const QStringList keyList = keys.toStringList();
+        for (const QString& expected : {
+                 QStringLiteral("debridSourceConsentSwitch"),
+                 QStringLiteral("debridSourceServeToggle_"),
+                 QStringLiteral("sourcePeerAddButton"),
+                 QStringLiteral("sourceRequestPlay_"),
+                 QStringLiteral("sourceRequestStopWaiting_"),
+                 QStringLiteral("debridSourceCopyUserId_"),
+             }) {
+            QVERIFY2(keyList.contains(expected), qPrintable(QStringLiteral("missing %1").arg(expected)));
+        }
+    }
+
+    void renderedTextHasNoSecret()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY(ok && view != nullptr);
+        view->setProperty("sourceStatus", sourceStatus(true, true));
+        view->setProperty("sourcePeers", QVariantList {
+            QVariantMap {
+                { QStringLiteral("id"), QStringLiteral("sp_1") },
+                { QStringLiteral("label"), QStringLiteral("Box") },
+                { QStringLiteral("peer_id"), QStringLiteral("12D3KooWpeer") },
+            },
+        });
+        QTest::qWait(30);
+        QQuickItem* sourceCard = firstItem(view, QStringLiteral("debridSourceCard"));
+        QQuickItem* peersCard = firstItem(view, QStringLiteral("sourcePeersCard"));
+        QVERIFY(sourceCard != nullptr && peersCard != nullptr);
+        QStringList texts = labelTexts(sourceCard);
+        texts.append(labelTexts(peersCard));
+        for (const QString& text : texts) {
+            const QString lower = text.toLower();
+            QVERIFY2(!lower.contains(QStringLiteral("https://")), qPrintable(text));
+            QVERIFY2(!lower.contains(QStringLiteral("http://")), qPrintable(text));
+            QVERIFY2(!lower.contains(QStringLiteral("authorization")), qPrintable(text));
+            QVERIFY2(!lower.contains(QStringLiteral("bearer ")), qPrintable(text));
+        }
+        verifyNoWarnings(harness.warnings);
+    }
+};
+
+QTEST_MAIN(TestM26Ui)
+#include "test_m26_ui.moc"

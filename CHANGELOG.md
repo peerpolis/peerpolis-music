@@ -10,6 +10,70 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.14.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 26 — Debrid Source Peer — Owner Contribution & Hash Requests
+([SPEC.md §8 UI M26](SPEC.md#ui-milestone-26-debrid-source-peer--owner-contribution--hash-requests)).
+
+### Added
+
+- A `debrid_source` capability probe (`GetDebridSourceInfo`), a `>= 0.18.0`
+  version explanation, and distinct unsupported / daemon-role-off /
+  role-enabled states; older daemons render a disabled card instead of empty
+  source surfaces.
+- An owner Debrid source-peer card in Addons: explicit client consent with
+  verbatim consequence copy, per-provider `source_serve` opt-in, bounded
+  concurrency, `GetDebridSourceInfo` budget/fill/cache counters with an 80%
+  warning, the TOML block plus `GetStorageConfig.config_path` guidance when the
+  role is off, and a memory-only activity list with requester UserID copy for
+  allowlist management.
+- A consent-gated, single-flight owner fill worker that validates and dedupes
+  `DebridSourceFillEvent`s, resolves the torrent file through
+  `InspectExternalTorrent`, mints the link with the existing provider registry,
+  hands it to `OpenDebridPublicStream`, and reports failures with the closed
+  category vocabulary; revocation declines pending fills and closes started
+  transfers with `CloseTransfer`.
+- A requester flow: manual source-peer list with libp2p/multiaddr validation
+  (public unicast only), "Ask a Source Peer…" on v1 Tier-4 candidates, polled
+  request status with truthful queued/fetching/verified/expired/failed/
+  cancelled/rejected rows, "Play when verified" through the existing Tier-4
+  path with `swarm_hints` as magnet `x.pe`, and a local-only "Stop waiting".
+- `debrid.source.fill` / `debrid.source.updated` C-ABI events plus
+  `debrid.source.*` commands (status, consent, per-provider serve, peers
+  list/save/remove, request, requests list, dismiss, activity clear).
+- Offscreen QML coverage (`test_m26_ui`) and hermetic Go coverage for the
+  capability probe, fill validation/dedupe/handoff, decline categories,
+  revocation, requester validation, no-downgrade polling, retention and
+  redaction.
+
+### Changed
+
+- `scripts/proto-gate.sh` and `scripts/sync-proto.sh` now sanitize
+  `GIT_DIR`/`GIT_INDEX_FILE`/`GIT_WORK_TREE` before any `git -C ../peerpolis`
+  call, so a pre-commit mirror sync records the core commit instead of the
+  client's own HEAD in `.synced-from`.
+- `debrid_source` is appended to the capability list in Go and the thin C++
+  bridge; `debrid.source.fill`/`debrid.source.updated` are excluded from the
+  generic last-event summary so requester identifiers are never echoed there.
+- `SPEC.md` §8 UI M26 now documents the owner-account model instead of the
+  rejected gateway/search design, including the API-gap outcome.
+- `debrid.providers.list` project the new non-secret `source_serve`
+  flag while tokens remain write-only.
+
+### Fixed
+
+- The requester status surface never downgrades a `VERIFIED` request to
+  `FAILED`/`TIMEOUT` on a later poll error (Core M18 does not heartbeat after
+  verification), and never renders the unemitted `SEEDING` state.
+
+### Verification
+
+- `make verify` (zero-CGo build/tests, `-race`, `vet`, `make core-lib`, Qt
+  build, 26/26 offscreen `ctest`, packaging validation) passes; `make
+  proto-check`, `make version-check`, `make release-check` and
+  `make workflow-test` pass.
 ## [0.13.0] - 2026-12-05
 
 ### Milestone

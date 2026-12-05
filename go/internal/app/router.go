@@ -431,6 +431,7 @@ type Router struct {
 	addonHTTPClient    *http.Client
 	embeddedCtrl       *embedded.Controller
 	daemonClient       *daemon.Client
+	debridSource       *debridSourceManager
 	partyMgr           *daemon.PartySessionManager
 	resolver           *resolvers.StreamResolver
 	aggregator         *metadata.MetadataAggregator
@@ -628,6 +629,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			// managed-tracker injection before the UI sees the new status.
 			if eventType == "daemon.status" {
 				r.syncTrackerInjectionFromDaemonEvent()
+				if r.debridSource != nil {
+					r.debridSource.Notify()
+				}
 			}
 			_ = r.Emit(eventType, payload)
 		},
@@ -660,6 +664,12 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	debridSvc := streamResolver.DebridService()
 	debridSvc.SetCache(debridAvailability)
 	debridSvc.SetLogger(r.logger)
+	sourceMgr := newDebridSourceManager(daemonClient, settingsStore, r.logger, func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	})
+	if reg != nil {
+		sourceMgr.SetRegistry(reg)
+	}
 	prefetchMgr := resolvers.NewPrefetchManager(streamResolver, func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
 	})
@@ -926,6 +936,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.addonHTTPClient = addonHTTPClient
 	r.embeddedCtrl = embeddedCtrl
 	r.daemonClient = daemonClient
+	r.debridSource = sourceMgr
 	r.partyMgr = partyMgr
 	r.resolver = streamResolver
 	r.aggregator = aggregator
@@ -943,6 +954,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		transferWatcher.Start(rootCtx)
 	}
 	cloudMgr.Start(rootCtx)
+	sourceMgr.Start(rootCtx)
 
 	res := StartResult{
 		App:               AppName,
@@ -977,6 +989,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 // Stop cancels all active Go contexts, closes/checkpoints SQLite, and disables event delivery.
 func (r *Router) Stop() {
+	if r.debridSource != nil {
+		r.debridSource.Close()
+	}
 	if r.debridCloud != nil {
 		r.debridCloud.Stop()
 	}
@@ -1041,6 +1056,7 @@ func (r *Router) Stop() {
 	r.addonHTTPClient = nil
 	r.embeddedCtrl = nil
 	r.daemonClient = nil
+	r.debridSource = nil
 	r.partyMgr = nil
 	r.resolver = nil
 	r.aggregator = nil
@@ -1355,6 +1371,26 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDebridStats(reqJSON)
 		case "debrid.cache.clear":
 			return r.handleDebridCacheClear(callCtx, reqJSON)
+		case "debrid.source.status":
+			return r.handleDebridSourceStatus(callCtx)
+		case "debrid.source.consent.set":
+			return r.handleDebridSourceConsentSet(callCtx, r.settingsStore, reqJSON)
+		case "debrid.source.serve.set":
+			return r.handleDebridSourceServeSet(callCtx, r.settingsStore, reqJSON)
+		case "debrid.source.peers.list":
+			return r.handleDebridSourcePeersList()
+		case "debrid.source.peers.save":
+			return r.handleDebridSourcePeerSave(callCtx, r.settingsStore, reqJSON)
+		case "debrid.source.peers.remove":
+			return r.handleDebridSourcePeerRemove(callCtx, r.settingsStore, reqJSON)
+		case "debrid.source.request":
+			return r.handleDebridSourceRequest(callCtx, r.settingsStore, reqJSON)
+		case "debrid.source.requests.list":
+			return r.handleDebridSourceRequestsList()
+		case "debrid.source.request.dismiss":
+			return r.handleDebridSourceRequestDismiss(reqJSON)
+		case "debrid.source.activity.clear":
+			return r.handleDebridSourceActivityClear()
 		case "transfers.close":
 			return r.handleTransfersClose(callCtx, r.daemonClient, reqJSON)
 		case "transfers.summary":

@@ -1,0 +1,148 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// Core M18 Debrid source-peer transport wrappers. The client owns consent,
+// validation, link minting and status polling; this file is intentionally a
+// thin typed facade over the five local RPCs and performs no business logic.
+//
+// The daemon never sees a provider key, URL or account datum: the owner-side
+// fill worker mints the link in this process and hands it to the loopback
+// OpenDebridPublicStream RPC (daemon/debrid.go).
+
+func unsupportedDebridSourceError(c *Client) error {
+	st := c.Status()
+	return &FeatureUnsupportedError{
+		Feature:       FeatureDebridSource,
+		DaemonVersion: st.Version,
+		DaemonAddr:    st.GRPCAddr,
+	}
+}
+
+// WatchDebridSourceFills opens the owner-side fill event stream.
+func (c *Client) WatchDebridSourceFills(ctx context.Context, req *pbv1.WatchDebridSourceFillsRequest) (grpc.ServerStreamingClient[pbv1.DebridSourceFillEvent], error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.WatchDebridSourceFillsRequest{}
+	}
+	stream, err := svc.WatchDebridSourceFills(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	return stream, nil
+}
+
+// ReportDebridSourceFill reports an owner-side decline/failure with a category.
+// Success is never reported through this RPC; the daemon infers it from the
+// observed OpenDebridPublicStream transfer linked by (info_hash, file_index).
+func (c *Client) ReportDebridSourceFill(ctx context.Context, req *pbv1.ReportDebridSourceFillRequest) (*pbv1.ReportDebridSourceFillResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.ReportDebridSourceFillRequest{}
+	}
+	if strings.TrimSpace(req.GetRequestId()) == "" {
+		return nil, errors.New("debrid source fill: request_id is required")
+	}
+	resp, err := svc.ReportDebridSourceFill(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return &pbv1.ReportDebridSourceFillResponse{}, nil
+	}
+	return resp, nil
+}
+
+// RequestDebridSource asks a known source peer to materialise one file.
+func (c *Client) RequestDebridSource(ctx context.Context, req *pbv1.RequestDebridSourceRequest) (*pbv1.RequestDebridSourceResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.RequestDebridSourceRequest{}
+	}
+	resp, err := svc.RequestDebridSource(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil || strings.TrimSpace(resp.GetRequestId()) == "" {
+		return nil, errors.New("peerpolisd returned an empty debrid source request id")
+	}
+	return resp, nil
+}
+
+// GetDebridSourceStatus returns the latest requester-side state for a request.
+func (c *Client) GetDebridSourceStatus(ctx context.Context, req *pbv1.GetDebridSourceStatusRequest) (*pbv1.GetDebridSourceStatusResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.GetDebridSourceStatusRequest{}
+	}
+	if strings.TrimSpace(req.GetRequestId()) == "" {
+		return nil, errors.New("debrid source status: request_id is required")
+	}
+	resp, err := svc.GetDebridSourceStatus(ctx, req)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty debrid source status")
+	}
+	return resp, nil
+}
+
+// GetDebridSourceInfo returns owner-role counters and policy. It succeeds on a
+// Core M18 daemon even when the role is disabled (enabled=false).
+func (c *Client) GetDebridSourceInfo(ctx context.Context) (*pbv1.GetDebridSourceInfoResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.GetDebridSourceInfo(ctx, &pbv1.GetDebridSourceInfoRequest{})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, unsupportedDebridSourceError(c)
+		}
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("peerpolisd returned an empty debrid source info")
+	}
+	return resp, nil
+}
+
+// SupportsDebridSource reports whether the connected daemon exposes the M18
+// Debrid source-peer RPCs (probe-cached; no I/O).
+func (c *Client) SupportsDebridSource() bool {
+	return c.SupportsFeature(context.Background(), FeatureDebridSource)
+}

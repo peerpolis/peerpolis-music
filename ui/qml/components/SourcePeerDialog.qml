@@ -1,0 +1,240 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import PeerPolis.Music
+
+// UI Milestone 26: ask a manually configured source peer for one known Tier-4
+// file. The dialog only collects a peer ID + optional public multiaddr and the
+// candidate identity; all validation, consent rules and RPCs stay in Go.
+Popup {
+    id: root
+    objectName: "sourcePeerDialog"
+
+    property var candidate: null
+    property var track: null
+    property var peers: []
+
+    property string oneShotPeerId: ""
+    property string oneShotMultiaddr: ""
+    property int selectedPeerIndex: 0
+    property string statusMessage: ""
+
+    readonly property var peerList: peers ? peers : []
+    readonly property bool hasTarget: !!(candidate && candidate.info_hash)
+
+    signal askRequested(var payload)
+
+    modal: true
+    focus: true
+    closePolicy: Popup.CloseOnEscape
+    width: Math.min(560, parent ? parent.width - Theme.spaceLg * 2 : 560)
+    padding: 0
+
+    function openFor(candidateData, trackData, peerListData) {
+        root.candidate = candidateData || null
+        root.track = trackData || null
+        root.peers = peerListData || []
+        root.oneShotPeerId = ""
+        root.oneShotMultiaddr = ""
+        root.selectedPeerIndex = root.peers.length > 0 ? 0 : -1
+        root.statusMessage = ""
+        root.open()
+    }
+
+    function selectedPeerValue() {
+        if (oneShotPeerId.trim().length > 0) {
+            return { peerId: oneShotPeerId.trim(), multiaddr: oneShotMultiaddr.trim() }
+        }
+        if (selectedPeerIndex >= 0 && selectedPeerIndex < peerList.length) {
+            var peer = peerList[selectedPeerIndex]
+            return {
+                peerId: peer && peer.peer_id ? String(peer.peer_id) : "",
+                multiaddr: peer && peer.multiaddr ? String(peer.multiaddr) : ""
+            }
+        }
+        return { peerId: "", multiaddr: "" }
+    }
+
+    function submit() {
+        if (!hasTarget) {
+            statusMessage = qsTr("Choose a source first.")
+            return
+        }
+        var chosen = selectedPeerValue()
+        if (chosen.peerId.length === 0) {
+            statusMessage = qsTr("Choose a source peer or enter a peer ID.")
+            return
+        }
+        var infoHash = candidate.info_hash ? String(candidate.info_hash) : ""
+        if (infoHash.length !== 40) {
+            statusMessage = qsTr("Source requests need a v1 info hash.")
+            return
+        }
+        var fileIndex = candidate.file_index !== undefined && candidate.file_index !== null
+            ? Number(candidate.file_index) : -1
+        if (fileIndex < 0) {
+            statusMessage = qsTr("This source has no file index to request.")
+            return
+        }
+        var payload = {
+            peer_id: chosen.peerId,
+            multiaddr: chosen.multiaddr,
+            info_hash: infoHash,
+            file_index: fileIndex,
+            expected_size: candidate.size_bytes ? Number(candidate.size_bytes) : 0,
+            candidate: candidate,
+            track: root.track ? root.track : ({})
+        }
+        root.askRequested(payload)
+        root.close()
+    }
+
+    background: Rectangle {
+        color: Theme.bgElevated
+        radius: Theme.radiusMd
+        border.color: Theme.borderSubtle
+    }
+
+    contentItem: ColumnLayout {
+        id: content
+        width: root.width
+        spacing: Theme.spaceSm
+
+        Label {
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.topMargin: Theme.spaceLg
+            text: qsTr("Ask a Source Peer")
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontLg
+            font.bold: true
+        }
+
+        Label {
+            objectName: "sourcePeerDialogSummary"
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            text: {
+                if (!root.candidate) return qsTr("No source selected.")
+                var title = root.track && root.track.title ? String(root.track.title) : (root.candidate.release_title || qsTr("this file"))
+                var size = root.candidate.size_bytes ? coreBridge.formatBytes(Number(root.candidate.size_bytes)) : qsTr("unknown size")
+                return qsTr("%1 • file %2 • %3").arg(title).arg(Number(root.candidate.file_index || 0)).arg(size)
+            }
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+        }
+
+        ComboBox {
+            objectName: "sourcePeerDialogPeerCombo"
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            visible: root.peerList.length > 0
+            model: {
+                var labels = []
+                for (var i = 0; i < root.peerList.length; i++) {
+                    var peer = root.peerList[i]
+                    labels.push(peer && peer.label && String(peer.label).length > 0
+                        ? String(peer.label)
+                        : (peer && peer.peer_id ? String(peer.peer_id) : qsTr("Source peer")))
+                }
+                return labels
+            }
+            currentIndex: root.selectedPeerIndex
+            Accessible.name: qsTr("Configured source peer")
+            onActivated: function(index) { root.selectedPeerIndex = index }
+        }
+
+        Label {
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            text: root.peerList.length > 0
+                ? qsTr("Or enter a one-shot peer (not saved):")
+                : qsTr("No saved source peers. Enter a peer ID:")
+            color: Theme.textMuted
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        TextField {
+            objectName: "sourcePeerDialogPeerIdField"
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            placeholderText: qsTr("Peer ID (base58btc)")
+            text: root.oneShotPeerId
+            onTextEdited: root.oneShotPeerId = text
+            color: Theme.textPrimary
+            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            Accessible.name: qsTr("One-shot source peer ID")
+        }
+
+        TextField {
+            objectName: "sourcePeerDialogMultiaddrField"
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            placeholderText: qsTr("Multiaddr (optional, public)")
+            text: root.oneShotMultiaddr
+            onTextEdited: root.oneShotMultiaddr = text
+            color: Theme.textPrimary
+            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            Accessible.name: qsTr("One-shot source peer multiaddr")
+        }
+
+        Label {
+            objectName: "sourcePeerDialogNotice"
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            text: qsTr("The source peer will see your account ID, peer ID, IP address and this torrent hash. They may spend their own Debrid quota for your request. The public swarm will also see both peers' IP addresses.")
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        Label {
+            objectName: "sourcePeerDialogStatus"
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.fillWidth: true
+            visible: root.statusMessage.length > 0
+            text: root.statusMessage
+            color: Theme.statusError
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+        }
+
+        RowLayout {
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.bottomMargin: Theme.spaceLg
+            Layout.topMargin: Theme.spaceSm
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+            Item { Layout.fillWidth: true }
+            Button {
+                objectName: "sourcePeerDialogCancel"
+                text: qsTr("Cancel")
+                Accessible.name: qsTr("Cancel source request")
+                onClicked: root.close()
+                background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+            }
+            Button {
+                objectName: "sourcePeerDialogAsk"
+                text: qsTr("Ask this peer")
+                Accessible.name: qsTr("Submit the source request")
+                onClicked: root.submit()
+                background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
+                HoverToolTip { text: qsTr("Send a hash-only request to this source peer") }
+            }
+        }
+    }
+}
