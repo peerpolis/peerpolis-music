@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-# PeerPolis Music post-commit build.
-# Rebuilds libmusiccore.so and the Qt6/QML app from the commit just created so the
-# newest version is immediately testable.
-set -euo pipefail
-
-repo="$(git rev-parse --show-toplevel)"
-exec "${repo}/scripts/post-commit-build.sh"

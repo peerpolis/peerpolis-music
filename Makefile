@@ -1,4 +1,4 @@
-.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
+.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -143,6 +143,9 @@ validate-packaging: build-ui
 	cmake --install build/ui --prefix build/stage
 
 check: version-check version-check-test proto test-go test-go-embedded core-lib build-ui test-ui validate-packaging
+
+verify: check
+	./scripts/verify-state.sh write lib+ui
 
 clean:
 	rm -rf build

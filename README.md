@@ -177,7 +177,7 @@ git clone https://github.com/peerpolis/peerpolis.git
 git clone https://github.com/peerpolis/peerpolis-music.git
 cd peerpolis-music
 
-# 1. Install the versioned Git hooks (proto gate + post-commit build).
+# 1. Install the versioned Git hooks (proto gate + landing build).
 ./scripts/install-git-hooks.sh
 
 # 2. Regenerate the bindings from the mirrored protocol contract.

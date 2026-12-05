@@ -45,6 +45,7 @@ This document governs AI coding agents (including Antigravity) developing **Peer
    * **Catch-up:** a UI milestone that already landed without its record is repaired by the next landing with one retrospective `## [x.y.z] - YYYY-MM-DD (retroactive, untagged)` section per missed milestone, in landing order, never collapsed into a single bump.
    * **Backlog reconciliation:** every landing updates the workspace-root `../TODO.md` per the workspace `AGENTS.md` "Living Documentation & Backlog Hygiene" rule: check off closed client items annotated `(UI M<N>)`, narrow partial deliveries to what remains, and add new follow-ups. `TODO.md` belongs to neither repository and is untracked, so this edit is explicitly permitted and is never committed.
    * **Gate limit:** `make version-check` proves that `VERSION`, `CHANGELOG.md`, generated files, `android/version.properties`, and packaging agree; it cannot detect a milestone that landed without any bump. That is a process violation repaired by the catch-up rule.
+   * **Tooling-only changes:** hooks, scripts, CI, and docs do not bump `VERSION`; they land with a `## [Unreleased]` entry in `CHANGELOG.md`.
 
 ---
 
@@ -102,6 +103,10 @@ make release-check
 # 6. Verify parallel milestone branch/worktree automation & hooks offline
 make workflow-test
 
+# Full verification loop + artifacts; writes the marker milestone.sh finish requires
+# Must run on a clean, committed tree.
+make verify
+
 # Milestone branch + sibling worktree lifecycle
 make milestone-start ID=<id> SLUG=<slug>
 make milestone-status
@@ -117,10 +122,10 @@ make milestone-finish ID=<id>
 * **`pre-commit` → `scripts/branch-guard.sh` + `scripts/proto-gate.sh --hook`:**
   * `branch-guard.sh` blocks accidental direct non-doc commits onto `main` so `main` stays permanently clean as the integration branch for parallel milestone worktrees (doc-only commits `*.md`, real merges, and explicit human override `PEERPOLIS_ALLOW_MAIN_COMMIT=1` are allowed).
   * `proto-gate.sh --hook` keeps the mirrored contract and generated stubs in lockstep with `../peerpolis` as described in Section 1. It stages exactly `proto/peerpolis/v1/` (including `.synced-from`) and `pkg/protocol/v1/`, and it never mirrors a dirty core contract.
-* **`post-commit` → `scripts/post-commit-build.sh`:** rebuilds `build/lib/libmusiccore.so` (`make core-lib`) and the Qt6/QML app (`cmake --build build/ui`) from the new commit in the active worktree, so the newest version is always ready to launch. Log: `build/hooks/post-commit-build.log`.
-* **`post-merge` → `scripts/post-commit-build.sh`:** rebuilds `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main` immediately after a fast-forward milestone landing (`./scripts/milestone.sh finish <id>` / `git merge --ff-only`), since Git does not invoke `post-commit` on fast-forward merges.
-* Rebuild the same artifacts on demand with `make build` (`core-lib` + `build-ui`); the post-commit and post-merge hooks perform the equivalent automatically.
-* Escape hatches (emergency only): `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` skips the whole build; `PEERPOLIS_POST_COMMIT_BUILD_UI=0` rebuilds only the Go core.
+* **`post-merge` → `scripts/post-commit-build.sh` (landing build):** the only automatic build: rebuilds `build/lib/libmusiccore.so` (`make core-lib`) and `build/ui/peerpolis-music` (`cmake --build build/ui`) on `main` immediately after a fast-forward milestone landing (`./scripts/milestone.sh finish <id>` / `git merge --ff-only`). Log: `build/hooks/post-commit-build.log`.
+* **No `post-commit` hook:** commits, amends, and rebase replays do not build. Git fires `post-commit` once per replayed commit during a rebase (and on amend), which multiplies rebuilds for identical content; run `make verify` at milestone readiness instead.
+* Rebuild the same artifacts on demand with `make build` (`core-lib` + `build-ui`); `make verify` and the landing build perform the equivalent.
+* Escape hatches (emergency only, must be reported): `PEERPOLIS_SKIP_VERIFY_GATE=1` skips the verification gate; `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` skips the whole landing build; `PEERPOLIS_POST_COMMIT_BUILD_UI=0` rebuilds only the Go core.
 * Never use `git commit --no-verify` unless a human explicitly asks; fix the failure instead.
 
 ---
@@ -137,7 +142,8 @@ make milestone-finish ID=<id>
 4. **Verify Inside the Worktree Before Finishing:** Run the full Section 4 verification loop (Go `CGO_ENABLED=0`, Go `-race`, `go vet`, `make core-lib`, CMake build, offscreen `ctest`, `make version-check`, `make release-check`) inside the milestone worktree. Fix all errors, warnings, or data races before concluding.
 5. **Parallel Hotspot Discipline, Rebase & Fast-Forward Landing:**
    * When multiple UI milestones run concurrently, defer `VERSION` / `go/internal/version/version_gen.go` / `android/version.properties` / `CHANGELOG.md` / `packaging/linux/org.peerpolis.music.metainfo.xml` bumps and reconcile sequential SQLite migration numbering (`go/internal/library/migrations/`) during the final rebase onto `main` inside the worktree so parallel branches never collide on shared counters.
-   * Inside the milestone worktree, inspect `git status` and `git diff --stat` to confirm `build/`, `.db` files, and compiled binaries are excluded, stage files (`git add -A`), and commit locally using Conventional Commits (e.g., `feat(<id>): ...`). The installed hooks (`pre-commit`, `post-commit`) run automatically; never pass `--no-verify`.
+   * Inside the milestone worktree, inspect `git status` and `git diff --stat` to confirm `build/`, `.db` files, and compiled binaries are excluded, stage files (`git add -A`), and commit locally using Conventional Commits (e.g., `feat(<id>): ...`). The installed `pre-commit` hook runs automatically; never pass `--no-verify`.
+   * Run the full Section 4 verification loop on the committed tree and record it with `make verify` (writes the marker that `milestone.sh finish` requires). Re-run `make verify` after any rebase that changed content.
    * If `main` advanced while you worked, rebase inside the worktree (`git rebase main`), resolve any conflicts/migrations/version bumps there, and **re-run the full Section 4 verification loop** before landing.
-   * Land onto `main` via `./scripts/milestone.sh finish ui-m<N>` (or `make milestone-finish ID=ui-m<N>`). This verifies clean worktree & clean `main`, requires fast-forward eligibility (`git merge --ff-only`), triggers `.githooks/post-merge` to rebuild `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main`, removes the sibling worktree, and safely deletes the merged branch (`git branch -d`).
+   * Land onto `main` via `./scripts/milestone.sh finish ui-m<N>` (or `make milestone-finish ID=ui-m<N>`). This verifies clean worktree & clean `main`, requires fast-forward eligibility (`git merge --ff-only`), refuses to land without a fresh `make verify` marker (emergency override: `PEERPOLIS_SKIP_VERIFY_GATE=1`, human-approved only), triggers `.githooks/post-merge` to rebuild `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main` (the landing build), removes the sibling worktree, and safely deletes the merged branch (`git branch -d`).
    * **DO NOT** run `git push`, `git reset --hard`, commit milestone code directly to `main`, or modify `../peerpolis/`.

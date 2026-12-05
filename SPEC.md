@@ -240,11 +240,12 @@ peerpolis-music/
 ├── scripts/
 │   ├── sync-proto.sh                 # Mirrors core.proto & api.proto from ../peerpolis
 │   ├── proto-gate.sh                 # Mirror + pin + stubs lock (--check / --hook)
-│   ├── post-commit-build.sh          # Rebuilds libmusiccore.so and the Qt app after commits
+│   ├── post-commit-build.sh          # Landing build: rebuilds libmusiccore.so and the Qt app
+│   ├── verify-state.sh               # Verification marker for make verify (write/check/show)
 │   └── install-git-hooks.sh          # Sets core.hooksPath=.githooks
 ├── .githooks/
 │   ├── pre-commit                    # -> scripts/proto-gate.sh --hook
-│   └── post-commit                   # -> scripts/post-commit-build.sh
+│   └── post-merge                    # -> scripts/post-commit-build.sh (landing build)
 ├── proto/
 │   └── peerpolis/v1/
 │       ├── core.proto                # Mirrored read-only from core repo
@@ -316,15 +317,14 @@ peerpolis-music/
 
 ### 7.1. Automated Contract & Build Gates
 
-Three versioned Git hooks plus `scripts/milestone.sh` keep the client contract-correct, isolated per milestone, and immediately testable; install them once per clone with `./scripts/install-git-hooks.sh` (sets `core.hooksPath = .githooks`, inherited automatically by every linked worktree):
+Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-correct, isolated per milestone, and verified before landing; install them once per clone with `./scripts/install-git-hooks.sh` (sets `core.hooksPath = .githooks`, inherited automatically by every linked worktree):
 
 | Hook | Script | Behavior |
 | :--- | :--- | :--- |
 | `pre-commit` | `scripts/branch-guard.sh` + `scripts/proto-gate.sh --hook` | Blocks accidental direct non-doc commits onto `main` (override: `PEERPOLIS_ALLOW_MAIN_COMMIT=1`), then compares the mirrored `proto/peerpolis/v1/` and `.synced-from` with `../peerpolis`. When the core contract advanced and the core proto files are committed, it syncs (`scripts/sync-proto.sh`), regenerates the stubs (`make proto`), and stages the mirror, pin, and `pkg/protocol/v1/`. It refuses to mirror a dirty core contract. |
-| `post-commit` | `scripts/post-commit-build.sh` | Rebuilds `build/lib/libmusiccore.so` and the Qt6/QML `build/ui/peerpolis-music` from the new commit in the active worktree; logs to `build/hooks/post-commit-build.log`. |
-| `post-merge` | `scripts/post-commit-build.sh` | Rebuilds `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main` after a fast-forward milestone landing (`scripts/milestone.sh finish <id>` / `git merge --ff-only`), since Git does not run `post-commit` on fast-forward merges. |
+| `post-merge` | `scripts/post-commit-build.sh` | The only automatic build: rebuilds `build/lib/libmusiccore.so` and `build/ui/peerpolis-music` on `main` after a fast-forward milestone landing (`scripts/milestone.sh finish <id>` / `git merge --ff-only`); logs to `build/hooks/post-commit-build.log`. |
 
-`scripts/milestone.sh` (`start`, `status`, `finish`, `abort`) manages one isolated milestone branch (`milestone/<id>[-<slug>]`) in a **direct sibling** `git worktree` (`../peerpolis-music-<id>`) so `replace github.com/peerpolis/peerpolis => ../peerpolis` in `go.mod` and the default `../peerpolis` core path in `scripts/proto-gate.sh` work identically across parallel milestones. `make proto-check` runs the gate in verify-only mode (hermetic `protoc` output diff, no writes) for CI, agents, and pre-merge checks. `PEERPOLIS_CORE_REPO` overrides the sibling path. `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` and `PEERPOLIS_POST_COMMIT_BUILD_UI=0` are emergency-only build escape hatches.
+`scripts/milestone.sh` (`start`, `status`, `finish`, `abort`) manages one isolated milestone branch (`milestone/<id>[-<slug>]`) in a **direct sibling** `git worktree` (`../peerpolis-music-<id>`) so `replace github.com/peerpolis/peerpolis => ../peerpolis` in `go.mod` and the default `../peerpolis` core path in `scripts/proto-gate.sh` work identically across parallel milestones. `make proto-check` runs the gate in verify-only mode (hermetic `protoc` output diff, no writes) for CI, agents, and pre-merge checks. `PEERPOLIS_CORE_REPO` overrides the sibling path. `scripts/milestone.sh finish` refuses to land a branch whose tip tree has no matching `make verify` marker (emergency override: `PEERPOLIS_SKIP_VERIFY_GATE=1`). Artifacts are built at exactly two points: `make verify` at milestone readiness (`make check` + the marker) and the `post-merge` landing build on `main` (writes `build/hooks/post-commit-build.log`). There is no `post-commit` build, because `git rebase` fires it once per replayed commit and `git commit --amend` fires it too. `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` and `PEERPOLIS_POST_COMMIT_BUILD_UI=0` remain emergency-only build escape hatches.
 
 ---
 
