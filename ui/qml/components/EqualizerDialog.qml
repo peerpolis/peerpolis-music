@@ -60,6 +60,14 @@ Dialog {
         return (n > 0 ? "+" : "") + n.toFixed(1) + " dB"
     }
 
+    function bandGainName(index) {
+        var label = String(bandLabels[index] || "")
+        if (label.slice(-1) === "k") {
+            return qsTr("Band %1,000 Hz gain").arg(label.slice(0, -1))
+        }
+        return qsTr("Band %1 Hz gain").arg(label)
+    }
+
     function loadAll() {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqPresetsListId = coreBridge.callAsyncParams("audio.eq.presets.list", {})
@@ -245,7 +253,9 @@ Dialog {
 
             Switch {
                 id: masterEqSwitch
+                objectName: "eqMasterSwitch"
                 text: checked ? qsTr("Enabled") : qsTr("Bypassed")
+                Accessible.name: qsTr("Equalizer enabled")
                 checked: eqDialog.hasCtrl ? audioController.eqEnabled : false
                 onToggled: {
                     if (eqDialog.hasCtrl) {
@@ -339,7 +349,9 @@ Dialog {
 
                 ComboBox {
                     id: presetCombo
+                    objectName: "eqPresetCombo"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Equalizer preset")
                     model: eqDialog.presets
                     textRole: "name"
                     currentIndex: {
@@ -357,7 +369,9 @@ Dialog {
 
                 Button {
                     id: resetFlatBtn
+                    objectName: "eqResetFlatButton"
                     text: qsTr("Reset Flat")
+                    Accessible.name: qsTr("Reset to flat")
                     onClicked: eqDialog.resetFlat()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -371,12 +385,16 @@ Dialog {
                         leftPadding: Theme.spaceSm
                         rightPadding: Theme.spaceSm
                     }
+                    HoverToolTip { text: qsTr("Set all bands and preamp to 0 dB") }
                 }
 
                 Button {
                     id: deletePresetBtn
+                    objectName: "eqDeletePresetButton"
                     enabled: eqDialog.canDeleteSelectedPreset
                     text: qsTr("Delete")
+                    Accessible.name: qsTr("Delete selected preset")
+                    Accessible.description: enabled ? "" : qsTr("Only custom presets can be deleted")
                     onClicked: eqDialog.deleteSelectedPreset()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -392,6 +410,7 @@ Dialog {
                         leftPadding: Theme.spaceSm
                         rightPadding: Theme.spaceSm
                     }
+                    HoverToolTip { text: qsTr("Delete the selected custom preset permanently") }
                 }
             }
 
@@ -410,7 +429,9 @@ Dialog {
 
                 Slider {
                     id: preampSlider
+                    objectName: "eqPreampSlider"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Preamp gain in dB")
                     from: -6.0
                     to: 6.0
                     stepSize: 0.5
@@ -472,8 +493,10 @@ Dialog {
 
                             Slider {
                                 id: bandSlider
+                                objectName: "eqBandSlider_" + index
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.fillHeight: true
+                                Accessible.name: eqDialog.bandGainName(index)
                                 orientation: Qt.Vertical
                                 from: -12.0
                                 to: 12.0
@@ -505,7 +528,9 @@ Dialog {
 
                 TextField {
                     id: customNameInput
+                    objectName: "eqCustomNameField"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Custom preset name")
                     text: eqDialog.customPresetName
                     onTextEdited: eqDialog.customPresetName = text
                     placeholderText: qsTr("Save current curve as custom preset (e.g. Studio Headphones)...")
@@ -520,7 +545,9 @@ Dialog {
 
                 Button {
                     id: saveCustomBtn
+                    objectName: "eqSavePresetButton"
                     text: qsTr("Save Custom Preset")
+                    Accessible.name: qsTr("Save custom preset")
                     onClicked: eqDialog.saveCustomPreset()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -534,6 +561,7 @@ Dialog {
                         leftPadding: Theme.spaceMd
                         rightPadding: Theme.spaceMd
                     }
+                    HoverToolTip { text: qsTr("Save the current curve as a new preset") }
                 }
             }
 
@@ -602,8 +630,10 @@ Dialog {
 
                         Button {
                             id: unbindBtn
+                            objectName: "eqUnbindDeviceButton"
                             visible: eqDialog.currentDeviceBinding !== null
                             text: qsTr("Unbind Device")
+                            Accessible.name: qsTr("Unbind device")
                             onClicked: eqDialog.unbindCurrentDevice()
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -617,11 +647,14 @@ Dialog {
                                 leftPadding: Theme.spaceMd
                                 rightPadding: Theme.spaceMd
                             }
+                            HoverToolTip { text: qsTr("Stop applying a preset automatically to this device") }
                         }
 
                         Button {
                             id: bindDeviceBtn
+                            objectName: "eqBindDeviceButton"
                             text: qsTr("Bind Preset to Current Output Device")
+                            Accessible.name: qsTr("Bind preset to current device")
                             onClicked: eqDialog.bindCurrentDevice()
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -636,6 +669,7 @@ Dialog {
                                 leftPadding: Theme.spaceMd
                                 rightPadding: Theme.spaceMd
                             }
+                            HoverToolTip { text: qsTr("Load the selected preset when this device becomes active") }
                         }
                     }
                 }

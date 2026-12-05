@@ -165,10 +165,13 @@ Item {
 
                         delegate: Button {
                             id: periodBtn
+                            objectName: "tastePeriod_" + (modelData && modelData.id ? modelData.id : "")
                             required property var modelData
                             readonly property bool isSelected: musicTasteView.selectedPeriod === modelData.id
                             text: modelData.label
                             implicitHeight: 34
+                            Accessible.checkable: true
+                            Accessible.checked: periodBtn.isSelected
                             onClicked: musicTasteView.loadStats(modelData.id)
 
                             background: Rectangle {
@@ -561,15 +564,23 @@ Item {
 
                             delegate: Rectangle {
                                 id: artistRow
+                                objectName: "tasteArtistRow"
                                 required property var modelData
                                 required property int index
                                 Layout.fillWidth: true
                                 implicitHeight: 42
                                 radius: Theme.radiusSm
                                 color: artistMouse.containsMouse ? Theme.bgHover : "transparent"
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: qsTr("Artist: %1, %2 plays")
+                                    .arg(modelData.artist_name || qsTr("Unknown Artist"))
+                                    .arg(Number(modelData.play_count || 0))
+                                Accessible.description: modelData.artist_mbid && modelData.artist_mbid.length > 0
+                                    ? "" : qsTr("No linked artist profile for this entry")
 
                                 MouseArea {
                                     id: artistMouse
+                                    objectName: "tasteArtistRowClickArea"
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     enabled: !!(modelData.artist_mbid && modelData.artist_mbid.length > 0)
@@ -640,15 +651,28 @@ Item {
 
                             delegate: Rectangle {
                                 id: albumRow
+                                objectName: "tasteAlbumRow"
                                 required property var modelData
                                 required property int index
                                 Layout.fillWidth: true
                                 implicitHeight: 46
                                 radius: Theme.radiusSm
                                 color: albumMouse.containsMouse ? Theme.bgHover : "transparent"
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: {
+                                    var albumTitle = modelData.album_title || qsTr("Unknown Album")
+                                    var albumArtist = modelData.artist_name || ""
+                                    var albumPlays = Number(modelData.play_count || 0)
+                                    return albumArtist.length > 0
+                                        ? qsTr("Album: %1 by %2, %3 plays").arg(albumTitle).arg(albumArtist).arg(albumPlays)
+                                        : qsTr("Album: %1, %2 plays").arg(albumTitle).arg(albumPlays)
+                                }
+                                Accessible.description: modelData.album_mbid && modelData.album_mbid.length > 0
+                                    ? "" : qsTr("No linked album for this entry")
 
                                 MouseArea {
                                     id: albumMouse
+                                    objectName: "tasteAlbumRowClickArea"
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     enabled: !!(modelData.album_mbid && modelData.album_mbid.length > 0)
@@ -735,15 +759,26 @@ Item {
 
                         delegate: Rectangle {
                             id: trRow
+                            objectName: "tasteTrackRow"
                             required property var modelData
                             required property int index
                             Layout.fillWidth: true
                             implicitHeight: 48
                             radius: Theme.radiusSm
                             color: trMouse.containsMouse ? Theme.bgHover : "transparent"
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: {
+                                var trackTitle = modelData.title || qsTr("Unknown Track")
+                                var trackArtist = modelData.artist_name || ""
+                                var trackPlays = Number(modelData.play_count || 0)
+                                return trackArtist.length > 0
+                                    ? qsTr("Track: %1 by %2, %3 plays").arg(trackTitle).arg(trackArtist).arg(trackPlays)
+                                    : qsTr("Track: %1, %2 plays").arg(trackTitle).arg(trackPlays)
+                            }
 
                             MouseArea {
                                 id: trMouse
+                                objectName: "tasteTrackRowClickArea"
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
@@ -803,8 +838,11 @@ Item {
 
                                 Button {
                                     id: radioTrackBtn
+                                    objectName: "tasteTrackRadioButton"
                                     text: qsTr("Radio")
                                     implicitHeight: 26
+                                    Accessible.name: qsTr("Start radio from this track")
+                                    HoverToolTip { text: qsTr("Start a radio station from this track") }
                                     onClicked: musicTasteView.startRadioFromTrack({
                                         recording_mbid: modelData.recording_mbid || "",
                                         title: modelData.title || "",

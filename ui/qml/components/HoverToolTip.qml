@@ -13,6 +13,9 @@ import PeerPolis.Music
 Item {
     id: root
 
+    objectName: "hoverToolTip"
+    Accessible.ignored: true
+
     property string text: ""
     property string shortcut: ""
     property bool tooltipEnabled: true
@@ -29,6 +32,8 @@ Item {
 
     HoverHandler {
         id: hover
+        objectName: "hoverHandler"
+        acceptedDevices: PointerDevice.Mouse
     }
 
     onHoveredChanged: {

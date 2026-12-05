@@ -6,6 +6,126 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 24 — Comprehensive Hints & Accessibility
+([SPEC.md §8 UI M24](SPEC.md#ui-milestone-24-comprehensive-hints--accessibility)).
+
+### Added
+
+- A machine-checkable hint inventory (`HintRegistry.qml`) plus an offscreen
+  `test_m24_ui` suite covering glyph-only controls, Settings help mappings,
+  tooltip limits, shortcut provenance, mouse-only hover, and zero QML warnings.
+- Accessible names, roles, descriptions, and selected/checked state across
+  icon-only controls, list rows, cards, status pills, dialogs, and Settings.
+- Persistent Settings help for every non-exempt control, with group captions
+  for path actions and a visible failure fallback when a help key is missing.
+
+### Changed
+
+- `HoverToolTip` is mouse-only, uses a stable test object name, and all raw
+  attached `ToolTip` usages were migrated to it.
+- Settings help copy was audited: 6 orphan entries removed, 2 group entries
+  added, and 11 vague or overlong entries rewritten around resolve/cache/
+  download semantics.
+- Misleading hint copy fixed for pinned/saved albums, warmup (resolve-only),
+  album caching (not an offline download), and disabled reasons.
+
+### Fixed
+
+- Album pinned/saved actions now describe what clicking actually does, and the
+  download shortcut is hidden when it cannot start a download.
+- Settings help no longer renders a blank caption for a missing key; it shows a
+  visible fallback and fails the inventory test.
+
+### Verification
+
+- `test_m24_ui` (13 cases) and the full offscreen `ctest` suite (24/24) pass
+  with zero QML warnings; `make version-check` and `make release-check` pass.
+
+## [0.11.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 23 — Search, Follow & Music Taste Naming
+([SPEC.md §8 UI M23](SPEC.md#ui-milestone-23-search-follow--music-taste-naming)).
+
+### Added
+
+- Symbol/short-query normalization and local-catalog fallback across search
+  providers.
+- State-aware Follow behavior with pending, error, local-artist, and
+  reconnect handling.
+
+### Changed
+
+- Renamed the listening-stats view and navigation to Music Taste while keeping
+  route history and the legacy stats alias stable.
+
+### Fixed
+
+- Symbol and one-character artist searches now normalize across providers and
+  fall back to the local catalog.
+
+### Verification
+
+- Go search/follow tests and the M23 offscreen QML suite pass.
+
+## [0.10.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 22 — Album Source & Download Feedback Hardening
+([SPEC.md §8 UI M22](SPEC.md#ui-milestone-22-album-source--download-feedback-hardening)).
+
+### Added
+
+- Loading, empty, error, and retry states for the Choose Source dialog.
+- Live partial-progress feedback for album downloads and cache jobs.
+- Dismissible completion/cache indicators that retain access to Downloads.
+
+### Changed
+
+- Hardened source-session handling against stale replies and offline daemons.
+
+### Fixed
+
+- Partial album downloads keep actionable progress and completion feedback
+  instead of disappearing behind a non-dismissible card.
+
+### Verification
+
+- M22 Go command tests and the M22 offscreen suites pass with zero QML errors.
+
+## [0.9.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 21 — Buffered Playback Visualization & Album Cache Source Coherence
+([SPEC.md §8 UI M21](SPEC.md#ui-milestone-21-buffered-playback-visualization--album-cache-source-coherence)).
+
+### Added
+
+- Buffered-range and textual buffering state on the player timeline.
+- Single-source album auto-cache reuse and per-track fallback for unmatched
+  tracks.
+
+### Changed
+
+- Album cache and warmup telemetry now distinguish stream cache from offline
+  downloads.
+
+### Fixed
+
+- Album auto-cache reuses the source that already worked for the played track
+  instead of downloading a separate release per track.
+
+### Verification
+
+- M21 Go resolver/cache tests and the M21 offscreen UI suite pass.
+
 ## [0.8.0] - 2026-12-04
 
 ### Milestone

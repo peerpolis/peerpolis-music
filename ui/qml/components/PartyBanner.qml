@@ -109,6 +109,8 @@ Rectangle {
 
         // Live Sync Status Indicator
         Rectangle {
+            id: syncPill
+            objectName: "partyBannerDriftPill"
             visible: !banner.compactLayout
             implicitHeight: 20
             implicitWidth: syncPillLbl.implicitWidth + 12
@@ -117,6 +119,13 @@ Rectangle {
             border.color: banner.isSynced ? Theme.accent : Theme.statusWarning
             border.width: 1
 
+            readonly property string driftAccessibleName: qsTr("%1. Playback drift: %2 ms")
+                .arg(banner.isSynced ? qsTr("Synced") : qsTr("Resyncing"))
+                .arg(Math.round(banner.driftMs))
+
+            Accessible.role: Accessible.StaticText
+            Accessible.name: syncPill.driftAccessibleName
+
             Label {
                 id: syncPillLbl
                 anchors.centerIn: parent
@@ -124,6 +133,7 @@ Rectangle {
                 color: banner.isSynced ? Theme.accent : Theme.statusWarning
                 font.pixelSize: 10
                 font.bold: true
+                Accessible.ignored: true
             }
 
             HoverToolTip {
@@ -142,6 +152,7 @@ Rectangle {
         // Open Room button
         Button {
             id: openRoomBtn
+            objectName: "partyBannerOpenRoomButton"
             implicitHeight: 28
             text: qsTr("Open Room")
             onClicked: banner.openRoomClicked()
@@ -166,6 +177,7 @@ Rectangle {
         // Leave button
         Button {
             id: leaveBtn
+            objectName: "partyBannerLeaveButton"
             implicitHeight: 28
             text: qsTr("Leave")
             onClicked: banner.leaveClicked()

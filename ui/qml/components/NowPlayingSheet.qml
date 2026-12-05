@@ -102,6 +102,7 @@ Popup {
 
             ToolButton {
                 id: dismissBtn
+                objectName: "sheetCloseButton"
                 implicitWidth: Theme.touchTargetMin
                 implicitHeight: Theme.touchTargetMin
                 text: "v"
@@ -171,9 +172,12 @@ Popup {
                     required property string modelData
                     readonly property bool isSelected: swipeView.currentIndex === index
 
+                    objectName: "sheetTab_" + modelData
                     Layout.fillWidth: true
                     implicitHeight: Theme.touchTargetMin
                     text: modelData
+                    Accessible.checkable: true
+                    Accessible.checked: sheetTabBtn.isSelected
                     onClicked: swipeView.currentIndex = index
 
                     background: Rectangle {
@@ -315,6 +319,7 @@ Popup {
 
                         ToolButton {
                             id: sheetLikeBtn
+                            objectName: "sheetLikeButton"
                             Accessible.name: sheet.currentTrackLiked ? qsTr("Unlike track") : qsTr("Like track")
                             visible: sheet.hasTrack
                             implicitWidth: Theme.touchTargetMin
@@ -345,6 +350,7 @@ Popup {
 
                         Button {
                             id: sheetSourcePill
+                            objectName: "sheetSourceChip"
                             implicitHeight: 28
                             text: {
                                 if (!sheet.hasCtrl) return ""
@@ -357,6 +363,7 @@ Popup {
                                 return parts.join(" • ")
                             }
                             visible: text.length > 0
+                            Accessible.name: qsTr("Inspect the active stream source")
                             onClicked: swipeView.currentIndex = 3
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -393,11 +400,21 @@ Popup {
 
                         Slider {
                             id: sheetSeekSlider
+                            objectName: "sheetSeekSlider"
                             Layout.fillWidth: true
                             implicitHeight: Theme.touchTargetMin
                             enabled: sheet.hasTrack && (sheet.hasCtrl ? audioController.durationMs > 0 : false)
                             from: 0
                             to: (sheet.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
+                            Accessible.name: qsTr("Seek")
+                            Accessible.description: {
+                                if (!sheet.hasCtrl) return ""
+                                var pos = audioController.positionMs
+                                var dur = audioController.durationMs
+                                var posText = sheet.hasBridge ? coreBridge.formatDurationMs(pos) : String(pos)
+                                var durText = sheet.hasBridge ? coreBridge.formatDurationMs(dur) : String(dur)
+                                return qsTr("Position %1 of %2").arg(posText, durText)
+                            }
                             onPressedChanged: {
                                 if (!pressed && sheet.hasCtrl && enabled) {
                                     audioController.seekToMs(Math.round(value))
@@ -444,6 +461,7 @@ Popup {
 
                         ToolButton {
                             id: sheetShuffleBtn
+                            objectName: "sheetShuffleButton"
                             Accessible.name: qsTr("Shuffle queue")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
@@ -467,6 +485,7 @@ Popup {
 
                         ToolButton {
                             id: sheetPrevBtn
+                            objectName: "sheetPrevButton"
                             Accessible.name: qsTr("Previous track")
                             enabled: sheet.hasCtrl && audioController.canGoPrevious
                             implicitWidth: 48
@@ -489,6 +508,7 @@ Popup {
 
                         Button {
                             id: sheetPlayBtn
+                            objectName: "sheetPlayButton"
                             Accessible.name: (sheet.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
                             enabled: sheet.hasTrack
                             implicitWidth: 60
@@ -524,6 +544,7 @@ Popup {
 
                         ToolButton {
                             id: sheetNextBtn
+                            objectName: "sheetNextButton"
                             Accessible.name: qsTr("Next track")
                             enabled: sheet.hasCtrl && audioController.canGoNext
                             implicitWidth: 48
@@ -548,7 +569,14 @@ Popup {
 
                         ToolButton {
                             id: sheetRepeatBtn
-                            Accessible.name: qsTr("Cycle repeat mode")
+                            objectName: "sheetRepeatButton"
+                            readonly property string repeatModeName: {
+                                if (!sheet.hasCtrl) return qsTr("Off")
+                                if (audioController.repeatMode === "one") return qsTr("Track")
+                                if (audioController.repeatMode === "all") return qsTr("All")
+                                return qsTr("Off")
+                            }
+                            Accessible.name: qsTr("Repeat mode: %1").arg(sheetRepeatBtn.repeatModeName)
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
                             text: (sheet.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
@@ -578,6 +606,7 @@ Popup {
 
                         ToolButton {
                             id: sheetMuteBtn
+                            objectName: "sheetMuteButton"
                             Accessible.name: (sheet.hasCtrl && audioController.muted) ? qsTr("Unmute") : qsTr("Mute")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
@@ -598,10 +627,15 @@ Popup {
 
                         Slider {
                             id: sheetVolumeSlider
+                            objectName: "sheetVolumeSlider"
                             Layout.fillWidth: true
                             implicitHeight: Theme.touchTargetMin
                             from: 0.0
                             to: 1.0
+                            Accessible.name: qsTr("Volume")
+                            Accessible.description: qsTr("Current volume: %1%").arg(sheet.hasCtrl
+                                ? Math.round(audioController.volume * 100)
+                                : Math.round(sheetVolumeSlider.value * 100))
                             onMoved: {
                                 if (sheet.hasCtrl) {
                                     audioController.setMuted(false)

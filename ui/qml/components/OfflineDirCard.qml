@@ -125,6 +125,7 @@ Rectangle {
             spacing: Theme.spaceSm
 
             Label {
+                id: configuredLabel
                 Layout.preferredWidth: 96
                 text: qsTr("Configured:")
                 color: Theme.textSecondary
@@ -134,6 +135,9 @@ Rectangle {
             TextField {
                 id: pathField
                 objectName: "offlineDirField"
+                property string helpKey: "offline.dir"
+                Accessible.labelledBy: configuredLabel
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 Layout.fillWidth: true
                 text: offlineCard.input
                 readOnly: offlineCard.readOnlyInput
@@ -152,6 +156,9 @@ Rectangle {
             Button {
                 id: browseButton
                 objectName: "offlineDirBrowseButton"
+                property string helpKey: "offline.path_actions"
+                Accessible.name: qsTr("Browse for downloads folder")
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: offlineCard.mutationAllowed && !offlineCard.busy
                 text: qsTr("Browse...")
                 onClicked: browseDialog.open()
@@ -281,6 +288,9 @@ Rectangle {
             Button {
                 id: validateButton
                 objectName: "offlineDirValidateButton"
+                property string helpKey: "offline.path_actions"
+                Accessible.name: qsTr("Validate downloads folder")
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: !offlineCard.busy
                 text: qsTr("Validate")
                 onClicked: offlineCard.validateRequested()
@@ -298,6 +308,9 @@ Rectangle {
             Button {
                 id: applyButton
                 objectName: "offlineDirApplyButton"
+                property string helpKey: "offline.path_actions"
+                Accessible.name: qsTr("Use this downloads folder")
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: offlineCard.applyEnabled
                 text: qsTr("Apply")
                 onClicked: offlineCard.applyRequested()
@@ -319,6 +332,9 @@ Rectangle {
             Button {
                 id: resetButton
                 objectName: "offlineDirResetButton"
+                property string helpKey: "offline.path_actions"
+                Accessible.name: qsTr("Reset downloads folder to default")
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: offlineCard.resetEnabled
                 text: qsTr("Reset to default")
                 onClicked: offlineCard.resetRequested()
@@ -333,6 +349,11 @@ Rectangle {
             }
 
             Item { Layout.fillWidth: true }
+        }
+
+        HelpText {
+            Layout.fillWidth: true
+            helpKey: "offline.path_actions"
         }
     }
 

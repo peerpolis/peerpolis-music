@@ -5,6 +5,7 @@ import PeerPolis.Music
 
 Rectangle {
     id: badge
+    objectName: "visibilityBadge"
 
     property string visibilityMode: ""
     property int seeders: -1
@@ -25,6 +26,18 @@ Rectangle {
             return label + " • " + seeders + (seeders === 1 ? " seed" : " seeds")
         }
         return label
+    }
+    readonly property string stateAccessibleName: {
+        switch (normalizedLabel) {
+        case "ISOLATED":
+            return qsTr("Isolated private group swarm")
+        case "HYBRID_RECIPROCAL":
+            return qsTr("Hybrid group with reciprocal public swarm")
+        case "PUBLIC_OPEN":
+            return qsTr("Open public swarm with reciprocal seeding")
+        default:
+            return displayText
+        }
     }
 
     visible: normalizedLabel.length > 0
@@ -52,6 +65,7 @@ Rectangle {
             color: Theme.textPrimary
             font.pixelSize: 10
             font.bold: true
+            Accessible.ignored: true
         }
     }
 
@@ -71,4 +85,7 @@ Rectangle {
         delay: 400
         tooltipEnabled: badge.normalizedLabel.length > 0
     }
+
+    Accessible.role: Accessible.StaticText
+    Accessible.name: badge.stateAccessibleName
 }

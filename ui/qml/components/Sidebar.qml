@@ -15,6 +15,13 @@ Rectangle {
     property bool debugMode: false
     property int downloadsActive: 0
 
+    readonly property string daemonStatusName: sidebar.daemonConnected
+        ? qsTr("Online")
+        : ((sidebar.daemonState === "reconnecting" || sidebar.daemonState === "connecting")
+            ? qsTr("Reconnecting")
+            : qsTr("Offline"))
+    readonly property string footerAccessibleName: qsTr("Connection: %1").arg(sidebar.daemonStatusName)
+
     signal sectionSelected(string sectionId)
     signal toggleCollapsed()
 
@@ -80,6 +87,7 @@ Rectangle {
 
             ToolButton {
                 id: collapseBtn
+                objectName: "sidebarCollapseButton"
                 text: sidebar.collapsed ? ">" : "<"
                 Accessible.name: sidebar.collapsed ? qsTr("Expand sidebar") : qsTr("Collapse sidebar")
                 onClicked: sidebar.toggleCollapsed()
@@ -121,6 +129,7 @@ Rectangle {
                 implicitHeight: Theme.touchTargetMin
                 onClicked: sidebar.sectionSelected(modelData.id)
                 Accessible.name: navBtn.navAccessibleName
+                Accessible.selected: navBtn.isActive
 
                 background: Rectangle {
                     radius: Theme.radiusSm
@@ -206,10 +215,12 @@ Rectangle {
         // Go Core & peerpolisd status footer (click opens Diagnostics)
         Rectangle {
             id: daemonFooterRect
+            objectName: "sidebarDaemonFooter"
             Layout.fillWidth: true
             implicitHeight: sidebar.collapsed ? 36 : 52
             radius: Theme.radiusSm
             color: daemonFooterArea.containsMouse ? Theme.bgHover : Theme.bgElevated
+            Accessible.name: sidebar.footerAccessibleName + ", " + (sidebar.coreConnected ? qsTr("Go Core ready") : qsTr("Go Core offline"))
 
             MouseArea {
                 id: daemonFooterArea
@@ -261,6 +272,10 @@ Rectangle {
                     font.pixelSize: 10
                     elide: Text.ElideRight
                 }
+            }
+
+            HoverToolTip {
+                text: sidebar.footerAccessibleName
             }
         }
     }

@@ -251,6 +251,7 @@ Item {
                         objectName: "debugModeSwitch"
                         text: qsTr("Debug Mode")
                         checked: debugView.debugEnabled
+                        Accessible.name: qsTr("Enable debug mode")
                         onToggled: {
                             if (debugView.hasBridge) {
                                 coreBridge.setDebugMode(checked)
@@ -272,39 +273,52 @@ Item {
                     spacing: Theme.spaceXs
 
                     Button {
+                        objectName: "debugRefreshButton"
                         text: qsTr("Refresh")
+                        Accessible.name: qsTr("Refresh debug data")
                         onClicked: debugView.refreshAll()
                         background: Rectangle { radius: Theme.radiusPill; color: parent.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
                     }
 
                     Button {
+                        objectName: "debugCopySnapshotButton"
                         text: qsTr("Copy All")
+                        Accessible.name: qsTr("Copy debug snapshot")
                         onClicked: debugView.copySnapshot()
                         background: Rectangle { radius: Theme.radiusPill; color: parent.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
+                        HoverToolTip { text: qsTr("Copy a redacted debug snapshot to the clipboard") }
                     }
 
                     Button {
+                        objectName: "debugExportSnapshotButton"
                         text: qsTr("Export Snapshot")
+                        Accessible.name: qsTr("Export debug snapshot")
                         onClicked: debugView.exportSnapshotFile()
                         background: Rectangle { radius: Theme.radiusPill; color: parent.hovered ? Theme.accentHover : Theme.accent }
                         contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; font.bold: true; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
+                        HoverToolTip { text: qsTr("Write a redacted debug snapshot to a file") }
                     }
 
                     Button {
+                        objectName: "debugOpenLogFolderButton"
                         enabled: debugView.logDir.length > 0
                         text: qsTr("Open Log Folder")
+                        Accessible.name: qsTr("Open log folder")
                         onClicked: if (debugView.hasBridge && debugView.logDir.length > 0) coreBridge.openLocalPath(debugView.logDir)
                         background: Rectangle { radius: Theme.radiusPill; color: parent.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
                     }
 
                     Button {
+                        objectName: "debugClearButton"
                         text: qsTr("Clear")
+                        Accessible.name: qsTr("Clear debug buffers")
                         onClicked: debugView.clearBuffers()
                         background: Rectangle { radius: Theme.radiusPill; color: parent.hovered ? Theme.tintColor(Theme.statusError, 0.20) : Theme.bgSurface; border.color: Theme.statusError }
                         contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
+                        HoverToolTip { text: qsTr("Discard buffered logs, traces, and RPC history") }
                     }
                 }
 
@@ -338,6 +352,9 @@ Item {
 
                     text: modelData.label
                     implicitHeight: 32
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: text
+                    Accessible.selected: tabBtn.selected
                     onClicked: debugView.selectTab(modelData.key)
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -383,6 +400,9 @@ Item {
 
                         implicitHeight: 26
                         text: modelData
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: qsTr("Filter level: %1").arg(modelData)
+                        Accessible.selected: lvlPill.active
                         onClicked: {
                             debugView.levelFilter = modelData
                             debugView.refreshLogs()
@@ -416,6 +436,9 @@ Item {
 
                         implicitHeight: 26
                         text: modelData
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: qsTr("Filter component: %1").arg(modelData)
+                        Accessible.selected: compPill.active
                         onClicked: {
                             debugView.componentFilter = modelData
                             debugView.refreshLogs()
@@ -444,7 +467,9 @@ Item {
 
                 TextField {
                     id: logSearchField
+                    objectName: "debugLogSearchField"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Filter logs")
                     placeholderText: qsTr("Filter logs by text, addon, error, or attribute...")
                     placeholderTextColor: Theme.textMuted
                     color: Theme.textPrimary
@@ -472,6 +497,7 @@ Item {
                     id: autoScrollSwitch
                     text: qsTr("Auto-scroll")
                     checked: debugView.autoScroll
+                    Accessible.name: qsTr("Auto-scroll logs")
                     onToggled: debugView.autoScroll = checked
                     contentItem: Label {
                         text: autoScrollSwitch.text
@@ -504,6 +530,7 @@ Item {
                         objectName: "debugLogsTextArea"
                         readOnly: true
                         selectByMouse: true
+                        Accessible.name: qsTr("Live logs")
                         wrapMode: TextEdit.WrapAnywhere
                         color: Theme.textPrimary
                         font.family: "monospace"
@@ -604,10 +631,19 @@ Item {
                                 }
 
                                 ToolButton {
+                                    objectName: "debugTraceToggle"
                                     text: traceCard.expanded ? "▾" : "▸"
+                                    Accessible.name: traceCard.expanded
+                                        ? qsTr("Collapse trace details")
+                                        : qsTr("Expand trace details")
                                     onClicked: traceCard.expanded = !traceCard.expanded
                                     contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontSm }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                    HoverToolTip {
+                                        text: traceCard.expanded
+                                            ? qsTr("Collapse trace details")
+                                            : qsTr("Expand trace details")
+                                    }
                                 }
                             }
 

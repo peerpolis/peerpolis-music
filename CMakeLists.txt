@@ -155,6 +155,10 @@ set_source_files_properties(ui/qml/components/SettingsHelp.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
+set_source_files_properties(ui/qml/components/HintRegistry.qml PROPERTIES
+    QT_QML_SINGLETON_TYPE TRUE
+)
+
 set_source_files_properties(ui/qml/components/FocusContext.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -189,6 +193,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/KeyboardList.qml
         ui/qml/components/MenuActions.qml
         ui/qml/components/SettingsHelp.qml
+        ui/qml/components/HintRegistry.qml
         ui/qml/components/HelpText.qml
         ui/qml/components/OfflineDirCard.qml
         ui/qml/components/TrackerRow.qml

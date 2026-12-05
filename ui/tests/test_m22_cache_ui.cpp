@@ -619,7 +619,7 @@ void TestM22CacheUi::albumCacheBadgeCopy()
 
     // Tooltip keeps one vocabulary with Settings: caching is not an offline download.
     QCOMPARE(badge->property("tooltipText").toString(),
-             QStringLiteral("Fills peerpolisd's stream cache. This is not an offline download and can be evicted by the daemon."));
+             QStringLiteral("Fills the stream cache; not an offline download."));
 
     m16::verifyNoWarnings(f.harness.warnings);
 }

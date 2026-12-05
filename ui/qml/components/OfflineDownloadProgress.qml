@@ -224,10 +224,12 @@ Rectangle {
                 objectName: "offlineRetryButton"
                 visible: root.showRetry
                 text: qsTr("Retry Failed")
+                Accessible.name: qsTr("Retry failed tracks")
                 implicitHeight: 26
                 onClicked: root.retryRequested()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                 contentItem: Label { text: retryBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs }
+                HoverToolTip { text: qsTr("Retry the tracks that failed") }
             }
 
             Button {
@@ -257,10 +259,12 @@ Rectangle {
                 objectName: "offlineCancelButton"
                 visible: root.showCancel
                 text: qsTr("Cancel Download")
+                Accessible.name: qsTr("Cancel download")
                 implicitHeight: 26
                 onClicked: root.cancelRequested()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                 contentItem: Label { text: cancelBtn.text; color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+                HoverToolTip { text: qsTr("Stop this download; finished tracks stay offline") }
             }
 
             Button {
@@ -268,10 +272,12 @@ Rectangle {
                 objectName: "offlineProgressSourceDetails"
                 visible: root.showSourceDetails
                 text: qsTr("Source details")
+                Accessible.name: qsTr("Open source details")
                 implicitHeight: 26
                 onClicked: root.sourceDetailsRequested()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                 contentItem: Label { text: sourceDetailsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs }
+                HoverToolTip { text: qsTr("Inspect the release sources for this download") }
             }
 
             Button {
@@ -279,10 +285,15 @@ Rectangle {
                 objectName: "offlineProgressDownloads"
                 visible: root.showDownloads
                 text: qsTr("Downloads")
+                Accessible.name: qsTr("Open downloads")
                 implicitHeight: 26
                 onClicked: root.openDownloadsRequested()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                 contentItem: Label { text: downloadsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs }
+                HoverToolTip {
+                    text: qsTr("Open the Downloads view")
+                    shortcut: Shortcuts.label("openDownloads")
+                }
             }
 
             ToolButton {

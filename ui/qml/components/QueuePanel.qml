@@ -179,7 +179,10 @@ ScrollView {
 
                 Button {
                     id: clearQueueBtn
+                    objectName: "queueClearButton"
                     text: qsTr("Clear")
+                    Accessible.name: qsTr("Clear the play queue")
+                    Accessible.description: qsTr("This empties Next in Queue; the current track keeps playing")
                     onClicked: if (queuePanel.hasCtrl) audioController.clearManualQueue()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -191,6 +194,10 @@ ScrollView {
                         font.pixelSize: 11
                         leftPadding: 6
                         rightPadding: 6
+                    }
+
+                    HoverToolTip {
+                        text: qsTr("Remove every track from the play queue")
                     }
                 }
             }
@@ -323,6 +330,7 @@ ScrollView {
                             }
 
                             ToolButton {
+                                objectName: "queueRowMoveUpButton"
                                 implicitWidth: 22
                                 implicitHeight: 22
                                 text: "↑"
@@ -337,9 +345,11 @@ ScrollView {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                HoverToolTip { text: qsTr("Move this track up in the queue") }
                             }
 
                             ToolButton {
+                                objectName: "queueRowMoveDownButton"
                                 implicitWidth: 22
                                 implicitHeight: 22
                                 text: "↓"
@@ -354,9 +364,11 @@ ScrollView {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                HoverToolTip { text: qsTr("Move this track down in the queue") }
                             }
 
                             ToolButton {
+                                objectName: "queueRowRemoveButton"
                                 implicitWidth: 22
                                 implicitHeight: 22
                                 text: "×"
@@ -370,6 +382,7 @@ ScrollView {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                HoverToolTip { text: qsTr("Remove this track from the queue") }
                             }
 
                             ToolButton {

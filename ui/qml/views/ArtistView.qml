@@ -541,8 +541,11 @@ ScrollView {
 
                         Button {
                             id: startArtistRadioBtn
+                            objectName: "artistStartRadioButton"
                             enabled: artistView.canUseHeaderActions
                             text: qsTr("◉ Start Radio")
+                            Accessible.name: qsTr("Start radio from this artist")
+                            Accessible.description: enabled ? "" : qsTr("Artist details are still loading")
                             HoverToolTip { text: qsTr("Start a radio station from this artist") }
                             onClicked: artistView.startRadioFromArtist(artistView.artistMbid, artistView.artistName)
                             background: Rectangle {
@@ -580,6 +583,7 @@ ScrollView {
                                 verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Artist actions") }
+                            Accessible.name: qsTr("Artist actions")
                         }
                     }
                 }
@@ -671,6 +675,7 @@ ScrollView {
                     model: popularTracksModel
 
                     delegate: TrackRow {
+                        objectName: "artistPopularTrackRow"
                         required property int index
                         required property var item
                         required title
@@ -756,6 +761,8 @@ ScrollView {
 
                     delegate: Button {
                         id: discTabBtn
+                        objectName: "artistDiscographyTab_"
+                            + (modelData && modelData.key ? String(modelData.key).toLowerCase() : "")
                         required property var modelData
                         readonly property bool selected: artistView.activeDiscographyTab === modelData.key
                         readonly property int itemCount: modelData.model ? modelData.model.count : 0
@@ -763,6 +770,8 @@ ScrollView {
                         visible: itemCount > 0
                         text: modelData.label + " (" + itemCount + ")"
                         implicitHeight: 30
+                        Accessible.checkable: true
+                        Accessible.checked: discTabBtn.selected
                         onClicked: artistView.activeDiscographyTab = modelData.key
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -786,6 +795,7 @@ ScrollView {
             }
 
             Flow {
+                objectName: "artistDiscographyGrid"
                 Layout.fillWidth: true
                 spacing: Theme.spaceMd
 
@@ -794,6 +804,7 @@ ScrollView {
 
                     delegate: MediaCard {
                         id: albumCardDelegate
+                        objectName: "artistAlbumCard"
                         required property string itemId
                         required title
                         required property string releaseDate
@@ -919,6 +930,7 @@ ScrollView {
 
                 delegate: MediaCard {
                     id: relatedArtistDelegate
+                    objectName: "artistRelatedCard"
                     required property int index
                     required property string itemId
                     required title

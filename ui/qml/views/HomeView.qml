@@ -129,6 +129,7 @@ ScrollView {
 
             Button {
                 id: refreshBtn
+                objectName: "homeRefreshButton"
                 text: homeView.loading ? qsTr("Refreshing...") : qsTr("Refresh")
                 enabled: !homeView.loading
                 onClicked: homeView.refresh()
@@ -181,7 +182,10 @@ ScrollView {
 
                 Button {
                     id: settingsHintBtn
+                    objectName: "homeProvidersButton"
                     text: qsTr("Providers")
+                    Accessible.name: qsTr("Open provider settings")
+                    HoverToolTip { text: qsTr("Open provider settings") }
                     onClicked: homeView.openSettings()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -237,6 +241,7 @@ ScrollView {
                     font.bold: true
                 }
                 Button {
+                    objectName: "homeViewChannelsButton"
                     text: qsTr("View Channels")
                     onClicked: homeView.openChannels()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
@@ -283,6 +288,7 @@ ScrollView {
                     required property var item
                     required title
 
+                    objectName: "homeChannelReleaseCard"
                     tabFocusable: false
                     keyboardFocused: channelsCarousel.activeFocus && channelsCarousel.currentIndex === index
                     selected: channelsCarousel.currentIndex === index
@@ -293,6 +299,11 @@ ScrollView {
                     }
                     badgeText: item && item.swarm_visibility ? item.swarm_visibility : "ISOLATED"
                     accentHex: "#A371F7"
+                    HoverToolTip {
+                        text: item && item.tracks && item.tracks.length > 0
+                            ? qsTr("Play this channel's recent tracks")
+                            : qsTr("Open channels")
+                    }
                     onClicked: {
                         channelsCarousel.currentIndex = index
                         channelsCarousel.forceActiveFocus()
@@ -362,12 +373,14 @@ ScrollView {
                     required property string artistName
                     required property url coverUrl
 
+                    objectName: "homeRecentTrackCard"
                     tabFocusable: false
                     keyboardFocused: recentCarousel.activeFocus && recentCarousel.currentIndex === index
                     selected: recentCarousel.currentIndex === index
                     subtitle: artistName
                     imageSource: coverUrl
                     badgeText: item && item.swarm_visibility ? item.swarm_visibility : ""
+                    HoverToolTip { text: qsTr("Play this track") }
                     onClicked: {
                         recentCarousel.currentIndex = index
                         recentCarousel.forceActiveFocus()
@@ -457,6 +470,7 @@ ScrollView {
                         required accentHex
                         required property string releaseDate
 
+                        objectName: "homeShelfCard"
                         tabFocusable: false
                         keyboardFocused: shelfCarousel.activeFocus && shelfCarousel.currentIndex === index
                         selected: shelfCarousel.currentIndex === index
@@ -522,6 +536,7 @@ ScrollView {
 
                     Button {
                         id: startSearchBtn
+                        objectName: "homeOpenSearchButton"
                         text: qsTr("Open Search")
                         onClicked: homeView.openSearch()
                         background: Rectangle {
@@ -540,6 +555,7 @@ ScrollView {
 
                     Button {
                         id: openSettingsBtn
+                        objectName: "homeConfigureProvidersButton"
                         text: qsTr("Configure Providers")
                         onClicked: homeView.openSettings()
                         background: Rectangle {

@@ -68,6 +68,7 @@ Popup {
             Layout.leftMargin: 12
             Layout.rightMargin: 12
             text: qsTr("Manage all downloads…")
+            Accessible.name: qsTr("Manage all downloads")
             onClicked: {
                 root.close()
                 root.manageAllRequested()
@@ -184,6 +185,7 @@ Popup {
                                     objectName: "transferCancel_" + String(modelData.row_id || "")
                                     visible: !!modelData.cancellable || (String(modelData.kind || "") === "stream" && String(modelData.transfer_id || "").length > 0)
                                     text: qsTr("Cancel")
+                                    Accessible.name: qsTr("Cancel this transfer")
                                     implicitHeight: 24
                                     onClicked: {
                                         if (modelData.kind === "download") root.cancelOfflineRequested(String(modelData.scope_key || ""))
@@ -193,6 +195,7 @@ Popup {
                                     }
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 10 }
+                                    HoverToolTip { text: qsTr("Cancel this transfer") }
                                 }
                             }
                         }

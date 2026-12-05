@@ -620,6 +620,15 @@ ScrollView {
 
                     text: qsTr("All")
                     implicitHeight: 32
+                    Accessible.name: chip_All.filterCount >= 0
+                        ? qsTr("Filter results: %1 (%2)").arg(chip_All.text).arg(chip_All.filterCount)
+                        : qsTr("Filter results: %1").arg(chip_All.text)
+                    Accessible.checkable: true
+                    Accessible.checked: chip_All.selected
+                    HoverToolTip {
+                        text: chip_All.filterWarning
+                        tooltipEnabled: chip_All.filterWarning.length > 0
+                    }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -669,11 +678,6 @@ ScrollView {
                             font.pixelSize: 10
                             font.bold: true
                             verticalAlignment: Text.AlignVCenter
-
-                            HoverHandler { id: partialAllHover }
-                            ToolTip.visible: partialAllHover.hovered && chip_All.filterWarning.length > 0
-                            ToolTip.text: chip_All.filterWarning
-                            ToolTip.delay: 400
                         }
 
                         Item { Layout.preferredWidth: Theme.spaceMd }
@@ -690,6 +694,15 @@ ScrollView {
 
                     text: qsTr("Tracks")
                     implicitHeight: 32
+                    Accessible.name: chip_Tracks.filterCount >= 0
+                        ? qsTr("Filter results: %1 (%2)").arg(chip_Tracks.text).arg(chip_Tracks.filterCount)
+                        : qsTr("Filter results: %1").arg(chip_Tracks.text)
+                    Accessible.checkable: true
+                    Accessible.checked: chip_Tracks.selected
+                    HoverToolTip {
+                        text: chip_Tracks.filterWarning
+                        tooltipEnabled: chip_Tracks.filterWarning.length > 0
+                    }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -739,11 +752,6 @@ ScrollView {
                             font.pixelSize: 10
                             font.bold: true
                             verticalAlignment: Text.AlignVCenter
-
-                            HoverHandler { id: partialTracksHover }
-                            ToolTip.visible: partialTracksHover.hovered && chip_Tracks.filterWarning.length > 0
-                            ToolTip.text: chip_Tracks.filterWarning
-                            ToolTip.delay: 400
                         }
 
                         Item { Layout.preferredWidth: Theme.spaceMd }
@@ -760,6 +768,15 @@ ScrollView {
 
                     text: qsTr("Artists")
                     implicitHeight: 32
+                    Accessible.name: chip_Artists.filterCount >= 0
+                        ? qsTr("Filter results: %1 (%2)").arg(chip_Artists.text).arg(chip_Artists.filterCount)
+                        : qsTr("Filter results: %1").arg(chip_Artists.text)
+                    Accessible.checkable: true
+                    Accessible.checked: chip_Artists.selected
+                    HoverToolTip {
+                        text: chip_Artists.filterWarning
+                        tooltipEnabled: chip_Artists.filterWarning.length > 0
+                    }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -809,11 +826,6 @@ ScrollView {
                             font.pixelSize: 10
                             font.bold: true
                             verticalAlignment: Text.AlignVCenter
-
-                            HoverHandler { id: partialArtistsHover }
-                            ToolTip.visible: partialArtistsHover.hovered && chip_Artists.filterWarning.length > 0
-                            ToolTip.text: chip_Artists.filterWarning
-                            ToolTip.delay: 400
                         }
 
                         Item { Layout.preferredWidth: Theme.spaceMd }
@@ -830,6 +842,15 @@ ScrollView {
 
                     text: qsTr("Albums")
                     implicitHeight: 32
+                    Accessible.name: chip_Albums.filterCount >= 0
+                        ? qsTr("Filter results: %1 (%2)").arg(chip_Albums.text).arg(chip_Albums.filterCount)
+                        : qsTr("Filter results: %1").arg(chip_Albums.text)
+                    Accessible.checkable: true
+                    Accessible.checked: chip_Albums.selected
+                    HoverToolTip {
+                        text: chip_Albums.filterWarning
+                        tooltipEnabled: chip_Albums.filterWarning.length > 0
+                    }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -879,11 +900,6 @@ ScrollView {
                             font.pixelSize: 10
                             font.bold: true
                             verticalAlignment: Text.AlignVCenter
-
-                            HoverHandler { id: partialAlbumsHover }
-                            ToolTip.visible: partialAlbumsHover.hovered && chip_Albums.filterWarning.length > 0
-                            ToolTip.text: chip_Albums.filterWarning
-                            ToolTip.delay: 400
                         }
 
                         Item { Layout.preferredWidth: Theme.spaceMd }
@@ -1134,15 +1150,22 @@ ScrollView {
 
                 Rectangle {
                     id: heroCard
+                    objectName: "searchTopResultCard"
                     Layout.fillWidth: true
                     implicitHeight: 204
                     radius: Theme.radiusMd
                     color: heroMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
                     border.color: Theme.borderSubtle
                     border.width: 1
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: searchView.topResult
+                        ? qsTr("Top result: %1").arg(String(searchView.topResult.title || searchView.topResult.name || ""))
+                        : qsTr("Top result")
+                    HoverToolTip { text: qsTr("Open the top result; right-click for actions") }
 
                     MouseArea {
                         id: heroMouse
+                        objectName: "searchTopResultClickArea"
                         anchors.fill: parent
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -1320,6 +1343,7 @@ ScrollView {
                             model: tracksModel
 
                             delegate: TrackRow {
+                                objectName: "searchTrackRow"
                                 required property int index
                                 required property var item
                                 required title
@@ -1429,6 +1453,7 @@ ScrollView {
                 delegate: Component {
                     MediaCard {
                         id: artistGridCard
+                        objectName: "searchArtistGridCard"
                         required property int index
                         required property string itemId
                         required title
@@ -1501,6 +1526,7 @@ ScrollView {
                 delegate: Component {
                     MediaCard {
                         id: albumGridCard
+                        objectName: "searchAlbumGridCard"
                         required property int index
                         required property string itemId
                         required title
@@ -1610,6 +1636,7 @@ ScrollView {
 
                 delegate: MediaCard {
                     id: artistCardDelegate
+                    objectName: "searchArtistCarouselCard"
                     required property int index
                     required property string itemId
                     required title
@@ -1706,6 +1733,7 @@ ScrollView {
 
                 delegate: MediaCard {
                     id: albumCardDelegate
+                    objectName: "searchAlbumCarouselCard"
                     required property int index
                     required property string itemId
                     required title

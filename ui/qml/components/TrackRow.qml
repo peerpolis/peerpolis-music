@@ -162,6 +162,7 @@ Rectangle {
 
     MouseArea {
         id: rowHover
+        objectName: "trackRowClickArea"
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -298,9 +299,14 @@ Rectangle {
                 font.underline: artistArea.containsMouse && row.artistName.length > 0
                 elide: Text.ElideRight
                 maximumLineCount: 1
+                Accessible.role: row.artistName.length > 0 ? Accessible.Link : Accessible.StaticText
+                Accessible.name: row.artistName.length > 0
+                    ? qsTr("Open artist %1").arg(row.artistName)
+                    : row.effectiveSubtitle
 
                 MouseArea {
                     id: artistArea
+                    objectName: "trackArtistLink"
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: row.artistName.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
@@ -431,6 +437,7 @@ Rectangle {
         // Overflow menu (Play Next / Add to Queue / Add to Playlist)
         ToolButton {
             id: moreBtn
+            objectName: "trackMoreButton"
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
             text: "⋯"

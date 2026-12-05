@@ -275,6 +275,9 @@ Item {
 
                     implicitHeight: 32
                     text: modelData.label
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: text
+                    Accessible.selected: diagTabBtn.selected
                     onClicked: diagnosticsView.activeSectionTab = modelData.key
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -346,6 +349,7 @@ Item {
                     Button {
                         objectName: "debridRefreshButton"
                         text: qsTr("Refresh")
+                        Accessible.name: qsTr("Refresh diagnostics")
                         onClicked: diagnosticsView.refreshDebrid()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
@@ -509,10 +513,12 @@ Item {
                     Button {
                         objectName: "debridClearCacheButton"
                         text: diagnosticsView.debridClearing ? qsTr("Clearing…") : qsTr("Clear Availability Cache")
+                        Accessible.name: qsTr("Clear availability cache")
                         enabled: !diagnosticsView.debridClearing
                         onClicked: diagnosticsView.clearDebridCache()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                        HoverToolTip { text: qsTr("Delete cached availability; the next check asks the provider") }
                     }
                 }
             }
@@ -603,16 +609,20 @@ Item {
                                 Button {
                                     objectName: "debridCloudCancelButton_" + modelData.job_id
                                     text: qsTr("Cancel")
+                                    Accessible.name: qsTr("Cancel cloud cache job")
                                     onClicked: diagnosticsView.cancelCloudJob(modelData.job_id)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                    HoverToolTip { text: qsTr("Stop this cloud cache job") }
                                 }
                                 Button {
                                     objectName: "debridCloudDeleteButton_" + modelData.job_id
                                     text: qsTr("Delete")
+                                    Accessible.name: qsTr("Delete cloud job record")
                                     onClicked: diagnosticsView.deleteCloudJob(modelData.job_id)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                     contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                    HoverToolTip { text: qsTr("Delete this cloud job record permanently") }
                                 }
                             }
                         }
@@ -710,6 +720,7 @@ Item {
                     id: autoRefreshSwitch
                     text: qsTr("Auto-Refresh (5s)")
                     checked: diagnosticsView.autoRefreshEnabled
+                    Accessible.name: qsTr("Auto-refresh every 5 seconds")
                     onToggled: diagnosticsView.autoRefreshEnabled = checked
                     contentItem: Label {
                         text: autoRefreshSwitch.text
@@ -722,8 +733,10 @@ Item {
 
                 Button {
                     id: manualRefreshBtn
+                    objectName: "diagnosticsRefreshButton"
                     enabled: !diagnosticsView.loading
                     text: diagnosticsView.loading ? qsTr("Refreshing...") : qsTr("Refresh")
+                    Accessible.name: qsTr("Refresh diagnostics")
                     onClicked: diagnosticsView.refresh()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -1029,8 +1042,10 @@ Item {
 
                             Button {
                                 id: runGcBtn
+                                objectName: "runStorageGcButton"
                                 enabled: diagnosticsView.daemonOnline && !diagnosticsView.gcRunning
                                 text: diagnosticsView.gcRunning ? qsTr("Running GC...") : qsTr("Run Storage GC")
+                                Accessible.name: qsTr("Run storage garbage collection")
                                 onClicked: diagnosticsView.runStorageGC()
                                 background: Rectangle {
                                     radius: Theme.radiusPill
@@ -1054,12 +1069,15 @@ Item {
                                         rightPadding: Theme.spaceSm
                                     }
                                 }
+                                HoverToolTip { text: qsTr("Reclaim unused cached storage; deleted files cannot be recovered") }
                             }
 
                             Button {
                                 id: runAuditBtn
+                                objectName: "runIntegrityAuditButton"
                                 enabled: diagnosticsView.daemonOnline && !diagnosticsView.auditRunning
                                 text: diagnosticsView.auditRunning ? qsTr("Auditing...") : qsTr("Run Integrity Audit")
+                                Accessible.name: qsTr("Run integrity audit")
                                 onClicked: diagnosticsView.runIntegrityAudit()
                                 background: Rectangle {
                                     radius: Theme.radiusPill
@@ -1082,6 +1100,7 @@ Item {
                                         rightPadding: Theme.spaceSm
                                     }
                                 }
+                                HoverToolTip { text: qsTr("Scan cached chunks and repair corrupted ones") }
                             }
                         }
                     }

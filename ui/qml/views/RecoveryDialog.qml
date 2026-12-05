@@ -494,6 +494,9 @@ Dialog {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     text: modelData.label
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: text
+                    Accessible.selected: rTabBtn.selected
                     onClicked: {
                         recoveryDialog.activeTab = modelData.id
                         if (modelData.id === "social" && recoveryDialog.tier1Custodians.length === 0) {
@@ -609,9 +612,11 @@ Dialog {
 
                                 Button {
                                     id: revealBtn
+                                    objectName: "recoveryRevealButton"
                                     visible: !recoveryDialog.phraseRevealed
                                     enabled: recoveryDialog.daemonOnline && !recoveryDialog.mnemonicBusy
                                     text: recoveryDialog.mnemonicBusy ? qsTr("Loading...") : qsTr("Reveal 24-Word Recovery Phrase")
+                                    Accessible.name: qsTr("Reveal recovery phrase")
                                     onClicked: recoveryDialog.revealMnemonic()
                                     background: Rectangle {
                                         radius: Theme.radiusPill
@@ -625,12 +630,15 @@ Dialog {
                                         leftPadding: Theme.spaceMd
                                         rightPadding: Theme.spaceMd
                                     }
+                                    HoverToolTip { text: qsTr("Load and show the 24 words on this screen") }
                                 }
 
                                 Button {
                                     id: hideBtn
+                                    objectName: "recoveryHideButton"
                                     visible: recoveryDialog.phraseRevealed
                                     text: qsTr("Hide Phrase")
+                                    Accessible.name: qsTr("Hide recovery phrase")
                                     onClicked: recoveryDialog.hideMnemonic()
                                     background: Rectangle { radius: Theme.radiusPill; color: hideBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: hideBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
@@ -638,8 +646,10 @@ Dialog {
 
                                 Button {
                                     id: copyPhraseBtn
+                                    objectName: "recoveryCopyPhraseButton"
                                     visible: recoveryDialog.phraseRevealed
                                     text: qsTr("Copy Phrase (Caution)")
+                                    Accessible.name: qsTr("Copy recovery phrase")
                                     onClicked: {
                                         if (recoveryDialog.hasBridge && recoveryDialog.exportedMnemonic.length > 0) {
                                             coreBridge.copyToClipboard(recoveryDialog.exportedMnemonic)
@@ -648,12 +658,15 @@ Dialog {
                                     }
                                     background: Rectangle { radius: Theme.radiusPill; color: copyPhraseBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.statusWarning }
                                     contentItem: Label { text: copyPhraseBtn.text; color: Theme.statusWarning; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                                    HoverToolTip { text: qsTr("Copy the phrase, then clear the clipboard") }
                                 }
 
                                 Button {
                                     id: clearClipBtn
+                                    objectName: "recoveryClearClipboardButton"
                                     visible: recoveryDialog.clipboardWarningVisible
                                     text: qsTr("Clear Clipboard Now")
+                                    Accessible.name: qsTr("Clear clipboard")
                                     onClicked: {
                                         if (recoveryDialog.hasBridge) {
                                             coreBridge.clearClipboard()
@@ -664,6 +677,7 @@ Dialog {
                                     }
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.statusError }
                                     contentItem: Label { text: clearClipBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; font.bold: true; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                                    HoverToolTip { text: qsTr("Empty the clipboard so the phrase cannot be pasted") }
                                 }
 
                                 Item { Layout.fillWidth: true }
@@ -788,7 +802,11 @@ Dialog {
                                         rowSpacing: Theme.spaceXs
 
                                         TextField {
+                                            objectName: "recoveryVerifyWord0"
                                             Layout.fillWidth: true
+                                            Accessible.name: recoveryDialog.verifyPositions.length === 3
+                                                ? qsTr("Recovery word #%1").arg(recoveryDialog.verifyPositions[0] + 1)
+                                                : qsTr("Recovery word")
                                             text: recoveryDialog.verifyInput0
                                             onTextEdited: recoveryDialog.verifyInput0 = text
                                             placeholderText: recoveryDialog.verifyPositions.length === 3
@@ -800,7 +818,11 @@ Dialog {
                                         }
 
                                         TextField {
+                                            objectName: "recoveryVerifyWord1"
                                             Layout.fillWidth: true
+                                            Accessible.name: recoveryDialog.verifyPositions.length === 3
+                                                ? qsTr("Recovery word #%1").arg(recoveryDialog.verifyPositions[1] + 1)
+                                                : qsTr("Recovery word")
                                             text: recoveryDialog.verifyInput1
                                             onTextEdited: recoveryDialog.verifyInput1 = text
                                             placeholderText: recoveryDialog.verifyPositions.length === 3
@@ -812,7 +834,11 @@ Dialog {
                                         }
 
                                         TextField {
+                                            objectName: "recoveryVerifyWord2"
                                             Layout.fillWidth: true
+                                            Accessible.name: recoveryDialog.verifyPositions.length === 3
+                                                ? qsTr("Recovery word #%1").arg(recoveryDialog.verifyPositions[2] + 1)
+                                                : qsTr("Recovery word")
                                             text: recoveryDialog.verifyInput2
                                             onTextEdited: recoveryDialog.verifyInput2 = text
                                             placeholderText: recoveryDialog.verifyPositions.length === 3
@@ -829,7 +855,9 @@ Dialog {
                                         Item { Layout.fillWidth: true }
 
                                         Button {
+                                            objectName: "recoveryVerifyBackupButton"
                                             text: qsTr("Verify Backup Words")
+                                            Accessible.name: qsTr("Verify backup words")
                                             onClicked: recoveryDialog.checkBackupVerification()
                                             background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                                             contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; font.bold: true; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
@@ -864,8 +892,10 @@ Dialog {
                             }
 
                             TextArea {
+                                objectName: "recoveryMnemonicField"
                                 Layout.fillWidth: true
                                 implicitHeight: 84
+                                Accessible.name: qsTr("Recovery phrase")
                                 wrapMode: TextArea.WordWrap
                                 text: recoveryDialog.restoreMnemonicInput
                                 onTextChanged: recoveryDialog.restoreMnemonicInput = text
@@ -877,7 +907,9 @@ Dialog {
                             }
 
                             TextField {
+                                objectName: "recoveryDeviceNameField"
                                 Layout.fillWidth: true
+                                Accessible.name: qsTr("Device label")
                                 text: recoveryDialog.restoreDeviceName
                                 onTextEdited: recoveryDialog.restoreDeviceName = text
                                 placeholderText: qsTr("Optional device label for recovered DeviceCertificate")
@@ -887,7 +919,9 @@ Dialog {
                             }
 
                             CheckBox {
+                                objectName: "recoveryRestoreUnderstandCheckbox"
                                 text: qsTr("I understand restoring re-anchors this daemon's root identity to the provided 24-word seed.")
+                                Accessible.name: text
                                 checked: recoveryDialog.restoreWarningAccepted
                                 onToggled: recoveryDialog.restoreWarningAccepted = checked
                                 contentItem: Label {
@@ -906,8 +940,10 @@ Dialog {
 
                                 Button {
                                     id: restoreMnBtn
+                                    objectName: "recoveryRestoreMnemonicButton"
                                     enabled: recoveryDialog.daemonOnline && !recoveryDialog.mnemonicBusy && recoveryDialog.restoreWarningAccepted
                                     text: recoveryDialog.mnemonicBusy ? qsTr("Recovering...") : qsTr("Recover Identity from Mnemonic")
+                                    Accessible.name: qsTr("Recover identity from mnemonic")
                                     onClicked: recoveryDialog.submitMnemonicRestore()
                                     background: Rectangle {
                                         radius: Theme.radiusPill
@@ -921,6 +957,7 @@ Dialog {
                                         leftPadding: Theme.spaceMd
                                         rightPadding: Theme.spaceMd
                                     }
+                                    HoverToolTip { text: qsTr("Replace this daemon's identity with the seed phrase") }
                                 }
                             }
                         }
@@ -976,6 +1013,7 @@ Dialog {
                                     Layout.fillWidth: true
                                     checked: !!modelData.selected
                                     text: (modelData.display_name || modelData.user_id) + " (" + modelData.group_name + ")"
+                                    Accessible.name: text
                                     onToggled: recoveryDialog.toggleCustodian(index)
                                     contentItem: Label {
                                         text: parent.text
@@ -994,7 +1032,9 @@ Dialog {
                                 spacing: Theme.spaceXs
 
                                 TextField {
+                                    objectName: "recoveryCustodianIdField"
                                     Layout.fillWidth: true
+                                    Accessible.name: qsTr("Custodian user ID")
                                     text: recoveryDialog.manualCustodianId
                                     onTextEdited: recoveryDialog.manualCustodianId = text
                                     placeholderText: qsTr("Add Tier 1 Custodian UserID")
@@ -1005,7 +1045,12 @@ Dialog {
                                 }
 
                                 TextField {
+                                    id: recoveryCustodianAddrField
+                                    objectName: "recoveryCustodianAddrField"
                                     Layout.fillWidth: true
+                                    readonly property string addrHint: qsTr("Peer address (multiaddr) used to fetch shares")
+                                    Accessible.name: qsTr("Custodian peer address")
+                                    Accessible.description: addrHint
                                     text: recoveryDialog.manualCustodianAddr
                                     onTextEdited: recoveryDialog.manualCustodianAddr = text
                                     placeholderText: qsTr("Optional /p2p/<PeerID> multiaddr")
@@ -1013,10 +1058,13 @@ Dialog {
                                     color: Theme.textPrimary
                                     font.pixelSize: Theme.fontXs
                                     background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                    HoverToolTip { text: recoveryCustodianAddrField.addrHint }
                                 }
 
                                 Button {
+                                    objectName: "recoveryAddCustodianButton"
                                     text: qsTr("+ Add")
+                                    Accessible.name: qsTr("Add custodian")
                                     onClicked: recoveryDialog.addManualCustodian()
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
@@ -1035,6 +1083,8 @@ Dialog {
 
                                 SpinBox {
                                     id: thresholdSpin
+                                    objectName: "recoveryThresholdSpin"
+                                    Accessible.name: qsTr("Custodian threshold")
                                     from: 2
                                     to: Math.max(2, recoveryDialog.selectedCustodianCount)
                                     value: Math.min(Math.max(2, recoveryDialog.shamirThreshold), to)
@@ -1050,7 +1100,9 @@ Dialog {
                             }
 
                             TextField {
+                                objectName: "recoverySharePassphraseField"
                                 Layout.fillWidth: true
+                                Accessible.name: qsTr("Recovery passphrase")
                                 text: recoveryDialog.sharePassphrase
                                 onTextEdited: recoveryDialog.sharePassphrase = text
                                 echoMode: TextInput.Password
@@ -1067,8 +1119,10 @@ Dialog {
 
                                 Button {
                                     id: createSharesBtn
+                                    objectName: "recoveryCreateSharesButton"
                                     enabled: recoveryDialog.daemonOnline && !recoveryDialog.socialCreateBusy && recoveryDialog.selectedCustodianCount >= 2
                                     text: recoveryDialog.socialCreateBusy ? qsTr("Distributing...") : qsTr("Generate & Distribute Custodian Shares")
+                                    Accessible.name: qsTr("Generate custodian shares")
                                     onClicked: recoveryDialog.createSocialShares()
                                     background: Rectangle {
                                         radius: Theme.radiusPill
@@ -1082,6 +1136,7 @@ Dialog {
                                         leftPadding: Theme.spaceMd
                                         rightPadding: Theme.spaceMd
                                     }
+                                    HoverToolTip { text: qsTr("Split your identity into M-of-N custodian shares") }
                                 }
                             }
 
@@ -1163,7 +1218,9 @@ Dialog {
                                 rowSpacing: Theme.spaceXs
 
                                 TextField {
+                                    objectName: "recoveryOwnerUserIdField"
                                     Layout.fillWidth: true
+                                    Accessible.name: qsTr("Original owner user ID")
                                     text: recoveryDialog.recoverOwnerUserId
                                     onTextEdited: recoveryDialog.recoverOwnerUserId = text
                                     placeholderText: qsTr("Original Owner UserID (required for remote fetch)")
@@ -1174,7 +1231,9 @@ Dialog {
                                 }
 
                                 TextField {
+                                    objectName: "recoveryIdFilterField"
                                     Layout.fillWidth: true
+                                    Accessible.name: qsTr("Recovery ID")
                                     text: recoveryDialog.recoverIdFilter
                                     onTextEdited: recoveryDialog.recoverIdFilter = text
                                     placeholderText: qsTr("Optional Recovery ID")
@@ -1185,7 +1244,9 @@ Dialog {
                                 }
 
                                 TextField {
+                                    objectName: "recoverySocialPassphraseField"
                                     Layout.fillWidth: true
+                                    Accessible.name: qsTr("Recovery passphrase")
                                     text: recoveryDialog.recoverPassphrase
                                     onTextEdited: recoveryDialog.recoverPassphrase = text
                                     echoMode: TextInput.Password
@@ -1197,7 +1258,9 @@ Dialog {
                                 }
 
                                 TextField {
+                                    objectName: "recoverySocialDeviceNameField"
                                     Layout.fillWidth: true
+                                    Accessible.name: qsTr("Device label")
                                     text: recoveryDialog.recoverDeviceName
                                     onTextEdited: recoveryDialog.recoverDeviceName = text
                                     placeholderText: qsTr("Optional Device Label")
@@ -1212,12 +1275,14 @@ Dialog {
                                 Layout.fillWidth: true
                                 Label {
                                     Layout.fillWidth: true
-                                    text: qsTr("Custodian Multiaddrs (optional, for live P2P share fetch):")
+                                    text: qsTr("Custodian peer addresses (optional, for live share fetch):")
                                     color: Theme.textSecondary
                                     font.pixelSize: Theme.fontXs
                                 }
                                 Button {
+                                    objectName: "recoveryAddPeerButton"
                                     text: qsTr("+ Add Peer")
+                                    Accessible.name: qsTr("Add custodian peer address")
                                     onClicked: recoveryDialog.addCustodianAddrRow()
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
@@ -1229,7 +1294,9 @@ Dialog {
 
                                 delegate: TextField {
                                     required property int index
+                                    objectName: "recoveryCustodianRowField"
                                     Layout.fillWidth: true
+                                    Accessible.name: qsTr("Custodian #%1 peer address").arg(index + 1)
                                     text: recoveryDialog.recoverCustodianAddrs[index] || ""
                                     onTextEdited: recoveryDialog.updateCustodianAddrRow(index, text)
                                     placeholderText: qsTr("Custodian #%1 multiaddr (/ip4/.../p2p/12D3KooW...)").arg(index + 1)
@@ -1249,7 +1316,9 @@ Dialog {
                                     font.pixelSize: Theme.fontXs
                                 }
                                 Button {
+                                    objectName: "recoveryAddShareButton"
                                     text: qsTr("+ Add Share")
+                                    Accessible.name: qsTr("Add share payload")
                                     onClicked: recoveryDialog.addSharePayloadRow()
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
@@ -1265,7 +1334,9 @@ Dialog {
                                     spacing: Theme.spaceXs
 
                                     TextField {
+                                        objectName: "recoverySharePayloadField"
                                         Layout.fillWidth: true
+                                        Accessible.name: qsTr("Share payload")
                                         text: recoveryDialog.recoverSharePayloads[index] || ""
                                         onTextEdited: recoveryDialog.updateSharePayloadRow(index, text)
                                         placeholderText: qsTr("Share #%1 payload (JSON or base64)").arg(index + 1)
@@ -1276,11 +1347,14 @@ Dialog {
                                     }
 
                                     Button {
+                                        objectName: "recoveryRemoveShareButton"
                                         visible: recoveryDialog.recoverSharePayloads.length > 1
                                         text: "×"
+                                        Accessible.name: qsTr("Remove share payload")
                                         onClicked: recoveryDialog.removeSharePayloadRow(index)
                                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                         contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontXs; leftPadding: 8; rightPadding: 8 }
+                                        HoverToolTip { text: qsTr("Remove this share payload row") }
                                     }
                                 }
                             }
@@ -1291,8 +1365,10 @@ Dialog {
 
                                 Button {
                                     id: recoverSharesBtn
+                                    objectName: "recoveryRecoverSharesButton"
                                     enabled: recoveryDialog.daemonOnline && !recoveryDialog.socialRecoverBusy
                                     text: recoveryDialog.socialRecoverBusy ? qsTr("Reconstructing...") : qsTr("Recover Identity from Shares")
+                                    Accessible.name: qsTr("Recover identity from social shares")
                                     onClicked: recoveryDialog.submitSocialRecovery()
                                     background: Rectangle {
                                         radius: Theme.radiusPill
@@ -1306,6 +1382,7 @@ Dialog {
                                         leftPadding: Theme.spaceMd
                                         rightPadding: Theme.spaceMd
                                     }
+                                    HoverToolTip { text: qsTr("Replace this daemon's identity with the recovered one") }
                                 }
                             }
                         }

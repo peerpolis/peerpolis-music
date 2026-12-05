@@ -97,10 +97,13 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.spaceMd
 
-            Label { text: qsTr("Mode"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            Label { id: modeLabel; text: qsTr("Mode"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
             ComboBox {
                 id: debridCloudMode
                 objectName: "debridCloudModeCombo"
+                property string helpKey: "debrid.cloud_mode"
+                Accessible.labelledBy: modeLabel
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 Layout.preferredWidth: 180
                 model: [qsTr("Manual only (ask)"), qsTr("Automatic")]
                 onActivated: debridCloudSettings.saveSettings()
@@ -113,19 +116,25 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.spaceMd
 
-            Label { text: qsTr("Max concurrent jobs"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            Label { id: maxJobsLabel; text: qsTr("Max concurrent jobs"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
             SpinBox {
                 id: maxJobsSpin
                 objectName: "debridCloudMaxJobsSpin"
+                property string helpKey: "debrid.max_concurrent_jobs"
+                Accessible.labelledBy: maxJobsLabel
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 from: 1
                 to: 8
                 editable: false
                 onValueModified: debridCloudSettings.saveSettings()
             }
-            Label { text: qsTr("Per provider"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            Label { id: perProviderLabel; text: qsTr("Per provider"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
             SpinBox {
                 id: perProviderSpin
                 objectName: "debridCloudPerProviderCapSpin"
+                property string helpKey: "debrid.per_provider_cap"
+                Accessible.labelledBy: perProviderLabel
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 from: 1
                 to: 4
                 editable: false
@@ -139,6 +148,8 @@ Rectangle {
         CheckBox {
             id: autoDownloadToggle
             objectName: "debridCloudAutoDownloadToggle"
+            property string helpKey: "debrid.auto_download_after_cache"
+            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             Layout.fillWidth: true
             text: qsTr("Download fully cached albums to the offline folder")
             onToggled: debridCloudSettings.saveSettings()

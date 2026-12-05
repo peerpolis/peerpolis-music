@@ -18,6 +18,22 @@ Rectangle {
     property bool offlineModeActive: false
     property string networkConnectionType: "wifi"
 
+    readonly property string networkPillText: (topBar.offlineModeActive || topBar.networkConnectionType === "offline")
+        ? qsTr("Offline Mode")
+        : qsTr("Metered • Balanced")
+    readonly property string networkAccessibleName: qsTr("Network: %1").arg(topBar.networkPillText)
+    readonly property string daemonPillText: topBar.daemonConnected
+        ? qsTr("peerpolisd Connected")
+        : ((topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting")
+            ? qsTr("Connecting peerpolisd...")
+            : (topBar.coreConnected ? qsTr("Catalog Only (Daemon Offline)") : qsTr("Core Offline")))
+    readonly property string daemonStateName: topBar.daemonConnected
+        ? qsTr("Connected")
+        : ((topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting")
+            ? qsTr("Connecting")
+            : (topBar.coreConnected ? qsTr("Catalog only, daemon offline") : qsTr("Offline")))
+    readonly property string daemonAccessibleName: qsTr("Daemon: %1").arg(topBar.daemonStateName)
+
     signal backClicked()
     signal forwardClicked()
     signal searchSubmitted(string query)
@@ -60,6 +76,7 @@ Rectangle {
         // Back button
         Button {
             id: backBtn
+            objectName: "topBarBackButton"
             text: "<"
             Accessible.name: qsTr("Back")
             enabled: topBar.canGoBack
@@ -90,6 +107,7 @@ Rectangle {
         // Forward button (hidden in compact mode when unavailable to maximize search width)
         Button {
             id: forwardBtn
+            objectName: "topBarForwardButton"
             visible: !topBar.compactLayout || topBar.canGoForward
             text: ">"
             Accessible.name: qsTr("Forward")
@@ -122,7 +140,7 @@ Rectangle {
         TextField {
             id: searchField
             objectName: "topBarSearchField"
-            Accessible.name: qsTr("Search artists, albums, or tracks")
+            Accessible.name: qsTr("Search the catalog")
             Layout.fillWidth: true
             Layout.maximumWidth: topBar.compactLayout ? 10000 : 460
             implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 38
@@ -156,6 +174,7 @@ Rectangle {
 
             ToolButton {
                 id: clearBtn
+                objectName: "topBarClearSearchButton"
                 visible: searchField.text.length > 0
                 Accessible.name: qsTr("Clear search")
                 anchors.right: parent.right
@@ -180,6 +199,10 @@ Rectangle {
                     radius: Theme.radiusPill
                     color: clearBtn.hovered ? Theme.bgHover : "transparent"
                 }
+
+                HoverToolTip {
+                    text: qsTr("Clear search")
+                }
             }
 
             HoverToolTip {
@@ -196,6 +219,7 @@ Rectangle {
         // Compact mobile Settings & daemon-status button (>= 44px touch target)
         ToolButton {
             id: compactSettingsBtn
+            objectName: "topBarCompactSettingsButton"
             visible: topBar.compactLayout
             Accessible.name: qsTr("Settings and daemon status")
             implicitWidth: Theme.touchTargetMin
@@ -232,10 +256,16 @@ Rectangle {
                             : (topBar.coreConnected ? Theme.textMuted : Theme.statusError))
                 }
             }
+
+            HoverToolTip {
+                text: qsTr("Settings and daemon status")
+            }
         }
 
         // Subtle Offline / Metered network indicator pill
         Rectangle {
+            id: networkPill
+            objectName: "topBarNetworkPill"
             visible: !topBar.compactLayout && (topBar.offlineModeActive || topBar.networkConnectionType === "metered" || topBar.networkConnectionType === "offline")
             implicitHeight: 30
             implicitWidth: netPillRow.implicitWidth + Theme.spaceMd
@@ -247,6 +277,7 @@ Rectangle {
                 ? Theme.statusWarning
                 : Theme.tierPrivateGroup
             border.width: 1
+            Accessible.name: topBar.networkAccessibleName
 
             MouseArea {
                 anchors.fill: parent
@@ -269,18 +300,22 @@ Rectangle {
                 }
 
                 Label {
-                    text: topBar.offlineModeActive || topBar.networkConnectionType === "offline"
-                        ? qsTr("Offline Mode")
-                        : qsTr("Metered • Balanced")
+                    text: topBar.networkPillText
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontXs
                     font.bold: true
                 }
             }
+
+            HoverToolTip {
+                text: topBar.networkAccessibleName
+            }
         }
 
         // Desktop Daemon / Core status indicator pill
         Rectangle {
+            id: daemonPill
+            objectName: "topBarDaemonPill"
             visible: !topBar.compactLayout
             implicitHeight: 32
             implicitWidth: statusRow.implicitWidth + Theme.spaceMd
@@ -288,6 +323,7 @@ Rectangle {
             color: statusPillArea.containsMouse ? Theme.bgHover : Theme.bgElevated
             border.color: Theme.borderSubtle
             border.width: 1
+            Accessible.name: topBar.daemonAccessibleName
 
             MouseArea {
                 id: statusPillArea
@@ -314,20 +350,21 @@ Rectangle {
                 }
 
                 Label {
-                    text: topBar.daemonConnected
-                        ? qsTr("peerpolisd Connected")
-                        : (topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting"
-                            ? qsTr("Connecting peerpolisd...")
-                            : (topBar.coreConnected ? qsTr("Catalog Only (Daemon Offline)") : qsTr("Core Offline")))
+                    text: topBar.daemonPillText
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                 }
+            }
+
+            HoverToolTip {
+                text: topBar.daemonAccessibleName
             }
         }
 
         // Toggle Right Context Drawer (Desktop)
         Button {
             id: drawerToggleBtn
+            objectName: "topBarDrawerToggleButton"
             visible: !topBar.compactLayout
             text: topBar.rightDrawerOpen ? qsTr("Hide Drawer") : qsTr("Show Drawer")
             onClicked: topBar.drawerToggleClicked()

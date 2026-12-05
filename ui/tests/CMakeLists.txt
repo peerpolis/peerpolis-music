@@ -502,3 +502,30 @@ set_target_properties(test_m23_ui PROPERTIES
 )
 
 add_test(NAME m23_ui COMMAND test_m23_ui)
+
+# UI Milestone 24: comprehensive hints and accessibility inventory.
+qt_add_executable(test_m24_ui
+    test_m24_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m24_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_compile_definitions(test_m24_ui PRIVATE
+    M24_SOURCE_DIR="${CMAKE_SOURCE_DIR}/ui/qml"
+)
+
+target_link_libraries(test_m24_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m24_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m24_ui COMMAND test_m24_ui)

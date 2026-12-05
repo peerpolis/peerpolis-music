@@ -42,6 +42,9 @@ Popup {
                 property string severity: modelData.severity
                 property string message: modelData.message
 
+                Accessible.role: Accessible.StaticText
+                Accessible.name: toastCard.message
+
                 RowLayout {
                     id: toastRow
                     anchors.fill: parent
@@ -57,8 +60,10 @@ Popup {
                     }
 
                     ToolButton {
+                        objectName: "toastDismissButton"
                         visible: toastCard.severity === "error"
                         text: "×"
+                        Accessible.name: qsTr("Dismiss notification")
                         implicitWidth: 24
                         implicitHeight: 24
                         onClicked: ToastService.dismiss(toastCard.modelData.id)
@@ -68,6 +73,10 @@ Popup {
                             font.pixelSize: Theme.fontMd
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
+                        }
+
+                        HoverToolTip {
+                            text: qsTr("Dismiss notification")
                         }
                     }
                 }

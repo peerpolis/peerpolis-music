@@ -17,22 +17,27 @@ Column {
 
     readonly property var entry: SettingsHelp.entry(helpKey)
     readonly property bool narrowLayout: help.Window.window ? help.Window.window.width < 600 : false
-    readonly property string description: entry ? String(entry.text || "") : ""
+    readonly property bool missing: helpKey.length > 0 && entry === null
+    readonly property string description: entry
+        ? String(entry.text || "")
+        : (help.missing ? String(SettingsHelp.missing.text) : "")
     readonly property string note: entry ? String(entry.note || "") : ""
     readonly property bool hasNote: showNote && note.length > 0
 
-    objectName: "settingsHelpText"
+    readonly property bool available: !help.missing && description.length > 0
+
+    objectName: help.missing ? "settingsHelpMissing" : "settingsHelpText"
     spacing: 2
-    visible: description.length > 0
+    visible: helpKey.length > 0
 
     Label {
         objectName: "settingsHelpDescription"
         width: parent.width
         text: help.description
-        color: Theme.textMuted
+        color: help.missing ? Theme.statusWarning : Theme.textMuted
         font.pixelSize: Theme.fontXs
         wrapMode: Text.Wrap
-        maximumLineCount: help.narrowLayout ? 2 : 1
+        maximumLineCount: help.narrowLayout ? 4 : 1
         elide: Text.ElideRight
     }
 
@@ -44,7 +49,7 @@ Column {
         color: Theme.statusWarning
         font.pixelSize: Theme.fontXs
         wrapMode: Text.Wrap
-        maximumLineCount: 3
+        maximumLineCount: help.narrowLayout ? 6 : 3
         elide: Text.ElideRight
     }
 }

@@ -1051,6 +1051,7 @@ ScrollView {
                     rowSpacing: Theme.spaceXs
 
                     Label {
+                        id: daemonGrpcAddrLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("gRPC Socket / TCP Address:")
@@ -1059,6 +1060,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsDaemonGrpcAddrField"
+                        property string helpKey: "daemon.grpc_addr"
+                        Accessible.labelledBy: daemonGrpcAddrLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         text: settingsView.daemonGrpcAddr
                         onTextEdited: settingsView.daemonGrpcAddr = text
@@ -1074,6 +1079,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: daemonStreamOverrideLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("HTTP Stream Proxy Override:")
@@ -1082,6 +1088,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsDaemonStreamOverrideField"
+                        property string helpKey: "daemon.stream_base_url_override"
+                        Accessible.labelledBy: daemonStreamOverrideLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         text: settingsView.streamBaseUrlOverride
                         onTextEdited: settingsView.streamBaseUrlOverride = text
@@ -1105,6 +1115,9 @@ ScrollView {
 
                     Button {
                         id: reconnectBtn
+                        objectName: "settingsDaemonReconnectButton"
+                        property string helpKey: "action.reconnect"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Reconnect Now")
                         onClicked: settingsView.triggerDaemonReconnect()
                         background: Rectangle { radius: Theme.radiusPill; color: reconnectBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -1113,6 +1126,9 @@ ScrollView {
 
                     Button {
                         id: saveDaemonBtn
+                        objectName: "settingsDaemonSaveConnectButton"
+                        property string helpKey: "action.save_connect"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Save & Connect")
                         onClicked: settingsView.saveAndReconnectDaemon()
                         background: Rectangle { radius: Theme.radiusPill; color: saveDaemonBtn.hovered ? Theme.accentHover : Theme.accent }
@@ -1171,6 +1187,9 @@ ScrollView {
 
                     Button {
                         id: openPairBtn
+                        objectName: "settingsIdentityPairButton"
+                        property string helpKey: "action.pairing"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Pair / Manage Devices...")
                         onClicked: settingsView.openPairingWizard()
                         background: Rectangle {
@@ -1189,6 +1208,9 @@ ScrollView {
 
                     Button {
                         id: openRecBtn
+                        objectName: "settingsIdentityRecoveryButton"
+                        property string helpKey: "action.recovery"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Backup & Recover Identity...")
                         onClicked: settingsView.openRecoveryDialog()
                         background: Rectangle {
@@ -1208,6 +1230,9 @@ ScrollView {
 
                     Button {
                         id: openDiagBtn
+                        objectName: "settingsIdentityDiagnosticsButton"
+                        property string helpKey: "action.diagnostics"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Open Network Diagnostics")
                         onClicked: settingsView.openDiagnostics()
                         background: Rectangle {
@@ -1303,6 +1328,7 @@ ScrollView {
                     rowSpacing: Theme.spaceXs
 
                     Label {
+                        id: bandwidthUploadLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 200
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Global Upload Cap (KiB/s, 0=Unlimited):")
@@ -1312,6 +1338,10 @@ ScrollView {
 
                     SpinBox {
                         id: globalUpSpin
+                        objectName: "settingsBandwidthUploadSpin"
+                        property string helpKey: "network.bandwidth.upload"
+                        Accessible.labelledBy: bandwidthUploadLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         from: 0
                         to: 1048576
@@ -1327,6 +1357,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: bandwidthDownloadLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 200
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Global Download Cap (KiB/s, 0=Unlimited):")
@@ -1336,6 +1367,10 @@ ScrollView {
 
                     SpinBox {
                         id: globalDownSpin
+                        objectName: "settingsBandwidthDownloadSpin"
+                        property string helpKey: "network.bandwidth.download"
+                        Accessible.labelledBy: bandwidthDownloadLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         from: 0
                         to: 1048576
@@ -1379,6 +1414,9 @@ ScrollView {
                     }
 
                     Button {
+                        objectName: "settingsBandwidthAddScheduleButton"
+                        property string helpKey: "network.bandwidth.schedule"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("+ Add Schedule")
                         onClicked: settingsView.addBandwidthSchedule(false)
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -1386,15 +1424,14 @@ ScrollView {
                     }
 
                     Button {
+                        objectName: "settingsBandwidthOvernightButton"
+                        property string helpKey: "network.bandwidth.schedule"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("+ Overnight (23:00–06:00)")
                         onClicked: settingsView.addBandwidthSchedule(true)
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
                     }
-                }
-                HelpText {
-                    Layout.fillWidth: true
-                    helpKey: "network.bandwidth.schedule"
                 }
                 HelpText {
                     Layout.fillWidth: true
@@ -1436,6 +1473,10 @@ ScrollView {
                                 spacing: Theme.spaceSm
 
                                 TextField {
+                                    objectName: "settingsScheduleLabelField"
+                                    property string helpKey: "network.bandwidth.schedule"
+                                    Accessible.name: qsTr("Schedule window label")
+                                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                     Layout.fillWidth: true
                                     text: schedCard.modelData.label || ""
                                     onTextEdited: settingsView.updateBandwidthScheduleField(schedCard.index, "label", text)
@@ -1465,6 +1506,10 @@ ScrollView {
                                 }
 
                                 CheckBox {
+                                    objectName: "settingsScheduleUtcCheckBox"
+                                    property string helpKey: "network.bandwidth.schedule"
+                                    Accessible.name: qsTr("Use UTC for this schedule window")
+                                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                     text: qsTr("UTC")
                                     checked: !!schedCard.modelData.use_utc
                                     onToggled: settingsView.updateBandwidthScheduleField(schedCard.index, "use_utc", checked)
@@ -1478,6 +1523,10 @@ ScrollView {
                                 }
 
                                 Button {
+                                    objectName: "settingsScheduleRemoveButton"
+                                    property string helpKey: "network.bandwidth.schedule"
+                                    Accessible.name: qsTr("Remove this schedule window")
+                                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                     text: qsTr("Remove")
                                     onClicked: settingsView.removeBandwidthSchedule(schedCard.index)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
@@ -1498,6 +1547,12 @@ ScrollView {
                                         required property int index
                                         readonly property bool activeDay: (schedCard.modelData.days_of_week || []).indexOf(index) >= 0
 
+                                        objectName: "settingsScheduleDayPill"
+                                        property string helpKey: "network.bandwidth.schedule"
+                                        Accessible.name: qsTr("Toggle %1 for this schedule window").arg(dayPill.text)
+                                        Accessible.checkable: true
+                                        Accessible.checked: dayPill.activeDay
+                                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                         implicitHeight: 26
                                         text: settingsView.weekdayLabels[index]
                                         onClicked: settingsView.toggleBandwidthScheduleDay(schedCard.index, index)
@@ -1536,8 +1591,12 @@ ScrollView {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    Label { text: qsTr("Start (HH:MM)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    Label { id: scheduleStartLabel; text: qsTr("Start (HH:MM)"); color: Theme.textMuted; font.pixelSize: 10 }
                                     TextField {
+                                        objectName: "settingsScheduleStartField"
+                                        property string helpKey: "network.bandwidth.schedule"
+                                        Accessible.labelledBy: scheduleStartLabel
+                                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                         Layout.fillWidth: true
                                         text: schedCard.modelData.start_hhmm || "09:00"
                                         onTextEdited: settingsView.updateBandwidthScheduleField(schedCard.index, "start_hhmm", text)
@@ -1551,8 +1610,12 @@ ScrollView {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    Label { text: qsTr("End (HH:MM)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    Label { id: scheduleEndLabel; text: qsTr("End (HH:MM)"); color: Theme.textMuted; font.pixelSize: 10 }
                                     TextField {
+                                        objectName: "settingsScheduleEndField"
+                                        property string helpKey: "network.bandwidth.schedule"
+                                        Accessible.labelledBy: scheduleEndLabel
+                                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                         Layout.fillWidth: true
                                         text: schedCard.modelData.end_hhmm || "18:00"
                                         onTextEdited: settingsView.updateBandwidthScheduleField(schedCard.index, "end_hhmm", text)
@@ -1566,8 +1629,12 @@ ScrollView {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    Label { text: qsTr("Upload KiB/s (0 or >=16)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    Label { id: scheduleUploadLabel; text: qsTr("Upload KiB/s (0 or >=16)"); color: Theme.textMuted; font.pixelSize: 10 }
                                     SpinBox {
+                                        objectName: "settingsScheduleUploadSpin"
+                                        property string helpKey: "network.bandwidth.schedule"
+                                        Accessible.labelledBy: scheduleUploadLabel
+                                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                         Layout.fillWidth: true
                                         from: 0
                                         to: 1048576
@@ -1581,8 +1648,12 @@ ScrollView {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    Label { text: qsTr("Download KiB/s (0=Unl)"); color: Theme.textMuted; font.pixelSize: 10 }
+                                    Label { id: scheduleDownloadLabel; text: qsTr("Download KiB/s (0=Unl)"); color: Theme.textMuted; font.pixelSize: 10 }
                                     SpinBox {
+                                        objectName: "settingsScheduleDownloadSpin"
+                                        property string helpKey: "network.bandwidth.schedule"
+                                        Accessible.labelledBy: scheduleDownloadLabel
+                                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                                         Layout.fillWidth: true
                                         from: 0
                                         to: 1048576
@@ -1604,6 +1675,9 @@ ScrollView {
 
                     Button {
                         id: applyBwBtn
+                        objectName: "settingsBandwidthApplyButton"
+                        property string helpKey: "action.apply_bandwidth"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         enabled: !settingsView.bwSaving
                         text: settingsView.bwSaving ? qsTr("Applying...") : qsTr("Apply Bandwidth Policy")
                         onClicked: settingsView.saveBandwidthPolicy()
@@ -1653,6 +1727,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsPlaybackPreferGroupsToggle"
+                    property string helpKey: "playback.prefer_peerpolis_groups"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Prefer PeerPolis Groups over External Addons (Tiers 1-3 before Tier 4)")
                     checked: settingsView.preferPeerPolisGroups
                     onToggled: {
@@ -1681,6 +1758,7 @@ ScrollView {
                     rowSpacing: Theme.spaceXs
 
                     Label {
+                        id: playbackQualityLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Audio Quality Profile:")
@@ -1690,6 +1768,10 @@ ScrollView {
 
                     ComboBox {
                         id: qualityCombo
+                        objectName: "settingsPlaybackQualityCombo"
+                        property string helpKey: "playback.quality_profile"
+                        Accessible.labelledBy: playbackQualityLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: [
                             { key: "lossless", label: qsTr("Lossless First (FLAC / WAV)") },
@@ -1712,6 +1794,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: playbackFallbackLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("External Fallback Mode:")
@@ -1721,6 +1804,10 @@ ScrollView {
 
                     ComboBox {
                         id: fallbackCombo
+                        objectName: "settingsPlaybackFallbackCombo"
+                        property string helpKey: "playback.external_fallback_mode"
+                        Accessible.labelledBy: playbackFallbackLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: [
                             { key: "auto", label: qsTr("Automatic (Query external addons if PeerPolis misses)") },
@@ -1742,6 +1829,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: playbackDeviceLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Audio Output Device:")
@@ -1751,6 +1839,10 @@ ScrollView {
 
                     ComboBox {
                         id: deviceCombo
+                        objectName: "settingsPlaybackDeviceCombo"
+                        property string helpKey: "playback.audio_output_device_id"
+                        Accessible.labelledBy: playbackDeviceLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: settingsView.hasCtrl ? audioController.audioDevices : []
                         textRole: "description"
@@ -1779,6 +1871,8 @@ ScrollView {
 
                 SettingsToggle {
                     objectName: "prefetchToggle"
+                    property string helpKey: "playback.prefetch_enabled"
+                    Accessible.description: SettingsHelp.describe(helpKey)
                     toggleText: qsTr("Prefetch the next track (starts ~20 s before the current track ends)")
                     checked: settingsView.playbackPrefetchEnabled
                     onToggled: {
@@ -1794,6 +1888,8 @@ ScrollView {
 
                 SettingsToggle {
                     objectName: "prefetchTier4Toggle"
+                    property string helpKey: "playback.prefetch_tier4"
+                    Accessible.description: SettingsHelp.describe(helpKey)
                     toggleText: qsTr("Include external/Debrid sources in prefetch")
                     checked: settingsView.playbackPrefetchTier4
                     onToggled: {
@@ -1809,6 +1905,8 @@ ScrollView {
 
                 SettingsToggle {
                     objectName: "warmOnAlbumViewToggle"
+                    property string helpKey: "playback.warm_on_album_view"
+                    Accessible.description: SettingsHelp.describe(helpKey)
                     toggleText: qsTr("Warm album sources when an album view opens")
                     checked: settingsView.playbackWarmOnAlbumView
                     onToggled: {
@@ -1824,6 +1922,8 @@ ScrollView {
 
                 SettingsToggle {
                     objectName: "preferDebridToggle"
+                    property string helpKey: "playback.prefer_debrid_over_swarm"
+                    Accessible.description: SettingsHelp.describe(helpKey)
                     toggleText: qsTr("Prefer Debrid over public swarm for eligible Tier 4 streams")
                     checked: settingsView.playbackPreferDebrid
                     onToggled: {
@@ -1839,6 +1939,8 @@ ScrollView {
 
                 SettingsToggle {
                     objectName: "albumAutoCacheToggle"
+                    property string helpKey: "playback.album_auto_cache"
+                    Accessible.description: SettingsHelp.describe(helpKey)
                     toggleText: qsTr("Auto-cache the full album when a track starts playing")
                     checked: settingsView.playbackAlbumAutoCache
                     onToggled: {
@@ -1854,6 +1956,8 @@ ScrollView {
 
                 SettingsToggle {
                     objectName: "wifiOnlyAlbumCacheToggle"
+                    property string helpKey: "network.wifi_only_album_cache"
+                    Accessible.description: SettingsHelp.describe(helpKey)
                     toggleText: qsTr("Wi-Fi only album cache")
                     checked: settingsView.networkWifiOnlyAlbumCache
                     onToggled: {
@@ -1869,6 +1973,8 @@ ScrollView {
 
                 SettingsToggle {
                     objectName: "prefetchOnMeteredToggle"
+                    property string helpKey: "network.prefetch_on_metered"
+                    Accessible.description: SettingsHelp.describe(helpKey)
                     toggleText: qsTr("Prefetch on metered networks")
                     checked: settingsView.networkPrefetchOnMetered
                     onToggled: {
@@ -1912,6 +2018,9 @@ ScrollView {
 
                     Button {
                         id: openAddonsBtn
+                        objectName: "settingsPlaybackManageAddonsButton"
+                        property string helpKey: "action.manage_addons"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Manage Addons & Search Plugins...")
                         onClicked: settingsView.openAddons()
                         background: Rectangle { radius: Theme.radiusPill; color: openAddonsBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -1998,6 +2107,7 @@ ScrollView {
                     rowSpacing: Theme.spaceSm
 
                     Label {
+                        id: audiophileBackendLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Audio Engine Backend:")
@@ -2007,6 +2117,10 @@ ScrollView {
 
                     ComboBox {
                         id: backendCombo
+                        objectName: "settingsAudiophileBackendCombo"
+                        property string helpKey: "playback.audio_backend"
+                        Accessible.labelledBy: audiophileBackendLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: [
                             { key: "auto", label: qsTr("Auto (libmpv when available)") },
@@ -2032,6 +2146,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: audiophileGaplessLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Gapless Playback:")
@@ -2041,6 +2156,10 @@ ScrollView {
 
                     Switch {
                         id: gaplessSwitch
+                        objectName: "settingsAudiophileGaplessSwitch"
+                        property string helpKey: "playback.gapless_enabled"
+                        Accessible.labelledBy: audiophileGaplessLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         checked: settingsView.gaplessEnabled
                         text: checked ? qsTr("Enabled (pre-buffers next track 15s before EOF)") : qsTr("Disabled")
                         onToggled: {
@@ -2066,6 +2185,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: audiophileCrossfadeLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Crossfade Duration:")
@@ -2079,6 +2199,10 @@ ScrollView {
 
                         Slider {
                             id: crossfadeSlider
+                            objectName: "settingsAudiophileCrossfadeSlider"
+                            property string helpKey: "playback.crossfade_sec"
+                            Accessible.labelledBy: audiophileCrossfadeLabel
+                            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                             Layout.fillWidth: true
                             from: 0
                             to: 12
@@ -2112,6 +2236,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: audiophileReplayGainLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("ReplayGain Normalization:")
@@ -2121,6 +2246,10 @@ ScrollView {
 
                     ComboBox {
                         id: replayGainCombo
+                        objectName: "settingsAudiophileReplayGainCombo"
+                        property string helpKey: "playback.replaygain_mode"
+                        Accessible.labelledBy: audiophileReplayGainLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: [
                             { key: "off", label: qsTr("Off (Original Mastering Level)") },
@@ -2146,6 +2275,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: audiophilePreampLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("ReplayGain Preamp:")
@@ -2159,6 +2289,10 @@ ScrollView {
 
                         Slider {
                             id: rgPreampSlider
+                            objectName: "settingsAudiophileReplayGainPreampSlider"
+                            property string helpKey: "playback.replaygain_preamp_db"
+                            Accessible.labelledBy: audiophilePreampLabel
+                            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                             Layout.fillWidth: true
                             from: -6.0
                             to: 6.0
@@ -2191,6 +2325,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: audiophileClippingLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         Layout.fillWidth: settingsView.narrowLayout
                         text: qsTr("Prevent Clipping:")
@@ -2200,6 +2335,10 @@ ScrollView {
 
                     Switch {
                         id: clipGuardSwitch
+                        objectName: "settingsAudiophileClippingSwitch"
+                        property string helpKey: "playback.replaygain_prevent_clipping"
+                        Accessible.labelledBy: audiophileClippingLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         checked: settingsView.replayGainPreventClipping
                         text: checked ? qsTr("Peak limiter & anti-clipping active") : qsTr("Off")
                         onToggled: {
@@ -2241,6 +2380,9 @@ ScrollView {
 
                     Button {
                         id: openEqBtn
+                        objectName: "settingsAudiophileEqualizerButton"
+                        property string helpKey: "action.equalizer"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         implicitHeight: Theme.touchTargetMin
                         text: qsTr("Open 10-Band Equalizer")
                         onClicked: settingsView.openEqualizer()
@@ -2322,6 +2464,10 @@ ScrollView {
 
                 Switch {
                     id: offlineModeSwitch
+                    objectName: "settingsNetworkOfflineModeSwitch"
+                    property string helpKey: "network.offline_mode_forced"
+                    Accessible.name: qsTr("Offline mode")
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     checked: settingsView.offlineModeForced
                     text: checked ? qsTr("Offline Mode Forced (play pinned local files only; skip remote queries)") : qsTr("Online (resolve local pins + PeerPolis groups)")
                     onToggled: settingsView.setOfflineMode(checked)
@@ -2347,6 +2493,7 @@ ScrollView {
                     rowSpacing: Theme.spaceXs
 
                     Label {
+                        id: networkWifiQualityLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         text: qsTr("Wi-Fi Quality Profile:")
                         color: Theme.textSecondary
@@ -2354,6 +2501,10 @@ ScrollView {
                     }
 
                     ComboBox {
+                        objectName: "settingsNetworkWifiQualityCombo"
+                        property string helpKey: "network.wifi_quality_profile"
+                        Accessible.labelledBy: networkWifiQualityLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: [
                             { key: "lossless", label: qsTr("Lossless First (FLAC / WAV)") },
@@ -2376,6 +2527,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: networkMeteredQualityLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         text: qsTr("Metered / Cellular Profile:")
                         color: Theme.textSecondary
@@ -2383,6 +2535,10 @@ ScrollView {
                     }
 
                     ComboBox {
+                        objectName: "settingsNetworkMeteredQualityCombo"
+                        property string helpKey: "network.metered_quality_profile"
+                        Accessible.labelledBy: networkMeteredQualityLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: [
                             { key: "lossless", label: qsTr("Lossless First (FLAC / WAV)") },
@@ -2406,6 +2562,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsNetworkWifiOnlyTier0Toggle"
+                    property string helpKey: "network.wifi_only_tier0_sync"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Wi-Fi only for background Tier 0 Self-Group library sync")
                     checked: settingsView.wifiOnlyTier0Sync
                     onToggled: { settingsView.wifiOnlyTier0Sync = checked; settingsView.saveSettings() }
@@ -2418,6 +2577,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsNetworkWifiOnlySeedingToggle"
+                    property string helpKey: "network.wifi_only_proactive_seeding"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Wi-Fi only for proactive group/channel pool seeding")
                     checked: settingsView.wifiOnlyProactiveSeeding
                     onToggled: { settingsView.wifiOnlyProactiveSeeding = checked; settingsView.saveSettings() }
@@ -2430,6 +2592,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsNetworkChargingOnlyToggle"
+                    property string helpKey: "network.charging_only_sync"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Only run background sync while device is charging")
                     checked: settingsView.chargingOnlySync
                     onToggled: { settingsView.chargingOnlySync = checked; settingsView.saveSettings() }
@@ -2464,6 +2629,12 @@ ScrollView {
                             id: simNetBtn
                             required property var modelData
                             readonly property bool active: settingsView.simConnectionType === modelData.key
+                            objectName: "settingsNetworkSimulatedPill"
+                            property string helpKey: "network.state.simulated"
+                            Accessible.name: qsTr("Simulate %1 connection").arg(modelData.label)
+                            Accessible.checkable: true
+                            Accessible.checked: simNetBtn.active
+                            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                             text: modelData.label
                             implicitHeight: 28
                             onClicked: settingsView.updateSimulatedNetwork(modelData.key, settingsView.simIsCharging)
@@ -2483,6 +2654,9 @@ ScrollView {
                     }
 
                     CheckBox {
+                        objectName: "settingsNetworkSimulatedChargingToggle"
+                        property string helpKey: "network.state.simulated"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Charging")
                         checked: settingsView.simIsCharging
                         onToggled: settingsView.updateSimulatedNetwork(settingsView.simConnectionType, checked)
@@ -2579,6 +2753,9 @@ ScrollView {
                     Button {
                         id: storageRefreshBtn
                         objectName: "storageRefreshButton"
+                        property string helpKey: "action.storage_refresh"
+                        Accessible.name: qsTr("Refresh daemon storage information")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         enabled: settingsView.storageSupported && !settingsView.storageBusy
                         text: qsTr("Refresh")
                         onClicked: settingsView.loadStorageConfig()
@@ -2687,6 +2864,11 @@ ScrollView {
                         Layout.fillWidth: true
                         Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                         helpKey: "storage.cache_dir"
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "storage.path_actions"
                     }
 
                     RowLayout {
@@ -2870,6 +3052,7 @@ ScrollView {
                     rowSpacing: Theme.spaceXs
 
                     Label {
+                        id: acoustidApiKeyLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         text: qsTr("AcoustID API Key:")
                         color: Theme.textSecondary
@@ -2877,6 +3060,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsAcoustidApiKeyField"
+                        property string helpKey: "acoustid.api_key"
+                        Accessible.labelledBy: acoustidApiKeyLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         text: settingsView.acoustidApiKey
                         onTextEdited: settingsView.acoustidApiKey = text
@@ -2893,6 +3080,7 @@ ScrollView {
                     }
 
                     Label {
+                        id: acoustidFpcalcPathLabel
                         Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
                         text: qsTr("fpcalc Path Override:")
                         color: Theme.textSecondary
@@ -2900,6 +3088,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsAcoustidFpcalcPathField"
+                        property string helpKey: "acoustid.fpcalc_path"
+                        Accessible.labelledBy: acoustidFpcalcPathLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         text: settingsView.acoustidFpcalcPath
                         onTextEdited: settingsView.acoustidFpcalcPath = text
@@ -2921,6 +3113,9 @@ ScrollView {
                     Layout.fillWidth: true
                     Item { Layout.fillWidth: true }
                     Button {
+                        objectName: "settingsAcoustidSaveButton"
+                        property string helpKey: "action.save_acoustid"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Save AcoustID Settings")
                         onClicked: settingsView.saveSettings()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
@@ -2990,6 +3185,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsScrobbleListenBrainzToggle"
+                    property string helpKey: "scrobble.listenbrainz_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Enable ListenBrainz Scrobbling (with MusicBrainz Recording MBIDs)")
                     checked: settingsView.scrobbleLbEnabled
                     onToggled: settingsView.scrobbleLbEnabled = checked
@@ -3002,6 +3200,10 @@ ScrollView {
                 }
 
                 TextField {
+                    objectName: "settingsScrobbleListenBrainzTokenField"
+                    property string helpKey: "scrobble.listenbrainz_token"
+                    Accessible.name: qsTr("ListenBrainz user token")
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     Layout.fillWidth: true
                     enabled: settingsView.scrobbleLbEnabled
                     text: settingsView.scrobbleLbToken
@@ -3019,6 +3221,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsScrobbleLastFmToggle"
+                    property string helpKey: "scrobble.lastfm_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Enable Last.fm Scrobbling (MD5 signed track.scrobble)")
                     checked: settingsView.scrobbleLfmEnabled
                     onToggled: settingsView.scrobbleLfmEnabled = checked
@@ -3037,6 +3242,10 @@ ScrollView {
                     rowSpacing: Theme.spaceXs
 
                     TextField {
+                        objectName: "settingsScrobbleLastFmApiKeyField"
+                        property string helpKey: "scrobble.lastfm_api_key"
+                        Accessible.name: qsTr("Last.fm API key")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         enabled: settingsView.scrobbleLfmEnabled
                         text: settingsView.scrobbleLfmApiKey
@@ -3054,6 +3263,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsScrobbleLastFmApiSecretField"
+                        property string helpKey: "scrobble.lastfm_api_secret"
+                        Accessible.name: qsTr("Last.fm API secret")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         enabled: settingsView.scrobbleLfmEnabled
                         text: settingsView.scrobbleLfmApiSecret
@@ -3071,6 +3284,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsScrobbleLastFmSessionKeyField"
+                        property string helpKey: "scrobble.lastfm_session_key"
+                        Accessible.name: qsTr("Last.fm session key")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         enabled: settingsView.scrobbleLfmEnabled
                         text: settingsView.scrobbleLfmSessionKey
@@ -3094,6 +3311,9 @@ ScrollView {
                     Item { Layout.fillWidth: true }
 
                     Button {
+                        objectName: "settingsScrobbleFlushButton"
+                        property string helpKey: "action.flush_scrobbles"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Flush Queue Now")
                         onClicked: settingsView.flushScrobbleQueue()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -3101,6 +3321,9 @@ ScrollView {
                     }
 
                     Button {
+                        objectName: "settingsScrobbleSaveButton"
+                        property string helpKey: "action.save_scrobbles"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Save Scrobble Settings")
                         onClicked: settingsView.saveSettings()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
@@ -3143,6 +3366,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsMetadataMusicBrainzToggle"
+                    property string helpKey: "metadata.musicbrainz_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("MusicBrainz API v2 (Primary canonical catalog, rate-limited to 1 req/s)")
                     checked: settingsView.musicbrainzEnabled
                     onToggled: settingsView.musicbrainzEnabled = checked
@@ -3162,6 +3388,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsMetadataCoverArtToggle"
+                    property string helpKey: "metadata.coverartarchive_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Cover Art Archive (Album artwork + ambient color extraction)")
                     checked: settingsView.coverArtArchiveEnabled
                     onToggled: settingsView.coverArtArchiveEnabled = checked
@@ -3181,6 +3410,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsMetadataListenBrainzToggle"
+                    property string helpKey: "metadata.listenbrainz_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("ListenBrainz (Artist popular tracks, similar artists & fresh releases)")
                     checked: settingsView.listenbrainzEnabled
                     onToggled: settingsView.listenbrainzEnabled = checked
@@ -3200,6 +3432,9 @@ ScrollView {
                 }
 
                 CheckBox {
+                    objectName: "settingsMetadataLrclibToggle"
+                    property string helpKey: "metadata.lrclib_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("LRCLIB (Time-synced .lrc & plain lyrics, cached permanently)")
                     checked: settingsView.lrclibEnabled
                     onToggled: settingsView.lrclibEnabled = checked
@@ -3237,6 +3472,9 @@ ScrollView {
                     spacing: Theme.spaceMd
 
                     CheckBox {
+                        objectName: "settingsMetadataTheAudioDbToggle"
+                        property string helpKey: "metadata.theaudiodb_enabled"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("TheAudioDB")
                         checked: settingsView.theAudioDBEnabled
                         onToggled: settingsView.theAudioDBEnabled = checked
@@ -3250,6 +3488,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsMetadataTheAudioDbKeyField"
+                        property string helpKey: "metadata.theaudiodb_api_key"
+                        Accessible.name: qsTr("TheAudioDB API key")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         enabled: settingsView.theAudioDBEnabled
                         text: settingsView.theAudioDBApiKey
@@ -3280,6 +3522,9 @@ ScrollView {
                     spacing: Theme.spaceMd
 
                     CheckBox {
+                        objectName: "settingsMetadataFanartTvToggle"
+                        property string helpKey: "metadata.fanarttv_enabled"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Fanart.tv")
                         checked: settingsView.fanartTVEnabled
                         onToggled: settingsView.fanartTVEnabled = checked
@@ -3293,6 +3538,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsMetadataFanartTvKeyField"
+                        property string helpKey: "metadata.fanarttv_api_key"
+                        Accessible.name: qsTr("Fanart.tv API key")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         enabled: settingsView.fanartTVEnabled
                         text: settingsView.fanartTVApiKey
@@ -3323,6 +3572,9 @@ ScrollView {
                     spacing: Theme.spaceMd
 
                     CheckBox {
+                        objectName: "settingsMetadataLastFmToggle"
+                        property string helpKey: "metadata.lastfm_enabled"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Last.fm")
                         checked: settingsView.lastFMEnabled
                         onToggled: settingsView.lastFMEnabled = checked
@@ -3336,6 +3588,10 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "settingsMetadataLastFmKeyField"
+                        property string helpKey: "metadata.lastfm_api_key"
+                        Accessible.name: qsTr("Last.fm metadata API key")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         enabled: settingsView.lastFMEnabled
                         text: settingsView.lastFMApiKey
@@ -3362,6 +3618,9 @@ ScrollView {
 
                 // Deezer Public Search
                 CheckBox {
+                    objectName: "settingsMetadataDeezerToggle"
+                    property string helpKey: "metadata.deezer_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     text: qsTr("Deezer Public Search Enricher (metadata & artist portraits only; no audio streaming)")
                     checked: settingsView.deezerEnabled
                     onToggled: settingsView.deezerEnabled = checked
@@ -3386,6 +3645,9 @@ ScrollView {
 
                     Button {
                         id: saveBtn
+                        objectName: "settingsMetadataSaveButton"
+                        property string helpKey: "action.save_metadata"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Save Provider Settings")
                         onClicked: settingsView.saveSettings()
                         background: Rectangle {
@@ -3439,6 +3701,9 @@ ScrollView {
 
                     Button {
                         id: refreshStatsBtn
+                        objectName: "settingsCacheRefreshButton"
+                        property string helpKey: "action.refresh_cache_stats"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Refresh Stats")
                         onClicked: settingsView.loadAll()
                         background: Rectangle {
@@ -3487,6 +3752,9 @@ ScrollView {
 
                     Button {
                         id: clearAllBtn
+                        objectName: "settingsCacheClearAllButton"
+                        property string helpKey: "action.clear_cache"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Clear All Cache")
                         onClicked: settingsView.clearCache("all")
                         background: Rectangle {
@@ -3507,6 +3775,9 @@ ScrollView {
 
                     Button {
                         id: clearArtBtn
+                        objectName: "settingsCacheClearArtworkButton"
+                        property string helpKey: "action.clear_artwork"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Clear Artwork Only")
                         onClicked: settingsView.clearCache("artwork")
                         background: Rectangle {
@@ -3573,6 +3844,9 @@ ScrollView {
 
                     Button {
                         id: openShortcutsBtn
+                        objectName: "settingsShortcutsOpenButton"
+                        property string helpKey: "action.shortcuts"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         implicitHeight: Theme.touchTargetMin
                         text: qsTr("Open Keyboard Shortcuts Reference (%1)").arg(Shortcuts.label("showShortcuts"))
                         onClicked: settingsView.openKeyboardShortcuts()
@@ -3645,6 +3919,9 @@ ScrollView {
                     Switch {
                         id: settingsDebugSwitch
                         objectName: "settingsDebugModeSwitch"
+                        property string helpKey: "debug.enabled"
+                        Accessible.name: qsTr("Debug mode logging")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Debug Mode")
                         checked: settingsView.hasBridge ? coreBridge.debugMode : false
                         onToggled: {
@@ -3698,6 +3975,9 @@ ScrollView {
 
                     Button {
                         id: openDebugBtn
+                        objectName: "settingsDebugConsoleButton"
+                        property string helpKey: "action.debug_console"
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         implicitHeight: 32
                         text: qsTr("Open Debug Console")
                         onClicked: settingsView.openDebug()
@@ -3792,6 +4072,8 @@ ScrollView {
 
                 Button {
                     id: storageApplyConfirmCancelBtn
+                    objectName: "settingsStorageApplyConfirmCancelButton"
+                    Accessible.name: qsTr("Cancel storage path change")
                     text: qsTr("Cancel")
                     onClicked: settingsView.cancelStorageApply()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -3801,6 +4083,9 @@ ScrollView {
                 Button {
                     id: storageApplyConfirmApplyBtn
                     objectName: "storageApplyConfirmButton"
+                    Accessible.name: settingsView.storagePendingAction === "reset"
+                        ? qsTr("Reset storage paths to the daemon defaults")
+                        : qsTr("Apply the storage path change")
                     enabled: settingsView.storageMutationAllowed && !settingsView.storageBusy
                     text: settingsView.storagePendingAction === "reset" ? qsTr("Reset to default") : qsTr("Apply")
                     onClicked: settingsView.confirmStorageApply()
@@ -3820,6 +4105,8 @@ ScrollView {
     component SettingsToggle: CheckBox {
         id: settingsToggle
         property string toggleText: ""
+        property string helpKey: ""
+        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
         Layout.fillWidth: true
         text: toggleText
         font.pixelSize: Theme.fontSm

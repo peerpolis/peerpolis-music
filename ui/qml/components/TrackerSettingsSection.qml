@@ -497,6 +497,8 @@ Rectangle {
         CheckBox {
             id: useManagedToggle
             objectName: "trackerUseManagedToggle"
+            property string helpKey: "trackers.use_managed_trackers"
+            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             Layout.fillWidth: true
             text: qsTr("Use managed trackers for external public streams")
             checked: trackerSection.useManagedTrackers
@@ -525,6 +527,8 @@ Rectangle {
         CheckBox {
             id: autoEnableToggle
             objectName: "trackerAutoEnableToggle"
+            property string helpKey: "trackers.auto_enable_discovered"
+            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             Layout.fillWidth: true
             text: qsTr("Automatically enable newly discovered open trackers")
             checked: trackerSection.autoEnableDiscovered
@@ -556,6 +560,9 @@ Rectangle {
             TextField {
                 id: addField
                 objectName: "trackerAddField"
+                property string helpKey: "trackers.add_url"
+                Accessible.name: qsTr("Tracker announce URL")
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 Layout.fillWidth: true
                 enabled: trackerSection.coreOnline && !trackerSection.busy
                 placeholderText: qsTr("https://tracker.example/announce")
@@ -568,6 +575,9 @@ Rectangle {
             Button {
                 id: addButton
                 objectName: "trackerAddButton"
+                property string helpKey: "trackers.add_url"
+                Accessible.name: qsTr("Add tracker")
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: trackerSection.coreOnline && !trackerSection.busy
                 implicitHeight: 30
                 text: qsTr("Add")
@@ -611,6 +621,8 @@ Rectangle {
             Button {
                 id: scanButton
                 objectName: "trackerScanButton"
+                property string helpKey: "action.find_trackers"
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: trackerSection.coreOnline && !trackerSection.busy
                 implicitHeight: 30
                 text: qsTr("Find Trackers Automatically")
@@ -637,6 +649,8 @@ Rectangle {
             Button {
                 id: enableAllButton
                 objectName: "trackerEnableAllButton"
+                property string helpKey: "action.enable_all_trackers"
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 visible: trackerSection.foundCount > 0
                 enabled: trackerSection.coreOnline && !trackerSection.busy
                 implicitHeight: 30
@@ -696,6 +710,8 @@ Rectangle {
             Button {
                 id: importToggleButton
                 objectName: "trackerImportButton"
+                property string helpKey: "action.import_trackers"
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: trackerSection.coreOnline && !trackerSection.busy
                 implicitHeight: 30
                 text: qsTr("Import Trackers…")
@@ -740,6 +756,9 @@ Rectangle {
                 TextArea {
                     id: importField
                     objectName: "trackerImportField"
+                    property string helpKey: "action.import_trackers"
+                    Accessible.name: qsTr("Tracker URLs to import")
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                     Layout.fillWidth: true
                     Layout.preferredHeight: 66
                     enabled: trackerSection.coreOnline && !trackerSection.busy
@@ -758,6 +777,9 @@ Rectangle {
                     Button {
                         id: importSubmitButton
                         objectName: "trackerImportSubmit"
+                        property string helpKey: "action.import_trackers"
+                        Accessible.name: qsTr("Import pasted trackers")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         enabled: trackerSection.coreOnline && !trackerSection.busy
                         implicitHeight: 28
                         text: qsTr("Import")
@@ -781,6 +803,9 @@ Rectangle {
                     Button {
                         id: importCloseButton
                         objectName: "trackerImportClose"
+                        property string helpKey: "action.import_trackers"
+                        Accessible.name: qsTr("Close tracker import panel")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         implicitHeight: 28
                         text: qsTr("Close")
                         onClicked: trackerSection.importOpen = false
@@ -824,6 +849,8 @@ Rectangle {
         CheckBox {
             id: privateFilter
             objectName: "trackerPrivateFilter"
+            property string helpKey: "trackers.private"
+            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             visible: trackerSection.privateCount > 0 || trackerSection.includePrivate
             Layout.fillWidth: true
             text: qsTr("Show private trackers (%1)").arg(trackerSection.privateCount)
@@ -835,6 +862,8 @@ Rectangle {
         ListView {
             id: trackerList
             objectName: "trackerList"
+            Accessible.role: Accessible.List
+            Accessible.name: qsTr("Managed trackers")
             visible: trackerSection.rows.length > 0
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(trackerList.contentHeight, 360)

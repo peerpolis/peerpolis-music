@@ -403,6 +403,9 @@ Dialog {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     text: modelData.label
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: text
+                    Accessible.selected: pTabBtn.selected
                     onClicked: {
                         pairingWizard.activeTab = modelData.id
                         if (modelData.id === "devices") {
@@ -495,7 +498,9 @@ Dialog {
                         }
 
                         TextField {
+                            objectName: "pairingHostDeviceLabelField"
                             Layout.fillWidth: true
+                            Accessible.name: qsTr("Host device label")
                             text: pairingWizard.hostDeviceLabel
                             onTextEdited: pairingWizard.hostDeviceLabel = text
                             placeholderText: qsTr("e.g. Studio Workstation")
@@ -512,7 +517,10 @@ Dialog {
 
                         ComboBox {
                             id: ttlCombo
+                            objectName: "pairingTtlCombo"
                             Layout.fillWidth: true
+                            Accessible.name: qsTr("Session lifetime")
+                            Accessible.description: qsTr("How long the pairing link stays valid")
                             model: pairingWizard.ttlOptions
                             textRole: "label"
                             currentIndex: 1
@@ -521,6 +529,7 @@ Dialog {
                                     pairingWizard.hostTtlSeconds = pairingWizard.ttlOptions[idx].seconds
                                 }
                             }
+                            HoverToolTip { text: qsTr("How long the pairing link stays valid") }
                         }
                     }
 
@@ -530,8 +539,10 @@ Dialog {
 
                         Button {
                             id: genQrBtn
+                            objectName: "pairingGenerateQrButton"
                             enabled: pairingWizard.daemonOnline && !pairingWizard.hostBusy
                             text: pairingWizard.hostBusy ? qsTr("Generating...") : qsTr("Generate Pairing QR")
+                            Accessible.name: qsTr("Generate pairing QR code")
                             onClicked: pairingWizard.createHostPairing()
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -647,9 +658,11 @@ Dialog {
                                     }
 
                                     TextField {
+                                        objectName: "pairingUriField"
                                         Layout.fillWidth: true
                                         readOnly: true
                                         selectByMouse: true
+                                        Accessible.name: qsTr("Pairing URI")
                                         text: pairingWizard.hostSession ? (pairingWizard.hostSession.pairing_uri || "") : ""
                                         color: Theme.textPrimary
                                         font.pixelSize: Theme.fontXs
@@ -658,7 +671,9 @@ Dialog {
 
                                     Button {
                                         id: copyUriBtn
+                                        objectName: "copyPairingUriButton"
                                         text: qsTr("Copy Pairing URI")
+                                        Accessible.name: qsTr("Copy pairing URI")
                                         onClicked: {
                                             if (pairingWizard.hasBridge && pairingWizard.hostSession && pairingWizard.hostSession.pairing_uri) {
                                                 coreBridge.copyToClipboard(pairingWizard.hostSession.pairing_uri)
@@ -744,8 +759,10 @@ Dialog {
 
                                         Button {
                                             id: confirmMatchBtn
+                                            objectName: "pairingConfirmButton"
                                             enabled: !pairingWizard.hostBusy
                                             text: qsTr("Codes Match — Confirm Pairing")
+                                            Accessible.name: qsTr("Confirm pairing")
                                             onClicked: pairingWizard.confirmHostSAS(true)
                                             background: Rectangle {
                                                 radius: Theme.radiusPill
@@ -759,12 +776,15 @@ Dialog {
                                                 leftPadding: Theme.spaceMd
                                                 rightPadding: Theme.spaceMd
                                             }
+                                            HoverToolTip { text: qsTr("Confirm only when both devices show identical codes") }
                                         }
 
                                         Button {
                                             id: rejectPairBtn
+                                            objectName: "pairingRejectButton"
                                             enabled: !pairingWizard.hostBusy
                                             text: qsTr("Reject / Abort")
+                                            Accessible.name: qsTr("Reject this pairing request")
                                             onClicked: pairingWizard.confirmHostSAS(false)
                                             background: Rectangle {
                                                 radius: Theme.radiusPill
@@ -779,6 +799,7 @@ Dialog {
                                                 leftPadding: Theme.spaceMd
                                                 rightPadding: Theme.spaceMd
                                             }
+                                            HoverToolTip { text: qsTr("Reject this request and end the session") }
                                         }
                                     }
                                 }
@@ -819,8 +840,10 @@ Dialog {
                     }
 
                     TextArea {
+                        objectName: "pairingJoinUriField"
                         Layout.fillWidth: true
                         implicitHeight: 76
+                        Accessible.name: qsTr("Pairing URI")
                         wrapMode: TextArea.WrapAnywhere
                         text: pairingWizard.joinUriInput
                         onTextChanged: pairingWizard.joinUriInput = text
@@ -844,7 +867,9 @@ Dialog {
                         }
 
                         TextField {
+                            objectName: "pairingJoinDeviceLabelField"
                             Layout.fillWidth: true
+                            Accessible.name: qsTr("New device label")
                             text: pairingWizard.joinDeviceLabel
                             onTextEdited: pairingWizard.joinDeviceLabel = text
                             placeholderText: qsTr("e.g. Android Phone or Travel Laptop")
@@ -859,8 +884,10 @@ Dialog {
 
                         Button {
                             id: joinConnectBtn
+                            objectName: "pairingConnectButton"
                             enabled: pairingWizard.daemonOnline && !pairingWizard.joinBusy
                             text: pairingWizard.joinBusy ? qsTr("Connecting...") : qsTr("Connect & Compute SAS")
+                            Accessible.name: qsTr("Connect and compute verification code")
                             onClicked: pairingWizard.startJoinPairing()
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -907,11 +934,14 @@ Dialog {
                                 }
 
                                 Button {
+                                    objectName: "pairingAbortButton"
                                     visible: pairingWizard.joinSession !== null && pairingWizard.isActiveSessionState(pairingWizard.joinSession.state)
                                     text: qsTr("Abort")
+                                    Accessible.name: qsTr("Abort pairing")
                                     onClicked: pairingWizard.confirmJoinSAS(false)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                     contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceSm; rightPadding: Theme.spaceSm }
+                                    HoverToolTip { text: qsTr("Abort this join attempt and end the session") }
                                 }
                             }
 
@@ -1003,7 +1033,9 @@ Dialog {
 
                         Button {
                             id: refreshDevBtn
+                            objectName: "pairingRefreshDevicesButton"
                             text: pairingWizard.devicesLoading ? qsTr("Refreshing...") : qsTr("Refresh Devices")
+                            Accessible.name: qsTr("Refresh linked devices")
                             onClicked: pairingWizard.refreshDevices()
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -1053,7 +1085,9 @@ Dialog {
                             }
 
                             TextField {
+                                objectName: "pairingRevokeReasonField"
                                 Layout.fillWidth: true
+                                Accessible.name: qsTr("Revocation reason")
                                 text: pairingWizard.revokeReasonInput
                                 onTextEdited: pairingWizard.revokeReasonInput = text
                                 placeholderText: qsTr("Optional revocation reason (e.g. lost laptop)")
@@ -1076,11 +1110,14 @@ Dialog {
 
                                 Button {
                                     id: doRevokeBtn
+                                    objectName: "pairingConfirmRevokeButton"
                                     enabled: !pairingWizard.revokeBusy
                                     text: pairingWizard.revokeBusy ? qsTr("Revoking...") : qsTr("Confirm Revoke & Rotate Keys")
+                                    Accessible.name: qsTr("Confirm device revocation")
                                     onClicked: pairingWizard.confirmRevokeDevice()
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.statusError }
                                     contentItem: Label { text: doRevokeBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; font.bold: true; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                                    HoverToolTip { text: qsTr("Revoke this device and rotate shared group keys") }
                                 }
                             }
                         }
@@ -1104,7 +1141,11 @@ Dialog {
                             id: devCard
                             required property var modelData
                             readonly property bool isRevoked: modelData.status === "REVOKED"
+                            readonly property string deviceLabel: modelData.device_name && modelData.device_name.length > 0
+                                ? modelData.device_name
+                                : qsTr("Unnamed Device")
 
+                            Accessible.name: qsTr("%1, %2").arg(deviceLabel).arg(modelData.status || "ACTIVE")
                             Layout.fillWidth: true
                             implicitHeight: devRow.implicitHeight + Theme.spaceMd * 2
                             radius: Theme.radiusSm
@@ -1189,8 +1230,10 @@ Dialog {
 
                                 Button {
                                     id: revokeRowBtn
+                                    objectName: "pairingRevokeDeviceButton"
                                     visible: !devCard.isRevoked
                                     text: qsTr("Revoke Device")
+                                    Accessible.name: qsTr("Revoke device")
                                     onClicked: pairingWizard.requestRevokeDevice(devCard.modelData.device_id, devCard.modelData.device_name)
                                     background: Rectangle {
                                         radius: Theme.radiusPill
@@ -1204,6 +1247,7 @@ Dialog {
                                         leftPadding: Theme.spaceSm
                                         rightPadding: Theme.spaceSm
                                     }
+                                    HoverToolTip { text: qsTr("Revoke this device and rotate shared group keys") }
                                 }
                             }
                         }

@@ -149,10 +149,10 @@ Item {
             return selectedGroup.visibility_lock_reason
         }
         if (selectedGroup.tier === "GROUP_TIER_SELF") {
-            return qsTr("Tier 0 Self-Group is permanently ISOLATED and can never bridge to public swarms.")
+            return qsTr("Tier 0 Self-Groups stay isolated permanently")
         }
         if (selectedGroupLockedIsolated) {
-            return qsTr("Locked to ISOLATED by active GroupContract (allow_public_swarm_bridge is false).")
+            return qsTr("Isolated by the active group contract")
         }
         return ""
     }
@@ -910,10 +910,12 @@ Item {
                                             && !globalSharePreviewRow.modelData.enabled
                                         enabled: !groupsView.globalShareBusy
                                         text: qsTr("Force on in this group")
+                                        Accessible.name: qsTr("Force global folder on in this group")
                                         onClicked: groupsView.setShareOverride(globalSharePreviewRow.modelData.global_share_id,
                                                                                globalSharePreviewRow.modelData.group_id, "ENABLE")
                                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
                                         contentItem: Label { text: globalShareForceOnBtn.text; color: Theme.accent; font.bold: true; font.pixelSize: 10; leftPadding: 10; rightPadding: 10 }
+                                        HoverToolTip { text: qsTr("Share this folder in this group even if it is excluded") }
                                     }
                                 }
                             }
@@ -1146,7 +1148,9 @@ Item {
 
             TextField {
                 id: createGrpNameField
+                objectName: "createGroupNameField"
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Group name")
                 placeholderText: qsTr("Group name (e.g. Vinyl Collective)")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -1166,7 +1170,9 @@ Item {
 
                 ComboBox {
                     id: createTierCombo
+                    objectName: "createGroupTierCombo"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Trust Circle tier")
                     model: [
                         { key: "GROUP_TIER_SELF", label: qsTr("Self / Tier 0 (Own Devices Only)") },
                         { key: "GROUP_TIER_DYADIC", label: qsTr("Dyadic / Tier 1 (1-to-1)") },
@@ -1186,14 +1192,16 @@ Item {
 
             CheckBox {
                 id: createBridgeCheck
+                objectName: "createGroupBridgeCheckbox"
+                readonly property string bridgeReason: createGroupDialog.isSelfTier
+                    ? qsTr("Tier 0 Self-Groups always stay isolated")
+                    : qsTr("Public groups always join the open reciprocal swarm")
                 Layout.fillWidth: true
                 checked: createGroupDialog.isSelfTier ? false : createGroupDialog.allowBridge
                 enabled: !createGroupDialog.isSelfTier && !createGroupDialog.isPublicTier
                 text: qsTr("Allow Public Swarm Bridge (HYBRID_RECIPROCAL)")
-                ToolTip.visible: hovered && !enabled
-                ToolTip.text: createGroupDialog.isSelfTier
-                    ? qsTr("Tier 0 Self-Group is permanently ISOLATED and cannot bridge to public BitTorrent swarms.")
-                    : qsTr("Public groups always participate in the open reciprocal swarm.")
+                Accessible.name: text
+                Accessible.description: createBridgeCheck.enabled ? "" : createBridgeCheck.bridgeReason
                 onToggled: {
                     createGroupDialog.allowBridge = checked
                     createGroupDialog.syncVisibilityConstraints()
@@ -1205,6 +1213,10 @@ Item {
                     leftPadding: createBridgeCheck.indicator.width + createBridgeCheck.spacing
                     verticalAlignment: Text.AlignVCenter
                     wrapMode: Text.Wrap
+                }
+                HoverToolTip {
+                    text: createBridgeCheck.bridgeReason
+                    tooltipEnabled: !createBridgeCheck.enabled
                 }
             }
 
@@ -1221,7 +1233,9 @@ Item {
 
                 ComboBox {
                     id: createVisCombo
+                    objectName: "createGroupVisibilityCombo"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Default visibility")
                     model: createGroupDialog.validVisOptions
                     enabled: createGroupDialog.validVisOptions.length > 1
                     currentIndex: Math.max(0, createGroupDialog.validVisOptions.indexOf(createGroupDialog.defaultVis))
@@ -1254,7 +1268,9 @@ Item {
                 }
 
                 Slider {
+                    objectName: "createGroupPoolSlider"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Initial Collective Pool donation in gigabytes")
                     from: 0
                     to: 50
                     stepSize: 1
@@ -1334,7 +1350,9 @@ Item {
 
                 Button {
                     id: copyInviteBtn
+                    objectName: "copyInviteTokenButton"
                     text: qsTr("Copy Token")
+                    Accessible.name: qsTr("Copy invite token")
                     enabled: groupsView.generatedInviteToken.length > 0
                     onClicked: {
                         if (groupsView.hasBridge && coreBridge.copyToClipboard(groupsView.generatedInviteToken)) {
@@ -1386,9 +1404,11 @@ Item {
 
             TextArea {
                 id: joinTokenField
+                objectName: "joinGroupTokenField"
                 visible: !joinGroupDialog.joinPublicMode
                 Layout.fillWidth: true
                 implicitHeight: 90
+                Accessible.name: qsTr("Invite token")
                 placeholderText: qsTr("Paste PeerPolis invite token...")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -1400,12 +1420,17 @@ Item {
 
             TextField {
                 id: joinBootstrapField
+                objectName: "joinGroupBootstrapField"
                 visible: joinGroupDialog.joinPublicMode
                 Layout.fillWidth: true
-                placeholderText: qsTr("Optional bootstrap multiaddrs (comma-separated)")
+                readonly property string bootstrapHint: qsTr("Comma-separated peer addresses used to find the group")
+                Accessible.name: qsTr("Bootstrap peer addresses")
+                Accessible.description: bootstrapHint
+                placeholderText: qsTr("Optional bootstrap peer addresses (comma-separated)")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                HoverToolTip { text: joinBootstrapField.bootstrapHint }
             }
         }
 
@@ -1457,7 +1482,9 @@ Item {
                 spacing: Theme.spaceSm
 
                 TextField {
+                    objectName: "addSharePathField"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Folder path")
                     text: groupsView.addSharePathInput
                     onTextEdited: groupsView.addSharePathInput = text
                     placeholderText: qsTr("/path/to/music/folder")
@@ -1557,7 +1584,9 @@ Item {
             }
 
             TextField {
+                objectName: "addShareTitleField"
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Share title")
                 text: groupsView.addShareTitleInput
                 onTextEdited: groupsView.addShareTitleInput = text
                 placeholderText: qsTr("Optional share title")
@@ -1579,12 +1608,17 @@ Item {
 
                 ComboBox {
                     id: shareVisCombo
+                    objectName: "addShareVisibilityCombo"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Swarm visibility")
+                    Accessible.description: groupsView.selectedGroupLockTooltip
                     model: groupsView.selectedGroupAllowedVisibilities
                     enabled: !groupsView.selectedGroupLockedIsolated && groupsView.selectedGroupAllowedVisibilities.length > 1
                     currentIndex: Math.max(0, groupsView.selectedGroupAllowedVisibilities.indexOf(groupsView.addShareVisibility))
-                    ToolTip.visible: hovered && !enabled && groupsView.selectedGroupLockTooltip.length > 0
-                    ToolTip.text: groupsView.selectedGroupLockTooltip
+                    HoverToolTip {
+                        text: groupsView.selectedGroupLockTooltip
+                        tooltipEnabled: !shareVisCombo.enabled && groupsView.selectedGroupLockTooltip.length > 0
+                    }
                     onActivated: function(idx) {
                         if (idx >= 0 && idx < groupsView.selectedGroupAllowedVisibilities.length) {
                             groupsView.addShareVisibility = groupsView.selectedGroupAllowedVisibilities[idx]
@@ -1659,7 +1693,9 @@ Item {
 
             TextField {
                 id: revokeMemberField
+                objectName: "rotateKeyRevokeMemberField"
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Optional user ID to expel on key rotation")
                 placeholderText: qsTr("Optional UserID to expel on key rotation")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -1762,10 +1798,13 @@ Item {
                     wrapMode: Text.Wrap
                 }
                 ToolButton {
+                    objectName: "groupsStatusDismiss"
                     text: "×"
+                    Accessible.name: qsTr("Dismiss status message")
                     onClicked: groupsView.statusMessage = ""
                     contentItem: Label { text: parent.text; color: Theme.textSecondary }
                     background: Rectangle { color: "transparent" }
+                    HoverToolTip { text: qsTr("Dismiss this message") }
                 }
             }
         }
@@ -1866,9 +1905,18 @@ Item {
 
                                 MouseArea {
                                     id: grpRowMouse
+                                    objectName: "groupsGroupCard"
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.ListItem
+                                    Accessible.name: qsTr("%1, %2, %3 members")
+                                        .arg(grpRowCard.modelData.name ? grpRowCard.modelData.name : "")
+                                        .arg(grpRowCard.modelData.tier_label
+                                            ? grpRowCard.modelData.tier_label
+                                            : (grpRowCard.modelData.tier ? grpRowCard.modelData.tier : ""))
+                                        .arg(grpRowCard.modelData.member_count ? grpRowCard.modelData.member_count : 0)
+                                    Accessible.selected: grpRowCard.isSelected
                                     onClicked: groupsView.selectGroup(grpRowCard.modelData)
                                 }
 
@@ -1930,13 +1978,15 @@ Item {
 
                                         Button {
                                             id: grpCardPartyBtn
+                                            objectName: "groupCardPartyButton"
                                             visible: grpRowCard.supportsParty
                                             enabled: groupsView.daemonOnline
                                             implicitHeight: 22
                                             text: grpRowCard.isPartyGroup ? qsTr("♫ Live") : qsTr("♫ Party")
+                                            Accessible.name: grpRowCard.isPartyGroup
+                                                ? qsTr("Open active Listening Party")
+                                                : qsTr("Start or join a Listening Party")
                                             onClicked: groupsView.joinPartyRequested(grpRowCard.modelData.group_id)
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: grpRowCard.isPartyGroup ? qsTr("Open active Listening Party") : qsTr("Start / Join Listening Party")
                                             background: Rectangle {
                                                 radius: Theme.radiusPill
                                                 color: grpRowCard.isPartyGroup
@@ -1952,6 +2002,11 @@ Item {
                                                 leftPadding: 8
                                                 rightPadding: 8
                                                 verticalAlignment: Text.AlignVCenter
+                                            }
+                                            HoverToolTip {
+                                                text: grpRowCard.isPartyGroup
+                                                    ? qsTr("Open active Listening Party")
+                                                    : qsTr("Start / Join Listening Party")
                                             }
                                         }
                                     }
@@ -2057,8 +2112,10 @@ Item {
                                 }
 
                                 Button {
+                                    objectName: "generateInviteButton"
                                     visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_PUBLIC"
                                     text: qsTr("Generate Invite")
+                                    Accessible.name: qsTr("Generate invite token")
                                     onClicked: {
                                         if (groupsView.hasBridge && groupsView.selectedGroupId.length > 0) {
                                             groupsView.reqInviteId = coreBridge.callAsyncParams("groups.invite", {
@@ -2069,6 +2126,7 @@ Item {
                                     }
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                                     contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                    HoverToolTip { text: qsTr("Create an invite token that expires in 24 hours") }
                                 }
                             }
 
@@ -2155,7 +2213,9 @@ Item {
 
                                 Slider {
                                     id: poolCapSlider
+                                    objectName: "groupPoolCapSlider"
                                     Layout.fillWidth: true
+                                    Accessible.name: qsTr("Pool donation quota in gigabytes")
                                     from: 0
                                     to: 100
                                     stepSize: 1
@@ -2514,9 +2574,11 @@ Item {
                                                 objectName: "globalShareRemoveButton"
                                                 enabled: !groupsView.globalShareBusy
                                                 text: qsTr("Remove")
+                                                Accessible.name: qsTr("Remove global shared folder")
                                                 onClicked: groupsView.beginRemoveGlobalShare(globalShareRow.modelData.global_share_id)
                                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                                 contentItem: Label { text: globalShareRemoveBtn.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                                HoverToolTip { text: qsTr("Remove this folder from every group and revoke its manifests") }
                                             }
                                         }
 
@@ -2657,19 +2719,21 @@ Item {
                                                 id: triStateCombo
                                                 objectName: "groupOverrideTriState"
                                                 Layout.preferredWidth: 180
+                                                readonly property string overrideHint: currentIndex === 0
+                                                    ? qsTr("Use the daemon default for this group")
+                                                    : (currentIndex === 1
+                                                        ? qsTr("Share this folder in this group even if the default excludes it")
+                                                        : qsTr("Never share this folder in this group"))
                                                 enabled: globalShareGroupRow.modelData.tier !== "SELF" && !groupsView.globalShareBusy
+                                                Accessible.name: qsTr("Global folder override for this group")
+                                                Accessible.description: overrideHint
                                                 model: [qsTr("Inherited"), qsTr("Forced on"), qsTr("Forced off")]
                                                 onActivated: function(index) {
                                                     groupsView.setShareOverride(globalShareGroupRow.modelData.global_share_id,
                                                                                globalShareGroupRow.modelData.group_id,
                                                                                groupsView.overrideActionForIndex(index))
                                                 }
-                                                ToolTip.visible: hovered
-                                                ToolTip.text: currentIndex === 0
-                                                    ? qsTr("Use the daemon default for this group")
-                                                    : (currentIndex === 1
-                                                        ? qsTr("Share this folder in this group even if the default excludes it")
-                                                        : qsTr("Never share this folder in this group"))
+                                                HoverToolTip { text: triStateCombo.overrideHint }
                                             }
                                         }
                                     }
@@ -2816,6 +2880,7 @@ Item {
                                             objectName: "mountRemoveButton"
                                             visible: mountRow.modelData.origin !== "GLOBAL"
                                             text: qsTr("Remove")
+                                            Accessible.name: qsTr("Remove shared folder from group")
                                             onClicked: {
                                                 if (groupsView.hasBridge) {
                                                     groupsView.reqRemoveShareId = coreBridge.callAsyncParams("shares.remove", {
@@ -2828,6 +2893,7 @@ Item {
                                             }
                                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                             contentItem: Label { text: mountRemoveBtn.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                            HoverToolTip { text: qsTr("Unshare this folder and revoke its manifest") }
                                         }
                                     }
                                 }
@@ -2868,11 +2934,14 @@ Item {
                                 }
 
                                 Button {
+                                    objectName: "rotateGroupKeyButton"
                                     visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_PUBLIC"
                                     text: qsTr("Rotate Group Key")
+                                    Accessible.name: qsTr("Rotate group key")
                                     onClicked: rotateKeyDialog.open()
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusWarning }
                                     contentItem: Label { text: parent.text; color: Theme.statusWarning; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                    HoverToolTip { text: qsTr("Replace the group key and re-encrypt membership") }
                                 }
                             }
 

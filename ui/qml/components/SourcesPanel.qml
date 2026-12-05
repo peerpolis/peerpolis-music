@@ -219,6 +219,7 @@ ScrollView {
 
             ToolButton {
                 id: refreshSourcesBtn
+                objectName: "sourcesRefreshButton"
                 visible: sourcesPanel.hasTargetTrack
                 enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
                 implicitWidth: 28
@@ -233,8 +234,6 @@ ScrollView {
                         )
                     }
                 }
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Refresh Stream Sources")
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: refreshSourcesBtn.hovered ? Theme.bgHover : Theme.bgElevated
@@ -245,6 +244,9 @@ ScrollView {
                     font.pixelSize: Theme.fontSm
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                }
+                HoverToolTip {
+                    text: qsTr("Refresh stream sources")
                 }
             }
         }
@@ -537,6 +539,8 @@ ScrollView {
                             var parts = [sourcesPanel.tierDisplayLabel(candCard.modelData ? candCard.modelData.tier : 0, candCard.modelData ? candCard.modelData.source_label : "")]
                             if (candCard.codecText.length > 0) parts.push(candCard.codecText)
                             if (candCard.modelData && candCard.modelData.provider_name) parts.push(String(candCard.modelData.provider_name))
+                            else if (candCard.modelData && candCard.modelData.group_name) parts.push(String(candCard.modelData.group_name))
+                            if (candCard.modelData && Number(candCard.modelData.seeders) > 0) parts.push(qsTr("%1 seeders").arg(Number(candCard.modelData.seeders)))
                             if (candCard.isActive) parts.push(qsTr("Active"))
                             return parts.join(", ")
                         }

@@ -360,6 +360,7 @@ Item {
                     objectName: "downloadsSearch"
                     Layout.preferredWidth: 200
                     placeholderText: qsTr("Search downloads…")
+                    Accessible.name: qsTr("Search downloads")
                     onTextChanged: {
                         downloadsView.query = text
                         searchDebounce.restart()
@@ -370,6 +371,7 @@ Item {
                     objectName: "downloadsSort"
                     Layout.preferredWidth: 130
                     model: [qsTr("Newest"), qsTr("Oldest"), qsTr("Largest"), qsTr("Smallest"), qsTr("Title")]
+                    Accessible.name: qsTr("Sort downloads")
                     onActivated: {
                         var values = ["date_desc", "date_asc", "size_desc", "size_asc", "title_asc"]
                         downloadsView.sort = values[Math.max(0, Math.min(values.length - 1, index))]
@@ -385,6 +387,8 @@ Item {
                     objectName: "downloadsCancelAll"
                     text: qsTr("Cancel All Active")
                     enabled: downloadsView.activeTab === "active"
+                    Accessible.description: qsTr("Partial files from stopped downloads are removed from this device")
+                    HoverToolTip { text: qsTr("Stop every active download; partial files are removed") }
                     onClicked: downloadsView.bulk("cancel_all")
                 }
                 Button {
@@ -397,6 +401,8 @@ Item {
                     objectName: "downloadsClearFinished"
                     text: qsTr("Clear Finished History")
                     enabled: downloadsView.activeTab !== "active"
+                    Accessible.description: qsTr("Only the history list is cleared; downloaded files stay on disk")
+                    HoverToolTip { text: qsTr("Remove finished and failed entries; files stay on disk") }
                     onClicked: downloadsView.bulk("clear")
                 }
                 Item { Layout.fillWidth: true }
@@ -527,6 +533,8 @@ Item {
                                     visible: modelData.actions && modelData.actions.cancel === true
                                     text: qsTr("Cancel")
                                     implicitHeight: 24
+                                    Accessible.description: qsTr("Partial files for this download are removed from this device")
+                                    HoverToolTip { text: qsTr("Cancel this download; partial files are removed") }
                                     onClicked: downloadsView.cancelRow(modelData)
                                 }
                                 Button {
@@ -541,6 +549,7 @@ Item {
                                     visible: modelData.actions && modelData.actions.verify === true
                                     text: qsTr("Verify")
                                     implicitHeight: 24
+                                    HoverToolTip { text: qsTr("Check that this download's files still exist on disk") }
                                     onClicked: downloadsView.verifyRow(modelData)
                                 }
                                 Button {
@@ -562,6 +571,7 @@ Item {
                                     visible: downloadsView.storage && String(downloadsView.storage.offline_dir || "").length > 0
                                     text: qsTr("Show in Files")
                                     implicitHeight: 24
+                                    HoverToolTip { text: qsTr("Open the offline folder in the file manager") }
                                     onClicked: if (hasBridge) coreBridge.openLocalPath(String(downloadsView.storage.offline_dir || ""))
                                 }
                                 Button {
@@ -569,6 +579,8 @@ Item {
                                     visible: modelData.actions && modelData.actions.remove === true
                                     text: qsTr("Remove")
                                     implicitHeight: 24
+                                    Accessible.description: qsTr("Only PeerPolis-managed offline files are deleted")
+                                    HoverToolTip { text: qsTr("Remove the offline copy from this device") }
                                     onClicked: downloadsView.armRemove(modelData)
                                 }
                                 Item { Layout.fillWidth: true }
@@ -609,6 +621,7 @@ Item {
                                             visible: modelData.state === "pending" && rowCard.modelData.state === "active"
                                             text: qsTr("Skip")
                                             implicitHeight: 22
+                                            HoverToolTip { text: qsTr("Skip this track and continue the album download") }
                                             onClicked: coreBridge.callAsyncParams("downloads.trackAction", {
                                                 download_id: rowCard.modelData.download_id,
                                                 track_keys: [modelData.track_key], action: "skip"

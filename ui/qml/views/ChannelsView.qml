@@ -90,7 +90,7 @@ Item {
             return ch.visibility_lock_reason
         }
         if (publishVisibilityLocked) {
-            return qsTr("Locked to ISOLATED because at least one bound group is Tier 0 Self or has allow_public_swarm_bridge disabled.")
+            return qsTr("A bound group keeps this channel isolated")
         }
         return ""
     }
@@ -292,7 +292,9 @@ Item {
 
             TextField {
                 id: chNameField
+                objectName: "createChannelNameField"
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Channel name")
                 placeholderText: qsTr("Channel name (e.g. Synthwave Vinyl Drops)")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -301,7 +303,9 @@ Item {
 
             TextField {
                 id: chDescField
+                objectName: "createChannelDescriptionField"
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Optional description")
                 placeholderText: qsTr("Optional description")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -353,8 +357,10 @@ Item {
 
             TextArea {
                 id: chMaintainersField
+                objectName: "createChannelMaintainersField"
                 Layout.fillWidth: true
                 implicitHeight: 68
+                Accessible.name: qsTr("Co-maintainer public keys")
                 placeholderText: qsTr("Optional co-maintainer Ed25519 public keys (hex or base64, one per line)")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -424,7 +430,9 @@ Item {
 
                 ComboBox {
                     id: pubChCombo
+                    objectName: "publishChannelCombo"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Channel to publish to")
                     model: channelsView.channelsList
                     textRole: "name"
                     currentIndex: {
@@ -450,7 +458,9 @@ Item {
                 spacing: Theme.spaceSm
 
                 TextField {
+                    objectName: "publishReleasePathField"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Release folder path")
                     text: channelsView.publishLocalPath
                     onTextEdited: channelsView.publishLocalPath = text
                     placeholderText: qsTr("/path/to/album/release/folder")
@@ -550,8 +560,10 @@ Item {
             }
 
             TextArea {
+                objectName: "publishReleaseNotesField"
                 Layout.fillWidth: true
                 implicitHeight: 74
+                Accessible.name: qsTr("Release notes")
                 text: channelsView.publishReleaseNotes
                 onTextChanged: channelsView.publishReleaseNotes = text
                 placeholderText: qsTr("Release notes (e.g. 24-bit FLAC master, liner notes...)")
@@ -574,12 +586,17 @@ Item {
 
                 ComboBox {
                     id: pubVisCombo
+                    objectName: "publishVisibilityCombo"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Swarm visibility")
+                    Accessible.description: channelsView.publishLockTooltip
                     model: channelsView.publishAllowedVisibilities
                     enabled: !channelsView.publishVisibilityLocked && channelsView.publishAllowedVisibilities.length > 1
                     currentIndex: Math.max(0, channelsView.publishAllowedVisibilities.indexOf(channelsView.publishVisibility))
-                    ToolTip.visible: hovered && !enabled && channelsView.publishLockTooltip.length > 0
-                    ToolTip.text: channelsView.publishLockTooltip
+                    HoverToolTip {
+                        text: channelsView.publishLockTooltip
+                        tooltipEnabled: !pubVisCombo.enabled && channelsView.publishLockTooltip.length > 0
+                    }
                     onActivated: function(idx) {
                         if (idx >= 0 && idx < channelsView.publishAllowedVisibilities.length) {
                             channelsView.publishVisibility = channelsView.publishAllowedVisibilities[idx]
@@ -599,9 +616,11 @@ Item {
 
             CheckBox {
                 id: pubProactiveCheck
+                objectName: "publishProactiveSeedCheckbox"
                 checked: channelsView.publishProactiveSeed
                 onToggled: channelsView.publishProactiveSeed = checked
                 text: qsTr("Request proactive seeding in bound groups' Collective Storage Pools")
+                Accessible.name: text
                 contentItem: Label {
                     text: pubProactiveCheck.text
                     color: Theme.textPrimary
@@ -661,8 +680,11 @@ Item {
 
             Button {
                 id: createChBtn
+                objectName: "createChannelButton"
                 enabled: channelsView.daemonOnline && channelsView.groupsList.length > 0
                 text: qsTr("+ Create Channel")
+                Accessible.name: qsTr("Create channel")
+                Accessible.description: enabled ? "" : qsTr("Join or create a group first")
                 onClicked: createChannelDialog.open()
                 background: Rectangle { radius: Theme.radiusPill; color: createChBtn.enabled ? (createChBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgElevated }
                 contentItem: Label { text: createChBtn.text; color: createChBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
@@ -670,8 +692,11 @@ Item {
 
             Button {
                 id: pubRelBtn
+                objectName: "publishReleaseButton"
                 enabled: channelsView.daemonOnline && channelsView.channelsList.length > 0
                 text: qsTr("Publish Release")
+                Accessible.name: qsTr("Publish release")
+                Accessible.description: enabled ? "" : qsTr("Create or join a channel first")
                 onClicked: channelsView.openPublishDialog(channelsView.selectedChannel)
                 background: Rectangle { radius: Theme.radiusPill; color: pubRelBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
                 contentItem: Label { text: pubRelBtn.text; color: pubRelBtn.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
@@ -697,6 +722,9 @@ Item {
                 id: allGroupsPill
                 readonly property bool isSelected: channelsView.activeGroupFilter === ""
                 text: qsTr("All Groups")
+                Accessible.role: Accessible.PageTab
+                Accessible.name: text
+                Accessible.selected: allGroupsPill.isSelected
                 implicitHeight: 28
                 onClicked: channelsView.filterByGroup("")
                 background: Rectangle {
@@ -722,6 +750,9 @@ Item {
                     required property var modelData
                     readonly property bool isSelected: channelsView.activeGroupFilter === modelData.group_id
                     text: modelData.name
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: text
+                    Accessible.selected: grpFilterPill.isSelected
                     implicitHeight: 28
                     onClicked: channelsView.filterByGroup(modelData.group_id)
                     background: Rectangle {
@@ -766,10 +797,13 @@ Item {
                     wrapMode: Text.Wrap
                 }
                 ToolButton {
+                    objectName: "channelsStatusDismiss"
                     text: "×"
+                    Accessible.name: qsTr("Dismiss status message")
                     onClicked: channelsView.statusMessage = ""
                     contentItem: Label { text: parent.text; color: Theme.textSecondary }
                     background: Rectangle { color: "transparent" }
+                    HoverToolTip { text: qsTr("Dismiss this message") }
                 }
             }
         }
@@ -868,9 +902,15 @@ Item {
 
                                 MouseArea {
                                     id: chCardMouse
+                                    objectName: "channelsChannelCard"
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
+                                    Accessible.role: Accessible.ListItem
+                                    Accessible.name: qsTr("%1, %2 releases")
+                                        .arg(chCard.modelData.name ? chCard.modelData.name : "")
+                                        .arg(chCard.modelData.latest_sequence ? chCard.modelData.latest_sequence : 0)
+                                    Accessible.selected: chCard.isSelected
                                     onClicked: channelsView.selectChannel(chCard.modelData)
                                 }
 
@@ -915,6 +955,7 @@ Item {
                                             id: subChk
                                             checked: !!chCard.modelData.subscribed
                                             text: qsTr("Subscribe")
+                                            Accessible.name: text
                                             onToggled: channelsView.toggleSubscription(chCard.modelData, checked, chCard.modelData.auto_seed)
                                             contentItem: Label {
                                                 text: subChk.text
@@ -929,8 +970,8 @@ Item {
                                             id: seedChk
                                             checked: !!chCard.modelData.auto_seed
                                             text: qsTr("Auto-Seed")
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: qsTr("Auto-Seed Supporter Mode: proactively pulls and seeds every new release from this channel in your Collective Storage Pool.")
+                                            Accessible.name: text
+                                            Accessible.description: qsTr("Auto-Seed Supporter Mode pulls and seeds every new release from this channel")
                                             onToggled: channelsView.toggleSubscription(chCard.modelData, true, checked)
                                             contentItem: Label {
                                                 text: seedChk.text
@@ -940,6 +981,7 @@ Item {
                                                 leftPadding: seedChk.indicator.width + 4
                                                 verticalAlignment: Text.AlignVCenter
                                             }
+                                            HoverToolTip { text: qsTr("Proactively seed every new release in your pool") }
                                         }
                                     }
                                 }
@@ -1200,9 +1242,14 @@ Item {
 
                                         MouseArea {
                                             id: trMouse
+                                            objectName: "channelsTrackRow"
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
+                                            Accessible.role: Accessible.ListItem
+                                            Accessible.name: qsTr("Play %1 by %2")
+                                                .arg(trRow.modelData.title ? trRow.modelData.title : qsTr("Untitled"))
+                                                .arg(trRow.modelData.artist_name ? trRow.modelData.artist_name : qsTr("unknown artist"))
                                             onClicked: channelsView.playTrackList(relCard.modelData.tracks, trRow.index, false)
                                         }
                                     }

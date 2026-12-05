@@ -1585,9 +1585,12 @@ ApplicationWindow {
                 delegate: Button {
                     id: pickPlBtn
                     required property var modelData
+                    readonly property int trackCount: modelData.track_count ? Number(modelData.track_count) : 0
+                    objectName: "playlistPickerRow_" + String(modelData.id)
                     Layout.fillWidth: true
                     implicitHeight: Theme.touchTargetMin
                     text: modelData.name + " (" + (modelData.track_count ? modelData.track_count : 0) + ")"
+                    Accessible.name: qsTr("%1, %2 tracks").arg(String(modelData.name || "")).arg(pickPlBtn.trackCount)
                     onClicked: {
                         if (root.hasBridge && root.pendingAddTrack) {
                             coreBridge.callAsyncParams("library.playlists.addTrack", {
@@ -1993,9 +1996,13 @@ ApplicationWindow {
                                 required property string modelData
                                 readonly property bool isSelected: root.activeDrawerTab === modelData
 
+                                objectName: "drawerTab_" + modelData
                                 Layout.fillWidth: true
                                 implicitHeight: 32
                                 text: modelData
+                                Accessible.name: qsTr("Show %1 drawer").arg(modelData)
+                                Accessible.checkable: true
+                                Accessible.checked: tabBtn.isSelected
                                 onClicked: root.activeDrawerTab = modelData
 
                                 background: Rectangle {

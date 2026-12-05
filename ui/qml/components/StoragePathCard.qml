@@ -36,6 +36,8 @@ Rectangle {
         && info && info.path !== undefined && info.path !== info.default_path
     readonly property bool restartPending: configuredPath.length > 0 && activePath.length > 0
         && configuredPath !== activePath
+    readonly property string directoryNoun: pathCard.kind === "CACHE_DIR"
+        ? qsTr("cache directory") : qsTr("pool directory")
 
     Layout.fillWidth: true
     implicitHeight: cardCol.implicitHeight + Theme.spaceMd * 2
@@ -126,6 +128,9 @@ Rectangle {
 
             TextField {
                 objectName: "storagePathField"
+                property string helpKey: pathCard.kind === "CACHE_DIR" ? "storage.cache_dir" : "storage.pool_dir"
+                Accessible.name: qsTr("%1 path").arg(pathCard.directoryNoun)
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 Layout.fillWidth: true
                 text: pathCard.input
                 readOnly: pathCard.readOnlyInput
@@ -144,6 +149,9 @@ Rectangle {
             Button {
                 id: browseBtn
                 objectName: "storageBrowseButton"
+                property string helpKey: "storage.path_actions"
+                Accessible.name: qsTr("Browse for %1").arg(pathCard.directoryNoun)
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: pathCard.mutationAllowed && !pathCard.busy
                 text: qsTr("Browse...")
                 onClicked: browseDialog.open()
@@ -233,6 +241,9 @@ Rectangle {
             Button {
                 id: validateBtn
                 objectName: "storageValidateButton"
+                property string helpKey: "storage.path_actions"
+                Accessible.name: qsTr("Validate %1").arg(pathCard.directoryNoun)
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: !pathCard.busy
                 text: qsTr("Validate")
                 onClicked: pathCard.validateRequested()
@@ -243,6 +254,9 @@ Rectangle {
             Button {
                 id: applyBtn
                 objectName: "storageApplyButton"
+                property string helpKey: "storage.path_actions"
+                Accessible.name: qsTr("Apply %1").arg(pathCard.directoryNoun)
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: pathCard.applyEnabled
                 text: qsTr("Apply")
                 onClicked: pathCard.applyRequested()
@@ -253,6 +267,9 @@ Rectangle {
             Button {
                 id: resetBtn
                 objectName: "storageResetButton"
+                property string helpKey: "storage.path_actions"
+                Accessible.name: qsTr("Reset %1 to default").arg(pathCard.directoryNoun)
+                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                 enabled: pathCard.resetEnabled
                 text: qsTr("Reset to default")
                 onClicked: pathCard.resetRequested()

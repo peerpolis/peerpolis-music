@@ -187,6 +187,26 @@ ScrollView {
         if (offlineProgress && offlineProgress.progress_text) return offlineProgress.progress_text
         return isAlbumPinned ? qsTr("↓ Pinned Offline ✓") : qsTr("↓ Download for Offline")
     }
+    // UI Milestone 24: the pin action label depends on the download lifecycle, so the
+    // hover hint and the accessible name share one state-aware string. The shortcut cap
+    // only applies when the action starts a new download (§7.2).
+    readonly property string pinActionHint: {
+        if (offlineActive) return qsTr("Cancel this album download")
+        if (offlinePaused) return qsTr("Resume this album download")
+        if (isAlbumPinned) return qsTr("Remove this album's offline copy")
+        return qsTr("Download this album for offline listening")
+    }
+    readonly property bool pinActionHasShortcut: !offlineActive && !offlinePaused && !isAlbumPinned
+    // Disabled-reason copy for "Choose Source…" kept within the 80-character hint budget.
+    readonly property string chooseSourceHint: {
+        if (isLocalAlbum) return qsTr("Local files have no release sources")
+        if (isAlbumPinned) return qsTr("Album is already available offline")
+        if (offlineActive) return qsTr("A download is running; open Source details")
+        if (offlinePaused) return qsTr("Paused download; resume or cancel it first")
+        if (loading && !loaded) return qsTr("Album details are still loading")
+        if (loaded && tracklistModel.count === 0) return qsTr("This album has no tracks to download")
+        return qsTr("Pick a release for this album")
+    }
 
     function sourcesDialogOptions() {
         return {
@@ -624,9 +644,12 @@ ScrollView {
                             font.pixelSize: Theme.fontMd
                             font.bold: true
                             font.underline: artistLinkArea.containsMouse
+                            Accessible.role: Accessible.Link
+                            Accessible.name: qsTr("Open artist %1").arg(albumView.artistName)
 
                             MouseArea {
                                 id: artistLinkArea
+                                objectName: "albumArtistLink"
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
@@ -704,7 +727,7 @@ ScrollView {
                             objectName: "albumPlayButton"
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             text: qsTr("▶ Play")
-                            HoverToolTip { text: qsTr("Play the album") }
+                            Accessible.name: qsTr("Play the album")
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, false)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -722,9 +745,10 @@ ScrollView {
 
                         Button {
                             id: shuffleAlbumBtn
+                            objectName: "albumShuffleButton"
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             text: qsTr("⇄ Shuffle")
-                            HoverToolTip { text: qsTr("Shuffle the album") }
+                            Accessible.name: qsTr("Shuffle the album")
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, true)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -745,6 +769,17 @@ ScrollView {
                             objectName: "albumSaveButton"
                             enabled: albumView.canUseHeaderActions
                             text: albumView.isSaved ? qsTr("Saved ✓") : qsTr("Save Album")
+                            Accessible.name: albumView.isSaved
+                                ? qsTr("Remove this album from your library")
+                                : qsTr("Add this album to your library")
+                            Accessible.description: albumView.isSaved
+                                ? qsTr("Removes the album from your library; local files stay on disk")
+                                : qsTr("Saves the album to your library on this device")
+                            HoverToolTip {
+                                text: albumView.isSaved
+                                    ? qsTr("Remove this album from your library")
+                                    : qsTr("Add this album to your library")
+                            }
                             onClicked: albumView.toggleSaveAlbum()
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -767,11 +802,13 @@ ScrollView {
                             objectName: "albumPinButton"
                             enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0
                             text: albumView.pinButtonText
+                            Accessible.name: albumView.pinActionHint
+                            Accessible.description: albumView.isAlbumPinned
+                                ? qsTr("Deletes the PeerPolis-managed offline copy from this device")
+                                : qsTr("Saves the album files on this device for offline listening")
                             HoverToolTip {
-                                text: albumView.offlineActive ? qsTr("Cancel this album download")
-                                    : (albumView.offlinePaused ? qsTr("Resume this album download")
-                                                               : qsTr("Keep this album on disk for offline listening"))
-                                shortcut: Shortcuts.label("downloadAlbum")
+                                text: albumView.pinActionHint
+                                shortcut: albumView.pinActionHasShortcut ? Shortcuts.label("downloadAlbum") : ""
                             }
                             onClicked: {
                                 if (albumView.offlineActive) {
@@ -807,17 +844,12 @@ ScrollView {
                             enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0
                                 && !albumView.isLocalAlbum && !albumView.offlineActive && !albumView.offlinePaused
                                 && !albumView.isAlbumPinned
+                            Accessible.name: qsTr("Choose source for this album")
+                            Accessible.description: enabled ? "" : albumView.chooseSourceHint
                             HoverToolTip {
                                 // §4.5 availability matrix: every disabled state explains why.
-                                text: {
-                                    if (albumView.isLocalAlbum) return qsTr("This release comes from local file tags and has no release sources.")
-                                    if (albumView.isAlbumPinned) return qsTr("Album is already available offline. Remove the offline copy to change its source.")
-                                    if (albumView.offlineActive) return qsTr("A download is already running for this album. Open Source details on the progress card to see the active source.")
-                                    if (albumView.offlinePaused) return qsTr("A download is paused for this album. Resume or cancel it first.")
-                                    if (albumView.loading && !albumView.loaded) return qsTr("Album details are still loading.")
-                                    if (albumView.loaded && tracklistModel.count === 0) return qsTr("This album has no tracks to download.")
-                                    return qsTr("Pick a release for this album")
-                                }
+                                text: albumView.chooseSourceHint
+                                tooltipEnabled: !albumChooseSourceBtn.enabled
                             }
                             onClicked: albumView.chooseSource()
                         }
@@ -843,6 +875,7 @@ ScrollView {
                             HoverToolTip {
                                 text: qsTr("Album actions")
                             }
+                            Accessible.name: qsTr("Album actions")
                         }
                     }
 
@@ -996,6 +1029,7 @@ ScrollView {
                     model: tracklistModel
 
                     delegate: TrackRow {
+                        objectName: "albumTrackRow"
                         required property int index
                         required property var item
                         required trackNumber

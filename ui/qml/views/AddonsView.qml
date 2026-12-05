@@ -615,23 +615,29 @@ ScrollView {
                             }
 
                             ToolButton {
+                                objectName: "addonsProviderMoveUp"
                                 implicitWidth: 26
                                 implicitHeight: 26
                                 text: "↑"
+                                Accessible.name: qsTr("Move this provider up")
                                 enabled: prioRow.index > 0
                                 onClicked: addonsView.moveProvider(prioRow.modelData.kind, prioRow.modelData.id, "up")
                                 contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                HoverToolTip { text: qsTr("Move this provider up") }
                             }
 
                             ToolButton {
+                                objectName: "addonsProviderMoveDown"
                                 implicitWidth: 26
                                 implicitHeight: 26
                                 text: "↓"
+                                Accessible.name: qsTr("Move this provider down")
                                 enabled: prioRow.index + 1 < addonsView.providers.length
                                 onClicked: addonsView.moveProvider(prioRow.modelData.kind, prioRow.modelData.id, "down")
                                 contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                HoverToolTip { text: qsTr("Move this provider down") }
                             }
                         }
                     }
@@ -668,7 +674,9 @@ ScrollView {
                     spacing: Theme.spaceSm
 
                     TextField {
+                        objectName: "httpAddonManifestField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("HTTP addon manifest URL")
                         text: addonsView.httpManifestUrlInput
                         onTextEdited: addonsView.httpManifestUrlInput = text
                         onAccepted: addonsView.installHttpAddon()
@@ -707,6 +715,8 @@ ScrollView {
                             spacing: Theme.spaceSm
 
                             CheckBox {
+                                objectName: "httpAddonEnabledCheckbox"
+                                Accessible.name: qsTr("Enable this HTTP addon")
                                 checked: !!httpCard.modelData.enabled
                                 onToggled: {
                                     if (addonsView.hasBridge) {
@@ -741,7 +751,9 @@ ScrollView {
                             }
 
                             Button {
+                                objectName: "httpAddonRemoveButton"
                                 text: qsTr("Remove")
+                                Accessible.name: qsTr("Remove HTTP addon")
                                 onClicked: {
                                     if (addonsView.hasBridge) {
                                         addonsView.reqMutateId = coreBridge.callAsyncParams("addons.http.remove", { id: httpCard.modelData.id })
@@ -749,6 +761,7 @@ ScrollView {
                                 }
                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                 contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                HoverToolTip { text: qsTr("Remove this addon and its saved settings") }
                             }
                         }
                     }
@@ -794,7 +807,9 @@ ScrollView {
                     rowSpacing: Theme.spaceSm
 
                     TextField {
+                        objectName: "torznabNameField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Indexer name")
                         text: addonsView.torznabNameInput
                         onTextEdited: addonsView.torznabNameInput = text
                         placeholderText: qsTr("Indexer Name (e.g. Local Jackett)")
@@ -804,7 +819,9 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "torznabUrlField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Torznab base URL")
                         text: addonsView.torznabUrlInput
                         onTextEdited: addonsView.torznabUrlInput = text
                         placeholderText: qsTr("Torznab Base URL (e.g. http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api)")
@@ -814,7 +831,9 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "torznabApiKeyField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Torznab API key")
                         text: addonsView.torznabApiKeyInput
                         onTextEdited: addonsView.torznabApiKeyInput = text
                         echoMode: TextInput.Password
@@ -825,7 +844,9 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "torznabCategoriesField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Torznab categories")
                         text: addonsView.torznabCategoriesInput
                         onTextEdited: addonsView.torznabCategoriesInput = text
                         placeholderText: qsTr("Categories (default: 3000,3040)")
@@ -878,6 +899,8 @@ ScrollView {
                             spacing: Theme.spaceSm
 
                             CheckBox {
+                                objectName: "torznabEnabledCheckbox"
+                                Accessible.name: qsTr("Enable this Torznab indexer")
                                 checked: !!tzCard.modelData.enabled
                                 onToggled: {
                                     if (addonsView.hasBridge) {
@@ -912,7 +935,9 @@ ScrollView {
                             }
 
                             Button {
+                                objectName: "torznabEditButton"
                                 text: qsTr("Edit")
+                                Accessible.name: qsTr("Edit this Torznab indexer")
                                 onClicked: {
                                     addonsView.torznabEditId = tzCard.modelData.id
                                     addonsView.torznabNameInput = tzCard.modelData.name
@@ -925,7 +950,9 @@ ScrollView {
                             }
 
                             Button {
+                                objectName: "torznabRemoveButton"
                                 text: qsTr("Remove")
+                                Accessible.name: qsTr("Remove Torznab indexer")
                                 onClicked: {
                                     if (addonsView.hasBridge) {
                                         addonsView.reqMutateId = coreBridge.callAsyncParams("addons.torznab.remove", { id: tzCard.modelData.id })
@@ -933,6 +960,7 @@ ScrollView {
                                 }
                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                 contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                HoverToolTip { text: qsTr("Remove this indexer and its saved API key") }
                             }
                         }
                     }
@@ -991,7 +1019,9 @@ ScrollView {
 
                     Button {
                         id: scanPluginsBtn
+                        objectName: "scanPluginsButton"
                         text: qsTr("Scan Plugins")
+                        Accessible.name: qsTr("Scan for local plugins")
                         onClicked: addonsView.scanLocalPlugins()
                         background: Rectangle { radius: Theme.radiusPill; color: scanPluginsBtn.hovered ? Theme.bgHover : Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: scanPluginsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
@@ -1029,6 +1059,8 @@ ScrollView {
                             spacing: Theme.spaceSm
 
                             CheckBox {
+                                objectName: "pluginEnabledCheckbox"
+                                Accessible.name: qsTr("Enable this local plugin")
                                 checked: !!plugCard.modelData.enabled
                                 enabled: !!plugCard.modelData.available
                                 onToggled: {
@@ -1132,6 +1164,7 @@ ScrollView {
                         id: debridKindCombo
                         objectName: "debridKindCombo"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Provider kind")
                         model: [
                             { key: "realdebrid", label: qsTr("Real-Debrid") },
                             { key: "torbox", label: qsTr("TorBox") },
@@ -1156,6 +1189,7 @@ ScrollView {
                     TextField {
                         objectName: "debridNameField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Display name")
                         text: addonsView.debridFormName
                         onTextEdited: addonsView.debridFormName = text
                         placeholderText: qsTr("e.g. Real-Debrid main account")
@@ -1173,6 +1207,7 @@ ScrollView {
                     TextField {
                         objectName: "debridTokenField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Provider API token")
                         text: addonsView.debridFormToken
                         onTextEdited: addonsView.debridFormToken = text
                         echoMode: TextInput.Password
@@ -1197,6 +1232,7 @@ ScrollView {
                         objectName: "debridBaseUrlField"
                         visible: addonsView.debridFormKind === "generic"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Provider base URL")
                         text: addonsView.debridFormBaseUrl
                         onTextEdited: addonsView.debridFormBaseUrl = text
                         placeholderText: qsTr("https://provider.example/api")
@@ -1215,6 +1251,7 @@ ScrollView {
                         objectName: "debridFormEnabledSwitch"
                         checked: addonsView.debridFormEnabled
                         text: checked ? qsTr("Enabled") : qsTr("Disabled")
+                        Accessible.name: qsTr("Enable this provider")
                         onToggled: addonsView.debridFormEnabled = checked
                         contentItem: Label {
                             text: parent.text
@@ -1334,28 +1371,35 @@ ScrollView {
                                 }
 
                                 ToolButton {
+                                    objectName: "debridProviderMoveUp_" + (debridRow.modelData.id ? debridRow.modelData.id : debridRow.index)
                                     implicitWidth: 26
                                     implicitHeight: 26
                                     enabled: debridRow.index > 0
                                     text: "↑"
+                                    Accessible.name: qsTr("Move this provider up")
                                     onClicked: addonsView.moveDebridProvider(debridRow.index, "up")
                                     contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                    HoverToolTip { text: qsTr("Move this provider up") }
                                 }
 
                                 ToolButton {
+                                    objectName: "debridProviderMoveDown_" + (debridRow.modelData.id ? debridRow.modelData.id : debridRow.index)
                                     implicitWidth: 26
                                     implicitHeight: 26
                                     enabled: debridRow.index + 1 < addonsView.debridProviders.length
                                     text: "↓"
+                                    Accessible.name: qsTr("Move this provider down")
                                     onClicked: addonsView.moveDebridProvider(debridRow.index, "down")
                                     contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                    HoverToolTip { text: qsTr("Move this provider down") }
                                 }
 
                                 Switch {
                                     objectName: "debridProviderEnabledSwitch"
                                     checked: !!debridRow.modelData.enabled
+                                    Accessible.name: qsTr("Enable this provider")
                                     onToggled: addonsView.toggleDebridProvider(debridRow.modelData.id, checked)
                                 }
 
@@ -1363,17 +1407,21 @@ ScrollView {
                                     objectName: "debridTestButton"
                                     enabled: !addonsView.debridTestRunning
                                     text: addonsView.debridTestLabel()
+                                    Accessible.name: qsTr("Test Debrid provider")
                                     onClicked: addonsView.testDebridProvider(debridRow.modelData.id)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                    HoverToolTip { text: qsTr("Check the account and instant cache for this release") }
                                 }
 
                                 Button {
                                     objectName: "debridRemoveButton"
                                     text: qsTr("Remove")
+                                    Accessible.name: qsTr("Remove Debrid provider")
                                     onClicked: addonsView.removeDebridProvider(debridRow.modelData.id)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                     contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                                    HoverToolTip { text: qsTr("Remove this provider and its saved token") }
                                 }
                             }
 
@@ -1447,7 +1495,9 @@ ScrollView {
                     rowSpacing: Theme.spaceSm
 
                     TextField {
+                        objectName: "addonsTestArtistField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Test artist")
                         text: addonsView.testArtistInput
                         onTextEdited: addonsView.testArtistInput = text
                         placeholderText: qsTr("Artist (e.g. Daft Punk)")
@@ -1457,7 +1507,9 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "addonsTestTitleField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Test track title")
                         text: addonsView.testTitleInput
                         onTextEdited: addonsView.testTitleInput = text
                         onAccepted: addonsView.runTestQuery()
@@ -1468,7 +1520,9 @@ ScrollView {
                     }
 
                     TextField {
+                        objectName: "addonsTestAlbumField"
                         Layout.fillWidth: true
+                        Accessible.name: qsTr("Test album")
                         text: addonsView.testAlbumInput
                         onTextEdited: addonsView.testAlbumInput = text
                         placeholderText: qsTr("Album (optional)")

@@ -5,6 +5,7 @@ import PeerPolis.Music
 
 Rectangle {
     id: card
+    objectName: "mediaCard"
 
     property string title: ""
     property string subtitle: ""
@@ -144,6 +145,7 @@ Rectangle {
 
     MouseArea {
         id: mouseArea
+        objectName: "mediaCardClickArea"
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton

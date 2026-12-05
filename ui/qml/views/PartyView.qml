@@ -127,7 +127,9 @@ Item {
 
                 TextField {
                     id: partySearchInput
+                    objectName: "partySearchField"
                     Layout.fillWidth: true
+                    Accessible.name: qsTr("Search tracks")
                     placeholderText: qsTr("Search tracks by artist or title...")
                     placeholderTextColor: Theme.textMuted
                     color: Theme.textPrimary
@@ -544,8 +546,10 @@ Item {
                     // Leave Party button
                     Button {
                         id: hdrLeaveBtn
+                        objectName: "partyLeaveButton"
                         implicitHeight: 30
                         text: qsTr("Leave Party")
+                        Accessible.name: qsTr("Leave party")
                         onClicked: partyView.leavePartyRequested()
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -561,6 +565,7 @@ Item {
                             rightPadding: 12
                             verticalAlignment: Text.AlignVCenter
                         }
+                        HoverToolTip { text: qsTr("Leave the party and stop following the host") }
                     }
                 }
 
@@ -578,16 +583,20 @@ Item {
 
                     ComboBox {
                         id: transferHostCombo
+                        objectName: "partyTransferHostCombo"
                         Layout.preferredWidth: 200
+                        Accessible.name: qsTr("Transfer host to")
                         model: partyView.transferCandidates
                         textRole: "display_name"
                         implicitHeight: 28
                     }
 
                     Button {
+                        objectName: "partyHandOffButton"
                         implicitHeight: 28
                         enabled: transferHostCombo.currentIndex >= 0 && transferHostCombo.currentIndex < partyView.transferCandidates.length
                         text: qsTr("Hand Off")
+                        Accessible.name: qsTr("Hand off host")
                         onClicked: {
                             var target = partyView.transferCandidates[transferHostCombo.currentIndex]
                             if (target && target.peer_id) {
@@ -608,6 +617,7 @@ Item {
                             rightPadding: 10
                             verticalAlignment: Text.AlignVCenter
                         }
+                        HoverToolTip { text: qsTr("Give host control to the selected listener") }
                     }
 
                     Item { Layout.fillWidth: true }
@@ -637,12 +647,15 @@ Item {
                         }
 
                         ToolButton {
+                            objectName: "partyNoticeDismiss"
                             text: "×"
+                            Accessible.name: qsTr("Dismiss notice")
                             implicitWidth: 22
                             implicitHeight: 22
                             onClicked: partyView.clearNoticeRequested()
                             background: Rectangle { color: "transparent" }
                             contentItem: Label { text: parent.text; color: Theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            HoverToolTip { text: qsTr("Dismiss this message") }
                         }
                     }
                 }
@@ -673,6 +686,9 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 32
                         text: modelData
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData
+                        Accessible.selected: nTabBtn.sel
                         onClicked: partyView.narrowTab = modelData
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -825,9 +841,12 @@ Item {
 
                             Button {
                                 id: partyPlayPauseBtn
+                                objectName: "partyPlayPauseButton"
                                 enabled: partyView.isLocalHost && partyView.activeTrack !== null
                                 implicitWidth: 38
                                 implicitHeight: 38
+                                Accessible.name: qsTr("Play/Pause party playback")
+                                Accessible.description: partyView.isLocalHost ? "" : qsTr("Host controls playback")
                                 onClicked: {
                                     if (partyView.isRoomPlaying) partyView.pauseRequested()
                                     else partyView.playRequested()
@@ -847,14 +866,21 @@ Item {
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
+                                HoverToolTip {
+                                    text: qsTr("Play/Pause party playback")
+                                    shortcut: Shortcuts.label("playPause")
+                                }
                             }
 
                             ToolButton {
                                 id: partyNextBtn
+                                objectName: "partyNextButton"
                                 enabled: partyView.isLocalHost && (partyView.partyQueue.length > 0 || partyView.activeTrack !== null)
                                 implicitWidth: 34
                                 implicitHeight: 34
                                 text: ">|"
+                                Accessible.name: qsTr("Next party track")
+                                Accessible.description: partyView.isLocalHost ? "" : qsTr("Host controls playback")
                                 onClicked: partyView.nextRequested()
                                 background: Rectangle {
                                     radius: Theme.radiusPill
@@ -869,7 +895,10 @@ Item {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 HoverToolTip {
-                                    text: partyView.isLocalHost ? qsTr("Skip to Next in Party Queue") : qsTr("Host controls playback")
+                                    text: partyView.isLocalHost
+                                        ? qsTr("Next party track")
+                                        : qsTr("Host controls playback")
+                                    shortcut: partyView.isLocalHost ? Shortcuts.label("nextTrack") : ""
                                 }
                             }
 
@@ -886,7 +915,9 @@ Item {
 
                             Slider {
                                 id: partySeekSlider
+                                objectName: "partySeekSlider"
                                 Layout.fillWidth: true
+                                Accessible.name: qsTr("Party playback position")
                                 enabled: partyView.isLocalHost && partyView.activeTrack !== null && (partyView.hasCtrl ? audioController.durationMs > 0 : false)
                                 from: 0
                                 to: (partyView.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
@@ -1085,32 +1116,41 @@ Item {
                                             }
 
                                             ToolButton {
+                                                objectName: "partyQueueMoveUp"
                                                 enabled: qItemCard.index > 0
                                                 implicitWidth: 26
                                                 implicitHeight: 26
                                                 text: "↑"
+                                                Accessible.name: qsTr("Move track up")
                                                 onClicked: partyView.reorderQueueItemRequested(qItemCard.index, qItemCard.index - 1)
                                                 background: Rectangle { radius: Theme.radiusSm; color: parent.hovered && parent.enabled ? Theme.bgHover : "transparent" }
                                                 contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                                HoverToolTip { text: qsTr("Move this track up") }
                                             }
 
                                             ToolButton {
+                                                objectName: "partyQueueMoveDown"
                                                 enabled: qItemCard.index + 1 < partyView.partyQueue.length
                                                 implicitWidth: 26
                                                 implicitHeight: 26
                                                 text: "↓"
+                                                Accessible.name: qsTr("Move track down")
                                                 onClicked: partyView.reorderQueueItemRequested(qItemCard.index, qItemCard.index + 1)
                                                 background: Rectangle { radius: Theme.radiusSm; color: parent.hovered && parent.enabled ? Theme.bgHover : "transparent" }
                                                 contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                                HoverToolTip { text: qsTr("Move this track down") }
                                             }
 
                                             ToolButton {
+                                                objectName: "partyQueueRemove"
                                                 implicitWidth: 26
                                                 implicitHeight: 26
                                                 text: "×"
+                                                Accessible.name: qsTr("Remove track from queue")
                                                 onClicked: partyView.removeQueueItemRequested(qItemCard.index)
                                                 background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.tintColor(Theme.statusError, 0.20) : "transparent" }
                                                 contentItem: Label { text: parent.text; color: parent.hovered ? Theme.statusError : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                                HoverToolTip { text: qsTr("Remove this track from the group queue") }
                                             }
                                         }
                                     }
@@ -1192,9 +1232,11 @@ Item {
                                             }
 
                                             Button {
+                                                objectName: "partyMakeHostButton"
                                                 visible: partyView.isLocalHost && !partRow.modelData.is_host && !partRow.modelData.is_local
                                                 implicitHeight: 22
                                                 text: qsTr("Make Host")
+                                                Accessible.name: qsTr("Make this listener the host")
                                                 onClicked: partyView.transferHostRequested(partRow.modelData.peer_id)
                                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                                 contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 9; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
@@ -1246,9 +1288,11 @@ Item {
                                 delegate: Button {
                                     id: emojiBtn
                                     required property string modelData
+                                    objectName: "partyReactionPill"
                                     Layout.fillWidth: true
                                     implicitHeight: 30
                                     text: modelData
+                                    Accessible.name: qsTr("React with %1").arg(modelData)
                                     onClicked: partyView.sendReactionRequested(modelData, "")
                                     background: Rectangle {
                                         radius: Theme.radiusPill
@@ -1261,6 +1305,7 @@ Item {
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
                                     }
+                                    HoverToolTip { text: qsTr("Send this reaction to the room") }
                                 }
                             }
                         }
@@ -1333,8 +1378,10 @@ Item {
 
                             TextField {
                                 id: reactionInput
+                                objectName: "partyReactionField"
                                 Layout.fillWidth: true
                                 maximumLength: 160
+                                Accessible.name: qsTr("Ephemeral room message")
                                 placeholderText: qsTr("Say something ephemeral...")
                                 placeholderTextColor: Theme.textMuted
                                 color: Theme.textPrimary

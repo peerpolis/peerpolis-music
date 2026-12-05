@@ -48,7 +48,7 @@ Rectangle {
 
     readonly property bool badgeVisible: label.length > 0
     readonly property color badgeColor: normalizedState === "error" ? Theme.statusWarning : Theme.accent
-    readonly property string tooltipText: qsTr("Fills peerpolisd's stream cache. This is not an offline download and can be evicted by the daemon.")
+    readonly property string tooltipText: qsTr("Fills the stream cache; not an offline download.")
     readonly property string accessibleName: label
 
     visible: badgeVisible

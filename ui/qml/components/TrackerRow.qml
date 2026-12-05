@@ -68,9 +68,19 @@ Rectangle {
     readonly property string lockedTooltip: isPrivate
         ? qsTr("Private trackers are never injected into other torrents or copied.")
         : qsTr("Local-network tracker addresses cannot be enabled in the managed list.")
+    readonly property string trackerLabel: hostText.length > 0 ? hostText : displayUrl
+    readonly property string accessibleName: {
+        var parts = [qsTr("Tracker %1").arg(trackerLabel)]
+        if (isPrivate) parts.push(qsTr("private"))
+        else if (isLocal) parts.push(qsTr("local network"))
+        parts.push((record && record.enabled) ? qsTr("enabled") : qsTr("disabled"))
+        return parts.join(", ")
+    }
     // qmllint enable unqualified
 
     objectName: "trackerRow"
+    Accessible.role: Accessible.ListItem
+    Accessible.name: row.accessibleName
     implicitHeight: rowLayout.implicitHeight + Theme.spaceSm * 2
     radius: Theme.radiusSm
     color: (record && record.enabled) ? Theme.tintColor(Theme.accent, 0.10) : Theme.bgSurface
@@ -195,6 +205,9 @@ Rectangle {
             Switch {
                 id: enableSwitch
                 objectName: "trackerRowSwitch"
+                Accessible.name: (row.record && row.record.enabled)
+                    ? qsTr("Disable tracker %1").arg(row.trackerLabel)
+                    : qsTr("Enable tracker %1").arg(row.trackerLabel)
                 anchors.centerIn: parent
                 visible: row.enableable
                 enabled: !row.busy
@@ -211,6 +224,7 @@ Rectangle {
         Button {
             id: copyButton
             objectName: "trackerRowCopy"
+            Accessible.name: qsTr("Copy tracker URL")
             visible: row.copyable
             enabled: !row.busy
             implicitHeight: 26
@@ -240,6 +254,8 @@ Rectangle {
         Button {
             id: removeButton
             objectName: "trackerRowRemove"
+            Accessible.name: qsTr("Remove tracker %1").arg(row.trackerLabel)
+            Accessible.description: qsTr("Remove this tracker from the managed list")
             enabled: !row.busy
             implicitHeight: 26
             text: qsTr("Remove")
@@ -258,6 +274,10 @@ Rectangle {
                 verticalAlignment: Text.AlignVCenter
                 leftPadding: Theme.spaceSm
                 rightPadding: Theme.spaceSm
+            }
+            HoverToolTip {
+                objectName: "trackerRowRemoveTooltip"
+                text: qsTr("Remove this tracker from the managed list")
             }
         }
     }

@@ -677,11 +677,14 @@ Popup {
                 Button {
                     objectName: "albumSourcesRefresh"
                     text: qsTr("Refresh")
+                    Accessible.name: qsTr("Refresh album sources")
                     enabled: !root.loading && root.dialogState !== "idle"
                     onClicked: root.refresh()
+                    HoverToolTip { text: qsTr("Resolve album sources again") }
                 }
                 ToolButton {
                     id: dismissButton
+                    objectName: "albumSourcesDismiss"
                     text: "×"
                     onClicked: root.close()
                     contentItem: Label {
@@ -690,6 +693,11 @@ Popup {
                         font.pixelSize: Theme.fontMd
                     }
                     Accessible.name: qsTr("Close album sources")
+                    HoverToolTip {
+                        text: root.loading
+                            ? qsTr("Close the dialog; an active resolve is canceled")
+                            : qsTr("Close the dialog")
+                    }
                 }
             }
 
@@ -706,6 +714,8 @@ Popup {
                     focusPolicy: Qt.StrongFocus
                     enabled: !root.loading && !root.daemonOffline && root.daemonOnline
                     text: qsTr("Search external sources (public/Debrid)")
+                    Accessible.name: text
+                    Accessible.description: qsTr("Also query public and Debrid release sources")
                     checked: root.includeExternal
                     onToggled: {
                         if (root.loading || root.daemonOffline || !root.daemonOnline) {
@@ -722,7 +732,7 @@ Popup {
                         leftPadding: 4
                     }
                     HoverToolTip {
-                        text: qsTr("peerpolisd is offline — external sources are unavailable.")
+                        text: qsTr("peerpolisd is offline; external sources are unavailable")
                         tooltipEnabled: !externalCheck.enabled && (root.daemonOffline || !root.daemonOnline)
                     }
                 }
@@ -1070,6 +1080,7 @@ Popup {
                                                      .arg(String(modelData.release_title || ""))
                                                      .arg(root.sourceRangeLabel(modelData))
                                                      .arg(root.sourceTierLabel(modelData.tier))
+                                Accessible.selected: root.selectedSourceId === String(modelData.source_id || "")
 
                                 MouseArea {
                                     anchors.fill: parent
@@ -1167,6 +1178,7 @@ Popup {
                                             id: downloadBtn
                                             objectName: "albumSourceDownload_" + String(modelData.source_id || index)
                                             focusPolicy: Qt.StrongFocus
+                                            Accessible.name: qsTr("Download from this release")
                                             text: modelData.coverage && modelData.coverage.percent < 100
                                                 ? qsTr("Download %1 Matched Tracks").arg(modelData.coverage.matched_tracks)
                                                 : qsTr("Download from This Source")
@@ -1178,15 +1190,18 @@ Popup {
                                                 root.selectSource(String(modelData.source_id || ""))
                                                 root.downloadSelected()
                                             }
+                                            HoverToolTip { text: qsTr("Download the matched tracks from this release") }
                                         }
                                         Button {
                                             objectName: "albumSourceCache_" + String(modelData.source_id || index)
                                             focusPolicy: Qt.StrongFocus
+                                            Accessible.name: qsTr("Cache on Debrid and download")
                                             visible: modelData.requires_debrid_cache === true
                                                 || (modelData.debrid_status === "not_cached" && modelData.debrid_cloud_status !== "ready")
                                             text: qsTr("Cache on Debrid & Download")
                                             enabled: modelData.info_hash && String(modelData.info_hash).length === 40 && !root.cacheBusy
                                             onClicked: root.cacheOnDebrid(modelData)
+                                            HoverToolTip { text: qsTr("Ask Debrid to cache this release, then download") }
                                         }
                                         Item { Layout.fillWidth: true }
                                     }
@@ -1211,10 +1226,12 @@ Popup {
                         focusPolicy: Qt.StrongFocus
                         Layout.alignment: Qt.AlignLeft
                         text: qsTr("Retry")
+                        Accessible.name: qsTr("Retry resolving sources")
                         visible: root.retryVisible
                         enabled: root.retryAllowed && !root.loading
                         onClicked: root.retry()
                         Component.onCompleted: root.retryButtonItem = retryBtn
+                        HoverToolTip { text: qsTr("Try resolving album sources again") }
                     }
 
                     Item { Layout.fillHeight: true }
@@ -1230,6 +1247,8 @@ Popup {
                 CheckBox {
                     id: fillCheck
                     objectName: "albumSourcesFillUnmatched"
+                    Accessible.name: text
+                    Accessible.description: qsTr("Also fill missing tracks from other releases")
                     visible: {
                         var source = root.selectedSource()
                         return !!source && Number(source.unmatched_count || 0) > 0
@@ -1264,9 +1283,14 @@ Popup {
                         focusPolicy: Qt.StrongFocus
                         visible: root.openDownloadsVisible
                         text: qsTr("Downloads")
+                        Accessible.name: qsTr("Open downloads")
                         onClicked: {
                             root.openDownloadsRequested()
                             root.close()
+                        }
+                        HoverToolTip {
+                            text: qsTr("Open the Downloads view")
+                            shortcut: Shortcuts.label("openDownloads")
                         }
                     }
                     Item { Layout.fillWidth: true }
@@ -1275,15 +1299,23 @@ Popup {
                         objectName: "albumSourcesClose"
                         focusPolicy: Qt.StrongFocus
                         text: root.loading ? qsTr("Cancel") : qsTr("Close")
+                        Accessible.name: root.loading ? qsTr("Cancel and close album sources") : qsTr("Close album sources")
                         onClicked: root.close()
                         Component.onCompleted: root.closeButtonItem = closeBtn
+                        HoverToolTip {
+                            text: root.loading
+                                ? qsTr("Close the dialog; an active resolve is canceled")
+                                : qsTr("Close the dialog")
+                        }
                     }
                     Button {
                         objectName: "albumSourcesDownloadSelected"
                         focusPolicy: Qt.StrongFocus
                         text: qsTr("Download Selected Source")
+                        Accessible.name: qsTr("Download selected source")
                         enabled: root.canDownload(root.selectedSource())
                         onClicked: root.downloadSelected()
+                        HoverToolTip { text: qsTr("Download the selected release") }
                     }
                 }
             }

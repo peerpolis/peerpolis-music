@@ -11,16 +11,19 @@ import QtQuick
 QtObject {
     id: settingsHelp
 
+    readonly property var missing: ({
+        text: qsTr("Help text is missing for this setting."),
+        note: ""
+    })
+
     readonly property var catalog: ({
         "daemon.grpc_addr": {
-            text: qsTr("Unix socket or TCP address used to reach peerpolisd.")
+            text: qsTr("Unix socket or TCP address used to reach peerpolisd."),
+            note: qsTr("Reconnect applies the new address.")
         },
         "daemon.stream_base_url_override": {
             text: qsTr("HTTP base URL used for stream playback."),
             note: qsTr("Leave empty to use the address peerpolisd reports.")
-        },
-        "daemon.identity": {
-            text: qsTr("Device identity reported by the daemon.")
         },
         "action.reconnect": {
             text: qsTr("Reconnect to peerpolisd with the values above.")
@@ -57,7 +60,8 @@ QtObject {
             text: qsTr("Try local and group sources before external addons.")
         },
         "playback.quality_profile": {
-            text: qsTr("Preferred audio quality when several sources exist.")
+            text: qsTr("Preferred audio quality when several sources exist."),
+            note: qsTr("Higher quality uses more bandwidth.")
         },
         "playback.external_fallback_mode": {
             text: qsTr("Automatic resolves external sources silently; Ask opens Sources first.")
@@ -66,14 +70,14 @@ QtObject {
             text: qsTr("Audio device used for playback.")
         },
         "playback.prefetch_enabled": {
-            text: qsTr("Resolve and warm the next track before it starts.")
+            text: qsTr("Warm the next track so playback starts faster.")
         },
         "playback.prefetch_tier4": {
             text: qsTr("Let prefetch use external public sources.")
         },
         "playback.warm_on_album_view": {
-            text: qsTr("Resolve the first few album tracks when an album view opens, so Play skips the provider search."),
-            note: qsTr("Resolve-only: no files are saved for offline use, nothing is pinned, and warming uses only peerpolisd's existing stream cache when you press Play. External sources follow the prefetch policy."),
+            text: qsTr("Resolve album tracks early so Play starts faster."),
+            note: qsTr("Resolve-only: nothing is saved for offline use."),
             noteLevel: "warning"
         },
         "debrid.cloud_mode": {
@@ -97,11 +101,11 @@ QtObject {
             noteLevel: "warning"
         },
         "playback.prefer_debrid_over_swarm": {
-            text: qsTr("Use a Debrid link when the provider has it cached.")
+            text: qsTr("Use a Debrid link when the provider already has the release cached.")
         },
         "playback.album_auto_cache": {
-            text: qsTr("Cache the rest of the album at low priority when a track plays."),
-            note: qsTr("Album caching fills peerpolisd's stream cache and can be evicted. It is not an offline download."),
+            text: qsTr("Cache the rest of the album for faster playback."),
+            note: qsTr("Stream cache only — not an offline download; it can be evicted."),
             noteLevel: "warning"
         },
         "network.wifi_only_album_cache": {
@@ -137,7 +141,7 @@ QtObject {
             text: qsTr("Install and order search addons and Debrid providers.")
         },
         "trackers.use_managed_trackers": {
-            text: qsTr("Append enabled open trackers to external public stream requests after the source's own trackers."),
+            text: qsTr("Add enabled open trackers to external public stream requests."),
             note: qsTr("Only public trackers are applied; injection is gated until peerpolisd can guarantee group isolation."),
             noteLevel: "warning"
         },
@@ -150,7 +154,7 @@ QtObject {
             text: qsTr("Trackers must use http, https, or udp. Credential-bearing URLs are kept private automatically.")
         },
         "action.find_trackers": {
-            text: qsTr("Summarize trackers learned on this device from magnets, .torrent files, and peerpolisd inspection. No network requests are made.")
+            text: qsTr("Summarize trackers learned on this device. Makes no network requests.")
         },
         "action.enable_all_trackers": {
             text: qsTr("Enable learned open trackers up to the 32-tracker limit.")
@@ -159,7 +163,7 @@ QtObject {
             text: qsTr("Paste tracker URLs or a magnet link. Nothing is downloaded; private trackers are skipped.")
         },
         "trackers.private": {
-            text: qsTr("Private trackers are stored only as a hash and a redacted host, bound to the torrent they came from. They are never enabled, injected elsewhere, or copied.")
+            text: qsTr("Private trackers are stored only as a hash and a redacted host. They are never enabled, injected, or copied.")
         },
         "trackers.local": {
             text: qsTr("Local-network tracker addresses are stored disabled and cannot be enabled in the managed list.")
@@ -201,22 +205,16 @@ QtObject {
             note: qsTr("Changing this needs a peerpolisd restart. Cached files are not moved."),
             noteLevel: "warning"
         },
-        "storage.data_dir": {
-            text: qsTr("Daemon data folder."),
-            note: qsTr("Read-only here; managed by peerpolisd.")
-        },
-        "storage.manifests": {
-            text: qsTr("Daemon manifest folder."),
-            note: qsTr("Read-only here; managed by peerpolisd.")
-        },
         "action.storage_refresh": {
-            text: qsTr("Re-read the daemon's storage configuration.")
+            text: qsTr("Re-read the daemon's storage configuration."),
+            note: qsTr("Re-reads the daemon's current paths.")
         },
         "acoustid.api_key": {
             text: qsTr("Key used to look up audio fingerprints on AcoustID.")
         },
         "acoustid.fpcalc_path": {
-            text: qsTr("Path to the fpcalc binary. Empty uses PATH.")
+            text: qsTr("Path to the fpcalc binary."),
+            note: qsTr("Empty uses the system PATH.")
         },
         "action.save_acoustid": {
             text: qsTr("Save these AcoustID settings.")
@@ -254,16 +252,16 @@ QtObject {
             text: qsTr("Save these scrobbling credentials.")
         },
         "metadata.musicbrainz_enabled": {
-            text: qsTr("Canonical artists, releases and tracklists.")
+            text: qsTr("Use MusicBrainz as the canonical artist and release catalog.")
         },
         "metadata.coverartarchive_enabled": {
-            text: qsTr("High-resolution cover art.")
+            text: qsTr("Fetch high-resolution cover art from Cover Art Archive.")
         },
         "metadata.listenbrainz_enabled": {
-            text: qsTr("Popular tracks, similar artists and discovery.")
+            text: qsTr("Use ListenBrainz for popular tracks and similar artists.")
         },
         "metadata.lrclib_enabled": {
-            text: qsTr("Time-synced and plain lyrics.")
+            text: qsTr("Fetch time-synced and plain lyrics from LRCLIB.")
         },
         "metadata.theaudiodb_enabled": {
             text: qsTr("Artist banners and biographies from TheAudioDB.")
@@ -316,14 +314,15 @@ QtObject {
             note: qsTr("Changing this does not move or delete existing downloads; new downloads use the new folder."),
             noteLevel: "warning"
         },
-        "action.offline_validate": {
-            text: qsTr("Check the folder exists, is writable and is allowed.")
+        "offline.path_actions": {
+            text: qsTr("Validate checks the folder before saving; Apply uses it for new downloads; Reset restores the default."),
+            note: qsTr("Existing downloads are never moved or deleted."),
+            noteLevel: "info"
         },
-        "action.offline_apply": {
-            text: qsTr("Use this folder for new downloads.")
-        },
-        "action.offline_reset": {
-            text: qsTr("Go back to the default downloads folder.")
+        "storage.path_actions": {
+            text: qsTr("Validate checks the daemon path; Apply saves it and Reset restores the default."),
+            note: qsTr("Path changes take effect after peerpolisd restarts."),
+            noteLevel: "warning"
         }
     })
 
@@ -344,6 +343,16 @@ QtObject {
             if (catalog.hasOwnProperty(k)) out.push(k)
         }
         out.sort()
+        return out
+    }
+
+    function describe(key) {
+        var e = entry(key)
+        if (!e) return String(missing.text)
+        var out = String(e.text || "")
+        if (e.noteLevel === "warning" && e.note) {
+            out += " " + String(e.note)
+        }
         return out
     }
 }

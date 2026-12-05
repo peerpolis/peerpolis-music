@@ -263,6 +263,7 @@ Rectangle {
         // Touch-friendly Play / Pause (>= 44px)
         Button {
             id: miniPlayBtn
+            objectName: "miniPlayerPlayButton"
             readonly property string accessibleName: (playerBar.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
             Accessible.name: accessibleName
             enabled: playerBar.hasTrack && playerBar.canControlTransport
@@ -298,11 +299,17 @@ Rectangle {
                     font.bold: true
                 }
             }
+
+            HoverToolTip {
+                text: miniPlayBtn.accessibleName
+                shortcut: Shortcuts.label("playPause")
+            }
         }
 
         // Touch-friendly Next (>= 44px)
         ToolButton {
             id: miniNextBtn
+            objectName: "miniPlayerNextButton"
             readonly property string accessibleName: qsTr("Next track")
             Accessible.name: accessibleName
             enabled: playerBar.isPartyMode ? playerBar.isPartyHost : (playerBar.hasCtrl && audioController.canGoNext)
@@ -324,6 +331,11 @@ Rectangle {
                 font.bold: true
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
+            }
+
+            HoverToolTip {
+                text: miniNextBtn.accessibleName
+                shortcut: Shortcuts.label("nextTrack")
             }
         }
     }
@@ -440,6 +452,7 @@ Rectangle {
 
             ToolButton {
                 id: likeBtn
+                objectName: "playerLikeButton"
                 readonly property string accessibleName: playerBar.currentTrackLiked ? qsTr("Unlike current track") : qsTr("Like current track")
                 Accessible.name: accessibleName
                 visible: playerBar.hasTrack
@@ -457,6 +470,10 @@ Rectangle {
                     font.pixelSize: Theme.fontMd
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                }
+
+                HoverToolTip {
+                    text: likeBtn.accessibleName
                 }
             }
         }
@@ -738,8 +755,12 @@ Rectangle {
             // Live Listening Party Pill
             Button {
                 id: partyPillBtn
+                objectName: "playerPartyPill"
                 visible: playerBar.isPartyMode
                 implicitHeight: 22
+                Accessible.name: playerBar.isPartyHost
+                    ? qsTr("Listening Party — party host controls playback")
+                    : qsTr("Listening Party — live synchronized playback")
                 onClicked: playerBar.openPartyView()
                 background: Rectangle {
                     radius: Theme.radiusPill
@@ -760,7 +781,7 @@ Rectangle {
                     text: {
                         var g = playerBar.partyGroupName.length > 0 ? playerBar.partyGroupName : qsTr("Listening Party")
                         var d = playerBar.hasCtrl ? Math.round(audioController.partyDriftMs) : 0
-                        return qsTr("%1 • Drift: %2 ms — click to open room").arg(g).arg(d)
+                        return qsTr("%1 • Drift: %2 ms — open the room").arg(g).arg(d)
                     }
                 }
             }
@@ -831,6 +852,7 @@ Rectangle {
             // Active Source / Codec Pill (opens Sources & Swarm Telemetry drawer)
             Button {
                 id: sourceCodecPill
+                objectName: "playerSourceChip"
                 readonly property string pillLabel: {
                     if (!playerBar.hasCtrl || audioController.currentStreamUrl.toString().length === 0) return ""
                     var parts = []
@@ -845,6 +867,7 @@ Rectangle {
                 }
                 visible: pillLabel.length > 0
                 implicitHeight: 22
+                Accessible.name: qsTr("Inspect the active stream source")
                 onClicked: playerBar.toggleDrawerTab("Sources")
                 background: Rectangle {
                     radius: Theme.radiusPill
@@ -862,7 +885,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
-                HoverToolTip { text: qsTr("Active Stream Source — click to inspect or switch") }
+                HoverToolTip { text: qsTr("Active stream source — inspect or switch") }
             }
 
             VisibilityBadge {
@@ -1059,9 +1082,14 @@ Rectangle {
 
             Slider {
                 id: volumeSlider
+                objectName: "volumeSlider"
                 Layout.preferredWidth: 88
                 from: 0.0
                 to: 1.0
+                Accessible.name: qsTr("Volume")
+                Accessible.description: qsTr("Current volume: %1%").arg(playerBar.hasCtrl
+                    ? Math.round(audioController.volume * 100)
+                    : Math.round(volumeSlider.value * 100))
                 onMoved: {
                     if (playerBar.hasCtrl) {
                         audioController.setMuted(false)

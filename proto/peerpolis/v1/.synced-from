@@ -1,5 +1,5 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_repo=../peerpolis
 core_commit=5e97c0957830e760855f34415c8e64e409e39f8c
 core_commit_subject=docs(agents): require per-milestone version records and TODO reconciliation
 api_proto_sha256=d0bb3c194302cd536f91d7edff3e4865c8e3976f9bf73aed195a7b21cc75d063

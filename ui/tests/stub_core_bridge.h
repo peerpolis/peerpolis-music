@@ -135,6 +135,7 @@ public:
     Q_INVOKABLE void fetchDaemonStatus() { emit daemonStatusChanged(); }
     Q_INVOKABLE void reconnectDaemon(const QString& = QString(), const QString& = QString()) {}
     Q_INVOKABLE void setDebugMode(bool) {}
+    Q_INVOKABLE void fetchDebugStatus() {}
     Q_INVOKABLE void appendClientLog(const QString&, const QString&, const QString&, const QString&) {}
     Q_INVOKABLE bool openLocalPath(const QString&) const { return true; }
     Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const { return QUrl::fromLocalFile(localPath); }

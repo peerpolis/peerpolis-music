@@ -50,6 +50,11 @@ Rectangle {
         maximumLineCount: 1
     }
 
+    HoverToolTip {
+        text: qsTr("Album sources are checked, not downloaded")
+    }
+
     Accessible.role: Accessible.StaticText
     Accessible.name: pill.label
+    Accessible.description: qsTr("Resolve-only: no files are saved for offline use.")
 }

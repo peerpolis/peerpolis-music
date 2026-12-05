@@ -361,8 +361,10 @@ ScrollView {
 
             TextField {
                 id: newPlNameField
+                objectName: "libraryCreatePlaylistNameField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Playlist name")
+                Accessible.name: qsTr("Playlist name")
                 color: Theme.textPrimary
                 placeholderTextColor: Theme.textMuted
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -370,8 +372,10 @@ ScrollView {
 
             TextField {
                 id: newPlDescField
+                objectName: "libraryCreatePlaylistDescriptionField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Optional description")
+                Accessible.name: qsTr("Playlist description")
                 color: Theme.textPrimary
                 placeholderTextColor: Theme.textMuted
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -411,17 +415,21 @@ ScrollView {
 
             TextField {
                 id: renamePlNameField
+                objectName: "libraryRenamePlaylistNameField"
                 Layout.fillWidth: true
                 text: libraryView.selectedPlaylistName
+                Accessible.name: qsTr("Playlist name")
                 color: Theme.textPrimary
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
             }
 
             TextField {
                 id: renamePlDescField
+                objectName: "libraryRenamePlaylistDescriptionField"
                 Layout.fillWidth: true
                 text: libraryView.selectedPlaylistDesc
                 placeholderText: qsTr("Description")
+                Accessible.name: qsTr("Playlist description")
                 color: Theme.textPrimary
                 placeholderTextColor: Theme.textMuted
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -459,9 +467,11 @@ ScrollView {
         contentItem: ScrollView {
             clip: true
             TextArea {
+                objectName: "libraryExportPreviewArea"
                 readOnly: true
                 selectByMouse: true
                 text: libraryView.exportPreviewContent
+                Accessible.name: qsTr("Exported playlist preview")
                 color: Theme.textPrimary
                 font.family: "monospace"
                 font.pixelSize: Theme.fontXs
@@ -493,7 +503,10 @@ ScrollView {
                 spacing: Theme.spaceSm
 
                 Button {
+                    objectName: "libraryShareTargetGroupButton"
                     text: qsTr("PeerPolis Group")
+                    Accessible.checkable: true
+                    Accessible.checked: libraryView.shareTargetType === "group"
                     onClicked: {
                         libraryView.shareTargetType = "group"
                         libraryView.shareTargetId = libraryView.shareTargetGroups.length > 0 ? libraryView.shareTargetGroups[0].group_id : ""
@@ -514,7 +527,10 @@ ScrollView {
                 }
 
                 Button {
+                    objectName: "libraryShareTargetChannelButton"
                     text: qsTr("Push Channel")
+                    Accessible.checkable: true
+                    Accessible.checked: libraryView.shareTargetType === "channel"
                     onClicked: {
                         libraryView.shareTargetType = "channel"
                         libraryView.shareTargetId = libraryView.shareTargetChannels.length > 0 ? libraryView.shareTargetChannels[0].channel_id : ""
@@ -536,9 +552,11 @@ ScrollView {
             }
 
             ComboBox {
+                objectName: "libraryShareDestinationCombo"
                 Layout.fillWidth: true
                 model: libraryView.shareTargetType === "channel" ? libraryView.shareTargetChannels : libraryView.shareTargetGroups
                 textRole: "name"
+                Accessible.name: qsTr("Share destination")
                 onActivated: function(idx) {
                     var list = libraryView.shareTargetType === "channel" ? libraryView.shareTargetChannels : libraryView.shareTargetGroups
                     if (idx >= 0 && idx < list.length) {
@@ -564,10 +582,13 @@ ScrollView {
 
                 ComboBox {
                     id: visibilityCombo
+                    objectName: "libraryShareVisibilityCombo"
                     Layout.fillWidth: true
                     model: libraryView.shareTargetAllowedVisibilities
                     enabled: !libraryView.shareTargetLockedIsolated && libraryView.shareTargetAllowedVisibilities.length > 1
                     currentIndex: Math.max(0, libraryView.shareTargetAllowedVisibilities.indexOf(libraryView.shareVisibility))
+                    Accessible.name: qsTr("Swarm visibility")
+                    Accessible.description: visibilityCombo.enabled ? "" : libraryView.shareTargetLockReason
                     onActivated: function(idx) {
                         if (idx >= 0 && idx < libraryView.shareTargetAllowedVisibilities.length) {
                             libraryView.shareVisibility = libraryView.shareTargetAllowedVisibilities[idx]
@@ -590,11 +611,13 @@ ScrollView {
             }
 
             TextField {
+                objectName: "libraryShareReleaseNotesField"
                 visible: libraryView.shareTargetType === "channel"
                 Layout.fillWidth: true
                 text: libraryView.shareReleaseNotes
                 onTextEdited: libraryView.shareReleaseNotes = text
                 placeholderText: qsTr("Optional release notes")
+                Accessible.name: qsTr("Release notes")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -602,6 +625,7 @@ ScrollView {
 
             CheckBox {
                 id: sharePlProactiveChk
+                objectName: "libraryShareProactiveSeedCheck"
                 checked: libraryView.shareProactiveSeed
                 onToggled: libraryView.shareProactiveSeed = checked
                 text: qsTr("Request proactive pool seeding")
@@ -680,7 +704,12 @@ ScrollView {
                 // Offline-Only Filter Toggle
                 Button {
                     id: offlineOnlyBtn
+                    objectName: "libraryOfflineOnlyButton"
                     text: libraryView.offlineOnlyFilter ? qsTr("Offline Only ✓") : qsTr("Offline Only")
+                    Accessible.name: qsTr("Show only tracks available offline")
+                    Accessible.checkable: true
+                    Accessible.checked: libraryView.offlineOnlyFilter
+                    HoverToolTip { text: qsTr("Hide tracks that are not saved offline") }
                     onClicked: libraryView.offlineOnlyFilter = !libraryView.offlineOnlyFilter
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -812,7 +841,10 @@ ScrollView {
                         wrapMode: Text.Wrap
                     }
                     ToolButton {
+                        objectName: "libraryStatusDismissButton"
                         text: "×"
+                        Accessible.name: qsTr("Dismiss this message")
+                        HoverToolTip { text: qsTr("Dismiss this message") }
                         onClicked: libraryView.statusMessage = ""
                         contentItem: Label { text: parent.text; color: Theme.textSecondary }
                         background: Rectangle { color: "transparent" }
@@ -833,11 +865,14 @@ ScrollView {
 
                     delegate: Button {
                         id: libTabBtn
+                        objectName: "libraryTab_" + (modelData && modelData.key ? modelData.key : "")
                         required property var modelData
                         readonly property bool selected: libraryView.activeTab === modelData.key
 
                         text: modelData.label
                         implicitHeight: 32
+                        Accessible.checkable: true
+                        Accessible.checked: libTabBtn.selected
                         onClicked: libraryView.activeTab = modelData.key
 
                         background: Rectangle {
@@ -876,9 +911,11 @@ ScrollView {
 
                 TextField {
                     id: likedFilterField
+                    objectName: "libraryLikedFilterField"
                     Layout.fillWidth: true
                     Layout.maximumWidth: 340
                     placeholderText: qsTr("Filter liked songs...")
+                    Accessible.name: qsTr("Filter liked songs")
                     placeholderTextColor: Theme.textMuted
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontSm
@@ -919,11 +956,23 @@ ScrollView {
 
                 Button {
                     id: offlineLikedBtn
+                    objectName: "libraryLikedOfflineButton"
                     readonly property bool pinned: libraryView.scopeTracksComplete("liked", "liked", likedSongsModel)
                     readonly property var progress: libraryView.scopeProgress("liked", "liked")
                     enabled: likedSongsModel.count > 0 && !libraryView.scopeActive("liked", "liked")
                     text: progress && progress.progress_text ? progress.progress_text
                         : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Download for Offline"))
+                    Accessible.name: pinned
+                        ? qsTr("Remove the offline copy of these liked songs")
+                        : qsTr("Download these liked songs for offline use")
+                    Accessible.description: pinned
+                        ? qsTr("Deletes the PeerPolis-managed offline files for liked songs")
+                        : ""
+                    HoverToolTip {
+                        text: offlineLikedBtn.pinned
+                            ? qsTr("Remove the offline copy of these liked songs")
+                            : qsTr("Download these liked songs for offline use")
+                    }
                     onClicked: {
                         if (pinned) {
                             libraryView.unpinOfflineRequested("liked", "liked", "")
@@ -979,6 +1028,7 @@ ScrollView {
                 Repeater {
                     model: likedSongsModel
                     delegate: TrackRow {
+                        objectName: "libraryLikedTrackRow"
                         required property int index
                         required property var item
                         required title
@@ -1046,11 +1096,14 @@ ScrollView {
                     model: playlistsModel
                     delegate: Button {
                         id: plPill
+                        objectName: "libraryPlaylistPillButton"
                         required property var item
                         required property string title
                         readonly property bool selected: item && item.id === libraryView.selectedPlaylistId
 
                         text: title + " (" + (item && item.track_count ? item.track_count : 0) + ")"
+                        Accessible.checkable: true
+                        Accessible.checked: plPill.selected
                         onClicked: if (item && item.id) libraryView.loadPlaylistTracks(item.id)
                         background: Rectangle {
                             radius: Theme.radiusSm
@@ -1112,12 +1165,24 @@ ScrollView {
 
                     Button {
                         id: offlinePlaylistBtn
+                        objectName: "libraryPlaylistOfflineButton"
                         readonly property bool pinned: libraryView.scopeTracksComplete("playlist", libraryView.selectedPlaylistId, playlistTracksModel)
                         readonly property var progress: libraryView.scopeProgress("playlist", libraryView.selectedPlaylistId)
                         enabled: playlistTracksModel.count > 0 && libraryView.selectedPlaylistId.length > 0
                             && !libraryView.scopeActive("playlist", libraryView.selectedPlaylistId)
                         text: progress && progress.progress_text ? progress.progress_text
                             : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Offline"))
+                        Accessible.name: pinned
+                            ? qsTr("Remove this playlist's offline copy")
+                            : qsTr("Download this playlist for offline use")
+                        Accessible.description: pinned
+                            ? qsTr("Deletes the PeerPolis-managed offline files for this playlist")
+                            : ""
+                        HoverToolTip {
+                            text: offlinePlaylistBtn.pinned
+                                ? qsTr("Remove this playlist's offline copy")
+                                : qsTr("Download this playlist for offline use")
+                        }
                         onClicked: {
                             if (pinned) {
                                 libraryView.unpinOfflineRequested("playlist", libraryView.selectedPlaylistId, "")
@@ -1160,21 +1225,31 @@ ScrollView {
                     }
 
                     Button {
+                        objectName: "libraryPlaylistExportM3uButton"
                         text: qsTr("M3U")
+                        Accessible.name: qsTr("Export the playlist as M3U")
+                        HoverToolTip { text: qsTr("Export the playlist as an M3U file") }
                         onClicked: if (libraryView.hasBridge) libraryView.reqExportId = coreBridge.callAsyncParams("library.playlists.export", { playlist_id: libraryView.selectedPlaylistId, format: "m3u" })
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                     }
 
                     Button {
+                        objectName: "libraryPlaylistExportJsonButton"
                         text: qsTr("JSON")
+                        Accessible.name: qsTr("Export the playlist as JSON")
+                        HoverToolTip { text: qsTr("Export the playlist as a JSON file") }
                         onClicked: if (libraryView.hasBridge) libraryView.reqExportId = coreBridge.callAsyncParams("library.playlists.export", { playlist_id: libraryView.selectedPlaylistId, format: "json" })
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                     }
 
                     Button {
+                        objectName: "libraryPlaylistDeleteButton"
                         text: qsTr("Delete")
+                        Accessible.name: qsTr("Delete this playlist")
+                        Accessible.description: qsTr("Deletes the playlist permanently; files on disk are not touched")
+                        HoverToolTip { text: qsTr("Delete this playlist permanently") }
                         onClicked: {
                             if (libraryView.hasBridge && libraryView.selectedPlaylistId.length > 0) {
                                 coreBridge.callAsyncParams("library.playlists.delete", { playlist_id: libraryView.selectedPlaylistId })
@@ -1240,6 +1315,7 @@ ScrollView {
 
                         TrackRow {
                             id: plTrackRowItem
+                            objectName: "libraryPlaylistTrackRow"
                             Layout.fillWidth: true
                             rowIndex: plTrackRow.index
                             trackNumber: plTrackRow.index + 1
@@ -1275,11 +1351,13 @@ ScrollView {
                         }
 
                         ToolButton {
+                            objectName: "libraryPlaylistMoveUpButton"
                             implicitWidth: 26
                             implicitHeight: 26
                             text: "↑"
                             Accessible.name: qsTr("Move track up")
                             enabled: plTrackRow.index > 0
+                            HoverToolTip { text: qsTr("Move this track up") }
                             onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
                                 playlist_id: libraryView.selectedPlaylistId,
                                 from_index: plTrackRow.index,
@@ -1290,11 +1368,13 @@ ScrollView {
                         }
 
                         ToolButton {
+                            objectName: "libraryPlaylistMoveDownButton"
                             implicitWidth: 26
                             implicitHeight: 26
                             text: "↓"
                             Accessible.name: qsTr("Move track down")
                             enabled: plTrackRow.index + 1 < playlistTracksModel.count
+                            HoverToolTip { text: qsTr("Move this track down") }
                             onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
                                 playlist_id: libraryView.selectedPlaylistId,
                                 from_index: plTrackRow.index,
@@ -1305,10 +1385,12 @@ ScrollView {
                         }
 
                         ToolButton {
+                            objectName: "libraryPlaylistRemoveTrackButton"
                             implicitWidth: 26
                             implicitHeight: 26
                             text: "×"
                             Accessible.name: qsTr("Remove track from playlist")
+                            HoverToolTip { text: qsTr("Remove this track from the playlist") }
                             onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.removeTrack", {
                                 playlist_id: libraryView.selectedPlaylistId,
                                 entry_id: plTrackRow.item && plTrackRow.item.entry_id ? plTrackRow.item.entry_id : 0,
@@ -1338,12 +1420,14 @@ ScrollView {
             spacing: Theme.spaceMd
 
             Flow {
+                objectName: "librarySavedAlbumsGrid"
                 Layout.fillWidth: true
                 spacing: Theme.spaceMd
 
                 Repeater {
                     model: savedAlbumsModel
                     delegate: MediaCard {
+                        objectName: "librarySavedAlbumCard"
                         required property string itemId
                         required title
                         required property string artistName
@@ -1380,12 +1464,14 @@ ScrollView {
             spacing: Theme.spaceMd
 
             Flow {
+                objectName: "libraryFollowedArtistsGrid"
                 Layout.fillWidth: true
                 spacing: Theme.spaceMd
 
                 Repeater {
                     model: followedArtistsModel
                     delegate: MediaCard {
+                        objectName: "libraryFollowedArtistCard"
                         required property string itemId
                         required title
                         required property url coverUrl
