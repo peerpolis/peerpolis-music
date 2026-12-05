@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=../peerpolis
-core_commit=f8dfe3047ea533f0ce9d643c4c460490dc594526
-core_commit_subject=feat(19): add unified content library and in-place pool seeding
-api_proto_sha256=52d65431654072605d4248e05007f8c9c7444cc6f2f9f3bbaf2c7b7945e48f6d
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=5ac9986b920117c92413155f64c32fc8ee007364
+core_commit_subject=fix(m18.1): return ALREADY_TERMINAL for non-cancelled terminal targets
+api_proto_sha256=1cd310880aae0697517b11a68fbbf5eb2329db1c55bfb04d3b898851dcbffc69
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=83
+rpc_count=85
