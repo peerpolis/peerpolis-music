@@ -968,6 +968,18 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 		}
 		_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarming, 0, 0, "")
 		m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", 0, 0)
+		// Milestone 27: album auto-cache pins content in the daemon's unified
+		// library when available; the HTTP warm path is only a fallback for an
+		// older/unsupported daemon.
+		if target.Pin != nil {
+			if item, pinErr := target.Pin(jobCtx, spec, OfflineScopeAlbum, job.AlbumKey); pinErr == nil && item != nil && item.State != "missing" {
+				size := item.SizeBytes
+				_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateWarmed, size, size, "")
+				m.emitUpdate(job.AlbumKey, AlbumCacheStateRunning, "", size, size)
+				consecutive = 0
+				continue
+			}
+		}
 		src, oerr := target.Open(jobCtx, spec)
 		if oerr != nil {
 			_ = m.store.SetTrackState(jobCtx, job.AlbumKey, tr.TrackKey, AlbumTrackStateError, 0, 0, "open_failed")

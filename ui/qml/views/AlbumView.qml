@@ -42,9 +42,50 @@ ScrollView {
     property var albumCacheStatus: null
     property string cacheStatusRequestId: ""
     property int cacheEventsGeneration: 0
+    // UI Milestone 27: canonical library missing state (SPEC §8 "Moved/missing items").
+    // `libraryMissing`/`missingPinnedCount`/`missingPinnedKeys` may be supplied by the
+    // shell; tracklist rows may also carry library_state === "missing".
+    property bool libraryMissing: false
+    property int missingPinnedCount: 0
+    property var missingPinnedKeys: ({})
+    property bool libraryLocating: false
+    property string libraryScanRequestId: ""
+    property int tracklistGeneration: 0
     readonly property bool canUseHeaderActions: loaded
     readonly property bool canDownloadAlbum: loaded && albumMbid.length > 0 && tracklistModel.count > 0
     readonly property bool isLocalAlbum: albumMbid.length > 0 && albumMbid.indexOf("local:") === 0
+
+    function isTrackMissing(item) {
+        if (!item) return false
+        return String(item.library_state || "") === "missing" || item.missing === true
+    }
+
+    readonly property int libraryMissingTrackCount: {
+        var count = 0
+        for (var i = 0; i < tracklistModel.count; ++i) {
+            if (isTrackMissing(tracklistModel.get(i))) count += 1
+        }
+        return count
+    }
+
+    readonly property bool albumHasMissingPins: {
+        // tracklistGeneration keeps this binding live when items change with the same count.
+        if (tracklistGeneration < 0) return false
+        if (libraryMissing || missingPinnedCount > 0 || libraryMissingTrackCount > 0) return true
+        if (missingPinnedKeys) {
+            if (albumMbid.length > 0
+                    && (missingPinnedKeys[albumMbid] === true || missingPinnedKeys["album:" + albumMbid] === true)) {
+                return true
+            }
+            for (var i = 0; i < tracklistModel.count; ++i) {
+                var key = canonicalTrackKey(tracklistModel.get(i))
+                if (key.length > 0 && missingPinnedKeys[key] === true) return true
+            }
+        }
+        return false
+    }
+
+    readonly property int albumMissingPinCount: Math.max(libraryMissingTrackCount, missingPinnedCount)
 
     readonly property string albumWarmupState: albumWarmup && albumWarmup.state ? String(albumWarmup.state) : "idle"
     readonly property string albumCacheState: albumCacheStatus && albumCacheStatus.state ? String(albumCacheStatus.state) : ""
@@ -310,6 +351,20 @@ ScrollView {
         return list
     }
 
+    // UI Milestone 27: a recoverable library copy is never silently re-downloaded.
+    function locateInLibrary() {
+        if (albumMbid.length === 0 || libraryLocating) return
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        libraryLocating = true
+        libraryScanRequestId = coreBridge.callAsyncParams("library.scan", { dry_run: false })
+        if (libraryScanRequestId.length === 0) libraryLocating = false
+    }
+
+    function downloadAlbumAgain() {
+        if (!canDownloadAlbum || offlineActive || offlinePaused) return
+        albumView.pinOfflineRequested("album", albumMbid, tracksList())
+    }
+
     function toggleSaveAlbum() {
         if (!loaded || typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected || albumMbid.length === 0) return
         if (pendingSaveToggleRequestId.length > 0) return
@@ -397,6 +452,12 @@ ScrollView {
         albumCacheStatus = null
         cacheStatusRequestId = ""
         cacheEventsGeneration += 1
+        libraryMissing = false
+        missingPinnedCount = 0
+        missingPinnedKeys = ({})
+        libraryLocating = false
+        libraryScanRequestId = ""
+        tracklistGeneration += 1
         cacheStatusDebounce.stop()
         if (contentItem) {
             contentItem.contentY = 0
@@ -421,6 +482,7 @@ ScrollView {
         coverThumbPath = coverPath
         coverUrl = coverPath.length > 0 && coreBridge ? coreBridge.toFileUrl(coverPath) : ""
         tracklistModel.setItems(data && data.tracks ? data.tracks : [])
+        tracklistGeneration += 1
         loaded = true
         pendingRequestId = ""
         startWarmup(data && data.tracks ? data.tracks : [], albumTitle, artistName)
@@ -467,6 +529,25 @@ ScrollView {
     Connections {
         target: (typeof coreBridge !== "undefined" && coreBridge !== null) ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "library.scan" && requestId === albumView.libraryScanRequestId) {
+                albumView.libraryScanRequestId = ""
+                albumView.libraryLocating = false
+                if (ok && data) {
+                    var reattached = Number(data.reattached || 0)
+                    var stillMissing = Number(data.missing || 0)
+                    if (reattached > 0) {
+                        albumView.libraryMissing = false
+                        albumView.missingPinnedCount = 0
+                        albumView.missingPinnedKeys = ({})
+                        albumView.albumNoticeRequested(qsTr("Library scan reattached %1 item(s).").arg(reattached), "info")
+                    } else {
+                        albumView.albumNoticeRequested(qsTr("No files were reattached; %1 item(s) are still missing.").arg(stillMissing), "info")
+                    }
+                } else {
+                    albumView.albumNoticeRequested(error || qsTr("Library scan failed."), "error")
+                }
+                return
+            }
             if (method === "cache.album.status" && requestId === albumView.cacheStatusRequestId) {
                 albumView.applyAlbumCacheStatus(data)
                 return
@@ -938,6 +1019,111 @@ ScrollView {
             color: Theme.statusError
             font.pixelSize: Theme.fontSm
             wrapMode: Text.Wrap
+        }
+
+        // Missing-from-library banner (UI Milestone 27). The daemon reports the pinned
+        // items as missing; offer a library scan first and an explicit re-download only.
+        Rectangle {
+            objectName: "albumLibraryMissingBanner"
+            visible: albumView.albumHasMissingPins
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: albumMissingCol.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.tintColor(Theme.statusWarning, 0.16)
+            border.color: Theme.statusWarning
+            border.width: 1
+
+            ColumnLayout {
+                id: albumMissingCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceXs
+
+                Label {
+                    objectName: "albumLibraryMissingTitle"
+                    Layout.fillWidth: true
+                    text: qsTr("Missing from library")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                }
+
+                Label {
+                    objectName: "albumLibraryMissingDetail"
+                    Layout.fillWidth: true
+                    text: albumView.albumMissingPinCount > 0
+                        ? qsTr("peerpolisd reports %1 pinned item(s) for this album with no canonical file. Locate them inside the library before downloading anything again.")
+                            .arg(albumView.albumMissingPinCount)
+                        : qsTr("peerpolisd reports pinned items for this album with no canonical file. Locate them inside the library before downloading anything again.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        id: albumLocateBtn
+                        objectName: "albumLocateInLibraryButton"
+                        enabled: !albumView.libraryLocating
+                        text: albumView.libraryLocating ? qsTr("Locating…") : qsTr("Locate inside library")
+                        Accessible.name: qsTr("Locate this album inside the content library")
+                        Accessible.description: qsTr("Scan the peerpolisd content library and reattach files that were moved or renamed")
+                        HoverToolTip { text: qsTr("Scan the library and reattach moved files") }
+                        onClicked: albumView.locateInLibrary()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: albumLocateBtn.enabled ? Theme.tintColor(Theme.statusWarning, 0.24) : Theme.bgElevated
+                            border.color: albumLocateBtn.enabled ? Theme.statusWarning : Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: albumLocateBtn.text
+                            color: albumLocateBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.bold: true
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+
+                    Button {
+                        id: albumDownloadAgainBtn
+                        objectName: "albumDownloadAgainButton"
+                        enabled: albumView.canDownloadAlbum && !albumView.offlineActive && !albumView.offlinePaused
+                        text: qsTr("Download again")
+                        Accessible.name: qsTr("Download this album again")
+                        Accessible.description: qsTr("Explicitly re-download the album; missing files are never replaced silently")
+                        HoverToolTip { text: qsTr("Download the album again") }
+                        onClicked: albumView.downloadAlbumAgain()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: albumDownloadAgainBtn.enabled ? Theme.bgSurface : Theme.bgElevated
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: albumDownloadAgainBtn.text
+                            color: albumDownloadAgainBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Nothing is re-downloaded automatically while a recoverable library copy may exist.")
+                    color: Theme.textMuted
+                    font.pixelSize: 10
+                    wrapMode: Text.Wrap
+                }
+            }
         }
 
         // Numbered Tracklist

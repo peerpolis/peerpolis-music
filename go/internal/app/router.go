@@ -444,6 +444,7 @@ type Router struct {
 	albumSources       *resolvers.AlbumSourceResolver
 	sourceSessions     *sourceSessionStore
 	downloadsStore     *library.DownloadSessionStore
+	libraryMigration   *library.LibraryMigrationStore
 
 	albumSourcesInflightMu sync.Mutex
 	albumSourcesInflight   map[string]*albumSourcesInflight
@@ -749,7 +750,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		func(eventType string, payload any) {
 			_ = r.Emit(eventType, payload)
 		},
-	).WithTransferCloser(func(ctx context.Context, transferID string) error {
+	).WithLibraryPinner(newDaemonLibraryPinner(daemonClient)).WithTransferCloser(func(ctx context.Context, transferID string) error {
 		if r.isPlaybackTransfer(transferID) || daemonClient == nil || !daemonClient.IsConnected() {
 			return nil
 		}
@@ -867,6 +868,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		emit:            func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
 	})
 	albumWarmupMgr.Start(rootCtx)
+	libraryMigration := library.NewLibraryMigrationStore(db)
+	r.libraryMigration = libraryMigration
 	r.downloadsStore = library.NewDownloadSessionStore(db)
 	_, _ = r.downloadsStore.MarkActiveInterrupted(rootCtx)
 	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
@@ -1433,6 +1436,22 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleStorageSet(callCtx, r.daemonClient, reqJSON)
 		case "storage.reset":
 			return r.handleStorageReset(callCtx, r.daemonClient, reqJSON)
+		case "library.config":
+			return r.handleLibraryConfig(callCtx)
+		case "library.setConfig":
+			return r.handleLibrarySetConfig(callCtx, reqJSON)
+		case "library.scan":
+			return r.handleLibraryScan(callCtx, reqJSON)
+		case "library.pins":
+			return r.handleLibraryPins(callCtx, reqJSON)
+		case "library.resolve":
+			return r.handleLibraryResolve(callCtx, reqJSON)
+		case "library.importLegacy":
+			return r.handleLibraryImportLegacy(callCtx, reqJSON)
+		case "library.cleanupLegacy":
+			return r.handleLibraryCleanupLegacy(callCtx, reqJSON)
+		case "library.migrationStatus":
+			return r.handleLibraryMigrationStatus(callCtx)
 		case "channels.list":
 			return r.handleChannelsList(callCtx, daemonClient, reqJSON)
 		case "channels.create":

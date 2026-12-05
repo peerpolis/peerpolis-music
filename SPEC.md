@@ -258,7 +258,11 @@ peerpolis-music/
 │   └── internal/
 │       ├── config/                   # XDG paths & JSON app settings persistence
 │       ├── daemon/                   # Native Go gRPC client -> peerpolisd + WatchEvents pump
+│       │   └── library.go            # UI M27 Core M19 unified-library transport wrappers
 │       ├── library/                  # modernc.org/sqlite (metadata cache, liked songs, playlists, history)
+│       │   ├── library_pin.go        # Daemon library pinner seam + truthful pin kinds
+│       │   ├── legacy_migration.go   # Resumable legacy flat-offline import/cleanup journal
+│       │   └── migrations/014_library_unification.sql
 │       ├── metadata/
 │       │   ├── types.go              # ArtistMeta, AlbumMeta, TrackMeta, LyricsData
 │       │   ├── ratelimit.go          # Per-host token bucket (1 req/s MusicBrainz)
@@ -277,6 +281,8 @@ peerpolis-music/
 │       │   └── resolver.go           # 4-tier orchestrator & ranking engine
 │       └── app/
 │           ├── router.go             # Dispatches JSON commands from C-ABI & emits push events
+│           ├── library_storage.go    # UI M27 library.config/scan/pins/migration commands
+│           ├── library_pin.go        # Pin-through-daemon adapter (no client-side copy)
 │           └── debrid_source.go      # UI M26 source-peer consent, fill subscription, requests
 └── ui/
     ├── cpp/
@@ -314,7 +320,8 @@ peerpolis-music/
     └── tests/
         ├── CMakeLists.txt
         ├── test_bridge_smoke.cpp     # Verifies libmusiccore C-ABI ping + QML Main.qml offscreen load
-        └── test_audio_controller.cpp # Verifies queue, shuffle/repeat, and LRC cursor sync
+        ├── test_audio_controller.cpp # Verifies queue, shuffle/repeat, and LRC cursor sync
+        └── test_m27_ui.cpp           # UI M27 pin-kind badges, canonical paths, migration banner
 ```
 
 ### 7.1. Automated Contract & Build Gates
@@ -608,3 +615,15 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Refusals (explicit):** no gateway role; no remote search or search routing; no credential, signed-link, tracker or group-identifier transfer; no client-side relay of provider bytes; no automatic enable of the owner role; no UI that displays a provider link, token, header or account quota; no invented RPCs. The API-gap outcome is recorded below and the missing contract items are escalated to the core repository instead of faked in the client.
 * **API-gap outcome (as implemented):** `[source]` configuration is read-only/instructive (TOML + config path), because M18 exposes no config RPC; requester cancellation, request enumeration and source-peer discovery are not implemented, because M18 exposes no such RPCs; owner fills require public-swarm metadata because the fill event carries no file path, and v2-only hashes are declined because every bundled provider adapter requires a v1 hash. Two core follow-ups are recommended and not implemented client-side: resolve the fill file path daemon-side (or accept hash-verified metainfo in `InspectExternalTorrent`), and add `CancelDebridSource`/`ListDebridSourceRequests`.
 * **Verification:** hermetic Go tests (mock gRPC daemon + fake `DebridProvider`) cover capability states, fill validation/dedupe/concurrency, `OpenDebridPublicStream` field correctness, decline categories, revocation via `CloseTransfer`, requester peer validation, polling that never downgrades a verified request, redaction and settings normalization (`CGO_ENABLED=0`, `-race`, `vet`); offscreen QML tests cover owner-card and consent states, peer-list validation, request dialog and lifecycle rows, unsupported/empty/offline states, hint inventory, and the absence of tokens, links and requester identifiers; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.
+
+### UI Milestone 27: Unified Library Storage & Offline Migration
+* **Goal:** The client stops owning a second copy of downloaded audio. It pins content in the daemon's unified library, shows canonical artist/album paths, distinguishes deliberate downloads from cache/prefetch, migrates the legacy flat `offline/` directory, and never creates a duplicate file for content the daemon already holds.
+* **Dependency:** Core M19 RPCs synced via the pre-commit mirror gate. Co-located daemon only; a remote-daemon mirror keeps the same relative layout and is an explicit follow-up, not part of this milestone.
+* **Packages:** `go/internal/library/migrations/014_library_unification.sql`, `go/internal/library/` (`offline.go`, `offline_pin_service.go`, `downloads_store.go`, `album_cache.go`), `go/internal/daemon/library.go`, `go/internal/app/` (`offline*.go`, `downloads.go`, `album_sources.go`, `library_storage.go`), `go/internal/config/`, `ui/qml/views/` (`LibraryView.qml`, `DownloadsView.qml`, `SettingsView.qml`, `AlbumView.qml`), `ui/qml/components/`, tests.
+* **Deliverables:**
+  * **Pin-through-daemon:** `offline.pin`, album auto-cache, and prefetch resolve to daemon library pins and use the returned canonical path for playback and local-file detection; no client-side copy on a co-located daemon.
+  * **Pin kinds & truthful UI:** `deliberate`, `auto_cache`, and `prefetch` are surfaced with badges and filters in `DownloadsView`/`LibraryView`; "Show in file manager" and copy-path target the canonical library path through the existing redaction path.
+  * **Legacy migration:** detect flat `offline/*` files, match them to pins, send a legacy-import manifest to the daemon, verify the resulting canonical item, and delete the local duplicate only after confirmation; idempotent, resumable, and reported in Settings until complete. `offline_dir` becomes a read-only legacy setting.
+  * **Daemon library settings:** display the library root, free space, and item / duplicate-prevented counters from `GetLibraryConfig` and `GetLibraryStats`; directory changes go through the daemon RPC with a restart notice.
+  * **Moved/missing items:** surface the daemon `missing` state with "Locate inside library" (triggers `ScanLibraryRoot`) and "Download again"; never silently re-download when a recoverable copy exists.
+* **Verification:** Hermetic Go tests with a mock gRPC daemon for pin resolution, no-local-copy behaviour, legacy import ordering and idempotency, missing-state actions, and pin-kind filtering (`CGO_ENABLED=0`, `-race`); offscreen QML tests for badges, canonical paths, migration banner, and zero QML errors; `make verify` passes.

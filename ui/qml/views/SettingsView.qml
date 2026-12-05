@@ -140,6 +140,36 @@ ScrollView {
     property string pendingOfflineDirReqId: ""
     property string pendingOfflineDirAction: ""
 
+    // UI Milestone 27: daemon-owned unified content library and legacy migration.
+    property var libraryConfig: ({})
+    property var libraryStats: ({})
+    property var libraryMigration: ({})
+    property bool libraryLoaded: false
+    property bool libraryConnected: false
+    property bool librarySupported: true
+    property bool libraryLoading: false
+    property bool libraryBusy: false
+    property bool libraryRestartRequired: false
+    property string libraryActiveDir: ""
+    property string libraryConfiguredDir: ""
+    property string libraryFolderInput: ""
+    property string reqLibraryConfigId: ""
+    property string reqLibrarySetConfigId: ""
+    property string reqLibraryImportId: ""
+    property string reqLibraryCleanupId: ""
+
+    readonly property int libraryMigrationTotal: Number(libraryMigration && libraryMigration.total !== undefined ? libraryMigration.total : 0)
+    readonly property int libraryMigrationPending: Number(libraryMigration && libraryMigration.pending !== undefined ? libraryMigration.pending : 0)
+    readonly property int libraryMigrationImported: Number(libraryMigration && libraryMigration.imported !== undefined ? libraryMigration.imported : 0)
+    readonly property int libraryMigrationDuplicate: Number(libraryMigration && libraryMigration.duplicate !== undefined ? libraryMigration.duplicate : 0)
+    readonly property int libraryMigrationFailed: Number(libraryMigration && libraryMigration.failed !== undefined ? libraryMigration.failed : 0)
+    readonly property bool libraryMigrationDone: !!(libraryMigration && libraryMigration.complete === true)
+    readonly property bool libraryMigrationVisible: librarySupported
+        && (libraryMigrationTotal > 0 || libraryMigrationPending > 0 || libraryBusy)
+    readonly property int libraryMigrationPercent: libraryMigrationTotal > 0
+        ? Math.max(0, Math.min(100, Math.round((libraryMigrationTotal - libraryMigrationPending) * 100 / libraryMigrationTotal)))
+        : 0
+
     signal openAddons()
     signal openKeyboardShortcuts()
     signal openEqualizer()
@@ -257,6 +287,60 @@ ScrollView {
         pendingOfflineDirReqId = requestId
         pendingOfflineDirAction = requestId.length > 0 ? "reset" : ""
         offlineDirBusy = requestId.length > 0
+    }
+
+    // ---- Unified content library (UI Milestone 27, SPEC §8) ----
+    function loadLibraryConfig() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryBusy) return
+        libraryLoading = true
+        reqLibraryConfigId = coreBridge.callAsyncParams("library.config", {})
+        if (reqLibraryConfigId.length === 0) libraryLoading = false
+    }
+
+    function applyLibraryConfig(data) {
+        libraryConfig = data || ({})
+        libraryLoaded = true
+        libraryConnected = !!(data && data.connected)
+        librarySupported = !(data && data.supported === false)
+        libraryActiveDir = data && data.active_library_dir ? String(data.active_library_dir) : ""
+        var configured = data && data.library_dir ? String(data.library_dir) : ""
+        if (configured.length === 0) configured = libraryActiveDir
+        var previousConfigured = libraryConfiguredDir
+        libraryConfiguredDir = configured
+        if (libraryFolderInput.length === 0 || libraryFolderInput === previousConfigured) {
+            libraryFolderInput = configured
+        }
+        libraryRestartRequired = !!(data && data.restart_required)
+        libraryStats = data && data.stats ? data.stats : ({})
+        libraryMigration = data && data.migration ? data.migration : ({})
+        libraryLoading = false
+    }
+
+    function applyLibraryFolder() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryBusy) return
+        var target = libraryFolderInput.trim()
+        if (target.length === 0 || target === libraryConfiguredDir) return
+        libraryBusy = true
+        reqLibrarySetConfigId = coreBridge.callAsyncParams("library.setConfig", { library_dir: target })
+        if (reqLibrarySetConfigId.length === 0) libraryBusy = false
+    }
+
+    function importLegacyFiles() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryBusy) return
+        libraryBusy = true
+        reqLibraryImportId = coreBridge.callAsyncParams("library.importLegacy", { batch_size: 50 })
+        if (reqLibraryImportId.length === 0) libraryBusy = false
+    }
+
+    function cleanupLegacyDuplicates() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryBusy) return
+        libraryBusy = true
+        reqLibraryCleanupId = coreBridge.callAsyncParams("library.cleanupLegacy", { confirm: true })
+        if (reqLibraryCleanupId.length === 0) libraryBusy = false
+    }
+
+    function libraryFmtBytes(value) {
+        return storageFmtBytes(value)
     }
 
     function loadStorageConfig() {
@@ -704,6 +788,7 @@ ScrollView {
     Component.onCompleted: {
         loadAll()
         loadOfflineDir()
+        loadLibraryConfig()
         if (storageSupported) {
             loadStorageConfig()
         }
@@ -719,6 +804,7 @@ ScrollView {
             // qmllint enable unqualified
             if (coreBridge.daemonConnected && settingsView.visible) {
                 settingsView.pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
+                settingsView.loadLibraryConfig()
             }
             // qmllint disable unqualified
             if (coreBridge.daemonConnected && settingsView.storageSupported && !settingsView.storageLoaded) {
@@ -864,6 +950,56 @@ ScrollView {
                             ? String(data.message) : qsTr("Downloads folder updated.")
                         settingsView.statusIsError = false
                     }
+                }
+            } else if (requestId === settingsView.reqLibraryConfigId && method === "library.config") {
+                settingsView.reqLibraryConfigId = ""
+                settingsView.libraryLoading = false
+                if (ok) {
+                    settingsView.applyLibraryConfig(data)
+                } else {
+                    settingsView.libraryLoaded = true
+                    settingsView.statusMessage = error || qsTr("Could not read the content library configuration.")
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.reqLibrarySetConfigId && method === "library.setConfig") {
+                settingsView.reqLibrarySetConfigId = ""
+                settingsView.libraryBusy = false
+                if (ok && data) {
+                    settingsView.libraryRestartRequired = !!data.restart_required
+                    if (data.library_dir) settingsView.libraryConfiguredDir = String(data.library_dir)
+                    if (data.active_library_dir) settingsView.libraryActiveDir = String(data.active_library_dir)
+                    settingsView.statusMessage = data.restart_required
+                        ? qsTr("Library folder saved. Restart peerpolisd to use the new active library.")
+                        : qsTr("Library folder updated.")
+                    settingsView.statusIsError = false
+                    settingsView.loadLibraryConfig()
+                } else {
+                    settingsView.statusMessage = error || qsTr("Could not change the content library folder.")
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.reqLibraryImportId && method === "library.importLegacy") {
+                settingsView.reqLibraryImportId = ""
+                settingsView.libraryBusy = false
+                if (ok && data) {
+                    settingsView.statusMessage = qsTr("Imported %1 legacy file(s); %2 remaining.")
+                        .arg(Number(data.imported || 0))
+                        .arg(Number(data.remaining || 0))
+                    settingsView.statusIsError = false
+                    settingsView.loadLibraryConfig()
+                } else {
+                    settingsView.statusMessage = error || qsTr("Could not import legacy offline files.")
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.reqLibraryCleanupId && method === "library.cleanupLegacy") {
+                settingsView.reqLibraryCleanupId = ""
+                settingsView.libraryBusy = false
+                if (ok && data) {
+                    settingsView.statusMessage = qsTr("Deleted %1 verified duplicate(s).").arg(Number(data.deleted || 0))
+                    settingsView.statusIsError = false
+                    settingsView.loadLibraryConfig()
+                } else {
+                    settingsView.statusMessage = error || qsTr("Could not delete the verified duplicates.")
+                    settingsView.statusIsError = true
                 }
             } else if (requestId === settingsView.reqStorageValidateId && method === "storage.validate") {
                 settingsView.reqStorageValidateId = ""
@@ -2670,6 +2806,385 @@ ScrollView {
             }
         }
 
+        // Content Library (peerpolisd) Card (UI Milestone 27)
+        Rectangle {
+            objectName: "libraryCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: libraryCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: libraryCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Content Library (peerpolisd)")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Label {
+                        visible: settingsView.libraryLoading
+                        text: qsTr("Loading…")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                    }
+
+                    Button {
+                        id: libraryRefreshBtn
+                        objectName: "libraryRefreshButton"
+                        property string helpKey: "action.storage_refresh"
+                        Accessible.name: qsTr("Refresh content library information")
+                        Accessible.description: qsTr("Re-read the daemon library root, free space, pin counts and migration state")
+                        enabled: !settingsView.libraryLoading && !settingsView.libraryBusy
+                        text: qsTr("Refresh")
+                        HoverToolTip { text: qsTr("Re-read library configuration from peerpolisd") }
+                        onClicked: settingsView.loadLibraryConfig()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label {
+                            text: libraryRefreshBtn.text
+                            color: libraryRefreshBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("peerpolisd owns a single canonical library: deliberate downloads, album auto-cache and prefetch are pins there, never a second client-side copy.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                CapabilityNotice {
+                    objectName: "libraryCapabilityNotice"
+                    probed: settingsView.libraryLoaded
+                    supported: settingsView.librarySupported
+                    message: qsTr("This peerpolisd build does not expose the unified content library.")
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: settingsView.librarySupported
+                        && (settingsView.libraryLoaded || settingsView.libraryMigrationVisible)
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        objectName: "libraryActivePath"
+                        Layout.fillWidth: true
+                        text: qsTr("Active library root: %1").arg(settingsView.libraryActiveDir.length > 0
+                            ? settingsView.libraryActiveDir : qsTr("(unknown)"))
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        elide: Text.ElideMiddle
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceLg
+
+                        Label {
+                            objectName: "libraryFreeSpace"
+                            text: qsTr("Free space: %1").arg(settingsView.libraryFmtBytes(Number(settingsView.libraryConfig.free_bytes || 0)))
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                        }
+
+                        Label {
+                            objectName: "libraryStatsSummary"
+                            text: qsTr("Items: %1 • Used: %2")
+                                .arg(Number(settingsView.libraryStats.items || 0))
+                                .arg(settingsView.libraryFmtBytes(Number(settingsView.libraryStats.bytes || 0)))
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                        }
+                    }
+
+                    Label {
+                        objectName: "libraryDuplicatesPrevented"
+                        Layout.fillWidth: true
+                        text: qsTr("Duplicates prevented: %1 reclaimed • %2 dedupe hit(s)")
+                            .arg(settingsView.libraryFmtBytes(Number(settingsView.libraryStats.duplicates_prevented_bytes || 0)))
+                            .arg(Number(settingsView.libraryStats.dedupe_hits || 0))
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                    }
+
+                    Label {
+                        objectName: "libraryPinsByKind"
+                        Layout.fillWidth: true
+                        text: qsTr("Offline pins: %1 downloaded • %2 auto-cache • %3 prefetch • %4 missing")
+                            .arg(Number(settingsView.libraryStats.pins_deliberate || 0))
+                            .arg(Number(settingsView.libraryStats.pins_auto_cache || 0))
+                            .arg(Number(settingsView.libraryStats.pins_prefetch || 0))
+                            .arg(Number(settingsView.libraryStats.missing || 0))
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Rectangle {
+                        objectName: "libraryRestartNotice"
+                        visible: settingsView.libraryRestartRequired
+                        Layout.fillWidth: true
+                        implicitHeight: libraryRestartLabel.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusSm
+                        color: Theme.tintColor(Theme.statusWarning, 0.16)
+                        border.color: Theme.statusWarning
+                        border.width: 1
+                        Label {
+                            id: libraryRestartLabel
+                            objectName: "libraryRestartNoticeText"
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            text: qsTr("The configured library folder differs from the active one. Restart peerpolisd to apply it.")
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Label {
+                        id: libraryFolderLabel
+                        Layout.fillWidth: true
+                        text: qsTr("Change library folder:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+
+                        TextField {
+                            id: libraryFolderField
+                            objectName: "libraryFolderField"
+                            property string helpKey: "offline.dir"
+                            Accessible.labelledBy: libraryFolderLabel
+                            Accessible.name: qsTr("Content library folder")
+                            Accessible.description: qsTr("Absolute path where peerpolisd stores canonical library files. The daemon validates the path before applying it and may need a restart.")
+                            Layout.fillWidth: true
+                            text: settingsView.libraryFolderInput
+                            selectByMouse: true
+                            placeholderText: qsTr("/path/to/library")
+                            placeholderTextColor: Theme.textMuted
+                            color: Theme.textPrimary
+                            onTextEdited: settingsView.libraryFolderInput = text
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        }
+
+                        Button {
+                            id: libraryBrowseBtn
+                            objectName: "libraryFolderBrowseButton"
+                            property string helpKey: "offline.path_actions"
+                            Accessible.name: qsTr("Browse for library folder")
+                            Accessible.description: qsTr("Pick a folder on this device; nothing is saved until Apply is pressed")
+                            enabled: !settingsView.libraryBusy
+                            text: qsTr("Browse...")
+                            onClicked: libraryFolderDialog.open()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label {
+                                text: libraryBrowseBtn.text
+                                color: libraryBrowseBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: 10
+                                rightPadding: 10
+                            }
+                        }
+
+                        Button {
+                            id: libraryApplyBtn
+                            objectName: "libraryApplyButton"
+                            property string helpKey: "storage.path_actions"
+                            Accessible.name: qsTr("Apply the library folder")
+                            Accessible.description: qsTr("Persist the new library root through peerpolisd; the active library moves only after a daemon restart")
+                            enabled: !settingsView.libraryBusy && settingsView.libraryFolderInput.trim().length > 0
+                                && settingsView.libraryFolderInput.trim() !== settingsView.libraryConfiguredDir
+                            text: qsTr("Apply")
+                            onClicked: settingsView.applyLibraryFolder()
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: libraryApplyBtn.enabled ? Theme.accent : Theme.bgElevated
+                                border.color: libraryApplyBtn.enabled ? Theme.accent : Theme.borderSubtle
+                            }
+                            contentItem: Label {
+                                text: libraryApplyBtn.text
+                                color: libraryApplyBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                font.bold: true
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: 12
+                                rightPadding: 12
+                            }
+                        }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        helpKey: "offline.dir"
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        helpKey: "storage.path_actions"
+                    }
+
+                    // Legacy flat offline/ migration banner (SPEC §8 UI M27)
+                    Rectangle {
+                        objectName: "libraryMigrationCard"
+                        visible: settingsView.libraryMigrationVisible
+                        Layout.fillWidth: true
+                        implicitHeight: libraryMigrationCol.implicitHeight + Theme.spaceMd * 2
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: settingsView.libraryMigrationDone ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: libraryMigrationCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceMd
+                            spacing: Theme.spaceXs
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Legacy offline migration")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                }
+                                Label {
+                                    objectName: "libraryMigrationBusy"
+                                    visible: settingsView.libraryBusy
+                                    text: qsTr("Working…")
+                                    color: Theme.accent
+                                    font.pixelSize: Theme.fontXs
+                                    font.bold: true
+                                }
+                            }
+
+                            Label {
+                                objectName: "libraryMigrationSummary"
+                                Layout.fillWidth: true
+                                text: qsTr("%1 of %2 processed • %3 pending • %4 duplicate(s) • %5 failed")
+                                    .arg(settingsView.libraryMigrationImported)
+                                    .arg(settingsView.libraryMigrationTotal)
+                                    .arg(settingsView.libraryMigrationPending)
+                                    .arg(settingsView.libraryMigrationDuplicate)
+                                    .arg(settingsView.libraryMigrationFailed)
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            ProgressBar {
+                                objectName: "libraryMigrationProgress"
+                                Layout.fillWidth: true
+                                visible: !settingsView.libraryMigrationDone
+                                from: 0
+                                to: 100
+                                value: settingsView.libraryMigrationPercent
+                            }
+
+                            Label {
+                                objectName: "libraryMigrationComplete"
+                                Layout.fillWidth: true
+                                visible: settingsView.libraryMigrationDone
+                                text: qsTr("Legacy migration complete. Only canonical library copies remain.")
+                                color: Theme.accent
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+                                visible: !settingsView.libraryMigrationDone
+
+                                Button {
+                                    id: libraryImportBtn
+                                    objectName: "libraryMigrationImportButton"
+                                    property string helpKey: "offline.path_actions"
+                                    Accessible.name: qsTr("Import legacy offline files")
+                                    Accessible.description: qsTr("Send the legacy offline manifest to peerpolisd in batches; duplicates are detected by content hash")
+                                    enabled: !settingsView.libraryBusy
+                                    text: qsTr("Import legacy files")
+                                    HoverToolTip { text: qsTr("Import legacy files into the content library") }
+                                    onClicked: settingsView.importLegacyFiles()
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                                    contentItem: Label {
+                                        text: libraryImportBtn.text
+                                        color: libraryImportBtn.enabled ? Theme.accent : Theme.textMuted
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontXs
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                    }
+                                }
+
+                                Button {
+                                    id: libraryCleanupBtn
+                                    objectName: "libraryMigrationCleanupButton"
+                                    property string helpKey: "offline.path_actions"
+                                    Accessible.name: qsTr("Delete verified legacy duplicates")
+                                    Accessible.description: qsTr("Delete only legacy files whose canonical library copy was verified; skipped files stay on disk")
+                                    enabled: !settingsView.libraryBusy
+                                    text: qsTr("Delete verified duplicates")
+                                    HoverToolTip { text: qsTr("Delete verified duplicate files only") }
+                                    onClicked: settingsView.cleanupLegacyDuplicates()
+                                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                                    contentItem: Label {
+                                        text: libraryCleanupBtn.text
+                                        color: libraryCleanupBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                        font.pixelSize: Theme.fontXs
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Legacy files are deleted only after the daemon verifies the canonical copy. Migrated pins keep the deliberate download kind.")
+                                color: Theme.textMuted
+                                font.pixelSize: 10
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
+
+            FolderDialog {
+                id: libraryFolderDialog
+                title: qsTr("Select content library folder")
+                onAccepted: {
+                    // qmllint disable unqualified
+                    if (typeof coreBridge !== "undefined" && coreBridge !== null) {
+                        settingsView.libraryFolderInput = coreBridge.toLocalPath(selectedFolder)
+                    }
+                    // qmllint enable unqualified
+                }
+            }
+        }
+
         // Offline Downloads (this device) Card (UI Milestone 13)
         Rectangle {
             Layout.fillWidth: true
@@ -2689,15 +3204,16 @@ ScrollView {
 
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("Offline Downloads (this device)")
+                    text: qsTr("Offline Downloads (this device, legacy)")
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg
                     font.bold: true
                 }
 
                 Label {
+                    objectName: "offlineDirLegacyNotice"
                     Layout.fillWidth: true
-                    text: qsTr("Choose where downloaded tracks are stored on this device. This is independent from peerpolisd's pool and cache folders.")
+                    text: qsTr("Legacy read-only setting. Downloads now pin content in the peerpolisd content library above; this older per-device folder is kept only so existing files and the migration report stay visible. Change the library folder instead.")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
@@ -2710,7 +3226,7 @@ ScrollView {
                     configuredPath: settingsView.offlineDirInfo && settingsView.offlineDirInfo.path
                         ? String(settingsView.offlineDirInfo.path) : ""
                     busy: settingsView.offlineDirBusy
-                    mutationAllowed: settingsView.hasBridge && coreBridge.coreConnected
+                    mutationAllowed: false
                     onInputEdited: function(value) { settingsView.offlineDirInput = value }
                     onValidateRequested: settingsView.validateOfflineDir()
                     onApplyRequested: settingsView.applyOfflineDir()

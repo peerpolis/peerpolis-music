@@ -15,6 +15,9 @@ Item {
     property string errorText: ""
     property string query: ""
     property string sort: "date_desc"
+    // UI Milestone 27: unified library pin kinds and canonical paths.
+    property string pinKindFilter: "all" // "all" | "deliberate" | "auto_cache" | "prefetch"
+    property bool scanBusy: false
     property string expandedId: ""
     property var expandedItems: []
     property string removeArmedId: ""
@@ -22,6 +25,7 @@ Item {
     property string reqStatsId: ""
     property string reqItemsId: ""
     property string reqPlayId: ""
+    property string reqScanId: ""
     property bool dirty: false
     property int refreshGeneration: 0
 
@@ -34,6 +38,17 @@ Item {
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
 
     objectName: "downloadsView"
+
+    // Client-side pin-kind filter: rows keep every field the daemon reports; the
+    // filter only decides which rows are laid out (UI Milestone 27, SPEC §8).
+    readonly property var filteredRows: {
+        if (pinKindFilter === "all") return rows
+        var out = []
+        for (var i = 0; i < rows.length; ++i) {
+            if (rowMatchesPinKind(rows[i])) out.push(rows[i])
+        }
+        return out
+    }
 
     function tabRows(tab) {
         return rows
@@ -187,6 +202,39 @@ Item {
         }
     }
 
+    function pinKindOf(row) {
+        return row && row.pin_kind ? String(row.pin_kind) : ""
+    }
+
+    function pinKindLabel(kind) {
+        switch (String(kind || "")) {
+        case "deliberate": return qsTr("Downloaded")
+        case "auto_cache": return qsTr("Auto-cache")
+        case "prefetch": return qsTr("Prefetch")
+        default: return ""
+        }
+    }
+
+    function rowMatchesPinKind(row) {
+        if (pinKindFilter === "all") return true
+        return pinKindOf(row) === pinKindFilter
+    }
+
+    function locateInLibrary() {
+        if (!hasBridge || !coreBridge.coreConnected || scanBusy) return
+        scanBusy = true
+        reqScanId = coreBridge.callAsyncParams("library.scan", { dry_run: false })
+        if (reqScanId.length === 0) scanBusy = false
+    }
+
+    // Explicit user action only: a missing canonical copy is never re-downloaded silently.
+    function downloadAgain(row) {
+        if (!row) return
+        var id = String(row.download_id || "")
+        if (id.length === 0) return
+        coreBridge.callAsyncParams("downloads.retry", { download_id: id, mode: "missing" })
+    }
+
     Connections {
         target: hasBridge ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
@@ -236,6 +284,21 @@ Item {
                     })
                 }
                 if (playable.length > 0) downloadsView.playOfflineRequested(playable)
+                return
+            }
+            if (method === "library.scan" && requestId === downloadsView.reqScanId) {
+                downloadsView.reqScanId = ""
+                downloadsView.scanBusy = false
+                if (ok && data) {
+                    var reattached = Number(data.reattached || 0)
+                    var stillMissing = Number(data.missing || 0)
+                    ToastService.show(reattached > 0
+                        ? qsTr("Library scan reattached %1 item(s). %2 still missing.").arg(reattached).arg(stillMissing)
+                        : qsTr("Library scan finished; %1 item(s) still missing.").arg(stillMissing), "info")
+                } else if (!ok) {
+                    ToastService.show(error || qsTr("Library scan failed."), "error")
+                }
+                downloadsView.refresh()
                 return
             }
             if (method === "downloads.retry" || method === "downloads.verify" ||
@@ -367,6 +430,19 @@ Item {
                     }
                 }
                 ComboBox {
+                    id: pinKindFilterBox
+                    objectName: "downloadsPinKindFilter"
+                    Layout.preferredWidth: 140
+                    model: [qsTr("All"), qsTr("Downloaded"), qsTr("Auto-cache"), qsTr("Prefetch")]
+                    Accessible.name: qsTr("Filter downloads by pin kind")
+                    Accessible.description: qsTr("Show only items saved offline as a deliberate download, an auto-cache, or a prefetch")
+                    HoverToolTip { text: qsTr("Filter by how this item was saved offline") }
+                    onActivated: {
+                        var values = ["all", "deliberate", "auto_cache", "prefetch"]
+                        downloadsView.pinKindFilter = values[Math.max(0, Math.min(values.length - 1, index))]
+                    }
+                }
+                ComboBox {
                     id: sortBox
                     objectName: "downloadsSort"
                     Layout.preferredWidth: 130
@@ -413,12 +489,14 @@ Item {
 
         Label {
             objectName: "downloadsEmpty"
-            visible: !downloadsView.loading && downloadsView.rows.length === 0
+            visible: !downloadsView.loading && downloadsView.filteredRows.length === 0
             Layout.fillWidth: true
             Layout.margins: Theme.spaceLg
-            text: downloadsView.activeTab === "active" ? qsTr("No active downloads. Album and track downloads will appear here.")
-                : (downloadsView.activeTab === "completed" ? qsTr("Nothing downloaded yet. Use Download Offline or Choose Source… on an album.")
-                                                           : qsTr("No failed downloads."))
+            text: downloadsView.rows.length > 0 && downloadsView.pinKindFilter !== "all"
+                ? qsTr("No downloads match this pin-kind filter.")
+                : (downloadsView.activeTab === "active" ? qsTr("No active downloads. Album and track downloads will appear here.")
+                    : (downloadsView.activeTab === "completed" ? qsTr("Nothing downloaded yet. Use Download Offline or Choose Source… on an album.")
+                                                               : qsTr("No failed downloads.")))
             color: Theme.textMuted
             font.pixelSize: Theme.fontSm
             wrapMode: Text.Wrap
@@ -445,7 +523,7 @@ Item {
                 Repeater {
                     id: rowsRepeater
                     objectName: "downloadsRepeater"
-                    model: downloadsView.rows
+                    model: downloadsView.filteredRows
                     delegate: Rectangle {
                         id: rowCard
                         required property var modelData
@@ -484,6 +562,42 @@ Item {
                                     color: Theme.textMuted
                                     font.pixelSize: 9
                                 }
+                                Rectangle {
+                                    objectName: "downloadPinKindBadge_" + String(modelData.download_id || "")
+                                    visible: downloadsView.pinKindLabel(modelData.pin_kind).length > 0
+                                    implicitHeight: 20
+                                    implicitWidth: pinKindBadgeLbl.implicitWidth + 12
+                                    radius: Theme.radiusPill
+                                    color: Theme.tintColor(Theme.accent, 0.18)
+                                    border.color: Theme.accent
+                                    border.width: 1
+                                    Label {
+                                        id: pinKindBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: downloadsView.pinKindLabel(modelData.pin_kind)
+                                        color: Theme.accent
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                    }
+                                }
+                                Rectangle {
+                                    objectName: "downloadMissingBadge_" + String(modelData.download_id || "")
+                                    visible: String(modelData.library_state || "") === "missing"
+                                    implicitHeight: 20
+                                    implicitWidth: missingBadgeLbl.implicitWidth + 12
+                                    radius: Theme.radiusPill
+                                    color: Theme.tintColor(Theme.statusWarning, 0.20)
+                                    border.color: Theme.statusWarning
+                                    border.width: 1
+                                    Label {
+                                        id: missingBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("Missing")
+                                        color: Theme.statusWarning
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                    }
+                                }
                             }
 
                             Label {
@@ -503,6 +617,16 @@ Item {
                                 from: 0
                                 to: 100
                                 value: modelData.progress ? Number(modelData.progress.percent || 0) : Number(modelData.progress_percent || 0)
+                            }
+
+                            Label {
+                                objectName: "downloadCanonicalPath_" + String(modelData.download_id || "")
+                                Layout.fillWidth: true
+                                visible: String(modelData.canonical_path || "").length > 0
+                                text: qsTr("Library: %1").arg(String(modelData.canonical_path || ""))
+                                color: Theme.textMuted
+                                font.pixelSize: 9
+                                elide: Text.ElideMiddle
                             }
 
                             RowLayout {
@@ -560,6 +684,27 @@ Item {
                                     onClicked: downloadsView.playRow(modelData)
                                 }
                                 Button {
+                                    objectName: "downloadLocate_" + String(modelData.download_id || "")
+                                    visible: String(modelData.library_state || "") === "missing"
+                                    enabled: !downloadsView.scanBusy
+                                    text: downloadsView.scanBusy ? qsTr("Locating…") : qsTr("Locate in library")
+                                    implicitHeight: 24
+                                    Accessible.name: qsTr("Locate this item inside the content library")
+                                    Accessible.description: qsTr("Scan the content library and reattach files that were moved or renamed")
+                                    HoverToolTip { text: qsTr("Scan the library and reattach moved files") }
+                                    onClicked: downloadsView.locateInLibrary()
+                                }
+                                Button {
+                                    objectName: "downloadAgain_" + String(modelData.download_id || "")
+                                    visible: String(modelData.library_state || "") === "missing"
+                                    text: qsTr("Download again")
+                                    implicitHeight: 24
+                                    Accessible.name: qsTr("Download this item again")
+                                    Accessible.description: qsTr("Explicitly re-download the missing files; nothing is replaced silently")
+                                    HoverToolTip { text: qsTr("Download the missing files again") }
+                                    onClicked: downloadsView.downloadAgain(modelData)
+                                }
+                                Button {
                                     objectName: "downloadOpenAlbum_" + String(modelData.download_id || "")
                                     visible: String(modelData.album_mbid || "").length > 0
                                     text: qsTr("Open Album")
@@ -568,11 +713,18 @@ Item {
                                 }
                                 Button {
                                     objectName: "downloadShowFolder_" + String(modelData.download_id || "")
-                                    visible: downloadsView.storage && String(downloadsView.storage.offline_dir || "").length > 0
+                                    visible: String(modelData.canonical_path || "").length > 0
+                                        || (downloadsView.storage && String(downloadsView.storage.offline_dir || "").length > 0)
                                     text: qsTr("Show in Files")
                                     implicitHeight: 24
-                                    HoverToolTip { text: qsTr("Open the offline folder in the file manager") }
-                                    onClicked: if (hasBridge) coreBridge.openLocalPath(String(downloadsView.storage.offline_dir || ""))
+                                    Accessible.name: qsTr("Show this item in the file manager")
+                                    HoverToolTip { text: qsTr("Open the library or offline folder in the file manager") }
+                                    onClicked: {
+                                        if (!hasBridge) return
+                                        var target = String(modelData.canonical_path || "")
+                                        if (target.length === 0) target = String(downloadsView.storage.offline_dir || "")
+                                        if (target.length > 0) coreBridge.openLocalPath(target)
+                                    }
                                 }
                                 Button {
                                     objectName: "downloadRemove_" + String(modelData.download_id || "")
@@ -615,6 +767,24 @@ Item {
                                             text: downloadsView.stateLabel(modelData.state)
                                             color: modelData.error_text ? Theme.statusWarning : Theme.textMuted
                                             font.pixelSize: 9
+                                        }
+                                        Rectangle {
+                                            objectName: "downloadTrackPinKindBadge_" + String(modelData.track_key || "")
+                                            visible: downloadsView.pinKindLabel(modelData.pin_kind).length > 0
+                                            implicitHeight: 18
+                                            implicitWidth: trackPinKindLbl.implicitWidth + 10
+                                            radius: Theme.radiusPill
+                                            color: Theme.tintColor(Theme.accent, 0.18)
+                                            border.color: Theme.accent
+                                            border.width: 1
+                                            Label {
+                                                id: trackPinKindLbl
+                                                anchors.centerIn: parent
+                                                text: downloadsView.pinKindLabel(modelData.pin_kind)
+                                                color: Theme.accent
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                            }
                                         }
                                         Button {
                                             objectName: "downloadTrackSkip_" + String(modelData.track_key || "")

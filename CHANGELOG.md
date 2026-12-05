@@ -10,6 +10,74 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.15.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 27 — Unified Library Storage & Offline Migration
+([SPEC.md §8 UI M27](SPEC.md#ui-milestone-27-unified-library-storage--offline-migration)).
+
+### Added
+
+- A `library` capability probe (`GetLibraryConfig`), a `>= 0.19.0` version
+  explanation, and typed Core M19 transport wrappers for library config, stats,
+  pins, resolve, scan, pin/unpin, legacy import, and root changes.
+- Pin-through-daemon for deliberate offline pins and album auto-cache: the
+  client resolves a source, asks `PinLibraryItems` for a canonical item
+  (info_hash + file_index when known, otherwise pieces_root), stores the
+  returned absolute path, content id, relative path and daemon pin id, and
+  writes no file under the legacy offline directory on a co-located daemon.
+- Migration `014_library_unification.sql`: truthful `pin_kind`, daemon pin
+  identity/content/relative-path/state columns on `offline_pins`, and a
+  resumable `library_migrations` journal.
+- One-time legacy migration: scans pinned files and orphan audio under the old
+  flat `offline/` directory, imports batches through
+  `ImportLibraryLegacy`, verifies that the canonical copy exists locally with
+  the expected size, and deletes local duplicates only after an explicit
+  confirmation; re-runs are idempotent and interrupted runs resume by pin.
+- `library.config`, `library.setConfig`, `library.scan`, `library.pins`,
+  `library.resolve`, `library.importLegacy`, `library.cleanupLegacy`, and
+  `library.migrationStatus` commands, plus `pin_kind`, `canonical_path`,
+  `library_state`, and `library_rel_path` on download rows.
+- Downloads pin-kind badges and an All / Downloaded / Auto-cache / Prefetch
+  filter, canonical-path display and file-manager target, a missing badge with
+  "Locate in library" (`library.scan`) and explicit re-download; a Settings
+  content-library card with root, free space, item/duplicate counters, pin
+  counts, restart notice, folder change, migration banner and verified-duplicate
+  cleanup; library pin-kind badges/filter; and an AlbumView missing-pins banner
+  with locate and download-again actions.
+
+### Changed
+
+- The old `offline_dir` control is now a read-only legacy setting; new offline
+  downloads are canonical daemon-library pins and the folder remains only for
+  locating and migrating pre-M27 files.
+- Download verification resolves canonical items through the daemon
+  (`ResolveLibraryPath`) instead of checking the legacy offline directory;
+  unpin removes daemon pins before local bookkeeping and never deletes a
+  canonical library file.
+- Album auto-cache pins each planned track into the daemon library with pin
+  kind `auto_cache` before falling back to the legacy HTTP stream-cache warm
+  path on an older daemon.
+
+### Fixed
+
+- Offline pins no longer create a second client-side copy on a co-located
+  daemon, and downloaded-file lists report where a file really is and how it
+  was saved.
+- A moved/missing library item is surfaced as `missing` with explicit recovery
+  actions instead of being silently re-downloaded or duplicated.
+
+### Verification
+
+- `CGO_ENABLED=0 go build ./pkg/... ./go/internal/...`, the full Go suite,
+  `go test -race ./go/internal/...`, `gofmt`, `go vet`, `make proto-check`,
+  `make version-check`, `make release-check`, `make core-lib`, the CMake build,
+  and the offscreen QML suite (27/27 tests, including the new `m27_ui`).
+- New hermetic Go tests cover daemon-path pins with no local copy, migration
+  order/idempotency/confirmation, unsafe-deletion refusal, pin-kind payloads,
+  missing-state actions, and the library config/scan/pins commands.
+
 ## [0.14.0] - 2026-12-05
 
 ### Milestone

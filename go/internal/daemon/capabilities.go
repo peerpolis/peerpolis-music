@@ -32,6 +32,9 @@ const (
 	// role (fill event stream, hash-only request submission and owner counters).
 	// Appended last so existing feature ordering stays stable.
 	FeatureDebridSource Feature = "debrid_source"
+	// FeatureLibrary gates Core M19's unified content library RPCs. Appended
+	// last so existing feature ordering stays stable.
+	FeatureLibrary Feature = "library"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -43,6 +46,7 @@ var AllFeatures = []Feature{
 	FeatureStorageConfig,
 	FeatureNetworkDiagnostics,
 	FeatureDebridSource,
+	FeatureLibrary,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -123,6 +127,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "Connection and tracker telemetry require peerpolisd 0.17.0 or newer. This daemon does not report them; NAT reachability, port mapping and swarm diagnostics remain available."
 	case FeatureDebridSource:
 		return "The Debrid source-peer role requires peerpolisd 0.18.0 or newer. This daemon does not expose the source RPCs; owner contribution and hash requests are unavailable until peerpolisd is upgraded."
+	case FeatureLibrary:
+		return "The unified content library requires peerpolisd 0.19.0 or newer. This daemon stores offline downloads client-side; upgrade peerpolisd to pin content in the daemon library."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -240,6 +246,10 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 		}},
 		{FeatureDebrid, func(ctx context.Context) error {
 			_, err := svc.OpenDebridPublicStream(ctx, &pbv1.OpenDebridPublicStreamRequest{})
+			return err
+		}},
+		{FeatureLibrary, func(ctx context.Context) error {
+			_, err := svc.GetLibraryConfig(ctx, &pbv1.GetLibraryConfigRequest{})
 			return err
 		}},
 		{FeatureGlobalShares, func(ctx context.Context) error {

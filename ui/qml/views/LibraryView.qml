@@ -9,12 +9,17 @@ ScrollView {
     property string activeTab: "liked" // "liked", "playlists", "albums", "artists"
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
+    // UI Milestone 27: pin-kind badges/filter. `pinnedTrackKinds` may be supplied by the
+    // shell; `offlinePinKinds` is refreshed from offline.list pins (which now carry pin_kind).
+    property var pinnedTrackKinds: ({})
+    property var offlinePinKinds: ({})
     property var pinnedScopes: ({})
     property var pinnedScopeTracks: ({})
     property var offlineScopes: ({})
     property var offlineStarting: ({})
     property var offlineStats: null
     property bool offlineOnlyFilter: false
+    property string pinKindFilter: "all" // "all" | "deliberate" | "auto_cache" | "prefetch"
     property string likedFilter: ""
     property string selectedPlaylistId: ""
     property string selectedPlaylistName: ""
@@ -48,6 +53,7 @@ ScrollView {
     property string reqShareGroupsId: ""
     property string reqShareChannelsId: ""
     property string reqSharePlaylistId: ""
+    property string reqOfflinePinsId: ""
 
     readonly property var selectedShareTarget: {
         var list = shareTargetType === "channel" ? shareTargetChannels : shareTargetGroups
@@ -138,6 +144,7 @@ ScrollView {
         reqAlbumsId = coreBridge.callAsyncParams("library.savedAlbums.list", {})
         reqArtistsId = coreBridge.callAsyncParams("library.followedArtists.list", {})
         reqSyncStatusId = coreBridge.callAsyncParams("library.sync.status", {})
+        reqOfflinePinsId = coreBridge.callAsyncParams("offline.list", {})
         if (selectedPlaylistId.length > 0) {
             loadPlaylistTracks(selectedPlaylistId)
         }
@@ -155,6 +162,11 @@ ScrollView {
     }
 
     onOfflineOnlyFilterChanged: {
+        libraryLikedList.reset()
+        libraryPlaylistList.reset()
+    }
+
+    onPinKindFilterChanged: {
         libraryLikedList.reset()
         libraryPlaylistList.reset()
     }
@@ -203,6 +215,60 @@ ScrollView {
         var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
         var t = item.title ? item.title.toLowerCase().trim() : ""
         return pinnedTrackKeys["track:" + a + "|" + t] === true
+    }
+
+    function pinKindOf(item) {
+        if (!item) return ""
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && offlinePinKinds && typeof offlinePinKinds[key] === "string") {
+            return offlinePinKinds[key]
+        }
+        if (item.recording_mbid && offlinePinKinds
+                && typeof offlinePinKinds[String(item.recording_mbid)] === "string") {
+            return offlinePinKinds[String(item.recording_mbid)]
+        }
+        if (item.pin_kind) return String(item.pin_kind)
+        if (key.length > 0 && pinnedTrackKinds && typeof pinnedTrackKinds[key] === "string") {
+            return pinnedTrackKinds[key]
+        }
+        if (item.recording_mbid && pinnedTrackKinds
+                && typeof pinnedTrackKinds[String(item.recording_mbid)] === "string") {
+            return pinnedTrackKinds[String(item.recording_mbid)]
+        }
+        return ""
+    }
+
+    function pinKindLabel(kind) {
+        switch (String(kind || "")) {
+        case "deliberate": return qsTr("Downloaded")
+        case "auto_cache": return qsTr("Auto-cache")
+        case "prefetch": return qsTr("Prefetch")
+        default: return ""
+        }
+    }
+
+    function rowVisible(item) {
+        if (offlineOnlyFilter && !isTrackPinned(item)) return false
+        if (pinKindFilter !== "all" && pinKindOf(item) !== pinKindFilter) return false
+        return true
+    }
+
+    // offline.list pins now carry pin_kind; build a key -> kind projection for the
+    // badges without parsing JSON in QML (the daemon payload is already structured).
+    function applyOfflinePinKinds(data) {
+        var kinds = {}
+        var pins = data && data.pins ? data.pins : []
+        for (var i = 0; i < pins.length; ++i) {
+            var p = pins[i]
+            if (!p || String(p.status || "") !== "pinned") continue
+            var kind = p.pin_kind ? String(p.pin_kind) : ""
+            if (kind.length === 0) continue
+            var key = p.track_key ? String(p.track_key) : ""
+            if (key.length === 0 && p.recording_mbid) key = String(p.recording_mbid)
+            if (key.length > 0) kinds[key] = kind
+            if (p.recording_mbid) kinds[String(p.recording_mbid)] = kind
+        }
+        offlinePinKinds = kinds
     }
 
     function isScopePinned(scopeType, scopeId) {
@@ -260,6 +326,11 @@ ScrollView {
         target: hasBridge ? coreBridge : null
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === libraryView.reqOfflinePinsId && method === "offline.list") {
+                libraryView.reqOfflinePinsId = ""
+                if (ok) libraryView.applyOfflinePinKinds(data)
+                return
+            }
             if (!ok) {
                 if (requestId === libraryView.reqSyncRunId) {
                     libraryView.syncRunning = false
@@ -337,6 +408,10 @@ ScrollView {
                 libraryView.refreshAll()
             } else if (eventType === "library.sync.updated") {
                 libraryView.refreshSyncStatus()
+            } else if (eventType === "offline.updated") {
+                if (libraryView.hasBridge && coreBridge.coreConnected) {
+                    libraryView.reqOfflinePinsId = coreBridge.callAsyncParams("offline.list", {})
+                }
             }
         }
     }
@@ -729,6 +804,21 @@ ScrollView {
                     }
                 }
 
+                // Pin-kind filter (UI Milestone 27): stacks with the offline-only toggle.
+                ComboBox {
+                    id: libraryPinKindFilterBox
+                    objectName: "libraryPinKindFilter"
+                    Layout.preferredWidth: 140
+                    model: [qsTr("All pins"), qsTr("Downloaded"), qsTr("Auto-cache"), qsTr("Prefetch")]
+                    Accessible.name: qsTr("Filter library tracks by pin kind")
+                    Accessible.description: qsTr("Show only deliberate downloads, auto-cached tracks, or prefetched tracks")
+                    HoverToolTip { text: qsTr("Filter by how this track was saved offline") }
+                    onActivated: {
+                        var values = ["all", "deliberate", "auto_cache", "prefetch"]
+                        libraryView.pinKindFilter = values[Math.max(0, Math.min(values.length - 1, index))]
+                    }
+                }
+
                 Button {
                     id: newPlaylistBtn
                     text: qsTr("+ New Playlist")
@@ -1027,47 +1117,80 @@ ScrollView {
 
                 Repeater {
                     model: likedSongsModel
-                    delegate: TrackRow {
-                        objectName: "libraryLikedTrackRow"
+                    delegate: RowLayout {
+                        id: likedTrackWrapper
                         required property int index
                         required property var item
-                        required title
-                        required artistName
-                        required property string artistMbid
-                        required albumTitle
-                        required coverUrl
-                        required durationMs
-                        required durationText
-                        required availabilityTier
+                        required property var title
+                        required property var artistName
+                        required property var artistMbid
+                        required property var albumTitle
+                        required property var coverUrl
+                        required property var durationMs
+                        required property var durationText
+                        required property var availabilityTier
 
-                        visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(item)
-                        Layout.fillWidth: true
-                        rowIndex: index
-                        trackNumber: index + 1
-                        showCover: true
-                        showAlbum: true
-                        keyboardFocused: libraryLikedList.keyboardActive && libraryLikedList.currentIndex === index
-                        selected: libraryLikedList.currentIndex === index
-                        isLiked: true
-                        isPinned: libraryView.isTrackPinned(item)
-                        recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
-                        trackKey: libraryView.canonicalTrackKey(item)
-                        onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
-                        onClicked: {
-                            libraryLikedList.focusIndex(index)
-                            libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), index, false)
+                        function openTrackMenu(x, y) {
+                            likedTrackRow.openTrackMenu(x, y)
                         }
-                        onArtistClicked: if (artistMbid.length > 0) libraryView.openArtist(artistMbid, null)
-                        onLikeToggled: libraryView.toggleLikeTrack(item)
-                        onPlayNextRequested: libraryView.playNextTrack(item)
-                        onAddToQueueRequested: libraryView.addToQueueTrack(item)
-                        onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(item)
-                        onAddToPlaylistRequested: libraryView.addToPlaylistRequested(item)
-                        onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(item), [item])
-                        onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(item), libraryView.canonicalTrackKey(item))
-                        onStartRadioRequested: libraryView.startRadioFromTrack(item)
-                        onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
-                        onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+
+                        visible: libraryView.rowVisible(item)
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+
+                        TrackRow {
+                            id: likedTrackRow
+                            objectName: "libraryLikedTrackRow"
+                            Layout.fillWidth: true
+                            rowIndex: likedTrackWrapper.index
+                            trackNumber: likedTrackWrapper.index + 1
+                            showCover: true
+                            showAlbum: true
+                            keyboardFocused: libraryLikedList.keyboardActive && libraryLikedList.currentIndex === likedTrackWrapper.index
+                            selected: libraryLikedList.currentIndex === likedTrackWrapper.index
+                            isLiked: true
+                            isPinned: libraryView.isTrackPinned(likedTrackWrapper.item)
+                            recordingMbid: likedTrackWrapper.item && likedTrackWrapper.item.recording_mbid
+                                ? String(likedTrackWrapper.item.recording_mbid) : ""
+                            trackKey: libraryView.canonicalTrackKey(likedTrackWrapper.item)
+                            onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), likedTrackWrapper.index, false)
+                            onClicked: {
+                                libraryLikedList.focusIndex(likedTrackWrapper.index)
+                                libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), likedTrackWrapper.index, false)
+                            }
+                            onArtistClicked: if (likedTrackWrapper.artistMbid.length > 0) libraryView.openArtist(likedTrackWrapper.artistMbid, null)
+                            onLikeToggled: libraryView.toggleLikeTrack(likedTrackWrapper.item)
+                            onPlayNextRequested: libraryView.playNextTrack(likedTrackWrapper.item)
+                            onAddToQueueRequested: libraryView.addToQueueTrack(likedTrackWrapper.item)
+                            onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(likedTrackWrapper.item)
+                            onAddToPlaylistRequested: libraryView.addToPlaylistRequested(likedTrackWrapper.item)
+                            onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(likedTrackWrapper.item), [likedTrackWrapper.item])
+                            onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(likedTrackWrapper.item), libraryView.canonicalTrackKey(likedTrackWrapper.item))
+                            onStartRadioRequested: libraryView.startRadioFromTrack(likedTrackWrapper.item)
+                            onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
+                            onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+                        }
+
+                        // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
+                        Rectangle {
+                            objectName: "libraryPinKindBadge"
+                            visible: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item)).length > 0
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitHeight: 20
+                            implicitWidth: likedPinKindLbl.implicitWidth + 12
+                            radius: Theme.radiusPill
+                            color: Theme.tintColor(Theme.accent, 0.18)
+                            border.color: Theme.accent
+                            border.width: 1
+                            Label {
+                                id: likedPinKindLbl
+                                anchors.centerIn: parent
+                                text: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item))
+                                color: Theme.accent
+                                font.pixelSize: 9
+                                font.bold: true
+                            }
+                        }
                     }
                 }
             }
@@ -1309,7 +1432,7 @@ ScrollView {
                             plTrackRowItem.openTrackMenu(x, y)
                         }
 
-                        visible: !libraryView.offlineOnlyFilter || libraryView.isTrackPinned(plTrackRow.item)
+                        visible: libraryView.rowVisible(plTrackRow.item)
                         Layout.fillWidth: true
                         spacing: 4
 
@@ -1348,6 +1471,27 @@ ScrollView {
                             onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
                             onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
                             onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+                        }
+
+                        // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
+                        Rectangle {
+                            objectName: "libraryPlaylistPinKindBadge"
+                            visible: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item)).length > 0
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitHeight: 20
+                            implicitWidth: playlistPinKindLbl.implicitWidth + 12
+                            radius: Theme.radiusPill
+                            color: Theme.tintColor(Theme.accent, 0.18)
+                            border.color: Theme.accent
+                            border.width: 1
+                            Label {
+                                id: playlistPinKindLbl
+                                anchors.centerIn: parent
+                                text: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item))
+                                color: Theme.accent
+                                font.pixelSize: 9
+                                font.bold: true
+                            }
                         }
 
                         ToolButton {

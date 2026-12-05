@@ -83,6 +83,7 @@ func parsePlaybackSourceTier(raw json.RawMessage) int {
 type albumCacheSourcePlannerDeps struct {
 	resolve func(ctx context.Context, albumKey, albumMBID, albumTitle, artistName string, tracks []metadata.TrackMeta, includeExternal bool) (resolvers.AlbumSourcesResult, error)
 	open    func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec) (string, error)
+	pin     func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec, scopeType, scopeID string) (*library.OfflineLibraryItem, error)
 	// includeExternal mirrors the album-warmup external policy gate (warmup.go).
 	includeExternal func() bool
 	logger          *slog.Logger
@@ -201,7 +202,13 @@ func (p *albumCacheSourcePlanner) albumWarmTarget(sourceKey, trackKey string, ca
 			if urlStr != "" && !library.IsLoopbackStreamURL(urlStr) {
 				return nil, library.ErrOfflineUnsafeURL
 			}
-			return &library.OfflineResolvedSource{StreamURL: urlStr}, nil
+			return &library.OfflineResolvedSource{StreamURL: urlStr, FileIndex: -1}, nil
+		},
+		Pin: func(ctx context.Context, spec library.OfflineTrackSpec, scopeType, scopeID string) (*library.OfflineLibraryItem, error) {
+			if p.resolve.pin == nil {
+				return nil, library.ErrOfflineLibraryUnavailable
+			}
+			return p.resolve.pin(ctx, snapshot, spec, scopeType, scopeID)
 		},
 	}
 }
@@ -666,6 +673,13 @@ func (r *Router) albumCacheIncludeExternal() bool {
 // managed trackers disabled and loopback validation.
 func (r *Router) newAlbumCacheSourcePlanner(albumResolver *resolvers.AlbumSourceResolver, sessions *sourceSessionStore, streamResolver *resolvers.StreamResolver) *albumCacheSourcePlanner {
 	return newAlbumCacheSourcePlanner(albumCacheSourcePlannerDeps{
+		pin: func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec, scopeType, scopeID string) (*library.OfflineLibraryItem, error) {
+			full, err := openerForCandidate(streamResolver, candidate, spec)(ctx, spec)
+			if err != nil || full == nil {
+				return nil, library.ErrOfflineLibraryUnavailable
+			}
+			return newDaemonLibraryPinner(r.daemonClient).PinOfflineTrack(ctx, spec, *full, library.PinKindAutoCache, scopeType, scopeID)
+		},
 		resolve: func(ctx context.Context, albumKey, albumMBID, albumTitle, artistName string, tracks []metadata.TrackMeta, includeExternal bool) (resolvers.AlbumSourcesResult, error) {
 			res, _, err := resolveAlbumSourcesForCache(ctx, albumResolver, sessions, albumKey, albumTitle, artistName, tracks, includeExternal, false, false)
 			return res, err

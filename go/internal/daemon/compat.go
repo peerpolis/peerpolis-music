@@ -53,6 +53,7 @@ var (
 	minVersionStorageConfig      = SemVer{Major: 0, Minor: 12, Patch: 0}
 	minVersionNetworkDiagnostics = SemVer{Major: 0, Minor: 17, Patch: 0}
 	minVersionDebridSource       = SemVer{Major: 0, Minor: 18, Patch: 0}
+	minVersionLibrary            = SemVer{Major: 0, Minor: 19, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -157,6 +158,8 @@ func FeatureMinimumVersion(f Feature) (SemVer, bool) {
 		return minVersionNetworkDiagnostics, true
 	case FeatureDebridSource:
 		return minVersionDebridSource, true
+	case FeatureLibrary:
+		return minVersionLibrary, true
 	default:
 		return SemVer{}, false
 	}

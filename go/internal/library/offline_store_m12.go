@@ -84,7 +84,8 @@ func (s *OfflinePinStore) GetPin(ctx context.Context, scopeType, scopeID, trackK
 	err := s.db.SQL().QueryRowContext(ctx,
 		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 		        title, artist, album, group_id, pieces_root,
-		        local_path, root_path, size_bytes, status, last_error, pinned_at
+		        local_path, root_path, size_bytes, status, last_error, pinned_at,
+		        pin_kind, daemon_pin_id, content_id, rel_path, library_state
 		 FROM offline_pins
 		 WHERE scope_type = ? AND scope_id = ? AND track_key = ? LIMIT 1`,
 		scopeType, scopeID, trackKey,
@@ -92,6 +93,7 @@ func (s *OfflinePinStore) GetPin(ctx context.Context, scopeType, scopeID, trackK
 		&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
 		&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
 		&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+		&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OfflinePin{}, false, nil

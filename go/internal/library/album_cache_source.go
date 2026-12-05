@@ -85,12 +85,19 @@ type AlbumWarmPlanRequest struct {
 	Hint       AlbumSourceHint
 }
 
+// AlbumWarmPinFunc pins one planned track in the daemon library. It returns
+// ErrOfflineLibraryUnavailable when the daemon cannot serve the pin.
+type AlbumWarmPinFunc func(ctx context.Context, spec OfflineTrackSpec, scopeType, scopeID string) (*OfflineLibraryItem, error)
+
 // AlbumWarmTarget binds one canonical album track to the logical source snapshot that warmed it.
 type AlbumWarmTarget struct {
 	TrackKey  string
 	SourceKey string
 	InfoHash  string
 	Open      OfflineSourceOpener
+	// Pin, when set, pins the track in the daemon unified library (auto_cache)
+	// instead of warming the daemon stream cache over HTTP.
+	Pin AlbumWarmPinFunc
 }
 
 // AlbumWarmPlan is the immutable per-job warm snapshot. It carries no session token and no

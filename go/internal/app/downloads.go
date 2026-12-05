@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 type DownloadsListRequest struct {
@@ -73,6 +74,12 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 	if err != nil {
 		return EncodeErrorCode("store_error", errors.New("Could not load downloads."))
 	}
+	pinByTrack := map[string]library.OfflinePin{}
+	if pins, perr := r.offlineStore.ListPins(ctx, "", "", ""); perr == nil {
+		for _, p := range pins {
+			pinByTrack[p.TrackKey] = p
+		}
+	}
 	rows := make([]map[string]any, 0, len(sessions)+8)
 	seenScopes := map[string]bool{}
 	seenTransfers := map[string]bool{}
@@ -80,7 +87,7 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 		s := &sessions[i]
 		seenScopes[s.ScopeKey] = true
 		items, _ := r.downloadsStore.ListItems(ctx, s.SessionID, 0, 20)
-		rows = append(rows, r.downloadRow(ctx, s, items, false))
+		rows = append(rows, r.downloadRow(ctx, s, items, false, pinByTrack))
 		if s.State == "active" || s.State == "paused" {
 			for _, id := range s.TransferIDs {
 				seenTransfers[id] = true
@@ -137,15 +144,36 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 	})
 }
 
-func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, items []library.DownloadSessionTrack, legacy bool) map[string]any {
+func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, items []library.DownloadSessionTrack, legacy bool, pins map[string]library.OfflinePin) map[string]any {
 	itemsOut := make([]map[string]any, 0, len(items))
+	rowKind := ""
+	rowCanonical := ""
+	rowState := ""
 	for _, tr := range items {
+		pinKind, canonical, libState, relPath := "", "", "", ""
+		if p, ok := pins[tr.TrackKey]; ok {
+			pinKind = p.PinKind
+			if p.ContentID != "" {
+				canonical = tr.LocalPath
+				libState = p.LibraryState
+				relPath = p.RelPath
+			}
+		}
+		if rowKind == "" && pinKind != "" {
+			rowKind = pinKind
+		}
+		if rowCanonical == "" && canonical != "" {
+			rowCanonical = canonical
+			rowState = libState
+		}
 		itemsOut = append(itemsOut, map[string]any{
 			"track_key": tr.TrackKey, "title": tr.Title, "artist_name": tr.ArtistName,
 			"state": tr.State, "percent": tr.Percent, "bytes_done": tr.BytesDone,
 			"bytes_total": tr.BytesTotal, "error_code": tr.ErrorCode, "error_text": tr.ErrorText,
 			"local_path": tr.LocalPath, "verification_state": tr.VerificationState,
 			"source_tier": tr.SourceTier, "source_label": tr.SourceLabel,
+			"pin_kind": pinKind, "canonical_path": canonical, "library_state": libState,
+			"library_rel_path": relPath,
 		})
 	}
 	row := map[string]any{
@@ -164,6 +192,7 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 		"verification_state": s.VerificationState, "missing_count": s.MissingCount,
 		"started_at": s.StartedAt, "finished_at": s.FinishedAt, "updated_at": s.UpdatedAt,
 		"legacy": legacy, "items": itemsOut,
+		"pin_kind": rowKind, "canonical_path": rowCanonical, "library_state": rowState,
 		"actions": map[string]any{
 			"cancel": s.State == "active" || s.State == "paused",
 			"pause":  s.State == "active" && s.Kind != "track" && s.SourceKind != "cloud",
@@ -300,12 +329,24 @@ func (r *Router) legacyDownloadRows(ctx context.Context, tab, kind, query string
 			continue
 		}
 		items := make([]map[string]any, 0, len(pins))
+		rowKind := ""
+		rowCanonical := ""
+		rowState := ""
 		for _, p := range pins {
+			if rowKind == "" && p.PinKind != "" {
+				rowKind = p.PinKind
+			}
+			if rowCanonical == "" && p.ContentID != "" {
+				rowCanonical = p.LocalPath
+				rowState = p.LibraryState
+			}
 			items = append(items, map[string]any{
 				"track_key": p.TrackKey, "title": p.Title, "artist_name": p.Artist,
 				"state": p.Status, "percent": 100, "local_path": p.LocalPath,
 				"bytes_done": p.SizeBytes, "bytes_total": p.SizeBytes,
 				"verification_state": "unverified",
+				"pin_kind":           p.PinKind, "canonical_path": p.LocalPath,
+				"library_state": p.LibraryState, "library_rel_path": p.RelPath,
 			})
 		}
 		out = append(out, map[string]any{
@@ -313,6 +354,7 @@ func (r *Router) legacyDownloadRows(ctx context.Context, tab, kind, query string
 			"scope_id": sid, "kind": st, "title": title, "subtitle": artist,
 			"state": state, "legacy": true, "total_tracks": len(pins),
 			"completed_tracks": completed, "bytes_total": legacyBytes(pins),
+			"pin_kind": rowKind, "canonical_path": rowCanonical, "library_state": rowState,
 			"actions": map[string]any{"verify": true, "remove": true, "retry": false},
 			"items":   items,
 		})
@@ -450,9 +492,38 @@ func (r *Router) handleDownloadsVerify(ctx context.Context, reqJSON []byte) []by
 	}
 	tracks, _ := r.downloadsStore.ListItems(ctx, sess.SessionID, 0, 10000)
 	dir := r.effectiveOfflineDir()
+	pinByTrack := map[string]library.OfflinePin{}
+	if pins, perr := r.offlineStore.ListPins(ctx, sess.ScopeType, sess.ScopeID, ""); perr == nil {
+		for _, p := range pins {
+			pinByTrack[p.TrackKey] = p
+		}
+	}
 	missing := make([]map[string]any, 0)
 	for i := range tracks {
 		tr := &tracks[i]
+		// Milestone 27: canonical daemon items are verified through the daemon,
+		// not by checking the legacy offline directory.
+		if p, ok := pinByTrack[tr.TrackKey]; ok && p.ContentID != "" {
+			state := "missing"
+			if r.daemonClient != nil && r.daemonClient.IsConnected() && r.daemonClient.SupportsLibrary() {
+				if resp, rerr := r.daemonClient.ResolveLibraryPath(ctx, &pbv1.LibraryKey{ContentId: p.ContentID}); rerr == nil && resp.GetFound() {
+					state = "present"
+					if item := resp.GetItem(); item != nil && item.GetSizeBytes() > 0 {
+						tr.FileSize = int64(item.GetSizeBytes())
+					}
+					tr.LocalPath = resp.GetAbsPath()
+				}
+			}
+			_ = r.offlineStore.SetPinLibraryHealth(ctx, p.PinID, state)
+			if state == "present" {
+				tr.VerificationState = "verified"
+			} else {
+				tr.VerificationState = "missing"
+				tr.ErrorCode = "missing_in_library"
+				missing = append(missing, map[string]any{"track_key": tr.TrackKey, "title": tr.Title, "reason": "missing_in_library"})
+			}
+			continue
+		}
 		if tr.LocalPath == "" {
 			if tr.State == "unmatched" || tr.State == "skipped" {
 				continue

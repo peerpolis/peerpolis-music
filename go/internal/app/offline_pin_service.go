@@ -144,10 +144,15 @@ func openerForCandidate(resolver *resolvers.StreamResolver, cand resolvers.Strea
 		if strings.TrimSpace(oc.StreamURL) != "" && !library.IsLoopbackStreamURL(oc.StreamURL) {
 			return nil, library.ErrOfflineUnsafeURL
 		}
+		fileIndex := -1
+		if oc.FileIndex != nil && *oc.FileIndex >= 0 {
+			fileIndex = int(*oc.FileIndex)
+		}
 		return &library.OfflineResolvedSource{
 			Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
 			PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
 			SizeBytes: oc.SizeBytes, TransferID: transferIDForOpenedCandidate(oc),
+			FileIndex: fileIndex,
 		}, nil
 	}
 }

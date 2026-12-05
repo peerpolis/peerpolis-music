@@ -34,6 +34,22 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.15.0" date="2026-12-05">
+      <description>
+        <p>
+          Pins offline downloads in peerpolisd's unified content library instead
+          of keeping a second client-side copy: deliberate downloads and album
+          auto-cache resolve to canonical library paths, downloads show truthful
+          pin kinds and missing states, and Settings reports the daemon library
+          root, free space, dedupe counters and pins.
+        </p>
+        <p>
+          Adds a resumable one-time migration of the legacy flat offline folder,
+          deleting local duplicates only after the daemon confirms a verified
+          canonical copy.
+        </p>
+      </description>
+    </release>
     <release version="0.14.0" date="2026-12-05">
       <description>
         <p>

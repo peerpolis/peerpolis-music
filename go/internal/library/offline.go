@@ -51,6 +51,38 @@ type OfflinePin struct {
 	Status        string `json:"status"`
 	LastError     string `json:"last_error,omitempty"`
 	PinnedAt      int64  `json:"pinned_at"`
+	// PinKind is the truthful reason the content is retained: deliberate,
+	// auto_cache, or prefetch. Empty is normalized to deliberate.
+	PinKind string `json:"pin_kind"`
+	// DaemonPinID is the unified-library pin id, when this row references a
+	// canonical daemon library file instead of a client-side copy.
+	DaemonPinID string `json:"daemon_pin_id,omitempty"`
+	// ContentID is the daemon's "sha256:<hex>" identity for that canonical file.
+	ContentID string `json:"content_id,omitempty"`
+	// RelPath is the canonical path relative to the daemon library root.
+	RelPath string `json:"rel_path,omitempty"`
+	// LibraryState is the last observed daemon state: present, missing, or empty
+	// for legacy client-side copies.
+	LibraryState string `json:"library_state,omitempty"`
+}
+
+// Pin kinds mirrored from Core M19's library pins.
+const (
+	PinKindDeliberate = "deliberate"
+	PinKindAutoCache  = "auto_cache"
+	PinKindPrefetch   = "prefetch"
+)
+
+// NormalizePinKind maps raw input to a supported pin kind, defaulting to deliberate.
+func NormalizePinKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case PinKindAutoCache:
+		return PinKindAutoCache
+	case PinKindPrefetch:
+		return PinKindPrefetch
+	default:
+		return PinKindDeliberate
+	}
 }
 
 // OfflineScopeSummary reports aggregate pin counts for a single scope (album/playlist/liked/track).
@@ -151,6 +183,8 @@ type OfflinePinOptions struct {
 	CompletedBaseline   int
 	UnmatchedTracks     int
 	SkipTracks          map[string]string
+	// PinKind is deliberate, auto_cache, or prefetch. Empty means deliberate.
+	PinKind string
 }
 
 var (
@@ -176,6 +210,10 @@ type OfflineResolvedSource struct {
 	// TransferID is the deterministic daemon transfer opened for this source
 	// (external:<hash>:<index> or debrid:<hash>:<index>). Empty for group/file sources.
 	TransferID string
+	// FileIndex is the torrent file index when the opener knows it; -1 means
+	// unknown. It lets a library pin request the daemon download by
+	// info_hash+file_index instead of only resolving an existing pieces_root.
+	FileIndex int
 }
 
 // OfflineSourceResolver abstracts Tier 1-3 stream resolution to avoid circular imports with resolvers/.
@@ -289,6 +327,11 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 	}
 	pin.LastError = strings.TrimSpace(pin.LastError)
 	pin.Status = normalizeOfflineStatus(pin.Status)
+	pin.PinKind = NormalizePinKind(pin.PinKind)
+	pin.DaemonPinID = strings.TrimSpace(pin.DaemonPinID)
+	pin.ContentID = strings.TrimSpace(pin.ContentID)
+	pin.RelPath = strings.TrimSpace(pin.RelPath)
+	pin.LibraryState = strings.TrimSpace(pin.LibraryState)
 	pin.TrackKey = strings.TrimSpace(pin.TrackKey)
 	if pin.TrackKey == "" {
 		pin.TrackKey = CanonicalTrackKey(pin.RecordingMBID, pin.Artist, pin.Title)
@@ -325,8 +368,9 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 		`INSERT INTO offline_pins (
 			pin_id, scope_type, scope_id, track_key, recording_mbid,
 			title, artist, album, group_id, pieces_root,
-			local_path, root_path, size_bytes, status, last_error, pinned_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			local_path, root_path, size_bytes, status, last_error, pinned_at,
+			pin_kind, daemon_pin_id, content_id, rel_path, library_state
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(scope_type, scope_id, track_key) DO UPDATE SET
 			recording_mbid = CASE WHEN excluded.recording_mbid != '' THEN excluded.recording_mbid ELSE offline_pins.recording_mbid END,
 			title          = CASE WHEN excluded.title != '' THEN excluded.title ELSE offline_pins.title END,
@@ -339,10 +383,16 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 			size_bytes     = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE offline_pins.size_bytes END,
 			status         = excluded.status,
 			last_error     = excluded.last_error,
-			pinned_at      = CASE WHEN excluded.pinned_at > 0 THEN excluded.pinned_at ELSE offline_pins.pinned_at END`,
+			pinned_at      = CASE WHEN excluded.pinned_at > 0 THEN excluded.pinned_at ELSE offline_pins.pinned_at END,
+			pin_kind       = excluded.pin_kind,
+			daemon_pin_id  = CASE WHEN excluded.daemon_pin_id != '' THEN excluded.daemon_pin_id ELSE offline_pins.daemon_pin_id END,
+			content_id     = CASE WHEN excluded.content_id != '' THEN excluded.content_id ELSE offline_pins.content_id END,
+			rel_path       = CASE WHEN excluded.rel_path != '' THEN excluded.rel_path ELSE offline_pins.rel_path END,
+			library_state  = CASE WHEN excluded.library_state != '' THEN excluded.library_state ELSE offline_pins.library_state END`,
 		pin.PinID, pin.ScopeType, pin.ScopeID, pin.TrackKey, pin.RecordingMBID,
 		pin.Title, pin.Artist, pin.Album, pin.GroupID, pin.PiecesRoot,
 		pin.LocalPath, pin.RootPath, pin.SizeBytes, pin.Status, pin.LastError, pin.PinnedAt,
+		pin.PinKind, pin.DaemonPinID, pin.ContentID, pin.RelPath, pin.LibraryState,
 	)
 	if err != nil {
 		return OfflinePin{}, fmt.Errorf("upsert offline pin: %w", err)
@@ -423,7 +473,8 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 
 	query := `SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 	                 title, artist, album, group_id, pieces_root,
-	                 local_path, root_path, size_bytes, status, last_error, pinned_at
+	                 local_path, root_path, size_bytes, status, last_error, pinned_at,
+	                 pin_kind, daemon_pin_id, content_id, rel_path, library_state
 	          FROM offline_pins`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
@@ -443,6 +494,7 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 			&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
 			&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
 			&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+			&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
 		); err != nil {
 			return nil, fmt.Errorf("scan offline pin: %w", err)
 		}
@@ -619,7 +671,8 @@ func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordi
 	err := s.db.SQL().QueryRowContext(ctx,
 		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 		        title, artist, album, group_id, pieces_root,
-		        local_path, root_path, size_bytes, status, last_error, pinned_at
+		        local_path, root_path, size_bytes, status, last_error, pinned_at,
+		        pin_kind, daemon_pin_id, content_id, rel_path, library_state
 		 FROM offline_pins
 		 WHERE status = 'pinned' AND local_path != ''
 		   AND (
@@ -635,6 +688,7 @@ func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordi
 		&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
 		&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
 		&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+		&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -768,6 +822,7 @@ type OfflinePinManager struct {
 	offlineDir     string
 	legacyDir      string // default root captured at construction, used for pre-M13 pins
 	resolver       OfflineSourceResolver
+	library        OfflineLibraryPinner
 	daemon         OfflineDaemonDownloader
 	httpClient     *http.Client
 	transferCloser func(ctx context.Context, transferID string) error
@@ -1071,6 +1126,44 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// Remove daemon pins first, while the rows still identify them. A daemon
+	// failure must not block the client-side bookkeeping; the daemon GC is the
+	// authority for canonical files and never depends on this client.
+	if m.library != nil {
+		var (
+			daemonPinIDs  []string
+			daemonContent []string
+			listed        []OfflinePin
+			listErr       error
+		)
+		if strings.TrimSpace(pinID) != "" {
+			listed, listErr = m.store.ListPins(ctx, "", "", "")
+		} else {
+			listed, listErr = m.store.ListPins(ctx, scopeType, scopeID, "")
+		}
+		if listErr == nil {
+			wantPin := strings.TrimSpace(pinID)
+			wantTrack := strings.TrimSpace(trackKey)
+			for _, p := range listed {
+				if wantPin != "" && p.PinID != wantPin {
+					continue
+				}
+				if wantPin == "" && wantTrack != "" && p.TrackKey != wantTrack &&
+					p.RecordingMBID != wantTrack {
+					continue
+				}
+				if p.DaemonPinID != "" {
+					daemonPinIDs = append(daemonPinIDs, p.DaemonPinID)
+				} else if p.ContentID != "" {
+					daemonContent = append(daemonContent, p.ContentID)
+				}
+			}
+		}
+		if len(daemonPinIDs) > 0 || len(daemonContent) > 0 {
+			_ = m.library.UnpinOfflineTracks(ctx, daemonPinIDs, daemonContent)
+		}
+	}
+
 	removedPins, pinRefs, err := m.store.DeletePins(ctx, pinID, scopeType, scopeID, trackKey)
 	if err != nil {
 		return UnpinResult{}, err
@@ -1193,6 +1286,29 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 
 	groupID = src.GroupID
 	piecesRoot = src.PiecesRoot
+
+	// Milestone 27: pin through the daemon's unified library first. A successful
+	// pin returns the canonical daemon path and writes no client-side copy. Only
+	// an unavailable daemon/key falls back to the legacy local-copy path.
+	if m.library != nil {
+		item, pinErr := m.library.PinOfflineTrack(ctx, spec, *src, NormalizePinKind(pin.PinKind), pin.ScopeType, pin.ScopeID)
+		if pinErr == nil && item != nil && strings.TrimSpace(item.AbsPath) != "" && item.State != "missing" {
+			size := item.SizeBytes
+			if size <= 0 {
+				size = int64(src.SizeBytes)
+			}
+			_ = m.store.SetPinLibrary(ctx, pin.PinID, item.PinID, item.ContentID, item.RelPath, item.AbsPath, size)
+			if job != nil {
+				if src.TransferID != "" {
+					job.addTransfer(src.TransferID)
+				}
+			}
+			return item.AbsPath, size, groupID, piecesRoot, nil
+		}
+		if pinErr != nil && !errors.Is(pinErr, ErrOfflineLibraryUnavailable) {
+			return "", 0, groupID, piecesRoot, fmt.Errorf("library pin: %w", pinErr)
+		}
+	}
 
 	if strings.TrimSpace(root) == "" {
 		return "", 0, groupID, piecesRoot, errors.New("offline directory is not configured")

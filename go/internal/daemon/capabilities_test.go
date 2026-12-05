@@ -211,8 +211,8 @@ func TestCapabilitiesCompatibilityProbePrecedenceAndHints(t *testing.T) {
 		}
 
 		st := client.Status()
-		if st.Compatibility.State != CompatStateLimited || len(st.Compatibility.MissingFeatures) != 3 {
-			t.Fatalf("expected limited compatibility with 3 missing features, got %+v", st.Compatibility)
+		if st.Compatibility.State != CompatStateLimited || len(st.Compatibility.MissingFeatures) != 4 {
+			t.Fatalf("expected limited compatibility with 4 missing features, got %+v", st.Compatibility)
 		}
 		if !strings.Contains(st.CapabilityMessages[string(FeatureGlobalShares)], "requires peerpolisd 0.12.0 or newer") {
 			t.Fatalf("expected version upgrade hint for 0.11.0 global_shares, got %q", st.CapabilityMessages[string(FeatureGlobalShares)])

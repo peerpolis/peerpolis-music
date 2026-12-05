@@ -43,6 +43,10 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 		return nil, err
 	}
 	for _, c := range res.Candidates {
+		fileIndex := -1
+		if c.FileIndex != nil && *c.FileIndex >= 0 {
+			fileIndex = int(*c.FileIndex)
+		}
 		if c.Tier <= resolvers.TierPublicGroup && library.IsLoopbackStreamURL(c.StreamURL) {
 			return &library.OfflineResolvedSource{
 				Tier:          c.Tier,
@@ -52,12 +56,14 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 				StreamURL:     c.StreamURL,
 				FileName:      c.FileName,
 				SizeBytes:     c.SizeBytes,
+				FileIndex:     fileIndex,
 			}, nil
 		}
 		if c.Tier <= resolvers.TierPublicGroup && c.StreamURL == "" && c.GroupID != "" && c.InfoHashV2Hex != "" {
 			return &library.OfflineResolvedSource{
 				Tier: c.Tier, GroupID: c.GroupID, InfoHashV2Hex: c.InfoHashV2Hex,
 				PiecesRoot: c.PiecesRoot, FileName: c.FileName, SizeBytes: c.SizeBytes,
+				FileIndex: fileIndex,
 			}, nil
 		}
 		if c.Tier == resolvers.TierExternal {
@@ -81,10 +87,14 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 			if !library.IsLoopbackStreamURL(oc.StreamURL) {
 				return nil, library.ErrOfflineUnsafeURL
 			}
+			ocIndex := -1
+			if oc.FileIndex != nil && *oc.FileIndex >= 0 {
+				ocIndex = int(*oc.FileIndex)
+			}
 			return &library.OfflineResolvedSource{
 				Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
 				PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
-				SizeBytes: oc.SizeBytes,
+				SizeBytes: oc.SizeBytes, FileIndex: ocIndex,
 			}, nil
 		}
 	}

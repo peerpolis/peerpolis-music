@@ -96,8 +96,9 @@ func TestM26DebridSourceFeatureContract(t *testing.T) {
 	if index == -1 {
 		t.Fatal("debrid_source must be registered in AllFeatures")
 	}
-	if index != len(AllFeatures)-1 {
-		t.Fatalf("debrid_source must be appended last for stable ordering, got index %d", index)
+	// UI M27 appends library after debrid_source; M26's entry stays second-to-last.
+	if index != len(AllFeatures)-2 {
+		t.Fatalf("debrid_source must stay second-to-last for stable ordering, got index %d", index)
 	}
 
 	message := FeatureDisabledMessage(FeatureDebridSource)

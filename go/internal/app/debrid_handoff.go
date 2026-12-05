@@ -128,6 +128,7 @@ func (s *cloudHandoffSink) HandoffReady(ctx context.Context, req resolvers.Cloud
 			Source: &library.OfflineResolvedSource{
 				Tier: res.Candidate.Tier, StreamURL: res.Candidate.StreamURL,
 				FileName: res.Candidate.FileName, SizeBytes: res.Candidate.SizeBytes,
+				FileIndex: -1,
 			},
 		})
 	}

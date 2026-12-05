@@ -399,12 +399,13 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 	}
 
 	pins := make([]OfflinePin, len(specs))
+	pinKind := NormalizePinKind(opts.PinKind)
 	for i, spec := range specs {
 		pin, ensureErr := m.store.EnsurePin(jobCtx, OfflinePin{
 			ScopeType: normScope, ScopeID: sid,
 			TrackKey: canonicalSpecKey(spec), RecordingMBID: spec.RecordingMBID,
 			Title: spec.Title, Artist: spec.ArtistName, Album: spec.AlbumTitle,
-			RootPath: root, Status: OfflineStatusPending,
+			RootPath: root, Status: OfflineStatusPending, PinKind: pinKind,
 		})
 		if ensureErr != nil {
 			code, text := OfflineErrorInfo(ensureErr)
