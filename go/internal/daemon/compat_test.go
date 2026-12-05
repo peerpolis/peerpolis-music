@@ -100,21 +100,23 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 	allOK := Capabilities{
 		Probed: true,
 		Features: map[Feature]bool{
-			FeatureExternalStreams: true,
-			FeatureTransfers:       true,
-			FeatureDebrid:          true,
-			FeatureGlobalShares:    true,
-			FeatureStorageConfig:   true,
+			FeatureExternalStreams:    true,
+			FeatureTransfers:          true,
+			FeatureDebrid:             true,
+			FeatureGlobalShares:       true,
+			FeatureStorageConfig:      true,
+			FeatureNetworkDiagnostics: true,
 		},
 	}
 	missingTwo := Capabilities{
 		Probed: true,
 		Features: map[Feature]bool{
-			FeatureExternalStreams: true,
-			FeatureTransfers:       true,
-			FeatureDebrid:          true,
-			FeatureGlobalShares:    false,
-			FeatureStorageConfig:   false,
+			FeatureExternalStreams:    true,
+			FeatureTransfers:          true,
+			FeatureDebrid:             true,
+			FeatureGlobalShares:       false,
+			FeatureStorageConfig:      false,
+			FeatureNetworkDiagnostics: true,
 		},
 	}
 

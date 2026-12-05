@@ -137,3 +137,88 @@ func FormatNATReachability(r pbv1.NATReachability) string {
 		return "UNKNOWN"
 	}
 }
+
+// FormatInternetReachability maps pbv1.InternetReachability to the snake_case
+// vocabulary consumed by the Diagnostics port-mapping card. "unreachable" is a
+// client-side presentation state: the mirrored Core M16 enum has no member for it.
+func FormatInternetReachability(r pbv1.InternetReachability) string {
+	switch r {
+	case pbv1.InternetReachability_INTERNET_REACHABILITY_REACHABLE_DIRECT:
+		return "reachable_direct"
+	case pbv1.InternetReachability_INTERNET_REACHABILITY_MAPPED_UNVERIFIED:
+		return "mapped_unverified"
+	case pbv1.InternetReachability_INTERNET_REACHABILITY_RELAYED_ONLY:
+		return "relayed_only"
+	case pbv1.InternetReachability_INTERNET_REACHABILITY_CGNAT_SUSPECTED:
+		return "cgnat_suspected"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPortMappingMode maps pbv1.PortMappingMode to a snake_case mode string.
+func FormatPortMappingMode(m pbv1.PortMappingMode) string {
+	switch m {
+	case pbv1.PortMappingMode_PORT_MAPPING_MODE_AUTO:
+		return "auto"
+	case pbv1.PortMappingMode_PORT_MAPPING_MODE_UPNP:
+		return "upnp"
+	case pbv1.PortMappingMode_PORT_MAPPING_MODE_NATPMP:
+		return "natpmp"
+	case pbv1.PortMappingMode_PORT_MAPPING_MODE_OFF:
+		return "off"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPortMappingProtocol maps pbv1.PortMappingProtocol to a snake_case
+// protocol string. "none" is reserved for a future explicit no-gateway state.
+func FormatPortMappingProtocol(p pbv1.PortMappingProtocol) string {
+	switch p {
+	case pbv1.PortMappingProtocol_PORT_MAPPING_PROTOCOL_UPNP:
+		return "upnp"
+	case pbv1.PortMappingProtocol_PORT_MAPPING_PROTOCOL_NATPMP:
+		return "natpmp"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPortMappingState maps pbv1.PortMappingState to the client vocabulary.
+// PARTIAL is presented as "degraded"; UNAVAILABLE means no gateway could be
+// engaged and is presented as "error" so the UI can surface the reason.
+func FormatPortMappingState(s pbv1.PortMappingState) string {
+	switch s {
+	case pbv1.PortMappingState_PORT_MAPPING_STATE_DISABLED:
+		return "disabled"
+	case pbv1.PortMappingState_PORT_MAPPING_STATE_DISCOVERING:
+		return "discovering"
+	case pbv1.PortMappingState_PORT_MAPPING_STATE_ACTIVE:
+		return "active"
+	case pbv1.PortMappingState_PORT_MAPPING_STATE_PARTIAL:
+		return "degraded"
+	case pbv1.PortMappingState_PORT_MAPPING_STATE_UNAVAILABLE,
+		pbv1.PortMappingState_PORT_MAPPING_STATE_ERROR:
+		return "error"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPortMappingEntryState maps a single lease state to the client
+// vocabulary. CONFLICT is surfaced as "error" because the port could not be
+// reserved for this transport.
+func FormatPortMappingEntryState(s pbv1.PortMappingEntryState) string {
+	switch s {
+	case pbv1.PortMappingEntryState_PORT_MAPPING_ENTRY_STATE_PENDING:
+		return "pending"
+	case pbv1.PortMappingEntryState_PORT_MAPPING_ENTRY_STATE_ACTIVE:
+		return "active"
+	case pbv1.PortMappingEntryState_PORT_MAPPING_ENTRY_STATE_CONFLICT,
+		pbv1.PortMappingEntryState_PORT_MAPPING_ENTRY_STATE_ERROR:
+		return "error"
+	default:
+		return "unknown"
+	}
+}

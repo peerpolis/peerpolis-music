@@ -23,6 +23,11 @@ const (
 	FeatureDebrid          Feature = "debrid"
 	FeatureGlobalShares    Feature = "global_shares"
 	FeatureStorageConfig   Feature = "storage_config"
+	// FeatureNetworkDiagnostics gates connection and tracker telemetry. It is
+	// appended so existing feature order (messages, compatibility output) stays
+	// stable. The mirrored Core M16 contract cannot probe it yet; see
+	// probeCapabilities for the activation precondition.
+	FeatureNetworkDiagnostics Feature = "network_diagnostics"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -32,6 +37,7 @@ var AllFeatures = []Feature{
 	FeatureDebrid,
 	FeatureGlobalShares,
 	FeatureStorageConfig,
+	FeatureNetworkDiagnostics,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -108,6 +114,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "Global shared folders require peerpolisd with Milestone 12. This daemon is older; per-group share mounts still work."
 	case FeatureStorageConfig:
 		return "Daemon storage settings require peerpolisd with Milestone 12. Paths cannot be changed from this client on this daemon."
+	case FeatureNetworkDiagnostics:
+		return "Connection and tracker telemetry require peerpolisd 0.17.0 or newer. This daemon does not report them; NAT reachability, port mapping and swarm diagnostics remain available."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -205,59 +213,74 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 		feature Feature
 		ok      bool
 	}
-	results := make(chan result, len(AllFeatures))
-	run := func(f Feature, fn func(context.Context) error) {
+	type probe struct {
+		feature Feature
+		call    func(context.Context) error
+	}
+	// FeatureNetworkDiagnostics is intentionally absent from this list: the
+	// mirrored Core M16 contract has neither the pagination request fields nor the
+	// effective-limit echo that make the capability-first probe possible. Until
+	// the client mirror advances to Core M17, the feature stays unsupported and
+	// the Diagnostics view renders the upgrade message instead of empty tables.
+	probes := []probe{
+		{FeatureExternalStreams, func(ctx context.Context) error {
+			_, err := svc.InspectExternalTorrent(ctx, &pbv1.InspectExternalTorrentRequest{})
+			return err
+		}},
+		{FeatureTransfers, func(ctx context.Context) error {
+			_, err := svc.GetTransferStatus(ctx, &pbv1.GetTransferStatusRequest{})
+			return err
+		}},
+		{FeatureDebrid, func(ctx context.Context) error {
+			_, err := svc.OpenDebridPublicStream(ctx, &pbv1.OpenDebridPublicStreamRequest{})
+			return err
+		}},
+		{FeatureGlobalShares, func(ctx context.Context) error {
+			_, err := svc.ListGlobalShareMounts(ctx, &pbv1.ListGlobalShareMountsRequest{})
+			return err
+		}},
+		{FeatureStorageConfig, func(ctx context.Context) error {
+			_, err := svc.GetStorageConfig(ctx, &pbv1.GetStorageConfigRequest{})
+			return err
+		}},
+	}
+
+	results := make(chan result, len(probes))
+	run := func(p probe) {
 		go func() {
 			callCtx, callCancel := context.WithTimeout(probeCtx, 2*time.Second)
 			defer callCancel()
-			err := fn(callCtx)
+			err := p.call(callCtx)
 			if err == nil {
-				results <- result{feature: f, ok: true}
+				results <- result{feature: p.feature, ok: true}
 				return
 			}
 			code := status.Code(err)
 			if code == codes.Unimplemented {
-				results <- result{feature: f, ok: false}
+				results <- result{feature: p.feature, ok: false}
 				return
 			}
 			if code == codes.Unavailable || code == codes.DeadlineExceeded || code == codes.Canceled {
 				// Ambiguous transport failure: keep the feature unprobed for this epoch.
-				results <- result{feature: f, ok: false}
+				results <- result{feature: p.feature, ok: false}
 				return
 			}
 			// Any other status proves the RPC exists (InvalidArgument, FailedPrecondition, ...).
-			results <- result{feature: f, ok: true}
+			results <- result{feature: p.feature, ok: true}
 		}()
 	}
 
-	run(FeatureExternalStreams, func(ctx context.Context) error {
-		_, err := svc.InspectExternalTorrent(ctx, &pbv1.InspectExternalTorrentRequest{})
-		return err
-	})
-	run(FeatureTransfers, func(ctx context.Context) error {
-		_, err := svc.GetTransferStatus(ctx, &pbv1.GetTransferStatusRequest{})
-		return err
-	})
-	run(FeatureDebrid, func(ctx context.Context) error {
-		_, err := svc.OpenDebridPublicStream(ctx, &pbv1.OpenDebridPublicStreamRequest{})
-		return err
-	})
-	run(FeatureGlobalShares, func(ctx context.Context) error {
-		_, err := svc.ListGlobalShareMounts(ctx, &pbv1.ListGlobalShareMountsRequest{})
-		return err
-	})
-	run(FeatureStorageConfig, func(ctx context.Context) error {
-		_, err := svc.GetStorageConfig(ctx, &pbv1.GetStorageConfigRequest{})
-		return err
-	})
+	for _, p := range probes {
+		run(p)
+	}
 
 	features := make(map[Feature]bool, len(AllFeatures))
-	for done := 0; done < len(AllFeatures); done++ {
+	for done := 0; done < len(probes); done++ {
 		select {
 		case res := <-results:
 			features[res.feature] = res.ok
 		case <-probeCtx.Done():
-			done = len(AllFeatures)
+			done = len(probes)
 		}
 	}
 	for _, f := range AllFeatures {

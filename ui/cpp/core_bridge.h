@@ -35,7 +35,8 @@ class CoreBridge : public QObject {
 
     // Runtime capability probe snapshot; version is a hint and probes are authoritative.
     // Shape: { external_streams: {supported, message}, transfers: {...}, debrid: {...},
-    //          global_shares: {...}, storage_config: {...}, probed: bool, daemon_version: string }.
+    //          global_shares: {...}, storage_config: {...}, network_diagnostics: {...},
+    //          probed: bool, daemon_version: string }.
     Q_PROPERTY(QVariantMap daemonCapabilities READ daemonCapabilities NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap daemonCapabilityMessages READ daemonCapabilityMessages NOTIFY daemonStatusChanged)
     Q_PROPERTY(QVariantMap daemonCompatibility READ daemonCompatibility NOTIFY daemonStatusChanged)

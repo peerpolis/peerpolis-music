@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
@@ -180,9 +182,46 @@ type SwarmBottleneckDTO struct {
 	Bottleneck       string `json:"bottleneck"`
 }
 
+// PortMappingEntryDTO is one UPnP/NAT-PMP lease. lease_seconds is the remaining
+// lease computed from the daemon's absolute lease_expires_at; 0 means unknown or
+// already expired.
+type PortMappingEntryDTO struct {
+	Transport    string `json:"transport"`
+	Purpose      string `json:"purpose"`
+	InternalPort uint32 `json:"internal_port"`
+	ExternalPort uint32 `json:"external_port"`
+	LeaseSeconds int64  `json:"lease_seconds"`
+	State        string `json:"state"`
+	Attempts     uint32 `json:"attempts"`
+	LastError    string `json:"last_error"`
+}
+
+// PortMappingDTO is the client-owned projection of PortMappingStatus (Core M16).
+// Mappings is always non-nil so QML can rely on .length.
+type PortMappingDTO struct {
+	Enabled        bool                  `json:"enabled"`
+	Mode           string                `json:"mode"`
+	Protocol       string                `json:"protocol"`
+	State          string                `json:"state"`
+	ExternalIP     string                `json:"external_ip"`
+	CGNATSuspected bool                  `json:"cgnat_suspected"`
+	DisabledReason string                `json:"disabled_reason"`
+	RenewalsTotal  uint64                `json:"renewals_total"`
+	FailuresTotal  uint64                `json:"failures_total"`
+	AttemptCount   uint32                `json:"attempt_count"`
+	LastSuccessAt  int64                 `json:"last_success_at"`
+	LastError      string                `json:"last_error"`
+	UpdatedAt      int64                 `json:"updated_at"`
+	Mappings       []PortMappingEntryDTO `json:"mappings"`
+}
+
 type DiagnosticsDTO struct {
 	DaemonConnected          bool                  `json:"daemon_connected"`
 	NATReachability          string                `json:"nat_reachability"`
+	InternetReachability     string                `json:"internet_reachability"`
+	InternetReachable        bool                  `json:"internet_reachable"`
+	NATReachabilityForced    bool                  `json:"nat_reachability_forced"`
+	PortMapping              PortMappingDTO        `json:"port_mapping"`
 	ActiveRelayAddrs         []string              `json:"active_relay_addrs"`
 	DCUtRUpgradesTotal       uint64                `json:"dcutr_upgrades_total"`
 	DHTRoutingTableSize      uint32                `json:"dht_routing_table_size"`
@@ -636,12 +675,16 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 	debridSection := r.collectDebridDiagnostics(ctx)
 	if client == nil || !client.IsConnected() {
 		return EncodeOK(DiagnosticsDTO{
-			DaemonConnected:  false,
-			NATReachability:  "UNKNOWN",
-			ActiveRelayAddrs: []string{},
-			ActiveSwarms:     []SwarmBottleneckDTO{},
-			BandwidthPolicy:  toBandwidthPolicyDTO(nil),
-			Debrid:           &debridSection,
+			DaemonConnected:       false,
+			NATReachability:       "UNKNOWN",
+			InternetReachability:  "unknown",
+			InternetReachable:     false,
+			NATReachabilityForced: false,
+			PortMapping:           toPortMappingDTO(nil, time.Now().Unix()),
+			ActiveRelayAddrs:      []string{},
+			ActiveSwarms:          []SwarmBottleneckDTO{},
+			BandwidthPolicy:       toBandwidthPolicyDTO(nil),
+			Debrid:                &debridSection,
 		})
 	}
 	resp, err := client.GetDiagnostics(ctx)
@@ -676,9 +719,14 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 	}
 
 	hitRate := resp.GetUltrapeerHitRate()
+	now := time.Now().Unix()
 	return EncodeOK(DiagnosticsDTO{
 		DaemonConnected:          true,
 		NATReachability:          daemon.FormatNATReachability(resp.GetNatReachability()),
+		InternetReachability:     daemon.FormatInternetReachability(resp.GetInternetReachability()),
+		InternetReachable:        resp.GetInternetReachable(),
+		NATReachabilityForced:    resp.GetNatReachabilityForced(),
+		PortMapping:              toPortMappingDTO(resp.GetPortMapping(), now),
 		ActiveRelayAddrs:         relays,
 		DCUtRUpgradesTotal:       resp.GetDcutrUpgradesTotal(),
 		DHTRoutingTableSize:      resp.GetDhtRoutingTableSize(),
@@ -944,5 +992,87 @@ func toBandwidthPolicyDTO(p *pbv1.BandwidthPolicy) BandwidthPolicyDTO {
 		EffectiveDownloadBps: p.GetEffectiveDownloadBps(),
 		ActiveWindowLabel:    activeLabel,
 		UpdatedAt:            p.GetUpdatedAt(),
+	}
+}
+
+const maxDiagnosticErrorRunes = 120
+
+var (
+	// diagnosticURLRE strips any URL-shaped token, including its query string, so
+	// a gateway control URL with an embedded passkey can never reach the UI.
+	diagnosticURLRE = regexp.MustCompile(`(?i)\b(?:https?|udp|wss?|ftp)://[^\s"'<>]+`)
+	// diagnosticSecretRE strips credential-bearing key/value pairs that appear
+	// outside a URL (e.g. a tracker passkey echoed in an error body).
+	diagnosticSecretRE = regexp.MustCompile(`(?i)\b(passkey|pass_key|token|auth|key|sig|signature|secret)=([^\s&"'<>]+)`)
+)
+
+// sanitizeDiagnosticText makes a daemon error safe to display: one line, no
+// URL/query string/passkey, at most maxDiagnosticErrorRunes characters. It is
+// defensive re-sanitization; the daemon already guarantees short fixed tokens.
+func sanitizeDiagnosticText(raw string) string {
+	text := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if text == "" {
+		return ""
+	}
+	text = diagnosticURLRE.ReplaceAllString(text, "[redacted-url]")
+	text = diagnosticSecretRE.ReplaceAllString(text, "[redacted]")
+	runes := []rune(text)
+	if len(runes) > maxDiagnosticErrorRunes {
+		text = string(runes[:maxDiagnosticErrorRunes])
+	}
+	return strings.TrimSpace(text)
+}
+
+// toPortMappingDTO projects the Core M16 port-mapping status into the JSON
+// contract consumed by PortMappingCard.qml. A nil status keeps every key present
+// with an empty mappings slice.
+func toPortMappingDTO(p *pbv1.PortMappingStatus, nowUnix int64) PortMappingDTO {
+	if p == nil {
+		return PortMappingDTO{
+			Mode:     "unknown",
+			Protocol: "unknown",
+			State:    "unknown",
+			Mappings: []PortMappingEntryDTO{},
+		}
+	}
+	mappings := make([]PortMappingEntryDTO, 0, len(p.GetMappings()))
+	for _, m := range p.GetMappings() {
+		if m == nil {
+			continue
+		}
+		mappings = append(mappings, toPortMappingEntryDTO(m, nowUnix))
+	}
+	return PortMappingDTO{
+		Enabled:        p.GetEnabled(),
+		Mode:           daemon.FormatPortMappingMode(p.GetMode()),
+		Protocol:       daemon.FormatPortMappingProtocol(p.GetProtocol()),
+		State:          daemon.FormatPortMappingState(p.GetState()),
+		ExternalIP:     strings.TrimSpace(p.GetExternalIp()),
+		CGNATSuspected: p.GetCgnatSuspected(),
+		DisabledReason: sanitizeDiagnosticText(p.GetDisabledReason()),
+		RenewalsTotal:  p.GetRenewalsTotal(),
+		FailuresTotal:  p.GetFailuresTotal(),
+		AttemptCount:   p.GetAttemptCount(),
+		LastSuccessAt:  p.GetLastSuccessAt(),
+		LastError:      sanitizeDiagnosticText(p.GetLastError()),
+		UpdatedAt:      p.GetUpdatedAt(),
+		Mappings:       mappings,
+	}
+}
+
+func toPortMappingEntryDTO(m *pbv1.PortMappingInfo, nowUnix int64) PortMappingEntryDTO {
+	var leaseSeconds int64
+	if expiresAt := m.GetLeaseExpiresAt(); expiresAt > nowUnix {
+		leaseSeconds = expiresAt - nowUnix
+	}
+	return PortMappingEntryDTO{
+		Transport:    strings.ToLower(strings.TrimSpace(m.GetTransport())),
+		Purpose:      strings.ToLower(strings.TrimSpace(m.GetPurpose())),
+		InternalPort: m.GetInternalPort(),
+		ExternalPort: m.GetExternalPort(),
+		LeaseSeconds: leaseSeconds,
+		State:        daemon.FormatPortMappingEntryState(m.GetState()),
+		Attempts:     m.GetAttemptCount(),
+		LastError:    sanitizeDiagnosticText(m.GetLastError()),
 	}
 }

@@ -47,10 +47,11 @@ var (
 
 	// Documented peerpolisd minimum versions by feature area (UI M17 §9.1).
 	// External streams are pre-versioning (probe-only).
-	minVersionDebrid        = SemVer{Major: 0, Minor: 11, Patch: 0}
-	minVersionTransfers     = SemVer{Major: 0, Minor: 11, Patch: 0}
-	minVersionGlobalShares  = SemVer{Major: 0, Minor: 12, Patch: 0}
-	minVersionStorageConfig = SemVer{Major: 0, Minor: 12, Patch: 0}
+	minVersionDebrid             = SemVer{Major: 0, Minor: 11, Patch: 0}
+	minVersionTransfers          = SemVer{Major: 0, Minor: 11, Patch: 0}
+	minVersionGlobalShares       = SemVer{Major: 0, Minor: 12, Patch: 0}
+	minVersionStorageConfig      = SemVer{Major: 0, Minor: 12, Patch: 0}
+	minVersionNetworkDiagnostics = SemVer{Major: 0, Minor: 17, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -151,6 +152,8 @@ func FeatureMinimumVersion(f Feature) (SemVer, bool) {
 		return minVersionGlobalShares, true
 	case FeatureStorageConfig:
 		return minVersionStorageConfig, true
+	case FeatureNetworkDiagnostics:
+		return minVersionNetworkDiagnostics, true
 	default:
 		return SemVer{}, false
 	}

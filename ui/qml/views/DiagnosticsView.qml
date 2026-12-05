@@ -44,6 +44,12 @@ Item {
     property bool headlessSeedbox: false
     property string metricsAddr: ""
 
+    // Port mapping & internet reachability (UI M25 / Core M16)
+    property string internetReachability: "unknown"
+    property bool internetReachable: false
+    property bool natReachabilityForced: false
+    property var portMapping: ({ mappings: [] })
+
     // Debrid telemetry (UI M19)
     property var debridStats: null
     property bool debridClearing: false
@@ -156,6 +162,10 @@ Item {
         bandwidthPolicy = data.bandwidth_policy || null
         headlessSeedbox = !!data.headless_seedbox
         metricsAddr = data.metrics_addr || ""
+        internetReachability = data.internet_reachability || "unknown"
+        internetReachable = !!data.internet_reachable
+        natReachabilityForced = !!data.nat_reachability_forced
+        portMapping = data.port_mapping || ({ mappings: [] })
     }
 
     onVisibleChanged: {
@@ -756,6 +766,7 @@ Item {
 
             // Disconnected Notice Banner
             Rectangle {
+                objectName: "diagnosticsOfflineBanner"
                 visible: !diagnosticsView.daemonOnline
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
@@ -791,6 +802,7 @@ Item {
 
             // Error / Action Result Banners
             Rectangle {
+                objectName: "diagnosticsErrorBanner"
                 visible: diagnosticsView.errorText.length > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
@@ -832,6 +844,20 @@ Item {
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
                 }
+            }
+
+            // UPnP / NAT-PMP & internet reachability (UI M25 / Core M16)
+            PortMappingCard {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                visible: diagnosticsView.daemonOnline
+                portMapping: diagnosticsView.portMapping
+                internetReachability: diagnosticsView.internetReachability
+                internetReachable: diagnosticsView.internetReachable
+                natForced: diagnosticsView.natReachabilityForced
+                daemonOnline: diagnosticsView.daemonOnline
+                supported: true
             }
 
             // 2x2 Responsive Telemetry Card Grid

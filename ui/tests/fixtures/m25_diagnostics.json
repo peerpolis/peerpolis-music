@@ -1,0 +1,188 @@
+{
+  "schema": "peerpolis.m25.diagnostics.v1",
+  "diagnostics": {
+    "internet_reachability": "mapped_unverified",
+    "internet_reachable": true,
+    "nat_reachability_forced": false,
+    "network_diagnostics_state": "ok",
+    "port_mapping": {
+      "enabled": true,
+      "mode": "upnp",
+      "protocol": "upnp",
+      "state": "active",
+      "external_ip": "203.0.113.7",
+      "cgnat_suspected": false,
+      "disabled_reason": "",
+      "renewals_total": 12,
+      "failures_total": 1,
+      "attempt_count": 14,
+      "last_success_at": 1700000000,
+      "last_error": "timeout",
+      "updated_at": 1700000100,
+      "mappings": [
+        {
+          "transport": "tcp",
+          "purpose": "libp2p_tcp",
+          "internal_port": 4001,
+          "external_port": 41001,
+          "lease_seconds": 3540,
+          "state": "active",
+          "attempts": 1,
+          "last_error": ""
+        },
+        {
+          "transport": "udp",
+          "purpose": "libp2p_quic",
+          "internal_port": 4001,
+          "external_port": 41001,
+          "lease_seconds": 3540,
+          "state": "active",
+          "attempts": 1,
+          "last_error": ""
+        }
+      ]
+    },
+    "connections": [
+      {
+        "peer_id": "12D3KooWInboundQuicRelayPeerAAAAAAAAAAAAAAAAAAAAAAAA",
+        "peer_id_short": "12D3KooW",
+        "user_id": "",
+        "direction": "inbound",
+        "transport": "quic",
+        "relayed": true,
+        "limited": false,
+        "remote_addr": "/ip4/198.51.100.7/udp/4001/quic-v1/p2p/12D3KooWRelay/p2p-circuit",
+        "opened_at": 1700000200,
+        "last_activity_at": 1700000250,
+        "protocols": ["/peerpolis/sync/1.0.0"],
+        "active_streams": 2,
+        "bytes_in": 1048576,
+        "bytes_out": 524288,
+        "rate_in_bps": 2048,
+        "rate_out_bps": 1024,
+        "discovery_source": "inbound"
+      },
+      {
+        "peer_id": "12D3KooWOutboundTcpDirectPeerBBBBBBBBBBBBBBBBBBBBBB",
+        "peer_id_short": "12D3KooW",
+        "user_id": "user-bob",
+        "direction": "outbound",
+        "transport": "tcp",
+        "relayed": false,
+        "limited": false,
+        "remote_addr": "/ip4/203.0.113.9/tcp/4001/p2p/12D3KooWOutboundTcpDirectPeerBBBBBBBBBBBBBBBBBBBBBB",
+        "opened_at": 1700000300,
+        "last_activity_at": 1700000350,
+        "protocols": ["/peerpolis/sync/1.0.0", "/peerpolis/catalog/1.0.0"],
+        "active_streams": 1,
+        "bytes_in": 2097152,
+        "bytes_out": 1048576,
+        "rate_in_bps": 4096,
+        "rate_out_bps": 2048,
+        "discovery_source": "dht"
+      },
+      {
+        "peer_id": "12D3KooWOutboundWebTransportPeerCCCCCCCCCCCCCCCCCCCCC",
+        "peer_id_short": "12D3KooW",
+        "user_id": "",
+        "direction": "outbound",
+        "transport": "webtransport",
+        "relayed": false,
+        "limited": true,
+        "remote_addr": "/ip4/198.51.100.22/udp/443/quic-v1/webtransport/certhash/uEiDExample/p2p/12D3KooWOutboundWebTransportPeerCCCCCCCCCCCCCCCCCCCCC",
+        "opened_at": 1700000400,
+        "last_activity_at": 1700000450,
+        "protocols": ["/peerpolis/sync/1.0.0"],
+        "active_streams": 4,
+        "bytes_in": 524288,
+        "bytes_out": 262144,
+        "rate_in_bps": 1024,
+        "rate_out_bps": 512,
+        "discovery_source": "mdns"
+      }
+    ],
+    "connections_total": 3,
+    "connections_limit": 50,
+    "connections_summary": {
+      "total": 3,
+      "inbound": 1,
+      "outbound": 2,
+      "relayed": 1,
+      "bytes_in_total": 3670016,
+      "bytes_out_total": 1835008,
+      "by_protocol": [
+        { "protocol": "/peerpolis/sync/1.0.0", "connections": 3, "inbound": 1, "outbound": 2 },
+        { "protocol": "/peerpolis/catalog/1.0.0", "connections": 1, "inbound": 0, "outbound": 1 }
+      ],
+      "by_plane": [
+        { "plane": "private", "active_peers": 2, "connected_seeders": 1, "bytes_uploaded": 1048576, "bytes_downloaded": 2097152 },
+        { "plane": "public", "active_peers": 1, "connected_seeders": 1, "bytes_uploaded": 786432, "bytes_downloaded": 1572864 }
+      ],
+      "by_discovery": [
+        { "source": "inbound", "peers": 1 },
+        { "source": "dht", "peers": 1 },
+        { "source": "mdns", "peers": 1 }
+      ]
+    },
+    "trackers": [
+      {
+        "info_hash_hex": "0123456789abcdef0123456789abcdef01234567",
+        "tracker_id": "a1b2c3d4e5f60718",
+        "tracker_host": "https://tracker.example:443",
+        "protocol": "https",
+        "tier": 0,
+        "origin": "metainfo",
+        "state": "active",
+        "last_result_at": 1700000500,
+        "last_error": "",
+        "next_announce_estimate": 1700002300,
+        "swarm_seeders": 10,
+        "swarm_peers": 20,
+        "private": false,
+        "injected": false
+      },
+      {
+        "info_hash_hex": "89abcdef0123456789abcdef0123456789abcdef",
+        "tracker_id": "0f1e2d3c4b5a6978",
+        "tracker_host": "https://tracker.example:443",
+        "protocol": "https",
+        "tier": 1,
+        "origin": "magnet",
+        "state": "error",
+        "last_result_at": 1700000600,
+        "last_error": "timeout",
+        "next_announce_estimate": 0,
+        "swarm_seeders": 0,
+        "swarm_peers": 0,
+        "private": false,
+        "injected": false
+      },
+      {
+        "info_hash_hex": "fedcba9876543210fedcba9876543210fedcba98",
+        "tracker_id": "8877665544332211",
+        "tracker_host": "https://[redacted]",
+        "protocol": "https",
+        "tier": 2,
+        "origin": "config",
+        "state": "disabled",
+        "last_result_at": 0,
+        "last_error": "unsupported",
+        "next_announce_estimate": 0,
+        "swarm_seeders": 0,
+        "swarm_peers": 0,
+        "private": true,
+        "injected": true
+      }
+    ],
+    "trackers_total": 3,
+    "trackers_limit": 100,
+    "tracker_states": [
+      { "state": "active", "count": 1 },
+      { "state": "error", "count": 1 },
+      { "state": "disabled", "count": 1 }
+    ]
+  },
+  "redaction_probe": {
+    "raw_error": "upnp: gateway returned HTTP 500 from http://192.0.2.1:5000/control?passkey=SECRET_M25_FIXTURE_PASSKEY&service=WANIPConn1\nresponse body: <html>internal error</html>"
+  }
+}
