@@ -10,6 +10,39 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.20.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 26.5 — Group-Scoped Source-Peer Discovery
+([SPEC.md §8 UI M26.5](SPEC.md#ui-milestone-265-group-scoped-source-peer-discovery)).
+
+### Added
+
+- Group discovery controls in the owner card: `discovery_groups` and
+  `advertise_groups` fields saved through the live discovery config RPC and
+  persisted by peerpolisd.
+- Status projection of both group lists; verified discovered peers already show
+  their group ID and can be trusted into the manual list.
+
+### Changed
+
+- Group-scoped advertisements stay inside the secret-derived group topic; the
+  client copy states that only joined groups with key material are used.
+
+### Fixed
+
+- Group members can discover each other as source peers without the public
+  topic revealing membership or the role.
+
+### Verification
+
+- Hermetic Go tests for the discovery set/status contract with group arrays;
+  offscreen QML tests for parsing/sending both group lists and the existing
+  trust/grant flows.
+- `make verify`, `make proto-check`, `make version-check` and
+  `make release-check` pass.
+
 ## [0.19.0] - 2026-12-05
 
 ### Milestone

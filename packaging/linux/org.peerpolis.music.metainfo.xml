@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.20.0" date="2026-12-05">
+      <description>
+        <p>
+          Adds group-scoped source-peer discovery: owners can enable signed
+          discovery inside specific groups whose topic is derived from the group
+          secret, so only members see the advertisements and no group membership
+          or role is exposed on the public topic.
+        </p>
+      </description>
+    </release>
     <release version="0.19.0" date="2026-12-05">
       <description>
         <p>

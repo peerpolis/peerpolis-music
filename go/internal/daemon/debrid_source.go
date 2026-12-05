@@ -260,13 +260,16 @@ func (c *Client) GetDebridSourceDiscoveryConfig(ctx context.Context) (*pbv1.GetD
 }
 
 // SetDebridSourceDiscoveryConfig applies discovery preferences live.
-func (c *Client) SetDebridSourceDiscoveryConfig(ctx context.Context, discoverGlobal, advertiseGlobal bool) (*pbv1.SetDebridSourceDiscoveryConfigResponse, error) {
+func (c *Client) SetDebridSourceDiscoveryConfig(ctx context.Context, discoverGlobal, advertiseGlobal bool, discoveryGroups, advertiseGroups []string) (*pbv1.SetDebridSourceDiscoveryConfigResponse, error) {
 	svc, err := c.activeService()
 	if err != nil {
 		return nil, err
 	}
 	resp, err := svc.SetDebridSourceDiscoveryConfig(ctx, &pbv1.SetDebridSourceDiscoveryConfigRequest{
-		DiscoverGlobal: discoverGlobal, AdvertiseGlobal: advertiseGlobal,
+		DiscoverGlobal:  discoverGlobal,
+		AdvertiseGlobal: advertiseGlobal,
+		DiscoveryGroups: append([]string(nil), discoveryGroups...),
+		AdvertiseGroups: append([]string(nil), advertiseGroups...),
 	})
 	if err != nil {
 		if status.Code(err) == codes.Unimplemented {

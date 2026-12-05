@@ -78,6 +78,8 @@ ScrollView {
     property string sourceGrantText: ""
     property real sourceGrantExpiresAt: 0
     property string sourceGrantImportText: ""
+    property string sourceDiscoveryGroupsText: ""
+    property string sourceAdvertiseGroupsText: ""
     readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool sourceProbed: !!sourceCaps.probed
     readonly property bool sourceSupported: !!(sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
@@ -263,6 +265,8 @@ ScrollView {
         sourceAdvertiseGlobal = data.advertise_global === true
         sourceDiscoveryEditable = data.discovery_editable === true
         sourceDiscoveredPeers = data.discovered_peers ? data.discovered_peers : []
+        sourceDiscoveryGroupsText = data.discovery_groups ? data.discovery_groups.join(", ") : ""
+        sourceAdvertiseGroupsText = data.advertise_groups ? data.advertise_groups.join(", ") : ""
         sourceDiscoveryWarnings = data.discovery_warnings ? data.discovery_warnings : []
     }
 
@@ -300,6 +304,26 @@ ScrollView {
         reqSourceDiscoveryId = coreBridge.callAsyncParams("debrid.source.discovery.set", {
             discover_global: !!discover,
             advertise_global: !!advertise
+        })
+    }
+
+    function parseGroupList(text) {
+        var out = []
+        var parts = String(text || "").split(",")
+        for (var i = 0; i < parts.length; i++) {
+            var id = parts[i].trim()
+            if (id.length > 0 && out.indexOf(id) < 0) out.push(id)
+        }
+        return out
+    }
+
+    function setSourceDiscoveryGroups() {
+        if (!hasBridge) return
+        reqSourceDiscoveryId = coreBridge.callAsyncParams("debrid.source.discovery.set", {
+            discover_global: addonsView.sourceDiscoverGlobal,
+            advertise_global: addonsView.sourceAdvertiseGlobal,
+            discovery_groups: addonsView.parseGroupList(addonsView.sourceDiscoveryGroupsText),
+            advertise_groups: addonsView.parseGroupList(addonsView.sourceAdvertiseGroupsText)
         })
     }
 
@@ -2119,6 +2143,44 @@ ScrollView {
                         }
                         Item { Layout.fillWidth: true }
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Group IDs for group-scoped discovery (from the Groups screen; only joined groups with key material are used):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+                        TextField {
+                            objectName: "debridSourceDiscoveryGroupsField"
+                            Layout.fillWidth: true
+                            text: addonsView.sourceDiscoveryGroupsText
+                            placeholderText: qsTr("Discover in groups (comma-separated IDs)")
+                            color: Theme.textPrimary
+                            onTextEdited: addonsView.sourceDiscoveryGroupsText = text
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        }
+                        TextField {
+                            objectName: "debridSourceAdvertiseGroupsField"
+                            Layout.fillWidth: true
+                            text: addonsView.sourceAdvertiseGroupsText
+                            placeholderText: qsTr("Advertise in groups (comma-separated IDs)")
+                            color: Theme.textPrimary
+                            onTextEdited: addonsView.sourceAdvertiseGroupsText = text
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        }
+                        Button {
+                            objectName: "debridSourceGroupsSaveButton"
+                            text: qsTr("Save groups")
+                            Accessible.name: qsTr("Save group-scoped discovery preferences")
+                            onClicked: addonsView.setSourceDiscoveryGroups()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                            contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+                    }
+
                     Repeater {
                         model: addonsView.sourceDiscoveryWarnings
                         delegate: Label {

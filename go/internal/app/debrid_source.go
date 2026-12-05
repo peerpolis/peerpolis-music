@@ -167,6 +167,8 @@ type debridSourceStatusDTO struct {
 	// Core M18.3 signed discovery projection.
 	DiscoverGlobal    bool                      `json:"discover_global"`
 	AdvertiseGlobal   bool                      `json:"advertise_global"`
+	DiscoveryGroups   []string                  `json:"discovery_groups,omitempty"`
+	AdvertiseGroups   []string                  `json:"advertise_groups,omitempty"`
 	DiscoveryEditable bool                      `json:"discovery_editable"`
 	DiscoveryWarnings []string                  `json:"discovery_warnings,omitempty"`
 	DiscoveredPeers   []discoveredSourcePeerDTO `json:"discovered_peers,omitempty"`
@@ -1087,6 +1089,8 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 		if cfg, peers, warnings := m.refreshDiscovery(ctx, false); cfg != nil {
 			out.DiscoverGlobal = cfg.GetDiscoverGlobal()
 			out.AdvertiseGlobal = cfg.GetAdvertiseGlobal()
+			out.DiscoveryGroups = append([]string(nil), cfg.GetDiscoveryGroups()...)
+			out.AdvertiseGroups = append([]string(nil), cfg.GetAdvertiseGroups()...)
 			out.DiscoveryEditable = true
 			out.DiscoveryWarnings = append(out.DiscoveryWarnings, warnings...)
 			_ = peers
@@ -1356,8 +1360,10 @@ func (m *debridSourceManager) currentDiscoveredPeers() []discoveredSourcePeerDTO
 }
 
 type debridSourceDiscoverySetRequest struct {
-	DiscoverGlobal  bool `json:"discover_global"`
-	AdvertiseGlobal bool `json:"advertise_global"`
+	DiscoverGlobal  bool     `json:"discover_global"`
+	AdvertiseGlobal bool     `json:"advertise_global"`
+	DiscoveryGroups []string `json:"discovery_groups,omitempty"`
+	AdvertiseGroups []string `json:"advertise_groups,omitempty"`
 }
 
 // handleDebridSourceDiscoverySet applies signed-discovery preferences live.
@@ -1372,7 +1378,8 @@ func (r *Router) handleDebridSourceDiscoverySet(ctx context.Context, reqJSON []b
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	resp, err := m.client.SetDebridSourceDiscoveryConfig(callCtx, req.DiscoverGlobal, req.AdvertiseGlobal)
+	resp, err := m.client.SetDebridSourceDiscoveryConfig(callCtx, req.DiscoverGlobal, req.AdvertiseGlobal,
+		req.DiscoveryGroups, req.AdvertiseGroups)
 	if err != nil {
 		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
 			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version does not support signed discovery."))
@@ -1382,6 +1389,8 @@ func (r *Router) handleDebridSourceDiscoverySet(ctx context.Context, reqJSON []b
 	return EncodeOK(map[string]any{
 		"discover_global":  resp.GetDiscoverGlobal(),
 		"advertise_global": resp.GetAdvertiseGlobal(),
+		"discovery_groups": append([]string(nil), resp.GetDiscoveryGroups()...),
+		"advertise_groups": append([]string(nil), resp.GetAdvertiseGroups()...),
 		"warnings":         append([]string(nil), resp.GetWarnings()...),
 		"status":           m.status(ctx),
 	})

@@ -664,6 +664,17 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * **Refusals:** no remote search, no automatic requests, no provider/account data in any advertisement or DTO; daemons < 0.22.0 keep discovery hidden.
 * **Verification:** Hermetic Go tests cover the discovery status projection, the set command (warning/restart-free), grant create/import validation and the trust action using the existing manual list; offscreen QML tests cover the switches, grant create/copy/import and the Trust action; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.
 
+### UI Milestone 26.5: Group-Scoped Source-Peer Discovery
+* **Goal:** Adopt Core M18.4: let the owner enable signed discovery inside specific groups, where the topic is derived from the group secret so only members can see the advertisements, without exposing the role or group membership on the public topic.
+* **Dependency:** Core M18.4 (`peerpolis` >= 0.23.0; landed at `fb4b0b7`) with `discovery_groups`/`advertise_groups` and the `GROUP` advertisement scope. Older daemons hide the fields.
+* **Packages:** `go/internal/daemon/` (`debrid_source.go`), `go/internal/app/` (`debrid_source.go`), `ui/qml/views/AddonsView.qml`, `ui/qml/components/HintRegistry.qml`, `ui/tests/test_m26_ui.cpp`, tests.
+* **Deliverables:**
+  * Group discovery configuration in the owner card: comma-separated `discovery_groups` and `advertise_groups` fields with a Save action through `debrid.source.discovery.set`, applied live and persisted by peerpolisd.
+  * Status projection includes `discovery_groups`/`advertise_groups`; the verified discovered list already renders the `group_id` for group-scoped entries, so the existing Trust action works unchanged.
+  * Copy clarifies that only joined groups with key material are used and that no group membership or role is exposed publicly by this scope.
+  * Refusals: no per-group automatic requests, no group secrets ever leave the daemon, and daemons without M18.4 hide the fields.
+* **Verification:** Hermetic Go tests keep covering the discovery set/status contract with group arrays; offscreen QML tests cover parsing and sending both group lists plus the existing trust/grant flows; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.
+
 ### UI Milestone 27: Unified Library Storage & Offline Migration
 * **Goal:** The client stops owning a second copy of downloaded audio. It pins content in the daemon's unified library, shows canonical artist/album paths, distinguishes deliberate downloads from cache/prefetch, migrates the legacy flat `offline/` directory, and never creates a duplicate file for content the daemon already holds.
 * **Dependency:** Core M19 RPCs synced via the pre-commit mirror gate. Co-located daemon only; a remote-daemon mirror keeps the same relative layout and is an explicit follow-up, not part of this milestone.

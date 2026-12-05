@@ -701,6 +701,21 @@ private slots:
         QVERIFY(setCall != nullptr);
         QVERIFY(setCall->params.value(QStringLiteral("discover_global")).toBool());
 
+        QQuickItem* groupsField = firstItem(view, QStringLiteral("debridSourceDiscoveryGroupsField"));
+        QVERIFY(groupsField != nullptr);
+        view->setProperty("sourceDiscoveryGroupsText", QStringLiteral("group-a, group-b"));
+        view->setProperty("sourceAdvertiseGroupsText", QStringLiteral("group-b"));
+        QVERIFY(QMetaObject::invokeMethod(view, "setSourceDiscoveryGroups"));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* groupCall = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(groupCall != nullptr);
+        const QVariantList discoverGroups = groupCall->params.value(QStringLiteral("discovery_groups")).toList();
+        QCOMPARE(discoverGroups.size(), 2);
+        QCOMPARE(discoverGroups.at(0).toString(), QStringLiteral("group-a"));
+        const QVariantList advertiseGroups = groupCall->params.value(QStringLiteral("advertise_groups")).toList();
+        QCOMPARE(advertiseGroups.size(), 1);
+        QCOMPARE(advertiseGroups.at(0).toString(), QStringLiteral("group-b"));
+
         QQuickItem* create = firstItem(view, QStringLiteral("debridSourceGrantCreateButton"));
         QVERIFY(create != nullptr);
         QVERIFY(clickItem(create));
@@ -754,6 +769,7 @@ private slots:
                  QStringLiteral("debridSourceConfigDialogSave"),
                  QStringLiteral("debridSourceDiscoverGlobalSwitch"),
                  QStringLiteral("debridSourceGrantImportButton"),
+                 QStringLiteral("debridSourceGroupsSaveButton"),
                  QStringLiteral("debridSourceCopyUserId_"),
              }) {
             QVERIFY2(keyList.contains(expected), qPrintable(QStringLiteral("missing %1").arg(expected)));
