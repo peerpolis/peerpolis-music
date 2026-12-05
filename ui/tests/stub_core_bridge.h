@@ -34,6 +34,7 @@ class StubCoreBridge : public QObject {
     Q_PROPERTY(int abiVersion MEMBER abiVersion NOTIFY abiVersionChanged)
     Q_PROPERTY(QString goVersion MEMBER goVersion NOTIFY goVersionChanged)
     Q_PROPERTY(QString lastPingStatus MEMBER lastPingStatus NOTIFY lastPingStatusChanged)
+    Q_PROPERTY(QString lastErrorCode MEMBER lastErrorCode NOTIFY lastErrorChanged)
     Q_PROPERTY(QString daemonVersion MEMBER daemonVersion NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonState MEMBER daemonState NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonAddr MEMBER daemonAddr NOTIFY daemonStatusChanged)
@@ -153,11 +154,25 @@ public:
     // the QList that a caller's `call->requestId` reference points into. Copying
     // before emission keeps the signal argument valid for the whole dispatch.
     void reply(QString requestId, const QString& method, const QVariantMap& data) {
+        lastErrorCode.clear();
         emit callCompleted(requestId, method, true, data, QString());
     }
 
     void fail(QString requestId, const QString& method, const QString& error) {
+        lastErrorCode.clear();
         emit callCompleted(requestId, method, false, QVariantMap(), error);
+    }
+
+    void failWithCode(QString requestId, const QString& method, const QString& error, const QString& code) {
+        lastErrorCode = code;
+        emit lastErrorChanged();
+        emit callCompleted(requestId, method, false, QVariantMap(), error);
+    }
+
+    void setLastErrorCode(const QString& code) {
+        if (lastErrorCode == code) return;
+        lastErrorCode = code;
+        emit lastErrorChanged();
     }
 
     void emitCoreEvent(const QString& eventType, const QString& payloadJson = QStringLiteral("{}")) {
@@ -173,6 +188,20 @@ public:
     void setOfflineScope(const QString& key, const QVariantMap& scope) {
         offlineScopes.insert(key, scope);
         emit offlineScopesChanged();
+    }
+    void removeOfflineScope(const QString& key) {
+        if (!offlineScopes.contains(key)) return;
+        offlineScopes.remove(key);
+        emit offlineScopesChanged();
+    }
+    int offlineScopeCount() const { return offlineScopes.size(); }
+    void emitOfflineProgress(const QString& key, const QVariantMap& scope) {
+        QVariantMap copy = scope;
+        copy.insert(QStringLiteral("scope_key"), key);
+        offlineScopes.insert(key, copy);
+        emit offlineScopesChanged();
+        emit offlineScopeUpdated(key);
+        emit coreEvent(QStringLiteral("offline.progress"), QStringLiteral("{}"));
     }
     void clearOfflineScopes() {
         offlineScopes.clear();
@@ -214,6 +243,8 @@ signals:
     void transfersUpdated(const QVariantMap& snapshot);
     void transferTelemetryChanged();
     void offlineScopesChanged();
+    void offlineScopeUpdated(const QString& scopeKey);
+    void lastErrorChanged();
     void requestRecorded(const QString& requestId, const QString& method);
     void coreConnectedChanged();
     void daemonStatusChanged();
@@ -228,6 +259,7 @@ public:
     int abiVersion = 1;
     QString goVersion = QStringLiteral("stub-go");
     QString lastPingStatus;
+    QString lastErrorCode;
     QString daemonVersion = QStringLiteral("0.10.0-dev");
     QString daemonState = QStringLiteral("disconnected");
     QString daemonAddr;

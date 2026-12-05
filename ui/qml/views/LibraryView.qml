@@ -212,15 +212,20 @@ ScrollView {
 
     function scopeProgress(scopeType, scopeId) {
         var key = scopeType + ":" + scopeId
-        if (offlineStarting[key] !== undefined) return offlineStarting[key]
-        if (offlineScopes[key] !== undefined) return offlineScopes[key]
+        var start = offlineStarting[key]
+        var snap = offlineScopes[key]
+        if (start !== undefined && (snap === undefined
+                || Number(snap.updated_at_ms || 0) <= Number(start.started_at_ms || 0))) {
+            return start
+        }
+        if (snap !== undefined) return snap
         return null
     }
 
     function scopeActive(scopeType, scopeId) {
         var p = scopeProgress(scopeType, scopeId)
         return !!p && (p.scope_state === "starting" || p.scope_state === "resolving"
-            || p.scope_state === "downloading" || p.scope_state === "finalizing")
+            || p.scope_state === "downloading")
     }
 
     function hasScopeTracks(scopeType, scopeId) {

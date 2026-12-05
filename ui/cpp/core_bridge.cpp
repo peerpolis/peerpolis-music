@@ -2,6 +2,7 @@
 
 #include "json_list_model.h"
 #include "libmusiccore.h"
+#include "offline_scope_store.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -139,6 +140,7 @@ void CoreBridge::stop() {
         MusicCoreStop();
     }
     setCoreConnected(false);
+    setLastErrorCode(QString());
 }
 
 QString CoreBridge::callAsync(const QString& method, const QString& reqJson) {
@@ -357,11 +359,13 @@ void CoreBridge::handleCallResult(const QString& requestId, const QString& metho
     if (!ok) {
         errMsg = obj.value(QStringLiteral("error")).toString(QStringLiteral("Unknown Go core error"));
         setLastError(errMsg);
+        setLastErrorCode(obj.value(QStringLiteral("code")).toString());
         if (method == QStringLiteral("core.ping")) {
             setLastPingStatus(QStringLiteral("Ping failed: %1").arg(errMsg));
         }
     } else {
         setLastError(QString());
+        setLastErrorCode(QString());
         const QJsonValue dataVal = obj.value(QStringLiteral("data"));
         parsedData = dataVal.toVariant();
         const QJsonObject data = dataVal.toObject();
@@ -407,41 +411,17 @@ void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloa
     } else if (eventType == QStringLiteral("offline.progress")) {
         const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
         if (doc.isObject()) {
-            QVariantMap scope = doc.object().toVariantMap();
+            const QVariantMap scope = doc.object().toVariantMap();
             const QString key = scope.value(QStringLiteral("scope_key")).toString();
-            if (!key.isEmpty()) {
-                const int maxScopes = 32;
-                if (m_offlineScopes.size() >= maxScopes && !m_offlineScopes.contains(key)) {
-                    for (auto it = m_offlineScopes.begin(); it != m_offlineScopes.end(); ++it) {
-                        const QVariantMap existing = it.value().toMap();
-                        const QString state = existing.value(QStringLiteral("scope_state")).toString();
-                        if (state == QStringLiteral("done") || state == QStringLiteral("error") || state == QStringLiteral("canceled")) {
-                            m_offlineScopes.erase(it);
-                            break;
-                        }
-                    }
-                }
-                m_offlineScopes.insert(key, scope);
+            if (OfflineScopeStore::applyProgress(m_offlineScopes, scope)) {
                 emit offlineScopesChanged();
+                emit offlineScopeUpdated(key);
             }
         }
     } else if (eventType == QStringLiteral("offline.updated")) {
         const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
         if (doc.isObject()) {
-            const QJsonObject obj = doc.object();
-            const QString key = obj.value(QStringLiteral("scope_key")).toString();
-            if (!key.isEmpty() && obj.value(QStringLiteral("action")).toString() == QStringLiteral("unpin")) {
-                if (m_offlineScopes.contains(key)) {
-                    m_offlineScopes.remove(key);
-                    emit offlineScopesChanged();
-                }
-            } else if (!key.isEmpty() && m_offlineScopes.contains(key)) {
-                QVariantMap scope = m_offlineScopes.value(key).toMap();
-                const QString message = obj.value(QStringLiteral("message")).toString();
-                if (!message.isEmpty()) {
-                    scope.insert(QStringLiteral("message"), message);
-                }
-                m_offlineScopes.insert(key, scope);
+            if (OfflineScopeStore::applyUpdated(m_offlineScopes, doc.object().toVariantMap())) {
                 emit offlineScopesChanged();
             }
         }
@@ -651,5 +631,13 @@ void CoreBridge::setLastError(const QString& error) {
         return;
     }
     m_lastError = error;
+    emit lastErrorChanged();
+}
+
+void CoreBridge::setLastErrorCode(const QString& code) {
+    if (m_lastErrorCode == code) {
+        return;
+    }
+    m_lastErrorCode = code;
     emit lastErrorChanged();
 }

@@ -404,6 +404,7 @@ func (r *Router) handleOfflinePin(
 	}
 	title, subtitle := downloadSessionTitle(ctx, libStore, scopeType, req.ScopeID, specs)
 	sess, existing := r.createDownloadSession(ctx, req, plan, title, subtitle)
+	r.telemetry.ClearOfflineDismissed(library.OfflineScopeKey(scopeType, req.ScopeID, ""))
 	res, err := mgr.PinItemsWithOptions(ctx, scopeType, req.ScopeID, plan.Items, library.OfflinePinOptions{
 		ExpectedTotalTracks: plan.Total, CompletedBaseline: plan.Baseline,
 		UnmatchedTracks: len(plan.Unmatched),

@@ -549,6 +549,7 @@ func (r *Router) handleDownloadRetry(ctx context.Context, reqJSON []byte) []byte
 		}
 	}
 	newPlan := &offlinePinPlan{Total: sess.TotalTracks, Baseline: pinned}
+	r.telemetry.ClearOfflineDismissed(library.OfflineScopeKey(sess.ScopeType, sess.ScopeID, ""))
 	for _, tr := range tracks {
 		newPlan.Specs = append(newPlan.Specs, library.OfflineTrackSpec{
 			TrackKey: tr.TrackKey, RecordingMBID: tr.RecordingMBID, Title: tr.Title,

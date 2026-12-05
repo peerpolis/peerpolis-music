@@ -119,6 +119,8 @@ ApplicationWindow {
     property string reqDownloadsStatsId: ""
     property var offlineStarting: ({})
     property var offlinePinRequests: ({})
+    // UI Milestone 22: watchdog for an optimistic "starting" entry that never sees a snapshot.
+    property int offlineStartingWatchdogMs: 90000
     readonly property var offlineScopes: hasBridge ? coreBridge.offlineScopes : ({})
     property string reqOfflineListId: ""
     property string reqNetStateId: ""
@@ -359,17 +361,24 @@ ApplicationWindow {
         if (!hasBridge || !coreBridge.coreConnected) return ""
         var key = offlineScopeKey(scopeType, scopeId)
         var list = tracks || []
-        var starting = Object.assign({}, root.offlineStarting)
-        starting[key] = { scope_state: "starting", total_tracks: list.length, tracks: [] }
-        root.offlineStarting = starting
-        ToastService.show(qsTr("Download started."), "info", "offline-start:" + key)
+        var startedAt = Date.now()
         var requestId = coreBridge.callAsyncParams("offline.pin", {
             scope_type: scopeType,
             scope_id: scopeId,
             tracks: list
         })
+        var starting = Object.assign({}, root.offlineStarting)
+        starting[key] = {
+            scope_state: "starting",
+            total_tracks: list.length,
+            tracks: [],
+            request_id: requestId,
+            started_at_ms: startedAt
+        }
+        root.offlineStarting = starting
+        ToastService.show(qsTr("Download started."), "info", "offline-start:" + key)
         var requests = Object.assign({}, root.offlinePinRequests)
-        requests[requestId] = { action: "pin", scopeKey: key }
+        requests[requestId] = { action: "pin", scopeKey: key, startedAtMS: startedAt }
         root.offlinePinRequests = requests
         return requestId
     }
@@ -405,20 +414,97 @@ ApplicationWindow {
         return root.pinOffline("track", key, [entry])
     }
 
+    // §4.2 run freshness: a stored snapshot wins only when it is strictly newer than the
+    // optimistic entry's started_at_ms; otherwise the optimistic entry is returned.
     function offlineProgressFor(scopeKey) {
-        if (root.offlineStarting[scopeKey] !== undefined) return root.offlineStarting[scopeKey]
-        if (root.offlineScopes[scopeKey] !== undefined) return root.offlineScopes[scopeKey]
+        var optimistic = root.offlineStarting[scopeKey]
+        var snapshot = root.offlineScopes[scopeKey]
+        if (snapshot !== undefined && (optimistic === undefined
+                || Number(snapshot.updated_at_ms || 0) > Number(optimistic.started_at_ms || 0))) {
+            return snapshot
+        }
+        if (optimistic !== undefined) return optimistic
         return null
+    }
+
+    function offlineStartingHasFreshSnapshot(scopeKey, entry) {
+        var snapshot = root.offlineScopes[scopeKey]
+        if (snapshot === undefined) return false
+        return Number(snapshot.updated_at_ms || 0) > Number(entry && entry.started_at_ms ? entry.started_at_ms : 0)
+    }
+
+    function clearOfflineStarting(scopeKey) {
+        if (!scopeKey || scopeKey.length === 0) return
+        if (root.offlineStarting[scopeKey] === undefined) return
+        var starting = Object.assign({}, root.offlineStarting)
+        delete starting[scopeKey]
+        root.offlineStarting = starting
+    }
+
+    readonly property bool hasOptimisticStarting: {
+        for (var key in root.offlineStarting) {
+            var entry = root.offlineStarting[key]
+            if (entry && entry.scope_state === "starting") return true
+        }
+        return false
+    }
+
+    // Converts a snapshot-less "starting" entry into a dismissible/retryable error card once
+    // offlineStartingWatchdogMs elapses without any offline.progress event for that scope.
+    function checkOfflineStartingWatchdog() {
+        if (!root.hasOptimisticStarting) return
+        var now = Date.now()
+        var watchdogMs = Math.max(1, Number(root.offlineStartingWatchdogMs))
+        var starting = null
+        var requests = null
+        for (var key in root.offlineStarting) {
+            var entry = root.offlineStarting[key]
+            if (!entry || entry.scope_state !== "starting") continue
+            var startedAt = Number(entry.started_at_ms || 0)
+            if (now - startedAt < watchdogMs) continue
+            if (root.offlineStartingHasFreshSnapshot(key, entry)) continue
+            if (starting === null) starting = Object.assign({}, root.offlineStarting)
+            starting[key] = {
+                scope_state: "error",
+                error_code: "start_timeout",
+                error_text: qsTr("Download did not start. Retry."),
+                progress_text: "",
+                total_tracks: entry.total_tracks !== undefined ? entry.total_tracks : 0,
+                tracks: [],
+                request_id: entry.request_id !== undefined ? entry.request_id : "",
+                started_at_ms: startedAt
+            }
+            if (entry.request_id && entry.request_id.length > 0) {
+                if (requests === null) requests = Object.assign({}, root.offlinePinRequests)
+                delete requests[entry.request_id]
+            }
+        }
+        if (starting !== null) root.offlineStarting = starting
+        if (requests !== null) root.offlinePinRequests = requests
+    }
+
+    // §4.3/§5.1: dismiss is owned by Main so it can clear both the QML-only optimistic entry and
+    // the Go snapshot (offline.dismiss). It never touches pins, downloads rows, or files.
+    function dismissOfflineProgress(scopeType, scopeId, trackKey) {
+        if (!scopeType || scopeType.length === 0) return ""
+        var key = offlineScopeKey(scopeType, scopeId, trackKey)
+        if (key.length === 0) return ""
+        root.clearOfflineStarting(key)
+        if (!hasBridge || !coreBridge.coreConnected) return ""
+        var params = { scope_type: scopeType, scope_id: scopeId }
+        if (trackKey && trackKey.length > 0) params.track_key = trackKey
+        var requestId = coreBridge.callAsyncParams("offline.dismiss", params)
+        var requests = Object.assign({}, root.offlinePinRequests)
+        requests[requestId] = { action: "dismiss", scopeKey: key }
+        root.offlinePinRequests = requests
+        return requestId
     }
 
     function pinOfflineFromAlbumSource(sessionId, sourceId, fillUnmatched, tracks) {
         if (!hasBridge || !coreBridge.coreConnected) return ""
         var list = tracks || []
         var key = offlineScopeKey("album", albumView.albumMbid)
-        var starting = Object.assign({}, root.offlineStarting)
-        starting[key] = { scope_state: "starting", total_tracks: list.length, tracks: [] }
-        root.offlineStarting = starting
-        ToastService.show(qsTr("Download started."), "info", "offline-start:" + key)
+        var startedAt = Date.now()
         var requestId = coreBridge.callAsyncParams("offline.pin", {
             scope_type: "album",
             scope_id: albumView.albumMbid,
@@ -427,8 +513,18 @@ ApplicationWindow {
             fill_unmatched: fillUnmatched === true,
             tracks: list
         })
+        var starting = Object.assign({}, root.offlineStarting)
+        starting[key] = {
+            scope_state: "starting",
+            total_tracks: list.length,
+            tracks: [],
+            request_id: requestId,
+            started_at_ms: startedAt
+        }
+        root.offlineStarting = starting
+        ToastService.show(qsTr("Download started."), "info", "offline-start:" + key)
         var requests = Object.assign({}, root.offlinePinRequests)
-        requests[requestId] = { action: "pin", scopeKey: key }
+        requests[requestId] = { action: "pin", scopeKey: key, startedAtMS: startedAt }
         root.offlinePinRequests = requests
         return requestId
     }
@@ -666,7 +762,7 @@ ApplicationWindow {
         }
         var prog = root.offlineProgressFor("track:" + key)
         if (prog && (prog.scope_state === "starting" || prog.scope_state === "resolving"
-                || prog.scope_state === "downloading" || prog.scope_state === "finalizing")) {
+                || prog.scope_state === "downloading")) {
             ToastService.show(qsTr("Download already in progress."), "info")
             return
         }
@@ -905,6 +1001,17 @@ ApplicationWindow {
         }
     }
 
+    // UI Milestone 22 (§3.2): shared watchdog for every optimistic offline "starting" entry.
+    // Runs only while a snapshot-less start is pending; `offlineStartingWatchdogMs` is testable.
+    Timer {
+        id: offlineStartingWatchdogTimer
+        objectName: "offlineStartingWatchdogTimer"
+        interval: Math.max(10, root.offlineStartingWatchdogMs)
+        repeat: true
+        running: root.hasOptimisticStarting
+        onTriggered: root.checkOfflineStartingWatchdog()
+    }
+
     // -----------------------------------------------------------------------
     // Centralized Focus-Safe Keyboard Shortcuts (24 global bindings from Shortcuts)
     // -----------------------------------------------------------------------
@@ -1105,38 +1212,65 @@ ApplicationWindow {
         target: root.hasBridge ? coreBridge : null
 
         function onCallCompleted(requestId, method, ok, data, error) {
-            if (method === "offline.pin" || method === "offline.unpin" || method === "offline.cancel" || method === "offline.resume" || method === "offline.pause") {
+            if (method === "offline.pin" || method === "offline.unpin" || method === "offline.cancel"
+                    || method === "offline.resume" || method === "offline.pause" || method === "offline.dismiss") {
                 var req = root.offlinePinRequests[requestId]
-                if (req) {
-                    var requests = Object.assign({}, root.offlinePinRequests)
-                    delete requests[requestId]
-                    root.offlinePinRequests = requests
-                    var starting = Object.assign({}, root.offlineStarting)
-                    if (req.action === "pin") {
-                        delete starting[req.scopeKey]
-                    }
+                if (!req) return
+                var requests = Object.assign({}, root.offlinePinRequests)
+                delete requests[requestId]
+                root.offlinePinRequests = requests
+                var starting = Object.assign({}, root.offlineStarting)
+                if (req.action === "pin") {
+                    delete starting[req.scopeKey]
+                }
+                var errorCode = root.hasBridge ? String(coreBridge.lastErrorCode || "") : ""
+                if (req.action === "dismiss") {
+                    // §4.3: a rejected dismissal never removes the snapshot; explain the stable code.
                     if (!ok) {
-                        starting[req.scopeKey] = {
-                            scope_state: "error", progress_text: "", error_text: error || qsTr("Download failed."),
-                            tracks: []
+                        if (errorCode === "not_terminal") {
+                            ToastService.show(qsTr("Finish or cancel the download before dismissing it."),
+                                              "error", "offline-dismiss-not-terminal")
+                        } else if (errorCode === "invalid_argument") {
+                            ToastService.show(qsTr("Unsupported offline scope_type."),
+                                              "error", "offline-dismiss-invalid")
+                        } else {
+                            ToastService.show(error || qsTr("Could not dismiss the download details."),
+                                              "error", "offline-dismiss-error")
                         }
-                        ToastService.show(error || qsTr("Download failed."), "error")
-                    } else if (data && data.canceled) {
-                        ToastService.show(data.message || qsTr("Download canceled."), "info")
-                    } else if (data && data.already_running) {
-                        // no-op
-                    } else if (req.action === "pin") {
-                        ToastService.show(data && data.message ? data.message : qsTr("Download complete."), "success")
-                    } else if (req.action === "unpin") {
-                        ToastService.show(qsTr("Removed offline copy."), "success")
-                    } else if (req.action === "cancel") {
-                        ToastService.show(data && data.message ? data.message : qsTr("Download canceled."), "info")
-                    } else if (req.action === "resume") {
-                        ToastService.show(data && data.message ? data.message : qsTr("Download resumed."), "info")
                     }
                     root.offlineStarting = starting
                     root.refreshOfflineAndNetworkState()
+                    return
                 }
+                if (!ok) {
+                    // Only a failed pin gets an optimistic error card; other actions never had one.
+                    if (req.action === "pin") {
+                        starting[req.scopeKey] = {
+                            scope_state: "error",
+                            error_code: errorCode,
+                            error_text: error || qsTr("Download failed."),
+                            progress_text: "",
+                            tracks: [],
+                            request_id: requestId,
+                            started_at_ms: req.startedAtMS !== undefined ? req.startedAtMS : Date.now()
+                        }
+                    }
+                    ToastService.show(error || qsTr("Download failed."), "error")
+                } else if (data && data.canceled) {
+                    ToastService.show(data.message || qsTr("Download canceled."), "info")
+                } else if (data && data.already_running) {
+                    // no-op
+                } else if (req.action === "pin") {
+                    ToastService.show(data && data.message ? data.message : qsTr("Download complete."), "success")
+                } else if (req.action === "unpin") {
+                    ToastService.show(qsTr("Removed offline copy."), "success")
+                } else if (req.action === "cancel") {
+                    ToastService.show(data && data.message ? data.message : qsTr("Download canceled."), "info")
+                } else if (req.action === "resume") {
+                    ToastService.show(data && data.message ? data.message : qsTr("Download resumed."), "info")
+                }
+                root.offlineStarting = starting
+                root.refreshOfflineAndNetworkState()
                 return
             }
             if (method === "downloads.stats" && requestId === root.reqDownloadsStatsId) {
@@ -1240,6 +1374,12 @@ ApplicationWindow {
                     )
                 }
             }
+        }
+
+        // §5.4: CoreBridge emits this after storing a valid offline.progress snapshot, so Main
+        // clears the optimistic entry exactly on the first live event (no JSON parsing in QML).
+        function onOfflineScopeUpdated(scopeKey) {
+            root.clearOfflineStarting(scopeKey)
         }
 
         function onCoreEvent(eventType, payloadJson) {
@@ -1662,6 +1802,9 @@ ApplicationWindow {
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onResumeOfflineRequested: function(st, sid) { root.resumeOffline(st, sid) }
                             onPinAlbumFromSourceRequested: function(sessionId, sourceId, fill, tracks) { root.pinOfflineFromAlbumSource(sessionId, sourceId, fill, tracks) }
+                            onDismissOfflineProgressRequested: function(st, sid) { root.dismissOfflineProgress(st, sid, "") }
+                            onOpenDownloadsRequested: root.navigateTo("Downloads", {})
+                            onAlbumNoticeRequested: function(message, severity) { ToastService.show(message, severity || "info") }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                             onStartRadioFromArtistRequested: function(mbid, name) { root.startRadioFromArtist(mbid, name) }
                             onPlayNextListRequested: function(tracks) { if (root.hasCtrl) audioController.playNextList(tracks) }

@@ -865,7 +865,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	offlineMgr.WithEmitter(func(eventType string, payload any) {
 		if eventType == "offline.progress" {
 			if ev, ok := payload.(library.OfflineProgressEvent); ok {
-				payload = telemetryHub.OnOffline(ev)
+				enriched, forward := telemetryHub.OnOffline(ev)
+				if !forward {
+					return
+				}
+				payload = enriched
 			}
 		}
 		_ = r.Emit(eventType, payload)
@@ -1410,6 +1414,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleOfflinePause(callCtx, reqJSON)
 		case "offline.resume":
 			return r.handleOfflineResume(callCtx, reqJSON)
+		case "offline.dismiss":
+			return r.handleOfflineDismiss(r.offlineMgr, r.telemetry, reqJSON)
 		case "offline.unpin":
 			return r.handleOfflineUnpin(callCtx, offlineMgr, reqJSON)
 		case "offline.list":

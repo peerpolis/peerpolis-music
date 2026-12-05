@@ -19,6 +19,7 @@ class CoreBridge : public QObject {
     Q_PROPERTY(QString lastPingStatus READ lastPingStatus NOTIFY lastPingStatusChanged)
     Q_PROPERTY(QString lastEventSummary READ lastEventSummary NOTIFY lastEventSummaryChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
+    Q_PROPERTY(QString lastErrorCode READ lastErrorCode NOTIFY lastErrorChanged)
 
     Q_PROPERTY(bool daemonConnected READ daemonConnected NOTIFY daemonStatusChanged)
     Q_PROPERTY(QString daemonState READ daemonState NOTIFY daemonStatusChanged)
@@ -63,6 +64,7 @@ public:
     QString lastPingStatus() const { return m_lastPingStatus; }
     QString lastEventSummary() const { return m_lastEventSummary; }
     QString lastError() const { return m_lastError; }
+    QString lastErrorCode() const { return m_lastErrorCode; }
 
     bool daemonConnected() const { return m_daemonConnected; }
     QString daemonState() const { return m_daemonState; }
@@ -111,6 +113,7 @@ signals:
     void transfersUpdated(const QVariantMap& snapshot);
     void transferTelemetryChanged();
     void offlineScopesChanged();
+    void offlineScopeUpdated(const QString& scopeKey);
     // Async prefetch push event ("prefetch.updated"); payload copied to a QString by the callback
     // thread before being queued to the GUI thread.
     void prefetchUpdated(const QString& payloadJson);
@@ -140,6 +143,7 @@ private:
     void setLastPingStatus(const QString& status);
     void setLastEventSummary(const QString& summary);
     void setLastError(const QString& error);
+    void setLastErrorCode(const QString& code);
 
     QThreadPool m_workerPool;
     QThreadPool m_logPool;
@@ -158,6 +162,7 @@ private:
     QString m_lastPingStatus{QStringLiteral("Waiting for Go core...")};
     QString m_lastEventSummary{QStringLiteral("No push events received yet")};
     QString m_lastError;
+    QString m_lastErrorCode;
 
     bool m_daemonConnected{false};
     QString m_daemonState{QStringLiteral("disconnected")};

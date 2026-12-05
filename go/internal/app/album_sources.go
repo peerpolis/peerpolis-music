@@ -127,6 +127,9 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 	if len(tracks) == 0 {
 		return EncodeErrorCode("invalid_argument", errors.New("album.sources.resolve requires at least one track."))
 	}
+	if strings.TrimSpace(req.AlbumMBID) == "" && albumTitle == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("album.sources.resolve requires album_mbid or album_title."))
+	}
 	albumKey := albumKeyFor(req.AlbumMBID, artistName, albumTitle)
 	if albumKey == "" {
 		return EncodeErrorCode("invalid_argument", errors.New("album.sources.resolve requires album_mbid or album_title."))

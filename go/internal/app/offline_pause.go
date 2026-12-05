@@ -120,6 +120,7 @@ func (r *Router) handleOfflineResume(ctx context.Context, reqJSON []byte) []byte
 	plan.Baseline = baseline
 	plan.Unmatched = unmatched
 	_ = r.downloadsStore.SetState(ctx, sess.SessionID, "active", "", "", 0)
+	r.telemetry.ClearOfflineDismissed(scopeKey)
 	res, err := r.offlineMgr.PinItemsWithOptions(ctx, norm, req.ScopeID, plan.Items, library.OfflinePinOptions{
 		ExpectedTotalTracks: plan.Total, CompletedBaseline: baseline, UnmatchedTracks: len(unmatched),
 	})

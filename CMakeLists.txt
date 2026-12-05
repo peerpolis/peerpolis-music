@@ -109,6 +109,7 @@ set_target_properties(musiccore PROPERTIES
 qt_add_library(peerpolis_music_ui STATIC
     ui/cpp/core_bridge.h
     ui/cpp/core_bridge.cpp
+    ui/cpp/offline_scope_store.h
     ui/cpp/audio_backend.h
     ui/cpp/qt_multimedia_backend.h
     ui/cpp/qt_multimedia_backend.cpp
@@ -194,6 +195,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/TrackerSettingsSection.qml
         ui/qml/components/TransferStatusPopover.qml
         ui/qml/components/AlbumSourcesDialog.qml
+        ui/qml/components/AlbumCacheBadge.qml
         ui/qml/components/OfflineDownloadProgress.qml
         ui/qml/components/ToastService.qml
         ui/qml/components/ToastHost.qml

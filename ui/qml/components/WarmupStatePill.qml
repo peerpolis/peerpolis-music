@@ -18,15 +18,14 @@ Rectangle {
     readonly property string label: {
         switch (warmupState) {
         case "warming":
-            return target > 0 ? qsTr("Warming album sources… %1/%2").arg(resolved).arg(target)
-                              : qsTr("Warming album sources…")
+            return target > 0 ? qsTr("Checking album sources… %1/%2").arg(resolved).arg(target)
+                              : qsTr("Checking album sources…")
         case "ready":
             return qsTr("Album sources ready")
         case "partial":
-            if (ready > 0) return qsTr("%1/%2 sources found · %3 buffered").arg(resolved).arg(target).arg(ready)
-            return qsTr("Sources found · opens on Play")
+            return qsTr("%1/%2 tracks covered").arg(resolved).arg(target)
         case "failed":
-            return qsTr("Album warmup unavailable")
+            return qsTr("Album source check unavailable")
         default:
             return ""
         }

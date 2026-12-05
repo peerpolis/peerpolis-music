@@ -38,8 +38,36 @@ ScrollView {
     property string warmupClientToken: ""
     property string warmupStartRequestId: ""
     property int warmupTokenSeq: 0
+    // UI Milestone 22: auto-cache visibility (background stream cache, never an offline copy).
+    property var albumCacheStatus: null
+    property string cacheStatusRequestId: ""
+    property int cacheEventsGeneration: 0
     readonly property bool canUseHeaderActions: loaded
     readonly property bool canDownloadAlbum: loaded && albumMbid.length > 0 && tracklistModel.count > 0
+    readonly property bool isLocalAlbum: albumMbid.length > 0 && albumMbid.indexOf("local:") === 0
+
+    readonly property string albumWarmupState: albumWarmup && albumWarmup.state ? String(albumWarmup.state) : "idle"
+    readonly property string albumCacheState: albumCacheStatus && albumCacheStatus.state ? String(albumCacheStatus.state) : ""
+    readonly property int albumCacheCompletedTracks: albumCacheStatus && albumCacheStatus.completed_tracks !== undefined
+        ? Number(albumCacheStatus.completed_tracks) : 0
+    readonly property int albumCacheTotalTracks: albumCacheStatus && albumCacheStatus.total_tracks !== undefined
+        ? Number(albumCacheStatus.total_tracks) : 0
+    readonly property int albumCachePercent: albumCacheTotalTracks > 0
+        ? Math.round(albumCacheCompletedTracks * 100 / albumCacheTotalTracks) : -1
+    readonly property string albumCacheOrigin: albumCacheStatus && albumCacheStatus.origin
+        ? String(albumCacheStatus.origin) : ""
+    readonly property bool albumCacheActive: albumCacheState === "queued" || albumCacheState === "running"
+    // §4.4 precedence: auto-cache is only meaningful while nothing is pinned offline; the badge
+    // component hides done/canceled states itself, this gate hides it for local/pinned albums.
+    readonly property bool albumCacheBadgeVisible: albumMbid.length > 0 && !isLocalAlbum && !isAlbumPinned
+        && (albumCacheState === "queued" || albumCacheState === "running" || albumCacheState === "error")
+    // §4.4: warmup is suppressed while an auto-cache job is queued/running (Go rejects it with
+    // reason "album_cache") and never shown for local-tag-only albums.
+    readonly property bool showWarmupPill: {
+        if (isLocalAlbum || albumCacheActive) return false
+        if (albumWarmupState === "warming") return Number(albumWarmup.target_tracks || 0) > 0
+        return albumWarmupState === "ready" || albumWarmupState === "partial" || albumWarmupState === "failed"
+    }
 
     function focusTracks() {
         return albumTracksList.focusFirst()
@@ -63,6 +91,10 @@ ScrollView {
     signal playNextListRequested(var tracks)
     signal addAllToQueueRequested(var tracks)
     signal startRadioFromArtistRequested(string artistMbid, string artistName)
+    // UI Milestone 22: progress lifecycle signals owned by Main.qml (no map mutation here).
+    signal dismissOfflineProgressRequested(string scopeType, string scopeId)
+    signal openDownloadsRequested()
+    signal albumNoticeRequested(string message, string severity)
 
     function albumMenuContext() {
         return {
@@ -112,14 +144,30 @@ ScrollView {
     }
 
     readonly property string albumScopeKey: albumMbid.length > 0 ? ("album:" + albumMbid) : ""
-    property var offlineProgress: albumScopeKey.length > 0
-        ? (offlineStarting[albumScopeKey] !== undefined ? offlineStarting[albumScopeKey]
-            : (offlineScopes[albumScopeKey] !== undefined ? offlineScopes[albumScopeKey] : null))
-        : null
+    // UI Milestone 22 (§4.2 run freshness): a stored snapshot only wins once its updated_at_ms is
+    // strictly newer than the optimistic entry's started_at_ms, so a stale terminal snapshot can
+    // never shadow a re-download and the first new event always takes over.
+    property var offlineProgress: {
+        if (albumScopeKey.length === 0) return null
+        var optimistic = offlineStarting[albumScopeKey]
+        var snapshot = offlineScopes[albumScopeKey]
+        if (snapshot !== undefined && (optimistic === undefined
+                || Number(snapshot.updated_at_ms || 0) > Number(optimistic.started_at_ms || 0))) {
+            return snapshot
+        }
+        if (optimistic !== undefined) return optimistic
+        return null
+    }
+    readonly property bool optimisticStarting: {
+        var optimistic = offlineStarting[albumScopeKey]
+        if (!optimistic || optimistic.scope_state !== "starting") return false
+        var snapshot = offlineScopes[albumScopeKey]
+        if (snapshot === undefined) return true
+        return Number(snapshot.updated_at_ms || 0) <= Number(optimistic.started_at_ms || 0)
+    }
     readonly property bool offlineActive: !!offlineProgress && (offlineProgress.scope_state === "starting"
         || offlineProgress.scope_state === "resolving"
-        || offlineProgress.scope_state === "downloading"
-        || offlineProgress.scope_state === "finalizing")
+        || offlineProgress.scope_state === "downloading")
     readonly property bool offlinePaused: !!offlineProgress && offlineProgress.scope_state === "paused"
     property bool pendingOpenSources: false
     readonly property bool isAlbumPinned: {
@@ -140,9 +188,70 @@ ScrollView {
         return isAlbumPinned ? qsTr("↓ Pinned Offline ✓") : qsTr("↓ Download for Offline")
     }
 
+    function sourcesDialogOptions() {
+        return {
+            tracklistLoading: loading,
+            localAlbum: isLocalAlbum,
+            daemonOnline: typeof coreBridge !== "undefined" && coreBridge !== null
+                && coreBridge.daemonConnected === true,
+            pinned: isAlbumPinned,
+            downloadActive: offlineActive || offlinePaused,
+            progress: offlineProgress,
+            warmup: albumWarmup,
+            cacheStatus: albumCacheStatus
+        }
+    }
+
+    // §4.5: the dialog owns every blocking state (offline/local/no_tracks/inspect); the view only
+    // refuses while a download is running or the album is pinned with no terminal card to inspect.
     function chooseSource() {
-        if (!canDownloadAlbum || offlineActive || offlinePaused || isAlbumPinned) return
-        sourcesDialog.openFor(albumMbid, albumTitle, artistName, tracksList())
+        if (albumMbid.length === 0) return
+        if (offlineActive || offlinePaused) return
+        if (isAlbumPinned && !offlineProgress) return
+        sourcesDialog.openFor(albumMbid, albumTitle, artistName, tracksList(), sourcesDialogOptions())
+    }
+
+    // §4.2 item "Source details": active/paused opens inspect_download, a terminal card while the
+    // album is still pinned opens inspect_pinned. Other terminal states have no inspect surface.
+    function openInspectSources() {
+        if (offlineActive || offlinePaused) {
+            sourcesDialog.openFor(albumMbid, albumTitle, artistName, tracksList(), sourcesDialogOptions())
+            return
+        }
+        if (isAlbumPinned) {
+            var options = sourcesDialogOptions()
+            options.downloadActive = false
+            options.pinned = true
+            sourcesDialog.openFor(albumMbid, albumTitle, artistName, tracksList(), options)
+        }
+    }
+
+    function requestAlbumCacheStatus() {
+        if (!loaded || albumMbid.length === 0 || isLocalAlbum) return
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        cacheEventsGeneration += 1
+        cacheStatusRequestId = coreBridge.callAsyncParams("cache.album.status", { album_key: albumMbid })
+    }
+
+    function scheduleAlbumCacheRefresh() {
+        if (!loaded || albumMbid.length === 0 || isLocalAlbum) return
+        cacheStatusDebounce.restart()
+    }
+
+    function applyAlbumCacheStatus(data) {
+        cacheStatusRequestId = ""
+        var items = data && data.items && data.items.length !== undefined ? data.items : []
+        var match = null
+        for (var i = 0; i < items.length; ++i) {
+            var item = items[i]
+            if (!item) continue
+            if (String(item.album_key || "") === albumMbid) {
+                match = item
+                break
+            }
+            if (match === null) match = item
+        }
+        albumCacheStatus = match
     }
 
     function trackProgress(item) {
@@ -232,6 +341,7 @@ ScrollView {
 
     function leaveView() {
         cancelWarmup()
+        cacheStatusDebounce.stop()
         // A catalog response that lands after the route changed must not repaint
         // the hidden view or start a warmup for an album the user already left.
         pendingRequestId = ""
@@ -264,6 +374,10 @@ ScrollView {
         albumWarmup = ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
         warmupClientToken = ""
         warmupStartRequestId = ""
+        albumCacheStatus = null
+        cacheStatusRequestId = ""
+        cacheEventsGeneration += 1
+        cacheStatusDebounce.stop()
         if (contentItem) {
             contentItem.contentY = 0
             contentItem.contentX = 0
@@ -290,9 +404,15 @@ ScrollView {
         loaded = true
         pendingRequestId = ""
         startWarmup(data && data.tracks ? data.tracks : [], albumTitle, artistName)
+        requestAlbumCacheStatus()
         if (pendingOpenSources) {
             pendingOpenSources = false
-            chooseSource()
+            var appliedTracks = data && data.tracks ? data.tracks : []
+            if (appliedTracks.length === 0) {
+                albumNoticeRequested(qsTr("This album has no tracklist yet."), "info")
+            } else {
+                chooseSource()
+            }
         }
     }
 
@@ -315,9 +435,22 @@ ScrollView {
         id: tracklistModel
     }
 
+    // §4.4/§5.3: cache.album.updated is debounced before re-querying cache.album.status.
+    Timer {
+        id: cacheStatusDebounce
+        objectName: "albumCacheStatusDebounce"
+        interval: 250
+        repeat: false
+        onTriggered: albumView.requestAlbumCacheStatus()
+    }
+
     Connections {
-        target: coreBridge
+        target: (typeof coreBridge !== "undefined" && coreBridge !== null) ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "cache.album.status" && requestId === albumView.cacheStatusRequestId) {
+                albumView.applyAlbumCacheStatus(data)
+                return
+            }
             if (method === "library.savedAlbums.toggle" && requestId === albumView.pendingSaveToggleRequestId) {
                 albumView.pendingSaveToggleRequestId = ""
                 if (ok) albumView.isSaved = !!(data && data.saved)
@@ -327,10 +460,14 @@ ScrollView {
                 albumView.warmupStartRequestId = ""
                 if (!ok || !data || !data.accepted) {
                     if (data && data.client_token && data.client_token !== albumView.warmupClientToken) return
+                    var reason = data && data.reason ? String(data.reason) : ""
                     if (albumView.warmupClientToken.length > 0) {
                         albumView.warmupClientToken = ""
                         albumView.albumWarmup = ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
                     }
+                    // Auto-cache suppresses warmup: keep the truthful cache badge instead of a pill.
+                    // disabled/offline/daemon_disconnected stay idle with no copy (no false "caching").
+                    if (reason === "album_cache") albumView.requestAlbumCacheStatus()
                     return
                 }
                 if (data.client_token !== albumView.warmupClientToken) return
@@ -353,11 +490,21 @@ ScrollView {
         }
 
         function onCoreEvent(eventType, payloadJson) {
-            if (eventType !== "album.warmup") return
-            var payload = null
-            try { payload = JSON.parse(payloadJson) } catch (e) { return }
-            if (!payload) return
-            albumView.applyWarmupPayload(payload)
+            if (eventType === "album.warmup") {
+                var payload = null
+                try { payload = JSON.parse(payloadJson) } catch (e) { return }
+                if (!payload) return
+                albumView.applyWarmupPayload(payload)
+                return
+            }
+            if (eventType === "cache.album.updated") {
+                var cacheEvent = null
+                try { cacheEvent = JSON.parse(payloadJson) } catch (e) { return }
+                if (!cacheEvent) return
+                if (albumView.albumMbid.length === 0) return
+                if (String(cacheEvent.album_key || "") !== albumView.albumMbid) return
+                albumView.scheduleAlbumCacheRefresh()
+            }
         }
     }
 
@@ -523,9 +670,27 @@ ScrollView {
                     Item {
                         Layout.fillWidth: true
                         implicitHeight: 24
-                        WarmupStatePill {
-                            objectName: "albumWarmupPill"
-                            warmup: albumView.albumWarmup
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Theme.spaceSm
+
+                            WarmupStatePill {
+                                objectName: "albumWarmupPill"
+                                warmup: albumView.albumWarmup
+                                visible: albumView.showWarmupPill
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            AlbumCacheBadge {
+                                objectName: "albumCacheBadge"
+                                state: albumView.albumCacheState
+                                completedTracks: albumView.albumCacheCompletedTracks
+                                totalTracks: albumView.albumCacheTotalTracks
+                                origin: albumView.albumCacheOrigin
+                                visible: albumView.albumCacheBadgeVisible
+                                Layout.alignment: Qt.AlignVCenter
+                            }
                         }
                     }
 
@@ -640,10 +805,19 @@ ScrollView {
                             objectName: "albumChooseSourceButton"
                             text: qsTr("Choose Source…")
                             enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0
-                                && !albumView.offlineActive && !albumView.offlinePaused && !albumView.isAlbumPinned
+                                && !albumView.isLocalAlbum && !albumView.offlineActive && !albumView.offlinePaused
+                                && !albumView.isAlbumPinned
                             HoverToolTip {
-                                text: albumView.isAlbumPinned ? qsTr("Album is already available offline. Remove the offline copy to change its source.")
-                                                              : qsTr("Pick a release for this album")
+                                // §4.5 availability matrix: every disabled state explains why.
+                                text: {
+                                    if (albumView.isLocalAlbum) return qsTr("This release comes from local file tags and has no release sources.")
+                                    if (albumView.isAlbumPinned) return qsTr("Album is already available offline. Remove the offline copy to change its source.")
+                                    if (albumView.offlineActive) return qsTr("A download is already running for this album. Open Source details on the progress card to see the active source.")
+                                    if (albumView.offlinePaused) return qsTr("A download is paused for this album. Resume or cancel it first.")
+                                    if (albumView.loading && !albumView.loaded) return qsTr("Album details are still loading.")
+                                    if (albumView.loaded && tracklistModel.count === 0) return qsTr("This album has no tracks to download.")
+                                    return qsTr("Pick a release for this album")
+                                }
                             }
                             onClicked: albumView.chooseSource()
                         }
@@ -672,12 +846,30 @@ ScrollView {
                         }
                     }
 
+                    Label {
+                        objectName: "albumEmptyTracksHint"
+                        visible: albumView.loaded && tracklistModel.count === 0
+                        Layout.fillWidth: true
+                        text: qsTr("No tracks to download for this album.")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
                     AlbumSourcesDialog {
                         id: sourcesDialog
                         objectName: "albumSourcesDialog"
+                        warmup: albumView.albumWarmup
+                        cacheStatus: albumView.albumCacheStatus
+                        daemonOnline: typeof coreBridge !== "undefined" && coreBridge !== null
+                            && coreBridge.daemonConnected === true
+                        tracklistLoading: albumView.loading
+                        albumPinned: albumView.isAlbumPinned
+                        albumDownloadActive: albumView.offlineActive || albumView.offlinePaused
                         onDownloadRequested: function(sessionId, sourceId, fill) {
                             albumView.pinAlbumFromSourceRequested(sessionId, sourceId, fill, albumView.tracksList())
                         }
+                        onOpenDownloadsRequested: albumView.openDownloadsRequested()
                     }
 
                     OfflineDownloadProgress {
@@ -686,7 +878,7 @@ ScrollView {
                         Layout.preferredHeight: implicitHeight
                         scopeKey: albumView.albumScopeKey
                         progress: albumView.offlineProgress
-                        starting: !!(albumView.offlineProgress && albumView.offlineProgress.scope_state === "starting")
+                        starting: albumView.optimisticStarting
                         onCancelRequested: albumView.cancelOfflineRequested("album", albumView.albumMbid)
                         onPauseRequested: {
                             if (coreBridge && coreBridge.coreConnected)
@@ -694,11 +886,9 @@ ScrollView {
                         }
                         onResumeRequested: albumView.resumeOfflineRequested("album", albumView.albumMbid)
                         onRetryRequested: albumView.pinOfflineRequested("album", albumView.albumMbid, albumView.tracksList())
-                        onDismissRequested: {
-                            var copy = Object.assign({}, albumView.offlineStarting)
-                            delete copy[albumView.albumScopeKey]
-                            albumView.offlineStarting = copy
-                        }
+                        onDismissRequested: albumView.dismissOfflineProgressRequested("album", albumView.albumMbid)
+                        onSourceDetailsRequested: albumView.openInspectSources()
+                        onOpenDownloadsRequested: albumView.openDownloadsRequested()
                     }
                 }
 

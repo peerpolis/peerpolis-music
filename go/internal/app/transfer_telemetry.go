@@ -80,8 +80,9 @@ type transferTelemetryHub struct {
 	daemon       *daemon.Client
 	metrics      *resolvers.DebridMetrics
 
-	offlineScopes map[string]library.OfflineProgressEvent
-	speeds        map[string]*speedSample
+	offlineScopes   map[string]library.OfflineProgressEvent
+	dismissedScopes map[string]int64
+	speeds          map[string]*speedSample
 }
 
 func newTransferTelemetryHub(
@@ -95,18 +96,19 @@ func newTransferTelemetryHub(
 	metrics *resolvers.DebridMetrics,
 ) *transferTelemetryHub {
 	return &transferTelemetryHub{
-		now:           func() time.Time { return time.Now().UTC() },
-		interval:      500 * time.Millisecond,
-		emit:          emit,
-		watcher:       watcher,
-		offline:       offline,
-		offlineStore:  offlineStore,
-		prefetch:      prefetch,
-		albumCache:    albumCache,
-		daemon:        daemonClient,
-		metrics:       metrics,
-		offlineScopes: make(map[string]library.OfflineProgressEvent),
-		speeds:        make(map[string]*speedSample),
+		now:             func() time.Time { return time.Now().UTC() },
+		interval:        500 * time.Millisecond,
+		emit:            emit,
+		watcher:         watcher,
+		offline:         offline,
+		offlineStore:    offlineStore,
+		prefetch:        prefetch,
+		albumCache:      albumCache,
+		daemon:          daemonClient,
+		metrics:         metrics,
+		offlineScopes:   make(map[string]library.OfflineProgressEvent),
+		dismissedScopes: make(map[string]int64),
+		speeds:          make(map[string]*speedSample),
 	}
 }
 
@@ -158,12 +160,23 @@ func (h *transferTelemetryHub) OnAlbumCache(_ string, _ any) {
 	h.schedule(false)
 }
 
-// OnOffline stores the scope snapshot and returns an enriched copy for the ABI event.
-func (h *transferTelemetryHub) OnOffline(ev library.OfflineProgressEvent) library.OfflineProgressEvent {
+// OnOffline stores the scope snapshot and returns an enriched copy for the ABI
+// event. The second return value is false when the event must not be forwarded
+// (a dismissed scope's late event, or a regressive snapshot older than the one
+// already retained).
+func (h *transferTelemetryHub) OnOffline(ev library.OfflineProgressEvent) (library.OfflineProgressEvent, bool) {
 	if h == nil {
-		return ev
+		return ev, true
 	}
 	h.mu.Lock()
+	if h.isDismissedLocked(ev) {
+		h.mu.Unlock()
+		return ev, false
+	}
+	if existing, ok := h.offlineScopes[ev.ScopeKey]; ok && existing.UpdatedAtMS > ev.UpdatedAtMS {
+		h.mu.Unlock()
+		return existing, false
+	}
 	if ev.Phase == "downloading" {
 		sample := h.speeds["offline:"+ev.ScopeKey]
 		if sample == nil {
@@ -178,7 +191,71 @@ func (h *transferTelemetryHub) OnOffline(ev library.OfflineProgressEvent) librar
 	h.offlineScopes[ev.ScopeKey] = ev
 	h.mu.Unlock()
 	h.schedule(ev.Phase != "downloading")
-	return ev
+	return ev, true
+}
+
+// maxDismissedOfflineScopes bounds the memory-only dismissal tombstones.
+const maxDismissedOfflineScopes = 64
+
+// isDismissedLocked reports whether ev belongs to a dismissed run. A later
+// event (new run) clears the tombstone and is accepted.
+func (h *transferTelemetryHub) isDismissedLocked(ev library.OfflineProgressEvent) bool {
+	threshold, ok := h.dismissedScopes[ev.ScopeKey]
+	if !ok {
+		return false
+	}
+	if ev.UpdatedAtMS > threshold {
+		delete(h.dismissedScopes, ev.ScopeKey)
+		return false
+	}
+	return true
+}
+
+// DismissOfflineScope removes one retained offline snapshot from the telemetry
+// hub. It is memory-only: offline pins, files, and download history are never
+// touched. The removed event's timestamp becomes a tombstone so a late
+// duplicate progress event cannot resurrect the card.
+func (h *transferTelemetryHub) DismissOfflineScope(scopeKey string) (library.OfflineProgressEvent, bool) {
+	if h == nil || strings.TrimSpace(scopeKey) == "" {
+		return library.OfflineProgressEvent{}, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ev, ok := h.offlineScopes[scopeKey]
+	if !ok {
+		return library.OfflineProgressEvent{}, false
+	}
+	delete(h.offlineScopes, scopeKey)
+	delete(h.speeds, "offline:"+scopeKey)
+	threshold := ev.UpdatedAtMS
+	if threshold <= 0 {
+		threshold = h.now().UnixMilli()
+	}
+	if len(h.dismissedScopes) >= maxDismissedOfflineScopes {
+		var oldestKey string
+		var oldest int64
+		for k, v := range h.dismissedScopes {
+			if oldestKey == "" || v < oldest {
+				oldestKey, oldest = k, v
+			}
+		}
+		if oldestKey != "" {
+			delete(h.dismissedScopes, oldestKey)
+		}
+	}
+	h.dismissedScopes[scopeKey] = threshold
+	return ev, true
+}
+
+// ClearOfflineDismissed removes the tombstone for a scope when a new run starts
+// (pin, retry, resume), so the new run's first event is always forwarded.
+func (h *transferTelemetryHub) ClearOfflineDismissed(scopeKey string) {
+	if h == nil || strings.TrimSpace(scopeKey) == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.dismissedScopes, scopeKey)
+	h.mu.Unlock()
 }
 
 func (h *transferTelemetryHub) Snapshot(ctx context.Context) telemetrySnapshot {
