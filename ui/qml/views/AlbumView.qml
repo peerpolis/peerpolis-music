@@ -24,6 +24,7 @@ ScrollView {
     property string accentHex: "#1DB954"
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
+    property var localTrackStates: ({})
     property var pinnedScopes: ({})
     property var pinnedScopeTracks: ({})
     property var offlineScopes: ({})
@@ -182,6 +183,18 @@ ScrollView {
         var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
         var t = item.title ? item.title.toLowerCase().trim() : ""
         return pinnedTrackKeys["track:" + a + "|" + t] === true
+    }
+
+    // UI Milestone 29: canonical-key lookup of the Go-projected device-local state.
+    function localStateFor(item) {
+        if (!item || !localTrackStates) return ""
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && localTrackStates[key]) return localTrackStates[key]
+        if (item.recording_mbid && localTrackStates[item.recording_mbid]) return localTrackStates[item.recording_mbid]
+        var a = item.artist_name ? String(item.artist_name).toLowerCase().trim() : ""
+        var t = item.title ? String(item.title).toLowerCase().trim() : ""
+        var fallback = "track:" + a + "|" + t
+        return localTrackStates[fallback] ? localTrackStates[fallback] : ""
     }
 
     readonly property string albumScopeKey: albumMbid.length > 0 ? ("album:" + albumMbid) : ""
@@ -1246,6 +1259,7 @@ ScrollView {
                         selected: albumTracksList.currentIndex === index
                         isLiked: albumView.isTrackLiked(item)
                         isPinned: albumView.isTrackPinned(item)
+                        localState: albumView.localStateFor(item)
                         albumMbid: albumView.albumMbid
                         recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                         trackKey: albumView.canonicalTrackKey(item)

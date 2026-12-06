@@ -28,6 +28,8 @@ Rectangle {
     readonly property bool isPlaying: isCurrent
     property bool isLiked: false
     property bool isPinned: false
+    // UI Milestone 29: device-local truth projected by Go ("downloaded" | "cached" | "").
+    property string localState: ""
     property string trackKey: ""
     property string recordingMbid: ""
     property string albumMbid: ""
@@ -48,7 +50,8 @@ Rectangle {
             parts.push(row.effectiveDurationText)
         }
         if (row.isCurrent) parts.push(row.isCurrentPaused ? qsTr("Paused") : qsTr("Now playing"))
-        if (row.isPinned) parts.push(qsTr("Available offline"))
+        if (row.localState === "downloaded") parts.push(qsTr("Downloaded to this device"))
+        else if (row.localState === "cached") parts.push(qsTr("Available on this device, cached"))
         return parts.join(", ")
     }
 
@@ -335,20 +338,26 @@ Rectangle {
             maximumLineCount: 1
         }
 
-        // Pinned-for-offline indicator badge
+        // UI Milestone 29: truthful device-local availability badge.
+        // Solid accent = deliberate download (permanent); hollow = evictable cache
+        // (auto-cache/prefetch pin or a fully buffered stream), never labelled as a
+        // permanent download.
         Rectangle {
-            visible: row.isPinned
+            id: localBadge
+            objectName: "trackLocalBadge"
+            readonly property bool permanent: row.localState === "downloaded"
+            visible: localBadge.permanent || row.localState === "cached"
             Layout.preferredWidth: 20
             Layout.preferredHeight: 20
             radius: Theme.radiusPill
-            color: Theme.tintColor(Theme.accent, 0.22)
-            border.color: Theme.accent
+            color: localBadge.permanent ? Theme.tintColor(Theme.accent, 0.22) : "transparent"
+            border.color: localBadge.permanent ? Theme.accent : Theme.textSecondary
             border.width: 1
 
             Label {
                 anchors.centerIn: parent
                 text: "↓"
-                color: Theme.accent
+                color: localBadge.permanent ? Theme.accent : Theme.textSecondary
                 font.pixelSize: 10
                 font.bold: true
             }

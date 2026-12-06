@@ -15,6 +15,7 @@ ScrollView {
     property string accentHex: "#1DB954"
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
+    property var localTrackStates: ({})
 
     // UI Milestone 18 presentation state. Counts come from the applied response
     // slices, never from the models (which are cleared while loading).
@@ -125,6 +126,18 @@ ScrollView {
         var a = item.artist_name ? String(item.artist_name).toLowerCase().trim() : ""
         var t = item.title ? String(item.title).toLowerCase().trim() : ""
         return "track:" + a + "|" + t
+    }
+
+    // UI Milestone 29: canonical-key lookup of the Go-projected device-local state.
+    function localStateFor(item) {
+        if (!item || !localTrackStates) return ""
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && localTrackStates[key]) return localTrackStates[key]
+        if (item.recording_mbid && localTrackStates[item.recording_mbid]) return localTrackStates[item.recording_mbid]
+        var a = item.artist_name ? String(item.artist_name).toLowerCase().trim() : ""
+        var t = item.title ? String(item.title).toLowerCase().trim() : ""
+        var fallback = "track:" + a + "|" + t
+        return localTrackStates[fallback] ? localTrackStates[fallback] : ""
     }
 
     function openHeroMenu(anchor, x, y) {
@@ -1372,6 +1385,7 @@ ScrollView {
                                 isLiked: searchView.isTrackLiked(item)
                                 isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
                                     || searchView.pinnedTrackKeys[item.track_key] === true)
+                                localState: searchView.localStateFor(item)
                                 recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                                 trackKey: searchView.canonicalTrackKey(item)
                                 onClicked: {

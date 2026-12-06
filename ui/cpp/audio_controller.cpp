@@ -7,6 +7,7 @@
 #endif
 
 #include <QDateTime>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
@@ -1714,6 +1715,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_transferBufferText.clear();
     m_downloadSpeedText.clear();
     m_matchedTransferId.clear();
+    m_localAvailabilityReported = false;
     m_streamVisibility.clear();
     m_streamGroupName.clear();
     m_streamCodec.clear();
@@ -2668,6 +2670,56 @@ void AudioController::setBufferedEndMs(qint64 bufferedEndMs) {
     }
     m_bufferedEndMs = clamped;
     emit bufferChanged();
+    // UI Milestone 29: a media-time range that covers the whole track means the
+    // loopback stream delivered the entire file from the local daemon. Report it
+    // once; Go owns the availability truth and the icon projection.
+    if (m_bufferedEndMs >= 0 && dur > 0 && m_bufferedEndMs >= dur - 500) {
+        reportLocalCacheCompletion(QStringLiteral("media_buffer_full"));
+    }
+}
+
+void AudioController::reportLocalCacheCompletion(const QString& reason) {
+    if (m_localAvailabilityReported) {
+        return;
+    }
+    if (m_currentTrack.isEmpty()) {
+        return;
+    }
+    const QString scheme = m_currentStreamUrl.scheme().toLower();
+    if (scheme == QStringLiteral("file") || m_currentStreamUrl.isLocalFile()) {
+        return;
+    }
+    const QString host = m_currentStreamUrl.host().toLower();
+    bool loopback = host == QStringLiteral("localhost");
+    if (!loopback && !host.isEmpty()) {
+        const QHostAddress addr(host);
+        loopback = !addr.isNull() && addr.isLoopback();
+    }
+    if (!loopback) {
+        // Never claim local availability for a direct remote URL.
+        return;
+    }
+    QVariantMap source;
+    source.insert(QStringLiteral("pieces_root"), m_streamPiecesRoot);
+    source.insert(QStringLiteral("info_hash"), m_streamInfoHash);
+    source.insert(QStringLiteral("file_index"), m_streamFileIndex);
+    source.insert(QStringLiteral("tier"), m_streamTier);
+    source.insert(QStringLiteral("stream_host"), QStringLiteral("loopback"));
+    QVariantMap params;
+    params.insert(QStringLiteral("track"), m_currentTrack);
+    params.insert(QStringLiteral("source"), source);
+    params.insert(QStringLiteral("reason"), reason);
+    params.insert(QStringLiteral("buffered_ms"), m_bufferedEndMs);
+    params.insert(QStringLiteral("duration_ms"), durationMs());
+    m_localAvailabilityReported = true;
+    if (m_localAvailabilityReporter) {
+        m_localAvailabilityReporter(params);
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    m_coreBridge->callAsyncParams(QStringLiteral("library.availability.buffer"), params);
 }
 
 void AudioController::resetBufferState() {
@@ -2811,6 +2863,12 @@ void AudioController::applyTransferTelemetry(const QVariantMap& snapshot) {
         m_transferBufferText = row.value(QStringLiteral("buffer_detail_text")).toString();
         m_downloadSpeedText = row.value(QStringLiteral("speed_text")).toString();
         break;
+    }
+    // UI Milestone 29: a matched stream/prefetch transfer at 100% means the whole
+    // file is in the local daemon cache; report it once as a cached availability
+    // fact (never as a permanent download).
+    if (m_transferBufferPercent >= 100 && !m_matchedTransferId.isEmpty()) {
+        reportLocalCacheCompletion(QStringLiteral("transfer_complete"));
     }
 
     if (previousSpeed != m_downloadSpeedText || previousBuffer != m_transferBufferText ||

@@ -113,6 +113,8 @@ private slots:
     void m21HistoryPayloadIdentityAndPrivacy();
 #ifdef PEERPOLIS_HAS_MPV
     void m21MpvCacheNodeParsing();
+    // UI Milestone 29: truthful local-availability reporting.
+    void m29ReportsWholeTrackBufferedOncePerActivation();
 #endif
 };
 
@@ -1749,6 +1751,65 @@ void TestAudioController::m21MpvCacheNodeParsing()
     QVERIFY(bufferRangesFromCacheNode(malformedCache, &malformedEof).isEmpty());
 }
 #endif
+
+void TestAudioController::m29ReportsWholeTrackBufferedOncePerActivation() {
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    QVariantList reports;
+    ctrl.setLocalAvailabilityReporterForTesting([&reports](const QVariantMap& report) {
+        reports.append(report);
+    });
+
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-t1"), QStringLiteral("Buffered One"), QStringLiteral("Artist"), 120000));
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("m29-c1"), QStringLiteral("http://127.0.0.1:17420/stream/g/1")));
+    mock->emitBufferEndForTest(60000);
+    QCOMPARE(reports.size(), 0);
+    mock->emitBufferEndForTest(119500);
+    QCOMPARE(reports.size(), 1);
+    const QVariantMap first = reports.at(0).toMap();
+    QCOMPARE(first.value(QStringLiteral("reason")).toString(), QStringLiteral("media_buffer_full"));
+    QCOMPARE(first.value(QStringLiteral("track")).toMap().value(QStringLiteral("recording_mbid")).toString(),
+             QStringLiteral("m29-t1"));
+    // Once per track activation, even if the backend keeps reporting the end.
+    mock->emitBufferEndForTest(120000);
+    QCOMPARE(reports.size(), 1);
+
+    // A new activation resets the guard.
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-t2"), QStringLiteral("Buffered Two"), QStringLiteral("Artist"), 120000));
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("m29-c2"), QStringLiteral("http://127.0.0.1:17420/stream/g/2")));
+    mock->emitBufferEndForTest(119600);
+    QCOMPARE(reports.size(), 2);
+
+    // A direct file:// local track is covered by the library/pin truth, not reported.
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-t3"), QStringLiteral("Local Three"), QStringLiteral("Artist"), 120000));
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("m29-c3"), QStringLiteral("file:///tmp/m29/t3.flac")));
+    mock->emitBufferEndForTest(119600);
+    QCOMPARE(reports.size(), 2);
+
+    // Transfer telemetry at 100% is the second truthful trigger (external/debrid
+    // file transfers), matched by pieces root.
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-t4"), QStringLiteral("Transfer Four"), QStringLiteral("Artist"), 120000));
+    QVariantMap candidate = makeCandidate(QStringLiteral("m29-c4"), QStringLiteral("http://127.0.0.1:17420/stream/external/abc/1"));
+    candidate.insert(QStringLiteral("pieces_root"), QStringLiteral("aabbccdd"));
+    candidate.insert(QStringLiteral("info_hash"), QStringLiteral("abc123"));
+    candidate.insert(QStringLiteral("file_index"), 1);
+    ctrl.applyResolvedStream(candidate);
+    QVariantMap row;
+    row.insert(QStringLiteral("kind"), QStringLiteral("stream"));
+    row.insert(QStringLiteral("pieces_root"), QStringLiteral("aabbccdd"));
+    row.insert(QStringLiteral("info_hash"), QStringLiteral("abc123"));
+    row.insert(QStringLiteral("file_index"), 1);
+    row.insert(QStringLiteral("transfer_id"), QStringLiteral("external:abc123:1"));
+    row.insert(QStringLiteral("progress_percent"), 100);
+    QVariantMap snapshot;
+    snapshot.insert(QStringLiteral("active_downloads_count"), 1);
+    snapshot.insert(QStringLiteral("rows"), QVariantList{row});
+    ctrl.applyTransferTelemetry(snapshot);
+    QCOMPARE(reports.size(), 3);
+    QCOMPARE(reports.at(2).toMap().value(QStringLiteral("reason")).toString(),
+             QStringLiteral("transfer_complete"));
+}
 
 QTEST_MAIN(TestAudioController)
 #include "test_audio_controller.moc"

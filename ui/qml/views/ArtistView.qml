@@ -23,6 +23,7 @@ ScrollView {
     property string activeDiscographyTab: "Albums"
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
+    property var localTrackStates: ({})
     property bool isFollowed: false
     property bool loaded: false
     property string pendingFollowToggleRequestId: ""
@@ -129,6 +130,18 @@ ScrollView {
         var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
         var t = item.title ? item.title.toLowerCase().trim() : ""
         return pinnedTrackKeys["track:" + a + "|" + t] === true
+    }
+
+    // UI Milestone 29: canonical-key lookup of the Go-projected device-local state.
+    function localStateFor(item) {
+        if (!item || !localTrackStates) return ""
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && localTrackStates[key]) return localTrackStates[key]
+        if (item.recording_mbid && localTrackStates[item.recording_mbid]) return localTrackStates[item.recording_mbid]
+        var a = item.artist_name ? String(item.artist_name).toLowerCase().trim() : ""
+        var t = item.title ? String(item.title).toLowerCase().trim() : ""
+        var fallback = "track:" + a + "|" + t
+        return localTrackStates[fallback] ? localTrackStates[fallback] : ""
     }
 
     function popularTracksList() {
@@ -695,6 +708,7 @@ ScrollView {
                         selected: artistPopularList.currentIndex === index
                         isLiked: artistView.isTrackLiked(item)
                         isPinned: artistView.isTrackPinned(item)
+                        localState: artistView.localStateFor(item)
                         recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                         trackKey: artistView.canonicalTrackKey(item)
                         onClicked: {

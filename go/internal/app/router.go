@@ -446,6 +446,7 @@ type Router struct {
 	sourceSessions     *sourceSessionStore
 	downloadsStore     *library.DownloadSessionStore
 	libraryMigration   *library.LibraryMigrationStore
+	availability       *availabilityTracker
 
 	albumSourcesInflightMu sync.Mutex
 	albumSourcesInflight   map[string]*albumSourcesInflight
@@ -633,6 +634,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 				r.syncTrackerInjectionFromDaemonEvent()
 				if r.debridSource != nil {
 					r.debridSource.Notify()
+				}
+				if r.availability != nil {
+					if st, ok := payload.(daemon.DaemonStatus); ok {
+						r.availability.OnDaemonStatus(st)
+					}
 				}
 			}
 			_ = r.Emit(eventType, payload)
@@ -873,9 +879,15 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.libraryMigration = libraryMigration
 	r.downloadsStore = library.NewDownloadSessionStore(db)
 	_, _ = r.downloadsStore.MarkActiveInterrupted(rootCtx)
+	r.availability = newAvailabilityTracker(func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	})
 	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
 		prefetchMgr.OnTransferStatus(kind, st)
 		telemetryHub.OnTransfer(kind, st)
+		if r.availability != nil {
+			r.availability.OnTransfer(kind, st)
+		}
 	})
 	offlineMgr.WithEmitter(func(eventType string, payload any) {
 		if eventType == "offline.progress" {
@@ -1485,6 +1497,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryScan(callCtx, reqJSON)
 		case "library.pins":
 			return r.handleLibraryPins(callCtx, reqJSON)
+		case "library.availability":
+			return r.handleLibraryAvailability(callCtx)
+		case "library.availability.buffer":
+			return r.handleAvailabilityBuffer(reqJSON)
 		case "library.resolve":
 			return r.handleLibraryResolve(callCtx, reqJSON)
 		case "library.importLegacy":
@@ -2405,6 +2421,9 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	}
 	for i := range res.ProviderErrors {
 		res.ProviderErrors[i].Error = "Provider request failed."
+	}
+	if r.availability != nil && req.IncludeExternal == nil && res.Best != nil && res.Best.Tier > 0 && res.Best.Tier < resolvers.TierExternal {
+		r.availability.NoteResolvedSource(track, availabilitySourceFromCandidate(*res.Best))
 	}
 	if audioStore != nil && res.Best != nil {
 		key := library.CanonicalReplayGainKey(track.RecordingMBID, res.Best.PiecesRoot, track.ArtistName, track.Title)

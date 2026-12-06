@@ -9,6 +9,7 @@ ScrollView {
     property string activeTab: "liked" // "liked", "playlists", "albums", "artists"
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
+    property var localTrackStates: ({})
     // UI Milestone 27: pin-kind badges/filter. `pinnedTrackKinds` may be supplied by the
     // shell; `offlinePinKinds` is refreshed from offline.list pins (which now carry pin_kind).
     property var pinnedTrackKinds: ({})
@@ -215,6 +216,18 @@ ScrollView {
         var a = item.artist_name ? item.artist_name.toLowerCase().trim() : ""
         var t = item.title ? item.title.toLowerCase().trim() : ""
         return pinnedTrackKeys["track:" + a + "|" + t] === true
+    }
+
+    // UI Milestone 29: canonical-key lookup of the Go-projected device-local state.
+    function localStateFor(item) {
+        if (!item || !localTrackStates) return ""
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && localTrackStates[key]) return localTrackStates[key]
+        if (item.recording_mbid && localTrackStates[item.recording_mbid]) return localTrackStates[item.recording_mbid]
+        var a = item.artist_name ? String(item.artist_name).toLowerCase().trim() : ""
+        var t = item.title ? String(item.title).toLowerCase().trim() : ""
+        var fallback = "track:" + a + "|" + t
+        return localTrackStates[fallback] ? localTrackStates[fallback] : ""
     }
 
     function pinKindOf(item) {
@@ -1150,6 +1163,7 @@ ScrollView {
                             selected: libraryLikedList.currentIndex === likedTrackWrapper.index
                             isLiked: true
                             isPinned: libraryView.isTrackPinned(likedTrackWrapper.item)
+                            localState: libraryView.localStateFor(likedTrackWrapper.item)
                             recordingMbid: likedTrackWrapper.item && likedTrackWrapper.item.recording_mbid
                                 ? String(likedTrackWrapper.item.recording_mbid) : ""
                             trackKey: libraryView.canonicalTrackKey(likedTrackWrapper.item)
@@ -1453,6 +1467,7 @@ ScrollView {
                             selected: libraryPlaylistList.currentIndex === plTrackRow.index
                             isLiked: libraryView.isTrackLiked(plTrackRow.item)
                             isPinned: libraryView.isTrackPinned(plTrackRow.item)
+                            localState: libraryView.localStateFor(plTrackRow.item)
                             recordingMbid: plTrackRow.item && plTrackRow.item.recording_mbid ? String(plTrackRow.item.recording_mbid) : ""
                             trackKey: libraryView.canonicalTrackKey(plTrackRow.item)
                             onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)

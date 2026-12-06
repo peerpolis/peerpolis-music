@@ -8,6 +8,8 @@
 #include <QList>
 #include <QMediaDevices>
 #include <QObject>
+
+#include <functional>
 #include <QString>
 #include <QTimer>
 #include <QUrl>
@@ -260,6 +262,11 @@ public:
     Q_INVOKABLE void moveQueueItemToTop(int index);
     Q_INVOKABLE void playQueueItem(int index);
     void setPartyBufferingGuardMsForTesting(int ms) { m_partyBufferingGuardMs = ms; }
+    // UI Milestone 29 test seam: capture the local-cache completion report without a
+    // live Go core. Production never sets this; it falls back to the CoreBridge call.
+    void setLocalAvailabilityReporterForTesting(std::function<void(const QVariantMap&)> reporter) {
+        m_localAvailabilityReporter = std::move(reporter);
+    }
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -453,6 +460,9 @@ private:
     void setBuffering(bool buffering);
     void setBufferedEndMs(qint64 bufferedEndMs);
     void resetBufferState();
+    // UI Milestone 29: report a whole-track local buffer over the daemon loopback
+    // exactly once per track activation so Go can project a truthful cached state.
+    void reportLocalCacheCompletion(const QString& reason);
     void setOpeningCandidate(bool opening);
     // UI Milestone 18: single owner of the currentTrackChanged/revision emission and of the
     // nowPlayingActive activity flag.
@@ -475,6 +485,9 @@ private:
     bool m_buffering{false};
     // UI Milestone 21: absolute buffered end in media time; -1 = unknown/no fill.
     qint64 m_bufferedEndMs{-1};
+    // UI Milestone 29: one whole-track buffered report per track activation.
+    bool m_localAvailabilityReported{false};
+    std::function<void(const QVariantMap&)> m_localAvailabilityReporter;
     bool m_resolving{false};
     bool m_openingCandidate{false};
     QString m_errorString;

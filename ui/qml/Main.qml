@@ -136,6 +136,10 @@ ApplicationWindow {
     property bool offlineModeForced: false
     property string networkConnectionType: "wifi"
     property var pinnedTrackKeys: ({})
+    // UI Milestone 29: truthful device-local availability map (canonical key -> downloaded|cached).
+    property var localTrackStates: ({})
+    property string reqAvailabilityId: ""
+    property double lastAvailabilityRefreshMs: 0
     property var pinnedScopes: ({})
     property var pinnedScopeTracks: ({})
     property var offlineStats: null
@@ -210,6 +214,52 @@ ApplicationWindow {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqOfflineListId = coreBridge.callAsyncParams("offline.list", {})
         reqNetStateId = coreBridge.callAsyncParams("network.state.get", {})
+    }
+
+    // UI Milestone 29: availability projection refresh (Go owns the truth).
+    function refreshLocalAvailability(force) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (reqAvailabilityId.length > 0) return
+        var nowMs = Date.now()
+        if (force !== true && nowMs - lastAvailabilityRefreshMs < 1500) return
+        lastAvailabilityRefreshMs = nowMs
+        reqAvailabilityId = coreBridge.callAsyncParams("library.availability", {})
+    }
+
+    function applyAvailabilityDelta(payloadJson) {
+        var payload = null
+        try {
+            payload = JSON.parse(payloadJson)
+        } catch (e) {
+            return
+        }
+        if (!payload) return
+        var next = Object.assign({}, root.localTrackStates)
+        var upserts = payload.upserts ? payload.upserts : []
+        for (var i = 0; i < upserts.length; ++i) {
+            var entry = upserts[i]
+            if (!entry || !entry.state) continue
+            if (entry.track_key) next[entry.track_key] = entry.state
+            if (entry.recording_mbid) next[entry.recording_mbid] = entry.state
+        }
+        var removes = payload.removes ? payload.removes : []
+        for (var j = 0; j < removes.length; ++j) {
+            delete next[removes[j]]
+        }
+        root.localTrackStates = next
+    }
+
+    function localStateFor(item) {
+        if (!item) return ""
+        var candidates = [item.track_key, item.recording_mbid]
+        var a = item.artist_name ? String(item.artist_name).toLowerCase().trim() : ""
+        var t = item.title ? String(item.title).toLowerCase().trim() : ""
+        if (a.length > 0 || t.length > 0) candidates.push("track:" + a + "|" + t)
+        for (var i = 0; i < candidates.length; ++i) {
+            var key = candidates[i]
+            if (key && root.localTrackStates[key]) return root.localTrackStates[key]
+        }
+        return ""
     }
 
     function refreshPartyStatus() {
@@ -1017,6 +1067,17 @@ ApplicationWindow {
         refreshSharedLibraryState()
         refreshPartyStatus()
         refreshDownloadsBadge()
+        refreshLocalAvailability(true)
+    }
+
+    // UI Milestone 29: bounded fallback poll only while downloads are active; live
+    // availability updates arrive as library.availability.updated events.
+    Timer {
+        id: availabilityPollTimer
+        interval: 60000
+        repeat: true
+        running: root.hasBridge && root.downloadsActiveCount > 0
+        onTriggered: root.refreshLocalAvailability(true)
     }
 
     // Periodic soft drift reconciliation while a Listening Party is playing
@@ -1372,6 +1433,20 @@ ApplicationWindow {
                 } else {
                     ToastService.show("This album has no tracks to play.", "error")
                 }
+            } else if (requestId === root.reqAvailabilityId && method === "library.availability") {
+                root.reqAvailabilityId = ""
+                if (!ok) {
+                    return
+                }
+                var avEntries = data && data.entries ? data.entries : []
+                var avNext = {}
+                for (var ai = 0; ai < avEntries.length; ++ai) {
+                    var avEntry = avEntries[ai]
+                    if (!avEntry || !avEntry.state) continue
+                    if (avEntry.track_key) avNext[avEntry.track_key] = avEntry.state
+                    if (avEntry.recording_mbid) avNext[avEntry.recording_mbid] = avEntry.state
+                }
+                root.localTrackStates = avNext
             } else if (requestId === root.reqOfflineListId && method === "offline.list") {
                 var nextTrackPins = {}
                 var tKeys = data && data.pinned_track_keys ? data.pinned_track_keys : []
@@ -1418,11 +1493,15 @@ ApplicationWindow {
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "library.updated") {
                 root.refreshSharedLibraryState()
+                root.refreshLocalAvailability(false)
+            } else if (eventType === "library.availability.updated") {
+                root.applyAvailabilityDelta(payloadJson)
             } else if (eventType === "offline.progress") {
                 // CoreBridge owns the per-scope progress snapshot; no list refresh per byte event.
             } else if (eventType === "offline.updated") {
                 root.refreshOfflineAndNetworkState()
                 root.refreshDownloadsBadge()
+                root.refreshLocalAvailability(false)
             } else if (eventType === "downloads.updated" || eventType === "debrid.cloud.updated" || eventType === "transfers.updated") {
                 root.refreshDownloadsBadge()
             } else if (eventType === "network.state.updated" || eventType === "settings.updated") {
@@ -1779,6 +1858,7 @@ ApplicationWindow {
                             visible: root.currentRoute.view === "Search"
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
+                            localTrackStates: root.localTrackStates
                             onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
@@ -1801,6 +1881,7 @@ ApplicationWindow {
                             visible: root.currentRoute.view === "Artist"
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
+                            localTrackStates: root.localTrackStates
                             onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
@@ -1825,6 +1906,7 @@ ApplicationWindow {
                             visible: root.currentRoute.view === "Album"
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
+                            localTrackStates: root.localTrackStates
                             pinnedScopes: root.pinnedScopes
                             pinnedScopeTracks: root.pinnedScopeTracks
                             offlineScopes: root.offlineScopes

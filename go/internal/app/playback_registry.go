@@ -24,7 +24,6 @@ func (r *Router) recordPlaybackTransfer(res resolvers.OpenCandidateResult, track
 	}
 	key := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
 	r.playbackMu.Lock()
-	defer r.playbackMu.Unlock()
 	now := time.Now().UTC()
 	kept := r.playbackTransfers[:0]
 	for _, p := range r.playbackTransfers {
@@ -37,6 +36,13 @@ func (r *Router) recordPlaybackTransfer(res resolvers.OpenCandidateResult, track
 		kept = kept[len(kept)-4:]
 	}
 	r.playbackTransfers = kept
+	r.playbackMu.Unlock()
+	// UI Milestone 29: remember the track/source identity of an opened transfer so
+	// a later completed TransferStatus can produce a truthful cached-availability
+	// entry (no business decision is made here).
+	if r.availability != nil {
+		r.availability.NoteOpenedSource(id, track, availabilitySourceFromCandidate(res.Candidate))
+	}
 }
 
 func (r *Router) isPlaybackTransfer(id string) bool {
