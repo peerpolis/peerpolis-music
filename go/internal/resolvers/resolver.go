@@ -209,10 +209,13 @@ func NewStreamResolver(daemonClient DaemonClient, defaultQuality string) *Stream
 	if bridge, ok := daemonClient.(ExternalTorrentBridge); ok {
 		r.externalBridge = bridge
 	}
-	if bridge, ok := daemonClient.(ArchiveBridge); ok && bridge.SupportsArchive() {
+	// Register the archive resolver whenever the daemon type supports the RPCs.
+	// Capability probing finishes asynchronously after NewStreamResolver, so the
+	// probe result must not decide registration at construction time; the
+	// resolver re-checks SupportsArchive on every call.
+	if bridge, ok := daemonClient.(ArchiveBridge); ok {
 		r.archiveBridge = bridge
-		archiveResolver := NewArchiveResolver(bridge)
-		r.externalResolvers = append(r.externalResolvers, archiveResolver)
+		r.externalResolvers = append(r.externalResolvers, NewArchiveResolver(bridge))
 	}
 	return r
 }

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
@@ -56,5 +57,50 @@ func TestArchiveResolverResolveAndOpenLoopback(t *testing.T) {
 	}
 	if res.Candidate.StreamURL == "" || res.Candidate.SizeBytes != 42 {
 		t.Fatalf("open result = %+v", res)
+	}
+}
+
+type fakeDaemonForArchive struct {
+	*fakeArchiveBridge
+	supported bool
+}
+
+func (f *fakeDaemonForArchive) IsConnected() bool           { return true }
+func (f *fakeDaemonForArchive) Status() daemon.DaemonStatus { return daemon.DaemonStatus{} }
+func (f *fakeDaemonForArchive) ListGroups(context.Context) ([]*pbv1.GroupSummary, error) {
+	return nil, nil
+}
+func (f *fakeDaemonForArchive) ListShareMounts(context.Context, string) (*pbv1.ListSharesResponse, error) {
+	return nil, nil
+}
+func (f *fakeDaemonForArchive) ListStorageLeases(context.Context, string) (*pbv1.ListPoolLeasesResponse, error) {
+	return nil, nil
+}
+func (f *fakeDaemonForArchive) Search(context.Context, *pbv1.SearchRequest) ([]*pbv1.SearchHit, error) {
+	return nil, nil
+}
+func (f *fakeDaemonForArchive) GetSwarmHealth(context.Context, string, string) (*pbv1.SwarmStatus, error) {
+	return nil, nil
+}
+func (f *fakeDaemonForArchive) BuildStreamURL(streamURL, groupID, piecesRootHex string) string {
+	return streamURL
+}
+func (f *fakeDaemonForArchive) SupportsArchive() bool { return f.supported }
+
+func TestNewStreamResolverRegistersArchiveBeforeProbe(t *testing.T) {
+	fake := &fakeDaemonForArchive{fakeArchiveBridge: &fakeArchiveBridge{}, supported: false}
+	resolver := NewStreamResolver(fake, "lossless")
+	providers, err := resolver.activeExternalResolvers(context.Background())
+	if err != nil {
+		t.Fatalf("providers: %v", err)
+	}
+	found := false
+	for _, p := range providers {
+		if p.Kind() == ProviderKindArchive {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("archive resolver was not registered before capability probe: %+v", providers)
 	}
 }

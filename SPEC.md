@@ -710,3 +710,8 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * **Prefetch guardrail:** archive candidates are never opened by background prefetch by default; they remain resolve-only until the user plays them.
   * **Auto-cache prompt:** the archive dialog reads `auto_cache_prompt_over_bytes` from `GetArchiveConfig` and asks for confirmation before starting an auto-cache job whose selected estimate exceeds it; cancel keeps deliberate download available.
 * **Verification:** Go resolver tests for archive mapping and loopback open; client Go suite; offscreen QML build and full UI test suite (Search section does not regress M18 keyboard/grid tests); no live archive.org calls; `make verify` passes.
+
+### UI Milestone 28.2: Archive Resolver Registration Timing
+* **Goal:** Ensure the M28.1 `ArchiveResolver` is actually available in normal startup. `NewStreamResolver` runs before the asynchronous daemon capability probe completes, so registration must not depend on `SupportsArchive()` at construction time.
+* **Deliverable:** `NewStreamResolver` registers the archive resolver whenever the daemon client implements the archive bridge; the resolver re-checks `SupportsArchive()` on every search/open so older daemons fail closed with canonical unsupported copy. Regression test proves registration happens before the capability probe.
+* **Verification:** resolver unit test, full client Go/UI suites and `make verify` pass.
