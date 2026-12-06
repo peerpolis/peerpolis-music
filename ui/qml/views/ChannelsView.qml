@@ -333,6 +333,7 @@ Item {
                         delegate: CheckBox {
                             id: grpBindCheck
                             required property var modelData
+                            objectName: "createChannelBindGroup_" + String(modelData.group_id || "")
                             checked: !!createChannelDialog.selectedGroupIds[modelData.group_id]
                             text: modelData.name + " (" + (modelData.tier_label ? modelData.tier_label : modelData.tier)
                                 + (modelData.visibility_locked_isolated ? qsTr(" • 🔒 ISOLATED") : qsTr(" • Bridge OK")) + ")"
@@ -433,6 +434,7 @@ Item {
                     objectName: "publishChannelCombo"
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Channel to publish to")
+                    Accessible.description: qsTr("Releases are published into the selected channel's feed")
                     model: channelsView.channelsList
                     textRole: "name"
                     currentIndex: {
@@ -461,6 +463,7 @@ Item {
                     objectName: "publishReleasePathField"
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Release folder path")
+                    Accessible.description: qsTr("Absolute path of the release folder on the connected daemon")
                     text: channelsView.publishLocalPath
                     onTextEdited: channelsView.publishLocalPath = text
                     placeholderText: qsTr("/path/to/album/release/folder")
@@ -470,6 +473,7 @@ Item {
                 }
 
                 Button {
+                    objectName: "publishBrowseButton"
                     text: qsTr("Browse...")
                     onClicked: releaseFolderDialog.open()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -484,9 +488,12 @@ Item {
 
                 Button {
                     id: chAcoustidBtn
+                    objectName: "publishIdentifyTagsButton"
                     enabled: channelsView.publishLocalPath.trim().length > 0 && !channelsView.acoustidScanning && channelsView.hasBridge && coreBridge.coreConnected
                     text: channelsView.acoustidScanning ? qsTr("Scanning Audio...") : qsTr("Identify Tags (AcoustID)")
                     onClicked: channelsView.scanReleaseFolderAcoustID()
+                    HoverToolTip { text: qsTr("Scan this folder with AcoustID to fill missing tags") }
+                    Accessible.description: qsTr("Runs a local Chromaprint scan; only fingerprints are sent, never audio")
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: chAcoustidBtn.hovered ? Theme.bgHover : Theme.bgSurface
@@ -564,6 +571,7 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: 74
                 Accessible.name: qsTr("Release notes")
+                Accessible.description: qsTr("Optional notes attached to this release entry")
                 text: channelsView.publishReleaseNotes
                 onTextChanged: channelsView.publishReleaseNotes = text
                 placeholderText: qsTr("Release notes (e.g. 24-bit FLAC master, liner notes...)")
@@ -621,6 +629,7 @@ Item {
                 onToggled: channelsView.publishProactiveSeed = checked
                 text: qsTr("Request proactive seeding in bound groups' Collective Storage Pools")
                 Accessible.name: text
+                Accessible.description: qsTr("Requests proactive seeding of this release in each bound group's pool")
                 contentItem: Label {
                     text: pubProactiveCheck.text
                     color: Theme.textPrimary
@@ -697,12 +706,14 @@ Item {
                 text: qsTr("Publish Release")
                 Accessible.name: qsTr("Publish release")
                 Accessible.description: enabled ? "" : qsTr("Create or join a channel first")
+                HoverToolTip { text: qsTr("Publish a release to the selected push channel") }
                 onClicked: channelsView.openPublishDialog(channelsView.selectedChannel)
                 background: Rectangle { radius: Theme.radiusPill; color: pubRelBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
                 contentItem: Label { text: pubRelBtn.text; color: pubRelBtn.enabled ? Theme.textPrimary : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
             }
 
             Button {
+                objectName: "channelsRefreshButton"
                 text: qsTr("Refresh")
                 onClicked: channelsView.loadAll()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
@@ -720,6 +731,7 @@ Item {
 
             Button {
                 id: allGroupsPill
+                objectName: "channelsAllGroupsFilterButton"
                 readonly property bool isSelected: channelsView.activeGroupFilter === ""
                 text: qsTr("All Groups")
                 Accessible.role: Accessible.PageTab
@@ -748,6 +760,7 @@ Item {
                 delegate: Button {
                     id: grpFilterPill
                     required property var modelData
+                    objectName: "channelsGroupFilter_" + String(modelData.group_id || "")
                     readonly property bool isSelected: channelsView.activeGroupFilter === modelData.group_id
                     text: modelData.name
                     Accessible.role: Accessible.PageTab
@@ -835,6 +848,7 @@ Item {
                 }
 
                 Button {
+                    objectName: "channelsOpenSettingsButton"
                     text: qsTr("Open Settings")
                     onClicked: channelsView.openSettings()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -953,6 +967,7 @@ Item {
 
                                         CheckBox {
                                             id: subChk
+                                            objectName: "channelSubscribeCheckbox_" + String(chCard.modelData.channel_id || "")
                                             checked: !!chCard.modelData.subscribed
                                             text: qsTr("Subscribe")
                                             Accessible.name: text
@@ -968,6 +983,7 @@ Item {
 
                                         CheckBox {
                                             id: seedChk
+                                            objectName: "channelAutoSeedCheckbox_" + String(chCard.modelData.channel_id || "")
                                             checked: !!chCard.modelData.auto_seed
                                             text: qsTr("Auto-Seed")
                                             Accessible.name: text
@@ -1027,6 +1043,7 @@ Item {
                                     font.bold: true
                                 }
                                 Button {
+                                    objectName: "publishHereButton"
                                     text: qsTr("Publish Here")
                                     onClicked: channelsView.openPublishDialog(channelsView.selectedChannel)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
@@ -1137,6 +1154,7 @@ Item {
 
                                     Button {
                                         id: playRelBtn
+                                        objectName: "playReleaseButton"
                                         enabled: relCard.modelData.tracks && relCard.modelData.tracks.length > 0
                                         text: qsTr("▶ Play Release")
                                         onClicked: channelsView.playTrackList(relCard.modelData.tracks, 0, false)

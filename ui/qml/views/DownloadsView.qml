@@ -225,6 +225,15 @@ Item {
         }
     }
 
+    function pinKindHint(kind) {
+        switch (String(kind || "")) {
+        case "deliberate": return qsTr("Saved offline on purpose; it stays until you remove it")
+        case "auto_cache": return qsTr("Cached automatically in the background; it can be evicted for space")
+        case "prefetch": return qsTr("Prefetched ahead of playback; it can be evicted for space")
+        default: return ""
+        }
+    }
+
     function rowMatchesPinKind(row) {
         if (pinKindFilter === "all") return true
         return pinKindOf(row) === pinKindFilter
@@ -361,6 +370,7 @@ Item {
                 Button {
                     objectName: "downloadsSettingsButton"
                     text: qsTr("Storage settings")
+                    HoverToolTip { text: qsTr("Open storage and download folder settings") }
                     onClicked: downloadsView.openSettingsRequested()
                 }
             }
@@ -538,6 +548,13 @@ Item {
                         id: rowCard
                         required property var modelData
                         objectName: "downloadRow_" + String(modelData.download_id || "")
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: qsTr("%1, %2, %3")
+                            .arg(String(modelData.title || qsTr("Untitled")))
+                            .arg(downloadsView.stateLabel(modelData.state))
+                            .arg(downloadsView.pinKindLabel(modelData.pin_kind).length > 0
+                                ? downloadsView.pinKindLabel(modelData.pin_kind)
+                                : qsTr("offline copy"))
                         Layout.fillWidth: true
                         implicitHeight: rowCol.implicitHeight + 16
                         radius: Theme.radiusSm
@@ -573,7 +590,11 @@ Item {
                                     font.pixelSize: 9
                                 }
                                 Rectangle {
+                                    id: downloadPinKindBadge
                                     objectName: "downloadPinKindBadge_" + String(modelData.download_id || "")
+                                    property bool hintStateBearing: true
+                                    readonly property string stateName: downloadsView.pinKindLabel(modelData.pin_kind)
+                                    readonly property string stateHint: downloadsView.pinKindHint(modelData.pin_kind)
                                     visible: downloadsView.pinKindLabel(modelData.pin_kind).length > 0
                                     implicitHeight: 20
                                     implicitWidth: pinKindBadgeLbl.implicitWidth + 12
@@ -589,10 +610,24 @@ Item {
                                         font.pixelSize: 9
                                         font.bold: true
                                     }
+                                    HoverToolTip {
+                                        text: downloadPinKindBadge.stateHint
+                                        tooltipEnabled: downloadPinKindBadge.visible
+                                    }
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: downloadPinKindBadge.stateName
+                                    Accessible.description: downloadPinKindBadge.stateHint
                                 }
                                 Rectangle {
+                                    id: downloadMissingBadge
                                     objectName: "downloadMissingBadge_" + String(modelData.download_id || "")
-                                    visible: String(modelData.library_state || "") === "missing"
+                                    property bool hintStateBearing: true
+                                    readonly property bool isMissing: String(modelData.library_state || "") === "missing"
+                                    readonly property string stateName: isMissing ? qsTr("Missing") : qsTr("File present")
+                                    readonly property string stateHint: isMissing
+                                        ? qsTr("Missing file; Locate in library or Download again restores access")
+                                        : qsTr("The file is present at its library path")
+                                    visible: isMissing
                                     implicitHeight: 20
                                     implicitWidth: missingBadgeLbl.implicitWidth + 12
                                     radius: Theme.radiusPill
@@ -607,6 +642,13 @@ Item {
                                         font.pixelSize: 9
                                         font.bold: true
                                     }
+                                    HoverToolTip {
+                                        text: downloadMissingBadge.stateHint
+                                        tooltipEnabled: downloadMissingBadge.visible
+                                    }
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: downloadMissingBadge.stateName
+                                    Accessible.description: downloadMissingBadge.stateHint
                                 }
                             }
 
@@ -646,6 +688,14 @@ Item {
                                     objectName: "downloadExpand_" + String(modelData.download_id || "")
                                     text: downloadsView.expandedId === String(modelData.download_id || "") ? qsTr("Hide tracks") : qsTr("Tracks")
                                     implicitHeight: 24
+                                    Accessible.name: downloadsView.expandedId === String(modelData.download_id || "")
+                                        ? qsTr("Hide tracks for this download")
+                                        : qsTr("Show tracks for this download")
+                                    HoverToolTip {
+                                        text: downloadsView.expandedId === String(modelData.download_id || "")
+                                            ? qsTr("Hide this download's track list")
+                                            : qsTr("Show this download's track list")
+                                    }
                                     onClicked: downloadsView.toggleExpand(modelData)
                                 }
                                 Button {
@@ -683,6 +733,8 @@ Item {
                                     visible: modelData.actions && modelData.actions.verify === true
                                     text: qsTr("Verify")
                                     implicitHeight: 24
+                                    Accessible.name: qsTr("Verify this download")
+                                    Accessible.description: qsTr("Checks that the downloaded files still exist on disk")
                                     HoverToolTip { text: qsTr("Check that this download's files still exist on disk") }
                                     onClicked: downloadsView.verifyRow(modelData)
                                 }
@@ -691,6 +743,7 @@ Item {
                                     visible: modelData.actions && modelData.actions.verify === true
                                     text: qsTr("Play Offline")
                                     implicitHeight: 24
+                                    Accessible.name: qsTr("Play this item offline")
                                     onClicked: downloadsView.playRow(modelData)
                                 }
                                 Button {
@@ -779,7 +832,11 @@ Item {
                                             font.pixelSize: 9
                                         }
                                         Rectangle {
+                                            id: downloadTrackPinKindBadge
                                             objectName: "downloadTrackPinKindBadge_" + String(modelData.track_key || "")
+                                            property bool hintStateBearing: true
+                                            readonly property string stateName: downloadsView.pinKindLabel(modelData.pin_kind)
+                                            readonly property string stateHint: downloadsView.pinKindHint(modelData.pin_kind)
                                             visible: downloadsView.pinKindLabel(modelData.pin_kind).length > 0
                                             implicitHeight: 18
                                             implicitWidth: trackPinKindLbl.implicitWidth + 10
@@ -795,12 +852,21 @@ Item {
                                                 font.pixelSize: 9
                                                 font.bold: true
                                             }
+                                            HoverToolTip {
+                                                text: downloadTrackPinKindBadge.stateHint
+                                                tooltipEnabled: downloadTrackPinKindBadge.visible
+                                            }
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: downloadTrackPinKindBadge.stateName
+                                            Accessible.description: downloadTrackPinKindBadge.stateHint
                                         }
                                         Button {
                                             objectName: "downloadTrackSkip_" + String(modelData.track_key || "")
                                             visible: modelData.state === "pending" && rowCard.modelData.state === "active"
                                             text: qsTr("Skip")
                                             implicitHeight: 22
+                                            Accessible.name: qsTr("Skip this track")
+                                            Accessible.description: qsTr("Skips this track and continues with the rest of the album download")
                                             HoverToolTip { text: qsTr("Skip this track and continue the album download") }
                                             onClicked: coreBridge.callAsyncParams("downloads.trackAction", {
                                                 download_id: rowCard.modelData.download_id,
@@ -857,6 +923,8 @@ Item {
                 Button {
                     objectName: "downloadRemoveConfirmButton"
                     text: qsTr("Remove")
+                    Accessible.description: qsTr("Deletes only PeerPolis-managed offline files, never shared folders")
+                    HoverToolTip { text: qsTr("Delete this offline copy; shared folders stay untouched") }
                     onClicked: downloadsView.confirmRemove()
                 }
             }
@@ -896,6 +964,8 @@ Item {
                 Button {
                     objectName: "downloadsClearConfirmButton"
                     text: qsTr("Clear History")
+                    Accessible.description: qsTr("Clears finished and failed history entries; downloaded files stay on disk")
+                    HoverToolTip { text: qsTr("Clear the history list; downloaded files stay on disk") }
                     onClicked: {
                         coreBridge.callAsyncParams("downloads.bulk", { action: "clear_finished" })
                         clearConfirm.close()

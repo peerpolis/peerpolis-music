@@ -507,6 +507,8 @@ ScrollView {
                             objectName: "artistPlayButton"
                             enabled: artistView.canUseHeaderActions && popularTracksModel.count > 0
                             text: qsTr("▶ Play Top Tracks")
+                            Accessible.name: qsTr("Play the artist's most popular tracks in order")
+                            HoverToolTip { text: qsTr("Play the artist's most popular tracks in order") }
                             onClicked: artistView.playTrackList(artistView.popularTracksList(), 0, false)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -689,6 +691,9 @@ ScrollView {
 
                     delegate: TrackRow {
                         objectName: "artistPopularTrackRow"
+                        Accessible.name: artistName.length > 0
+                            ? qsTr("Popular track %1 by %2, play track").arg(title).arg(artistName)
+                            : qsTr("Popular track %1, play track").arg(title)
                         required property int index
                         required property var item
                         required title
@@ -775,8 +780,7 @@ ScrollView {
 
                     delegate: Button {
                         id: discTabBtn
-                        objectName: "artistDiscographyTab_"
-                            + (modelData && modelData.key ? String(modelData.key).toLowerCase() : "")
+                        objectName: "artistDiscographyTab_" + (modelData && modelData.key ? String(modelData.key).toLowerCase() : "")
                         required property var modelData
                         readonly property bool selected: artistView.activeDiscographyTab === modelData.key
                         readonly property int itemCount: modelData.model ? modelData.model.count : 0
@@ -819,6 +823,9 @@ ScrollView {
                     delegate: MediaCard {
                         id: albumCardDelegate
                         objectName: "artistAlbumCard"
+                        Accessible.name: releaseType.length > 0
+                            ? qsTr("Album %1, %2, open album").arg(title).arg(releaseType)
+                            : qsTr("Album %1, open album").arg(title)
                         required property string itemId
                         required title
                         required property string releaseDate
@@ -945,6 +952,7 @@ ScrollView {
                 delegate: MediaCard {
                     id: relatedArtistDelegate
                     objectName: "artistRelatedCard"
+                    Accessible.name: qsTr("Related artist %1, open artist").arg(title)
                     required property int index
                     required property string itemId
                     required title

@@ -593,6 +593,9 @@ ScrollView {
                 Button {
                     objectName: "libraryShareTargetGroupButton"
                     text: qsTr("PeerPolis Group")
+                    Accessible.name: qsTr("Share to a PeerPolis group")
+                    Accessible.description: qsTr("Shares the playlist with the chosen group using that group's swarm visibility")
+                    HoverToolTip { text: qsTr("Share this playlist to a PeerPolis group") }
                     Accessible.checkable: true
                     Accessible.checked: libraryView.shareTargetType === "group"
                     onClicked: {
@@ -617,6 +620,9 @@ ScrollView {
                 Button {
                     objectName: "libraryShareTargetChannelButton"
                     text: qsTr("Push Channel")
+                    Accessible.name: qsTr("Share to a PeerPolis channel")
+                    Accessible.description: qsTr("Publishes the playlist to the chosen channel with optional release notes")
+                    HoverToolTip { text: qsTr("Push this playlist to a PeerPolis channel") }
                     Accessible.checkable: true
                     Accessible.checked: libraryView.shareTargetType === "channel"
                     onClicked: {
@@ -645,6 +651,7 @@ ScrollView {
                 model: libraryView.shareTargetType === "channel" ? libraryView.shareTargetChannels : libraryView.shareTargetGroups
                 textRole: "name"
                 Accessible.name: qsTr("Share destination")
+                Accessible.description: qsTr("Chooses the group or channel that receives this playlist")
                 onActivated: function(idx) {
                     var list = libraryView.shareTargetType === "channel" ? libraryView.shareTargetChannels : libraryView.shareTargetGroups
                     if (idx >= 0 && idx < list.length) {
@@ -706,6 +713,7 @@ ScrollView {
                 onTextEdited: libraryView.shareReleaseNotes = text
                 placeholderText: qsTr("Optional release notes")
                 Accessible.name: qsTr("Release notes")
+                Accessible.description: qsTr("Notes attached to the channel release for subscribers")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -717,6 +725,7 @@ ScrollView {
                 checked: libraryView.shareProactiveSeed
                 onToggled: libraryView.shareProactiveSeed = checked
                 text: qsTr("Request proactive pool seeding")
+                Accessible.description: qsTr("Asks the group pool to keep this playlist seeded after sharing")
                 contentItem: Label {
                     text: sharePlProactiveChk.text
                     color: Theme.textPrimary
@@ -834,6 +843,7 @@ ScrollView {
 
                 Button {
                     id: newPlaylistBtn
+                    objectName: "libraryNewPlaylistButton"
                     text: qsTr("+ New Playlist")
                     onClicked: createPlaylistDialog.open()
                     background: Rectangle {
@@ -903,8 +913,11 @@ ScrollView {
 
                     Button {
                         id: tier0SyncBtn
+                        objectName: "librarySyncDevicesButton"
                         enabled: !libraryView.syncRunning && libraryView.hasBridge && coreBridge.coreConnected
                         text: libraryView.syncRunning ? qsTr("Syncing...") : qsTr("Sync Across My Devices")
+                        Accessible.name: qsTr("Sync your library across your devices")
+                        Accessible.description: qsTr("Exports liked songs, playlists, saved albums, and followed artists to your Tier 0 Self-Group and merges remote changes")
                         onClicked: libraryView.runTier0Sync()
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -1041,6 +1054,7 @@ ScrollView {
 
                 Button {
                     id: playLikedBtn
+                    objectName: "libraryLikedPlayAllButton"
                     enabled: likedSongsModel.count > 0
                     text: qsTr("▶ Play All")
                     onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, false)
@@ -1050,6 +1064,7 @@ ScrollView {
 
                 Button {
                     id: shuffleLikedBtn
+                    objectName: "libraryLikedShuffleButton"
                     enabled: likedSongsModel.count > 0
                     text: qsTr("⇄ Shuffle")
                     onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, true)
@@ -1154,6 +1169,9 @@ ScrollView {
                         TrackRow {
                             id: likedTrackRow
                             objectName: "libraryLikedTrackRow"
+                            Accessible.name: likedTrackWrapper.artistName && likedTrackWrapper.artistName.length > 0
+                                ? qsTr("Liked track %1 by %2, play track").arg(likedTrackWrapper.title).arg(likedTrackWrapper.artistName)
+                                : qsTr("Liked track %1, play track").arg(likedTrackWrapper.title)
                             Layout.fillWidth: true
                             rowIndex: likedTrackWrapper.index
                             trackNumber: likedTrackWrapper.index + 1
@@ -1187,7 +1205,12 @@ ScrollView {
 
                         // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
                         Rectangle {
+                            id: likedPinKindBadge
                             objectName: "libraryPinKindBadge"
+                            property bool hintStateBearing: true
+                            readonly property string pinKindName: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item))
+                            readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
+                            readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
                             visible: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item)).length > 0
                             Layout.alignment: Qt.AlignVCenter
                             implicitHeight: 20
@@ -1196,6 +1219,9 @@ ScrollView {
                             color: Theme.tintColor(Theme.accent, 0.18)
                             border.color: Theme.accent
                             border.width: 1
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: likedPinKindBadge.stateName
+                            Accessible.description: likedPinKindBadge.stateHint
                             Label {
                                 id: likedPinKindLbl
                                 anchors.centerIn: parent
@@ -1203,6 +1229,11 @@ ScrollView {
                                 color: Theme.accent
                                 font.pixelSize: 9
                                 font.bold: true
+                                Accessible.ignored: true
+                            }
+                            HoverToolTip {
+                                text: likedPinKindBadge.stateHint
+                                tooltipEnabled: likedPinKindBadge.visible
                             }
                         }
                     }
@@ -1234,6 +1265,9 @@ ScrollView {
                     delegate: Button {
                         id: plPill
                         objectName: "libraryPlaylistPillButton"
+                        Accessible.name: qsTr("Playlist %1, %2 tracks, open playlist")
+                            .arg(title)
+                            .arg(item && item.track_count ? item.track_count : 0)
                         required property var item
                         required property string title
                         readonly property bool selected: item && item.id === libraryView.selectedPlaylistId
@@ -1293,6 +1327,7 @@ ScrollView {
                     }
 
                     Button {
+                        objectName: "libraryPlaylistPlayButton"
                         text: qsTr("▶ Play")
                         enabled: playlistTracksModel.count > 0
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), 0, false)
@@ -1343,6 +1378,7 @@ ScrollView {
                     }
 
                     Button {
+                        objectName: "libraryPlaylistRenameButton"
                         text: qsTr("Rename")
                         onClicked: {
                             renamePlNameField.text = libraryView.selectedPlaylistName
@@ -1354,8 +1390,12 @@ ScrollView {
                     }
 
                     Button {
+                        objectName: "libraryPlaylistShareButton"
                         text: qsTr("Share to Group...")
                         enabled: libraryView.hasBridge && coreBridge.daemonConnected
+                        Accessible.name: qsTr("Share this playlist")
+                        Accessible.description: qsTr("Publishes the playlist to the selected PeerPolis group or push channel with its swarm visibility")
+                        HoverToolTip { text: qsTr("Share this playlist to a group or push channel") }
                         onClicked: libraryView.openSharePlaylistDialog()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
@@ -1453,6 +1493,9 @@ ScrollView {
                         TrackRow {
                             id: plTrackRowItem
                             objectName: "libraryPlaylistTrackRow"
+                            Accessible.name: plTrackRow.artistName.length > 0
+                                ? qsTr("Playlist track %1 by %2, play track").arg(plTrackRow.title).arg(plTrackRow.artistName)
+                                : qsTr("Playlist track %1, play track").arg(plTrackRow.title)
                             Layout.fillWidth: true
                             rowIndex: plTrackRow.index
                             trackNumber: plTrackRow.index + 1
@@ -1490,7 +1533,12 @@ ScrollView {
 
                         // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
                         Rectangle {
+                            id: playlistPinKindBadge
                             objectName: "libraryPlaylistPinKindBadge"
+                            property bool hintStateBearing: true
+                            readonly property string pinKindName: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item))
+                            readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
+                            readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
                             visible: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item)).length > 0
                             Layout.alignment: Qt.AlignVCenter
                             implicitHeight: 20
@@ -1499,6 +1547,9 @@ ScrollView {
                             color: Theme.tintColor(Theme.accent, 0.18)
                             border.color: Theme.accent
                             border.width: 1
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: playlistPinKindBadge.stateName
+                            Accessible.description: playlistPinKindBadge.stateHint
                             Label {
                                 id: playlistPinKindLbl
                                 anchors.centerIn: parent
@@ -1506,6 +1557,11 @@ ScrollView {
                                 color: Theme.accent
                                 font.pixelSize: 9
                                 font.bold: true
+                                Accessible.ignored: true
+                            }
+                            HoverToolTip {
+                                text: playlistPinKindBadge.stateHint
+                                tooltipEnabled: playlistPinKindBadge.visible
                             }
                         }
 
@@ -1549,6 +1605,7 @@ ScrollView {
                             implicitHeight: 26
                             text: "×"
                             Accessible.name: qsTr("Remove track from playlist")
+                            Accessible.description: qsTr("Removes this entry from the playlist; the file on disk is kept")
                             HoverToolTip { text: qsTr("Remove this track from the playlist") }
                             onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.removeTrack", {
                                 playlist_id: libraryView.selectedPlaylistId,
@@ -1587,6 +1644,9 @@ ScrollView {
                     model: savedAlbumsModel
                     delegate: MediaCard {
                         objectName: "librarySavedAlbumCard"
+                        Accessible.name: artistName.length > 0
+                            ? qsTr("Saved album %1 by %2, open album").arg(title).arg(artistName)
+                            : qsTr("Saved album %1, open album").arg(title)
                         required property string itemId
                         required title
                         required property string artistName
@@ -1631,6 +1691,7 @@ ScrollView {
                     model: followedArtistsModel
                     delegate: MediaCard {
                         objectName: "libraryFollowedArtistCard"
+                        Accessible.name: qsTr("Followed artist %1, open artist").arg(title)
                         required property string itemId
                         required title
                         required property url coverUrl

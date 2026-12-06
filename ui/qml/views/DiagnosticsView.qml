@@ -439,6 +439,7 @@ Item {
 
                 delegate: Button {
                     id: diagTabBtn
+                    objectName: "diagnosticsTab_" + modelData.key
                     required property var modelData
                     readonly property bool selected: diagnosticsView.activeSectionTab === modelData.key
 
@@ -683,6 +684,7 @@ Item {
                         objectName: "debridClearCacheButton"
                         text: diagnosticsView.debridClearing ? qsTr("Clearing…") : qsTr("Clear Availability Cache")
                         Accessible.name: qsTr("Clear availability cache")
+                        Accessible.description: qsTr("Deletes cached availability results; the next check sends fresh info hashes to the provider")
                         enabled: !diagnosticsView.debridClearing
                         onClicked: diagnosticsView.clearDebridCache()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -788,6 +790,7 @@ Item {
                                     objectName: "debridCloudDeleteButton_" + modelData.job_id
                                     text: qsTr("Delete")
                                     Accessible.name: qsTr("Delete cloud job record")
+                                    Accessible.description: qsTr("Removes this job record from peerpolisd; cached files and provider data are not deleted")
                                     onClicked: diagnosticsView.deleteCloudJob(modelData.job_id)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                     contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
@@ -820,12 +823,27 @@ Item {
                     Label { text: qsTr("Debrid Reciprocity"); color: Theme.textPrimary; font.pixelSize: Theme.fontMd; font.bold: true }
                     Item { Layout.fillWidth: true }
                     Label {
+                        id: debridStaleBadge
                         objectName: "debridStaleBadge"
                         readonly property var r: diagnosticsView.debridStats ? diagnosticsView.debridStats.reciprocity : null
+                        property bool hintStateBearing: true
+                        readonly property string stateHint: (r && r.stale)
+                            ? qsTr("Daemon unreachable: these reciprocity totals are the last known snapshot")
+                            : qsTr("Reciprocity totals are current because peerpolisd is connected")
+                        readonly property string stateName: (r && r.stale)
+                            ? qsTr("Reciprocity totals are stale")
+                            : qsTr("Reciprocity totals are current")
                         visible: r ? !!r.stale : false
                         text: qsTr("peerpolisd offline — last known totals")
                         color: Theme.statusWarning
                         font.pixelSize: Theme.fontXs
+                        HoverToolTip {
+                            text: debridStaleBadge.stateHint
+                            tooltipEnabled: debridStaleBadge.visible
+                        }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: debridStaleBadge.stateName
+                        Accessible.description: debridStaleBadge.stateHint
                     }
                 }
                 Label {
@@ -906,6 +924,7 @@ Item {
 
                 Switch {
                     id: autoRefreshSwitch
+                    objectName: "diagnosticsAutoRefreshSwitch"
                     text: qsTr("Auto-Refresh (5s)")
                     checked: diagnosticsView.autoRefreshEnabled
                     Accessible.name: qsTr("Auto-refresh every 5 seconds")
@@ -944,7 +963,15 @@ Item {
 
             // Disconnected Notice Banner
             Rectangle {
+                id: diagnosticsOfflineBanner
                 objectName: "diagnosticsOfflineBanner"
+                property bool hintStateBearing: true
+                readonly property string stateHint: !diagnosticsView.daemonOnline
+                    ? qsTr("Diagnostics need a connected peerpolisd; reconnect it in Settings")
+                    : qsTr("peerpolisd is online and live diagnostics are available")
+                readonly property string stateName: !diagnosticsView.daemonOnline
+                    ? qsTr("peerpolisd is offline")
+                    : qsTr("peerpolisd is online")
                 visible: !diagnosticsView.daemonOnline
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
@@ -970,17 +997,33 @@ Item {
                     }
 
                     Button {
+                        objectName: "diagnosticsOpenSettingsButton"
                         text: qsTr("Open Settings")
                         onClicked: diagnosticsView.openSettings()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                         contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; font.bold: true; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
                 }
+                HoverToolTip {
+                    text: diagnosticsOfflineBanner.stateHint
+                    tooltipEnabled: diagnosticsOfflineBanner.visible
+                }
+                Accessible.role: Accessible.StaticText
+                Accessible.name: diagnosticsOfflineBanner.stateName
+                Accessible.description: diagnosticsOfflineBanner.stateHint
             }
 
             // Error / Action Result Banners
             Rectangle {
+                id: diagnosticsErrorBanner
                 objectName: "diagnosticsErrorBanner"
+                property bool hintStateBearing: true
+                readonly property string stateHint: diagnosticsView.errorText.length > 0
+                    ? qsTr("The last diagnostics request failed; refresh once peerpolisd recovers")
+                    : qsTr("No diagnostics error is active")
+                readonly property string stateName: diagnosticsView.errorText.length > 0
+                    ? qsTr("Diagnostics error reported")
+                    : qsTr("No diagnostics error")
                 visible: diagnosticsView.errorText.length > 0
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
@@ -999,6 +1042,13 @@ Item {
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
                 }
+                HoverToolTip {
+                    text: diagnosticsErrorBanner.stateHint
+                    tooltipEnabled: diagnosticsErrorBanner.visible
+                }
+                Accessible.role: Accessible.StaticText
+                Accessible.name: diagnosticsErrorBanner.stateName
+                Accessible.description: diagnosticsErrorBanner.stateHint
             }
 
             Rectangle {
@@ -1370,6 +1420,7 @@ Item {
                             Item { Layout.fillWidth: true }
 
                             Button {
+                                objectName: "diagnosticsConfigureLimitsButton"
                                 text: qsTr("Configure Limits & Schedules...")
                                 onClicked: diagnosticsView.openSettings()
                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }

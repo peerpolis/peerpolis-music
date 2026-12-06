@@ -198,6 +198,7 @@ Item {
 
                     Button {
                         id: refreshBtn
+                        objectName: "tasteRefreshButton"
                         text: qsTr("Refresh")
                         implicitHeight: 34
                         onClicked: musicTasteView.loadStats(musicTasteView.selectedPeriod)

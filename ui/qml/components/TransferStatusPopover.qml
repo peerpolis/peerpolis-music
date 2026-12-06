@@ -69,10 +69,12 @@ Popup {
             Layout.rightMargin: 12
             text: qsTr("Manage all downloads…")
             Accessible.name: qsTr("Manage all downloads")
+            Accessible.description: qsTr("Opens Downloads with all active and finished transfers.")
             onClicked: {
                 root.close()
                 root.manageAllRequested()
             }
+            HoverToolTip { text: qsTr("Open the full downloads and transfers manager") }
         }
 
         CapabilityNotice {
@@ -186,6 +188,7 @@ Popup {
                                     visible: !!modelData.cancellable || (String(modelData.kind || "") === "stream" && String(modelData.transfer_id || "").length > 0)
                                     text: qsTr("Cancel")
                                     Accessible.name: qsTr("Cancel this transfer")
+                                    Accessible.description: qsTr("Stops this transfer; already downloaded data is kept.")
                                     implicitHeight: 24
                                     onClicked: {
                                         if (modelData.kind === "download") root.cancelOfflineRequested(String(modelData.scope_key || ""))

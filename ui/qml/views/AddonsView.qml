@@ -959,12 +959,14 @@ ScrollView {
                 }
                 RowLayout {
                     Switch {
+                        objectName: "addonsArchiveEnabledSwitch"
                         text: qsTr("Enabled")
                         checked: addonsView.archiveEnabled
                         enabled: addonsView.archiveSupported
                         onClicked: addonsView.setArchiveEnabled(checked)
                     }
                     Button {
+                        objectName: "addonsOpenArchiveButton"
                         text: qsTr("Open Internet Archive")
                         enabled: addonsView.archiveSupported && addonsView.archiveEnabled
                         onClicked: archiveDialog.openDialog()
@@ -1168,11 +1170,14 @@ ScrollView {
 
                     Button {
                         id: installHttpBtn
+                        objectName: "addonsInstallHttpButton"
                         enabled: addonsView.httpManifestUrlInput.trim().length > 0
                         text: qsTr("Install Addon")
+                        Accessible.description: qsTr("Validates the manifest at this URL and registers the provider for Tier 4 queries; peerpolisd fetches the URL")
                         onClicked: addonsView.installHttpAddon()
                         background: Rectangle { radius: Theme.radiusPill; color: installHttpBtn.enabled ? (installHttpBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface }
                         contentItem: Label { text: installHttpBtn.text; color: installHttpBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        HoverToolTip { text: qsTr("Fetch this manifest URL and add the provider to Tier 4 searches") }
                     }
                 }
 
@@ -1234,6 +1239,7 @@ ScrollView {
                                 objectName: "httpAddonRemoveButton"
                                 text: qsTr("Remove")
                                 Accessible.name: qsTr("Remove HTTP addon")
+                                Accessible.description: qsTr("Removes this HTTP addon from peerpolisd and deletes its saved settings; it stops being queried")
                                 onClicked: {
                                     if (addonsView.hasBridge) {
                                         addonsView.reqMutateId = coreBridge.callAsyncParams("addons.http.remove", { id: httpCard.modelData.id })
@@ -1343,6 +1349,7 @@ ScrollView {
                     Item { Layout.fillWidth: true }
 
                     Button {
+                        objectName: "torznabCancelEditButton"
                         visible: addonsView.torznabEditId.length > 0
                         text: qsTr("Cancel Edit")
                         onClicked: addonsView.clearTorznabForm()
@@ -1352,11 +1359,14 @@ ScrollView {
 
                     Button {
                         id: addTzBtn
+                        objectName: "torznabSaveButton"
                         enabled: addonsView.torznabNameInput.trim().length > 0 && addonsView.torznabUrlInput.trim().length > 0
                         text: addonsView.torznabEditId.length > 0 ? qsTr("Update Indexer") : qsTr("Add Indexer")
+                        Accessible.description: qsTr("Saves the indexer name, URL, API key, and categories in peerpolisd; an edit replaces the existing entry")
                         onClicked: addonsView.saveTorznabIndexer()
                         background: Rectangle { radius: Theme.radiusPill; color: addTzBtn.enabled ? (addTzBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface }
                         contentItem: Label { text: addTzBtn.text; color: addTzBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        HoverToolTip { text: qsTr("Save this indexer and its categories for provider queries") }
                     }
                 }
 
@@ -1433,6 +1443,7 @@ ScrollView {
                                 objectName: "torznabRemoveButton"
                                 text: qsTr("Remove")
                                 Accessible.name: qsTr("Remove Torznab indexer")
+                                Accessible.description: qsTr("Removes this indexer and its saved API key from peerpolisd; searches stop using it immediately")
                                 onClicked: {
                                     if (addonsView.hasBridge) {
                                         addonsView.reqMutateId = coreBridge.callAsyncParams("addons.torznab.remove", { id: tzCard.modelData.id })
@@ -1732,6 +1743,7 @@ ScrollView {
                         checked: addonsView.debridFormEnabled
                         text: checked ? qsTr("Enabled") : qsTr("Disabled")
                         Accessible.name: qsTr("Enable this provider")
+                        Accessible.description: qsTr("Disabled providers stay saved but are skipped for availability checks and streaming")
                         onToggled: addonsView.debridFormEnabled = checked
                         contentItem: Label {
                             text: parent.text
@@ -1766,6 +1778,7 @@ ScrollView {
                     Item { Layout.fillWidth: true }
 
                     Button {
+                        objectName: "debridCancelEditButton"
                         visible: addonsView.debridEditId.length > 0
                         text: qsTr("Cancel Edit")
                         onClicked: addonsView.clearDebridForm()
@@ -1775,10 +1788,13 @@ ScrollView {
 
                     Button {
                         id: debridSaveBtn
+                        objectName: "debridSaveProviderButton"
                         text: addonsView.debridEditId.length > 0 ? qsTr("Update Provider") : qsTr("Save Provider")
+                        Accessible.description: qsTr("Stores this provider and its token in peerpolisd; an empty token keeps the saved one")
                         onClicked: addonsView.saveDebridProvider()
                         background: Rectangle { radius: Theme.radiusPill; color: debridSaveBtn.hovered ? Theme.accentHover : Theme.accent }
                         contentItem: Label { text: debridSaveBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        HoverToolTip { text: qsTr("Store this provider and token for instant-cache checks") }
                     }
                 }
 
@@ -1898,6 +1914,7 @@ ScrollView {
                                     objectName: "debridRemoveButton"
                                     text: qsTr("Remove")
                                     Accessible.name: qsTr("Remove Debrid provider")
+                                    Accessible.description: qsTr("Removes this provider and its saved token from peerpolisd; playback falls back to other sources")
                                     onClicked: addonsView.removeDebridProvider(debridRow.modelData.id)
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                     contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
@@ -1971,11 +1988,38 @@ ScrollView {
                     }
                     Item { Layout.fillWidth: true }
                     Label {
+                        id: debridSourceRoleChip
                         objectName: "debridSourceRoleChip"
+                        property bool hintStateBearing: true
+                        readonly property string stateHint: {
+                            if (!addonsView.sourceSupported)
+                                return qsTr("Source-peer contribution is unavailable on this peerpolisd; update the daemon")
+                            if (!addonsView.sourceRoleEnabled)
+                                return qsTr("The source-peer role is off in peerpolisd; enable it and restart the daemon")
+                            if (!addonsView.sourceLocalDaemon)
+                                return qsTr("Contribution needs a local peerpolisd because links cross loopback only")
+                            if (!addonsView.sourceConsentOn)
+                                return qsTr("Consent is off, so this client serves no source fills; turn it on below")
+                            return qsTr("This client is serving source fills while open; consent below stops it")
+                        }
+                        readonly property string stateName: {
+                            if (!addonsView.sourceSupported) return qsTr("Source contributions unsupported")
+                            if (!addonsView.sourceRoleEnabled) return qsTr("Source-peer role disabled")
+                            if (!addonsView.sourceLocalDaemon) return qsTr("Local daemon required")
+                            if (!addonsView.sourceConsentOn) return qsTr("Not contributing source fills")
+                            return qsTr("Contributing source fills")
+                        }
                         text: addonsView.sourceRoleLabel()
                         color: addonsView.sourceConsentOn && addonsView.sourceRoleEnabled ? Theme.accent : Theme.textMuted
                         font.pixelSize: Theme.fontXs
                         font.bold: true
+                        HoverToolTip {
+                            text: debridSourceRoleChip.stateHint
+                            tooltipEnabled: debridSourceRoleChip.visible
+                        }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: debridSourceRoleChip.stateName
+                        Accessible.description: debridSourceRoleChip.stateHint
                     }
                 }
 
@@ -2096,6 +2140,7 @@ ScrollView {
                         onClicked: addonsView.editSourceConfig()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        HoverToolTip { text: qsTr("Change peerpolisd's source policy and limits; a restart applies them") }
                     }
                 }
 
@@ -2171,26 +2216,31 @@ ScrollView {
                             onClicked: sourceMetainfoFolderDialog.open()
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Choose the folder that holds torrent metadata files") }
                         }
                         Button {
                             objectName: "debridSourceMetainfoDirSave"
                             text: qsTr("Save")
                             Accessible.name: qsTr("Save torrent metadata folder")
+                            Accessible.description: qsTr("Stores this folder in peerpolisd; fills without verified metadata look for <info_hash>.torrent files here")
                             onClicked: addonsView.saveSourceMetainfoDir(addonsView.sourceMetainfoDir)
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                             contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Save this folder for fills that arrive without metadata") }
                         }
                         Button {
                             objectName: "debridSourceMetainfoDirClear"
                             text: qsTr("Clear")
                             visible: addonsView.sourceMetainfoDir.length > 0
                             Accessible.name: qsTr("Clear torrent metadata folder")
+                            Accessible.description: qsTr("Removes the saved folder path from peerpolisd; the .torrent files on disk are kept")
                             onClicked: {
                                 addonsView.sourceMetainfoDir = ""
                                 addonsView.saveSourceMetainfoDir("")
                             }
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Clear the saved folder path; files on disk are kept") }
                         }
                     }
                     Label {
@@ -2276,6 +2326,7 @@ ScrollView {
                             color: Theme.textPrimary
                             onTextEdited: addonsView.sourceDiscoveryGroupsText = text
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            Accessible.name: qsTr("Discover in groups")
                         }
                         TextField {
                             objectName: "debridSourceAdvertiseGroupsField"
@@ -2285,14 +2336,17 @@ ScrollView {
                             color: Theme.textPrimary
                             onTextEdited: addonsView.sourceAdvertiseGroupsText = text
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            Accessible.name: qsTr("Advertise in groups")
                         }
                         Button {
                             objectName: "debridSourceGroupsSaveButton"
                             text: qsTr("Save groups")
                             Accessible.name: qsTr("Save group-scoped discovery preferences")
+                            Accessible.description: qsTr("Replaces both group lists; peerpolisd uses only groups you have joined")
                             onClicked: addonsView.setSourceDiscoveryGroups()
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                             contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Apply the discovery and advertise group lists to peerpolisd") }
                         }
                     }
 
@@ -2335,9 +2389,11 @@ ScrollView {
                                 objectName: "debridSourceDiscoveredAdd_" + index
                                 text: qsTr("Trust")
                                 Accessible.name: qsTr("Add this discovered peer to the source list")
+                                Accessible.description: qsTr("Adds this verified peer to your manual source-peer list; requests are sent only when you ask")
                                 onClicked: addonsView.addDiscoveredPeer(modelData)
                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                                 contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 10; leftPadding: 8; rightPadding: 8 }
+                                HoverToolTip { text: qsTr("Add this verified peer to your source list") }
                             }
                         }
                     }
@@ -2362,14 +2418,18 @@ ScrollView {
                             placeholderText: qsTr("Signed grant appears here")
                             color: Theme.textPrimary
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            Accessible.name: qsTr("Signed source-peer grant")
                         }
                         Button {
                             objectName: "debridSourceGrantCopyButton"
                             text: qsTr("Copy")
                             enabled: addonsView.sourceGrantText.length > 0
+                            Accessible.name: qsTr("Copy the signed source-peer grant")
+                            Accessible.description: qsTr("Copies the grant to the clipboard; anyone holding it can trust this peer, so share it only with people you trust")
                             onClicked: coreBridge.copyToClipboard(addonsView.sourceGrantText)
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Copy the signed grant; share it only with trusted peers") }
                         }
                     }
                     RowLayout {
@@ -2384,14 +2444,17 @@ ScrollView {
                             onTextEdited: addonsView.sourceGrantImportText = text
                             background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                             Accessible.name: qsTr("Source-peer grant to import")
+                            Accessible.description: qsTr("The pasted grant is verified before the peer is trusted; invalid or expired grants are rejected")
                         }
                         Button {
                             objectName: "debridSourceGrantImportButton"
                             text: qsTr("Import")
                             Accessible.name: qsTr("Verify and import the source-peer grant")
+                            Accessible.description: qsTr("Checks the grant signature, then adds that peer to the discovered list; invalid or expired grants are rejected")
                             onClicked: addonsView.importSourceGrant()
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                             contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                            HoverToolTip { text: qsTr("Verify the pasted grant and trust that source peer") }
                         }
                     }
                 }
@@ -2437,23 +2500,61 @@ ScrollView {
                 }
 
                 Label {
+                    id: debridSourceCounters
                     objectName: "debridSourceCounters"
+                    property bool hintStateBearing: true
+                    readonly property string stateHint: {
+                        if (addonsView.sourceBudgetText().length === 0)
+                            return qsTr("Source-fill totals stay blank until peerpolisd reports its status")
+                        if (addonsView.sourceStatus && addonsView.sourceStatus.budget_warning)
+                            return qsTr("Today's usage is near the daily budget; peerpolisd rejects new fills next")
+                        return qsTr("Today's fills counted against the daily budget and fill cap peerpolisd enforces")
+                    }
+                    readonly property string stateName: {
+                        if (addonsView.sourceBudgetText().length === 0)
+                            return qsTr("Source-fill usage unavailable")
+                        if (addonsView.sourceStatus && addonsView.sourceStatus.budget_warning)
+                            return qsTr("Daily source-fill usage is near the budget")
+                        return qsTr("Daily source-fill usage: %1").arg(addonsView.sourceBudgetText())
+                    }
                     Layout.fillWidth: true
                     visible: addonsView.sourceSupported
                     text: addonsView.sourceBudgetText()
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
+                    HoverToolTip {
+                        text: debridSourceCounters.stateHint
+                        tooltipEnabled: debridSourceCounters.visible
+                    }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: debridSourceCounters.stateName
+                    Accessible.description: debridSourceCounters.stateHint
                 }
 
                 Label {
+                    id: debridSourceBudgetWarning
                     objectName: "debridSourceBudgetWarning"
+                    property bool hintStateBearing: true
+                    readonly property string stateHint: visible
+                        ? qsTr("Near the daily budget; peerpolisd rejects new fills once it is reached")
+                        : qsTr("Daily source-fill budget is not near its limit")
+                    readonly property string stateName: visible
+                        ? qsTr("Daily source-fill budget nearly exhausted")
+                        : qsTr("Daily source-fill budget within limits")
                     Layout.fillWidth: true
                     visible: !!(addonsView.sourceStatus && addonsView.sourceStatus.budget_warning)
                     text: qsTr("Near the daily source-fill budget: new fills will soon be rejected by peerpolisd.")
                     color: Theme.statusWarning
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
+                    HoverToolTip {
+                        text: debridSourceBudgetWarning.stateHint
+                        tooltipEnabled: debridSourceBudgetWarning.visible
+                    }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: debridSourceBudgetWarning.stateName
+                    Accessible.description: debridSourceBudgetWarning.stateHint
                 }
 
                 Label {
@@ -2494,9 +2595,11 @@ ScrollView {
                                 visible: !!modelData.requester_user_id
                                 text: qsTr("Copy UserID")
                                 Accessible.name: qsTr("Copy the verified requester UserID for allowlist management")
+                                Accessible.description: qsTr("Copies the verified requester UserID so you can add it to peerpolisd's source allowlist")
                                 onClicked: addonsView.copySourceUserId(modelData.requester_user_id)
                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                                 contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 10; leftPadding: 8; rightPadding: 8 }
+                                HoverToolTip { text: qsTr("Copy the verified requester UserID for allowlist management") }
                             }
                         }
                     }
@@ -2517,6 +2620,7 @@ ScrollView {
                         objectName: "debridSourceClearActivity"
                         text: qsTr("Clear activity")
                         Accessible.name: qsTr("Clear source-fill activity")
+                        Accessible.description: qsTr("Removes recent fill rows and requester identifiers from memory; provider and peer settings are unchanged")
                         onClicked: addonsView.clearSourceActivity()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusError }
                         contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
@@ -2525,7 +2629,15 @@ ScrollView {
                 }
 
                 Label {
+                    id: debridSourceBanner
                     objectName: "debridSourceBanner"
+                    property bool hintStateBearing: true
+                    readonly property string stateHint: text.length > 0
+                        ? qsTr("Latest source-peer result; the next action replaces this message")
+                        : qsTr("No source-peer result has been reported yet")
+                    readonly property string stateName: text.length > 0
+                        ? qsTr("Source-peer result available")
+                        : qsTr("No source-peer result")
                     Layout.fillWidth: true
                     visible: addonsView.sourceMessage.length > 0
                     text: addonsView.sourceMessage
@@ -2533,6 +2645,13 @@ ScrollView {
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
+                    HoverToolTip {
+                        text: debridSourceBanner.stateHint
+                        tooltipEnabled: debridSourceBanner.visible
+                    }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: debridSourceBanner.stateName
+                    Accessible.description: debridSourceBanner.stateHint
                 }
             }
         }
@@ -2639,6 +2758,7 @@ ScrollView {
                             objectName: "sourcePeerRemove_" + (modelData.id ? modelData.id : "")
                             text: qsTr("Remove")
                             Accessible.name: qsTr("Remove source peer")
+                            Accessible.description: qsTr("Removes this peer from the manual list; existing requests and their transfers keep running")
                             onClicked: addonsView.removeSourcePeer(modelData.id)
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusError }
                             contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 8; rightPadding: 8 }
@@ -2742,11 +2862,14 @@ ScrollView {
 
                     Button {
                         id: runTestBtn
+                        objectName: "addonsRunTestButton"
                         enabled: !addonsView.testRunning && (addonsView.testArtistInput.trim().length > 0 || addonsView.testTitleInput.trim().length > 0)
                         text: qsTr("Run Test Query")
+                        Accessible.description: qsTr("Sends these fields to every enabled provider as a search query; results are shown here and nothing is saved")
                         onClicked: addonsView.runTestQuery()
                         background: Rectangle { radius: Theme.radiusPill; color: runTestBtn.enabled ? (runTestBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface }
                         contentItem: Label { text: runTestBtn.text; color: runTestBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        HoverToolTip { text: qsTr("Query every enabled provider with these fields; nothing is saved") }
                     }
                 }
 

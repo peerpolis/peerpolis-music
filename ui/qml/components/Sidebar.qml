@@ -130,6 +130,7 @@ Rectangle {
                 onClicked: sidebar.sectionSelected(modelData.id)
                 Accessible.name: navBtn.navAccessibleName
                 Accessible.selected: navBtn.isActive
+                HoverToolTip { text: qsTr("Open %1").arg(navBtn.modelData.label) }
 
                 background: Rectangle {
                     radius: Theme.radiusSm

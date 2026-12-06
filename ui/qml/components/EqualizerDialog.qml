@@ -352,6 +352,7 @@ Dialog {
                     objectName: "eqPresetCombo"
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Equalizer preset")
+                    Accessible.description: qsTr("Selects the equalizer preset applied to playback.")
                     model: eqDialog.presets
                     textRole: "name"
                     currentIndex: {
@@ -372,6 +373,7 @@ Dialog {
                     objectName: "eqResetFlatButton"
                     text: qsTr("Reset Flat")
                     Accessible.name: qsTr("Reset to flat")
+                    Accessible.description: qsTr("Sets all bands and the preamp to 0 dB.")
                     onClicked: eqDialog.resetFlat()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -394,7 +396,9 @@ Dialog {
                     enabled: eqDialog.canDeleteSelectedPreset
                     text: qsTr("Delete")
                     Accessible.name: qsTr("Delete selected preset")
-                    Accessible.description: enabled ? "" : qsTr("Only custom presets can be deleted")
+                    Accessible.description: enabled
+                        ? qsTr("Deletes the selected custom preset permanently; built-in presets cannot be deleted.")
+                        : qsTr("Only custom presets can be deleted.")
                     onClicked: eqDialog.deleteSelectedPreset()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -531,6 +535,7 @@ Dialog {
                     objectName: "eqCustomNameField"
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Custom preset name")
+                    Accessible.description: qsTr("Names the custom preset that will be saved from the current curve.")
                     text: eqDialog.customPresetName
                     onTextEdited: eqDialog.customPresetName = text
                     placeholderText: qsTr("Save current curve as custom preset (e.g. Studio Headphones)...")
@@ -548,6 +553,7 @@ Dialog {
                     objectName: "eqSavePresetButton"
                     text: qsTr("Save Custom Preset")
                     Accessible.name: qsTr("Save custom preset")
+                    Accessible.description: qsTr("Saves the current curve as a new custom preset; built-in presets are unchanged.")
                     onClicked: eqDialog.saveCustomPreset()
                     background: Rectangle {
                         radius: Theme.radiusPill
@@ -655,6 +661,7 @@ Dialog {
                             objectName: "eqBindDeviceButton"
                             text: qsTr("Bind Preset to Current Output Device")
                             Accessible.name: qsTr("Bind preset to current device")
+                            Accessible.description: qsTr("Binds the selected preset to this output device so it loads automatically.")
                             onClicked: eqDialog.bindCurrentDevice()
                             background: Rectangle {
                                 radius: Theme.radiusPill

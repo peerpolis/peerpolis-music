@@ -373,6 +373,7 @@ ScrollView {
                                 implicitHeight: 22
                                 text: "×"
                                 Accessible.name: qsTr("Remove from queue")
+                                Accessible.description: qsTr("Removes this track from Next in Queue; the current track keeps playing")
                                 onClicked: if (queuePanel.hasCtrl) audioController.removeFromQueue(qRow.index)
                                 contentItem: Label {
                                     text: parent.text

@@ -36,6 +36,7 @@ ColumnLayout {
         }
         Item { Layout.fillWidth: true }
         Button {
+            objectName: "archiveSearchSectionSearchButton"
             text: archiveSearchSection.loading ? qsTr("Searching…") : qsTr("Search archive.org")
             enabled: archiveSearchSection.query.length > 0 && !archiveSearchSection.loading
             focusPolicy: Qt.NoFocus
@@ -80,6 +81,7 @@ ColumnLayout {
                     font.pixelSize: Theme.fontXs
                 }
                 Button {
+                    objectName: "archiveSearchSectionOpenButton"
                     text: qsTr("Open")
                     focusPolicy: Qt.NoFocus
                     onClicked: archiveSearchSection.openItemRequested(modelData.identifier)

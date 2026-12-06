@@ -12,6 +12,57 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.29.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 24.1 — Hint Coverage Completion
+([SPEC.md §8 UI M24.1](SPEC.md#ui-milestone-241-hint-coverage-completion)).
+
+### Added
+
+- A source-derived hint inventory (`ui/tests/test_m24_1_ui.cpp`,
+  `ui/tests/hint_inventory.h`) that scans every QML control and state element in
+  the tree, requires a registry entry for each, checks the tooltip/accessibility
+  contract, rejects stale entries and malformed copy, verifies that delegate
+  patterns resolve, and loads the main surfaces for a runtime resolution pass.
+- State hints (`hintStateBearing`, `stateHint`, `stateName`, accessible
+  name/description) for availability, pin-kind, missing, buffering/now-playing,
+  share-state, sync/drift, port reachability and diagnostics badges, with
+  state fixtures.
+- Accessible names and descriptions for glyph-only controls, composite rows and
+  cards, and consequential/destructive actions, including the touch-first Now
+  Playing sheet.
+
+### Changed
+
+- `HintRegistry` is now schema v2: every entry carries `surface`/`screen`,
+  `kind`, a tooltip contract, `consequence`, enum `reason`, `owner`, and
+  `pattern`/`states` where applicable. `resolve()` performs exact-then-longest
+  prefix matching for dynamic delegates and `validate()` rejects malformed
+  entries.
+- The M24 glyph-only surface list remains only as a legacy regression; the
+  derived inventory is the coverage gate.
+- Hint copy states the effect or meaning, never repeats a visible label, never
+  describes the widget, and uses `Shortcuts.label()` for real shortcuts.
+- `HoverToolTip` remains hover-only and passive; the test asserts that touch
+  never opens a hint and that a hint never blocks the control.
+
+### Fixed
+
+- Missing hints and accessible names on the screens, dialogs, sheets, badges and
+  dynamic rows reported in UI M24.1, including Home/Library actions, Downloads
+  row actions and state badges, Groups mount/global-share actions, Party and
+  Channels controls, Archive/Debrid/Source Peer dialogs, Now Playing, and the
+  diagnostics badges.
+
+### Verification
+
+- `m24_1_ui` green (13 test slots; source inventory plus runtime resolution,
+  state fixtures and touch safety); `m24_ui` Settings/help/shortcut/tooltip
+  regressions green; full offscreen suite green (35 tests); zero QML warnings;
+  `make version-check`, `make release-check` and `make verify` pass.
+
 ## [0.28.0] - 2026-12-06
 
 ### Milestone

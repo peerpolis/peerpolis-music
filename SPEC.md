@@ -617,13 +617,17 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * **Coverage Matrix:** audit every screen (Home, Search, Artist, Album, Library, Downloads, Music Taste, Groups, Party, Channels, Addons, Diagnostics, Settings, dialogs, PlayerBar, Sidebar) and add concise tooltips/hints with shortcut labels where applicable.
   * **Settings Depth:** every settings control receives a help hint explaining its effect and consequences.
   * **Accessibility:** accessible names/roles for icon-only controls and touch-safe behavior (no hover traps).
-* **Verification:** Offscreen QML inventory test asserting each interactive `objectName` has a tooltip/hint; zero QML errors.
+* **Verification:** Offscreen QML inventory test asserting each interactive `objectName` has a tooltip/hint; zero QML errors. The glyph-only surface list is superseded by UI M24.1 and must not be reintroduced.
 
 ### UI Milestone 24.1: Hint Coverage Completion
 * **Goal:** Finish M24's claim: every actionable or state-bearing element has a hint and an accessible name, enforced by the inventory test rather than spot checks.
-* **Packages:** `ui/qml/**`, `ui/qml/components/HintRegistry.qml`, `ui/tests/test_m24_ui.cpp`.
-* **Deliverable:** registry entries for all dialogs (archive, Debrid source, source peer, downloads, diagnostics), player/sidebar/library controls, and dynamic state elements (badges describe the current state); an unregistered actionable element fails the test; accessibility names/descriptions for glyph-only controls.
-* **Verification:** inventory test green across populated, empty, and offline states; zero QML errors; `make verify` passes.
+* **Packages:** `ui/qml/**`, `ui/qml/components/HintRegistry.qml`, `ui/tests/test_m24_ui.cpp`, `ui/tests/test_m24_1_ui.cpp`, `ui/tests/hint_inventory.h`.
+* **Deliverable:**
+  * **Derived coverage:** a source/instantiated inventory covering every screen, chrome surface, dialog, sheet, popover and delegate state; an unloadable or unnamed surface/control is a test failure, never a skip.
+  * **Registry v2:** every actionable or state-bearing element resolves to an entry with `surface`, `kind`, `owner`, tooltip/accessibility contract, `consequence`, enum `reason`, and `pattern`/`states` where applicable; stale entries, duplicate owners and unsatisfied `tooltip: "required"` claims fail.
+  * **State contract:** `hintStateBearing`, `stateHint`, `stateName`, accessible name/description, and state fixtures for availability, pin-kind, missing, buffering/now-playing, share-state, sync/drift and diagnostics badges.
+  * **Failure set:** unregistered action, stale entry, missing/empty tooltip, glyph accessible name, label-repeating tooltip, missing description for a consequential action, raw attached `ToolTip`, ad-hoc shortcut string, unregistered delegate pattern, missing state hint, duplicate objectName, hover/touch trap, unknown surface/shortcut/helpKey, and QML warnings.
+* **Verification:** `test_m24_1_ui` green with a per-surface coverage report; `test_m24_ui` Settings/help/shortcut regressions unchanged; zero QML warnings; `make verify` passes.
 
 ### UI Milestone 25: Rich Network Diagnostics UI
 * **Goal:** Render connection, tracker, and port-mapping telemetry from the daemon in Diagnostics.

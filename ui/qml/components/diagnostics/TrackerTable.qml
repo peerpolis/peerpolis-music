@@ -120,14 +120,46 @@ Rectangle {
         }
 
         Label {
+            id: stateCountsLabel
             objectName: "trackerStateCounts"
+            property bool hintStateBearing: true
             Layout.fillWidth: true
             visible: table.stateSummaryText().length > 0
             text: table.stateSummaryText()
             color: Theme.textMuted
             font.pixelSize: 10
             wrapMode: Text.Wrap
-            Accessible.name: text
+
+            readonly property int errorCount: {
+                var errors = 0
+                var counts = table.stateCounts && table.stateCounts.length !== undefined ? table.stateCounts : []
+                for (var i = 0; i < counts.length; ++i) {
+                    if (String(counts[i].state || "") === "error") errors += Number(counts[i].count || 0)
+                }
+                return errors
+            }
+            readonly property int countTotal: {
+                var total = 0
+                var counts = table.stateCounts && table.stateCounts.length !== undefined ? table.stateCounts : []
+                for (var i = 0; i < counts.length; ++i) {
+                    total += Number(counts[i].count || 0)
+                }
+                return total
+            }
+            readonly property string stateName: table.stateSummaryText()
+            readonly property string stateHint: errorCount > 0
+                ? qsTr("%1 of %2 loaded trackers report an error; each announce updates their state")
+                    .arg(errorCount).arg(countTotal)
+                : qsTr("All %1 loaded trackers report no error; each announce updates their state").arg(countTotal)
+
+            HoverToolTip {
+                text: stateCountsLabel.stateHint
+                tooltipEnabled: stateCountsLabel.visible
+            }
+
+            Accessible.role: Accessible.StaticText
+            Accessible.name: stateCountsLabel.stateName
+            Accessible.description: stateCountsLabel.stateHint
         }
 
         RowLayout {
@@ -137,6 +169,7 @@ Rectangle {
             ComboBox {
                 id: stateCombo
                 objectName: "trackerStateFilter"
+                readonly property string filterHint: qsTr("Filters the loaded tracker window; it does not re-fetch")
                 Layout.preferredWidth: 150
                 model: [
                     { value: "all", label: qsTr("All states") },
@@ -152,12 +185,13 @@ Rectangle {
                     : table.stateFilter === "disabled" ? 4 : 0
                 onActivated: table.stateFilter = model[currentIndex].value
                 Accessible.name: qsTr("Filter trackers by state")
-                HoverToolTip { text: qsTr("Filters the loaded tracker window; it does not re-fetch") }
+                HoverToolTip { text: stateCombo.filterHint }
             }
 
             ComboBox {
                 id: originCombo
                 objectName: "trackerOriginFilter"
+                readonly property string filterHint: qsTr("Filters the loaded tracker window; it does not re-fetch")
                 Layout.preferredWidth: 150
                 model: [
                     { value: "all", label: qsTr("All origins") },
@@ -173,7 +207,7 @@ Rectangle {
                     : table.originFilter === "config" ? 4 : 0
                 onActivated: table.originFilter = model[currentIndex].value
                 Accessible.name: qsTr("Filter trackers by origin")
-                HoverToolTip { text: qsTr("Filters the loaded tracker window; it does not re-fetch") }
+                HoverToolTip { text: originCombo.filterHint }
             }
 
             Item { Layout.fillWidth: true }
@@ -253,13 +287,20 @@ Rectangle {
                                 }
 
                                 Rectangle {
+                                    id: privateBadge
                                     objectName: "trackerPrivateBadge"
+                                    property bool hintStateBearing: true
                                     visible: !!rowCard.modelData.private
                                     implicitHeight: 18
                                     implicitWidth: privateLbl.implicitWidth + 10
                                     radius: Theme.radiusPill
                                     color: Theme.tintColor(Theme.tierPublicGroup, 0.2)
                                     border.color: Theme.tierPublicGroup
+                                    readonly property string stateName: privateBadge.visible
+                                        ? qsTr("Private tracker") : qsTr("Public tracker")
+                                    readonly property string stateHint: privateBadge.visible
+                                        ? qsTr("This tracker URL carries credentials, so only the redacted host is shown; it is never copied")
+                                        : qsTr("This tracker URL carries no credentials, so the full host is shown and can be copied")
                                     Label {
                                         id: privateLbl
                                         anchors.centerIn: parent
@@ -267,19 +308,32 @@ Rectangle {
                                         color: Theme.textPrimary
                                         font.pixelSize: 9
                                         font.bold: true
+                                        Accessible.ignored: true
                                     }
-                                    Accessible.name: qsTr("Private tracker; the credential-bearing host is redacted")
-                                    HoverToolTip { text: qsTr("This tracker URL carries credentials; only the redacted host is displayed") }
+                                    HoverToolTip {
+                                        text: privateBadge.stateHint
+                                        tooltipEnabled: privateBadge.visible
+                                    }
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: privateBadge.stateName
+                                    Accessible.description: privateBadge.stateHint
                                 }
 
                                 Rectangle {
+                                    id: injectedBadge
                                     objectName: "trackerInjectedBadge"
+                                    property bool hintStateBearing: true
                                     visible: !!rowCard.modelData.injected
                                     implicitHeight: 18
                                     implicitWidth: injectedLbl.implicitWidth + 10
                                     radius: Theme.radiusPill
                                     color: Theme.tintColor(Theme.statusWarning, 0.2)
                                     border.color: Theme.statusWarning
+                                    readonly property string stateName: injectedBadge.visible
+                                        ? qsTr("Injected tracker") : qsTr("Configured tracker")
+                                    readonly property string stateHint: injectedBadge.visible
+                                        ? qsTr("Added automatically from the daemon tracker configuration; it leaves the list when that configuration changes")
+                                        : qsTr("Added by you or learned from a torrent; it stays in the list until removed")
                                     Label {
                                         id: injectedLbl
                                         anchors.centerIn: parent
@@ -287,8 +341,15 @@ Rectangle {
                                         color: Theme.textPrimary
                                         font.pixelSize: 9
                                         font.bold: true
+                                        Accessible.ignored: true
                                     }
-                                    Accessible.name: qsTr("Injected automatically from the daemon tracker configuration")
+                                    HoverToolTip {
+                                        text: injectedBadge.stateHint
+                                        tooltipEnabled: injectedBadge.visible
+                                    }
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: injectedBadge.stateName
+                                    Accessible.description: injectedBadge.stateHint
                                 }
                             }
 

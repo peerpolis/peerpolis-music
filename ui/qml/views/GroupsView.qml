@@ -733,6 +733,8 @@ Item {
                     TextField {
                         id: globalSharePathField
                         objectName: "globalSharePathField"
+                        Accessible.name: qsTr("Global folder path")
+                        Accessible.description: qsTr("Absolute path on the connected daemon; shared with every eligible group")
                         Layout.fillWidth: true
                         text: groupsView.globalShareFormPath
                         onTextEdited: groupsView.globalShareFormPath = text
@@ -748,6 +750,7 @@ Item {
                         visible: groupsView.globalShareLocalDaemon
                         enabled: groupsView.globalShareLocalDaemon && !groupsView.globalShareBusy
                         text: qsTr("Browse...")
+                        Accessible.description: qsTr("Chooses a folder on the connected daemon; nothing is shared until you add it")
                         onClicked: globalShareFolderDialog.open()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: globalShareBrowseBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
@@ -757,6 +760,8 @@ Item {
                 TextField {
                     id: globalShareTitleField
                     objectName: "globalShareTitleField"
+                    Accessible.name: qsTr("Global folder display title")
+                    Accessible.description: qsTr("Optional title shown for this folder in every group")
                     Layout.fillWidth: true
                     text: groupsView.globalShareFormTitle
                     onTextEdited: groupsView.globalShareFormTitle = text
@@ -769,6 +774,7 @@ Item {
                 CheckBox {
                     id: globalShareProactiveCheck
                     objectName: "globalShareProactiveSeedCheckbox"
+                    Accessible.description: qsTr("Requests proactive seeding of this folder in each eligible group's pool")
                     checked: groupsView.globalShareFormProactiveSeed
                     onToggled: groupsView.globalShareFormProactiveSeed = checked
                     text: qsTr("Request proactive seeding in each group's Collective Storage Pool")
@@ -799,6 +805,7 @@ Item {
 
                     Button {
                         id: globalShareCancelBtn1
+                        objectName: "globalShareCancelButton"
                         text: qsTr("Cancel")
                         onClicked: globalShareDialog.close()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -810,6 +817,8 @@ Item {
                         objectName: "globalSharePreviewButton"
                         enabled: groupsView.globalShareFormPath.trim().length > 0 && !groupsView.globalShareBusy && groupsView.hasBridge
                         text: qsTr("Preview")
+                        Accessible.description: qsTr("Indexes the folder without persisting anything; no group is changed")
+                        HoverToolTip { text: qsTr("Preview how this folder will be shared across groups") }
                         onClicked: groupsView.previewGlobalShare()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                         contentItem: Label { text: globalSharePreviewBtn.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
@@ -911,6 +920,7 @@ Item {
                                         enabled: !groupsView.globalShareBusy
                                         text: qsTr("Force on in this group")
                                         Accessible.name: qsTr("Force global folder on in this group")
+                                        Accessible.description: qsTr("Overrides the exclusion so this group receives the folder")
                                         onClicked: groupsView.setShareOverride(globalSharePreviewRow.modelData.global_share_id,
                                                                                globalSharePreviewRow.modelData.group_id, "ENABLE")
                                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
@@ -970,6 +980,7 @@ Item {
 
                     Button {
                         id: globalShareBackBtn
+                        objectName: "globalShareBackButton"
                         visible: !groupsView.globalShareCommitDone
                         enabled: !groupsView.globalShareBusy
                         text: qsTr("Back")
@@ -980,6 +991,7 @@ Item {
 
                     Button {
                         id: globalShareCancelBtn2
+                        objectName: "globalShareDoneButton"
                         text: groupsView.globalShareCommitDone ? qsTr("Done") : qsTr("Cancel")
                         onClicked: globalShareDialog.close()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -993,6 +1005,8 @@ Item {
                         enabled: !groupsView.globalShareBusy && groupsView.globalShareLocalDaemon
                             && groupsView.globalShareFormPath.trim().length > 0
                         text: qsTr("Add folder")
+                        Accessible.description: qsTr("Indexes this folder in every eligible group and persists it for all of them")
+                        HoverToolTip { text: qsTr("Add this folder to every eligible group") }
                         onClicked: groupsView.commitGlobalShare()
                         background: Rectangle { radius: Theme.radiusPill; color: globalShareAddBtn.enabled ? Theme.accent : Theme.bgElevated; border.color: globalShareAddBtn.enabled ? Theme.accent : Theme.borderSubtle }
                         contentItem: Label { text: globalShareAddBtn.text; color: globalShareAddBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
@@ -1037,6 +1051,7 @@ Item {
             CheckBox {
                 id: keepManifestsCheck
                 objectName: "globalShareKeepManifestsCheckbox"
+                Accessible.description: qsTr("Keeps group catalog entries that point at content this client stops seeding")
                 checked: groupsView.globalShareFormKeepManifests
                 onToggled: groupsView.globalShareFormKeepManifests = checked
                 text: qsTr("Keep group catalog manifests")
@@ -1067,6 +1082,7 @@ Item {
 
                 Button {
                     id: removeGlobalShareCancelBtn
+                    objectName: "globalShareRemoveCancelButton"
                     text: qsTr("Cancel")
                     onClicked: removeGlobalShareDialog.close()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -1078,6 +1094,8 @@ Item {
                     objectName: "globalShareRemoveConfirmButton"
                     enabled: !groupsView.globalShareBusy
                     text: qsTr("Remove")
+                    Accessible.description: qsTr("Removes the folder for every group; group catalog manifests are revoked first")
+                    HoverToolTip { text: qsTr("Remove this global folder from every group") }
                     onClicked: groupsView.removeGlobalShare(groupsView.removeGlobalShareId,
                                                            groupsView.globalShareFormKeepManifests)
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
@@ -1323,6 +1341,9 @@ Item {
             }
 
             TextArea {
+                objectName: "groupsInviteTokenArea"
+                Accessible.name: qsTr("Generated group invite token")
+                Accessible.description: qsTr("Anyone with this token can join the group; share it only with intended members")
                 Layout.fillWidth: true
                 implicitHeight: 96
                 readOnly: true
@@ -1353,6 +1374,8 @@ Item {
                     objectName: "copyInviteTokenButton"
                     text: qsTr("Copy Token")
                     Accessible.name: qsTr("Copy invite token")
+                    Accessible.description: qsTr("Anyone with this token can join the group until it expires")
+                    HoverToolTip { text: qsTr("Copy the invite token to the clipboard") }
                     enabled: groupsView.generatedInviteToken.length > 0
                     onClicked: {
                         if (groupsView.hasBridge && coreBridge.copyToClipboard(groupsView.generatedInviteToken)) {
@@ -1389,6 +1412,8 @@ Item {
 
             CheckBox {
                 id: joinPublicCheck
+                objectName: "joinPublicGroupCheckbox"
+                Accessible.description: qsTr("Joins the canonical public group without an invite token; membership is public")
                 checked: joinGroupDialog.joinPublicMode
                 text: qsTr("Join canonical PeerPolis Public Group (no invite token needed)")
                 onToggled: joinGroupDialog.joinPublicMode = checked
@@ -1409,6 +1434,7 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: 90
                 Accessible.name: qsTr("Invite token")
+                Accessible.description: qsTr("Token from a group admin; it is sent to the connected daemon when you join")
                 placeholderText: qsTr("Paste PeerPolis invite token...")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -1485,6 +1511,7 @@ Item {
                     objectName: "addSharePathField"
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Folder path")
+                    Accessible.description: qsTr("Absolute path on the connected daemon; it is shared with this group only")
                     text: groupsView.addSharePathInput
                     onTextEdited: groupsView.addSharePathInput = text
                     placeholderText: qsTr("/path/to/music/folder")
@@ -1494,6 +1521,7 @@ Item {
                 }
 
                 Button {
+                    objectName: "addShareBrowseButton"
                     text: qsTr("Browse...")
                     onClicked: shareFolderDialog.open()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -1508,9 +1536,12 @@ Item {
 
                 Button {
                     id: grpAcoustidBtn
+                    objectName: "addShareIdentifyTagsButton"
                     enabled: groupsView.addSharePathInput.trim().length > 0 && !groupsView.acoustidScanning && groupsView.hasBridge && coreBridge.coreConnected
                     text: groupsView.acoustidScanning ? qsTr("Scanning Audio...") : qsTr("Identify Tags (AcoustID)")
                     onClicked: groupsView.scanShareFolderAcoustID()
+                    HoverToolTip { text: qsTr("Scan this folder with AcoustID to fill missing tags") }
+                    Accessible.description: qsTr("Runs a local Chromaprint scan; only fingerprints are sent, never audio")
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: grpAcoustidBtn.hovered ? Theme.bgHover : Theme.bgSurface
@@ -1587,6 +1618,7 @@ Item {
                 objectName: "addShareTitleField"
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Share title")
+                Accessible.description: qsTr("Optional title shown for this shared folder in this group")
                 text: groupsView.addShareTitleInput
                 onTextEdited: groupsView.addShareTitleInput = text
                 placeholderText: qsTr("Optional share title")
@@ -1638,6 +1670,8 @@ Item {
 
             CheckBox {
                 id: shareProactiveCheck
+                objectName: "addShareProactiveSeedCheckbox"
+                Accessible.description: qsTr("Asks group members to seed this folder from their collective storage")
                 checked: groupsView.addShareProactiveSeed
                 onToggled: groupsView.addShareProactiveSeed = checked
                 text: qsTr("Request proactive seeding in group's Collective Storage Pool (Push-to-Pool)")
@@ -1696,6 +1730,7 @@ Item {
                 objectName: "rotateKeyRevokeMemberField"
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Optional user ID to expel on key rotation")
+                Accessible.description: qsTr("Optional user ID removed from the group when the new key is distributed")
                 placeholderText: qsTr("Optional UserID to expel on key rotation")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.textPrimary
@@ -1747,6 +1782,7 @@ Item {
 
             Button {
                 id: createGrpBtn
+                objectName: "createGroupButton"
                 enabled: groupsView.daemonOnline
                 text: qsTr("+ Create Group")
                 onClicked: {
@@ -1759,6 +1795,7 @@ Item {
 
             Button {
                 id: joinGrpBtn
+                objectName: "joinGroupButton"
                 enabled: groupsView.daemonOnline
                 text: qsTr("Join Group")
                 onClicked: joinGroupDialog.open()
@@ -1767,6 +1804,7 @@ Item {
             }
 
             Button {
+                objectName: "groupsRefreshButton"
                 text: qsTr("Refresh")
                 onClicked: groupsView.loadAll()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
@@ -1836,6 +1874,7 @@ Item {
                 }
 
                 Button {
+                    objectName: "groupsOpenSettingsButton"
                     text: qsTr("Open Settings")
                     onClicked: groupsView.openSettings()
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -2084,6 +2123,7 @@ Item {
 
                                 Button {
                                     id: startPartyHdrBtn
+                                    objectName: "selectedGroupPartyButton"
                                     visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_SELF"
                                     enabled: groupsView.daemonOnline
                                     readonly property bool isCurrentParty: groupsView.partyActive && groupsView.selectedGroupId === groupsView.activePartyGroupId
@@ -2116,6 +2156,7 @@ Item {
                                     visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_PUBLIC"
                                     text: qsTr("Generate Invite")
                                     Accessible.name: qsTr("Generate invite token")
+                                    Accessible.description: qsTr("The token lets one new member join and expires after 24 hours")
                                     onClicked: {
                                         if (groupsView.hasBridge && groupsView.selectedGroupId.length > 0) {
                                             groupsView.reqInviteId = coreBridge.callAsyncParams("groups.invite", {
@@ -2224,7 +2265,10 @@ Item {
                                 }
 
                                 Button {
+                                    objectName: "applyPoolQuotaButton"
                                     text: qsTr("Apply Quota")
+                                    Accessible.description: qsTr("Changes how much disk space this client donates to this group's pool")
+                                    HoverToolTip { text: qsTr("Save this pool donation quota for this group") }
                                     onClicked: {
                                         if (groupsView.hasBridge && groupsView.selectedGroupId.length > 0) {
                                             groupsView.reqPoolCapId = coreBridge.callAsyncParams("groups.setPoolCap", {
@@ -2512,6 +2556,8 @@ Item {
                                     visible: groupsView.globalSharesSupported
                                     enabled: groupsView.daemonOnline && !groupsView.globalShareBusy
                                     text: qsTr("+ Add folder")
+                                    Accessible.description: qsTr("Opens a form that picks and persists the folder for every eligible group")
+                                    HoverToolTip { text: qsTr("Add a global folder that every eligible group indexes") }
                                     onClicked: groupsView.openGlobalShareDialog()
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
                                     contentItem: Label { text: globalShareAddFolderBtn.text; color: globalShareAddFolderBtn.enabled ? Theme.accent : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
@@ -2575,6 +2621,7 @@ Item {
                                                 enabled: !groupsView.globalShareBusy
                                                 text: qsTr("Remove")
                                                 Accessible.name: qsTr("Remove global shared folder")
+                                                Accessible.description: qsTr("Revokes group catalog manifests first; unrevokable groups abort the removal")
                                                 onClicked: groupsView.beginRemoveGlobalShare(globalShareRow.modelData.global_share_id)
                                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusError }
                                                 contentItem: Label { text: globalShareRemoveBtn.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
@@ -2770,6 +2817,7 @@ Item {
                                 }
 
                                 Button {
+                                    objectName: "addShareMountButton"
                                     text: qsTr("+ Add Folder")
                                     onClicked: groupsView.openAddShareDialog()
                                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
@@ -2827,7 +2875,16 @@ Item {
                                         }
 
                                         Rectangle {
+                                            id: mountGlobalBadge
                                             objectName: "mountGlobalBadge"
+                                            property bool hintStateBearing: true
+                                            readonly property string mountOrigin: String(mountRow.modelData.origin || "")
+                                            readonly property string stateName: mountOrigin === "GLOBAL"
+                                                ? qsTr("Global folder")
+                                                : qsTr("Group folder")
+                                            readonly property string stateHint: mountOrigin === "GLOBAL"
+                                                ? qsTr("Shared from a global folder; disable it here or remove it globally")
+                                                : qsTr("Shared from a folder mounted directly in this group")
                                             visible: mountRow.modelData.origin === "GLOBAL"
                                             implicitWidth: mountGlobalBadgeText.implicitWidth + 12
                                             implicitHeight: 20
@@ -2842,6 +2899,13 @@ Item {
                                                 font.pixelSize: 10
                                                 font.bold: true
                                             }
+                                            HoverToolTip {
+                                                text: mountGlobalBadge.stateHint
+                                                tooltipEnabled: mountGlobalBadge.visible
+                                            }
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: mountGlobalBadge.stateName
+                                            Accessible.description: mountGlobalBadge.stateHint
                                         }
 
                                         VisibilityBadge {
@@ -2857,6 +2921,8 @@ Item {
                                             visible: mountRow.modelData.origin === "GLOBAL"
                                             enabled: !groupsView.globalShareBusy
                                             text: qsTr("Disable in this group")
+                                            Accessible.description: qsTr("Stops sharing this global folder in this group; other groups keep it")
+                                            HoverToolTip { text: qsTr("Stop sharing this folder in this group") }
                                             onClicked: groupsView.setShareOverride(mountRow.modelData.global_share_id,
                                                                                   groupsView.selectedGroupId, "DISABLE")
                                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.statusWarning }
@@ -2881,6 +2947,7 @@ Item {
                                             visible: mountRow.modelData.origin !== "GLOBAL"
                                             text: qsTr("Remove")
                                             Accessible.name: qsTr("Remove shared folder from group")
+                                            Accessible.description: qsTr("Unshares the folder in this group and revokes its catalog manifest")
                                             onClicked: {
                                                 if (groupsView.hasBridge) {
                                                     groupsView.reqRemoveShareId = coreBridge.callAsyncParams("shares.remove", {

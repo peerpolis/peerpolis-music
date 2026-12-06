@@ -1154,11 +1154,7 @@ OverlayPanel {
                         verticalAlignment: Text.AlignVCenter
                     }
                     Accessible.name: qsTr("Close album sources")
-                    HoverToolTip {
-                        text: root.loading
-                            ? qsTr("Close the dialog; an active resolve is canceled")
-                            : qsTr("Close the dialog")
-                    }
+                    HoverToolTip { text: root.loading ? qsTr("Close the dialog; an active resolve is canceled") : qsTr("Close the dialog") }
                 }
             }
 

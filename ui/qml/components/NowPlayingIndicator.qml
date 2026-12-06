@@ -5,12 +5,20 @@ import PeerPolis.Music
 Item {
     id: root
     objectName: "nowPlayingIndicator"
+    property bool hintStateBearing: true
 
     property bool active: false
     property bool paused: false
     property color color: Theme.accent
     property int barCount: 3
     readonly property bool animating: active && !paused
+    readonly property string stateName: !active ? qsTr("Not playing")
+        : (paused ? qsTr("Paused") : qsTr("Playing"))
+    readonly property string stateHint: !active
+        ? qsTr("No audio is playing; it changes when a track starts or playback resumes")
+        : (paused
+            ? qsTr("Playback is paused on the current track; resuming continues from the same position")
+            : qsTr("Audio is playing from the current track; pausing or stopping changes this state"))
 
     implicitWidth: 16
     implicitHeight: 16
@@ -41,4 +49,13 @@ Item {
             }
         }
     }
+
+    HoverToolTip {
+        text: root.stateHint
+        tooltipEnabled: root.visible
+    }
+
+    Accessible.role: Accessible.StaticText
+    Accessible.name: root.stateName
+    Accessible.description: root.stateHint
 }

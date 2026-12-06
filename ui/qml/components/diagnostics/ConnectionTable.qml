@@ -132,6 +132,7 @@ Rectangle {
             ComboBox {
                 id: directionCombo
                 objectName: "connectionDirectionFilter"
+                readonly property string filterHint: qsTr("Filters the loaded connection window; it does not re-fetch")
                 Layout.preferredWidth: 150
                 model: [
                     { value: "all", label: qsTr("All directions") },
@@ -142,12 +143,14 @@ Rectangle {
                 currentIndex: table.directionFilter === "inbound" ? 1 : table.directionFilter === "outbound" ? 2 : 0
                 onActivated: table.directionFilter = model[currentIndex].value
                 Accessible.name: qsTr("Filter connections by direction")
-                HoverToolTip { text: qsTr("Filters the loaded connection window; it does not re-fetch") }
+                Accessible.description: qsTr("Filters the loaded connection window; it does not re-fetch from the daemon")
+                HoverToolTip { text: directionCombo.filterHint }
             }
 
             ComboBox {
                 id: transportCombo
                 objectName: "connectionTransportFilter"
+                readonly property string filterHint: qsTr("Filters the loaded connection window; it does not re-fetch")
                 Layout.preferredWidth: 150
                 model: [
                     { value: "all", label: qsTr("All transports") },
@@ -163,12 +166,14 @@ Rectangle {
                     : table.transportFilter === "other" ? 4 : 0
                 onActivated: table.transportFilter = model[currentIndex].value
                 Accessible.name: qsTr("Filter connections by transport")
-                HoverToolTip { text: qsTr("Filters the loaded connection window; it does not re-fetch") }
+                Accessible.description: qsTr("Filters the loaded connection window; it does not re-fetch from the daemon")
+                HoverToolTip { text: transportCombo.filterHint }
             }
 
             ComboBox {
                 id: relayCombo
                 objectName: "connectionRelayFilter"
+                readonly property string filterHint: qsTr("Filters the loaded connection window; it does not re-fetch")
                 Layout.preferredWidth: 140
                 model: [
                     { value: "all", label: qsTr("All paths") },
@@ -179,7 +184,8 @@ Rectangle {
                 currentIndex: table.relayFilter === "direct" ? 1 : table.relayFilter === "relayed" ? 2 : 0
                 onActivated: table.relayFilter = model[currentIndex].value
                 Accessible.name: qsTr("Filter connections by relay path")
-                HoverToolTip { text: qsTr("Filters the loaded connection window; it does not re-fetch") }
+                Accessible.description: qsTr("Filters the loaded connection window; it does not re-fetch from the daemon")
+                HoverToolTip { text: relayCombo.filterHint }
             }
 
             Item { Layout.fillWidth: true }
@@ -274,13 +280,22 @@ Rectangle {
                                     font.pixelSize: 11
                                 }
                                 Rectangle {
+                                    id: relayBadge
                                     objectName: "connectionRelayBadge"
+                                    property bool hintStateBearing: true
                                     visible: !!rowCard.modelData.relayed
                                     implicitHeight: 18
                                     implicitWidth: relayLbl.implicitWidth + 10
                                     radius: Theme.radiusPill
                                     color: Theme.tintColor(Theme.tierPublicGroup, 0.2)
                                     border.color: Theme.tierPublicGroup
+                                    readonly property string stateName: relayBadge.visible
+                                        ? qsTr("Relayed connection") : qsTr("Direct connection")
+                                    readonly property string stateHint: relayBadge.visible
+                                        ? qsTr("Traffic reaches this peer through a relay over %1; it becomes direct when a direct path opens")
+                                            .arg(table.transportLabel(rowCard.modelData.transport))
+                                        : qsTr("Traffic reaches this peer directly over %1; it becomes relayed when no direct path works")
+                                            .arg(table.transportLabel(rowCard.modelData.transport))
                                     Label {
                                         id: relayLbl
                                         anchors.centerIn: parent
@@ -288,17 +303,33 @@ Rectangle {
                                         color: Theme.textPrimary
                                         font.pixelSize: 9
                                         font.bold: true
+                                        Accessible.ignored: true
                                     }
-                                    Accessible.name: qsTr("Relayed connection")
+                                    HoverToolTip {
+                                        text: relayBadge.stateHint
+                                        tooltipEnabled: relayBadge.visible
+                                    }
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: relayBadge.stateName
+                                    Accessible.description: relayBadge.stateHint
                                 }
                                 Rectangle {
+                                    id: limitedBadge
                                     objectName: "connectionLimitedBadge"
+                                    property bool hintStateBearing: true
                                     visible: !!rowCard.modelData.limited
                                     implicitHeight: 18
                                     implicitWidth: limitedLbl.implicitWidth + 10
                                     radius: Theme.radiusPill
                                     color: Theme.tintColor(Theme.statusWarning, 0.2)
                                     border.color: Theme.statusWarning
+                                    readonly property string stateName: limitedBadge.visible
+                                        ? qsTr("Resource-limited connection") : qsTr("Unlimited connection")
+                                    readonly property string stateHint: limitedBadge.visible
+                                        ? qsTr("The daemon limits this %1 connection to protect local resources; the limit lifts when pressure drops")
+                                            .arg(table.transportLabel(rowCard.modelData.transport))
+                                        : qsTr("This %1 connection is not resource-limited")
+                                            .arg(table.transportLabel(rowCard.modelData.transport))
                                     Label {
                                         id: limitedLbl
                                         anchors.centerIn: parent
@@ -306,8 +337,15 @@ Rectangle {
                                         color: Theme.textPrimary
                                         font.pixelSize: 9
                                         font.bold: true
+                                        Accessible.ignored: true
                                     }
-                                    Accessible.name: qsTr("Resource-limited connection")
+                                    HoverToolTip {
+                                        text: limitedBadge.stateHint
+                                        tooltipEnabled: limitedBadge.visible
+                                    }
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: limitedBadge.stateName
+                                    Accessible.description: limitedBadge.stateHint
                                 }
                             }
 
@@ -396,6 +434,7 @@ Rectangle {
                 enabled: !table.loadingMore
                 text: table.loadingMore ? qsTr("Loading...") : qsTr("Load more connections")
                 Accessible.name: qsTr("Load more connections")
+                Accessible.description: qsTr("Loads the next page of connections and appends it to the loaded window")
                 onClicked: table.loadMoreRequested()
                 background: Rectangle {
                     radius: Theme.radiusPill

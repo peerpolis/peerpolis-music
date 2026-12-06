@@ -87,17 +87,20 @@ Rectangle {
     }
 
     readonly property string badgeHint: {
-        var base = qsTr("Internet reachability reported by peerpolisd.")
-        if (internetReachability === "cgnat_suspected") {
-            return base + " " + qsTr("CG-NAT was detected; inbound direct connections are unlikely to work.")
+        switch (internetReachability) {
+        case "reachable_direct":
+            return qsTr("Inbound connections reach this node directly; it changes when a mapping or the network path fails")
+        case "mapped_unverified":
+            return qsTr("A port mapping exists but inbound reachability is not confirmed; it updates once peering verifies it")
+        case "relayed_only":
+            return qsTr("Traffic reaches peers through relays with no verified inbound mapping; it changes when a mapping succeeds")
+        case "cgnat_suspected":
+            return qsTr("The external address looks carrier-grade, so direct inbound connections are unlikely; relays stay in use")
+        case "unreachable":
+            return qsTr("No direct inbound path is available; it changes when a port mapping succeeds or the network changes")
+        default:
+            return qsTr("peerpolisd has not reported internet reachability yet; it refreshes with each diagnostics update")
         }
-        if (internetReachability === "relayed_only") {
-            return base + " " + qsTr("Traffic reaches peers through relays; no direct inbound mapping is verified.")
-        }
-        if (internetReachability === "mapped_unverified") {
-            return base + " " + qsTr("A port mapping exists, but the daemon has not verified inbound reachability yet.")
-        }
-        return base
     }
 
     implicitHeight: content.implicitHeight + Theme.spaceLg * 2
@@ -127,7 +130,9 @@ Rectangle {
             }
 
             Rectangle {
+                id: reachabilityBadge
                 objectName: "portMappingReachabilityBadge"
+                property bool hintStateBearing: true
                 implicitHeight: 24
                 implicitWidth: reachabilityLabelItem.implicitWidth + 20
                 radius: Theme.radiusPill
@@ -135,8 +140,12 @@ Rectangle {
                 border.color: card.reachabilityColor(card.internetReachability)
                 border.width: 1
 
+                readonly property string stateName: qsTr("Internet reachability: %1").arg(card.reachabilityLabel)
+                readonly property string stateHint: card.badgeHint
+
                 Accessible.role: Accessible.StaticText
-                Accessible.name: qsTr("Internet reachability: %1").arg(card.reachabilityLabel)
+                Accessible.name: reachabilityBadge.stateName
+                Accessible.description: reachabilityBadge.stateHint
 
                 Label {
                     id: reachabilityLabelItem
@@ -149,7 +158,8 @@ Rectangle {
                 }
 
                 HoverToolTip {
-                    text: card.badgeHint
+                    text: reachabilityBadge.stateHint
+                    tooltipEnabled: reachabilityBadge.visible
                 }
             }
         }

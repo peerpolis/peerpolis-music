@@ -144,6 +144,7 @@ Item {
                 }
 
                 Button {
+                    objectName: "partySearchSubmitButton"
                     text: partyView.searchLoading ? qsTr("Searching...") : qsTr("Search")
                     enabled: !partyView.searchLoading && partyView.searchQuery.trim().length > 0
                     onClicked: partyView.runTrackSearch()
@@ -224,6 +225,7 @@ Item {
                                 }
 
                                 Button {
+                                    objectName: "partySearchPlayNow_" + String(srCard.modelData.track_key || srCard.modelData.recording_mbid || "")
                                     visible: partyView.isLocalHost
                                     implicitHeight: 28
                                     text: qsTr("Play Now")
@@ -236,6 +238,7 @@ Item {
                                 }
 
                                 Button {
+                                    objectName: "partySearchQueue_" + String(srCard.modelData.track_key || srCard.modelData.recording_mbid || "")
                                     implicitHeight: 28
                                     text: qsTr("+ Queue")
                                     onClicked: partyView.addTrackToQueueRequested(srCard.modelData)
@@ -355,6 +358,7 @@ Item {
                             }
 
                             Button {
+                                objectName: "partyManageGroupsButton"
                                 text: qsTr("Manage Groups")
                                 onClicked: partyView.openGroupsRequested()
                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
@@ -416,6 +420,7 @@ Item {
 
                                     Button {
                                         id: joinRoomBtn
+                                        objectName: "partyJoinGroupButton_" + String(eligCard.modelData.group_id || "")
                                         implicitHeight: 32
                                         text: qsTr("Start / Join Party")
                                         onClicked: partyView.joinGroupPartyRequested(eligCard.modelData.group_id)
@@ -550,6 +555,7 @@ Item {
                         implicitHeight: 30
                         text: qsTr("Leave Party")
                         Accessible.name: qsTr("Leave party")
+                        Accessible.description: qsTr("Stops following the host; the room and its queue continue without you")
                         onClicked: partyView.leavePartyRequested()
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -586,6 +592,7 @@ Item {
                         objectName: "partyTransferHostCombo"
                         Layout.preferredWidth: 200
                         Accessible.name: qsTr("Transfer host to")
+                        Accessible.description: qsTr("Playback control moves to the selected listener for everyone")
                         model: partyView.transferCandidates
                         textRole: "display_name"
                         implicitHeight: 28
@@ -625,12 +632,28 @@ Item {
 
                 // Ephemeral notice / error strip
                 Rectangle {
+                    id: partyNoticePill
+                    objectName: "partyNoticePill"
+                    property bool hintStateBearing: true
+                    readonly property bool isErrorNotice: partyView.partyError.length > 0
+                    readonly property string stateName: isErrorNotice ? qsTr("Party error") : qsTr("Party notice")
+                    readonly property string stateHint: isErrorNotice
+                        ? qsTr("An error was reported for this party; dismiss it to keep listening")
+                        : qsTr("A temporary party message; dismiss it or leave the room to clear it")
                     visible: partyView.partyNotice.length > 0 || partyView.partyError.length > 0
                     Layout.fillWidth: true
                     implicitHeight: noticeRow.implicitHeight + 10
                     radius: Theme.radiusSm
                     color: partyView.partyError.length > 0 ? Theme.tintColor(Theme.statusError, 0.18) : Theme.tintColor(Theme.accent, 0.16)
                     border.color: partyView.partyError.length > 0 ? Theme.statusError : Theme.accent
+
+                    HoverToolTip {
+                        text: partyNoticePill.stateHint
+                        tooltipEnabled: partyNoticePill.visible
+                    }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: partyNoticePill.stateName
+                    Accessible.description: partyNoticePill.stateHint
 
                     RowLayout {
                         id: noticeRow
@@ -682,6 +705,7 @@ Item {
                     delegate: Button {
                         id: nTabBtn
                         required property string modelData
+                        objectName: "partyNarrowTab_" + (modelData === "Queue" ? "queue" : "people")
                         readonly property bool sel: partyView.narrowTab === modelData
                         Layout.fillWidth: true
                         implicitHeight: 32
@@ -973,6 +997,7 @@ Item {
                             }
 
                             Button {
+                                objectName: "partyAddCurrentButton"
                                 visible: partyView.hasCtrl && audioController.hasCurrentTrack
                                 implicitHeight: 28
                                 text: qsTr("+ Add Current")
@@ -986,6 +1011,7 @@ Item {
                             }
 
                             Button {
+                                objectName: "partySearchTrackButton"
                                 implicitHeight: 28
                                 text: qsTr("Search Track")
                                 onClicked: searchTrackDialog.open()
@@ -1022,6 +1048,12 @@ Item {
                                         id: qItemCard
                                         required property int index
                                         required property var modelData
+                                        objectName: "partyQueueRow_" + String(modelData.track_key || modelData.recording_mbid || index)
+                                        Accessible.role: Accessible.ListItem
+                                        Accessible.name: qsTr("Queue item %1: %2")
+                                            .arg(index + 1)
+                                            .arg(String(modelData.title || qsTr("Untitled")))
+                                        Accessible.description: qsTr("Reorder with the arrow buttons or remove this track from the party queue")
 
                                         // UI Milestone 18: the collaborative queue row consumes the
                                         // same reactive identity predicate as every other surface.
@@ -1147,6 +1179,7 @@ Item {
                                                 implicitHeight: 26
                                                 text: "×"
                                                 Accessible.name: qsTr("Remove track from queue")
+                                                Accessible.description: qsTr("Removes this track for every listener in the party")
                                                 onClicked: partyView.removeQueueItemRequested(qItemCard.index)
                                                 background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.tintColor(Theme.statusError, 0.20) : "transparent" }
                                                 contentItem: Label { text: parent.text; color: parent.hovered ? Theme.statusError : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
@@ -1237,6 +1270,8 @@ Item {
                                                 implicitHeight: 22
                                                 text: qsTr("Make Host")
                                                 Accessible.name: qsTr("Make this listener the host")
+                                                Accessible.description: qsTr("Transfers playback control to this listener for everyone in the room")
+                                                HoverToolTip { text: qsTr("Make this listener the host") }
                                                 onClicked: partyView.transferHostRequested(partRow.modelData.peer_id)
                                                 background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                                                 contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 9; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
@@ -1401,6 +1436,7 @@ Item {
                             }
 
                             Button {
+                                objectName: "partySendMessageButton"
                                 implicitHeight: 32
                                 enabled: reactionInput.text.trim().length > 0
                                 text: qsTr("Send")

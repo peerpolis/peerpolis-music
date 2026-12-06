@@ -899,6 +899,7 @@ Rectangle {
                 objectName: "transfersButton"
                 readonly property string accessibleName: qsTr("Downloads and Transfers")
                 Accessible.name: accessibleName
+                Accessible.description: qsTr("Shows active downloads and transfers so you can follow or cancel them")
                 implicitWidth: 34
                 implicitHeight: 28
                 text: playerBar.transferCount > 0 ? ("⇅ " + playerBar.transferCount) : "⇅"

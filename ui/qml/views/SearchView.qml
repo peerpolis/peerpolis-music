@@ -644,8 +644,7 @@ ScrollView {
                     Accessible.checkable: true
                     Accessible.checked: chip_All.selected
                     HoverToolTip {
-                        text: chip_All.filterWarning
-                        tooltipEnabled: chip_All.filterWarning.length > 0
+                        text: chip_All.filterWarning.length > 0 ? chip_All.filterWarning : qsTr("Show tracks, artists, and albums for this search")
                     }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
@@ -718,8 +717,7 @@ ScrollView {
                     Accessible.checkable: true
                     Accessible.checked: chip_Tracks.selected
                     HoverToolTip {
-                        text: chip_Tracks.filterWarning
-                        tooltipEnabled: chip_Tracks.filterWarning.length > 0
+                        text: chip_Tracks.filterWarning.length > 0 ? chip_Tracks.filterWarning : qsTr("Show only track results for this search")
                     }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
@@ -792,8 +790,7 @@ ScrollView {
                     Accessible.checkable: true
                     Accessible.checked: chip_Artists.selected
                     HoverToolTip {
-                        text: chip_Artists.filterWarning
-                        tooltipEnabled: chip_Artists.filterWarning.length > 0
+                        text: chip_Artists.filterWarning.length > 0 ? chip_Artists.filterWarning : qsTr("Show only artist results for this search")
                     }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
@@ -866,8 +863,7 @@ ScrollView {
                     Accessible.checkable: true
                     Accessible.checked: chip_Albums.selected
                     HoverToolTip {
-                        text: chip_Albums.filterWarning
-                        tooltipEnabled: chip_Albums.filterWarning.length > 0
+                        text: chip_Albums.filterWarning.length > 0 ? chip_Albums.filterWarning : qsTr("Show only album results for this search")
                     }
                     onClicked: searchView.runSearch(searchView.query, filterKey)
                     background: Rectangle {
@@ -993,7 +989,11 @@ ScrollView {
 
         // Degraded / offline metadata notice (per active branch)
         Rectangle {
+            id: degradedNotice
             objectName: "searchDegradedNotice"
+            property bool hintStateBearing: true
+            readonly property string stateHint: searchView.degradedNoticeText
+            readonly property string stateName: qsTr("Results may be partial")
             visible: searchView.activeBranchDegraded && !searchView.activeBranchOffline
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
@@ -1003,8 +1003,9 @@ ScrollView {
             color: Theme.tintColor(Theme.statusWarning, 0.16)
             border.color: Theme.statusWarning
             border.width: 1
-            Accessible.role: Accessible.Alert
-            Accessible.name: searchView.degradedNoticeText
+            Accessible.role: Accessible.StaticText
+            Accessible.name: degradedNotice.stateName
+            Accessible.description: degradedNotice.stateHint
 
             ColumnLayout {
                 id: degradedNoticeColumn
@@ -1029,11 +1030,20 @@ ScrollView {
                     wrapMode: Text.Wrap
                 }
             }
+
+            HoverToolTip {
+                text: degradedNotice.stateHint
+                tooltipEnabled: degradedNotice.visible
+            }
         }
 
         // Offline / local-only notice
         Rectangle {
+            id: offlineNotice
             objectName: "searchOfflineNotice"
+            property bool hintStateBearing: true
+            readonly property string stateHint: searchView.offlineNoticeText
+            readonly property string stateName: qsTr("Offline results only")
             visible: searchView.activeBranchOffline
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
@@ -1043,8 +1053,9 @@ ScrollView {
             color: Theme.tintColor(Theme.statusWarning, 0.16)
             border.color: Theme.statusWarning
             border.width: 1
-            Accessible.role: Accessible.Alert
-            Accessible.name: searchView.offlineNoticeText
+            Accessible.role: Accessible.StaticText
+            Accessible.name: offlineNotice.stateName
+            Accessible.description: offlineNotice.stateHint
 
             ColumnLayout {
                 id: offlineNoticeColumn
@@ -1069,11 +1080,20 @@ ScrollView {
                     wrapMode: Text.Wrap
                 }
             }
+
+            HoverToolTip {
+                text: offlineNotice.stateHint
+                tooltipEnabled: offlineNotice.visible
+            }
         }
 
         // Non-degraded query notice (e.g. local files cannot match symbol-only names).
         Rectangle {
+            id: queryNotice
             objectName: "searchQueryNotice"
+            property bool hintStateBearing: true
+            readonly property string stateHint: searchView.queryNoticeText
+            readonly property string stateName: qsTr("Search limitation")
             visible: searchView.queryNoticeText.length > 0
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
@@ -1083,8 +1103,9 @@ ScrollView {
             color: Theme.bgElevated
             border.color: Theme.borderSubtle
             border.width: 1
-            Accessible.role: Accessible.Alert
-            Accessible.name: searchView.queryNoticeText
+            Accessible.role: Accessible.StaticText
+            Accessible.name: queryNotice.stateName
+            Accessible.description: queryNotice.stateHint
 
             Label {
                 id: queryNoticeLabel
@@ -1094,6 +1115,11 @@ ScrollView {
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontXs
                 wrapMode: Text.Wrap
+            }
+
+            HoverToolTip {
+                text: queryNotice.stateHint
+                tooltipEnabled: queryNotice.visible
             }
         }
 
@@ -1176,9 +1202,14 @@ ScrollView {
                     border.color: Theme.borderSubtle
                     border.width: 1
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: searchView.topResult
-                        ? qsTr("Top result: %1").arg(String(searchView.topResult.title || searchView.topResult.name || ""))
-                        : qsTr("Top result")
+                    Accessible.name: {
+                        if (!searchView.topResult) return qsTr("Top result")
+                        var topTitle = String(searchView.topResult.title || searchView.topResult.name || "")
+                        var topKind = String(searchView.topResult.entity_type || "track")
+                        if (topKind === "artist") return qsTr("Top result artist %1, open artist").arg(topTitle)
+                        if (topKind === "album") return qsTr("Top result album %1, open album").arg(topTitle)
+                        return qsTr("Top result track %1, open album").arg(topTitle)
+                    }
                     HoverToolTip { text: qsTr("Open the top result; right-click for actions") }
 
                     MouseArea {
@@ -1362,6 +1393,9 @@ ScrollView {
 
                             delegate: TrackRow {
                                 objectName: "searchTrackRow"
+                                Accessible.name: artistName.length > 0
+                                    ? qsTr("Search result track %1 by %2, play track").arg(title).arg(artistName)
+                                    : qsTr("Search result track %1, play track").arg(title)
                                 required property int index
                                 required property var item
                                 required title
@@ -1473,6 +1507,7 @@ ScrollView {
                     MediaCard {
                         id: artistGridCard
                         objectName: "searchArtistGridCard"
+                        Accessible.name: qsTr("Artist %1, open artist").arg(title)
                         required property int index
                         required property string itemId
                         required title
@@ -1546,6 +1581,9 @@ ScrollView {
                     MediaCard {
                         id: albumGridCard
                         objectName: "searchAlbumGridCard"
+                        Accessible.name: artistName.length > 0
+                            ? qsTr("Album %1 by %2, open album").arg(title).arg(artistName)
+                            : qsTr("Album %1, open album").arg(title)
                         required property int index
                         required property string itemId
                         required title
@@ -1656,6 +1694,7 @@ ScrollView {
                 delegate: MediaCard {
                     id: artistCardDelegate
                     objectName: "searchArtistCarouselCard"
+                    Accessible.name: qsTr("Artist %1, open artist").arg(title)
                     required property int index
                     required property string itemId
                     required title
@@ -1753,6 +1792,9 @@ ScrollView {
                 delegate: MediaCard {
                     id: albumCardDelegate
                     objectName: "searchAlbumCarouselCard"
+                    Accessible.name: artistName.length > 0
+                        ? qsTr("Album %1 by %2, open album").arg(title).arg(artistName)
+                        : qsTr("Album %1, open album").arg(title)
                     required property int index
                     required property string itemId
                     required title

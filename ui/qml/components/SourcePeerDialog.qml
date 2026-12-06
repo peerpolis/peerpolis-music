@@ -150,6 +150,7 @@ OverlayPanel {
             }
             currentIndex: root.selectedPeerIndex
             Accessible.name: qsTr("Configured source peer")
+            Accessible.description: qsTr("Selects a configured source peer to receive the request.")
             onActivated: function(index) { root.selectedPeerIndex = index }
         }
 
@@ -224,9 +225,11 @@ OverlayPanel {
                     text: qsTr("Clear")
                     visible: root.metainfoPath.length > 0
                     Accessible.name: qsTr("Clear the chosen torrent metadata file")
+                    Accessible.description: qsTr("Removes the chosen .torrent path from this request; the file on disk is kept.")
                     onClicked: root.metainfoPath = ""
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                    HoverToolTip { text: qsTr("Clear the chosen torrent metadata file") }
                 }
             }
             Label {
@@ -285,6 +288,7 @@ OverlayPanel {
                 objectName: "sourcePeerDialogAsk"
                 text: qsTr("Ask this peer")
                 Accessible.name: qsTr("Submit the source request")
+                Accessible.description: qsTr("Sends a hash-only fill request; the peer sees your account, peer ID, IP address and torrent hash.")
                 onClicked: root.submit()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                 contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }

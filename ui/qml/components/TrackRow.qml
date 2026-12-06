@@ -345,7 +345,14 @@ Rectangle {
         Rectangle {
             id: localBadge
             objectName: "trackLocalBadge"
+            property bool hintStateBearing: true
             readonly property bool permanent: row.localState === "downloaded"
+            readonly property string stateName: localBadge.permanent
+                ? qsTr("Downloaded to this device")
+                : qsTr("Cached on this device")
+            readonly property string stateHint: localBadge.permanent
+                ? qsTr("Available offline until you remove the download from the track menu.")
+                : qsTr("Evictable cache for faster playback; download it from the track menu to keep it.")
             visible: localBadge.permanent || row.localState === "cached"
             Layout.preferredWidth: 20
             Layout.preferredHeight: 20
@@ -354,6 +361,10 @@ Rectangle {
             border.color: localBadge.permanent ? Theme.accent : Theme.textSecondary
             border.width: 1
 
+            Accessible.role: Accessible.StaticText
+            Accessible.name: localBadge.stateName
+            Accessible.description: localBadge.stateHint
+
             Label {
                 anchors.centerIn: parent
                 text: "↓"
@@ -361,11 +372,27 @@ Rectangle {
                 font.pixelSize: 10
                 font.bold: true
             }
+
+            HoverToolTip {
+                text: localBadge.stateHint
+                tooltipEnabled: localBadge.visible
+            }
         }
 
         // Per-track download badge (M12)
         Rectangle {
+            id: downloadBadge
             objectName: "trackDownloadBadge"
+            property bool hintStateBearing: true
+            readonly property string stateName: {
+                if (row.downloadStatus === "failed") return qsTr("Download failed")
+                if (row.downloadStatus === "canceled") return qsTr("Download canceled")
+                if (row.downloadPercent >= 0) return qsTr("Downloading, %1 percent").arg(row.downloadPercent)
+                return qsTr("Download in progress")
+            }
+            readonly property string stateHint: (row.downloadStatus === "failed" || row.downloadStatus === "canceled")
+                ? qsTr("The offline download stopped; start it again from the track menu to retry.")
+                : qsTr("The offline copy is being written to this device; follow or cancel it in Downloads.")
             visible: row.downloadStatus.length > 0 && row.downloadStatus !== "pinned" && row.downloadStatus !== "skipped_pinned"
             Layout.preferredHeight: 20
             Layout.preferredWidth: badgeTxt.implicitWidth + 10
@@ -377,6 +404,10 @@ Rectangle {
                 ? Theme.statusWarning : Theme.accent
             border.width: 1
 
+            Accessible.role: Accessible.StaticText
+            Accessible.name: downloadBadge.stateName
+            Accessible.description: downloadBadge.stateHint
+
             Label {
                 id: badgeTxt
                 anchors.centerIn: parent
@@ -387,16 +418,51 @@ Rectangle {
                 font.pixelSize: 9
                 font.bold: true
             }
+
+            HoverToolTip {
+                text: downloadBadge.stateHint
+                tooltipEnabled: downloadBadge.visible
+            }
         }
 
         // Source availability pill
         Rectangle {
+            id: availabilityBadge
+            objectName: "trackAvailabilityBadge"
+            property bool hintStateBearing: true
+            readonly property string stateName: {
+                switch (row.availabilityTier) {
+                case "local": return qsTr("Local source available")
+                case "private_group": return qsTr("Private group source available")
+                case "public_group": return qsTr("Public group source available")
+                case "external": return qsTr("External addon source available")
+                default: return qsTr("Catalog entry only")
+                }
+            }
+            readonly property string stateHint: {
+                switch (row.availabilityTier) {
+                case "local":
+                    return qsTr("Plays from this device or the local pool without peer downloads.")
+                case "private_group":
+                    return qsTr("Plays through a private group you joined while one of its peers is online.")
+                case "public_group":
+                    return qsTr("Plays from the public swarm while other peers are seeding it.")
+                case "external":
+                    return qsTr("Comes from an addon you configured and may use provider quota when streamed.")
+                default:
+                    return qsTr("No stream source is known yet; resolve sources to look for local, group, or addon peers.")
+                }
+            }
             Layout.preferredHeight: 20
             Layout.preferredWidth: tierLbl.implicitWidth + 10
             radius: Theme.radiusPill
             color: Theme.tintColor(Theme.availabilityColor(row.availabilityTier), 0.22)
             border.color: Theme.availabilityColor(row.availabilityTier)
             border.width: 1
+
+            Accessible.role: Accessible.StaticText
+            Accessible.name: availabilityBadge.stateName
+            Accessible.description: availabilityBadge.stateHint
 
             Label {
                 id: tierLbl
@@ -406,6 +472,11 @@ Rectangle {
                 color: Theme.textPrimary
                 font.pixelSize: 10
                 font.bold: true
+            }
+
+            HoverToolTip {
+                text: availabilityBadge.stateHint
+                tooltipEnabled: availabilityBadge.visible
             }
         }
 

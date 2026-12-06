@@ -9,6 +9,8 @@ import PeerPolis.Music
 // PENDING is deliberately never rendered as progress toward success.
 ColumnLayout {
     id: stateChip
+    objectName: "globalShareStateChipRoot"
+    property bool hintStateBearing: true
 
     Layout.fillWidth: true
     spacing: 2
@@ -73,6 +75,23 @@ ColumnLayout {
         return qsTr("Unknown state from peerpolisd. Refresh; if it persists, check the daemon version.")
     }
 
+    readonly property string stateName: chipText
+    readonly property string stateHint: {
+        var text = ""
+        if (pending) {
+            text = qsTr("The daemon is indexing this folder for the group; this is not success yet and it refreshes automatically")
+        } else if (active) {
+            text = qsTr("Indexed and published, so group members can find and seed this folder")
+        } else if (errorState) {
+            text = qsTr("The daemon retries automatically; toggle the override or re-add the folder if it persists")
+        } else if (excluded) {
+            text = exclusionReasonText(exclusionReason)
+        } else {
+            text = qsTr("Unknown state from peerpolisd; refresh, and check the daemon version if it persists")
+        }
+        return text.charAt(text.length - 1) === "." ? text.slice(0, text.length - 1) : text
+    }
+
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.spaceXs
@@ -107,6 +126,11 @@ ColumnLayout {
                     font.bold: true
                 }
             }
+
+            HoverToolTip {
+                text: stateChip.stateHint
+                tooltipEnabled: stateChip.visible
+            }
         }
 
         Label {
@@ -115,6 +139,7 @@ ColumnLayout {
             text: qsTr("%1 pending").arg(stateChip.pendingCount)
             color: Theme.textMuted
             font.pixelSize: 10
+            Accessible.name: qsTr("%1 pending group changes").arg(stateChip.pendingCount)
         }
 
         Item { Layout.fillWidth: true }
@@ -128,4 +153,8 @@ ColumnLayout {
         font.pixelSize: Theme.fontXs
         wrapMode: Text.Wrap
     }
+
+    Accessible.role: Accessible.StaticText
+    Accessible.name: stateChip.stateName
+    Accessible.description: stateChip.stateHint
 }

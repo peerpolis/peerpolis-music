@@ -177,6 +177,7 @@ Rectangle {
                 objectName: "topBarClearSearchButton"
                 visible: searchField.text.length > 0
                 Accessible.name: qsTr("Clear search")
+                Accessible.description: qsTr("Clears the search query and results; your browsing history stays intact")
                 anchors.right: parent.right
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter

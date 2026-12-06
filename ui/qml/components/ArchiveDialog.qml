@@ -253,10 +253,12 @@ OverlayPanel {
                 Button {
                     objectName: "archiveAutoCacheConfirm"
                     text: qsTr("Download and cache")
+                    Accessible.description: qsTr("Starts the download and keeps the files cached and seedable for other peers.")
                     onClicked: {
                         autoCachePrompt.close()
                         archiveDialog.startDownloadNow(archiveDialog.pendingAutoCacheRequest.names || [])
                     }
+                    HoverToolTip { text: qsTr("Download this album into the archive auto-cache") }
                 }
             }
         }
@@ -278,10 +280,12 @@ OverlayPanel {
                 objectName: "archiveSearchField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Search archive.org (artist, album, title)…")
+                Accessible.name: qsTr("Search Internet Archive")
                 color: Theme.textPrimary
                 onAccepted: archiveDialog.search()
             }
             Button {
+                objectName: "archiveSearchButton"
                 text: qsTr("Search")
                 enabled: !archiveDialog.busy
                 onClicked: archiveDialog.search()
@@ -316,6 +320,8 @@ OverlayPanel {
                     model: archiveDialog.items
                     spacing: 2
                     delegate: ItemDelegate {
+                        objectName: "archiveItem_" + (modelData.identifier || index)
+                        Accessible.name: text
                         width: ListView.view.width
                         text: (modelData.title || modelData.identifier) + "\n" + (modelData.creator || "")
                         onClicked: archiveDialog.selectItem(modelData.identifier)
@@ -364,20 +370,28 @@ OverlayPanel {
                         Layout.fillWidth: true
                         ComboBox {
                             id: transportBox
+                            objectName: "archiveTransportComboBox"
                             Layout.preferredWidth: 180
+                            Accessible.name: qsTr("Download transport")
+                            Accessible.description: qsTr("Chooses how archive files are delivered: torrent, HTTP per file, or HTTP ZIP.")
                             model: [qsTr("Torrent (default)"), qsTr("HTTP per file"), qsTr("HTTP ZIP")]
                             property var kinds: ["torrent", "http_file", "http_zip"]
                             onActivated: archiveDialog.transport = kinds[currentIndex]
                         }
                         Switch {
+                            objectName: "archiveAutoCacheSwitch"
                             text: qsTr("Auto-cache")
+                            Accessible.description: qsTr("Keeps downloaded archive albums in the auto-cache and seeds them.")
                             checked: archiveDialog.autoCache
                             onToggled: archiveDialog.autoCache = checked
                         }
                         Button {
+                            objectName: "archiveDownloadAllButton"
                             text: qsTr("Download all audio")
+                            Accessible.description: qsTr("Starts a peerpolisd download for each non-private, non-restricted audio file in this item.")
                             enabled: !archiveDialog.busy && archiveDialog.files.length > 0
                             onClicked: archiveDialog.startDownload()
+                            HoverToolTip { text: qsTr("Download every downloadable audio file in this item") }
                         }
                     }
 
@@ -401,6 +415,7 @@ OverlayPanel {
                                 elide: Text.ElideRight
                             }
                             Button {
+                                objectName: "archivePlayButton"
                                 text: qsTr("Play")
                                 visible: archiveDialog.hasCtrl && !modelData.private && !modelData.restricted
                                 onClicked: archiveDialog.playFile(modelData)
@@ -434,6 +449,7 @@ OverlayPanel {
                                 elide: Text.ElideRight
                             }
                             Button {
+                                objectName: "archiveCancelButton"
                                 text: qsTr("Cancel")
                                 visible: modelData.state !== "completed" && modelData.state !== "failed" && modelData.state !== "canceled"
                                 onClicked: archiveDialog.cancelJob(modelData.job_id)

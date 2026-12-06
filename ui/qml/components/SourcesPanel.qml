@@ -368,9 +368,7 @@ ScrollView {
                         }
 
                         Button {
-                            objectName: sourcesPanel.sourceRequestsCancelable
-                                ? "sourceRequestCancel_" + index
-                                : "sourceRequestStopWaiting_" + index
+                            objectName: sourcesPanel.sourceRequestsCancelable ? "sourceRequestCancel_" + index : "sourceRequestStopWaiting_" + index
                             visible: !modelData.dismissed && modelData.state !== "VERIFIED" &&
                                      modelData.state !== "SEEDING" && modelData.state !== "EXPIRED" && modelData.state !== "FAILED" &&
                                      modelData.state !== "CANCELLED" && modelData.state !== "REJECTED"
@@ -378,6 +376,9 @@ ScrollView {
                             Accessible.name: sourcesPanel.sourceRequestsCancelable
                                 ? qsTr("Cancel this source request")
                                 : qsTr("Stop tracking this source request")
+                            Accessible.description: sourcesPanel.sourceRequestsCancelable
+                                ? qsTr("Asks the source peer to stop; a retained verified copy may stay available until it expires")
+                                : qsTr("Stops tracking on this device only; the source peer may still spend provider quota on this request")
                             onClicked: sourcesPanel.sourceRequestsCancelable
                                 ? sourcesPanel.cancelSourceRequest(modelData.request_id)
                                 : sourcesPanel.dismissSourceRequest(modelData.request_id)
@@ -664,6 +665,7 @@ ScrollView {
 
                 Button {
                     id: searchExternalBtn
+                    objectName: "sourcesSearchExternalButton"
                     Layout.fillWidth: true
                     enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
                     text: qsTr("Search External Addons")
@@ -1025,6 +1027,7 @@ ScrollView {
 
             Button {
                 id: manageAddonsBtn
+                objectName: "sourcesManageAddonsButton"
                 Layout.topMargin: Theme.spaceXs
                 text: qsTr("Manage External Addons")
                 onClicked: sourcesPanel.openAddons()

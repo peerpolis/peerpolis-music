@@ -7,6 +7,8 @@ import PeerPolis.Music
 // playable URL and "partial" only has candidates that will open on Play.
 Rectangle {
     id: pill
+    objectName: "warmupStatePill"
+    property bool hintStateBearing: true
 
     property var warmup: ({})
     readonly property string warmupState: warmup && warmup.state ? String(warmup.state) : "idle"
@@ -31,7 +33,22 @@ Rectangle {
         }
     }
 
-    objectName: "warmupStatePill"
+    readonly property string stateName: label
+    readonly property string stateHint: {
+        switch (warmupState) {
+        case "warming":
+            return qsTr("Checking which album tracks already have a playable source; nothing is downloaded or saved")
+        case "ready":
+            return qsTr("Every album track has a playable source; resolve-only, so no files are saved for offline use")
+        case "partial":
+            return qsTr("Some album tracks have no playable source yet; Play resolves each one on demand")
+        case "failed":
+            return qsTr("The album source check could not run; it repeats when the daemon reports album readiness again")
+        default:
+            return ""
+        }
+    }
+
     visible: visibleState && label.length > 0
     implicitHeight: 22
     implicitWidth: labelText.implicitWidth + 18
@@ -51,10 +68,11 @@ Rectangle {
     }
 
     HoverToolTip {
-        text: qsTr("Album sources are checked, not downloaded")
+        text: pill.stateHint
+        tooltipEnabled: pill.visible
     }
 
     Accessible.role: Accessible.StaticText
-    Accessible.name: pill.label
-    Accessible.description: qsTr("Resolve-only: no files are saved for offline use.")
+    Accessible.name: pill.stateName
+    Accessible.description: pill.stateHint
 }

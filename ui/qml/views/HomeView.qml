@@ -289,6 +289,9 @@ ScrollView {
                     required title
 
                     objectName: "homeChannelReleaseCard"
+                    Accessible.name: item && item.tracks && item.tracks.length > 0
+                        ? qsTr("Channel release %1, play recent tracks").arg(title)
+                        : qsTr("Channel release %1, open channels").arg(title)
                     tabFocusable: false
                     keyboardFocused: channelsCarousel.activeFocus && channelsCarousel.currentIndex === index
                     selected: channelsCarousel.currentIndex === index
@@ -374,6 +377,9 @@ ScrollView {
                     required property url coverUrl
 
                     objectName: "homeRecentTrackCard"
+                    Accessible.name: artistName.length > 0
+                        ? qsTr("Track %1 by %2, play track").arg(title).arg(artistName)
+                        : qsTr("Track %1, play track").arg(title)
                     tabFocusable: false
                     keyboardFocused: recentCarousel.activeFocus && recentCarousel.currentIndex === index
                     selected: recentCarousel.currentIndex === index
@@ -471,6 +477,9 @@ ScrollView {
                         required property string releaseDate
 
                         objectName: "homeShelfCard"
+                        Accessible.name: entityType === "artist"
+                            ? qsTr("Artist %1, open artist").arg(title)
+                            : qsTr("Album %1, open album").arg(title)
                         tabFocusable: false
                         keyboardFocused: shelfCarousel.activeFocus && shelfCarousel.currentIndex === index
                         selected: shelfCarousel.currentIndex === index

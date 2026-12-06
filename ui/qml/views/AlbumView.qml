@@ -842,6 +842,7 @@ ScrollView {
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             text: qsTr("▶ Play")
                             Accessible.name: qsTr("Play the album")
+                            HoverToolTip { text: qsTr("Play the album from the first track") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, false)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -863,6 +864,7 @@ ScrollView {
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             text: qsTr("⇄ Shuffle")
                             Accessible.name: qsTr("Shuffle the album")
+                            HoverToolTip { text: qsTr("Play the album in shuffled order") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, true)
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -1066,6 +1068,12 @@ ScrollView {
             color: Theme.tintColor(Theme.statusWarning, 0.16)
             border.color: Theme.statusWarning
             border.width: 1
+            Accessible.role: Accessible.Grouping
+            Accessible.name: qsTr("Missing from library")
+            Accessible.description: albumView.albumMissingPinCount > 0
+                ? qsTr("%1 pinned items for this album have no file on disk; locate them in the library before downloading again.")
+                    .arg(albumView.albumMissingPinCount)
+                : qsTr("Pinned items for this album have no file on disk; locate them in the library before downloading again.")
 
             ColumnLayout {
                 id: albumMissingCol
@@ -1253,6 +1261,9 @@ ScrollView {
 
                     delegate: TrackRow {
                         objectName: "albumTrackRow"
+                        Accessible.name: artistName.length > 0
+                            ? qsTr("Album track %1 by %2, play track").arg(title).arg(artistName)
+                            : qsTr("Album track %1, play track").arg(title)
                         required property int index
                         required property var item
                         required trackNumber

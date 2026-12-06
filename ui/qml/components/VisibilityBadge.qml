@@ -6,6 +6,7 @@ import PeerPolis.Music
 Rectangle {
     id: badge
     objectName: "visibilityBadge"
+    property bool hintStateBearing: true
 
     property string visibilityMode: ""
     property int seeders: -1
@@ -27,7 +28,7 @@ Rectangle {
         }
         return label
     }
-    readonly property string stateAccessibleName: {
+    readonly property string stateName: {
         switch (normalizedLabel) {
         case "ISOLATED":
             return qsTr("Isolated private group swarm")
@@ -37,6 +38,18 @@ Rectangle {
             return qsTr("Open public swarm with reciprocal seeding")
         default:
             return displayText
+        }
+    }
+    readonly property string stateHint: {
+        switch (normalizedLabel) {
+        case "ISOLATED":
+            return qsTr("Private group swarm with zero public DHT or tracker announcements; it changes with the swarm visibility")
+        case "HYBRID_RECIPROCAL":
+            return qsTr("Private group control plane with a reciprocal public BitTorrent swarm; it changes with the swarm visibility")
+        case "PUBLIC_OPEN":
+            return qsTr("Open PeerPolis public swarm with reciprocal seeding; it changes with the swarm visibility")
+        default:
+            return ""
         }
     }
 
@@ -70,22 +83,12 @@ Rectangle {
     }
 
     HoverToolTip {
-        text: {
-            switch (badge.normalizedLabel) {
-            case "ISOLATED":
-                return qsTr("Private isolated group swarm (zero public DHT/tracker announcements)")
-            case "HYBRID_RECIPROCAL":
-                return qsTr("Private group control plane with reciprocal public BitTorrent swarm")
-            case "PUBLIC_OPEN":
-                return qsTr("Open PeerPolis public swarm with reciprocal seeding")
-            default:
-                return ""
-            }
-        }
+        text: badge.stateHint
         delay: 400
-        tooltipEnabled: badge.normalizedLabel.length > 0
+        tooltipEnabled: badge.visible
     }
 
     Accessible.role: Accessible.StaticText
-    Accessible.name: badge.stateAccessibleName
+    Accessible.name: badge.stateName
+    Accessible.description: badge.stateHint
 }

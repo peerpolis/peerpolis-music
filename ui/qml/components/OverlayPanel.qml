@@ -113,6 +113,7 @@ Popup {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
+                HoverToolTip { text: qsTr("Close this dialog") }
             }
         }
 

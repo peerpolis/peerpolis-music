@@ -321,6 +321,9 @@ Popup {
                             id: sheetLikeBtn
                             objectName: "sheetLikeButton"
                             Accessible.name: sheet.currentTrackLiked ? qsTr("Unlike track") : qsTr("Like track")
+                            Accessible.description: sheet.currentTrackLiked
+                                ? qsTr("Removes the track from your liked tracks.")
+                                : qsTr("Saves the track to your liked tracks.")
                             visible: sheet.hasTrack
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
@@ -337,6 +340,7 @@ Popup {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            HoverToolTip { text: qsTr("Toggle this track in your likes") }
                         }
                     }
 
@@ -351,6 +355,25 @@ Popup {
                         Button {
                             id: sheetSourcePill
                             objectName: "sheetSourceChip"
+                            property bool hintStateBearing: true
+                            readonly property string tierName: {
+                                if (!sheet.hasCtrl) return ""
+                                if (audioController.streamTier === 1) return qsTr("Local")
+                                if (audioController.streamTier === 2) return qsTr("Group")
+                                if (audioController.streamTier === 3) return qsTr("Public")
+                                if (audioController.streamTier === 4) return qsTr("Addon")
+                                return qsTr("Unknown")
+                            }
+                            readonly property string codecName: {
+                                if (!sheet.hasCtrl) return ""
+                                return audioController.streamCodec.length > 0 ? audioController.streamCodec : qsTr("unknown codec")
+                            }
+                            readonly property string stateName: sheet.hasCtrl && tierName.length > 0
+                                ? qsTr("%1 stream, %2").arg(tierName).arg(codecName)
+                                : qsTr("No active stream")
+                            readonly property string stateHint: sheet.hasCtrl && tierName.length > 0
+                                ? qsTr("%1 stream via %2; opens Sources to inspect or switch it.").arg(tierName).arg(codecName)
+                                : qsTr("No active stream; play a track to show its codec and swarm tier.")
                             implicitHeight: 28
                             text: {
                                 if (!sheet.hasCtrl) return ""
@@ -363,7 +386,9 @@ Popup {
                                 return parts.join(" • ")
                             }
                             visible: text.length > 0
-                            Accessible.name: qsTr("Inspect the active stream source")
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: sheetSourcePill.stateName
+                            Accessible.description: sheetSourcePill.stateHint
                             onClicked: swipeView.currentIndex = 3
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -380,6 +405,7 @@ Popup {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            HoverToolTip { text: sheetSourcePill.stateHint }
                         }
 
                         VisibilityBadge {
@@ -463,6 +489,9 @@ Popup {
                             id: sheetShuffleBtn
                             objectName: "sheetShuffleButton"
                             Accessible.name: qsTr("Shuffle queue")
+                            Accessible.description: (sheet.hasCtrl && audioController.shuffle)
+                                ? qsTr("Plays the queue in its original order.")
+                                : qsTr("Randomizes the order of the play queue.")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
                             text: "⇄"
@@ -479,6 +508,7 @@ Popup {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            HoverToolTip { text: qsTr("Shuffle the play queue") }
                         }
 
                         Item { Layout.fillWidth: true }
@@ -487,6 +517,7 @@ Popup {
                             id: sheetPrevBtn
                             objectName: "sheetPrevButton"
                             Accessible.name: qsTr("Previous track")
+                            Accessible.description: qsTr("Moves back one track in the play queue.")
                             enabled: sheet.hasCtrl && audioController.canGoPrevious
                             implicitWidth: 48
                             implicitHeight: 48
@@ -504,12 +535,16 @@ Popup {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            HoverToolTip { text: qsTr("Go to the previous track") }
                         }
 
                         Button {
                             id: sheetPlayBtn
                             objectName: "sheetPlayButton"
                             Accessible.name: (sheet.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
+                            Accessible.description: (sheet.hasCtrl && audioController.playing)
+                                ? qsTr("Pauses playback of the current track.")
+                                : qsTr("Starts playback of the current track.")
                             enabled: sheet.hasTrack
                             implicitWidth: 60
                             implicitHeight: 60
@@ -540,12 +575,14 @@ Popup {
                                     font.bold: true
                                 }
                             }
+                            HoverToolTip { text: qsTr("Start or pause playback") }
                         }
 
                         ToolButton {
                             id: sheetNextBtn
                             objectName: "sheetNextButton"
                             Accessible.name: qsTr("Next track")
+                            Accessible.description: qsTr("Moves forward one track in the play queue.")
                             enabled: sheet.hasCtrl && audioController.canGoNext
                             implicitWidth: 48
                             implicitHeight: 48
@@ -563,6 +600,7 @@ Popup {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            HoverToolTip { text: qsTr("Go to the next track") }
                         }
 
                         Item { Layout.fillWidth: true }
@@ -577,6 +615,7 @@ Popup {
                                 return qsTr("Off")
                             }
                             Accessible.name: qsTr("Repeat mode: %1").arg(sheetRepeatBtn.repeatModeName)
+                            Accessible.description: qsTr("Cycles repeat off, all tracks, and the current track.")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
                             text: (sheet.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
@@ -593,6 +632,7 @@ Popup {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            HoverToolTip { text: qsTr("Change the repeat mode") }
                         }
                     }
 
@@ -608,6 +648,7 @@ Popup {
                             id: sheetMuteBtn
                             objectName: "sheetMuteButton"
                             Accessible.name: (sheet.hasCtrl && audioController.muted) ? qsTr("Unmute") : qsTr("Mute")
+                            Accessible.description: qsTr("Silences playback without changing the volume level.")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
                             text: (sheet.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"
@@ -623,6 +664,7 @@ Popup {
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
+                            HoverToolTip { text: qsTr("Mute or unmute playback") }
                         }
 
                         Slider {

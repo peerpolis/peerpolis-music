@@ -4448,6 +4448,7 @@ ScrollView {
                         Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Clear All Cache")
                         onClicked: settingsView.clearCache("all")
+                        HoverToolTip { text: qsTr("Delete every cached file; downloads and offline pins are kept") }
                         background: Rectangle {
                             radius: Theme.radiusPill
                             color: clearAllBtn.hovered ? Theme.statusError : Theme.bgSurface
@@ -4471,6 +4472,7 @@ ScrollView {
                         Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Clear Artwork Only")
                         onClicked: settingsView.clearCache("artwork")
+                        HoverToolTip { text: qsTr("Delete cached artwork only; audio files and pins are kept") }
                         background: Rectangle {
                             radius: Theme.radiusPill
                             color: clearArtBtn.hovered ? Theme.bgHover : Theme.bgSurface
@@ -4779,7 +4781,15 @@ ScrollView {
                         : qsTr("Apply the storage path change")
                     enabled: settingsView.storageMutationAllowed && !settingsView.storageBusy
                     text: settingsView.storagePendingAction === "reset" ? qsTr("Reset to default") : qsTr("Apply")
+                    Accessible.description: settingsView.storagePendingAction === "reset"
+                        ? qsTr("Resets both storage paths to the daemon defaults; files are not deleted")
+                        : qsTr("Applies the new storage paths; the daemon moves files after restart")
                     onClicked: settingsView.confirmStorageApply()
+                    HoverToolTip {
+                        text: settingsView.storagePendingAction === "reset"
+                            ? qsTr("Reset both storage paths to the daemon defaults after confirmation")
+                            : qsTr("Apply the new storage paths; the daemon moves files after restart")
+                    }
                     background: Rectangle { radius: Theme.radiusPill; color: storageApplyConfirmApplyBtn.enabled ? Theme.accent : Theme.bgElevated; border.color: storageApplyConfirmApplyBtn.enabled ? Theme.accent : Theme.borderSubtle }
                     contentItem: Label { text: storageApplyConfirmApplyBtn.text; color: storageApplyConfirmApplyBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
                 }
@@ -4847,6 +4857,7 @@ ScrollView {
                     enabled: settingsView.libraryLegacyRootRetirable && !settingsView.libraryBusy
                     text: qsTr("Remove folder")
                     onClicked: settingsView.confirmRemoveLegacyRoot()
+                    HoverToolTip { text: qsTr("Remove the empty legacy folder; no file is deleted") }
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: libraryRemoveLegacyRootConfirmBtn.enabled ? Theme.statusError : Theme.bgElevated

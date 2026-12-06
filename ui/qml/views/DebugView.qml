@@ -315,6 +315,7 @@ Item {
                         objectName: "debugClearButton"
                         text: qsTr("Clear")
                         Accessible.name: qsTr("Clear debug buffers")
+                        Accessible.description: qsTr("Discards buffered logs, traces, and RPC history; exported files are not affected")
                         onClicked: debugView.clearBuffers()
                         background: Rectangle { radius: Theme.radiusPill; color: parent.hovered ? Theme.tintColor(Theme.statusError, 0.20) : Theme.bgSurface; border.color: Theme.statusError }
                         contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
@@ -347,6 +348,7 @@ Item {
 
                 delegate: Button {
                     id: tabBtn
+                    objectName: "debugTab_" + modelData.key
                     required property var modelData
                     readonly property bool selected: debugView.activeTab === modelData.key
 
@@ -395,6 +397,7 @@ Item {
 
                     delegate: Button {
                         id: lvlPill
+                        objectName: "debugLevelFilter_" + modelData
                         required property string modelData
                         readonly property bool active: debugView.levelFilter === modelData
 
@@ -431,6 +434,7 @@ Item {
 
                     delegate: Button {
                         id: compPill
+                        objectName: "debugComponentFilter_" + modelData
                         required property string modelData
                         readonly property bool active: debugView.componentFilter === modelData
 
@@ -495,6 +499,7 @@ Item {
 
                 Switch {
                     id: autoScrollSwitch
+                    objectName: "debugAutoScrollSwitch"
                     text: qsTr("Auto-scroll")
                     checked: debugView.autoScroll
                     Accessible.name: qsTr("Auto-scroll logs")
@@ -656,10 +661,12 @@ Item {
 
                             // Full un-truncated final error (selectable)
                             TextArea {
+                                objectName: "debugTraceFinalError"
                                 visible: !!(traceCard.modelData.final_error && traceCard.modelData.final_error.length > 0)
                                 Layout.fillWidth: true
                                 readOnly: true
                                 selectByMouse: true
+                                Accessible.name: qsTr("Final trace error detail")
                                 wrapMode: TextEdit.WrapAnywhere
                                 text: traceCard.modelData.final_error || ""
                                 color: Theme.statusError

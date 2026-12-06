@@ -197,6 +197,7 @@ Rectangle {
                 font.pixelSize: Theme.fontXs
                 font.bold: true
                 elide: Text.ElideRight
+                Accessible.name: root.stateText
             }
 
             // Compact completion summary: one line, no bar, no timer (§4.2/D8).
@@ -209,6 +210,7 @@ Rectangle {
                 font.pixelSize: Theme.fontXs
                 font.bold: true
                 elide: Text.ElideRight
+                Accessible.name: root.stateText
             }
 
             Label {
@@ -217,6 +219,7 @@ Rectangle {
                 text: root.percent >= 0 ? (root.percent + "%") : ""
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontXs
+                Accessible.name: qsTr("%1 percent complete").arg(root.percent)
             }
 
             Button {
@@ -337,6 +340,7 @@ Rectangle {
             color: Theme.statusWarning
             font.pixelSize: Theme.fontXs
             wrapMode: Text.Wrap
+            Accessible.name: qsTr("Download error: %1").arg(root.effectiveErrorText)
         }
 
         Label {
@@ -347,6 +351,7 @@ Rectangle {
             color: Theme.textSecondary
             font.pixelSize: Theme.fontXs
             wrapMode: Text.Wrap
+            Accessible.name: root.detailText
         }
     }
 }

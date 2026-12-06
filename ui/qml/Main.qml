@@ -2274,8 +2274,11 @@ ApplicationWindow {
 
                     delegate: Button {
                         id: mobileNavBtn
+                        objectName: "mobileNav_" + modelData.id
                         required property var modelData
                         readonly property bool isActive: root.activeSection === modelData.id
+                        Accessible.name: modelData.label
+                        HoverToolTip { text: qsTr("Open %1").arg(modelData.label) }
 
                         Layout.fillWidth: true
                         Layout.minimumHeight: Theme.touchTargetMin

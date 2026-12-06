@@ -99,6 +99,8 @@ OverlayPanel {
                     id: enabledSwitch
                     objectName: "debridSourceConfigEnabled"
                     text: qsTr("Enable the source-peer role after restart")
+                    Accessible.name: qsTr("Enable source-peer role after restart")
+                    Accessible.description: qsTr("Enables the source role in the written config; peerpolisd applies it only after a restart.")
                     checked: false
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing }
                 }
@@ -113,6 +115,7 @@ OverlayPanel {
                         Layout.fillWidth: true
                         model: [qsTr("open"), qsTr("allowlist")]
                         Accessible.name: qsTr("Source request policy")
+                        Accessible.description: qsTr("Chooses whether any peer or only allowlisted UserIDs may request fills; applied after restart.")
                     }
                 }
 
@@ -122,6 +125,8 @@ OverlayPanel {
                     objectName: "debridSourceConfigAllowlist"
                     Layout.fillWidth: true
                     placeholderText: qsTr("userid1, userid2")
+                    Accessible.name: qsTr("Allowlist UserIDs")
+                    Accessible.description: qsTr("Comma-separated UserIDs allowed to request fills when the policy is allowlist.")
                     background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                 }
 
@@ -132,43 +137,131 @@ OverlayPanel {
                     rowSpacing: Theme.spaceXs
 
                     Label { text: qsTr("Max file bytes"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: maxFileField; objectName: "debridSourceConfigMaxFile"; Layout.fillWidth: true }
+                    TextField {
+                        id: maxFileField
+                        objectName: "debridSourceConfigMaxFile"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Max file bytes")
+                        Accessible.description: qsTr("Largest file peerpolisd will fetch from a source peer, in bytes.")
+                    }
 
                     Label { text: qsTr("Concurrent fills"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: concurrencyField; objectName: "debridSourceConfigConcurrency"; Layout.fillWidth: true; validator: IntValidator { bottom: 1; top: 64 } }
+                    TextField {
+                        id: concurrencyField
+                        objectName: "debridSourceConfigConcurrency"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Concurrent fills")
+                        Accessible.description: qsTr("Number of source fills peerpolisd may run at once, from 1 to 64.")
+                        validator: IntValidator { bottom: 1; top: 64 }
+                    }
 
                     Label { text: qsTr("Queue size"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: queueField; objectName: "debridSourceConfigQueue"; Layout.fillWidth: true; validator: IntValidator { bottom: 1; top: 4096 } }
+                    TextField {
+                        id: queueField
+                        objectName: "debridSourceConfigQueue"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Queue size")
+                        Accessible.description: qsTr("Maximum pending fill requests peerpolisd keeps, from 1 to 4096.")
+                        validator: IntValidator { bottom: 1; top: 4096 }
+                    }
 
                     Label { text: qsTr("Requests / minute"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: rpmField; objectName: "debridSourceConfigRPM"; Layout.fillWidth: true; validator: IntValidator { bottom: 1; top: 600 } }
+                    TextField {
+                        id: rpmField
+                        objectName: "debridSourceConfigRPM"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Requests per minute")
+                        Accessible.description: qsTr("Source request limit per minute, from 1 to 600.")
+                        validator: IntValidator { bottom: 1; top: 600 }
+                    }
 
                     Label { text: qsTr("Requests / day"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: perDayField; objectName: "debridSourceConfigPerDay"; Layout.fillWidth: true; validator: IntValidator { bottom: 1; top: 100000 } }
+                    TextField {
+                        id: perDayField
+                        objectName: "debridSourceConfigPerDay"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Requests per day")
+                        Accessible.description: qsTr("Source request limit per day, from 1 to 100000.")
+                        validator: IntValidator { bottom: 1; top: 100000 }
+                    }
 
                     Label { text: qsTr("Daily budget bytes"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: budgetField; objectName: "debridSourceConfigBudget"; Layout.fillWidth: true }
+                    TextField {
+                        id: budgetField
+                        objectName: "debridSourceConfigBudget"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Daily budget bytes")
+                        Accessible.description: qsTr("Daily transfer budget for source fills, in bytes.")
+                    }
 
                     Label { text: qsTr("Daily max fills"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: dailyFillsField; objectName: "debridSourceConfigDailyFills"; Layout.fillWidth: true; validator: IntValidator { bottom: 1; top: 100000 } }
+                    TextField {
+                        id: dailyFillsField
+                        objectName: "debridSourceConfigDailyFills"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Daily max fills")
+                        Accessible.description: qsTr("Maximum source fills started per day, from 1 to 100000.")
+                        validator: IntValidator { bottom: 1; top: 100000 }
+                    }
 
                     Label { text: qsTr("Retention seconds"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: retentionField; objectName: "debridSourceConfigRetention"; Layout.fillWidth: true; validator: IntValidator { bottom: 60; top: 2592000 } }
+                    TextField {
+                        id: retentionField
+                        objectName: "debridSourceConfigRetention"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Retention seconds")
+                        Accessible.description: qsTr("How long fetched content stays retained, from 60 to 2592000 seconds.")
+                        validator: IntValidator { bottom: 60; top: 2592000 }
+                    }
 
                     Label { text: qsTr("Max cache bytes"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: cacheField; objectName: "debridSourceConfigCache"; Layout.fillWidth: true }
+                    TextField {
+                        id: cacheField
+                        objectName: "debridSourceConfigCache"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Max cache bytes")
+                        Accessible.description: qsTr("Upper bound on source cache storage, in bytes.")
+                    }
 
                     Label { text: qsTr("Fill timeout seconds"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: timeoutField; objectName: "debridSourceConfigTimeout"; Layout.fillWidth: true; validator: IntValidator { bottom: 60; top: 21600 } }
+                    TextField {
+                        id: timeoutField
+                        objectName: "debridSourceConfigTimeout"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Fill timeout seconds")
+                        Accessible.description: qsTr("Per-fill time limit, from 60 to 21600 seconds.")
+                        validator: IntValidator { bottom: 60; top: 21600 }
+                    }
 
                     Label { text: qsTr("Verification grace seconds"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: graceField; objectName: "debridSourceConfigGrace"; Layout.fillWidth: true; validator: IntValidator { bottom: 1; top: 21600 } }
+                    TextField {
+                        id: graceField
+                        objectName: "debridSourceConfigGrace"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Verification grace seconds")
+                        Accessible.description: qsTr("Grace period for verifying a finished fill, from 1 to 21600 seconds.")
+                        validator: IntValidator { bottom: 1; top: 21600 }
+                    }
 
                     Label { text: qsTr("History retention seconds"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: historyRetentionField; objectName: "debridSourceConfigHistoryRetention"; Layout.fillWidth: true; validator: IntValidator { bottom: 60; top: 7776000 } }
+                    TextField {
+                        id: historyRetentionField
+                        objectName: "debridSourceConfigHistoryRetention"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("History retention seconds")
+                        Accessible.description: qsTr("How long source history is kept, from 60 to 7776000 seconds.")
+                        validator: IntValidator { bottom: 60; top: 7776000 }
+                    }
 
                     Label { text: qsTr("History max entries"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
-                    TextField { id: historyEntriesField; objectName: "debridSourceConfigHistoryEntries"; Layout.fillWidth: true; validator: IntValidator { bottom: 1; top: 100000 } }
+                    TextField {
+                        id: historyEntriesField
+                        objectName: "debridSourceConfigHistoryEntries"
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("History max entries")
+                        Accessible.description: qsTr("Maximum source history entries kept, from 1 to 100000.")
+                        validator: IntValidator { bottom: 1; top: 100000 }
+                    }
                 }
             }
         }
@@ -190,9 +283,11 @@ OverlayPanel {
             Button {
                 objectName: "debridSourceConfigDialogSave"
                 text: qsTr("Save (restart required)")
+                Accessible.description: qsTr("Writes the [source] table to peerpolisd's config; the new values apply only after the daemon restarts.")
                 onClicked: root.submit()
                 background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                 contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontSm; leftPadding: 12; rightPadding: 12 }
+                HoverToolTip { text: qsTr("Save source policy and limits to the daemon config") }
             }
         }
     }

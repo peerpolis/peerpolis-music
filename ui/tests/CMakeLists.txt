@@ -530,6 +530,34 @@ set_target_properties(test_m24_ui PROPERTIES
 
 add_test(NAME m24_ui COMMAND test_m24_ui)
 
+# UI Milestone 24.1: derived hint coverage and state-hint contract.
+qt_add_executable(test_m24_1_ui
+    test_m24_1_ui.cpp
+    hint_inventory.h
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m24_1_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_compile_definitions(test_m24_1_ui PRIVATE
+    M24_SOURCE_DIR="${CMAKE_SOURCE_DIR}/ui/qml"
+)
+
+target_link_libraries(test_m24_1_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m24_1_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m24_1_ui COMMAND test_m24_1_ui)
+
 # UI Milestone 25: rich network diagnostics (Phase 1, Core M16 port mapping).
 qt_add_executable(test_m25_ui
     test_m25_ui.cpp
