@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.28.0" date="2026-12-06">
+      <description>
+        <p>
+          Library follow-ups: the album "Missing from library" banner now
+          reflects the daemon-observed state of deliberate pins and clears after
+          a reattaching library scan, "Download again" re-downloads only the
+          missing pinned items, and the empty legacy downloads folder can be
+          retired from Settings through an explicit confirmed action that never
+          deletes files. The legacy folder is no longer recreated at startup.
+        </p>
+      </description>
+    </release>
     <release version="0.27.0" date="2026-12-06">
       <description>
         <p>

@@ -12,6 +12,57 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.28.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 27.1 — Library Follow-ups: Missing-State Wiring & Legacy Cleanup
+([SPEC.md §8 UI M27.1](SPEC.md#ui-milestone-271-library-follow-ups-missing-wiring--legacy-cleanup)).
+
+### Fixed
+
+- `AlbumView`'s "Missing from library" banner is now fed by the real daemon
+  observation. `offline.list` gains a Go-computed `missing_pinned` projection
+  (`count`, `keys`, `scopes`) over deliberate pins whose canonical
+  `library_state` was observed `missing`, and `Main.qml` passes
+  `libraryMissing`, `missingPinnedCount` and `missingPinnedKeys` to the view.
+  A `library.scan` re-observes pinned library items before the shell refetches,
+  so the banner clears when a scan reattaches the files; `downloads.verify` no
+  longer records a false `missing` state while the daemon is unavailable, and
+  auto-cache/prefetch or never-observed pins never raise the banner.
+- "Download again" now really re-downloads only the missing pinned items:
+  missing rows are no longer treated as baseline/skipped by `offline.pin` or by
+  `downloads.retry {mode:"missing"}`, and a missing pin is shown as pending in
+  the download session instead of already pinned. "Locate in library" and
+  "Download again" copy is shared between `AlbumView` and `DownloadsView`.
+
+### Changed
+
+- After a legacy migration has no pending import and its folder contains no
+  files, the empty legacy `offline/` folder can be retired from Settings through
+  an explicit, confirmed `library.removeLegacyRoot` action. The command removes
+  only a provably empty tree (no files, symlinks, hidden or special entries;
+  empty subdirectories only), refuses non-empty folders, symlinked roots,
+  pending migrations and paths that overlap the peerpolisd library or storage,
+  and is idempotent when the folder is already gone. Removal is never automatic.
+- The legacy `offline/` folder is no longer pre-created at startup; it is
+  created lazily only when a legacy fallback copy actually needs it, and
+  Settings reports it as "not created" instead of an error when absent.
+
+### Verification
+
+- New Go tests cover the `missing_pinned` projection (cache/unobserved
+  exclusion), scan-driven health refresh, daemon-unavailable verify behavior,
+  re-pin of missing pins, retry selection, and the legacy-root inspector/remover
+  (non-empty, hidden, symlink, idempotent, pending/overlap/daemon guards,
+  `EnsureDirs` / `offline.getDir`).
+- New offscreen `m27_1_ui` suite covers banner population from `offline.list`,
+  clearing after a reattaching scan, binding survival across route resets,
+  explicit-only actions, and the Settings retirement states
+  (empty/non-empty/absent/confirm).
+- Full client Go suite, embedded build, offscreen UI suite (zero QML
+  warnings), `make version-check`, `make release-check`, `make verify`.
+
 ## [0.27.0] - 2026-12-06
 
 ### Milestone
