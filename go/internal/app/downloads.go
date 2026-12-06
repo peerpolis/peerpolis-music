@@ -544,22 +544,41 @@ func (r *Router) handleDownloadsVerify(ctx context.Context, reqJSON []byte) []by
 		}
 	}
 	missing := make([]map[string]any, 0)
+	unverified := 0
+	daemonChecked := false
+	healthUpdated := false
 	for i := range tracks {
 		tr := &tracks[i]
 		// Milestone 27: canonical daemon items are verified through the daemon,
 		// not by checking the legacy offline directory.
 		if p, ok := pinByTrack[tr.TrackKey]; ok && p.ContentID != "" {
+			// UI M27.1: never write "missing" when the daemon could not answer
+			// (disconnected, unsupported, or an RPC error). An unverified result
+			// keeps the last observation instead of fabricating data loss.
+			if r.daemonClient == nil || !r.daemonClient.IsConnected() || !r.daemonClient.SupportsLibrary() {
+				tr.VerificationState = "unverified"
+				tr.ErrorCode = "daemon_unavailable"
+				unverified++
+				continue
+			}
+			daemonChecked = true
+			resp, rerr := r.daemonClient.ResolveLibraryPath(ctx, &pbv1.LibraryKey{ContentId: p.ContentID})
+			if rerr != nil {
+				tr.VerificationState = "unverified"
+				tr.ErrorCode = "verify_failed"
+				unverified++
+				continue
+			}
 			state := "missing"
-			if r.daemonClient != nil && r.daemonClient.IsConnected() && r.daemonClient.SupportsLibrary() {
-				if resp, rerr := r.daemonClient.ResolveLibraryPath(ctx, &pbv1.LibraryKey{ContentId: p.ContentID}); rerr == nil && resp.GetFound() {
-					state = "present"
-					if item := resp.GetItem(); item != nil && item.GetSizeBytes() > 0 {
-						tr.FileSize = int64(item.GetSizeBytes())
-					}
-					tr.LocalPath = resp.GetAbsPath()
+			if resp != nil && resp.GetFound() {
+				state = "present"
+				if item := resp.GetItem(); item != nil && item.GetSizeBytes() > 0 {
+					tr.FileSize = int64(item.GetSizeBytes())
 				}
+				tr.LocalPath = resp.GetAbsPath()
 			}
 			_ = r.offlineStore.SetPinLibraryHealth(ctx, p.PinID, state)
+			healthUpdated = true
 			if state == "present" {
 				tr.VerificationState = "verified"
 			} else {
@@ -607,12 +626,22 @@ func (r *Router) handleDownloadsVerify(ctx context.Context, reqJSON []byte) []by
 	state := "verified"
 	if len(missing) > 0 {
 		state = "missing"
+	} else if unverified > 0 {
+		state = "unverified"
 	}
 	_ = r.downloadsStore.SetVerification(ctx, sess.SessionID, state, len(missing), nowUnix(), tracks)
 	_ = r.Emit("downloads.updated", map[string]any{"download_id": sess.SessionID, "action": "verify", "state": state})
+	if healthUpdated {
+		// UI M27.1: pin health changed; let the shell refetch offline.list so the
+		// album missing banner follows the same observation.
+		_ = r.Emit("offline.updated", map[string]any{
+			"action": "verify", "scope_key": sess.ScopeKey, "state": state, "missing_count": len(missing),
+		})
+	}
 	return EncodeOK(map[string]any{
 		"download_id": sess.SessionID, "verification_state": state,
 		"missing_count": len(missing), "missing": missing, "checked_at": nowUnix(),
+		"daemon_checked": daemonChecked,
 	})
 }
 
@@ -632,20 +661,32 @@ func (r *Router) handleDownloadRetry(ctx context.Context, reqJSON []byte) []byte
 		return EncodeErrorCode("busy", errors.New("A download is already running."))
 	}
 	tracks, _ := r.downloadsStore.ListItems(ctx, sess.SessionID, 0, 10000)
+	pinByTrack := map[string]library.OfflinePin{}
+	if pins, perr := r.offlineStore.ListPins(ctx, sess.ScopeType, sess.ScopeID, ""); perr == nil {
+		for _, p := range pins {
+			pinByTrack[p.TrackKey] = p
+		}
+	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	selected := make([]library.DownloadSessionTrack, 0)
 	pinned := 0
 	for _, tr := range tracks {
-		if tr.State == "pinned" {
+		pinMissing := false
+		if p, ok := pinByTrack[tr.TrackKey]; ok && pinMissingFromLibrary(p) {
+			pinMissing = true
+		}
+		if tr.State == "pinned" && !pinMissing {
 			pinned++
 			continue
 		}
 		take := false
 		switch mode {
 		case "all":
-			take = tr.State != "pinned"
+			take = tr.State != "pinned" || pinMissing
 		case "missing":
-			take = tr.State == "failed" || tr.State == "unmatched" || tr.VerificationState == "missing"
+			// UI M27.1: a pinned item whose canonical file is gone must be
+			// selectable even before the session was re-verified.
+			take = tr.State == "failed" || tr.State == "unmatched" || tr.VerificationState == "missing" || pinMissing
 		default:
 			take = tr.State == "failed"
 		}

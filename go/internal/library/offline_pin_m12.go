@@ -418,7 +418,10 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 			continue
 		}
 		pins[i] = pin
-		if pin.Status == OfflineStatusPinned && strings.TrimSpace(pin.LocalPath) != "" {
+		// UI M27.1: a pinned row whose canonical library file was observed
+		// missing is not "already downloaded"; re-materialize it.
+		if pin.Status == OfflineStatusPinned && strings.TrimSpace(pin.LocalPath) != "" &&
+			!strings.EqualFold(strings.TrimSpace(pin.LibraryState), "missing") {
 			state.tracks[i].Phase = "skipped_pinned"
 			state.tracks[i].Status = OfflineStatusPinned
 			state.tracks[i].Percent = 100

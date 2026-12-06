@@ -63,10 +63,12 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 		}
 	}
 
-	// Existing pinned tracks are baseline, not new download items.
+	// Existing pinned tracks are baseline, not new download items. A pin whose
+	// canonical file was observed missing is not baseline: it must be re-pinned
+	// (UI M27.1 "Download again").
 	for _, spec := range specs {
 		key := canonicalSpecKey(spec)
-		if pin, found, err := r.offlineStore.GetPin(ctx, scopeType, scopeID, key); err == nil && found && pin.Status == library.OfflineStatusPinned && strings.TrimSpace(pin.LocalPath) != "" {
+		if pin, found, err := r.offlineStore.GetPin(ctx, scopeType, scopeID, key); err == nil && found && pin.Status == library.OfflineStatusPinned && strings.TrimSpace(pin.LocalPath) != "" && !pinMissingFromLibrary(pin) {
 			plan.Baseline++
 			continue
 		}
@@ -218,7 +220,7 @@ func (r *Router) createDownloadSession(ctx context.Context, req OfflinePinReques
 		st := "pending"
 		path := ""
 		size := int64(0)
-		if found && pin.Status == library.OfflineStatusPinned {
+		if found && pin.Status == library.OfflineStatusPinned && !pinMissingFromLibrary(pin) {
 			st = "pinned"
 			path = pin.LocalPath
 			size = pin.SizeBytes

@@ -134,8 +134,9 @@ func (r *Router) handleLibraryConfig(ctx context.Context) []byte {
 		"connected": connected, "supported": supported,
 		"library_dir": "", "active_library_dir": "", "free_bytes": 0,
 		"restart_required": false, "marker_state": "",
-		"stats":     emptyLibraryStats(),
-		"migration": migrationPayload(migration),
+		"stats":       emptyLibraryStats(),
+		"migration":   migrationPayload(migration),
+		"legacy_root": legacyRootStatusPayload(r.legacyRootStatus()),
 	}
 	if !supported {
 		out["message"] = r.libraryUnsupportedMessage()
@@ -227,11 +228,19 @@ func (r *Router) handleLibraryScan(ctx context.Context, reqJSON []byte) []byte {
 	if err != nil {
 		return EncodeErrorCode("daemon_error", fmt.Errorf("Could not scan the library: %v", err))
 	}
+	// UI M27.1: a scan can reattach moved files. Re-observe the daemon state of
+	// canonical pins before emitting the refresh event so the missing banner
+	// clears as soon as the shell refetches offline.list.
+	healthChecked, healthMissing := 0, 0
+	if !req.DryRun {
+		healthChecked, healthMissing = r.refreshOfflinePinLibraryHealth(ctx)
+	}
 	_ = r.Emit("library.updated", map[string]any{"action": "scan", "missing": resp.GetMissing()})
 	return EncodeOK(map[string]any{
 		"scanned": resp.GetScanned(), "reattached": resp.GetReattached(),
 		"missing": resp.GetMissing(), "orphans": resp.GetOrphans(),
 		"warnings": resp.GetWarnings(), "dry_run": req.DryRun,
+		"pin_health_checked": healthChecked, "pin_health_missing": healthMissing,
 	})
 }
 

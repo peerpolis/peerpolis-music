@@ -516,6 +516,9 @@ func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePi
 		"pinned_scopes":       pinnedScopes,
 		"pinned_scope_tracks": pinnedScopeTracks,
 		"stats":               stats,
+		// UI M27.1: daemon-observed missing state of deliberate pins, consumed by
+		// Main.qml/AlbumView so the "missing from library" banner reflects reality.
+		"missing_pinned": projectMissingPinned(pins),
 	})
 }
 
