@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
@@ -43,6 +46,11 @@ func (a *ArchiveResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 	}
 	search, err := a.bridge.SearchArchive(ctx, &pbv1.SearchArchiveRequest{Query: query, Limit: 8})
 	if err != nil {
+		if status.Code(err) == codes.FailedPrecondition {
+			// Archive provider is disabled by core config; this is an opt-in
+			// state, not a provider failure.
+			return nil, nil
+		}
 		return nil, fmt.Errorf("archive search: %w", err)
 	}
 	type scored struct {
@@ -55,7 +63,10 @@ func (a *ArchiveResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 			continue
 		}
 		itemResp, ierr := a.bridge.GetArchiveItem(ctx, itemSummary.GetIdentifier())
-		if ierr != nil || itemResp.GetItem().GetRestricted() || itemResp.GetItem().GetDark() {
+		if ierr != nil {
+			continue
+		}
+		if itemResp.GetItem().GetRestricted() || itemResp.GetItem().GetDark() {
 			continue
 		}
 		for _, f := range itemResp.GetFiles() {

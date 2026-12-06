@@ -11,7 +11,11 @@ ScrollView {
     readonly property var archiveCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool archiveSupported: !!(archiveCaps.probed && archiveCaps.archive && archiveCaps.archive.supported)
     property string archiveStatusMessage: ""
+    property bool archiveEnabled: false
+    property var archiveConfig: ({})
     property string reqArchiveStatusId: ""
+    property string reqArchiveConfigId: ""
+    property string reqArchiveSetId: ""
 
     property var httpAddons: []
     property var torznabIndexers: []
@@ -130,6 +134,20 @@ ScrollView {
     function loadAll() {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqListId = coreBridge.callAsyncParams("addons.list", {})
+        refreshArchive()
+    }
+
+    function refreshArchive() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (reqArchiveStatusId.length === 0) reqArchiveStatusId = coreBridge.callAsyncParams("archive.status", {})
+        if (reqArchiveConfigId.length === 0) reqArchiveConfigId = coreBridge.callAsyncParams("archive.config.get", {})
+    }
+
+    function setArchiveEnabled(enabled) {
+        if (!hasBridge || !archiveConfig) return
+        var cfg = archiveConfig
+        cfg.enabled = !!enabled
+        reqArchiveSetId = coreBridge.callAsyncParams("archive.config.set", { config: cfg })
     }
 
     function applySnapshot(snap) {
@@ -614,6 +632,36 @@ ScrollView {
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === addonsView.reqArchiveStatusId) {
+                addonsView.reqArchiveStatusId = ""
+                if (ok && data) {
+                    addonsView.archiveEnabled = !!(data.config && data.config.enabled)
+                    if (data.config) addonsView.archiveConfig = data.config
+                    addonsView.archiveStatusMessage = data.supported ? "" : (data.message || qsTr("Internet Archive is unavailable on this peerpolisd."))
+                } else {
+                    addonsView.archiveStatusMessage = error
+                }
+                return
+            }
+            if (requestId === addonsView.reqArchiveConfigId) {
+                addonsView.reqArchiveConfigId = ""
+                if (ok && data && data.config) {
+                    addonsView.archiveConfig = data.config
+                    addonsView.archiveEnabled = !!data.config.enabled
+                }
+                return
+            }
+            if (requestId === addonsView.reqArchiveSetId) {
+                addonsView.reqArchiveSetId = ""
+                if (ok && data && data.config) {
+                    addonsView.archiveConfig = data.config
+                    addonsView.archiveEnabled = !!data.config.enabled
+                    addonsView.archiveStatusMessage = data.config.enabled ? qsTr("Internet Archive enabled.") : qsTr("Internet Archive disabled.")
+                } else {
+                    addonsView.archiveStatusMessage = error
+                }
+                return
+            }
             if (requestId === addonsView.reqListId && method === "addons.list") {
                 if (ok) addonsView.applySnapshot(data)
                 return
@@ -910,9 +958,15 @@ ScrollView {
                     wrapMode: Text.Wrap
                 }
                 RowLayout {
+                    Switch {
+                        text: qsTr("Enabled")
+                        checked: addonsView.archiveEnabled
+                        enabled: addonsView.archiveSupported
+                        onClicked: addonsView.setArchiveEnabled(checked)
+                    }
                     Button {
                         text: qsTr("Open Internet Archive")
-                        enabled: addonsView.archiveSupported
+                        enabled: addonsView.archiveSupported && addonsView.archiveEnabled
                         onClicked: archiveDialog.openDialog()
                     }
                     Label {

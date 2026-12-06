@@ -39,6 +39,29 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - Go `TestM22b*` contract/golden tests, zero-CGo, race, vet, `make proto-check`,
   `make version-check`, `make release-check`, and `make verify` pass.
 
+## [0.24.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 28.3 — Archive Opt-In Enablement & Disabled-State UX
+([SPEC.md §8 UI M28.3](SPEC.md#ui-milestone-283-archive-opt-in-enablement--disabled-state-ux)).
+
+### Fixed
+
+- The core archive provider defaults to disabled; the client now exposes an
+  Internet Archive enable switch in Addons that writes the full `[archive]`
+  config through `archive.config.set` and preserves all other core-owned fields.
+- Archive Search and the item dialog read the live config/status, explain that
+  the provider is disabled and do not issue search/download RPCs until enabled.
+- `ArchiveResolver` treats core `FailedPrecondition` (provider disabled) as an
+  empty result instead of a provider error, eliminating the misleading
+  "Provider request failed" notice before opt-in.
+
+### Verification
+
+- Disabled-provider resolver regression test; full Go suite; offscreen QML build
+  and all 28 UI tests; `make verify` passes.
+
 ## [0.23.0] - 2026-12-05
 
 ### Milestone

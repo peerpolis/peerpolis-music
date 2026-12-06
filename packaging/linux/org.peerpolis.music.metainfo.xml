@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.24.0" date="2026-12-06">
+      <description>
+        <p>
+          Adds the archive.org opt-in enable switch and disabled-state UX:
+          Addons writes the full core [archive] config, Search and the item
+          dialog explain when the provider is disabled, and Sources no longer
+          reports a misleading provider failure before opt-in.
+        </p>
+      </description>
+    </release>
     <release version="0.23.1" date="2026-12-06">
       <description>
         <p>

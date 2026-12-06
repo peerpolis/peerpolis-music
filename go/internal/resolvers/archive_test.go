@@ -8,6 +8,8 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type fakeArchiveBridge struct {
@@ -102,5 +104,19 @@ func TestNewStreamResolverRegistersArchiveBeforeProbe(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("archive resolver was not registered before capability probe: %+v", providers)
+	}
+}
+
+type disabledArchiveBridge struct{ fakeArchiveBridge }
+
+func (d *disabledArchiveBridge) SearchArchive(context.Context, *pbv1.SearchArchiveRequest) (*pbv1.SearchArchiveResponse, error) {
+	return nil, status.Error(codes.FailedPrecondition, "archive provider is disabled")
+}
+
+func TestArchiveResolverDisabledIsSilent(t *testing.T) {
+	archive := NewArchiveResolver(&disabledArchiveBridge{})
+	cands, err := archive.Resolve(context.Background(), metadata.TrackMeta{Title: "Track", ArtistName: "Artist"}, ResolveOptions{})
+	if err != nil || len(cands) != 0 {
+		t.Fatalf("disabled archive resolve = %+v err=%v, want empty/nil", cands, err)
 	}
 }

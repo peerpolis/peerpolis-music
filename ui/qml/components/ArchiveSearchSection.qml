@@ -13,9 +13,14 @@ ColumnLayout {
     property string message: ""
     property var results: []
     property string reqId: ""
+    property string reqStatusId: ""
+    property bool available: false
+    property bool archiveEnabled: false
     signal openItemRequested(string identifier)
 
     visible: expanded || query.length > 0
+    onQueryChanged: if (query.length > 0 && reqStatusId === "") refreshStatus()
+    Component.onCompleted: refreshStatus()
     Layout.fillWidth: true
     Layout.leftMargin: Theme.spaceLg
     Layout.rightMargin: Theme.spaceLg
@@ -83,9 +88,22 @@ ColumnLayout {
         }
     }
 
+    function refreshStatus() {
+        if (typeof coreBridge === "undefined" || !coreBridge) return
+        reqStatusId = coreBridge.callAsyncParams("archive.status", {})
+    }
+
     function search() {
         var q = query.trim()
         if (q.length === 0 || loading) return
+        if (!available) {
+            message = qsTr("Internet Archive is unavailable on this peerpolisd.")
+            return
+        }
+        if (!archiveEnabled) {
+            message = qsTr("Enable Internet Archive in Addons to search archive.org.")
+            return
+        }
         loading = true
         message = qsTr("Searching archive.org…")
         reqId = coreBridge.callAsyncParams("archive.search", { query: q, limit: 15 })
@@ -94,6 +112,23 @@ ColumnLayout {
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === archiveSearchSection.reqStatusId) {
+                archiveSearchSection.reqStatusId = ""
+                if (ok && data) {
+                    archiveSearchSection.available = !!data.supported
+                    archiveSearchSection.archiveEnabled = !!(data.config && data.config.enabled)
+                    if (!archiveSearchSection.available) {
+                        archiveSearchSection.message = data.message || qsTr("Internet Archive is unavailable.")
+                    } else if (!archiveSearchSection.archiveEnabled) {
+                        archiveSearchSection.message = qsTr("Enable Internet Archive in Addons to search archive.org.")
+                    } else {
+                        archiveSearchSection.message = ""
+                    }
+                } else {
+                    archiveSearchSection.message = error
+                }
+                return
+            }
             if (requestId !== archiveSearchSection.reqId) return
             archiveSearchSection.reqId = ""
             archiveSearchSection.loading = false

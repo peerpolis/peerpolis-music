@@ -726,3 +726,8 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Goal:** Ensure the M28.1 `ArchiveResolver` is actually available in normal startup. `NewStreamResolver` runs before the asynchronous daemon capability probe completes, so registration must not depend on `SupportsArchive()` at construction time.
 * **Deliverable:** `NewStreamResolver` registers the archive resolver whenever the daemon client implements the archive bridge; the resolver re-checks `SupportsArchive()` on every search/open so older daemons fail closed with canonical unsupported copy. Regression test proves registration happens before the capability probe.
 * **Verification:** resolver unit test, full client Go/UI suites and `make verify` pass.
+
+### UI Milestone 28.3: Archive Opt-In Enablement & Disabled-State UX
+* **Goal:** Make the archive.org feature discoverable before it is enabled and stop treating the core's opt-in `[archive] enabled=false` default as a provider failure in Sources / Album Sources.
+* **Deliverable:** Addons gains an Internet Archive enable switch bound to the full core `[archive]` config through `archive.config.set` (preserving every other core-owned field). The archive Search section and item dialog read `GetArchiveConfig`/`archive.status`, show "enable in Addons" or capability/upgrade copy, and do not issue archive search/download RPCs while disabled. `ArchiveResolver` treats `FailedPrecondition` (provider disabled) as an empty result rather than a provider error, so no "Provider request failed" notice appears until the user opts in.
+* **Verification:** Resolver test for the disabled/silent path; all client Go tests; offscreen QML build and 28 UI tests; `make verify` passes.
