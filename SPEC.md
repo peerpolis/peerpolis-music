@@ -591,6 +591,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   provider and instant-cache status together with explicit disabled/unconfigured
   states (`debrid_enabled`, `debrid_providers_available`).
 
+### UI Milestone 22d: Popup Geometry Audit
+* **Goal:** Audit the remaining popups that size or position themselves from their parent item for the same defect fixed in Choose Source (no overlay/centered sizing, zero-height or off-screen content).
+* **Packages:** `ui/qml/components/ArchiveDialog.qml`, `DebridSourceConfigDialog.qml`, `SourcePeerDialog.qml`, `ui/tests/test_m22d_ui.cpp`.
+* **Deliverable:** every audited popup uses the shared overlay/centered shell with minimum sizes, measured content, and geometry assertions; no parent-relative anchoring can produce an invisible or zero-size popup.
+* **Verification:** offscreen tests assert geometry and visible content for each popup with zero QML errors; `make verify` passes.
+
 ### UI Milestone 23: Search, Follow & Music Taste Naming
 * **Goal:** Fix short/symbol artist searches, make the Follow action behave correctly in every state, and rename the listening-stats view to avoid confusion with Diagnostics.
 * **Packages:** `go/internal/metadata/` (query building), `go/internal/resolvers/` (`torznab.go`, `http_addon.go`, `debrid.go`), `ui/qml/views/SearchView.qml`, `ArtistView.qml`, `MusicTasteView.qml`, `ui/qml/components/Sidebar.qml`, `ui/qml/Main.qml`, tests.
@@ -609,6 +615,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * **Accessibility:** accessible names/roles for icon-only controls and touch-safe behavior (no hover traps).
 * **Verification:** Offscreen QML inventory test asserting each interactive `objectName` has a tooltip/hint; zero QML errors.
 
+### UI Milestone 24.1: Hint Coverage Completion
+* **Goal:** Finish M24's claim: every actionable or state-bearing element has a hint and an accessible name, enforced by the inventory test rather than spot checks.
+* **Packages:** `ui/qml/**`, `ui/qml/components/HintRegistry.qml`, `ui/tests/test_m24_ui.cpp`.
+* **Deliverable:** registry entries for all dialogs (archive, Debrid source, source peer, downloads, diagnostics), player/sidebar/library controls, and dynamic state elements (badges describe the current state); an unregistered actionable element fails the test; accessibility names/descriptions for glyph-only controls.
+* **Verification:** inventory test green across populated, empty, and offline states; zero QML errors; `make verify` passes.
+
 ### UI Milestone 25: Rich Network Diagnostics UI
 * **Goal:** Render connection, tracker, and port-mapping telemetry from the daemon in Diagnostics.
 * **Dependency:** Requires Core M16 (port mapping) and Core M17 (connection/tracker telemetry).
@@ -616,6 +628,13 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Deliverables:** inbound/outbound connection tables (direction, transport, relay, streams), tracker status section (sanitized), UPnP/NAT-PMP card (protocol, external IP, mapped ports, lease, internet reachable), and offline/empty/error states.
 * **Verification:** Offscreen QML tests for populated/empty/offline states; no secret leakage; zero QML errors.
 * **Capability fallback:** `network_diagnostics` is probed at connect time; when the daemon does not echo pagination limits the client falls back to the daemon version, and an older daemon renders the upgrade message instead of empty tables.
+
+### UI Milestone 25.1: Port Reachability Self-Test UI
+* **Goal:** Surface Core M16.1 with an explicit action and truthful states, replacing the bare `UPNP state: error` dead end.
+* **Dependency:** Core M16.1.
+* **Packages:** `ui/qml/views/DiagnosticsView.qml`, `go/internal/app/` (diagnostics mapping), `go/internal/daemon/`, hints, tests.
+* **Deliverable:** a "Test reachability" action with states `idle|running|open|closed|cgnat|timeout|no_peer|cooldown|unsupported`, last-test timestamp, and actionable remediation copy (enable UPnP, restart the router, CG-NAT explanation); no automatic loops.
+* **Verification:** Go mock-RPC tests; offscreen QML state tests; `make verify` passes.
 
 ### UI Milestone 26: Debrid Source Peer — Owner Contribution & Hash Requests
 * **Goal:** Integrate Core M18's owner-account Debrid source peer into the client. The owner's client can opt in to materialise requested hashes with the owner's own provider account and hand the minted link to the local peerpolisd; users can ask a manually configured source peer for one known Tier-4 file by hash. The account key and the minted link never leave the client process except as the loopback `OpenDebridPublicStream` request the handoff already uses; the data plane is the ordinary public BitTorrent swarm.
@@ -691,6 +710,18 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Refusals: no per-group automatic requests, no group secrets ever leave the daemon, and daemons without M18.4 hide the fields.
 * **Verification:** Hermetic Go tests keep covering the discovery set/status contract with group arrays; offscreen QML tests cover parsing and sending both group lists plus the existing trust/grant flows; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.
 
+### UI Milestone 26.6: Group Discovery Selector
+* **Goal:** Replace the comma-separated group-ID fields of source-peer discovery with a selector of joined groups plus per-group discover/announce toggles.
+* **Packages:** `ui/qml/views/SettingsView.qml`, `ui/qml/components/DebridSourceConfigDialog.qml`, `go/internal/app/debrid_source*`, `ui/tests/test_m26_ui.cpp`.
+* **Deliverable:** a searchable group picker populated from the joined groups, toggles per group, select-all/clear, persistence, validation, and migration from the legacy comma string, so the user never copies group IDs from the Groups screen.
+* **Verification:** Go tests for parsing, migration and persistence; offscreen QML tests; `make verify` passes.
+
+### UI Milestone 26.7: Metainfo by Info-Hash for Fills
+* **Goal:** Serve fills when a candidate carries no `download_url` and the user supplies no `.torrent`: look the hash up in configured indexers (Torznab) or a local metadata folder and forward hash-verified metainfo.
+* **Packages:** `go/internal/resolvers/{torrent_download.go,torznab.go,debrid_source_fill.go}`, `go/internal/app/debrid_source.go`, tests.
+* **Deliverable:** a bounded hash→metainfo lookup with verification against the info hash, caching, and a clear `METAINFO_UNAVAILABLE` decline when nothing is found; no remote peer search.
+* **Verification:** hermetic indexer fixtures, hash-mismatch rejection, cache behaviour; `make verify` passes.
+
 ### UI Milestone 27: Unified Library Storage & Offline Migration
 * **Goal:** The client stops owning a second copy of downloaded audio. It pins content in the daemon's unified library, shows canonical artist/album paths, distinguishes deliberate downloads from cache/prefetch, migrates the legacy flat `offline/` directory, and never creates a duplicate file for content the daemon already holds.
 * **Dependency:** Core M19 RPCs synced via the pre-commit mirror gate. Co-located daemon only; a remote-daemon mirror keeps the same relative layout and is an explicit follow-up, not part of this milestone.
@@ -702,6 +733,18 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * **Daemon library settings:** display the library root, free space, and item / duplicate-prevented counters from `GetLibraryConfig` and `GetLibraryStats`; directory changes go through the daemon RPC with a restart notice.
   * **Moved/missing items:** surface the daemon `missing` state with "Locate inside library" (triggers `ScanLibraryRoot`) and "Download again"; never silently re-download when a recoverable copy exists.
 * **Verification:** Hermetic Go tests with a mock gRPC daemon for pin resolution, no-local-copy behaviour, legacy import ordering and idempotency, missing-state actions, and pin-kind filtering (`CGO_ENABLED=0`, `-race`); offscreen QML tests for badges, canonical paths, migration banner, and zero QML errors; `make verify` passes.
+
+### UI Milestone 27.1: Library Follow-ups (Missing Wiring & Legacy Cleanup)
+* **Goal:** Close two M27 loose ends: AlbumView's missing banner must reflect real daemon state, and the legacy `offline_dir` must be finalized after migration.
+* **Packages:** `ui/qml/Main.qml`, `ui/qml/views/AlbumView.qml`, `go/internal/app/offline*.go`, `go/internal/library`, tests.
+* **Deliverable:** `libraryMissing`/`missingPinnedKeys` fed from `offline.list` so missing albums expose locate/re-download actions; the legacy empty directory is removed after `migration.complete` only behind an explicit confirmation, never silently.
+* **Verification:** Go tests; offscreen QML tests; `make verify` passes.
+
+### UI Milestone 27.2: Remote-Daemon Library Mirror
+* **Goal:** Make the unified library usable when `peerpolisd` runs on another machine, without reintroducing the flat duplicate directory.
+* **Packages:** `go/internal/library/mirror*.go`, `go/internal/daemon/`, `go/internal/app/`, `ui/qml/views/{LibraryView,DownloadsView,SettingsView}.qml`, new migration, tests.
+* **Deliverable:** a mirror root setting with the same relative `Artist/Album/Track` layout, content-id reconciliation, bounded eviction, one copy per machine, and offline playback from the mirror; the co-located path is unchanged.
+* **Verification:** hermetic tests for reconciliation, eviction and dedupe; offscreen QML states; `make verify` passes.
 
 ### UI Milestone 28: Internet Archive Audio Experience (Core-First)
 * **Goal:** Add an opt-in **audio** Internet Archive experience to the client while keeping every archive.org provider, HTTP/torrent/ZIP transport, library ingestion and seeding decision in **Core M20/M20.1** (peerpolisd ≥ 0.24.0). The client renders core state and owns only audio-specific presentation/mapping; it contains no archive network client, limiter, cache, ZIP extractor, download engine, archive schema or archive seeding code.
@@ -741,3 +784,15 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Goal:** Fix why some archive.org albums never appear in Sources/Album Sources: the bridge's closed capability list hid `archive` (so the Addons card looked unsupported while the core config was enabled), and the resolver searched raw `artist + track title`, which misses items whose archive metadata differs.
 * **Deliverable:** add `library` and `archive` to the C++ `daemonCapabilities` feature set; resolve archive items with fielded album-first queries (`title:"<album>" AND mediatype:audio`, plus artist+album and track-title fallbacks), deduplicate items across queries, and keep candidates mapped by track tags/filename/duration. The existing core `SearchArchive`/`GetArchiveItem` APIs are unchanged.
 * **Verification:** resolver query-generation tests; client Go build/tests; offscreen QML/C++ build and UI tests; manual core provider checks for the reported items (`Hisscivilization`, `Plastic Soda`, `Kid A`) confirming item retrieval and torrent/HTTP plan; `make verify` passes.
+
+### UI Milestone 29: Daily-Driver Correctness Batch
+* **Goal:** Fix three small but visible correctness defects: a fully buffered or locally available track must show the local-available icon; external search addons must be consulted automatically on play; the white focus border must appear for keyboard/gamepad focus only.
+* **Packages:** `ui/qml/views/AlbumView.qml`, `ui/qml/components/TrackRow.qml`, `go/internal/app/` (audio/discovery mapping), `ui/cpp/audio_controller.*`, `ui/qml/Main.qml`, tests.
+* **Deliverable:** availability derived from local/library/buffer state (100% buffered ⇒ available); auto external resolution on play when the fallback mode is `auto`; focus ring suppressed for pointer input while preserved for keyboard, gamepad and TV navigation.
+* **Verification:** Go tests for availability and auto-resolution; offscreen QML tests for the icon and the focus ring; `make verify` passes.
+
+### UI Milestone 30: Search History
+* **Goal:** Remember recent searches with quick access and explicit clearing, without syncing them off-device.
+* **Packages:** `go/internal/library` (migration), `go/internal/app/` (search command), `ui/qml/views/SearchView.qml`, tests.
+* **Deliverable:** a bounded, deduplicated recent-search list shown on an empty query, per-item removal, clear-all, and local-only storage; no server or peer traffic.
+* **Verification:** store tests (bounds, dedupe, ordering, clear); offscreen QML tests; `make verify` passes.
