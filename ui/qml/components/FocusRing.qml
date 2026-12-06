@@ -10,9 +10,13 @@ Item {
     property bool focused: false
     property bool selected: false
     property real radius: Theme.radiusSm
+    // UI Milestone 29 (D4): focus is only visible for keyboard-like input
+    // (keyboard, TV remote, key-mapped gamepad). Pointer and touch keep the
+    // selection outline but never show the dual focus ring.
+    readonly property bool focusVisible: ring.focused && InputModality.keyboardActive
 
     anchors.fill: parent
-    visible: focused || selected
+    visible: ring.focusVisible || ring.selected
     enabled: false
     z: 99
     Accessible.ignored: true
@@ -20,7 +24,7 @@ Item {
     // Persistent dim outline when the row is selected but its list lost focus.
     Rectangle {
         anchors.fill: parent
-        visible: !ring.focused && ring.selected
+        visible: !ring.focusVisible && ring.selected
         radius: ring.radius
         color: "transparent"
         border.color: Theme.selectionOutline
@@ -30,7 +34,7 @@ Item {
     // Active dual focus ring: 2 px light outer ring + 1 px dark inner ring.
     Rectangle {
         anchors.fill: parent
-        visible: ring.focused
+        visible: ring.focusVisible
         radius: ring.radius
         color: "transparent"
         border.color: Theme.focusRingLight

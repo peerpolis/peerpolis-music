@@ -41,6 +41,12 @@ Item {
 
     function syncTarget() {
         clearRing()
+        // UI Milestone 29 (D4): a transient ring is a keyboard affordance only.
+        // Pointer/touch focus changes get no ring; keyboard (including TV remote
+        // and key-mapped gamepad) keeps the M16 dual-contrast ring.
+        if (!InputModality.keyboardActive) {
+            return
+        }
         var win = indicator.Window.window
         if (!win) return
         var item = win.activeFocusItem
@@ -70,6 +76,16 @@ Item {
     Connections {
         target: indicator.Window.window
         function onActiveFocusItemChanged() {
+            indicator.syncTarget()
+        }
+    }
+
+    // A modality flip can happen without a focus change (e.g. pressing a key
+    // while an already-focused control is active, or a mouse press on the focused
+    // control). Re-evaluate so the ring appears/disappears immediately.
+    Connections {
+        target: InputModality
+        function onModeChanged() {
             indicator.syncTarget()
         }
     }

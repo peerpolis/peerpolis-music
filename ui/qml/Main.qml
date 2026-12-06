@@ -65,11 +65,35 @@ ApplicationWindow {
         if (!item || !item.visible) return false
         if (item === root.contentItem || item === root.overlay) return false
         if (root.overlay && item.parent === root.overlay) return false
+        // UI Milestone 29 (D5): the window's root visual item (Qt's fallback
+        // focused item on window activation) and every shell container above
+        // contentFocusScope are not controls and must never be ringed.
+        if (item === root.windowRootItem) return false
+        if (root.isShellContainer(item)) return false
+        // Defensive: never ring anything that fills the whole window.
+        if (item.width >= root.width - 2 && item.height >= root.height - 2) return false
         if (isTextInputItem(item)) return false
         if (typeof item.ownsFocusRing === "boolean" && item.ownsFocusRing) return false
         if (typeof item.focusRegionId === "string" && item.focusRegionId.length > 0) return false
         return true
     }
+
+    // Walk the contentFocusScope ancestry: any ancestor of it is app shell, not
+    // a focusable control (the window root item is always one of them).
+    function isShellContainer(item) {
+        if (!item) return false
+        var p = contentFocusScope
+        while (p) {
+            if (p === item) return true
+            p = p.parent
+        }
+        return false
+    }
+
+    // The window's visual root (QQuickWindow::contentItem), which is distinct
+    // from ApplicationWindow.contentItem and can become the active focus item
+    // when the window is activated with no focused control.
+    readonly property Item windowRootItem: rootShell.Window.contentItem
 
     readonly property bool textInputFocused: isTextInputItem(root.activeFocusItem)
     readonly property bool inputMethodComposing: isComposingItem(root.activeFocusItem)
@@ -1631,6 +1655,7 @@ ApplicationWindow {
     }
 
     ColumnLayout {
+        id: rootShell
         anchors.fill: parent
         spacing: 0
 

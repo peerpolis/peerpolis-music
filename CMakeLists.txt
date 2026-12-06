@@ -171,6 +171,8 @@ qt_add_qml_module(peerpolis_music_ui
     SOURCES
         ui/cpp/json_list_model.h
         ui/cpp/json_list_model.cpp
+        ui/cpp/input_modality.h
+        ui/cpp/input_modality.cpp
     QML_FILES
         ui/qml/Main.qml
         ui/qml/theme/Theme.qml
