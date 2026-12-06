@@ -1379,6 +1379,9 @@ func (r *StreamResolver) TestExternalProviders(ctx context.Context, track metada
 	targetID := strings.TrimSpace(providerID)
 	selected := make([]ExternalResolver, 0, len(providers))
 	for _, p := range providers {
+		if !r.providerAvailable(p) {
+			continue
+		}
 		if targetID == "" || p.ID() == targetID {
 			selected = append(selected, p)
 		}
@@ -1469,6 +1472,19 @@ func (r *StreamResolver) activeExternalResolvers(ctx context.Context) ([]Externa
 	return combined, loadErr
 }
 
+func (r *StreamResolver) providerAvailable(p ExternalResolver) bool {
+	if p == nil {
+		return false
+	}
+	if p.Kind() == ProviderKindArchive {
+		r.mu.RLock()
+		bridge := r.archiveBridge
+		r.mu.RUnlock()
+		return bridge != nil && bridge.SupportsArchive()
+	}
+	return true
+}
+
 func (r *StreamResolver) queryExternalProviders(
 	ctx context.Context,
 	providers []ExternalResolver,
@@ -1489,6 +1505,9 @@ func (r *StreamResolver) queryExternalProviders(
 
 	var wg sync.WaitGroup
 	for i, prov := range providers {
+		if !r.providerAvailable(prov) {
+			continue
+		}
 		wg.Add(1)
 		go func(idx int, p ExternalResolver) {
 			defer wg.Done()

@@ -31,7 +31,8 @@ func (a *ArchiveResolver) Priority() int { return 40 }
 
 func (a *ArchiveResolver) Resolve(ctx context.Context, track metadata.TrackMeta, opts ResolveOptions) ([]StreamCandidate, error) {
 	if a == nil || a.bridge == nil || !a.bridge.SupportsArchive() {
-		return nil, errors.New("archive: provider unavailable")
+		// Older daemons are a normal capability gap, not a provider error.
+		return nil, nil
 	}
 	query := strings.TrimSpace(strings.Join(nonEmpty(track.ArtistName, track.AlbumTitle, track.Title), " "))
 	if query == "" {
