@@ -102,6 +102,10 @@ class AudioController : public QObject {
     Q_PROPERTY(bool externalAvailable READ externalAvailable NOTIFY sourcesChanged)
     Q_PROPERTY(bool externalQueried READ externalQueried NOTIFY sourcesChanged)
     Q_PROPERTY(bool externalFallbackNeeded READ externalFallbackNeeded NOTIFY sourcesChanged)
+    // UI Milestone 29: effective fallback mode and local playability from the last resolve,
+    // used only to gate the one-shot post-failure external phase.
+    Q_PROPERTY(QString externalMode READ externalMode NOTIFY sourcesChanged)
+    Q_PROPERTY(bool localPlayable READ localPlayable NOTIFY sourcesChanged)
     Q_PROPERTY(bool externalSupportsLiveOpen READ externalSupportsLiveOpen NOTIFY sourcesChanged)
     Q_PROPERTY(QVariantList providerErrors READ providerErrors NOTIFY sourcesChanged)
     Q_PROPERTY(QString sourcesWarning READ sourcesWarning NOTIFY sourcesChanged)
@@ -218,6 +222,8 @@ public:
     bool externalAvailable() const { return m_externalAvailable; }
     bool externalQueried() const { return m_externalQueried; }
     bool externalFallbackNeeded() const { return m_externalFallbackNeeded; }
+    QString externalMode() const { return m_externalMode; }
+    bool localPlayable() const { return m_localPlayable; }
     bool externalSupportsLiveOpen() const { return m_externalSupportsLiveOpen; }
     QVariantList providerErrors() const { return m_providerErrors; }
     QString sourcesWarning() const { return m_sourcesWarning; }
@@ -266,6 +272,11 @@ public:
     // live Go core. Production never sets this; it falls back to the CoreBridge call.
     void setLocalAvailabilityReporterForTesting(std::function<void(const QVariantMap&)> reporter) {
         m_localAvailabilityReporter = std::move(reporter);
+    }
+    // UI Milestone 29 test seam: observe the automatic post-failure external request
+    // without a live Go core. Production leaves this empty and calls CoreBridge.
+    void setExternalFallbackRequesterForTesting(std::function<void(const QVariantMap&)> requester) {
+        m_externalFallbackRequester = std::move(requester);
     }
 
     Q_INVOKABLE void play();
@@ -463,6 +474,10 @@ private:
     // UI Milestone 29: report a whole-track local buffer over the daemon loopback
     // exactly once per track activation so Go can project a truthful cached state.
     void reportLocalCacheCompletion(const QString& reason);
+    // UI Milestone 29 (D3): one bounded automatic external resolution after a local
+    // candidate failed to open/stream, and the helper that issues it.
+    void maybeAutoExternalFallback(const QString& failureReason);
+    void resolveExternalForPlayback();
     void setOpeningCandidate(bool opening);
     // UI Milestone 18: single owner of the currentTrackChanged/revision emission and of the
     // nowPlayingActive activity flag.
@@ -584,6 +599,11 @@ private:
     bool m_externalAvailable{false};
     bool m_externalQueried{false};
     bool m_externalFallbackNeeded{false};
+    QString m_externalMode;
+    bool m_localPlayable{false};
+    bool m_externalAutoFallbackTried{false};
+    QString m_pendingExternalFallbackReqId;
+    std::function<void(const QVariantMap&)> m_externalFallbackRequester;
     bool m_externalSupportsLiveOpen{false};
     QVariantList m_providerErrors;
     QString m_sourcesWarning;

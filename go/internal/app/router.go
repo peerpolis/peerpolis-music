@@ -2389,6 +2389,11 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 	return EncodeOK(st)
 }
 
+// interactiveExternalBudget bounds the total external-provider fan-out of a
+// user-initiated resolution (UI Milestone 29). Providers run in parallel, so the
+// whole phase is capped at this value.
+const interactiveExternalBudget = 6 * time.Second
+
 func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.StreamResolver, audioStore *library.AudioPrefsStore, reqJSON []byte) []byte {
 	if resolver == nil {
 		return EncodeError(errors.New("stream resolver is not initialized"))
@@ -2405,6 +2410,13 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	}
 
 	resolveOpts := req.resolvedOptions()
+	// UI Milestone 29 (D3): interactive stream.resolve calls are bounded so an
+	// automatic external phase (weak local candidates or a post-failure retry)
+	// can never stall the play interaction; background prefetch/album warmup call
+	// the resolver directly with their own longer budget.
+	if resolveOpts.ProviderTimeout <= 0 {
+		resolveOpts.ProviderTimeout = interactiveExternalBudget
+	}
 	resolveOpts.WarmFirst = resolveOpts.IncludeExternal == nil
 	res, err := resolver.Resolve(ctx, track, resolveOpts)
 	if err != nil {

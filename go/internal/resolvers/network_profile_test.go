@@ -121,6 +121,11 @@ func TestStreamResolverNetworkProfilesAndStrictOfflineMode(t *testing.T) {
 				},
 			},
 		},
+		// UI Milestone 29: playable local swarms keep the profile ranking path.
+		swarmHealth: map[string]*pbv1.SwarmStatus{
+			"grp-priv|ih-flac": {ConnectedSeeders: 3, ActivePeers: 4, Complete: true},
+			"grp-priv|ih-opus": {ConnectedSeeders: 3, ActivePeers: 4, Complete: true},
+		},
 	}
 
 	extProv := &countingExternalResolver{}
@@ -165,6 +170,9 @@ func TestStreamResolverNetworkProfilesAndStrictOfflineMode(t *testing.T) {
 	}
 
 	// 3. Offline Mode (even with daemon offline!) -> pinned track resolves strictly to Tier 1 file:// without hitting remote/external!
+	// UI Milestone 29: online auto mode may query external for weak group hits in
+	// steps 1-2, so the offline assertion is a delta (no new calls from here on).
+	callsBeforeOffline := extProv.calls.Load()
 	mockDaemon.connected = false
 	netCfgForced := netCfg
 	netCfgForced.OfflineModeForced = true
@@ -187,8 +195,8 @@ func TestStreamResolverNetworkProfilesAndStrictOfflineMode(t *testing.T) {
 	if offPinned.Best.Tier != 1 || offPinned.Best.SourceLabel != "Offline Pinned" || !strings.HasPrefix(offPinned.Best.StreamURL, "file://") {
 		t.Fatalf("expected Tier 1 Offline Pinned file:// candidate, got %+v", offPinned.Best)
 	}
-	if extProv.calls.Load() != 0 {
-		t.Fatalf("external addon MUST NOT be queried in offline mode, got %d calls", extProv.calls.Load())
+	if delta := extProv.calls.Load() - callsBeforeOffline; delta != 0 {
+		t.Fatalf("external addon MUST NOT be queried in offline mode, got %d new calls", delta)
 	}
 
 	// 4. Unpinned track in offline mode -> skips remote/external queries and returns clean warning.
@@ -203,8 +211,8 @@ func TestStreamResolverNetworkProfilesAndStrictOfflineMode(t *testing.T) {
 	if !offMiss.OfflineMode || offMiss.Best != nil || offMiss.Warning == "" {
 		t.Fatalf("expected clean offline miss with warning, got %+v", offMiss)
 	}
-	if extProv.calls.Load() != 0 {
-		t.Fatalf("external addon MUST NOT be queried for unpinned track in offline mode, got %d calls", extProv.calls.Load())
+	if delta := extProv.calls.Load() - callsBeforeOffline; delta != 0 {
+		t.Fatalf("external addon MUST NOT be queried for unpinned track in offline mode, got %d new calls", delta)
 	}
 }
 

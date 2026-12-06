@@ -64,7 +64,7 @@ QtObject {
             note: qsTr("Higher quality uses more bandwidth.")
         },
         "playback.external_fallback_mode": {
-            text: qsTr("Automatic resolves external sources silently; Ask opens Sources first.")
+            text: qsTr("Automatic queries external addons when the local copy cannot start now (including after a playback failure); Ask opens Sources first.")
         },
         "playback.audio_output_device_id": {
             text: qsTr("Audio device used for playback.")

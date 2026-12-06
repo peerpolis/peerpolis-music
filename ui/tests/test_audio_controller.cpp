@@ -113,8 +113,11 @@ private slots:
     void m21HistoryPayloadIdentityAndPrivacy();
 #ifdef PEERPOLIS_HAS_MPV
     void m21MpvCacheNodeParsing();
-    // UI Milestone 29: truthful local-availability reporting.
+    // UI Milestone 29: truthful local-availability reporting and auto external fallback.
     void m29ReportsWholeTrackBufferedOncePerActivation();
+    void m29SecondPhaseAutoExternalOnPlaybackFailure();
+    void m29SecondPhaseIsOneShotAndCanceledOnStop();
+    void m29AskModeNeverSecondPhases();
 #endif
 };
 
@@ -1809,6 +1812,113 @@ void TestAudioController::m29ReportsWholeTrackBufferedOncePerActivation() {
     QCOMPARE(reports.size(), 3);
     QCOMPARE(reports.at(2).toMap().value(QStringLiteral("reason")).toString(),
              QStringLiteral("transfer_complete"));
+}
+
+namespace {
+
+QVariantMap m29ResolveResult(const QVariantMap& best, const QString& mode, bool queried, bool playable) {
+    QVariantMap result;
+    result.insert(QStringLiteral("candidates"), best.isEmpty() ? QVariantList{} : QVariantList{best});
+    result.insert(QStringLiteral("best"), best);
+    result.insert(QStringLiteral("external_available"), true);
+    result.insert(QStringLiteral("external_queried"), queried);
+    result.insert(QStringLiteral("external_fallback_needed"), false);
+    result.insert(QStringLiteral("external_mode"), mode);
+    result.insert(QStringLiteral("local_playable"), playable);
+    return result;
+}
+
+} // namespace
+
+void TestAudioController::m29SecondPhaseAutoExternalOnPlaybackFailure() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    QVariantList requested;
+    ctrl.setExternalFallbackRequesterForTesting([&requested](const QVariantMap& track) {
+        requested.append(track);
+    });
+
+    const QVariantMap track = makeTrack(QStringLiteral("m29-phase"), QStringLiteral("Phase Track"),
+                                        QStringLiteral("Artist"), 120000);
+    ctrl.playTrack(track);
+    const QVariantMap local = makeCandidate(QStringLiteral("m29-local"),
+                                            QStringLiteral("http://127.0.0.1:17420/stream/g/1"));
+    ctrl.applyResolveResult(m29ResolveResult(local, QStringLiteral("auto"), false, true), true);
+    QCOMPARE(ctrl.externalMode(), QStringLiteral("auto"));
+    QCOMPARE(ctrl.localPlayable(), true);
+    QCOMPARE(requested.size(), 0);
+
+    // A backend failure on the local candidate triggers exactly one external phase.
+    mock->emitErrorForTest(QStringLiteral("network error"));
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(requested.at(0).toMap().value(QStringLiteral("recording_mbid")).toString(),
+             QStringLiteral("m29-phase"));
+
+    // A second failure in the same activation must not spam providers.
+    mock->emitErrorForTest(QStringLiteral("network error again"));
+    QCOMPARE(requested.size(), 1);
+
+    // Auto mode that already queried external has nothing left to fall back to.
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-phase2"), QStringLiteral("Phase Two"),
+                             QStringLiteral("Artist"), 120000));
+    const QVariantMap local2 = makeCandidate(QStringLiteral("m29-local2"),
+                                             QStringLiteral("http://127.0.0.1:17420/stream/g/2"));
+    ctrl.applyResolveResult(m29ResolveResult(local2, QStringLiteral("auto"), true, false), true);
+    mock->emitErrorForTest(QStringLiteral("network error"));
+    QCOMPARE(requested.size(), 1);
+}
+
+void TestAudioController::m29SecondPhaseIsOneShotAndCanceledOnStop() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    QVariantList requested;
+    ctrl.setExternalFallbackRequesterForTesting([&requested](const QVariantMap& track) {
+        requested.append(track);
+    });
+
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-a"), QStringLiteral("A"), QStringLiteral("Artist"), 120000));
+    ctrl.applyResolveResult(m29ResolveResult(
+        makeCandidate(QStringLiteral("m29-a1"), QStringLiteral("http://127.0.0.1:17420/stream/a/1")),
+        QStringLiteral("auto"), false, true), true);
+    mock->emitErrorForTest(QStringLiteral("boom"));
+    QCOMPARE(requested.size(), 1);
+
+    // Stopping sets the activation guard: a late backend error must not start a
+    // new external phase for a user who pressed stop.
+    ctrl.stop();
+    mock->emitErrorForTest(QStringLiteral("late error"));
+    QCOMPARE(requested.size(), 1);
+
+    // A new track activation re-arms exactly one attempt.
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-b"), QStringLiteral("B"), QStringLiteral("Artist"), 120000));
+    ctrl.applyResolveResult(m29ResolveResult(
+        makeCandidate(QStringLiteral("m29-b1"), QStringLiteral("http://127.0.0.1:17420/stream/b/1")),
+        QStringLiteral("auto"), false, true), true);
+    mock->emitErrorForTest(QStringLiteral("boom"));
+    QCOMPARE(requested.size(), 2);
+}
+
+void TestAudioController::m29AskModeNeverSecondPhases() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    QVariantList requested;
+    ctrl.setExternalFallbackRequesterForTesting([&requested](const QVariantMap& track) {
+        requested.append(track);
+    });
+    QSignalSpy fallbackSpy(&ctrl, &AudioController::externalFallbackRequested);
+
+    ctrl.playTrack(makeTrack(QStringLiteral("m29-ask"), QStringLiteral("Ask"), QStringLiteral("Artist"), 120000));
+    ctrl.applyResolveResult(m29ResolveResult(
+        makeCandidate(QStringLiteral("m29-ask1"), QStringLiteral("http://127.0.0.1:17420/stream/ask/1")),
+        QStringLiteral("ask"), false, true), true);
+    mock->emitErrorForTest(QStringLiteral("boom"));
+
+    QCOMPARE(requested.size(), 0);
+    QCOMPARE(fallbackSpy.count(), 1);
+    QVERIFY(ctrl.externalFallbackNeeded());
 }
 
 QTEST_MAIN(TestAudioController)

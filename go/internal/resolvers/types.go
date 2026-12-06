@@ -176,18 +176,24 @@ type ResolveOptions struct {
 
 // ResolveResult is the structured payload returned by stream.resolve.
 type ResolveResult struct {
-	Best                     *StreamCandidate  `json:"best,omitempty"`
-	Candidates               []StreamCandidate `json:"candidates"`
-	DaemonConnected          bool              `json:"daemon_connected"`
-	ExternalAvailable        bool              `json:"external_available"`
-	ExternalQueried          bool              `json:"external_queried"`
-	ExternalFallbackNeeded   bool              `json:"external_fallback_needed"`
-	ExternalSupportsLiveOpen bool              `json:"external_supports_live_open"`
-	OfflineMode              bool              `json:"offline_mode,omitempty"`
-	EffectiveQualityProfile  string            `json:"effective_quality_profile,omitempty"`
-	ProviderErrors           []ProviderError   `json:"provider_errors,omitempty"`
-	Warning                  string            `json:"warning,omitempty"`
-	Prefetch                 *PrefetchWarm     `json:"prefetch,omitempty"`
+	Best                   *StreamCandidate  `json:"best,omitempty"`
+	Candidates             []StreamCandidate `json:"candidates"`
+	DaemonConnected        bool              `json:"daemon_connected"`
+	ExternalAvailable      bool              `json:"external_available"`
+	ExternalQueried        bool              `json:"external_queried"`
+	ExternalFallbackNeeded bool              `json:"external_fallback_needed"`
+	// UI Milestone 29: the effective external-fallback mode and whether the local
+	// phase produced a candidate that can start now. The client uses these to gate
+	// its one-shot post-failure external phase without re-reading settings.
+	ExternalMode             string          `json:"external_mode,omitempty"`
+	LocalPlayable            bool            `json:"local_playable"`
+	ExternalAutoDecision     string          `json:"external_auto_decision,omitempty"`
+	ExternalSupportsLiveOpen bool            `json:"external_supports_live_open"`
+	OfflineMode              bool            `json:"offline_mode,omitempty"`
+	EffectiveQualityProfile  string          `json:"effective_quality_profile,omitempty"`
+	ProviderErrors           []ProviderError `json:"provider_errors,omitempty"`
+	Warning                  string          `json:"warning,omitempty"`
+	Prefetch                 *PrefetchWarm   `json:"prefetch,omitempty"`
 }
 
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.

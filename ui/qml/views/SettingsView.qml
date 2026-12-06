@@ -1946,7 +1946,7 @@ ScrollView {
                         Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
                         model: [
-                            { key: "auto", label: qsTr("Automatic (Query external addons if PeerPolis misses)") },
+                            { key: "auto", label: qsTr("Automatic (Query external addons when local sources cannot play)") },
                             { key: "ask", label: qsTr("Ask First (Open Sources drawer before querying external addons)") }
                         ]
                         textRole: "label"

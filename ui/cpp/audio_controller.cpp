@@ -249,6 +249,12 @@ void AudioController::bindBackendSignals() {
         if (!errStr.isEmpty()) {
             setErrorString(errStr);
         }
+        // UI Milestone 29: a local/group candidate that was "playable on paper" but
+        // failed at the backend gets one bounded automatic external attempt.
+        if (!m_currentStreamUrl.isEmpty() && !m_currentStreamUrl.isLocalFile() &&
+            m_currentStreamUrl.scheme().compare(QStringLiteral("file"), Qt::CaseInsensitive) != 0) {
+            maybeAutoExternalFallback(QStringLiteral("playback_error"));
+        }
     });
 }
 
@@ -464,7 +470,10 @@ void AudioController::stop() {
     resetScrobbleTracker();
     m_pendingResolveReqId.clear();
     m_pendingOpenCandidateReqId.clear();
+    m_pendingExternalFallbackReqId.clear();
     m_pendingLyricsReqId.clear();
+    // A stopped player must never apply a late external phase result.
+    m_externalAutoFallbackTried = true;
     setResolving(false);
     setOpeningCandidate(false);
     setBuffering(false);
@@ -1458,6 +1467,9 @@ void AudioController::applyResolveError(const QString& errorMessage) {
     setOpeningCandidate(false);
     setBuffering(false);
     setErrorString(errorMessage);
+    // UI Milestone 29 (D3): one bounded automatic external phase after a local
+    // resolve/open failure in auto mode; ask mode surfaces its existing prompt.
+    maybeAutoExternalFallback(errorMessage);
 }
 
 void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPlayBest) {
@@ -1466,6 +1478,8 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
     m_externalAvailable = resMap.value(QStringLiteral("external_available")).toBool();
     m_externalQueried = resMap.value(QStringLiteral("external_queried")).toBool();
     m_externalFallbackNeeded = resMap.value(QStringLiteral("external_fallback_needed")).toBool();
+    m_externalMode = resMap.value(QStringLiteral("external_mode")).toString().trimmed().toLower();
+    m_localPlayable = resMap.value(QStringLiteral("local_playable")).toBool();
     m_externalSupportsLiveOpen = resMap.value(QStringLiteral("external_supports_live_open")).toBool();
     m_providerErrors = resMap.value(QStringLiteral("provider_errors")).toList();
     m_sourcesWarning = resMap.value(QStringLiteral("warning")).toString();
@@ -1566,6 +1580,52 @@ void AudioController::searchExternalSources() {
     resolveSourcesForTrack(target, true);
 }
 
+// UI Milestone 29 (D3): exactly one automatic external attempt per activation when
+// the local/group candidate could not start and the mode allows it. Ask mode keeps
+// asking (existing Sources prompt) instead of querying.
+void AudioController::maybeAutoExternalFallback(const QString& failureReason) {
+    if (m_currentTrack.isEmpty() || m_externalAutoFallbackTried) {
+        return;
+    }
+    if (m_externalFallbackNeeded || m_externalQueried || !m_externalAvailable) {
+        return;
+    }
+    if (m_externalMode != QStringLiteral("auto") && m_externalMode != QStringLiteral("ask")) {
+        return;
+    }
+    m_externalAutoFallbackTried = true;
+    if (m_externalMode == QStringLiteral("ask")) {
+        m_externalFallbackNeeded = true;
+        emit sourcesChanged();
+        emit externalFallbackRequested(m_currentTrack);
+        return;
+    }
+    qCDebug(lcPeerPolisAudio) << "auto external fallback after" << failureReason;
+    resolveExternalForPlayback();
+}
+
+void AudioController::resolveExternalForPlayback() {
+    const QVariantMap target = sanitizeTrackMap(m_currentTrack);
+    if (target.isEmpty()) {
+        return;
+    }
+    if (m_externalFallbackRequester) {
+        m_externalFallbackRequester(target);
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        applyResolveError(QStringLiteral("Go core is not connected; cannot search external addons."));
+        return;
+    }
+    m_inspectedTrack = target;
+    m_sourcesLoading = true;
+    emit sourcesChanged();
+    QVariantMap params;
+    params.insert(QStringLiteral("track"), target);
+    params.insert(QStringLiteral("include_external"), true);
+    m_pendingExternalFallbackReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
+}
+
 void AudioController::selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack) {
     if (candidate.isEmpty()) {
         return;
@@ -1576,6 +1636,8 @@ void AudioController::selectStreamCandidate(const QVariantMap& candidate, const 
         : sanitizeTrackMap(targetTrack);
 
     if (!effectiveTrack.isEmpty() && !tracksMatch(effectiveTrack, m_currentTrack)) {
+        m_pendingExternalFallbackReqId.clear();
+        m_externalAutoFallbackTried = false;
         cancelCrossfade();
         invalidatePreload();
         resetScrobbleTracker();
@@ -1737,6 +1799,10 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_sourcesWarning.clear();
     m_externalFallbackNeeded = false;
     m_externalQueried = false;
+    m_externalMode.clear();
+    m_localPlayable = false;
+    m_externalAutoFallbackTried = false;
+    m_pendingExternalFallbackReqId.clear();
     m_sourcesLoading = true;
 
     emitCurrentTrackChanged();
@@ -2968,6 +3034,17 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
             m_sourcesWarning = error.isEmpty() ? QStringLiteral("Stream resolution failed.") : error;
             emit sourcesChanged();
             applyResolveError(m_sourcesWarning);
+            return;
+        }
+        applyResolveResult(data.toMap(), true);
+        return;
+    }
+
+    if (method == QStringLiteral("stream.resolve") && requestId == m_pendingExternalFallbackReqId) {
+        m_pendingExternalFallbackReqId.clear();
+        if (!ok) {
+            m_sourcesLoading = false;
+            applyResolveError(error.isEmpty() ? QStringLiteral("Failed to resolve external addons.") : error);
             return;
         }
         applyResolveResult(data.toMap(), true);

@@ -507,6 +507,19 @@ func (r *StreamResolver) RegisterExternalResolver(ext ExternalResolver) {
 	r.mu.Unlock()
 }
 
+// candidateLocalPlayable reports whether a Tier 1-3 candidate can start playback
+// now (UI Milestone 29): it must have a stream URL and either a local copy, a
+// complete swarm, or at least one connected seeder. Merely existing is not enough.
+func candidateLocalPlayable(candidate StreamCandidate) bool {
+	if candidate.Tier <= 0 || candidate.Tier >= TierExternal {
+		return false
+	}
+	if strings.TrimSpace(candidate.StreamURL) == "" {
+		return false
+	}
+	return candidate.IsLocal || candidate.Complete || candidate.Seeders > 0
+}
+
 // Resolve finds and ranks playable streams across Tiers 1-4 according to preferences.
 func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, opts ResolveOptions) (ResolveResult, error) {
 	if ctx == nil {
@@ -620,23 +633,48 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		}
 	}
 
+	// UI Milestone 29 (D3): "usable" means a Tier 1-3 candidate that can start
+	// now, not merely one that exists. A stale remote group hit with no connected
+	// seeder must no longer suppress the automatic external fan-out.
+	localPlayable := false
+	for _, candidate := range candidates {
+		if candidateLocalPlayable(candidate) {
+			localPlayable = true
+			break
+		}
+	}
+	res.LocalPlayable = localPlayable
+	res.ExternalMode = fallbackMode
+
 	shouldQueryExternal := false
+	externalDecision := "unavailable"
 	if res.ExternalAvailable {
-		if opts.IncludeExternal != nil {
+		switch {
+		case opts.IncludeExternal != nil:
 			shouldQueryExternal = *opts.IncludeExternal
-		} else if !daemonConnected {
+			externalDecision = "explicit"
+		case !daemonConnected:
 			// When peerpolisd is offline and external wasn't explicitly forced, skip Tier 4 auto-query.
-			shouldQueryExternal = false
-		} else if !preferPeerPolis && fallbackMode == FallbackAuto {
-			shouldQueryExternal = true
-		} else if len(candidates) == 0 {
-			if fallbackMode == FallbackAuto {
+			externalDecision = "offline"
+		case warmFirst != nil:
+			externalDecision = "warm_dedupe"
+		case fallbackMode == FallbackAuto:
+			if !localPlayable {
 				shouldQueryExternal = true
+				externalDecision = "queried_local_unplayable"
 			} else {
+				externalDecision = "skipped_local_playable"
+			}
+		default: // FallbackAsk
+			if !localPlayable {
 				res.ExternalFallbackNeeded = true
+				externalDecision = "prompted_ask"
+			} else {
+				externalDecision = "skipped_local_playable"
 			}
 		}
 	}
+	res.ExternalAutoDecision = externalDecision
 	if warmFirst != nil {
 		shouldQueryExternal = false
 		res.ExternalFallbackNeeded = false
@@ -687,6 +725,20 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	if len(candidates) > 0 {
 		best := candidates[0]
 		res.Best = &best
+	}
+	// UI Milestone 29: when the local phase has no candidate that can start now
+	// and external was just queried, do not hand a stale/unplayable local hit to
+	// the player as "best" — prefer the first candidate that is genuinely usable
+	// (a playable Tier 1-3 candidate or the external result).
+	if !localPlayable && res.ExternalQueried {
+		for i := range res.Candidates {
+			candidate := res.Candidates[i]
+			if candidate.Tier == TierExternal || candidateLocalPlayable(candidate) {
+				best := candidate
+				res.Best = &best
+				break
+			}
+		}
 	}
 	if warmFirst != nil {
 		best := *warmFirst
