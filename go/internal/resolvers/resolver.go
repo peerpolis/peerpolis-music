@@ -103,6 +103,7 @@ type StoreProviderLoader struct {
 	httpClient *http.Client
 	userAgent  string
 	logger     *slog.Logger
+	metaCache  *MetaInfoCache
 }
 
 // NewStoreProviderLoader creates an ExternalProviderLoader backed by store.
@@ -129,6 +130,15 @@ func (l *StoreProviderLoader) WithLogger(logger *slog.Logger) *StoreProviderLoad
 	return l
 }
 
+// WithMetaInfoCache attaches the client metainfo cache so providers write
+// resolved .torrent bytes through (UI M26.7).
+func (l *StoreProviderLoader) WithMetaInfoCache(cache *MetaInfoCache) *StoreProviderLoader {
+	if l != nil {
+		l.metaCache = cache
+	}
+	return l
+}
+
 // LoadExternalResolvers builds all enabled Tier 4 resolvers ordered by configured priority.
 func (l *StoreProviderLoader) LoadExternalResolvers(ctx context.Context) ([]ExternalResolver, error) {
 	if l == nil || l.store == nil {
@@ -146,7 +156,7 @@ func (l *StoreProviderLoader) LoadExternalResolvers(ctx context.Context) ([]Exte
 	}
 	for _, t := range snap.TorznabIndexers {
 		if t.Enabled {
-			out = append(out, NewTorznabResolver(t, l.httpClient, l.userAgent).WithLogger(l.logger))
+			out = append(out, NewTorznabResolver(t, l.httpClient, l.userAgent).WithLogger(l.logger).WithMetaInfoCache(l.metaCache))
 		}
 	}
 	for _, p := range snap.SubprocessPlugins {
@@ -184,6 +194,7 @@ type StreamResolver struct {
 	offlinePins           OfflinePinLookup
 	debrid                *DebridService
 	prefetch              *PrefetchManager
+	metaInfoCache         *MetaInfoCache
 	trackerProvider       ManagedTrackerProvider
 	trackerObserver       TrackerObserver
 	trackerInjection      bool
@@ -330,6 +341,26 @@ func (r *StreamResolver) SetPrefetchManager(pm *PrefetchManager) {
 	r.mu.Lock()
 	r.prefetch = pm
 	r.mu.Unlock()
+}
+
+// SetMetaInfoCache attaches the client hash-named metainfo cache so lazy
+// download_url resolution writes verified .torrent bytes through (UI M26.7).
+func (r *StreamResolver) SetMetaInfoCache(cache *MetaInfoCache) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.metaInfoCache = cache
+	r.mu.Unlock()
+}
+
+func (r *StreamResolver) metaInfoCacheSnapshot() *MetaInfoCache {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.metaInfoCache
 }
 
 // SetTrackerProvider attaches the managed tracker read seam. Attaching a
@@ -1116,6 +1147,7 @@ func (r *StreamResolver) openSingleCandidate(
 	bridge := r.externalBridge
 	dlClient := r.downloadHTTPClient
 	ua := r.userAgent
+	metaCache := r.metaInfoCache
 	effectiveOffline, quality := r.effectiveNetworkPolicyLocked()
 	r.mu.RUnlock()
 	if effectiveOffline {
@@ -1191,6 +1223,9 @@ func (r *StreamResolver) openSingleCandidate(
 		// Record resolved metainfo/magnet trackers before merging so .torrent
 		// announce entries keep metainfo provenance and a flow never counts twice.
 		recordResolvedDownloadTrackers(ctx, resolved)
+		if metaCache != nil && len(resolved.TorrentBytes) > 0 {
+			metaCache.Put(resolved.TorrentBytes, resolved.InfoHash)
+		}
 		magnet = resolved.MagnetURI
 		infoHash = resolved.InfoHash
 		if resolved.InfoHashV2Hex != "" {

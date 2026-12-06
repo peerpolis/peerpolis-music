@@ -633,6 +633,9 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup) (
 		if err != nil {
 			return nil, err
 		}
+		if cache := a.resolver.metaInfoCacheSnapshot(); cache != nil && len(resolved.TorrentBytes) > 0 {
+			cache.Put(resolved.TorrentBytes, resolved.InfoHash)
+		}
 		magnet = resolved.MagnetURI
 		trackers = dedupNonEmptyStrings(append(trackers, resolved.Trackers...))
 	}

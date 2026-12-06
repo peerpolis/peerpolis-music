@@ -14,6 +14,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 )
 
 func m26_2ValidPeerID(t *testing.T) string {
@@ -33,6 +34,18 @@ func m26_2ValidPeerID(t *testing.T) string {
 func minimalTorrentBytes() []byte {
 	return append([]byte("d4:infod6:lengthi12345e4:name8:test.mp36:pieces20:"),
 		append([]byte(strings.Repeat("a", 20)), []byte("ee")...)...)
+}
+
+// minimalTorrentBytesWithHash returns the fixture and its real v1 info hash so
+// M26.7 client-side verification can be exercised truthfully.
+func minimalTorrentBytesWithHash(t *testing.T) ([]byte, string) {
+	t.Helper()
+	raw := minimalTorrentBytes()
+	v1, _, err := resolvers.TorrentInfoHashes(raw)
+	if err != nil || v1 == "" {
+		t.Fatalf("fixture hashes: %q/%v", v1, err)
+	}
+	return raw, v1
 }
 
 func callM26_2Request(t *testing.T, router *Router, store *configStoreAlias, body map[string]any) map[string]any {
@@ -62,13 +75,13 @@ func TestM26_2RequestForwardsUserMetainfo(t *testing.T) {
 	mgr, store, _ := newM26SourceTestManager(t, mock)
 	router := m26RouterFor(mgr, store)
 	torrentPath := filepath.Join(t.TempDir(), "dead.torrent")
-	payload := minimalTorrentBytes()
+	payload, hash := minimalTorrentBytesWithHash(t)
 	if err := os.WriteFile(torrentPath, payload, 0o600); err != nil {
 		t.Fatalf("write torrent: %v", err)
 	}
 	data := callM26_2Request(t, router, store, map[string]any{
 		"peer_id":       m26_2ValidPeerID(t),
-		"info_hash":     strings.Repeat("a", 40),
+		"info_hash":     hash,
 		"file_index":    0,
 		"metainfo_path": torrentPath,
 	})
@@ -90,7 +103,7 @@ func TestM26_2RequestForwardsUserMetainfo(t *testing.T) {
 
 func TestM26_2RequestFetchesIndexerMetainfo(t *testing.T) {
 	t.Parallel()
-	payload := minimalTorrentBytes()
+	payload, hash := minimalTorrentBytesWithHash(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/x-bittorrent")
 		_, _ = w.Write(payload)
@@ -101,7 +114,7 @@ func TestM26_2RequestFetchesIndexerMetainfo(t *testing.T) {
 	router := m26RouterFor(mgr, store)
 	callM26_2Request(t, router, store, map[string]any{
 		"peer_id":    m26_2ValidPeerID(t),
-		"info_hash":  strings.Repeat("b", 40),
+		"info_hash":  hash,
 		"file_index": 0,
 		"candidate":  map[string]any{"download_url": srv.URL},
 	})

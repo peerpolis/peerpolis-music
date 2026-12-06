@@ -164,8 +164,14 @@ type DebridSourceSettings struct {
 	RequestTimeoutMS uint32 `json:"request_timeout_ms"`
 	// MetainfoDir is an optional owner-side directory of hash-named .torrent files
 	// (<info_hash>.torrent) used as a local metadata source for dead torrents. It
-	// is read-only and never sent to the daemon as a path.
+	// is read-only and never sent to the daemon as a path. UI M26.7 also consults
+	// it on the requester side before a source request.
 	MetainfoDir string `json:"metainfo_dir,omitempty"`
+	// IndexerMetainfoLookup allows the client to query the user's configured
+	// Torznab indexers for missing .torrent metadata (by info hash). It applies
+	// to source requests the user starts and fills this client serves; the hash
+	// is sent to those indexers. UI M26.7, defaults on.
+	IndexerMetainfoLookup bool `json:"indexer_metainfo_lookup"`
 }
 
 // UI M26 Debrid source-peer limits, shared by the app layer, UI copy and tests.
@@ -407,6 +413,7 @@ func DefaultSettings() Settings {
 			OwnerMaxConcurrentFills: DefaultDebridSourceConcurrency,
 			RequesterPeers:          []DebridSourcePeer{},
 			RequestTimeoutMS:        0,
+			IndexerMetainfoLookup:   true,
 		},
 		Trackers: TrackerSettings{
 			UseManagedTrackers:   true,

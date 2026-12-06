@@ -166,6 +166,8 @@ QVariantMap sourceStatus(bool roleEnabled, bool consent, bool local = true)
     status.insert(QStringLiteral("cache_bytes"), 0);
     status.insert(QStringLiteral("cache_max_bytes"), 100);
     status.insert(QStringLiteral("budget_warning"), false);
+    status.insert(QStringLiteral("indexer_lookup_enabled"), true);
+    status.insert(QStringLiteral("indexer_lookup_available"), true);
     QVariantList providers;
     QVariantMap provider;
     provider.insert(QStringLiteral("id"), QStringLiteral("rd_main"));
@@ -377,6 +379,12 @@ private slots:
         QObject* dialog = view->findChild<QObject*>(QStringLiteral("sourcePeerDialog"));
         QVERIFY(dialog != nullptr);
         QVERIFY(dialog->property("opened").toBool());
+        QObject* fallbackCopy = dialog->findChild<QObject*>(QStringLiteral("sourcePeerDialogMetainfoFallback"));
+        QVERIFY(fallbackCopy != nullptr);
+        const QString fallbackText = fallbackCopy->property("text").toString();
+        QVERIFY(fallbackText.contains(QStringLiteral("metadata folder")));
+        QVERIFY(fallbackText.contains(QStringLiteral("Torznab")));
+        QVERIFY(fallbackText.contains(QStringLiteral("METAINFO_UNAVAILABLE")));
         dialog->setProperty("oneShotPeerId", QStringLiteral("12D3KooWpeer"));
         const bool submitted = QMetaObject::invokeMethod(dialog, "submit");
         QVERIFY(submitted);
@@ -771,9 +779,55 @@ private slots:
                  QStringLiteral("debridSourceGrantImportButton"),
                  QStringLiteral("debridSourceGroupsSaveButton"),
                  QStringLiteral("debridSourceCopyUserId_"),
+                 QStringLiteral("debridSourceIndexerLookupSwitch"),
              }) {
             QVERIFY2(keyList.contains(expected), qPrintable(QStringLiteral("missing %1").arg(expected)));
         }
+    }
+
+    void metainfoLookupToggleAndCopy()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+        view->setProperty("sourceStatus", sourceStatus(true, true));
+        view->setProperty("sourceIndexerLookupAvailable", true);
+        view->setProperty("sourceIndexerLookup", true);
+        QTest::qWait(30);
+
+        QQuickItem* toggle = firstItem(view, QStringLiteral("debridSourceIndexerLookupSwitch"));
+        QVERIFY(toggle != nullptr);
+        QVERIFY(toggle->property("checked").toBool());
+        QVERIFY(toggle->property("enabled").toBool());
+        QVERIFY2(labelTexts(view).join(QStringLiteral(" ")).contains(QStringLiteral("Torznab indexers")),
+                 "privacy copy must name the configured indexers");
+
+        QVERIFY(QMetaObject::invokeMethod(view, "setSourceIndexerLookup", Q_ARG(QVariant, false)));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.indexer_lookup.set"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(call->params.value(QStringLiteral("enabled")).toBool(), false);
+
+        bridge.reply(call->requestId, QStringLiteral("debrid.source.indexer_lookup.set"), QVariantMap {
+            { QStringLiteral("indexer_lookup_enabled"), false },
+            { QStringLiteral("indexer_lookup_available"), true },
+        });
+        QTest::qWait(20);
+        QVERIFY(!view->property("sourceIndexerLookup").toBool());
+
+        view->setProperty("sourceIndexerLookupAvailable", false);
+        QTest::qWait(20);
+        QVERIFY(!toggle->property("enabled").toBool());
+        QQuickItem* unavailable = firstItem(view, QStringLiteral("debridSourceIndexerLookupUnavailable"));
+        QVERIFY(unavailable != nullptr);
+        QVERIFY(unavailable->isVisible());
+        verifyNoWarnings(harness.warnings);
     }
 
     void renderedTextHasNoSecret()

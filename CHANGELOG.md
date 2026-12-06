@@ -6,11 +6,73 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 26.7 — Metainfo by Info-Hash for Fills
+([SPEC.md §8 UI M26.7](SPEC.md#ui-milestone-267-metainfo-by-info-hash-for-fills)).
+
+### Added
+
+- A hash-keyed, client-local metainfo cache (`<cache>/metainfo/<v1-hash>.torrent`):
+  every `.torrent` the client fetches (candidate `download_url`, prefetch, album
+  sources, user imports, indexer lookups, previous fills) is verified and cached
+  so a later source request or fill can resolve it without any network.
+- A bounded info-hash lookup chain shared by the requester pre-flight and the
+  owner fill worker: the dual-use metadata folder, the auto-cache, and up to two
+  enabled Torznab indexers (`t=search&q=<hash>`), with 10/15 s budgets, a 2 s
+  per-provider interval, a 20-request/minute window, negative caching and
+  per-hash single-flight.
+- A `debrid.source.indexer_lookup.set` command and the "Look up missing metainfo
+  on configured indexers" switch (default on) with a privacy note that the info
+  hash is sent to the user's configured indexers.
+- Owner-side dead-torrent rescue: when the public-swarm inspect fails, the client
+  probes the configured indexers, verifies the bytes and re-inspects with the
+  metainfo before minting a provider link.
+
 ### Changed
 
-- The contract pin now records the last core commit that changed `proto/peerpolis/v1/` instead of core HEAD, so a docs-only or tooling commit in `peerpolis` no longer drags a no-op mirror sync, a `make proto` run and a re-pin into unrelated client commits. A stale pin with identical content is repaired alone, and `make proto-check` ignores pin staleness while still requiring matching content and generated bindings. `make workflow-test` now also runs `scripts/proto-gate-pin-test.sh`.
+- The source metadata folder is now also consulted by the requester before a
+  source request, not only by the owner fill worker; the folder explanation copy
+  says so.
+- A fill with no local metainfo first uses the existing public-swarm inspect and
+  only then queries the user's indexers, so alive torrents never leak their hash
+  to an indexer for a fill.
+- The contract pin now records the last core commit that changed
+  `proto/peerpolis/v1/` instead of core HEAD, so a docs-only or tooling commit in
+  `peerpolis` no longer drags a no-op mirror sync, a `make proto` run and a
+  re-pin into unrelated client commits. A stale pin with identical content is
+  repaired alone, and `make proto-check` ignores pin staleness while still
+  requiring matching content and generated bindings. `make workflow-test` now
+  also runs `scripts/proto-gate-pin-test.sh`.
+- Artifact builds are deferred to milestone readiness and landing: `make verify`
+  runs the full verification loop and writes a tree-keyed marker,
+  `scripts/milestone.sh finish` refuses to land without it, and the `post-merge`
+  landing build refreshes `build/lib/libmusiccore.so` and
+  `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed
+  because a rebase replays it once per commit (and `git commit --amend` fires it
+  too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and
+  `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
-- Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
+### Fixed
+
+- Candidate `download_url` metainfo, user-chosen `.torrent` files and owner
+  metadata-folder entries were forwarded to the daemon without client-side hash
+  verification; all three are now parsed and checked against the requested info
+  hash, and unverified bytes are dropped or rejected before the RPC.
+- A v2-only `.torrent` is no longer stored or forwarded for a v1 request.
+
+### Verification
+
+- Hermetic Go tests for the verifier, cache eviction/tamper/symlink handling,
+  Torznab hash and origin-title searches, lookup budgets, single-flight,
+  negative cache, requester/owner integration, mismatch rejection, rate
+  limiting, expiry and redaction (`CGO_ENABLED=0`, `-race`, `vet`).
+- Offscreen QML tests for the toggle default/command/disabled state, the
+  privacy copy, the dialog fallback copy and the M24.1 hint inventory.
+- `make proto-check`, `make version-check`, `make release-check` and
+  `make verify` pass.
 
 ## [0.30.0] - 2026-12-06
 

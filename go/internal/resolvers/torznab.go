@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -97,6 +98,7 @@ type TorznabResolver struct {
 	httpClient *http.Client
 	userAgent  string
 	logger     *slog.Logger
+	cache      *MetaInfoCache
 }
 
 // NewTorznabResolver constructs a native Go encoding/xml Torznab resolver.
@@ -119,6 +121,15 @@ func NewTorznabResolver(rec library.TorznabIndexerRecord, httpClient *http.Clien
 func (r *TorznabResolver) WithLogger(logger *slog.Logger) *TorznabResolver {
 	if logger != nil {
 		r.logger = logger
+	}
+	return r
+}
+
+// WithMetaInfoCache attaches the client metainfo cache so resolved .torrent
+// bytes are written through (UI M26.7). The cache is optional.
+func (r *TorznabResolver) WithMetaInfoCache(cache *MetaInfoCache) *TorznabResolver {
+	if r != nil {
+		r.cache = cache
 	}
 	return r
 }
@@ -773,6 +784,9 @@ func (r *TorznabResolver) resolvePendingDownloads(
 			// M14: record .torrent announce list / magnet redirect trackers with
 			// their source origin before they are merged into the candidate.
 			recordResolvedDownloadTrackers(ctx, resolved)
+			if r.cache != nil && len(resolved.TorrentBytes) > 0 {
+				r.cache.Put(resolved.TorrentBytes, resolved.InfoHash)
+			}
 
 			cand := pItem.candidate
 			cand.InfoHash = resolved.InfoHash
@@ -1018,6 +1032,166 @@ func isTorznabUnsupportedError(code string) bool {
 	default:
 		return false
 	}
+}
+
+// SearchInfoHash performs a narrowly scoped Torznab lookup for one info hash
+// (UI M26.7). It is deliberately separate from the album/track cascade: it
+// sends t=search&q=<40-hex hash> (no category filter), keeps only items whose
+// advertised infohash matches, and returns their HTTP .torrent URLs. When the
+// hash query yields nothing and a title hint is supplied (only for the indexer
+// that produced the candidate), exactly one additional title query is issued
+// with the configured categories; its results are still hash-filtered. The
+// method never returns StreamCandidates and never logs the URL, title or body.
+func (r *TorznabResolver) SearchInfoHash(ctx context.Context, infoHash, titleHint string) (InfoHashSearchResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var out InfoHashSearchResult
+	hash := normalizeInfoHash(infoHash)
+	if len(hash) != 40 || !isValidInfoHash(hash) {
+		return out, errors.New("torznab info-hash lookup: invalid info hash")
+	}
+	normURL, apiKey, err := NormalizeTorznabConfig(r.record.BaseURL, r.record.APIKey)
+	if err != nil {
+		return out, fmt.Errorf("torznab %q invalid base URL: %w", r.record.Name, err)
+	}
+	baseURL, err := url.Parse(normURL)
+	if err != nil {
+		return out, fmt.Errorf("torznab %q invalid normalized URL: %w", r.record.Name, err)
+	}
+
+	hashCandidates, err := r.searchInfoHashQuery(ctx, baseURL, apiKey, hash, hash, false)
+	out.Queries = 1
+	if err != nil {
+		return out, err
+	}
+	out.Candidates = append(out.Candidates, hashCandidates...)
+	if len(out.Candidates) > 0 {
+		return out, nil
+	}
+	hint := cleanTorznabTerm(strings.TrimSpace(titleHint))
+	if hint == "" {
+		return out, nil
+	}
+	titleCandidates, terr := r.searchInfoHashQuery(ctx, baseURL, apiKey, hash, hint, true)
+	out.Queries = 2
+	if terr != nil {
+		return out, terr
+	}
+	out.Candidates = append(out.Candidates, titleCandidates...)
+	return out, nil
+}
+
+// searchInfoHashQuery issues one Torznab search and returns matching download
+// URLs. The infohash filter is the only acceptance criterion.
+func (r *TorznabResolver) searchInfoHashQuery(
+	ctx context.Context,
+	baseURL *url.URL,
+	apiKey, infoHash, query string,
+	withCategories bool,
+) ([]InfoHashCandidate, error) {
+	u := *baseURL
+	params := u.Query()
+	params.Set("t", "search")
+	params.Set("q", query)
+	if withCategories {
+		cats := strings.TrimSpace(r.record.Categories)
+		if cats == "" {
+			cats = defaultTorznabMusicCat
+		}
+		params.Set("cat", cats)
+	} else {
+		params.Del("cat")
+	}
+	if apiKey != "" {
+		params.Set("apikey", apiKey)
+	}
+	u.RawQuery = params.Encode()
+
+	start := time.Now()
+	reqCtx, cancel := context.WithTimeout(ctx, perTorznabQueryTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("build torznab info-hash request: %w", err)
+	}
+	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml")
+	req.Header.Set("User-Agent", r.userAgent)
+
+	resp, err := r.httpClient.Do(req)
+	if err != nil {
+		r.log().Debug("torznab info-hash query failed",
+			"indexer", r.record.Name,
+			"query_kind", boolString(withCategories, "title", "hash"),
+			"error", err,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+		return nil, fmt.Errorf("torznab %s info-hash request failed: %w", r.record.Name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, &ProviderHTTPError{Status: resp.StatusCode, Err: fmt.Errorf("torznab %s returned HTTP %d", r.record.Name, resp.StatusCode)}
+	}
+	body, readErr := readBoundedBody(resp.Body, maxTorznabBodyBytes)
+	if readErr != nil {
+		return nil, fmt.Errorf("read torznab %s info-hash response: %w", r.record.Name, readErr)
+	}
+	parsed, parseErr := parseTorznabResponse(resp.Header.Get("Content-Type"), body)
+	if parseErr != nil {
+		return nil, fmt.Errorf("parse torznab %s info-hash response: %w", r.record.Name, parseErr)
+	}
+	if parsed.apiErr != nil {
+		wrapped := fmt.Errorf("torznab %s error %s: %s", r.record.Name, parsed.apiErr.Code, parsed.apiErr.Description)
+		if code, convErr := strconv.Atoi(strings.TrimSpace(parsed.apiErr.Code)); convErr == nil && (code == 429 || code == 503) {
+			return nil, &ProviderHTTPError{Status: code, Err: wrapped}
+		}
+		return nil, wrapped
+	}
+
+	out := make([]InfoHashCandidate, 0, 2)
+	seenURLs := make(map[string]struct{}, 2)
+	for _, item := range parsed.feed.Channel.Items {
+		pItem, ok := r.parseRSSItem(item)
+		if !ok {
+			continue
+		}
+		if !strings.EqualFold(normalizeInfoHash(pItem.candidate.InfoHash), infoHash) {
+			continue
+		}
+		downloadURL := firstDownloadHTTPURL(item.Enclosure.URL, item.Link, item.GUID)
+		if downloadURL == "" {
+			// Magnet-only result: no .torrent bytes can be produced.
+			continue
+		}
+		if _, dup := seenURLs[downloadURL]; dup {
+			continue
+		}
+		seenURLs[downloadURL] = struct{}{}
+		out = append(out, InfoHashCandidate{
+			DownloadURL:  downloadURL,
+			ReleaseTitle: strings.TrimSpace(pItem.candidate.ReleaseTitle),
+		})
+		if len(out) >= 2 {
+			break
+		}
+	}
+	r.log().Debug("torznab info-hash query completed",
+		"indexer", r.record.Name,
+		"query_kind", boolString(withCategories, "title", "hash"),
+		"http_status", resp.StatusCode,
+		"items", len(parsed.feed.Channel.Items),
+		"candidates", len(out),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
+	return out, nil
+}
+
+func boolString(cond bool, whenTrue, whenFalse string) string {
+	if cond {
+		return whenTrue
+	}
+	return whenFalse
 }
 
 func isTorznabFatalError(statusCode int, torznabCode string, err error) bool {

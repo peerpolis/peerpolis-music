@@ -13,8 +13,8 @@ import (
 // from a hash-named .torrent in the configured local directory.
 func TestM26_2OwnerMetainfoDirFallback(t *testing.T) {
 	dir := t.TempDir()
-	hash := strings.Repeat("d", 40)
-	payload := []byte("verified-torrent-bytes")
+	payload := m267V1Torrent("owner-dir")
+	hash, _ := m267TorrentHashes(t, payload)
 	if err := os.WriteFile(filepath.Join(dir, hash+".torrent"), payload, 0o600); err != nil {
 		t.Fatalf("write metadata: %v", err)
 	}

@@ -34,6 +34,19 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.31.0" date="2026-12-06">
+      <description>
+        <p>
+          Metainfo by info-hash for source fills: the client keeps a bounded,
+          hash-keyed cache of torrent metadata and, when a source request or fill
+          has no .torrent, it checks the metadata folder and cache, then — with
+          the user's consent toggle — the configured Torznab indexers. Every blob
+          is verified against the requested info hash before peerpolisd sees it;
+          dead torrents with no source still decline honestly with
+          METAINFO_UNAVAILABLE.
+        </p>
+      </description>
+    </release>
     <release version="0.30.0" date="2026-12-06">
       <description>
         <p>

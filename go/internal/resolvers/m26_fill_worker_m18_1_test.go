@@ -97,7 +97,8 @@ func TestM18_1FillFallsBackToInspectWithMetainfo(t *testing.T) {
 	ev := eventWithResolvedPath(now, pbv1.DebridSourceMetadataSource_DEBRID_SOURCE_METADATA_SOURCE_NONE, "")
 	ev.FileSize = 0
 	ev.MimeType = ""
-	ev.Metainfo = []byte("verified-torrent-bytes")
+	ev.Metainfo = m267V1Torrent("event-metainfo")
+	ev.InfoHash, _ = m267TorrentHashes(t, ev.Metainfo)
 	job, category, ok := worker.Begin(ev)
 	if !ok {
 		t.Fatalf("Begin failed: %s", category)
@@ -110,7 +111,7 @@ func TestM18_1FillFallsBackToInspectWithMetainfo(t *testing.T) {
 	if len(control.inspectReqs) != 1 {
 		t.Fatalf("inspect calls = %d", len(control.inspectReqs))
 	}
-	if string(control.inspectReqs[0].GetMetainfo()) != "verified-torrent-bytes" {
+	if string(control.inspectReqs[0].GetMetainfo()) != string(ev.Metainfo) {
 		t.Fatal("metainfo was not forwarded to InspectExternalTorrent")
 	}
 }

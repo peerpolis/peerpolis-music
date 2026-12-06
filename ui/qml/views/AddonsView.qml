@@ -69,8 +69,11 @@ ScrollView {
     property string reqSourceServeId: ""
     property string reqSourceActivityClearId: ""
     property string reqSourceMetainfoId: ""
+    property string reqSourceIndexerLookupId: ""
     property string reqSourceConfigSetId: ""
     property string sourceMetainfoDir: ""
+    property bool sourceIndexerLookup: true
+    property bool sourceIndexerLookupAvailable: false
     property var sourceConfig: ({})
     property bool sourceConfigEditable: false
     property bool sourceConfigRestartRequired: false
@@ -279,6 +282,8 @@ ScrollView {
         sourceActivity = data.activity ? data.activity : []
         sourceConcurrency = data.owner_max_concurrent_fills ? Number(data.owner_max_concurrent_fills) : 2
         sourceMetainfoDir = data.metainfo_dir ? String(data.metainfo_dir) : ""
+        sourceIndexerLookup = data.indexer_lookup_enabled !== false
+        sourceIndexerLookupAvailable = data.indexer_lookup_available === true
         sourceConfig = data.source_config ? data.source_config : ({})
         sourceConfigEditable = data.config_editable === true
         sourceConfigRestartRequired = data.config_restart_required === true
@@ -380,6 +385,14 @@ ScrollView {
         if (!hasBridge) return
         reqSourceMetainfoId = coreBridge.callAsyncParams("debrid.source.metainfo_dir.set", {
             path: String(path || "")
+        })
+    }
+
+    function setSourceIndexerLookup(enabled) {
+        if (!hasBridge) return
+        sourceIndexerLookup = !!enabled
+        reqSourceIndexerLookupId = coreBridge.callAsyncParams("debrid.source.indexer_lookup.set", {
+            enabled: !!enabled
         })
     }
 
@@ -782,6 +795,19 @@ ScrollView {
                         : qsTr("Torrent metadata folder cleared.")
                 } else {
                     addonsView.sourceMessage = error || qsTr("Could not save the metadata folder.")
+                }
+                return
+            }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceIndexerLookupId && method === "debrid.source.indexer_lookup.set") {
+                addonsView.reqSourceIndexerLookupId = ""
+                if (ok && data) {
+                    addonsView.applyDebridSourceStatus(data)
+                    addonsView.sourceMessage = addonsView.sourceIndexerLookup
+                        ? qsTr("Indexer metadata lookup enabled for source requests and fills.")
+                        : qsTr("Indexer metadata lookup disabled; only local metadata sources are used.")
+                } else {
+                    addonsView.applyDebridSourceStatus(addonsView.sourceStatus)
+                    addonsView.sourceMessage = error || qsTr("Could not save the indexer lookup preference.")
                 }
                 return
             }
@@ -2245,7 +2271,7 @@ ScrollView {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("When a fill arrives without verified torrent metadata, this client looks for <info_hash>.torrent here and hands its bytes to peerpolisd over loopback. The folder path never leaves this device.")
+                        text: qsTr("When a source request or fill has no verified torrent metadata, this client looks for <info_hash>.torrent here and hands its bytes to peerpolisd over loopback. The folder path never leaves this device.")
                         color: Theme.textMuted
                         font.pixelSize: 10
                         wrapMode: Text.Wrap
@@ -2257,6 +2283,48 @@ ScrollView {
                             addonsView.sourceMetainfoDir = coreBridge.toLocalPath(selectedFolder)
                             addonsView.saveSourceMetainfoDir(addonsView.sourceMetainfoDir)
                         }
+                    }
+                }
+
+                ColumnLayout {
+                    objectName: "debridSourceIndexerLookupCard"
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+                    visible: addonsView.sourceSupported
+
+                    Switch {
+                        objectName: "debridSourceIndexerLookupSwitch"
+                        enabled: addonsView.sourceIndexerLookupAvailable
+                        checked: addonsView.sourceIndexerLookup
+                        text: checked ? qsTr("Look up missing metainfo on configured indexers") : qsTr("Keep metainfo lookup local")
+                        Accessible.name: qsTr("Look up missing source metainfo on configured Torznab indexers")
+                        Accessible.description: qsTr("When enabled, the requested info hash is sent to the Torznab indexers you configured so the client can find the matching .torrent; local metadata files and the cache never leave this device.")
+                        onToggled: addonsView.setSourceIndexerLookup(checked)
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        HoverToolTip { text: qsTr("Bounded hash lookup on the Torznab indexers you configured; the hash leaves this device") }
+                    }
+                    Label {
+                        objectName: "debridSourceIndexerLookupPrivacy"
+                        Layout.fillWidth: true
+                        text: qsTr("When enabled, the requested info hash is sent to your configured Torznab indexers (with their saved API keys) so the client can find the matching .torrent. For a source request you start, the selected release title is sent only to the indexer that returned that candidate. Local metadata files and the client cache never leave this device.")
+                        color: Theme.textMuted
+                        font.pixelSize: 10
+                        wrapMode: Text.Wrap
+                    }
+                    Label {
+                        objectName: "debridSourceIndexerLookupUnavailable"
+                        Layout.fillWidth: true
+                        visible: !addonsView.sourceIndexerLookupAvailable
+                        text: qsTr("Add and enable a Torznab indexer to use this lookup.")
+                        color: Theme.statusWarning
+                        font.pixelSize: 10
+                        wrapMode: Text.Wrap
                     }
                 }
 

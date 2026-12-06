@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -44,6 +45,10 @@ func resolveDownloadURL(ctx context.Context, baseClient *http.Client, userAgent,
 	}
 	if _, err := validateHTTPURL(downloadURL); err != nil {
 		return resolvedDownload{}, fmt.Errorf("invalid download URL: %w", err)
+	}
+	initialHost := ""
+	if parsedInitial, parseErr := url.Parse(strings.TrimSpace(downloadURL)); parseErr == nil {
+		initialHost = parsedInitial.Hostname()
 	}
 	if strings.TrimSpace(userAgent) == "" {
 		userAgent = defaultUserAgent()
@@ -87,6 +92,9 @@ func resolveDownloadURL(ctx context.Context, baseClient *http.Client, userAgent,
 			if scheme != "http" && scheme != "https" {
 				return resolvedDownload{}, fmt.Errorf("unsupported redirect scheme %q", nextURL.Scheme)
 			}
+			if err := validateDownloadRedirectHop(initialHost, nextURL); err != nil {
+				return resolvedDownload{}, err
+			}
 			currentURL = nextURL.String()
 			continue
 		}
@@ -127,9 +135,123 @@ func resolveDownloadURL(ctx context.Context, baseClient *http.Client, userAgent,
 	return resolvedDownload{}, fmt.Errorf("exceeded %d redirects resolving download URL", maxDownloadRedirects)
 }
 
+// validateDownloadRedirectHop refuses redirects that would turn a user-configured
+// indexer download URL into an SSRF probe of the local host or cloud metadata.
+// Loopback/private targets remain allowed only when the configured URL was
+// already local (for example a local Jackett/Prowlarr endpoint).
+func validateDownloadRedirectHop(initialHost string, next *url.URL) error {
+	if next == nil {
+		return errors.New("redirect missing target")
+	}
+	host := strings.TrimSpace(next.Hostname())
+	if host == "" {
+		return errors.New("redirect missing host")
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		// DNS names are resolved by the transport; only literal-IP hardening is
+		// possible here without a custom dialer.
+		return nil
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return errors.New("download redirect points at a non-public address")
+	}
+	if ip.IsLoopback() || ip.IsPrivate() {
+		if !isLocalDownloadHost(initialHost) {
+			return errors.New("download redirect points at a private address")
+		}
+	}
+	return nil
+}
+
+func isLocalDownloadHost(host string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(host))
+	if trimmed == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(trimmed, "[]"))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
 // MaxSourceMetainfoBytes is the Core M18.1 cap for hash-verified metainfo. The
 // client never sends a larger blob to the daemon.
 const MaxSourceMetainfoBytes = 2 << 20
+
+// Sentinel errors for client-side metainfo verification. Callers map them to
+// local audit categories, never to a requester-visible reason code.
+var (
+	ErrMetainfoTooLarge = errors.New("torrent metainfo is too large")
+	ErrMetainfoInvalid  = errors.New("invalid torrent metainfo")
+	ErrMetainfoMismatch = errors.New("torrent metainfo does not match the requested info hash")
+)
+
+// torrentInfoHashes parses raw .torrent bytes and returns the v1 (SHA-1) and v2
+// (SHA-256) info hashes it can compute. At least one is always non-empty for a
+// parseable torrent.
+func torrentInfoHashes(raw []byte) (v1, v2 string, err error) {
+	if len(raw) == 0 {
+		return "", "", fmt.Errorf("%w: empty input", ErrMetainfoInvalid)
+	}
+	if len(raw) > MaxSourceMetainfoBytes {
+		return "", "", ErrMetainfoTooLarge
+	}
+	res, perr := parseTorrentMetainfo(raw, "")
+	if perr != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrMetainfoInvalid, perr)
+	}
+	if res.InfoHash == "" && res.InfoHashV2Hex == "" {
+		return "", "", fmt.Errorf("%w: no info hash", ErrMetainfoInvalid)
+	}
+	primary := strings.ToLower(res.InfoHash)
+	v2 = strings.ToLower(res.InfoHashV2Hex)
+	v1 = primary
+	if len(v1) == 64 {
+		// parseTorrentMetainfo falls back to the v2 hash as the primary hash for
+		// v2-only torrents; keep v1 empty so callers cannot mistake it for v1.
+		if v2 == "" {
+			v2 = v1
+		}
+		v1 = ""
+	}
+	return v1, v2, nil
+}
+
+// TorrentInfoHashes exposes the parsed v1/v2 info hashes for callers that only
+// need the hashes (tests, cache inspection). It is not a verification helper.
+func TorrentInfoHashes(raw []byte) (v1, v2 string, err error) {
+	return torrentInfoHashes(raw)
+}
+
+// VerifyTorrentMetainfo parses raw .torrent bytes and checks them against the
+// requested info hash (40-hex v1 or 64-hex v2). It returns the normalised v1/v2
+// hashes so callers can cache under the v1 key. The blob is never forwarded on
+// error; peerpolisd's own verification remains the authority.
+func VerifyTorrentMetainfo(raw []byte, infoHash string) (v1, v2 string, err error) {
+	hash := normalizeInfoHash(infoHash)
+	if len(hash) != 40 && len(hash) != 64 {
+		return "", "", fmt.Errorf("%w: invalid info hash length", ErrMetainfoInvalid)
+	}
+	if !isValidInfoHash(hash) {
+		return "", "", fmt.Errorf("%w: invalid info hash", ErrMetainfoInvalid)
+	}
+	v1, v2, err = torrentInfoHashes(raw)
+	if err != nil {
+		return "", "", err
+	}
+	if len(hash) == 40 {
+		if v1 == "" || !strings.EqualFold(v1, hash) {
+			return v1, v2, ErrMetainfoMismatch
+		}
+		return v1, v2, nil
+	}
+	if v2 == "" || !strings.EqualFold(v2, hash) {
+		return v1, v2, ErrMetainfoMismatch
+	}
+	return v1, v2, nil
+}
 
 // FetchTorrentFileBytes fetches a candidate/indexer download URL and returns the
 // raw bencoded .torrent bytes. A magnet redirect (no torrent file) yields an

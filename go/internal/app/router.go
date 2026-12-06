@@ -426,6 +426,8 @@ type Router struct {
 	scrobbleStore      *library.ScrobbleStore
 	tier0Sync          *library.Tier0SyncManager
 	addonsStore        *library.AddonsStore
+	metainfoCache      *resolvers.MetaInfoCache
+	metainfoLookup     *resolvers.MetaInfoLookup
 	trackerStore       *library.TrackerStore
 	trackerRuntime     *trackerRuntime
 	addonHTTPClient    *http.Client
@@ -653,6 +655,12 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	})
 	addonHTTPClient := &http.Client{Timeout: 20 * time.Second}
 	addonUserAgent := metadata.DefaultUserAgent(version.Release())
+	providerLoader := resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent).WithLogger(r.logger)
+	metainfoCache := resolvers.NewMetaInfoCache(filepath.Join(paths.CacheDir, "metainfo"))
+	providerLoader.WithMetaInfoCache(metainfoCache)
+	metainfoLookup := resolvers.NewMetaInfoLookup(metainfoCache, providerLoader, r.logger)
+	r.metainfoCache = metainfoCache
+	r.metainfoLookup = metainfoLookup
 	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
 	streamResolver.SetLogger(r.logger)
 	streamResolver.SetTrackerProvider(trackerRuntime)
@@ -666,7 +674,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		curSettings.Playback.ExternalFallbackMode,
 	)
 	streamResolver.SetOfflinePinLookup(offlineStore)
-	streamResolver.SetExternalProviderLoader(resolvers.NewStoreProviderLoader(addonsStore, addonHTTPClient, addonUserAgent).WithLogger(r.logger))
+	streamResolver.SetExternalProviderLoader(providerLoader)
+	streamResolver.SetMetaInfoCache(metainfoCache)
 	debridAvailability := library.NewDebridAvailabilityStore(db)
 	reg, regErr := buildDebridRegistry(curSettings, addonUserAgent, nil)
 	if regErr == nil {
@@ -681,6 +690,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	debridSvc.SetLogger(r.logger)
 	sourceMgr := newDebridSourceManager(daemonClient, settingsStore, r.logger, func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
+	})
+	sourceMgr.SetMetainfoLookup(metainfoLookup, func() bool {
+		return settingsStore.Get().DebridSource.IndexerMetainfoLookup
 	})
 	if reg != nil {
 		sourceMgr.SetRegistry(reg)
@@ -1430,6 +1442,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDebridSourceServeSet(callCtx, r.settingsStore, reqJSON)
 		case "debrid.source.metainfo_dir.set":
 			return r.handleDebridSourceMetainfoDirSet(callCtx, r.settingsStore, reqJSON)
+		case "debrid.source.indexer_lookup.set":
+			return r.handleDebridSourceIndexerLookupSet(callCtx, r.settingsStore, reqJSON)
 		case "debrid.source.config.set":
 			return r.handleDebridSourceConfigSet(callCtx, reqJSON)
 		case "debrid.source.discovery.set":

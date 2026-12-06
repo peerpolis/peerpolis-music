@@ -239,6 +239,14 @@ OverlayPanel {
                 font.pixelSize: 10
                 wrapMode: Text.Wrap
             }
+            Label {
+                objectName: "sourcePeerDialogMetainfoFallback"
+                Layout.fillWidth: true
+                text: qsTr("No .torrent selected? The client tries your local metadata folder and cache, then — if indexer lookups are enabled in Addons — your configured Torznab indexers. If nothing is found, the request is sent hash-only and may still be declined with METAINFO_UNAVAILABLE.")
+                color: Theme.textMuted
+                font.pixelSize: 10
+                wrapMode: Text.Wrap
+            }
         }
 
         Label {

@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=2a4bb36191ea5d76b9225ce0a5a0ba7109ae6ebd
-core_commit_subject=feat(m16.1): add port-mapping reachability self-test
-api_proto_sha256=965834e13347b76cae89a3f786547dda1f79d20cc9157abd57ee155d5601ba81
+core_commit=5ea76f690dfe8a82a2a4146613827f68b4a5d0b4
+core_commit_subject=feat(m19.1): auto-promote verified fills and prove reference-lease seeding
+api_proto_sha256=ece2a4025316670b58081a2b2c719f710f4c587bc35513654dcf5185f60fce82
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=106

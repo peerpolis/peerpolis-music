@@ -106,6 +106,8 @@ type SourceFillWorker struct {
 	logger      *slog.Logger
 	clock       func() time.Time
 	metainfoDir func() string
+	lookup      *MetaInfoLookup
+	lookupOn    func() bool
 
 	mu     sync.Mutex
 	seen   map[string]time.Time
@@ -148,6 +150,16 @@ func (w *SourceFillWorker) SetMetainfoDirProvider(provider func() string) {
 		return
 	}
 	w.metainfoDir = provider
+}
+
+// SetMetainfoLookup installs the UI M26.7 lookup chain. indexerEnabled is read
+// per fill so a setting change applies without rebuilding the worker.
+func (w *SourceFillWorker) SetMetainfoLookup(lookup *MetaInfoLookup, indexerEnabled func() bool) {
+	if w == nil {
+		return
+	}
+	w.lookup = lookup
+	w.lookupOn = indexerEnabled
 }
 
 // localMetainfo returns verified-by-daemon-later metainfo bytes from the owner's
@@ -314,8 +326,9 @@ func (w *SourceFillWorker) validate(ev *pbv1.DebridSourceFillEvent) (SourceFillJ
 
 // resolveFillFile returns the file identity for a fill. A Core M18.1 event
 // already carries the daemon-resolved path; only when it does not does the
-// worker fall back to the local daemon's inspect RPC. The returned category is
-// non-empty on failure and is already truthful for the remote peer.
+// worker fall back to local sources, the daemon's inspect RPC and finally the
+// bounded UI M26.7 indexer probe (UI M26.7). The returned category is non-empty
+// on failure and is already truthful for the remote peer.
 func (w *SourceFillWorker) resolveFillFile(ctx context.Context, job SourceFillJob) (string, uint64, string, string) {
 	if job.FilePath != "" {
 		size := job.FileSize
@@ -324,10 +337,74 @@ func (w *SourceFillWorker) resolveFillFile(ctx context.Context, job SourceFillJo
 		}
 		return job.FilePath, size, job.MimeType, ""
 	}
-	metainfo := job.Metainfo
-	if len(metainfo) == 0 {
-		metainfo = w.localMetainfo(job.InfoHash)
+
+	// Event metainfo is trusted only after client-side verification. A mismatch
+	// is reported as INVALID_METAINFO and never forwarded (never silently served).
+	if len(job.Metainfo) > 0 {
+		if _, _, err := VerifyTorrentMetainfo(job.Metainfo, job.InfoHash); err != nil {
+			return "", 0, "", "INVALID_METAINFO"
+		}
+		if w.lookup != nil {
+			w.lookup.Cache().Put(job.Metainfo, job.InfoHash)
+		}
+		return w.inspectFillFile(ctx, job, job.Metainfo)
 	}
+
+	// Owner folder then client auto-cache, both verified before use.
+	metainfo := w.localMetainfoDir(job.InfoHash)
+	if len(metainfo) > 0 {
+		if _, _, err := VerifyTorrentMetainfo(metainfo, job.InfoHash); err != nil {
+			metainfo = nil
+		} else if w.lookup != nil {
+			w.lookup.Cache().Put(metainfo, job.InfoHash)
+		}
+	}
+	if len(metainfo) == 0 && w.lookup != nil {
+		// The folder was already attempted above; only consult the cache now.
+		metainfo = w.lookup.ResolveLocal(job.InfoHash, "")
+	}
+	if len(metainfo) > 0 {
+		return w.inspectFillFile(ctx, job, metainfo)
+	}
+
+	// Existing public-swarm inspect (no metainfo) runs before any indexer lookup
+	// so alive torrents never leak their hash to a configured indexer.
+	path, size, mime, inspectCategory := w.inspectFillFile(ctx, job, nil)
+	if inspectCategory == "" {
+		return path, size, mime, ""
+	}
+
+	if w.lookup == nil || w.lookupOn == nil || !w.lookupOn() {
+		return "", 0, "", inspectCategory
+	}
+	now := w.clock()
+	if !job.ExpiresAt.IsZero() && job.ExpiresAt.Sub(now) < MetaInfoLookupOwnerTimeout+10*time.Second {
+		return "", 0, "", inspectCategory
+	}
+	lookupCtx, lookupCancel := context.WithTimeout(ctx, MetaInfoLookupOwnerTimeout)
+	result := w.lookup.LookupIndexers(lookupCtx, MetaInfoLookupRequest{InfoHash: job.InfoHash})
+	lookupCancel()
+	if len(result.Bytes) == 0 {
+		// Local audit categories never leave this client: preserve the daemon's
+		// truthful inspect category (METAINFO_UNAVAILABLE for Core M18.1 NONE).
+		return "", 0, "", inspectCategory
+	}
+	return w.inspectFillFile(ctx, job, result.Bytes)
+}
+
+// localMetainfoDir reads the configured owner folder for infoHash (unverified
+// raw bytes; the caller verifies).
+func (w *SourceFillWorker) localMetainfoDir(infoHash string) []byte {
+	if w == nil || w.metainfoDir == nil {
+		return nil
+	}
+	return w.localMetainfo(infoHash)
+}
+
+// inspectFillFile asks the daemon to resolve the file identity, forwarding
+// verified metainfo when available. Categories are the existing client-facing
+// ones.
+func (w *SourceFillWorker) inspectFillFile(ctx context.Context, job SourceFillJob, metainfo []byte) (string, uint64, string, string) {
 	req := &pbv1.InspectExternalTorrentRequest{
 		InfoHash:  job.InfoHash,
 		TimeoutMs: uint32(sourceFillInspectTimeout / time.Millisecond),

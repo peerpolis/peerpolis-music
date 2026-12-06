@@ -161,8 +161,11 @@ type debridSourceStatusDTO struct {
 	CacheMaxBytes     uint64 `json:"cache_max_bytes"`
 	BudgetWarning     bool   `json:"budget_warning"`
 
-	// MetainfoDir is the optional owner-side .torrent metadata directory.
+	// MetainfoDir is the optional dual-use .torrent metadata directory.
 	MetainfoDir string `json:"metainfo_dir,omitempty"`
+	// UI M26.7 indexer lookup preference and local availability projection.
+	IndexerLookupEnabled   bool `json:"indexer_lookup_enabled"`
+	IndexerLookupAvailable bool `json:"indexer_lookup_available"`
 
 	// Core M18.3 signed discovery projection.
 	DiscoverGlobal    bool                      `json:"discover_global"`
@@ -240,6 +243,7 @@ type debridSourceManager struct {
 	emit     func(eventType string, payload any)
 	now      func() time.Time
 	worker   *resolvers.SourceFillWorker
+	metainfo *resolvers.MetaInfoLookup
 
 	mu          sync.Mutex
 	registry    *resolvers.DebridProviderRegistry
@@ -335,6 +339,20 @@ func (m *debridSourceManager) SetRegistry(reg *resolvers.DebridProviderRegistry)
 	m.mu.Lock()
 	m.registry = reg
 	m.mu.Unlock()
+}
+
+// SetMetainfoLookup installs the UI M26.7 metainfo chain on the fill worker and
+// keeps the lookup for status projections.
+func (m *debridSourceManager) SetMetainfoLookup(lookup *resolvers.MetaInfoLookup, indexerEnabled func() bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.metainfo = lookup
+	m.mu.Unlock()
+	if m.worker != nil {
+		m.worker.SetMetainfoLookup(lookup, indexerEnabled)
+	}
 }
 
 // Notify wakes the subscription loop after a settings/daemon-status change.
@@ -1083,6 +1101,15 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 		})
 	}
 	out.MetainfoDir = settings.DebridSource.MetainfoDir
+	out.IndexerLookupEnabled = settings.DebridSource.IndexerMetainfoLookup
+	m.mu.Lock()
+	lookup := m.metainfo
+	m.mu.Unlock()
+	if lookup != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		out.IndexerLookupAvailable = lookup.HasEnabledIndexers(probeCtx)
+		cancel()
+	}
 	out.ConfigRestartRequired = m.configRestartRequired
 	out.ConfigWarnings = append([]string(nil), m.configWarnings...)
 	if out.DaemonConnected && out.Supported {
@@ -1796,13 +1823,23 @@ func (r *Router) handleDebridSourcePeerRemove(ctx context.Context, store *config
 	return EncodeOK(map[string]any{"peers": peersDTO(peers)})
 }
 
-// sourceRequestMetainfo returns hash-verified-later metainfo bytes for a source
-// request. Priority: a local .torrent explicitly chosen by the user, then the
-// candidate's indexer download URL (bounded, magnet redirects yield no bytes).
-// Only user-supplied-file failures are fatal; an indexer fetch failure silently
-// degrades to a hash-only request because alive torrents still resolve through
-// the public swarm.
-func (r *Router) sourceRequestMetainfo(ctx context.Context, req debridSourceRequestCreate) ([]byte, error) {
+// sourceRequestMetainfo returns hash-verified metainfo bytes for a source
+// request (UI M26.7 chain). Priority: the user's .torrent (fatal if wrong), the
+// dual-use hash-named metadata folder, the client auto-cache, the candidate's
+// indexer download URL, then the bounded indexer lookup. Every candidate blob is
+// verified against infoHash; only a user-supplied-file failure is fatal, so an
+// unresolvable dead torrent still degrades to today's hash-only request.
+func (r *Router) sourceRequestMetainfo(ctx context.Context, req debridSourceRequestCreate, infoHash string) ([]byte, error) {
+	hash := strings.ToLower(strings.TrimSpace(infoHash))
+	dir := ""
+	indexerEnabled := false
+	if r != nil && r.settingsStore != nil {
+		settings := r.settingsStore.Get()
+		dir = settings.DebridSource.MetainfoDir
+		indexerEnabled = settings.DebridSource.IndexerMetainfoLookup && !settings.Network.OfflineModeForced && !r.cfg.OfflineMode
+	}
+	lookup := r.metainfoLookup
+
 	userPath := strings.TrimSpace(req.MetainfoPath)
 	if userPath != "" {
 		if len(userPath) > 4096 {
@@ -1812,23 +1849,70 @@ func (r *Router) sourceRequestMetainfo(ctx context.Context, req debridSourceRequ
 		if err != nil {
 			return nil, err
 		}
+		if _, _, verifyErr := resolvers.VerifyTorrentMetainfo(raw, hash); verifyErr != nil {
+			return nil, errors.New("The torrent file does not match the requested info hash.")
+		}
+		if lookup != nil {
+			lookup.Cache().Put(raw, hash)
+		}
 		return raw, nil
 	}
+
+	// Local folder and cache: no network, no indexer exposure.
+	if lookup != nil && hash != "" {
+		if raw := lookup.ResolveLocal(hash, dir); len(raw) > 0 {
+			return raw, nil
+		}
+	}
+
 	if r == nil || r.debridSource == nil || r.debridSource.client == nil {
 		return nil, nil
 	}
 	downloadURL, _ := req.Candidate["download_url"].(string)
-	if strings.TrimSpace(downloadURL) == "" {
-		return nil, nil
+	if strings.TrimSpace(downloadURL) != "" {
+		fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		raw, err := resolvers.FetchTorrentFileBytes(fetchCtx, &http.Client{Timeout: 15 * time.Second}, downloadURL)
+		cancel()
+		if err == nil && len(raw) > 0 && len(raw) <= resolvers.MaxSourceMetainfoBytes {
+			if _, _, verifyErr := resolvers.VerifyTorrentMetainfo(raw, hash); verifyErr == nil {
+				if lookup != nil {
+					lookup.Cache().Put(raw, hash)
+				}
+				return raw, nil
+			}
+			r.debridSource.logger.Debug("source request download_url metainfo rejected")
+		} else {
+			r.debridSource.logger.Debug("source request indexer metainfo unavailable")
+		}
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	raw, err := resolvers.FetchTorrentFileBytes(fetchCtx, &http.Client{Timeout: 15 * time.Second}, downloadURL)
-	if err != nil || len(raw) == 0 || len(raw) > resolvers.MaxSourceMetainfoBytes {
-		r.debridSource.logger.Debug("source request indexer metainfo unavailable")
-		return nil, nil
+
+	if lookup != nil && indexerEnabled && hash != "" {
+		originID, titleHint := candidateInfoHashHint(req.Candidate)
+		lookupCtx, cancel := context.WithTimeout(ctx, resolvers.MetaInfoLookupRequesterTimeout)
+		result := lookup.LookupIndexers(lookupCtx, resolvers.MetaInfoLookupRequest{
+			InfoHash:         hash,
+			TitleHint:        titleHint,
+			OriginProviderID: originID,
+		})
+		cancel()
+		if len(result.Bytes) > 0 {
+			return result.Bytes, nil
+		}
 	}
-	return raw, nil
+	return nil, nil
+}
+
+// candidateInfoHashHint returns the origin Torznab provider and the selected
+// release title. The title is only used when the selected candidate itself came
+// from a Torznab indexer (so that indexer already saw it).
+func candidateInfoHashHint(candidate map[string]any) (providerID, title string) {
+	kind, _ := candidate["provider_kind"].(string)
+	if strings.TrimSpace(kind) != resolvers.ProviderKindTorznab {
+		return "", ""
+	}
+	providerID, _ = candidate["provider_id"].(string)
+	title, _ = candidate["release_title"].(string)
+	return strings.TrimSpace(providerID), strings.TrimSpace(title)
 }
 
 // readSourceMetainfoFile reads a user-chosen .torrent with a hard 2 MiB cap.
@@ -1880,6 +1964,32 @@ func (r *Router) handleDebridSourceMetainfoDirSet(ctx context.Context, store *co
 	return EncodeOK(m.status(ctx))
 }
 
+type debridSourceIndexerLookupRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// handleDebridSourceIndexerLookupSet stores the UI M26.7 preference that lets
+// the client ask the user's configured Torznab indexers for missing metainfo.
+// The setting is client-local; it never changes the daemon role.
+func (r *Router) handleDebridSourceIndexerLookupSet(ctx context.Context, store *config.SettingsStore, reqJSON []byte) []byte {
+	m := r.debridSource
+	if m == nil || store == nil {
+		return EncodeErrorCode("source_unavailable", errors.New("Debrid source peer is not available."))
+	}
+	var req debridSourceIndexerLookupRequest
+	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.indexer_lookup.set request."))
+	}
+	if _, err := store.Mutate(func(s *config.Settings) error {
+		s.DebridSource.IndexerMetainfoLookup = req.Enabled
+		return nil
+	}); err != nil {
+		return EncodeError(err)
+	}
+	m.emitEvent("owner_info", "", "indexer_lookup", "")
+	return EncodeOK(m.status(ctx))
+}
+
 func (r *Router) handleDebridSourceRequest(ctx context.Context, store *config.SettingsStore, reqJSON []byte) []byte {
 	m := r.debridSource
 	if m == nil || m.client == nil || store == nil {
@@ -1928,7 +2038,7 @@ func (r *Router) handleDebridSourceRequest(ctx context.Context, store *config.Se
 		return EncodeErrorCode("request_limit", fmt.Errorf("Too many active source requests (max %d).", sourceActiveRequestMax))
 	}
 	timeoutMS := m.currentSettings().DebridSource.RequestTimeoutMS
-	metainfo, metaErr := r.sourceRequestMetainfo(ctx, req)
+	metainfo, metaErr := r.sourceRequestMetainfo(ctx, req, infoHash)
 	if metaErr != nil {
 		return EncodeErrorCode("invalid_metainfo", metaErr)
 	}
