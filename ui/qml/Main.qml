@@ -151,6 +151,16 @@ ApplicationWindow {
     property int offlineStartingWatchdogMs: 90000
     readonly property var offlineScopes: hasBridge ? coreBridge.offlineScopes : ({})
     property string reqOfflineListId: ""
+    // UI Milestone 27.1: daemon-observed missing state for deliberate pins.
+    // Aggregation lives in Go (offline.list.missing_pinned); QML only maps it.
+    property var missingPinnedKeys: ({})
+    property var missingPinnedScopes: ({})
+    readonly property string currentAlbumScopeKey:
+        (currentRoute && currentRoute.view === "Album" && currentRoute.id) ? "album:" + currentRoute.id : ""
+    readonly property bool currentAlbumLibraryMissing:
+        !!root.missingPinnedScopes[root.currentAlbumScopeKey]
+    readonly property int currentAlbumMissingCount:
+        Number(root.missingPinnedScopes[root.currentAlbumScopeKey] || 0)
     property string reqNetStateId: ""
     property string reqRadioStartId: ""
     property string reqPlayAlbumId: ""
@@ -212,6 +222,7 @@ ApplicationWindow {
 
     function refreshOfflineAndNetworkState() {
         if (!hasBridge || !coreBridge.coreConnected) return
+        if (reqOfflineListId.length > 0) return
         reqOfflineListId = coreBridge.callAsyncParams("offline.list", {})
         reqNetStateId = coreBridge.callAsyncParams("network.state.get", {})
     }
@@ -995,6 +1006,8 @@ ApplicationWindow {
             artistView.loadArtist(route.id ? route.id : "", route.hint ? route.hint : null)
         } else if (route.view === "Album") {
             albumView.loadAlbum(route.id ? route.id : "", route.hint ? route.hint : null)
+            // UI M27.1: keep the album missing state fresh when entering the route.
+            root.refreshOfflineAndNetworkState()
         } else if (route.view === "Library") {
             libraryView.refreshAll()
         } else if (route.view === "Downloads") {
@@ -1448,6 +1461,7 @@ ApplicationWindow {
                 }
                 root.localTrackStates = avNext
             } else if (requestId === root.reqOfflineListId && method === "offline.list") {
+                root.reqOfflineListId = ""
                 var nextTrackPins = {}
                 var tKeys = data && data.pinned_track_keys ? data.pinned_track_keys : []
                 for (var ti = 0; ti < tKeys.length; ++ti) {
@@ -1462,6 +1476,9 @@ ApplicationWindow {
                 root.pinnedScopes = nextScopePins
                 root.pinnedScopeTracks = data && data.pinned_scope_tracks ? data.pinned_scope_tracks : ({})
                 root.offlineStats = data && data.stats ? data.stats : null
+                var missingProjection = data && data.missing_pinned ? data.missing_pinned : ({})
+                root.missingPinnedKeys = missingProjection.keys ? missingProjection.keys : ({})
+                root.missingPinnedScopes = missingProjection.scopes ? missingProjection.scopes : ({})
             } else if (requestId === root.reqNetStateId && method === "network.state.get") {
                 if (data) {
                     if (data.state && data.state.connection_type) {
@@ -1911,8 +1928,13 @@ ApplicationWindow {
                             pinnedScopeTracks: root.pinnedScopeTracks
                             offlineScopes: root.offlineScopes
                             offlineStarting: root.offlineStarting
+                            // UI M27.1: shell-owned missing state (externally owned inputs).
+                            libraryMissing: root.currentAlbumLibraryMissing
+                            missingPinnedCount: root.currentAlbumMissingCount
+                            missingPinnedKeys: root.missingPinnedKeys
                             partyModeActive: root.partyActive
                             partyIsHost: root.partyIsHost
+                            onLibraryRefreshRequested: root.refreshOfflineAndNetworkState()
                             onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }

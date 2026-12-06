@@ -157,6 +157,10 @@ ScrollView {
     property string reqLibrarySetConfigId: ""
     property string reqLibraryImportId: ""
     property string reqLibraryCleanupId: ""
+    // UI M27.1: legacy offline root retirement (client-owned path; explicit action only).
+    property var libraryLegacyRoot: ({})
+    property bool legacyRootConfirmVisible: false
+    property string reqRemoveLegacyRootId: ""
 
     readonly property int libraryMigrationTotal: Number(libraryMigration && libraryMigration.total !== undefined ? libraryMigration.total : 0)
     readonly property int libraryMigrationPending: Number(libraryMigration && libraryMigration.pending !== undefined ? libraryMigration.pending : 0)
@@ -169,6 +173,17 @@ ScrollView {
     readonly property int libraryMigrationPercent: libraryMigrationTotal > 0
         ? Math.max(0, Math.min(100, Math.round((libraryMigrationTotal - libraryMigrationPending) * 100 / libraryMigrationTotal)))
         : 0
+    readonly property bool libraryLegacyRootExists: !!(libraryLegacyRoot && libraryLegacyRoot.exists === true)
+    readonly property bool libraryLegacyRootEmpty: !!(libraryLegacyRoot && libraryLegacyRoot.empty === true)
+    readonly property int libraryLegacyRootFiles: Number(
+        libraryLegacyRoot && libraryLegacyRoot.file_count !== undefined ? libraryLegacyRoot.file_count : 0)
+    readonly property string libraryLegacyRootPath: libraryLegacyRoot && libraryLegacyRoot.path
+        ? String(libraryLegacyRoot.path) : ""
+    readonly property bool libraryLegacyRootVisible: librarySupported
+        && (libraryLegacyRootExists || libraryMigrationTotal > 0)
+    readonly property bool libraryLegacyRootRetirable: librarySupported && libraryLegacyRootExists
+        && libraryLegacyRootEmpty && libraryLegacyRoot && libraryLegacyRoot.removable === true
+        && libraryMigrationPending === 0 && libraryMigrationTotal > 0
 
     signal openAddons()
     signal openKeyboardShortcuts()
@@ -313,6 +328,7 @@ ScrollView {
         libraryRestartRequired = !!(data && data.restart_required)
         libraryStats = data && data.stats ? data.stats : ({})
         libraryMigration = data && data.migration ? data.migration : ({})
+        libraryLegacyRoot = data && data.legacy_root ? data.legacy_root : ({})
         libraryLoading = false
     }
 
@@ -337,6 +353,36 @@ ScrollView {
         libraryBusy = true
         reqLibraryCleanupId = coreBridge.callAsyncParams("library.cleanupLegacy", { confirm: true })
         if (reqLibraryCleanupId.length === 0) libraryBusy = false
+    }
+
+    // UI M27.1: the empty legacy folder is only ever removed after an explicit
+    // confirmation; nothing here runs automatically.
+    function openLegacyRootFolder() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryLegacyRootPath.length === 0) return
+        coreBridge.openLocalPath(libraryLegacyRootPath)
+    }
+
+    function requestRemoveLegacyRoot() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryBusy || !libraryLegacyRootRetirable) return
+        legacyRootConfirmVisible = true
+        libraryRemoveLegacyRootDialog.open()
+    }
+
+    function confirmRemoveLegacyRoot() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        legacyRootConfirmVisible = false
+        libraryRemoveLegacyRootDialog.close()
+        libraryBusy = true
+        reqRemoveLegacyRootId = coreBridge.callAsyncParams("library.removeLegacyRoot", {
+            confirm: true,
+            path: libraryLegacyRootPath
+        })
+        if (reqRemoveLegacyRootId.length === 0) libraryBusy = false
+    }
+
+    function cancelRemoveLegacyRoot() {
+        legacyRootConfirmVisible = false
+        libraryRemoveLegacyRootDialog.close()
     }
 
     function libraryFmtBytes(value) {
@@ -1001,6 +1047,18 @@ ScrollView {
                     settingsView.statusMessage = error || qsTr("Could not delete the verified duplicates.")
                     settingsView.statusIsError = true
                 }
+            } else if (requestId === settingsView.reqRemoveLegacyRootId && method === "library.removeLegacyRoot") {
+                settingsView.reqRemoveLegacyRootId = ""
+                settingsView.libraryBusy = false
+                settingsView.legacyRootConfirmVisible = false
+                if (ok && data) {
+                    settingsView.statusMessage = qsTr("The empty legacy downloads folder was removed.")
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.statusMessage = error || qsTr("Could not remove the legacy downloads folder.")
+                    settingsView.statusIsError = true
+                }
+                settingsView.loadLibraryConfig()
             } else if (requestId === settingsView.reqStorageValidateId && method === "storage.validate") {
                 settingsView.reqStorageValidateId = ""
                 settingsView.storageBusy = false
@@ -3160,6 +3218,123 @@ ScrollView {
                                 Item { Layout.fillWidth: true }
                             }
 
+                            // UI M27.1: explicit retirement of the empty legacy folder.
+                            // The legacy root is client-owned; nothing is deleted automatically.
+                            ColumnLayout {
+                                objectName: "libraryLegacyRootSection"
+                                Layout.fillWidth: true
+                                visible: settingsView.libraryLegacyRootVisible
+                                spacing: Theme.spaceXs
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Legacy downloads folder")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: settingsView.libraryLegacyRootPath
+                                    color: Theme.textMuted
+                                    font.pixelSize: 10
+                                    elide: Text.ElideMiddle
+                                }
+
+                                Label {
+                                    objectName: "libraryLegacyRootEmpty"
+                                    Layout.fillWidth: true
+                                    visible: settingsView.libraryLegacyRootExists && settingsView.libraryLegacyRootEmpty
+                                    text: qsTr("This folder contains no files. Removing it finishes the migration; the peerpolisd library is not affected.")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Label {
+                                    objectName: "libraryLegacyRootItems"
+                                    Layout.fillWidth: true
+                                    visible: settingsView.libraryLegacyRootExists && !settingsView.libraryLegacyRootEmpty
+                                    text: qsTr("This folder still contains %1 item(s), including hidden files or subfolders. Nothing is removed automatically.")
+                                        .arg(settingsView.libraryLegacyRootFiles)
+                                    color: Theme.statusWarning
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Label {
+                                    objectName: "libraryLegacyRootRemoved"
+                                    Layout.fillWidth: true
+                                    visible: !settingsView.libraryLegacyRootExists
+                                    text: qsTr("The legacy downloads folder is no longer present. It is recreated only if a legacy download needs it.")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: settingsView.libraryLegacyRootExists && settingsView.libraryMigrationPending > 0
+                                    text: qsTr("Finish importing the pending legacy files before retiring this folder.")
+                                    color: Theme.statusWarning
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceSm
+
+                                    Button {
+                                        id: libraryOpenLegacyRootBtn
+                                        objectName: "libraryOpenLegacyRootButton"
+                                        property string helpKey: "offline.path_actions"
+                                        visible: settingsView.libraryLegacyRootExists && !settingsView.libraryLegacyRootEmpty
+                                        Accessible.name: qsTr("Open the legacy downloads folder")
+                                        Accessible.description: qsTr("Review the remaining files in your file manager")
+                                        enabled: !settingsView.libraryBusy
+                                        text: qsTr("Open folder")
+                                        HoverToolTip { text: qsTr("Open the legacy folder to review remaining items") }
+                                        onClicked: settingsView.openLegacyRootFolder()
+                                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                                        contentItem: Label { text: libraryOpenLegacyRootBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                                    }
+
+                                    Button {
+                                        id: libraryRemoveLegacyRootBtn
+                                        objectName: "libraryRemoveLegacyRootButton"
+                                        property string helpKey: "offline.path_actions"
+                                        visible: settingsView.libraryLegacyRootExists && settingsView.libraryLegacyRootEmpty
+                                        Accessible.name: qsTr("Remove the empty legacy downloads folder")
+                                        Accessible.description: qsTr("Delete only the empty folder; no file is ever removed")
+                                        enabled: settingsView.libraryLegacyRootRetirable && !settingsView.libraryBusy
+                                        text: qsTr("Remove empty legacy folder…")
+                                        HoverToolTip {
+                                            text: settingsView.libraryLegacyRootRetirable
+                                                ? qsTr("Remove the empty legacy folder after confirmation")
+                                                : qsTr("Wait for the pending migration work to finish")
+                                        }
+                                        onClicked: settingsView.requestRemoveLegacyRoot()
+                                        background: Rectangle {
+                                            radius: Theme.radiusPill
+                                            color: libraryRemoveLegacyRootBtn.enabled ? Theme.tintColor(Theme.statusError, 0.18) : Theme.bgElevated
+                                            border.color: libraryRemoveLegacyRootBtn.enabled ? Theme.statusError : Theme.borderSubtle
+                                        }
+                                        contentItem: Label {
+                                            text: libraryRemoveLegacyRootBtn.text
+                                            color: libraryRemoveLegacyRootBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                            font.bold: true
+                                            font.pixelSize: Theme.fontXs
+                                            leftPadding: 12
+                                            rightPadding: 12
+                                        }
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+                            }
+
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Legacy files are deleted only after the daemon verifies the canonical copy. Migrated pins keep the deliberate download kind.")
@@ -4613,6 +4788,84 @@ ScrollView {
 
         onClosed: {
             settingsView.storageApplyConfirmVisible = false
+        }
+    }
+
+    // UI M27.1: destructive confirmation for removing the empty legacy folder.
+    // There is no automatic path to this dialog: it only opens from the button.
+    Dialog {
+        id: libraryRemoveLegacyRootDialog
+        objectName: "libraryRemoveLegacyRootDialog"
+        title: qsTr("Remove the legacy downloads folder?")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(settingsView.width - 32, 520)
+        closePolicy: Popup.CloseOnEscape
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This removes %1, which contains no files. The peerpolisd content library is not affected. The folder is only recreated if the app ever needs to store a local copy again.")
+                    .arg(settingsView.libraryLegacyRootPath)
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    id: libraryRemoveLegacyRootCancelBtn
+                    objectName: "libraryRemoveLegacyRootCancel"
+                    property string helpKey: "offline.path_actions"
+                    Accessible.name: qsTr("Keep the legacy downloads folder")
+                    Accessible.description: qsTr("Close the dialog without removing anything")
+                    text: qsTr("Keep folder")
+                    onClicked: settingsView.cancelRemoveLegacyRoot()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: libraryRemoveLegacyRootCancelBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                }
+
+                Button {
+                    id: libraryRemoveLegacyRootConfirmBtn
+                    objectName: "libraryRemoveLegacyRootConfirm"
+                    property string helpKey: "offline.path_actions"
+                    Accessible.name: qsTr("Remove the empty legacy downloads folder")
+                    Accessible.description: qsTr("Delete only the empty folder; no file is ever removed")
+                    enabled: settingsView.libraryLegacyRootRetirable && !settingsView.libraryBusy
+                    text: qsTr("Remove folder")
+                    onClicked: settingsView.confirmRemoveLegacyRoot()
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: libraryRemoveLegacyRootConfirmBtn.enabled ? Theme.statusError : Theme.bgElevated
+                        border.color: libraryRemoveLegacyRootConfirmBtn.enabled ? Theme.statusError : Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: libraryRemoveLegacyRootConfirmBtn.text
+                        color: libraryRemoveLegacyRootConfirmBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                        font.bold: true
+                        font.pixelSize: Theme.fontXs
+                        leftPadding: 14
+                        rightPadding: 14
+                    }
+                }
+            }
+        }
+
+        onClosed: {
+            settingsView.legacyRootConfirmVisible = false
         }
     }
     // qmllint enable unqualified

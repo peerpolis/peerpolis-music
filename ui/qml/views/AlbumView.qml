@@ -43,15 +43,22 @@ ScrollView {
     property var albumCacheStatus: null
     property string cacheStatusRequestId: ""
     property int cacheEventsGeneration: 0
-    // UI Milestone 27: canonical library missing state (SPEC §8 "Moved/missing items").
-    // `libraryMissing`/`missingPinnedCount`/`missingPinnedKeys` may be supplied by the
-    // shell; tracklist rows may also carry library_state === "missing".
+    // UI Milestone 27/27.1: canonical library missing state (SPEC §8 "Moved/missing items").
+    // `libraryMissing`/`missingPinnedCount`/`missingPinnedKeys` are shell-owned inputs:
+    // the shell binds them to the Go `offline.list.missing_pinned` projection. Never
+    // assign them internally (that would remove the shell binding); request a shell
+    // refetch instead (`libraryRefreshRequested`).
     property bool libraryMissing: false
     property int missingPinnedCount: 0
     property var missingPinnedKeys: ({})
     property bool libraryLocating: false
     property string libraryScanRequestId: ""
     property int tracklistGeneration: 0
+    readonly property bool librarySupported: {
+        if (typeof coreBridge === "undefined" || coreBridge === null) return false
+        var caps = coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+        return !!(caps.library && caps.library.supported === true)
+    }
     readonly property bool canUseHeaderActions: loaded
     readonly property bool canDownloadAlbum: loaded && albumMbid.length > 0 && tracklistModel.count > 0
     readonly property bool isLocalAlbum: albumMbid.length > 0 && albumMbid.indexOf("local:") === 0
@@ -137,6 +144,8 @@ ScrollView {
     signal dismissOfflineProgressRequested(string scopeType, string scopeId)
     signal openDownloadsRequested()
     signal albumNoticeRequested(string message, string severity)
+    // UI M27.1: ask the shell to refetch offline.list after a library scan.
+    signal libraryRefreshRequested()
 
     function albumMenuContext() {
         return {
@@ -379,7 +388,7 @@ ScrollView {
 
     // UI Milestone 27: a recoverable library copy is never silently re-downloaded.
     function locateInLibrary() {
-        if (albumMbid.length === 0 || libraryLocating) return
+        if (albumMbid.length === 0 || libraryLocating || !librarySupported) return
         if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
         libraryLocating = true
         libraryScanRequestId = coreBridge.callAsyncParams("library.scan", { dry_run: false })
@@ -388,6 +397,7 @@ ScrollView {
 
     function downloadAlbumAgain() {
         if (!canDownloadAlbum || offlineActive || offlinePaused) return
+        if (offlineStarting && offlineStarting["album:" + albumMbid] === true) return
         albumView.pinOfflineRequested("album", albumMbid, tracksList())
     }
 
@@ -478,9 +488,6 @@ ScrollView {
         albumCacheStatus = null
         cacheStatusRequestId = ""
         cacheEventsGeneration += 1
-        libraryMissing = false
-        missingPinnedCount = 0
-        missingPinnedKeys = ({})
         libraryLocating = false
         libraryScanRequestId = ""
         tracklistGeneration += 1
@@ -561,10 +568,10 @@ ScrollView {
                 if (ok && data) {
                     var reattached = Number(data.reattached || 0)
                     var stillMissing = Number(data.missing || 0)
+                    // The shell owns the missing props; never assign to them here
+                    // (that would break the shell binding). Ask for a refetch.
+                    albumView.libraryRefreshRequested()
                     if (reattached > 0) {
-                        albumView.libraryMissing = false
-                        albumView.missingPinnedCount = 0
-                        albumView.missingPinnedKeys = ({})
                         albumView.albumNoticeRequested(qsTr("Library scan reattached %1 item(s).").arg(reattached), "info")
                     } else {
                         albumView.albumNoticeRequested(qsTr("No files were reattached; %1 item(s) are still missing.").arg(stillMissing), "info")
@@ -1094,11 +1101,15 @@ ScrollView {
                     Button {
                         id: albumLocateBtn
                         objectName: "albumLocateInLibraryButton"
-                        enabled: !albumView.libraryLocating
-                        text: albumView.libraryLocating ? qsTr("Locating…") : qsTr("Locate inside library")
+                        enabled: !albumView.libraryLocating && albumView.librarySupported
+                        text: albumView.libraryLocating ? qsTr("Locating…") : qsTr("Locate in library")
                         Accessible.name: qsTr("Locate this album inside the content library")
                         Accessible.description: qsTr("Scan the peerpolisd content library and reattach files that were moved or renamed")
-                        HoverToolTip { text: qsTr("Scan the library and reattach moved files") }
+                        HoverToolTip {
+                            text: albumView.librarySupported
+                                ? qsTr("Scan the library and reattach moved files")
+                                : qsTr("Connect peerpolisd with content-library support to scan")
+                        }
                         onClicked: albumView.locateInLibrary()
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -1119,6 +1130,7 @@ ScrollView {
                         id: albumDownloadAgainBtn
                         objectName: "albumDownloadAgainButton"
                         enabled: albumView.canDownloadAlbum && !albumView.offlineActive && !albumView.offlinePaused
+                            && !(albumView.offlineStarting && albumView.offlineStarting["album:" + albumView.albumMbid] === true)
                         text: qsTr("Download again")
                         Accessible.name: qsTr("Download this album again")
                         Accessible.description: qsTr("Explicitly re-download the album; missing files are never replaced silently")

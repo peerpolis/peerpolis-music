@@ -196,6 +196,11 @@ Rectangle {
             objectName: "offlineDirStatus"
             Layout.fillWidth: true
             text: {
+                // UI M27.1: the legacy folder is created lazily after migration, so an
+                // absent folder is the normal retired state, not a red error.
+                if (!offlineCard.info || offlineCard.info.exists !== true) {
+                    return qsTr("Not created • created only if a legacy download needs it")
+                }
                 var parts = [
                     offlineCard.existsLabel(offlineCard.info ? offlineCard.info.exists : false),
                     offlineCard.writableLabel(offlineCard.info ? offlineCard.info.writable : false)
