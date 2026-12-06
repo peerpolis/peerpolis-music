@@ -1,0 +1,30 @@
+{
+  "data": {
+    "album_key": "alb-ready",
+    "album_mbid": "alb-ready",
+    "cached": true,
+    "client_token": "golden-token",
+    "daemon_connected": false,
+    "empty_explanation": "peerpolisd is offline, so local and group sources could not be checked. Reconnect the daemon and try again.",
+    "empty_reason": "daemon_offline",
+    "expires_at_unix_ms": 1770000000000,
+    "expires_in_ms": 1800000,
+    "external_included": true,
+    "external_mode": "auto",
+    "external_providers_available": 2,
+    "external_requested": true,
+    "query_budget": {
+      "inspect_calls_limit": 8,
+      "inspect_calls_used": 0,
+      "provider_queries_limit": 8,
+      "provider_queries_used": 0
+    },
+    "server_time_ms": 1769998200000,
+    "session_id": "golden-session",
+    "sources": [],
+    "state": "empty",
+    "tier_mix": null,
+    "total_tracks": 3
+  },
+  "ok": true
+}

@@ -81,21 +81,28 @@ type AlbumSourceDTO struct {
 }
 
 type AlbumSourcesResolveResponse struct {
-	SessionID      string                    `json:"session_id"`
-	AlbumMBID      string                    `json:"album_mbid,omitempty"`
-	AlbumKey       string                    `json:"album_key"`
-	ClientToken    string                    `json:"client_token,omitempty"`
-	State          string                    `json:"state"`
-	Cached         bool                      `json:"cached"`
-	TotalTracks    int                       `json:"total_tracks"`
-	ExpiresAtMS    int64                     `json:"expires_at_unix_ms"`
-	ExpiresInMS    int64                     `json:"expires_in_ms"`
-	ServerTimeMS   int64                     `json:"server_time_ms"`
-	TierMix        map[string]int            `json:"tier_mix"`
-	QueryBudget    AlbumSourcesQueryBudget   `json:"query_budget"`
-	Sources        []AlbumSourceDTO          `json:"sources"`
-	Warnings       []string                  `json:"warnings,omitempty"`
-	ProviderErrors []resolvers.ProviderError `json:"provider_errors,omitempty"`
+	SessionID                  string                    `json:"session_id"`
+	AlbumMBID                  string                    `json:"album_mbid,omitempty"`
+	AlbumKey                   string                    `json:"album_key"`
+	ClientToken                string                    `json:"client_token,omitempty"`
+	State                      string                    `json:"state"`
+	Cached                     bool                      `json:"cached"`
+	TotalTracks                int                       `json:"total_tracks"`
+	ExpiresAtMS                int64                     `json:"expires_at_unix_ms"`
+	ExpiresInMS                int64                     `json:"expires_in_ms"`
+	ServerTimeMS               int64                     `json:"server_time_ms"`
+	TierMix                    map[string]int            `json:"tier_mix"`
+	QueryBudget                AlbumSourcesQueryBudget   `json:"query_budget"`
+	Sources                    []AlbumSourceDTO          `json:"sources"`
+	Warnings                   []string                  `json:"warnings,omitempty"`
+	ProviderErrors             []resolvers.ProviderError `json:"provider_errors,omitempty"`
+	DaemonConnected            bool                      `json:"daemon_connected"`
+	ExternalMode               string                    `json:"external_mode"`
+	ExternalRequested          bool                      `json:"external_requested"`
+	ExternalIncluded           bool                      `json:"external_included"`
+	ExternalProvidersAvailable int                       `json:"external_providers_available"`
+	EmptyReason                string                    `json:"empty_reason,omitempty"`
+	EmptyExplanation           string                    `json:"empty_explanation,omitempty"`
 }
 
 type albumSourcesInflight struct {
@@ -103,6 +110,7 @@ type albumSourcesInflight struct {
 }
 
 func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) []byte {
+	startedAt := time.Now()
 	if r.albumSources == nil || r.sourceSessions == nil {
 		return EncodeError(errors.New("album source resolver is not initialized"))
 	}
@@ -185,9 +193,47 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 			InspectCallsUsed: res.InspectCalls, InspectCallsLimit: 8,
 		},
 		Warnings: res.Warnings, ProviderErrors: res.ProviderErrors,
-		Sources: mapAlbumSources(r, res.Sources, req.IncludeCandidateIDs),
+		Sources:                    mapAlbumSources(r, res.Sources, req.IncludeCandidateIDs),
+		DaemonConnected:            r.isDaemonConnected(),
+		ExternalMode:               r.externalFallbackMode(),
+		ExternalRequested:          req.IncludeExternal != nil,
+		ExternalIncluded:           include,
+		ExternalProvidersAvailable: res.ExternalProviderCount,
 	}
 	out.State = albumSourcesState(out.Sources)
+	if len(out.Sources) == 0 {
+		out.EmptyReason, out.EmptyExplanation = explainEmptyAlbumSources(albumSourcesEmptyInput{
+			DaemonConnected:    out.DaemonConnected,
+			ExternalMode:       out.ExternalMode,
+			ExternalRequested:  out.ExternalRequested,
+			ExternalIncluded:   out.ExternalIncluded,
+			ExternalProviders:  out.ExternalProvidersAvailable,
+			ProviderQueries:    res.ProviderQueries,
+			ProviderQueryLimit: 8,
+			InspectCalls:       res.InspectCalls,
+			InspectCallLimit:   8,
+			ProviderErrorCount: len(res.ProviderErrors),
+			SourceCount:        len(out.Sources),
+			TrackCount:         len(tracks),
+		})
+	}
+	r.logAlbumSourcesResolve(albumSourcesLogInput{
+		AlbumMBIDPresent:   strings.TrimSpace(req.AlbumMBID) != "",
+		AlbumTitlePresent:  albumTitle != "",
+		ArtistPresent:      artistName != "",
+		TrackCount:         len(tracks),
+		IncludeRequested:   req.IncludeExternal != nil,
+		IncludeEffective:   include,
+		ExternalMode:       out.ExternalMode,
+		ProvidersAvailable: out.ExternalProvidersAvailable,
+		ForceRefresh:       req.ForceRefresh,
+		Cached:             cached,
+		State:              out.State,
+		SourceCount:        len(out.Sources),
+		ProviderErrorCount: len(res.ProviderErrors),
+		EmptyReason:        out.EmptyReason,
+		StartedAt:          startedAt,
+	})
 	return EncodeOK(out)
 }
 

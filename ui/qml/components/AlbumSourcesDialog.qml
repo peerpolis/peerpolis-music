@@ -3,14 +3,20 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import PeerPolis.Music
 
-// Choose Source dialog — explicit state machine (UI Milestone 22, plan §4.1/§7.1).
+// Choose Source dialog (UI M22b repair — plan §5 D1–D6/D10, §6–§8).
 //
 // Single source of truth: `dialogState` plus `openGeneration`. Every entry point
-// (openFor, retry, refresh, external toggle) funnels through resolve(); replies are
-// applied only when both the request id and the generation still match. The dialog
-// therefore always settles in an observable state instead of staying blank/spinning:
-// idle | loading | ready | empty | error | offline | no_tracks | local_album |
-// inspect_download | inspect_pinned | canceled.
+// (openFor, tracksUpdated, retry, refresh, external opt-in) funnels through
+// resolve(); replies are applied only when both the request id and the generation
+// still match, and only the latest request may change `dialogState`. The dialog is
+// overlay-parented (never sized from the album-header item that declares it), has
+// one bounded body viewport (list OR text, never both, never blank), and every
+// state renders copy and at least one action.
+//
+// States: idle | loading | ready | empty | error | offline | no_album | no_tracks |
+//         local_album | reference_downloading | reference_pinned | canceled.
+// Reference modes (already offline / download running) still resolve cache-first
+// and render the source list read-only with an explanatory banner.
 Popup {
     id: root
     objectName: "albumSourcesDialog"
@@ -45,10 +51,24 @@ Popup {
     property bool sourcesExpired: false
     property var inspectProgress: null
 
-    readonly property bool loading: dialogState === "loading"
-    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    // "" | "downloading" | "pinned" — resolves first, renders reference list.
+    property string referenceMode: ""
 
-    // ---- M20 public surface (kept for AlbumView/Main and existing tests) ----
+    // Explainability mirrored from the additive Go response fields (plan §5 D5).
+    property string emptyReason: ""
+    property string emptyExplanation: ""
+    property string externalMode: ""
+    property int externalProvidersAvailable: 0
+    property bool providersReported: false
+    property bool daemonReportedOnline: true
+
+    // Presentation only.
+    property bool whyExpanded: false
+    property bool focusPending: false
+    property bool suppressExternalToggle: false
+    property bool updatingFromResponse: false
+
+    // ---- M20/M22 public surface (kept for AlbumView/Main and existing tests) ----
     property string errorText: ""
     property var sources: []
     property string sessionId: ""
@@ -57,6 +77,9 @@ Popup {
     property string selectedSourceId: ""
     property bool fillUnmatched: false
     property bool includeExternal: true
+    // True only after the user explicitly toggled "Search external sources";
+    // the first resolve always omits include_external so Go applies Auto/Ask.
+    property bool externalExplicit: false
     property string statusText: ""
     property bool cacheBusy: false
     property string reqResolveId: ""
@@ -66,16 +89,36 @@ Popup {
     property int tokenSeq: 0
     property int listIndex: -1
 
-    // Focus targets resolved by state (keyboard/a11y, plan §6.5).
+    // Focus targets resolved by state (keyboard/a11y, plan §6.2 invariant 8).
     property Item firstSourceDownloadItem: null
     property Item retryButtonItem: null
     property Item closeButtonItem: null
+    property Item openDownloadsButtonItem: null
 
     signal downloadRequested(string sessionId, string sourceId, bool fillUnmatched)
     signal dialogClosed()
     signal openDownloadsRequested()
+    // Additive: lets the caller navigate to Settings → Addons / Diagnostics for
+    // the actionable empty-state actions (wired by AlbumView; safe if unconnected).
+    signal settingsRequested(string section)
 
     // ---- Derived presentation state ----------------------------------------
+    readonly property bool loading: dialogState === "loading"
+    readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool bridgeReady: hasBridge && coreBridge.coreConnected === true
+    readonly property bool listStateActive: dialogState === "ready"
+                                            || dialogState === "reference_downloading"
+                                            || dialogState === "reference_pinned"
+    readonly property bool referenceActive: referenceMode.length > 0
+    readonly property bool daemonOfflineEffective: daemonOffline || !daemonReportedOnline
+    readonly property bool textStateActive: !listStateActive && dialogState !== "idle"
+    readonly property bool narrowFooter: width <= 560
+    readonly property bool badgesSurfaceVisible: dialogState !== "idle"
+                                                  && dialogState !== "local_album"
+                                                  && dialogState !== "no_tracks"
+                                                  && dialogState !== "no_album"
+    readonly property bool badgesRowVisible: badgesSurfaceVisible && height > 420
+
     readonly property string cacheState: root.cacheStatus && root.cacheStatus.state !== undefined
                                              ? String(root.cacheStatus.state) : ""
     readonly property int cacheCompleted: root.cacheStatus && root.cacheStatus.completed_tracks !== undefined
@@ -84,9 +127,6 @@ Popup {
                                           ? Number(root.cacheStatus.total_tracks) : 0
     readonly property string cacheOrigin: root.cacheStatus && root.cacheStatus.origin !== undefined
                                               ? String(root.cacheStatus.origin) : ""
-    readonly property bool badgesSurfaceVisible: root.dialogState !== "idle"
-                                                 && root.dialogState !== "local_album"
-                                                 && root.dialogState !== "no_tracks"
     readonly property bool cacheBadgeVisible: root.badgesSurfaceVisible
                                               && (root.cacheState === "queued"
                                                   || root.cacheState === "running"
@@ -106,9 +146,19 @@ Popup {
                                          || root.dialogState === "offline"
                                          || root.dialogState === "empty"
                                          || root.dialogState === "canceled"
-    readonly property bool openDownloadsVisible: root.albumPinned
-                                                 || root.dialogState === "inspect_download"
-                                                 || root.dialogState === "inspect_pinned"
+    readonly property bool openDownloadsVisible: root.albumPinned || root.referenceActive
+    readonly property bool whyVisible: root.dialogState === "empty"
+                                       || root.dialogState === "error"
+                                       || root.dialogState === "offline"
+
+    readonly property bool externalToggleEnabled: !root.loading
+                                                  && root.bridgeReady
+                                                  && !root.daemonOfflineEffective
+                                                  && root.dialogState !== "idle"
+                                                  && root.dialogState !== "offline"
+                                                  && root.dialogState !== "no_album"
+                                                  && root.dialogState !== "no_tracks"
+                                                  && root.dialogState !== "local_album"
 
     readonly property int budgetUsed: {
         if (!root.queryBudget) return 0
@@ -122,7 +172,9 @@ Popup {
         if (root.queryBudget.provider_queries_limit !== undefined) return Number(root.queryBudget.provider_queries_limit)
         return 0
     }
-    readonly property bool budgetVisible: (root.dialogState === "ready" || root.dialogState === "empty")
+    readonly property bool budgetVisible: (root.listStateActive
+                                           || root.dialogState === "empty"
+                                           || root.dialogState === "error")
                                           && root.budgetLimit > 0
     readonly property bool budgetAtLimit: root.budgetLimit > 0 && root.budgetUsed >= root.budgetLimit
     readonly property string budgetText: root.budgetAtLimit
@@ -143,37 +195,90 @@ Popup {
         if (names.length > 0) text += " " + names.join(", ")
         return text
     }
-    readonly property bool warningsVisible: root.warningsText.length > 0
-                                            && (root.dialogState === "ready" || root.dialogState === "empty")
+    readonly property bool warningsVisible: root.warningsText.length > 0 && root.listStateActive
+    readonly property bool providerCountVisible: root.providersReported
+                                                 && root.width > 560
+                                                 && root.dialogState !== "idle"
+    readonly property bool cachedChipVisible: root.cachedResult && root.listStateActive
+    readonly property bool expiryVisible: root.listStateActive && root.expiresInMs > 0 && !root.sourcesExpired
 
-    readonly property string emptyExplanation: {
-        if (root.dialogState !== "empty") return ""
-        if (root.daemonOffline) return qsTr("peerpolisd is offline, so only local and already-downloaded sources could be checked.")
-        if (root.budgetAtLimit) return qsTr("No sources found. Provider budget reached (%1/%2); try again later.").arg(root.budgetUsed).arg(root.budgetLimit)
-        return ""
+    readonly property bool whyHasDetails: root.emptyReason.length > 0
+                                          || root.emptyExplanation.length > 0
+                                          || root.providersReported
+                                          || root.externalMode.length > 0
+                                          || root.providerErrorCount > 0
+                                          || root.warningCount > 0
+                                          || root.budgetLimit > 0
+                                          || root.errorCode.length > 0
+                                          || root.daemonOfflineEffective
+
+    readonly property string externalModeHint: {
+        if (root.daemonOfflineEffective) return qsTr("peerpolisd is offline; external sources are unavailable.")
+        if (root.externalMode === "ask") {
+            return root.includeExternal
+                    ? qsTr("Ask mode: external search is on for this check.")
+                    : qsTr("Ask mode: external search is off until you enable it.")
+        }
+        if (root.externalMode === "auto") return qsTr("Auto mode: external search follows your Playback setting.")
+        return qsTr("External search follows your Playback setting (Auto or Ask).")
     }
+    readonly property string providerCountText: qsTr("%1 external providers").arg(root.externalProvidersAvailable)
+
     readonly property string noTracksText: root.tracklistLoading
-                                                ? qsTr("The tracklist is still loading.")
-                                                : qsTr("This album has no tracklist to match yet.")
+                                               ? qsTr("The tracklist is still loading.")
+                                               : qsTr("This album has no tracklist to match yet.")
 
     readonly property var progressData: root.inspectProgress !== null
                                             ? root.inspectProgress
                                             : (root.downloadProgress !== null ? root.downloadProgress : ({}))
     readonly property var inspectTracks: root.progressData && root.progressData.tracks
-                                              ? root.progressData.tracks : []
+                                             ? root.progressData.tracks : []
     readonly property int inspectCompleted: root.progressData && root.progressData.completed_tracks !== undefined
                                                 ? Number(root.progressData.completed_tracks) : 0
     readonly property int inspectTotal: root.progressData && root.progressData.total_tracks !== undefined
                                             ? Number(root.progressData.total_tracks)
                                             : (root.tracks ? root.tracks.length : 0)
     readonly property real inspectPercent: root.progressData && root.progressData.percent !== undefined
-                                                ? Math.max(0, Math.min(100, Number(root.progressData.percent))) : 0
+                                               ? Math.max(0, Math.min(100, Number(root.progressData.percent))) : 0
     readonly property string inspectPercentText: root.inspectPercent > 0
                                                      ? qsTr("%1%").arg(Math.round(root.inspectPercent))
                                                      : ""
 
     readonly property string accessibleDialogName: qsTr("Album sources for %1").arg(
                                                        root.albumTitle.length > 0 ? root.albumTitle : root.albumMbid)
+
+    readonly property string referenceBannerText: root.referenceMode === "downloading"
+                                                      ? qsTr("Download in progress — sources shown for reference.")
+                                                      : qsTr("Already offline — sources shown for reference. Remove the offline copy to change the source.")
+
+    readonly property string stateTitle: {
+        switch (root.dialogState) {
+        case "loading":
+            return root.referenceActive ? qsTr("Checking sources for reference…") : qsTr("Checking album sources…")
+        case "ready":
+            return qsTr("Album sources")
+        case "empty":
+            return qsTr("No sources found")
+        case "error":
+            return qsTr("Couldn't check sources")
+        case "offline":
+            return qsTr("Can't check sources")
+        case "no_album":
+            return qsTr("Album unavailable")
+        case "no_tracks":
+            return qsTr("Tracklist unavailable")
+        case "local_album":
+            return qsTr("Local album")
+        case "reference_downloading":
+            return qsTr("Sources — download in progress")
+        case "reference_pinned":
+            return qsTr("Sources — already offline")
+        case "canceled":
+            return qsTr("Source check canceled")
+        default:
+            return qsTr("Album sources")
+        }
+    }
 
     // ---- Helpers ------------------------------------------------------------
     function isLocalId(id) {
@@ -214,6 +319,29 @@ Popup {
         }
     }
 
+    // Debug instrumentation (plan D10): only in debug mode, and never with titles,
+    // hashes, magnets, URLs, or client tokens.
+    function logStage(stage, extra) {
+        if (!root.hasBridge) return
+        if (coreBridge.debugMode !== true) return
+        if (typeof coreBridge.appendClientLog !== "function") return
+        var parts = ["stage=" + String(stage || "")]
+        if (extra && typeof extra === "object") {
+            for (var key in extra) {
+                if (!extra.hasOwnProperty(key)) continue
+                parts.push(String(key) + "=" + String(extra[key]))
+            }
+        }
+        coreBridge.appendClientLog("DEBUG", "qml", "AlbumSourcesDialog", parts.join(" "))
+    }
+
+    // Keeps the checkbox in sync with policy state without re-entering onToggled.
+    function setExternalChecked(value) {
+        root.suppressExternalToggle = true
+        if (externalCheck) externalCheck.checked = value === true
+        root.suppressExternalToggle = false
+    }
+
     function resetForOpen() {
         root.dialogState = "idle"
         root.sources = []
@@ -243,10 +371,23 @@ Popup {
         root.firstSourceDownloadItem = null
         root.inspectProgress = null
         root.includeExternal = true
+        root.externalExplicit = false
+        root.referenceMode = ""
+        root.emptyReason = ""
+        root.emptyExplanation = ""
+        root.externalMode = ""
+        root.externalProvidersAvailable = 0
+        root.providersReported = false
+        root.daemonReportedOnline = true
+        root.whyExpanded = false
+        root.focusPending = false
+        root.setExternalChecked(true)
+        if (fillCheck) fillCheck.checked = false
     }
 
     // `options` is optional: AlbumView calls openFor(..., options) from QML while the
-    // M20 regression test calls openFor(mbid, title, artist, tracks) from C++.
+    // M20/M22 regression tests call openFor(mbid, title, artist, tracks) from C++.
+    // Keep exactly four declared parameters and read the optional fifth from arguments.
     function openFor(mbid, title, artist, trackList) {
         var options = arguments.length > 4 && arguments[4] ? arguments[4] : ({})
         if (root.reqResolveId.length > 0) root.cancelInflight()
@@ -260,9 +401,7 @@ Popup {
 
         var online = options.daemonOnline !== undefined ? options.daemonOnline === true : root.daemonOnline
         root.daemonOffline = !online
-        root.includeExternal = online
-        externalCheck.checked = root.includeExternal
-        fillCheck.checked = false
+        root.daemonReportedOnline = true
 
         var localAlbumRequest = options.localAlbum !== undefined ? options.localAlbum === true : root.localAlbum
         var listLoading = options.tracklistLoading !== undefined ? options.tracklistLoading === true : root.tracklistLoading
@@ -270,39 +409,86 @@ Popup {
         var downloadActive = options.downloadActive !== undefined ? options.downloadActive === true : root.albumDownloadActive
         if (options.progress !== undefined && options.progress !== null) root.inspectProgress = options.progress
 
-        // §4.1 preconditions: never issue a request unless every precondition holds.
-        if (!root.hasBridge || !coreBridge.coreConnected) {
+        // §6.1 target state machine: preconditions short-circuit with copy; a valid
+        // album with tracks resolves (reference modes resolve cache-first as well).
+        var branch = "resolve"
+        if (!root.hasBridge || !root.bridgeReady) {
+            branch = "offline"
+        } else if (root.albumMbid.length === 0) {
+            branch = "no_album"
+        } else if (localAlbumRequest || root.isLocalId(root.albumMbid)) {
+            branch = "local_album"
+        } else if (listLoading || !root.tracks || root.tracks.length === 0) {
+            branch = "no_tracks"
+        } else if (downloadActive) {
+            branch = "reference_downloading"
+            root.referenceMode = "downloading"
+        } else if (pinned) {
+            branch = "reference_pinned"
+            root.referenceMode = "pinned"
+        }
+
+        root.logStage("openFor", {
+            mbid_present: root.albumMbid.length > 0 ? "true" : "false",
+            track_count: root.tracks ? root.tracks.length : 0,
+            branch: branch
+        })
+
+        if (branch === "offline") {
             root.dialogState = "offline"
             root.errorText = qsTr("The music core is not connected. Reconnect and try again.")
             root.open()
             Qt.callLater(root.focusInitialTarget)
             return
         }
-        if (localAlbumRequest || root.isLocalId(root.albumMbid)) {
+        if (branch === "no_album") {
+            root.dialogState = "no_album"
+            root.open()
+            Qt.callLater(root.focusInitialTarget)
+            return
+        }
+        if (branch === "local_album") {
             root.dialogState = "local_album"
             root.open()
             Qt.callLater(root.focusInitialTarget)
             return
         }
-        if (listLoading || !root.tracks || root.tracks.length === 0) {
+        if (branch === "no_tracks") {
+            // No request without a tracklist; tracksUpdated() re-evaluates later.
             root.dialogState = "no_tracks"
             root.open()
             Qt.callLater(root.focusInitialTarget)
             return
         }
-        if (downloadActive) {
-            root.dialogState = "inspect_download"
-            root.open()
-            Qt.callLater(root.focusInitialTarget)
-            return
-        }
-        if (pinned) {
-            root.dialogState = "inspect_pinned"
-            root.open()
-            Qt.callLater(root.focusInitialTarget)
-            return
-        }
+
+        root.dialogState = "loading"
         root.open()
+        Qt.callLater(root.focusInitialTarget)
+        root.resolve(false)
+    }
+
+    // Defensive re-evaluation (plan D2): the caller may open before the tracklist
+    // snapshot arrives; when tracks become available resolve exactly once.
+    function tracksUpdated(trackList) {
+        if (!root.opened) return
+        if (root.dialogState !== "no_tracks") return
+        root.tracks = trackList || []
+        root.logStage("tracksUpdated", { track_count: root.tracks ? root.tracks.length : 0 })
+        if (root.albumMbid.length === 0) {
+            root.dialogState = "no_album"
+            Qt.callLater(root.focusInitialTarget)
+            return
+        }
+        if (root.localAlbum || root.isLocalId(root.albumMbid)) {
+            root.dialogState = "local_album"
+            Qt.callLater(root.focusInitialTarget)
+            return
+        }
+        if (!root.tracks || root.tracks.length === 0) {
+            root.dialogState = "no_tracks"
+            Qt.callLater(root.focusInitialTarget)
+            return
+        }
         root.resolve(false)
     }
 
@@ -327,13 +513,15 @@ Popup {
     }
 
     function resolve(force) {
-        if (!root.hasBridge || !coreBridge.coreConnected) {
+        if (!root.hasBridge || !root.bridgeReady) {
             root.dialogState = "offline"
             root.errorText = qsTr("The music core is not connected. Reconnect and try again.")
+            Qt.callLater(root.focusInitialTarget)
             return
         }
         if (!root.tracks || root.tracks.length === 0) {
             root.dialogState = "no_tracks"
+            Qt.callLater(root.focusInitialTarget)
             return
         }
         root.cancelToken()
@@ -353,29 +541,53 @@ Popup {
         root.queryBudget = ({})
         root.cachedResult = false
         root.sourcesExpired = false
+        root.emptyReason = ""
+        root.emptyExplanation = ""
+        root.externalMode = ""
+        root.externalProvidersAvailable = 0
+        root.providersReported = false
+        root.daemonReportedOnline = true
         root.resolveElapsedMs = 0
         root.resolveStartedAt = Date.now()
         root.firstSourceDownloadItem = null
         root.listIndex = -1
+        root.whyExpanded = false
+        root.retryAllowed = true
         if (force === true) root.lastForceRefreshAt = Date.now()
         root.reqResolveGeneration = root.openGeneration
-        root.reqResolveId = coreBridge.callAsyncParams("album.sources.resolve", {
+
+        var params = {
             album_mbid: root.albumMbid,
             album_title: root.albumTitle,
             artist_name: root.artistName,
             album_track_count: root.tracks ? root.tracks.length : 0,
             client_token: root.clientToken,
-            include_external: root.includeExternal && !root.daemonOffline,
             force_refresh: force === true,
             tracks: root.tracks ? root.tracks : []
+        }
+        // Ask mode is explicit (plan D4): the first resolve omits include_external
+        // so Go applies the configured Auto/Ask policy; only a user toggle sends it.
+        if (root.externalExplicit) params.include_external = root.includeExternal
+
+        root.reqResolveId = coreBridge.callAsyncParams("album.sources.resolve", params)
+        root.logStage("resolve", {
+            request_id: root.reqResolveId,
+            generation: root.reqResolveGeneration,
+            force_refresh: force === true ? "true" : "false",
+            external_explicit: root.externalExplicit ? "true" : "false",
+            reference: root.referenceMode.length > 0 ? root.referenceMode : "none"
         })
         Qt.callLater(root.focusInitialTarget)
     }
 
+    function retryCooldownMs() {
+        return root.emptyReason === "query_budget_exhausted" ? 30000 : 3000
+    }
+
     function retry() {
         if (root.loading || !root.opened) return
-        if (Date.now() - root.lastForceRefreshAt < 3000) return
-        if (!root.hasBridge || !coreBridge.coreConnected) {
+        if (Date.now() - root.lastForceRefreshAt < root.retryCooldownMs()) return
+        if (!root.hasBridge || !root.bridgeReady) {
             root.dialogState = "offline"
             root.errorText = qsTr("The music core is not connected. Reconnect and try again.")
             Qt.callLater(root.focusInitialTarget)
@@ -383,29 +595,85 @@ Popup {
         }
         if (!root.tracks || root.tracks.length === 0) {
             root.dialogState = "no_tracks"
+            Qt.callLater(root.focusInitialTarget)
             return
         }
+        root.logStage("retry", { cooldown_ms: root.retryCooldownMs() })
         root.resolve(true)
     }
 
     function refresh() {
         if (root.loading || !root.opened) return
+        if (Date.now() - root.lastForceRefreshAt < 3000) return
+        root.logStage("refresh", { dialog_state: root.dialogState })
         root.resolve(true)
     }
 
     function applyResolveResult(data) {
-        var payload = data || ({})
+        var payload = data && typeof data === "object" ? data : ({})
+        root.updatingFromResponse = true
         root.sessionId = payload.session_id ? String(payload.session_id) : ""
         root.expiresInMs = payload.expires_in_ms !== undefined ? Number(payload.expires_in_ms) : 0
         root.cachedResult = payload.cached === true
         root.queryBudget = payload.query_budget && typeof payload.query_budget === "object" ? payload.query_budget : ({})
         root.resolveWarnings = payload.warnings && payload.warnings.length !== undefined ? payload.warnings : []
         root.providerErrors = payload.provider_errors && payload.provider_errors.length !== undefined ? payload.provider_errors : []
+        root.emptyReason = payload.empty_reason ? String(payload.empty_reason) : ""
+        root.emptyExplanation = payload.empty_explanation ? String(payload.empty_explanation) : ""
+        root.externalMode = payload.external_mode ? String(payload.external_mode) : ""
+        if (payload.external_providers_available !== undefined) {
+            root.externalProvidersAvailable = Number(payload.external_providers_available)
+            root.providersReported = true
+        }
+        if (payload.daemon_connected !== undefined) {
+            root.daemonReportedOnline = payload.daemon_connected === true
+        }
+        if (payload.external_included !== undefined) {
+            root.includeExternal = payload.external_included === true
+            root.setExternalChecked(root.includeExternal)
+        }
+        root.updatingFromResponse = false
+
         var state = payload.state ? String(payload.state) : ""
-        var list = payload.sources ? payload.sources : []
+        var list = payload.sources && payload.sources.length !== undefined ? payload.sources : []
+
+        root.logStage("reply", {
+            state: state.length > 0 ? state : "absent",
+            source_count: list.length,
+            empty_reason: root.emptyReason.length > 0 ? root.emptyReason : "none",
+            cached: root.cachedResult ? "true" : "false",
+            generation: root.reqResolveGeneration
+        })
+
         if (state === "canceled") {
             root.dialogState = root.opened ? "canceled" : "idle"
-            root.errorText = root.opened ? qsTr("Source check was canceled.") : ""
+            root.errorText = root.opened ? qsTr("The request was canceled.") : ""
+            root.logStage("final", { dialog_state: root.dialogState })
+            Qt.callLater(root.focusInitialTarget)
+            return
+        }
+
+        // Contract checks: state is authoritative for ready/partial/empty, but an
+        // empty reply that still carries sources (or a ready reply without any)
+        // is a violation rendered as an explicit error, never a blank panel.
+        if (state === "empty" && list.length > 0) {
+            root.sources = []
+            root.sessionId = ""
+            root.selectedSourceId = ""
+            root.dialogState = "error"
+            root.errorCode = "contract_violation"
+            root.errorText = qsTr("The source response was inconsistent. Try again.")
+            root.logStage("contract_violation", { state: state, source_count: list.length })
+            Qt.callLater(root.focusInitialTarget)
+            return
+        }
+        if (state === "error" && list.length === 0) {
+            root.sources = []
+            root.sessionId = ""
+            root.selectedSourceId = ""
+            root.dialogState = "error"
+            root.errorCode = "album_sources_failed"
+            root.errorText = root.errorCopy("album_sources_failed", payload.error)
             Qt.callLater(root.focusInitialTarget)
             return
         }
@@ -414,11 +682,17 @@ Popup {
             root.sessionId = ""
             root.selectedSourceId = ""
             root.dialogState = "empty"
+            root.retryAllowed = true
+            root.focusPending = true
+            root.logStage("final", { dialog_state: root.dialogState })
             Qt.callLater(root.focusInitialTarget)
             return
         }
+
         root.sources = list
-        root.dialogState = "ready"
+        if (root.referenceMode === "downloading") root.dialogState = "reference_downloading"
+        else if (root.referenceMode === "pinned") root.dialogState = "reference_pinned"
+        else root.dialogState = "ready"
         var firstDownloadable = ""
         var firstAny = ""
         for (var i = 0; i < list.length; ++i) {
@@ -430,6 +704,8 @@ Popup {
         root.selectedSourceId = firstDownloadable.length > 0 ? firstDownloadable : firstAny
         root.listIndex = 0
         root.retryAllowed = true
+        root.focusPending = true
+        root.logStage("final", { dialog_state: root.dialogState, source_count: list.length })
         Qt.callLater(root.focusInitialTarget)
     }
 
@@ -440,34 +716,131 @@ Popup {
         if (normalized === "core is not started") {
             root.dialogState = "offline"
             root.errorText = qsTr("The music core is not connected. Reconnect and try again.")
+            root.logStage("final", { dialog_state: root.dialogState, error_code: normalized })
             Qt.callLater(root.focusInitialTarget)
             return
         }
         root.dialogState = "error"
         root.errorText = root.errorCopy(normalized, error)
+        root.logStage("final", { dialog_state: root.dialogState, error_code: normalized })
         Qt.callLater(root.focusInitialTarget)
     }
 
     function focusInitialTarget() {
         if (!root.opened) return
-        if (root.retryVisible && root.retryAllowed && root.retryButtonItem) {
-            root.retryButtonItem.forceActiveFocus()
-            return
-        }
-        if (root.dialogState === "ready" && root.firstSourceDownloadItem) {
+        // Plan §6.2 invariant 8: first row's Download in list states, Close otherwise.
+        // Reference lists are read-only, so their Download button cannot take focus.
+        if (root.listStateActive && !root.referenceActive
+                && root.firstSourceDownloadItem && root.firstSourceDownloadItem.enabled) {
+            root.focusPending = false
             root.firstSourceDownloadItem.forceActiveFocus()
+            // The Popup's own focus handling may run after the first delegate
+            // completion; re-assert once on the next event-loop turn so the
+            // documented initial focus (first row's Download) wins.
+            Qt.callLater(root.reapplyListFocus)
             return
         }
-        if (root.closeButtonItem) root.closeButtonItem.forceActiveFocus()
+        if (root.closeButtonItem) {
+            root.focusPending = false
+            root.closeButtonItem.forceActiveFocus()
+        }
     }
 
-    // ---- M20 API (unchanged semantics) -------------------------------------
+    function reapplyListFocus() {
+        if (!root.opened || !root.listStateActive || root.referenceActive) return
+        if (root.firstSourceDownloadItem && root.firstSourceDownloadItem.enabled)
+            root.firstSourceDownloadItem.forceActiveFocus()
+    }
+
+    function emptyPrimaryCopy() {
+        switch (root.emptyReason) {
+        case "daemon_offline":
+            return qsTr("peerpolisd is offline, so local and group sources couldn't be checked.")
+        case "external_disabled_ask":
+            return qsTr("No local or group release matched. External search is set to Ask.")
+        case "no_external_providers":
+            return qsTr("No enabled external providers are configured.")
+        case "all_providers_failed":
+            return qsTr("External providers were queried but all failed.")
+        case "query_budget_exhausted":
+            return root.budgetLimit > 0
+                    ? qsTr("Provider budget reached (%1/%2). Try again later.").arg(root.budgetUsed).arg(root.budgetLimit)
+                    : qsTr("Provider budget reached. Try again later.")
+        case "external_not_requested":
+            return qsTr("External search is off. Enable it to look for public releases.")
+        case "no_sources_found":
+            return qsTr("No release matched this album in the checked sources.")
+        default:
+            return qsTr("No release covers this album yet.")
+        }
+    }
+
+    function emptyReasonDetail() {
+        if (root.emptyExplanation.length > 0) return root.emptyExplanation
+        return root.emptyPrimaryCopy()
+    }
+
+    function warningsDetailText() {
+        if (!root.resolveWarnings || root.resolveWarnings.length === 0) return ""
+        var parts = []
+        for (var i = 0; i < root.resolveWarnings.length && parts.length < 4; ++i) {
+            var line = root.resolveWarnings[i] ? String(root.resolveWarnings[i]) : ""
+            if (line.length > 0) parts.push(line)
+        }
+        return parts.join(" · ")
+    }
+
+    function providerErrorDetail(entry) {
+        if (!entry) return qsTr("Provider unavailable.")
+        var name = entry.provider_name ? String(entry.provider_name) : ""
+        var detail = entry.error ? String(entry.error) : ""
+        if (name.length > 0 && detail.length > 0) return name + ": " + detail
+        if (name.length > 0) return name
+        return detail.length > 0 ? detail : qsTr("Provider unavailable.")
+    }
+
+    function downloadBlockedReason(source) {
+        if (root.referenceMode === "downloading") {
+            return qsTr("Read-only: a download is in progress. Manage it in Downloads.")
+        }
+        if (root.referenceMode === "pinned") {
+            return qsTr("Read-only: this album is already offline. Remove the offline copy to change the source.")
+        }
+        if (root.sourcesExpired) return qsTr("Sources expired. Refresh before downloading.")
+        if (source && source.downloadable === false) {
+            return source.download_disabled_reason
+                    ? String(source.download_disabled_reason)
+                    : qsTr("This release cannot be downloaded.")
+        }
+        return ""
+    }
+
+    function canToggleExternal() {
+        return root.externalToggleEnabled
+    }
+
+    function setExternalOptIn(enabled) {
+        if (!root.externalToggleEnabled) return
+        root.externalExplicit = true
+        root.includeExternal = enabled === true
+        root.setExternalChecked(root.includeExternal)
+        root.logStage("external_toggle", { include_external: root.includeExternal ? "true" : "false" })
+        if (root.loading || !root.tracks || root.tracks.length === 0) return
+        root.resolve(false)
+    }
+
+    function toggleWhy() {
+        root.whyExpanded = !root.whyExpanded
+    }
+
+    // ---- M20 API (unchanged semantics; reference modes are read-only) -------
     function selectSource(sourceId) {
         root.selectedSourceId = String(sourceId || "")
     }
 
     function canDownload(source) {
         if (!source) return false
+        if (root.referenceActive) return false
         if (root.dialogState !== "ready") return false
         if (root.sourcesExpired) return false
         if (source.downloadable === false) return false
@@ -475,8 +848,10 @@ Popup {
     }
 
     function downloadSelected() {
+        if (root.referenceActive) return
         var source = root.selectedSource()
         if (!source || !root.canDownload(source)) return
+        root.logStage("download", { source_id: String(source.source_id || ""), fill_unmatched: root.fillUnmatched ? "true" : "false" })
         root.downloadRequested(root.sessionId, String(source.source_id || ""), root.fillUnmatched)
         root.close()
     }
@@ -495,12 +870,16 @@ Popup {
     }
 
     function cacheOnDebrid(source) {
+        if (root.referenceActive) {
+            root.statusText = qsTr("This view is read-only while the album is pinned or downloading.")
+            return
+        }
         if (!source || !source.info_hash || String(source.info_hash).length !== 40) {
             root.statusText = qsTr("This source has no usable v1 info hash.")
             return
         }
         if (root.cacheBusy) return
-        if (!root.hasBridge || !coreBridge.coreConnected) {
+        if (!root.hasBridge || !root.bridgeReady) {
             root.statusText = qsTr("The music core is not connected. Reconnect and try again.")
             return
         }
@@ -559,8 +938,11 @@ Popup {
     }
 
     // ---- Popup lifecycle ---------------------------------------------------
-    width: Math.min(720, parent ? parent.width - 32 : 720)
-    height: Math.min(620, parent ? parent.height - 32 : 620)
+    parent: Overlay.overlay
+    anchors.centerIn: Overlay.overlay
+    margins: 16
+    width: Math.max(320, Math.min(780, parent ? parent.width - 32 : 720))
+    height: Math.max(360, Math.min(700, parent ? parent.height - 48 : 620))
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
@@ -572,15 +954,20 @@ Popup {
     }
     onClosed: {
         FocusContext.popEscapeBlocker()
-        root.cancelInflight()
+        // Plan §7.1: cancel the previous token on close (no-op when none was issued).
+        if (root.reqResolveId.length > 0 || root.clientToken.length > 0) root.cancelToken()
         root.dialogState = "idle"
+        root.referenceMode = ""
         root.reqResolveGeneration = 0
         root.resolveStartedAt = 0
+        root.firstSourceDownloadItem = null
+        root.focusPending = false
+        root.logStage("close", {})
         root.dialogClosed()
     }
 
     Timer {
-        // Elapsed-time hint after 8 s of resolving (§4.1 loading row).
+        // Elapsed-time hint after 8 s of resolving (plan §7.1 timeout copy).
         interval: 1000
         repeat: true
         running: root.opened && root.loading
@@ -647,15 +1034,23 @@ Popup {
             anchors.fill: parent
             spacing: 0
 
-            // ---- Header (always visible) -----------------------------------
+            // ---- Header (fixed 52) ----------------------------------------
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: 14
+                implicitHeight: 52
+                Layout.preferredHeight: 52
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
                 spacing: Theme.spaceSm
 
                 Label {
+                    objectName: "albumSourcesTitle"
                     Layout.fillWidth: true
-                    text: qsTr("Album sources — %1").arg(root.albumTitle.length > 0 ? root.albumTitle : root.albumMbid)
+                    text: root.listStateActive
+                          ? qsTr("Album sources — %1").arg(root.albumTitle.length > 0 ? root.albumTitle : root.stateTitle)
+                          : (root.albumTitle.length > 0
+                             ? qsTr("%1 — %2").arg(root.stateTitle).arg(root.albumTitle)
+                             : root.stateTitle)
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontMd
                     font.bold: true
@@ -663,12 +1058,13 @@ Popup {
                 }
                 Label {
                     objectName: "albumSourcesExpiry"
-                    visible: root.dialogState === "ready" && root.expiresInMs > 0 && !root.sourcesExpired
+                    visible: root.expiryVisible && root.width > 560
                     text: qsTr("Expires in %1s").arg(Math.ceil(root.expiresInMs / 1000))
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontXs
                 }
                 Label {
+                    objectName: "albumSourcesExpired"
                     visible: root.sourcesExpired
                     text: qsTr("Sources expired. Refresh before downloading.")
                     color: Theme.statusWarning
@@ -677,6 +1073,7 @@ Popup {
                 Button {
                     objectName: "albumSourcesRefresh"
                     text: qsTr("Refresh")
+                    focusPolicy: Qt.StrongFocus
                     Accessible.name: qsTr("Refresh album sources")
                     enabled: !root.loading && root.dialogState !== "idle"
                     onClicked: root.refresh()
@@ -686,6 +1083,7 @@ Popup {
                     id: dismissButton
                     objectName: "albumSourcesDismiss"
                     text: "×"
+                    focusPolicy: Qt.StrongFocus
                     onClicked: root.close()
                     contentItem: Label {
                         text: "×"
@@ -701,9 +1099,11 @@ Popup {
                 }
             }
 
-            // ---- External sources toggle (disabled while loading / offline) --
+            // ---- Controls row: explicit external opt-in + mode hint -------
             RowLayout {
                 Layout.fillWidth: true
+                implicitHeight: 32
+                Layout.preferredHeight: 32
                 Layout.leftMargin: 14
                 Layout.rightMargin: 14
                 spacing: Theme.spaceSm
@@ -712,17 +1112,22 @@ Popup {
                     id: externalCheck
                     objectName: "albumSourcesExternal"
                     focusPolicy: Qt.StrongFocus
-                    enabled: !root.loading && !root.daemonOffline && root.daemonOnline
-                    text: qsTr("Search external sources (public/Debrid)")
-                    Accessible.name: text
+                    text: qsTr("Search external sources")
+                    enabled: root.externalToggleEnabled
+                    Accessible.name: qsTr("Search external sources")
                     Accessible.description: qsTr("Also query public and Debrid release sources")
-                    checked: root.includeExternal
                     onToggled: {
-                        if (root.loading || root.daemonOffline || !root.daemonOnline) {
+                        if (root.suppressExternalToggle) return
+                        if (!root.externalToggleEnabled) {
+                            root.suppressExternalToggle = true
                             externalCheck.checked = root.includeExternal
+                            root.suppressExternalToggle = false
                             return
                         }
+                        root.externalExplicit = true
                         root.includeExternal = externalCheck.checked
+                        root.logStage("external_toggle", { include_external: root.includeExternal ? "true" : "false" })
+                        if (root.loading || !root.tracks || root.tracks.length === 0) return
                         root.resolve(false)
                     }
                     contentItem: Label {
@@ -733,20 +1138,50 @@ Popup {
                     }
                     HoverToolTip {
                         text: qsTr("peerpolisd is offline; external sources are unavailable")
-                        tooltipEnabled: !externalCheck.enabled && (root.daemonOffline || !root.daemonOnline)
+                        tooltipEnabled: !externalCheck.enabled && root.daemonOfflineEffective
                     }
                 }
-                Item { Layout.fillWidth: true }
+                Label {
+                    objectName: "albumSourcesExternalMode"
+                    Layout.fillWidth: true
+                    text: root.externalModeHint
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                    visible: root.width > 480
+                }
+                Label {
+                    objectName: "albumSourcesProviderCount"
+                    visible: root.providerCountVisible
+                    text: root.providerCountText
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                }
+                Label {
+                    objectName: "albumSourcesCachedChip"
+                    visible: root.cachedChipVisible
+                    text: qsTr("Showing cached results")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                }
+                Label {
+                    objectName: "albumSourcesBudget"
+                    visible: root.budgetVisible
+                    text: root.budgetText
+                    color: root.budgetAtLimit ? Theme.statusWarning : Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                }
             }
 
-            // ---- Badges row (warmup / auto-cache / offline pin) ------------
+            // ---- Badges row (fixed 28; collapsed at very small heights) ---
             RowLayout {
                 Layout.fillWidth: true
+                implicitHeight: 28
+                Layout.preferredHeight: 28
                 Layout.leftMargin: 14
                 Layout.rightMargin: 14
-                Layout.bottomMargin: 6
                 spacing: Theme.spaceSm
-                visible: root.badgesSurfaceVisible
+                visible: root.badgesRowVisible
 
                 WarmupStatePill {
                     objectName: "albumSourcesWarmupPill"
@@ -786,481 +1221,713 @@ Popup {
                 Item { Layout.fillWidth: true }
             }
 
-            // ---- Scrollable body (exactly one state block at a time) ------
-            ScrollView {
-                id: bodyScroll
-                objectName: "albumSourcesList"
+            // ---- Body (the only fillHeight child, minimum 160) ------------
+            ColumnLayout {
+                id: bodyArea
+                objectName: "albumSourcesBody"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumHeight: 160
                 Layout.leftMargin: 14
                 Layout.rightMargin: 14
-                Layout.bottomMargin: 6
-                clip: true
-                contentWidth: availableWidth
-                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                Layout.bottomMargin: 4
+                spacing: 4
 
-                ColumnLayout {
-                    width: bodyScroll.availableWidth
-                    spacing: 8
+                Label {
+                    objectName: "albumSourcesOfflineBanner"
+                    visible: root.daemonOfflineEffective
+                    Layout.fillWidth: true
+                    text: qsTr("peerpolisd is offline — only local and downloaded sources are available.")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
 
-                    // Banner row: daemon-offline, cached, budget, provider warnings.
-                    Label {
-                        objectName: "albumSourcesOfflineBanner"
-                        visible: root.daemonOffline
-                        Layout.fillWidth: true
-                        text: qsTr("peerpolisd is offline — only local and downloaded sources are available.")
-                        color: Theme.statusWarning
-                        font.pixelSize: Theme.fontXs
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSm
-                        visible: root.cachedResult || root.budgetVisible
-                        Label {
-                            objectName: "albumSourcesCachedChip"
-                            visible: root.cachedResult && root.dialogState === "ready"
-                            text: qsTr("Showing cached results")
-                            color: Theme.textSecondary
-                            font.pixelSize: Theme.fontXs
-                        }
-                        Label {
-                            objectName: "albumSourcesBudget"
-                            visible: root.budgetVisible
-                            text: root.budgetText
-                            color: root.budgetAtLimit ? Theme.statusWarning : Theme.textSecondary
-                            font.pixelSize: Theme.fontXs
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-                    Label {
-                        objectName: "albumSourcesWarnings"
-                        visible: root.warningsVisible
-                        Layout.fillWidth: true
-                        text: root.warningsText
-                        color: Theme.statusWarning
-                        font.pixelSize: Theme.fontXs
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                    }
+                Rectangle {
+                    objectName: "albumSourcesReferenceBanner"
+                    visible: root.referenceActive
+                    Layout.fillWidth: true
+                    implicitHeight: referenceBannerCol.implicitHeight + 12
+                    radius: Theme.radiusSm
+                    color: Theme.tintColor(Theme.accent, 0.12)
+                    border.color: Theme.tintColor(Theme.accent, 0.35)
+                    border.width: 1
 
-                    // loading
                     ColumnLayout {
-                        objectName: "albumSourcesLoading"
-                        Layout.fillWidth: true
-                        spacing: 6
-                        visible: root.loading
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSm
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Resolving releases…")
-                                color: Theme.textSecondary
-                                font.pixelSize: Theme.fontSm
-                            }
-                            BusyIndicator {
-                                running: root.loading
-                                Layout.preferredWidth: 24
-                                Layout.preferredHeight: 24
-                            }
-                        }
+                        id: referenceBannerCol
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        spacing: 2
                         Label {
-                            objectName: "albumSourcesElapsed"
-                            visible: root.resolveElapsedMs >= 8000
-                            text: qsTr("Still checking sources… you can cancel.")
-                            color: Theme.textMuted
+                            Layout.fillWidth: true
+                            text: root.referenceBannerText
+                            color: Theme.textPrimary
                             font.pixelSize: Theme.fontXs
-                        }
-                    }
-
-                    // error
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        visible: root.dialogState === "error"
-                        Label {
-                            objectName: "albumSourcesError"
-                            Layout.fillWidth: true
-                            text: root.errorText
-                            color: Theme.statusWarning
-                            font.pixelSize: Theme.fontSm
                             wrapMode: Text.Wrap
-                        }
-                        Label {
-                            visible: root.errorCode.length > 0
-                            Layout.fillWidth: true
-                            text: root.errorCode
-                            color: Theme.textMuted
-                            font.pixelSize: 10
+                            maximumLineCount: 2
                             elide: Text.ElideRight
                         }
-                    }
-
-                    // empty
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        visible: root.dialogState === "empty"
-                        Label {
-                            objectName: "albumSourcesEmpty"
-                            Layout.fillWidth: true
-                            text: qsTr("No release covers this album yet.")
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontSm
-                            wrapMode: Text.Wrap
-                        }
-                        Label {
-                            visible: root.emptyExplanation.length > 0
-                            Layout.fillWidth: true
-                            text: root.emptyExplanation
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontXs
-                            wrapMode: Text.Wrap
-                        }
-                    }
-
-                    // offline (music core unreachable)
-                    Label {
-                        objectName: "albumSourcesOffline"
-                        visible: root.dialogState === "offline"
-                        Layout.fillWidth: true
-                        text: root.errorText.length > 0
-                              ? root.errorText
-                              : qsTr("The music core is not connected. Reconnect and try again.")
-                        color: Theme.statusWarning
-                        font.pixelSize: Theme.fontSm
-                        wrapMode: Text.Wrap
-                    }
-
-                    // no tracks
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        visible: root.dialogState === "no_tracks"
-                        Label {
-                            objectName: "albumSourcesNoTracks"
-                            Layout.fillWidth: true
-                            text: root.noTracksText
-                            color: Theme.textSecondary
-                            font.pixelSize: Theme.fontSm
-                            wrapMode: Text.Wrap
-                        }
-                        Label {
-                            visible: !root.tracklistLoading
-                            Layout.fillWidth: true
-                            text: qsTr("Load the album first.")
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontXs
-                            wrapMode: Text.Wrap
-                        }
-                    }
-
-                    // local album (defense in depth; the header controls stay disabled)
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        visible: root.dialogState === "local_album"
-                        Label {
-                            objectName: "albumSourcesLocal"
-                            Layout.fillWidth: true
-                            text: qsTr("This release comes from local file tags. There are no release sources to choose.")
-                            color: Theme.textSecondary
-                            font.pixelSize: Theme.fontSm
-                            wrapMode: Text.Wrap
-                        }
-                    }
-
-                    // canceled resolve
-                    Label {
-                        objectName: "albumSourcesCanceled"
-                        visible: root.dialogState === "canceled"
-                        Layout.fillWidth: true
-                        text: qsTr("Source check was canceled.")
-                        color: Theme.textSecondary
-                        font.pixelSize: Theme.fontSm
-                        wrapMode: Text.Wrap
-                    }
-
-                    // inspect active download
-                    ColumnLayout {
-                        objectName: "albumSourcesInspect"
-                        Layout.fillWidth: true
-                        spacing: 6
-                        visible: root.dialogState === "inspect_download"
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Download in progress — %1/%2 tracks.").arg(root.inspectCompleted).arg(root.inspectTotal)
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontSm
-                            wrapMode: Text.Wrap
-                        }
-                        ProgressBar {
-                            Layout.fillWidth: true
-                            from: 0
-                            to: 100
-                            value: root.inspectPercent
-                        }
-                        Repeater {
-                            model: root.inspectTracks
-                            delegate: RowLayout {
-                                required property var modelData
-                                required property int index
-                                objectName: "albumSourcesInspectTrack_" + index
-                                Layout.fillWidth: true
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: (modelData.title ? String(modelData.title) : qsTr("Track"))
-                                        + (modelData.status ? " • " + String(modelData.status) : "")
-                                    color: Theme.textSecondary
-                                    font.pixelSize: 10
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    visible: String(modelData.source_label || "").length > 0
-                                    text: String(modelData.source_label || "")
-                                    color: Theme.textMuted
-                                    font.pixelSize: 10
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    text: modelData.percent !== undefined && Number(modelData.percent) >= 0
-                                          ? qsTr("%1%").arg(Math.round(Number(modelData.percent))) : ""
-                                    color: Theme.textMuted
-                                    font.pixelSize: 10
-                                }
-                            }
-                        }
-                    }
-
-                    // inspect pinned
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        visible: root.dialogState === "inspect_pinned"
                         Label {
                             objectName: "albumSourcesInspectPinned"
+                            visible: root.referenceMode === "pinned"
                             Layout.fillWidth: true
-                            text: qsTr("This album is already downloaded for offline listening. Remove the offline copy to pick a different source.")
+                            text: qsTr("Download and Cache actions are disabled while the offline copy exists.")
                             color: Theme.textSecondary
-                            font.pixelSize: Theme.fontSm
+                            font.pixelSize: 10
                             wrapMode: Text.Wrap
+                            maximumLineCount: 1
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            visible: root.referenceMode === "downloading"
+                            Layout.fillWidth: true
+                            text: qsTr("Download progress — %1/%2 tracks.").arg(root.inspectCompleted).arg(root.inspectTotal)
+                            color: Theme.textSecondary
+                            font.pixelSize: 10
                         }
                     }
+                }
 
-                    // source list
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        visible: root.dialogState === "ready" && root.sources.length > 0
-                        Repeater {
-                            id: sourcesRepeater
-                            objectName: "albumSourcesRepeater"
-                            model: root.sources
-                            delegate: Rectangle {
-                                id: sourceCard
-                                required property var modelData
-                                required property int index
-                                objectName: "sourceRow_" + String(modelData.source_id || index)
+                ListView {
+                    id: sourcesListView
+                    objectName: "albumSourcesList"
+                    visible: root.listStateActive
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 160
+                    clip: true
+                    spacing: 6
+                    model: root.sources
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                    header: ColumnLayout {
+                        width: sourcesListView.width
+                        spacing: 4
+
+                        Label {
+                            objectName: "albumSourcesWarnings"
+                            visible: root.warningsVisible
+                            Layout.fillWidth: true
+                            text: root.warningsText
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+
+                        ColumnLayout {
+                            objectName: "albumSourcesInspect"
+                            visible: root.referenceMode === "downloading"
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            RowLayout {
                                 Layout.fillWidth: true
-                                implicitHeight: sourceCol.implicitHeight + 16
-                                radius: Theme.radiusSm
-                                color: root.selectedSourceId === String(modelData.source_id || "") ? Theme.bgHover : Theme.bgSurface
-                                border.color: root.selectedSourceId === String(modelData.source_id || "") ? Theme.accent : Theme.borderSubtle
-                                border.width: 1
-                                Component.onCompleted: {
-                                    if (index === 0) root.firstSourceDownloadItem = downloadBtn
+                                spacing: Theme.spaceSm
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Download in progress — %1/%2 tracks.").arg(root.inspectCompleted).arg(root.inspectTotal)
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
                                 }
-
-                                Accessible.role: Accessible.ListItem
-                                Accessible.name: qsTr("%1, %2, %3")
-                                                     .arg(String(modelData.release_title || ""))
-                                                     .arg(root.sourceRangeLabel(modelData))
-                                                     .arg(root.sourceTierLabel(modelData.tier))
-                                Accessible.selected: root.selectedSourceId === String(modelData.source_id || "")
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    onClicked: root.selectSource(String(sourceCard.modelData.source_id || ""))
+                                Label {
+                                    text: root.inspectPercentText
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
                                 }
-
-                                ColumnLayout {
-                                    id: sourceCol
-                                    anchors.fill: parent
-                                    anchors.margins: 8
+                                BusyIndicator {
+                                    running: root.referenceMode === "downloading"
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 20
+                                }
+                            }
+                            ProgressBar {
+                                Layout.fillWidth: true
+                                from: 0
+                                to: 100
+                                value: root.inspectPercent
+                            }
+                            Repeater {
+                                model: root.inspectTracks
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "albumSourcesInspectTrack_" + index
+                                    Layout.fillWidth: true
                                     spacing: 4
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: "#" + String(modelData.rank || (index + 1)) + "  " + String(modelData.release_title || "")
-                                            color: Theme.textPrimary
-                                            font.pixelSize: Theme.fontSm
-                                            font.bold: true
-                                            elide: Text.ElideRight
-                                        }
-                                        VisibilityBadge {
-                                            visibilityMode: String(modelData.visibility || "")
-                                            seeders: modelData.seeders !== undefined ? Number(modelData.seeders) : -1
-                                            compact: true
-                                        }
-                                    }
-
                                     Label {
                                         Layout.fillWidth: true
-                                        text: root.sourceTierLabel(modelData.tier)
-                                            + (modelData.provider_name ? " • " + String(modelData.provider_name) : "")
-                                            + (modelData.codec ? " • " + String(modelData.codec) : "")
-                                            + (modelData.quality ? " • " + String(modelData.quality) : "")
-                                            + (modelData.size_bytes ? " • " + root.formatBytesLabel(Number(modelData.size_bytes)) : "")
+                                        text: (modelData.title ? String(modelData.title) : qsTr("Track"))
+                                            + (modelData.status ? " • " + String(modelData.status) : "")
                                         color: Theme.textSecondary
                                         font.pixelSize: 10
                                         elide: Text.ElideRight
                                     }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: root.sourceRangeLabel(modelData)
-                                            color: Theme.textSecondary
-                                            font.pixelSize: 10
-                                        }
-                                        Label {
-                                            visible: Number(modelData.unmatched_count || 0) > 0
-                                            text: qsTr("%1 missing").arg(Number(modelData.unmatched_count || 0))
-                                            color: Theme.statusWarning
-                                            font.pixelSize: 10
-                                        }
-                                        Rectangle {
-                                            visible: String(modelData.debrid_status || "").length > 0
-                                            implicitWidth: debridLabel.implicitWidth + 10
-                                            implicitHeight: 18
-                                            radius: Theme.radiusPill
-                                            color: Theme.bgElevated
-                                            border.color: Theme.borderSubtle
-                                            Label {
-                                                id: debridLabel
-                                                anchors.centerIn: parent
-                                                text: modelData.debrid_cloud_status
-                                                    ? qsTr("Debrid • %1").arg(modelData.debrid_cloud_status)
-                                                    : (modelData.debrid_status === "cached" ? qsTr("Debrid cached") : qsTr("Debrid not cached"))
-                                                color: Theme.textSecondary
-                                                font.pixelSize: 9
-                                            }
-                                        }
-                                    }
-
-                                    ProgressBar {
-                                        Layout.fillWidth: true
-                                        from: 0
-                                        to: 100
-                                        value: modelData.coverage ? Number(modelData.coverage.percent) : 0
-                                    }
-
                                     Label {
-                                        visible: Number(modelData.unmatched_count || 0) > 0
-                                                 && modelData.unmatched_tracks && modelData.unmatched_tracks.length > 0
-                                        Layout.fillWidth: true
-                                        text: root.unmatchedText(modelData)
+                                        visible: String(modelData.source_label || "").length > 0
+                                        text: String(modelData.source_label || "")
                                         color: Theme.textMuted
-                                        font.pixelSize: 9
-                                        wrapMode: Text.Wrap
+                                        font.pixelSize: 10
+                                        elide: Text.ElideRight
                                     }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Button {
-                                            id: downloadBtn
-                                            objectName: "albumSourceDownload_" + String(modelData.source_id || index)
-                                            focusPolicy: Qt.StrongFocus
-                                            Accessible.name: qsTr("Download from this release")
-                                            text: modelData.coverage && modelData.coverage.percent < 100
-                                                ? qsTr("Download %1 Matched Tracks").arg(modelData.coverage.matched_tracks)
-                                                : qsTr("Download from This Source")
-                                            enabled: modelData.downloadable === true
-                                                     && root.selectedSourceId === String(modelData.source_id || "")
-                                                     && root.dialogState === "ready"
-                                                     && !root.sourcesExpired
-                                            onClicked: {
-                                                root.selectSource(String(modelData.source_id || ""))
-                                                root.downloadSelected()
-                                            }
-                                            HoverToolTip { text: qsTr("Download the matched tracks from this release") }
-                                        }
-                                        Button {
-                                            objectName: "albumSourceCache_" + String(modelData.source_id || index)
-                                            focusPolicy: Qt.StrongFocus
-                                            Accessible.name: qsTr("Cache on Debrid and download")
-                                            visible: modelData.requires_debrid_cache === true
-                                                || (modelData.debrid_status === "not_cached" && modelData.debrid_cloud_status !== "ready")
-                                            text: qsTr("Cache on Debrid & Download")
-                                            enabled: modelData.info_hash && String(modelData.info_hash).length === 40 && !root.cacheBusy
-                                            onClicked: root.cacheOnDebrid(modelData)
-                                            HoverToolTip { text: qsTr("Ask Debrid to cache this release, then download") }
-                                        }
-                                        Item { Layout.fillWidth: true }
-                                    }
-
                                     Label {
-                                        visible: modelData.downloadable === false && modelData.download_disabled_reason
-                                        Layout.fillWidth: true
-                                        text: modelData.download_disabled_reason ? String(modelData.download_disabled_reason) : ""
-                                        color: Theme.statusWarning
-                                        font.pixelSize: 9
-                                        wrapMode: Text.Wrap
+                                        text: modelData.percent !== undefined && Number(modelData.percent) >= 0
+                                              ? qsTr("%1%").arg(Math.round(Number(modelData.percent))) : ""
+                                        color: Theme.textMuted
+                                        font.pixelSize: 10
                                     }
                                 }
                             }
                         }
                     }
 
-                    // shared Retry action for error/offline/empty/canceled
-                    Button {
-                        id: retryBtn
-                        objectName: "albumSourcesRetry"
-                        focusPolicy: Qt.StrongFocus
-                        Layout.alignment: Qt.AlignLeft
-                        text: qsTr("Retry")
-                        Accessible.name: qsTr("Retry resolving sources")
-                        visible: root.retryVisible
-                        enabled: root.retryAllowed && !root.loading
-                        onClicked: root.retry()
-                        Component.onCompleted: root.retryButtonItem = retryBtn
-                        HoverToolTip { text: qsTr("Try resolving album sources again") }
-                    }
+                    delegate: Rectangle {
+                        id: sourceCard
+                        required property var modelData
+                        required property int index
+                        objectName: "sourceRow_" + String(modelData.source_id || index)
+                        width: sourcesListView.width
+                        implicitHeight: 104
+                        radius: Theme.radiusSm
+                        color: root.selectedSourceId === String(modelData.source_id || "") ? Theme.bgHover : Theme.bgSurface
+                        border.color: root.selectedSourceId === String(modelData.source_id || "") ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+                        Component.onCompleted: {
+                            if (index === 0) {
+                                root.firstSourceDownloadItem = downloadBtn
+                                if (root.focusPending && root.opened) Qt.callLater(root.focusInitialTarget)
+                            }
+                        }
 
-                    Item { Layout.fillHeight: true }
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: qsTr("%1, %2, %3")
+                                             .arg(String(modelData.release_title || ""))
+                                             .arg(root.sourceRangeLabel(modelData))
+                                             .arg(root.sourceTierLabel(modelData.tier))
+                        Accessible.selected: root.selectedSourceId === String(modelData.source_id || "")
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: root.selectSource(String(sourceCard.modelData.source_id || ""))
+                        }
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 3
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: "#" + String(modelData.rank || (index + 1)) + "  " + String(modelData.release_title || "")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                VisibilityBadge {
+                                    visibilityMode: String(modelData.visibility || "")
+                                    seeders: modelData.seeders !== undefined ? Number(modelData.seeders) : -1
+                                    compact: true
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: root.downloadBlockedReason(modelData).length > 0
+                                      ? root.downloadBlockedReason(modelData)
+                                      : (root.sourceTierLabel(modelData.tier)
+                                         + (modelData.provider_name ? " • " + String(modelData.provider_name) : "")
+                                         + (modelData.codec ? " • " + String(modelData.codec) : "")
+                                         + (modelData.quality ? " • " + String(modelData.quality) : "")
+                                         + (modelData.size_bytes ? " • " + root.formatBytesLabel(Number(modelData.size_bytes)) : ""))
+                                color: root.downloadBlockedReason(modelData).length > 0 ? Theme.statusWarning : Theme.textSecondary
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+                                Label {
+                                    text: root.sourceRangeLabel(modelData)
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 10
+                                }
+                                Label {
+                                    visible: Number(modelData.unmatched_count || 0) > 0
+                                    text: qsTr("%1 missing").arg(Number(modelData.unmatched_count || 0))
+                                    color: Theme.statusWarning
+                                    font.pixelSize: 10
+                                }
+                                Label {
+                                    visible: String(modelData.debrid_status || "").length > 0
+                                    text: modelData.debrid_cloud_status
+                                          ? qsTr("Debrid • %1").arg(modelData.debrid_cloud_status)
+                                          : (modelData.debrid_status === "cached" ? qsTr("Debrid cached") : qsTr("Debrid not cached"))
+                                    color: Theme.textMuted
+                                    font.pixelSize: 9
+                                    elide: Text.ElideRight
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+                                Button {
+                                    id: downloadBtn
+                                    objectName: "albumSourceDownload_" + String(modelData.source_id || index)
+                                    focusPolicy: Qt.StrongFocus
+                                    Layout.preferredHeight: 26
+                                    Accessible.name: qsTr("Download from this release")
+                                    text: modelData.coverage && modelData.coverage.percent < 100
+                                        ? qsTr("Download %1 Matched Tracks").arg(modelData.coverage.matched_tracks)
+                                        : qsTr("Download from This Source")
+                                    enabled: root.canDownload(modelData)
+                                             && root.selectedSourceId === String(modelData.source_id || "")
+                                    onClicked: {
+                                        root.selectSource(String(modelData.source_id || ""))
+                                        root.downloadSelected()
+                                    }
+                                    HoverToolTip {
+                                        text: root.downloadBlockedReason(modelData).length > 0
+                                            ? root.downloadBlockedReason(modelData)
+                                            : qsTr("Download the matched tracks from this release")
+                                    }
+                                }
+                                Button {
+                                    objectName: "albumSourceCache_" + String(modelData.source_id || index)
+                                    focusPolicy: Qt.StrongFocus
+                                    Layout.preferredHeight: 26
+                                    Accessible.name: qsTr("Cache on Debrid and download")
+                                    visible: modelData.requires_debrid_cache === true
+                                        || (modelData.debrid_status === "not_cached" && modelData.debrid_cloud_status !== "ready")
+                                    text: qsTr("Cache on Debrid & Download")
+                                    enabled: !root.referenceActive
+                                             && !root.sourcesExpired
+                                             && String(modelData.info_hash || "").length === 40
+                                             && !root.cacheBusy
+                                    onClicked: root.cacheOnDebrid(modelData)
+                                    HoverToolTip {
+                                        text: root.referenceActive
+                                            ? root.downloadBlockedReason(modelData)
+                                            : qsTr("Ask Debrid to cache this release, then download")
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                        }
+                    }
+                }
+
+                ScrollView {
+                    id: textScroll
+                    objectName: "albumSourcesTextBody"
+                    visible: root.textStateActive
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 160
+                    clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
+                    ColumnLayout {
+                        width: textScroll.availableWidth
+                        spacing: 8
+
+                        // loading
+                        ColumnLayout {
+                            objectName: "albumSourcesLoading"
+                            visible: root.loading
+                            Layout.fillWidth: true
+                            spacing: 6
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.referenceActive
+                                          ? qsTr("Checking sources for reference…")
+                                          : qsTr("Resolving releases…")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+                                BusyIndicator {
+                                    running: root.loading
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Resolving local, group, and external releases…")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                objectName: "albumSourcesElapsed"
+                                visible: root.resolveElapsedMs >= 8000
+                                Layout.fillWidth: true
+                                text: qsTr("Still checking sources… you can cancel.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+
+                        // error
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            visible: root.dialogState === "error"
+                            Label {
+                                objectName: "albumSourcesError"
+                                Layout.fillWidth: true
+                                text: root.errorText
+                                color: Theme.statusWarning
+                                font.pixelSize: Theme.fontSm
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                visible: root.errorCode.length > 0
+                                Layout.fillWidth: true
+                                text: root.errorCode
+                                color: Theme.textMuted
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // empty
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            visible: root.dialogState === "empty"
+                            Label {
+                                objectName: "albumSourcesEmpty"
+                                Layout.fillWidth: true
+                                text: root.emptyPrimaryCopy()
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSm
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                visible: root.emptyExplanation.length > 0
+                                Layout.fillWidth: true
+                                text: root.emptyExplanation
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                visible: root.providersReported
+                                Layout.fillWidth: true
+                                text: root.providerCountText
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+
+                        // offline (music core unreachable)
+                        Label {
+                            objectName: "albumSourcesOffline"
+                            visible: root.dialogState === "offline"
+                            Layout.fillWidth: true
+                            text: root.errorText.length > 0
+                                  ? root.errorText
+                                  : qsTr("The music core is not connected. Reconnect and try again.")
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontSm
+                            wrapMode: Text.Wrap
+                        }
+
+                        // no album identity
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            visible: root.dialogState === "no_album"
+                            Label {
+                                objectName: "albumSourcesNoAlbum"
+                                Layout.fillWidth: true
+                                text: qsTr("This album has no identifier to search sources for.")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSm
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Open an album from your library to pick a release source.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        // no tracks
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            visible: root.dialogState === "no_tracks"
+                            Label {
+                                objectName: "albumSourcesNoTracks"
+                                Layout.fillWidth: true
+                                text: root.noTracksText
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSm
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: root.tracklistLoading
+                                      ? qsTr("The album details are still arriving.")
+                                      : qsTr("Open the album once its tracklist finishes loading.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        // local album (defense in depth; the header controls stay disabled)
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            visible: root.dialogState === "local_album"
+                            Label {
+                                objectName: "albumSourcesLocal"
+                                Layout.fillWidth: true
+                                text: qsTr("This release comes from local file tags. There are no release sources to choose.")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSm
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Keep the local files, or download a release from a peer or external provider when one is available for the same album.")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        // canceled resolve
+                        Label {
+                            objectName: "albumSourcesCanceled"
+                            visible: root.dialogState === "canceled"
+                            Layout.fillWidth: true
+                            text: qsTr("The request was canceled.")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            wrapMode: Text.Wrap
+                        }
+
+                        // actions for non-list states
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+                            visible: root.retryVisible
+
+                            Button {
+                                id: retryBtn
+                                objectName: "albumSourcesRetry"
+                                focusPolicy: Qt.StrongFocus
+                                text: qsTr("Retry")
+                                Accessible.name: qsTr("Retry resolving sources")
+                                visible: root.retryVisible
+                                enabled: root.retryAllowed && !root.loading
+                                onClicked: root.retry()
+                                Component.onCompleted: root.retryButtonItem = retryBtn
+                                HoverToolTip { text: qsTr("Try resolving album sources again") }
+                            }
+                            Button {
+                                objectName: "albumSourcesSearchExternal"
+                                focusPolicy: Qt.StrongFocus
+                                text: qsTr("Search external sources")
+                                Accessible.name: qsTr("Enable external search and try again")
+                                visible: root.dialogState === "empty"
+                                         && (root.emptyReason === "external_disabled_ask"
+                                             || root.emptyReason === "external_not_requested")
+                                onClicked: root.setExternalOptIn(true)
+                                HoverToolTip { text: qsTr("Query public and Debrid release sources for this album") }
+                            }
+                            Button {
+                                objectName: "albumSourcesOpenAddons"
+                                focusPolicy: Qt.StrongFocus
+                                text: qsTr("Open Addons")
+                                Accessible.name: qsTr("Open Addons settings")
+                                visible: root.dialogState === "empty"
+                                         && (root.emptyReason === "no_external_providers"
+                                             || root.emptyReason === "all_providers_failed")
+                                onClicked: {
+                                    root.statusText = qsTr("Enable or fix external providers in Settings → Addons.")
+                                    root.settingsRequested("addons")
+                                }
+                                HoverToolTip { text: qsTr("Configure external providers") }
+                            }
+                            Button {
+                                objectName: "albumSourcesOpenDiagnostics"
+                                focusPolicy: Qt.StrongFocus
+                                text: qsTr("Diagnostics")
+                                Accessible.name: qsTr("Open diagnostics")
+                                visible: root.dialogState === "empty"
+                                         && (root.emptyReason === "daemon_offline"
+                                             || root.emptyReason === "all_providers_failed")
+                                onClicked: {
+                                    root.statusText = qsTr("Daemon and provider diagnostics are available in Settings → Diagnostics.")
+                                    root.settingsRequested("diagnostics")
+                                }
+                                HoverToolTip { text: qsTr("Inspect daemon and provider status") }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        // "Why?" disclosure (plan D10): reason copy + diagnostics,
+                        // inside the bounded body so it can never be clipped to 0.
+                        ColumnLayout {
+                            objectName: "albumSourcesWhy"
+                            visible: root.whyVisible
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: qsTr("Diagnostic details for the album source check")
+
+                            Button {
+                                objectName: "albumSourcesWhyToggle"
+                                focusPolicy: Qt.StrongFocus
+                                flat: true
+                                text: root.whyExpanded ? qsTr("Hide Why?") : qsTr("Why?")
+                                Accessible.name: qsTr("Why no sources were found")
+                                onClicked: root.toggleWhy()
+                                HoverToolTip { text: qsTr("Show diagnostic details for this result") }
+                            }
+                            ColumnLayout {
+                                objectName: "albumSourcesWhyDetails"
+                                visible: root.whyExpanded
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Reason: %1").arg(root.emptyReason.length > 0 ? root.emptyReason : qsTr("unknown"))
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                    visible: root.dialogState === "empty"
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.emptyReasonDetail()
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                    visible: root.dialogState === "empty"
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("External mode: %1. %2")
+                                              .arg(root.externalMode.length > 0 ? root.externalMode : qsTr("unknown"))
+                                              .arg(root.providersReported ? qsTr("%1 providers configured.").arg(root.externalProvidersAvailable) : qsTr("Provider count unavailable."))
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                    visible: root.providersReported || root.externalMode.length > 0
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.budgetText
+                                    color: root.budgetAtLimit ? Theme.statusWarning : Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                    visible: root.budgetLimit > 0
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("peerpolisd is offline.")
+                                    color: Theme.statusWarning
+                                    font.pixelSize: Theme.fontXs
+                                    visible: root.daemonOfflineEffective
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Warnings: %1").arg(root.warningsDetailText())
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                    visible: root.warningCount > 0
+                                }
+                                Repeater {
+                                    objectName: "albumSourcesRepeater"
+                                    model: root.providerErrors
+                                    delegate: Label {
+                                        required property var modelData
+                                        required property int index
+                                        Layout.fillWidth: true
+                                        text: root.providerErrorDetail(modelData)
+                                        color: Theme.statusWarning
+                                        font.pixelSize: Theme.fontXs
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Error code: %1").arg(root.errorCode)
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                    visible: root.errorCode.length > 0
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("No additional diagnostics were reported.")
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontXs
+                                    visible: !root.whyHasDetails
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
                 }
             }
 
-            // ---- Footer (always visible, keyboard-safe at small sizes) -----
+            // ---- Footer (fixed 72; buttons wrap at narrow widths) ---------
             ColumnLayout {
+                id: footerArea
                 Layout.fillWidth: true
-                Layout.margins: 14
-                spacing: 6
+                implicitHeight: 72
+                Layout.preferredHeight: 72
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.topMargin: 2
+                Layout.bottomMargin: 4
+                spacing: 2
 
                 CheckBox {
                     id: fillCheck
                     objectName: "albumSourcesFillUnmatched"
+                    focusPolicy: Qt.StrongFocus
                     Accessible.name: text
                     Accessible.description: qsTr("Also fill missing tracks from other releases")
                     visible: {
                         var source = root.selectedSource()
-                        return !!source && Number(source.unmatched_count || 0) > 0
+                        return root.listStateActive && !!source && Number(source.unmatched_count || 0) > 0
                     }
-                    text: qsTr("Fill missing tracks from other listed releases (mixed sources)")
+                    enabled: !root.referenceActive && !root.sourcesExpired
+                    text: qsTr("Fill missing tracks from other listed releases")
                     onToggled: root.fillUnmatched = checked
                     contentItem: Label {
                         text: fillCheck.text
-                        color: Theme.textSecondary
+                        color: fillCheck.enabled ? Theme.textSecondary : Theme.textMuted
                         font.pixelSize: Theme.fontXs
                         leftPadding: 4
-                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
                     }
                 }
 
@@ -1271,33 +1938,42 @@ Popup {
                     text: root.statusText
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
-                    wrapMode: Text.Wrap
+                    elide: Text.ElideRight
                 }
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceSm
+                    columns: root.narrowFooter ? 2 : 4
+                    columnSpacing: Theme.spaceSm
+                    rowSpacing: 2
 
                     Button {
+                        id: openDownloadsBtn
                         objectName: "albumSourcesOpenDownloads"
                         focusPolicy: Qt.StrongFocus
                         visible: root.openDownloadsVisible
                         text: qsTr("Downloads")
                         Accessible.name: qsTr("Open downloads")
+                        Layout.fillWidth: root.narrowFooter
                         onClicked: {
                             root.openDownloadsRequested()
                             root.close()
                         }
+                        Component.onCompleted: root.openDownloadsButtonItem = openDownloadsBtn
                         HoverToolTip {
                             text: qsTr("Open the Downloads view")
                             shortcut: Shortcuts.label("openDownloads")
                         }
                     }
-                    Item { Layout.fillWidth: true }
+                    Item {
+                        visible: !root.narrowFooter
+                        Layout.fillWidth: true
+                    }
                     Button {
                         id: closeBtn
                         objectName: "albumSourcesClose"
                         focusPolicy: Qt.StrongFocus
+                        Layout.alignment: Qt.AlignRight
                         text: root.loading ? qsTr("Cancel") : qsTr("Close")
                         Accessible.name: root.loading ? qsTr("Cancel and close album sources") : qsTr("Close album sources")
                         onClicked: root.close()
@@ -1311,15 +1987,20 @@ Popup {
                     Button {
                         objectName: "albumSourcesDownloadSelected"
                         focusPolicy: Qt.StrongFocus
+                        Layout.fillWidth: true
+                        Layout.columnSpan: root.narrowFooter ? 2 : 1
                         text: qsTr("Download Selected Source")
                         Accessible.name: qsTr("Download selected source")
                         enabled: root.canDownload(root.selectedSource())
                         onClicked: root.downloadSelected()
-                        HoverToolTip { text: qsTr("Download the selected release") }
+                        HoverToolTip {
+                            text: root.downloadBlockedReason(root.selectedSource()).length > 0
+                                ? root.downloadBlockedReason(root.selectedSource())
+                                : qsTr("Download the selected release")
+                        }
                     }
                 }
             }
         }
-
     }
 }

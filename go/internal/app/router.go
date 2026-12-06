@@ -436,6 +436,7 @@ type Router struct {
 	resolver           *resolvers.StreamResolver
 	aggregator         *metadata.MetadataAggregator
 	acoustidClient     *metadata.AcoustIDClient
+	daemonConnectedFn  func() bool
 	scrobbler          *metadata.Scrobbler
 	radioGen           *metadata.RadioGenerator
 	candidateCache     *candidateCache
@@ -939,6 +940,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.addonHTTPClient = addonHTTPClient
 	r.embeddedCtrl = embeddedCtrl
 	r.daemonClient = daemonClient
+	r.daemonConnectedFn = func() bool { return daemonClient != nil && daemonClient.IsConnected() }
 	r.debridSource = sourceMgr
 	r.partyMgr = partyMgr
 	r.resolver = streamResolver
@@ -1059,6 +1061,7 @@ func (r *Router) Stop() {
 	r.addonHTTPClient = nil
 	r.embeddedCtrl = nil
 	r.daemonClient = nil
+	r.daemonConnectedFn = nil
 	r.debridSource = nil
 	r.partyMgr = nil
 	r.resolver = nil

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.23.1" date="2026-12-06">
+      <description>
+        <p>
+          Fixes the Choose Source dialog: it is now window-centered and
+          explicitly sized, always renders a real source list with visible
+          geometry, keeps pinned/downloading albums as read-only reference
+          views, requires an explicit opt-in for external search in Ask mode,
+          and explains empty results with actionable reasons.
+        </p>
+      </description>
+    </release>
     <release version="0.23.0" date="2026-12-05">
       <description>
         <p>

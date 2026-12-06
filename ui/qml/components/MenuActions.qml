@@ -60,10 +60,11 @@ QtObject {
             {
                 id: "album_choose_source",
                 label: qsTr("Choose Source…"),
-                enabled: hasTracks && !offlineActive && !offlinePaused && !pinned,
-                reason: pinned ? qsTr("Album is already available offline. Remove the offline copy to change its source.")
-                               : (offlineActive ? qsTr("A download is already running for this album.")
-                                                : (offlinePaused ? qsTr("A download is paused for this album. Resume or cancel it first.") : emptyReason))
+                enabled: hasTracks && !localMbid,
+                reason: localMbid ? qsTr("Local files have no release sources.")
+                                  : (pinned ? qsTr("Already offline; inspect the source list.")
+                                            : (offlineActive ? qsTr("Download running; sources shown for reference.")
+                                                             : (offlinePaused ? qsTr("Download paused; sources shown for reference.") : emptyReason)))
             },
             {
                 id: "album_cancel_download",
@@ -160,8 +161,9 @@ QtObject {
               enabled: !loading && String(c.mbid || "").length > 0,
               reason: qsTr("Album details are still loading.") },
             { id: "card_album_sources", label: qsTr("Download Album from Source…"),
-              enabled: !loading && String(c.mbid || "").length > 0,
-              reason: qsTr("Album details are still loading.") },
+              enabled: !loading && String(c.mbid || "").length > 0 && !isLocalId(c.mbid),
+              reason: isLocalId(c.mbid) ? qsTr("Local files have no release sources.")
+                                        : qsTr("Album details are still loading.") },
             separator(),
             { id: "card_album_go", label: qsTr("Go to Album"), enabled: !loading && String(c.mbid || "").length > 0,
               reason: qsTr("This result has no album link.") },

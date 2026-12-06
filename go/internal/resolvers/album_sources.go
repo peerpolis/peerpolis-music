@@ -77,12 +77,14 @@ type AlbumSource struct {
 
 // AlbumSourcesResult is the complete scan output before session wrapping.
 type AlbumSourcesResult struct {
-	Sources         []AlbumSource
-	Warnings        []string
-	ProviderErrors  []ProviderError
-	TierMix         map[string]int
-	ProviderQueries int
-	InspectCalls    int
+	Sources               []AlbumSource
+	Warnings              []string
+	ProviderErrors        []ProviderError
+	TierMix               map[string]int
+	ProviderQueries       int
+	InspectCalls          int
+	ExternalQueried       bool
+	ExternalProviderCount int
 }
 
 type inspectCacheEntry struct {
@@ -178,12 +180,19 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	wg.Wait()
 
+	// External provider inventory is always reported so the UI can explain an
+	// empty result even when external search was not requested (Ask mode) or
+	// the request opted out. Loading the provider registry is local config I/O;
+	// it issues no network calls.
+	providers, providerListErr := a.resolver.activeExternalResolvers(ctx)
+	out.ExternalProviderCount = len(providers)
+	if providerListErr != nil {
+		out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: "store", ProviderKind: "registry", ProviderName: "Addons", Error: "Provider registry unavailable."})
+	}
+
 	// Tier 4: representative tracks only, bounded calls, concurrency 2.
 	if opts.IncludeExternal && a.resolver.externalBridge != nil && a.resolver.externalBridge.SupportsExternalStreams() {
-		providers, err := a.resolver.activeExternalResolvers(ctx)
-		if err != nil {
-			out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: "store", ProviderKind: "registry", ProviderName: "Addons", Error: "Provider registry unavailable."})
-		}
+		out.ExternalQueried = true
 		reps := representativeTracks(tracks)
 		calls := 0
 		for _, p := range providers {

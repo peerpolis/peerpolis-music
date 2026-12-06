@@ -567,8 +567,9 @@ private slots:
         m16::verifyNoWarnings(f.harness.warnings);
     }
 
-    // §4.1 inspect_download / inspect_pinned short-circuit without any resolve.
-    void inspectModesSkipResolve()
+    // M22b: pinned/downloading are read-only REFERENCE views of the real source
+    // list, not list-less shortcut states (plan D3).
+    void referenceModesResolveAndListSources()
     {
         m16::MainFixture f;
         QObject* dialog = nullptr;
@@ -595,11 +596,22 @@ private slots:
         const int resolvesBefore = f.bridge.requestCount(QStringLiteral("album.sources.resolve"));
         QVERIFY(openDialog(dialog, kAlbumMbid, albumTracks()));
         f.waitSettled(40);
-        QCOMPARE(dialogState(dialog), QStringLiteral("inspect_download"));
-        QVERIFY(itemVisible(f.window, QStringLiteral("albumSourcesInspect")));
-        QVERIFY(itemVisible(f.window, QStringLiteral("albumSourcesInspectTrack_0")));
+        QCOMPARE(dialogState(dialog), QStringLiteral("loading"));
+        QCOMPARE(f.bridge.requestCount(QStringLiteral("album.sources.resolve")), resolvesBefore + 1);
+        QString request = f.bridge.lastRequestIdFor(QStringLiteral("album.sources.resolve"));
+        f.bridge.reply(request, QStringLiteral("album.sources.resolve"),
+                       readyPayload(QVariantList{ albumSource(QStringLiteral("src_1")),
+                                                  albumSource(QStringLiteral("src_2")) }));
+        f.waitSettled(60);
+        QCOMPARE(dialogState(dialog), QStringLiteral("reference_downloading"));
+        QVERIFY(itemVisible(f.window, QStringLiteral("albumSourcesReferenceBanner")));
+        QVERIFY(itemVisible(f.window, QStringLiteral("sourceRow_src_1")));
+        QQuickItem* downloadBtn = findVisualByName(f.window->contentItem(),
+                                                   QStringLiteral("albumSourceDownload_src_1"));
+        QVERIFY(downloadBtn != nullptr);
+        QVERIFY2(!downloadBtn->isEnabled(), "reference mode must disable download actions");
         QVERIFY(itemVisible(f.window, QStringLiteral("albumSourcesOpenDownloads")));
-        QCOMPARE(f.bridge.requestCount(QStringLiteral("album.sources.resolve")), resolvesBefore);
+        QCOMPARE(f.bridge.requestCount(QStringLiteral("offline.pin")), 0);
 
         QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
         f.waitSettled(30);
@@ -608,10 +620,19 @@ private slots:
         dialog->setProperty("albumPinned", true);
         QVERIFY(openDialog(dialog, kAlbumMbid, albumTracks()));
         f.waitSettled(40);
-        QCOMPARE(dialogState(dialog), QStringLiteral("inspect_pinned"));
-        QVERIFY(itemVisible(f.window, QStringLiteral("albumSourcesInspectPinned")));
+        QCOMPARE(dialogState(dialog), QStringLiteral("loading"));
+        request = f.bridge.lastRequestIdFor(QStringLiteral("album.sources.resolve"));
+        f.bridge.reply(request, QStringLiteral("album.sources.resolve"),
+                       readyPayload(QVariantList{ albumSource(QStringLiteral("src_1")) }));
+        f.waitSettled(60);
+        QCOMPARE(dialogState(dialog), QStringLiteral("reference_pinned"));
+        QVERIFY(itemVisible(f.window, QStringLiteral("albumSourcesReferenceBanner")));
+        QVERIFY(itemVisible(f.window, QStringLiteral("sourceRow_src_1")));
+        QQuickItem* pinnedDownload = findVisualByName(f.window->contentItem(),
+                                                      QStringLiteral("albumSourceDownload_src_1"));
+        QVERIFY(pinnedDownload != nullptr && !pinnedDownload->isEnabled());
         QVERIFY(itemVisible(f.window, QStringLiteral("albumSourcesOpenDownloads")));
-        QCOMPARE(f.bridge.requestCount(QStringLiteral("album.sources.resolve")), resolvesBefore);
+        QCOMPARE(f.bridge.requestCount(QStringLiteral("offline.pin")), 0);
 
         QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
         f.waitSettled(20);

@@ -1,0 +1,113 @@
+{
+  "data": {
+    "album_key": "alb-ready",
+    "album_mbid": "alb-ready",
+    "cached": true,
+    "client_token": "golden-token",
+    "daemon_connected": true,
+    "expires_at_unix_ms": 1770000000000,
+    "expires_in_ms": 1800000,
+    "external_included": true,
+    "external_mode": "auto",
+    "external_providers_available": 2,
+    "external_requested": true,
+    "query_budget": {
+      "inspect_calls_limit": 8,
+      "inspect_calls_used": 0,
+      "provider_queries_limit": 8,
+      "provider_queries_used": 3
+    },
+    "server_time_ms": 1769998200000,
+    "session_id": "golden-session",
+    "sources": [
+      {
+        "availability_tier": "local",
+        "codec": "FLAC",
+        "coverage": {
+          "complete": true,
+          "matched_tracks": 3,
+          "percent": 100,
+          "total_tracks": 3
+        },
+        "downloadable": true,
+        "quality": "lossless",
+        "rank": 1,
+        "release_title": "Discovery (Local FLAC)",
+        "requires_debrid_cache": false,
+        "seeders": 0,
+        "size_bytes": 480000000,
+        "source_id": "src_local",
+        "tier": 1,
+        "unmatched_count": 0,
+        "visibility": "LOCAL"
+      },
+      {
+        "availability_tier": "private_group",
+        "codec": "FLAC",
+        "coverage": {
+          "complete": false,
+          "matched_tracks": 2,
+          "percent": 66,
+          "total_tracks": 3
+        },
+        "downloadable": true,
+        "group_id": "grp-1",
+        "group_name": "Friends",
+        "quality": "lossless",
+        "rank": 2,
+        "release_title": "Discovery (Group FLAC)",
+        "requires_debrid_cache": false,
+        "seeders": 4,
+        "size_bytes": 512000000,
+        "source_id": "src_group",
+        "tier": 2,
+        "unmatched_count": 1,
+        "unmatched_tracks": [
+          {
+            "reason": "not_in_release",
+            "title": "Digital Love",
+            "track_key": "rec-3"
+          }
+        ],
+        "visibility": "HYBRID_RECIPROCAL"
+      },
+      {
+        "availability_tier": "external",
+        "codec": "FLAC",
+        "coverage": {
+          "complete": true,
+          "matched_tracks": 3,
+          "percent": 100,
+          "total_tracks": 3
+        },
+        "debrid_status": "not_cached",
+        "downloadable": true,
+        "info_hash": "0123456789abcdef0123456789abcdef01234567",
+        "provider_id": "addon-1",
+        "provider_kind": "http_addon",
+        "provider_name": "Demo Addon",
+        "quality": "lossless",
+        "rank": 3,
+        "release_title": "Discovery (2001) [FLAC]",
+        "requires_debrid_cache": false,
+        "seeders": 42,
+        "size_bytes": 640000000,
+        "source_id": "src_ext",
+        "tier": 4,
+        "unmatched_count": 0,
+        "visibility": "PUBLIC_OPEN"
+      }
+    ],
+    "state": "ready",
+    "tier_mix": {
+      "1": 1,
+      "2": 1,
+      "4": 1
+    },
+    "total_tracks": 3,
+    "warnings": [
+      "One release could not be inspected; coverage may be incomplete."
+    ]
+  },
+  "ok": true
+}

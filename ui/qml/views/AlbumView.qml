@@ -241,9 +241,9 @@ ScrollView {
     // Disabled-reason copy for "Choose Source…" kept within the 80-character hint budget.
     readonly property string chooseSourceHint: {
         if (isLocalAlbum) return qsTr("Local files have no release sources")
-        if (isAlbumPinned) return qsTr("Album is already available offline")
-        if (offlineActive) return qsTr("A download is running; open Source details")
-        if (offlinePaused) return qsTr("Paused download; resume or cancel it first")
+        if (isAlbumPinned) return qsTr("Already offline; inspect the source list")
+        if (offlineActive) return qsTr("Download running; sources shown for reference")
+        if (offlinePaused) return qsTr("Download paused; sources shown for reference")
         if (loading && !loaded) return qsTr("Album details are still loading")
         if (loaded && tracklistModel.count === 0) return qsTr("This album has no tracks to download")
         return qsTr("Pick a release for this album")
@@ -263,12 +263,25 @@ ScrollView {
         }
     }
 
-    // §4.5: the dialog owns every blocking state (offline/local/no_tracks/inspect); the view only
-    // refuses while a download is running or the album is pinned with no terminal card to inspect.
+    // §D2: the caller is total — every invocation produces a visible dialog state or an explicit
+    // notice; pinned/downloading albums open a read-only reference view instead of hiding provenance.
     function chooseSource() {
-        if (albumMbid.length === 0) return
-        if (offlineActive || offlinePaused) return
-        if (isAlbumPinned && !offlineProgress) return
+        if (albumMbid.length === 0) {
+            albumNoticeRequested(qsTr("This album has no identifier to search sources for."), "error")
+            return
+        }
+        if (loading && !loaded) {
+            albumNoticeRequested(qsTr("Album details are still loading. Try again in a moment."), "info")
+            return
+        }
+        if (tracklistModel.count === 0) {
+            albumNoticeRequested(qsTr("This album has no tracklist to match yet."), "info")
+            return
+        }
+        if (isLocalAlbum) {
+            albumNoticeRequested(qsTr("Local files have no release sources."), "info")
+            return
+        }
         sourcesDialog.openFor(albumMbid, albumTitle, artistName, tracksList(), sourcesDialogOptions())
     }
 
@@ -923,14 +936,13 @@ ScrollView {
                             objectName: "albumChooseSourceButton"
                             text: qsTr("Choose Source…")
                             enabled: albumView.canUseHeaderActions && albumView.albumMbid.length > 0 && tracklistModel.count > 0
-                                && !albumView.isLocalAlbum && !albumView.offlineActive && !albumView.offlinePaused
-                                && !albumView.isAlbumPinned
+                                && !albumView.isLocalAlbum
                             Accessible.name: qsTr("Choose source for this album")
                             Accessible.description: enabled ? "" : albumView.chooseSourceHint
                             HoverToolTip {
-                                // §4.5 availability matrix: every disabled state explains why.
+                                // D2/D3: every control state explains the outcome, including reference mode.
                                 text: albumView.chooseSourceHint
-                                tooltipEnabled: !albumChooseSourceBtn.enabled
+                                tooltipEnabled: true
                             }
                             onClicked: albumView.chooseSource()
                         }
