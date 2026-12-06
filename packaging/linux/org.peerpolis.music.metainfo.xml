@@ -34,6 +34,20 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.26.0" date="2026-12-06">
+      <description>
+        <p>
+          Daily-driver correctness batch: track rows now show a truthful
+          device-local state (solid "Downloaded" for deliberate files, hollow
+          "Available on this device (cache)" for evictable cache or a fully
+          buffered stream) and update live without reloading lists; automatic
+          external-fallback mode queries addons when the local copy cannot play
+          and retries once after a playback failure; and the white window focus
+          border no longer appears for mouse or touch while keyboard, gamepad
+          and TV navigation keep the dual-contrast focus ring.
+        </p>
+      </description>
+    </release>
     <release version="0.25.1" date="2026-12-06">
       <description>
         <p>

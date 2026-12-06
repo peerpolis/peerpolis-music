@@ -791,8 +791,8 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 
 ### UI Milestone 29: Daily-Driver Correctness Batch
 * **Goal:** Fix three small but visible correctness defects: a fully buffered or locally available track must show the local-available icon; external search addons must be consulted automatically on play; the white focus border must appear for keyboard/gamepad focus only.
-* **Packages:** `ui/qml/views/AlbumView.qml`, `ui/qml/components/TrackRow.qml`, `go/internal/app/` (audio/discovery mapping), `ui/cpp/audio_controller.*`, `ui/qml/Main.qml`, tests.
-* **Deliverable:** availability derived from local/library/buffer state (100% buffered ⇒ available); auto external resolution on play when the fallback mode is `auto`; focus ring suppressed for pointer input while preserved for keyboard, gamepad and TV navigation.
+* **Packages:** `go/internal/app/` (`availability.go`, `router.go`, `playback_registry.go`), `go/internal/resolvers/` (`resolver.go`, `types.go`), `ui/cpp/` (`audio_controller.*`, `input_modality.*`), `ui/qml/Main.qml`, `ui/qml/components/TrackRow.qml`, `ui/qml/components/FocusRing.qml`, `ui/qml/components/FocusIndicator.qml`, `ui/qml/views/` (`AlbumView.qml`, `ArtistView.qml`, `LibraryView.qml`, `SearchView.qml`, `SettingsView.qml`), tests.
+* **Deliverable:** availability derived from local/library/buffer state (100% buffered ⇒ available) with a distinct evictable-cache state that is never labelled as a downloaded copy; auto external resolution on play when the fallback mode is `auto` (weak local candidates and playback failure included, bounded and deduplicated against prefetch); focus ring suppressed for pointer/touch input while preserved for keyboard, gamepad and TV navigation, with the window-root ring removed.
 * **Verification:** Go tests for availability and auto-resolution; offscreen QML tests for the icon and the focus ring; `make verify` passes.
 
 ### UI Milestone 30: Search History

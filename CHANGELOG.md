@@ -12,6 +12,61 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.26.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 29 — Daily-Driver Correctness Batch
+([SPEC.md §8 UI M29](SPEC.md#ui-milestone-29-daily-driver-correctness-batch)).
+
+### Fixed
+
+- Track rows now project a truthful device-local state instead of a bare pin flag:
+  a deliberate download whose canonical file is present shows the solid `↓`
+  "Downloaded to this device" badge, while evictable auto-cache/prefetch content
+  and a fully buffered streamed track show a distinct hollow `↓` "Available on
+  this device (cache)" badge. The state is computed in Go from the client pin
+  store joined with the daemon library pins and transfer telemetry, and is pushed
+  live (`library.availability`, `library.availability.buffer`,
+  `library.availability.updated`) so a track that reaches a 100% buffer is marked
+  without reloading the list. A partially buffered file is never marked local,
+  evictable cache is never persisted or labelled as a permanent download, and a
+  missing library file or a daemon disconnect clears the claim.
+- In `auto` external-fallback mode, external addons are now queried automatically
+  on play when the local/group candidates are not currently playable (a stale or
+  unseeded group hit no longer suppresses the query), and a local candidate that
+  fails at the backend triggers one bounded automatic external resolution instead
+  of leaving the manual "Search External Addons" step. The 6 s interactive
+  fan-out budget, prefetch warm-candidate dedupe, per-activation one-shot rule and
+  cancellation on stop/skip/track change are enforced; `Ask First` keeps
+  prompting and never auto-queries, disabled providers are never queried, and
+  offline mode still skips external traffic.
+- The white focus border around the main window is gone for pointer and touch
+  input: a single window-owned input-modality signal (`InputModality`) now gates
+  every focus ring, the transient window indicator can no longer target the
+  window root or shell containers, and mouse clicks/taps no longer draw rings.
+  Keyboard, gamepad and TV-remote input (including remotes/controllers that emit
+  key events) keep the existing dual-contrast focus ring, and the ring is cleared
+  when the window loses activation.
+
+### Verification
+
+- New Go availability suite covers deliberate vs auto-cache pins, completed
+  buffer vs partial, completed transfer, daemon-disconnect clearing, missing
+  library state and the daemon pin-kind join; new resolver/router suites cover
+  weak vs playable local candidates, ask prompting, disabled providers, warm
+  dedupe and the bounded interactive provider budget. All fail on the pre-fix
+  tree.
+- New C++ controller tests cover the once-per-activation whole-track buffered
+  report, the one-shot auto external second phase, stop cancellation and the
+  ask-mode prompt/no-query contract. New offscreen QML suites cover the two badge
+  states with accessibility wording and the live event update without a list
+  reload, plus pointer/touch suppression, window-root focus rejection,
+  keyboard/remote ring restore and window deactivation.
+- Full offscreen suite (33/33), M12/M16/M18/M21/M22b/M22c/M22d/M26/M27
+  regressions, Go zero-CGo and race suites, `make verify`, `version-check` and
+  `release-check` pass; no proto, SQLite migration or dependency change.
+
 ## [0.25.1] - 2026-12-06
 
 ### Fixed
