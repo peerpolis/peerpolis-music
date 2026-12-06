@@ -201,7 +201,10 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				break
 			}
 			n := 1
-			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin {
+			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin || p.Kind() == ProviderKindArchive {
+				// Archive items are discovered per-track; checking every
+				// representative track improves album coverage and filters
+				// same-named false positives through the strict matcher.
 				n = len(reps)
 			}
 			if calls+n > albumSourceMaxProviderCalls {

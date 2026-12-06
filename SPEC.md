@@ -800,3 +800,8 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Packages:** `go/internal/library` (migration), `go/internal/app/` (search command), `ui/qml/views/SearchView.qml`, tests.
 * **Deliverable:** a bounded, deduplicated recent-search list shown on an empty query, per-item removal, clear-all, and local-only storage; no server or peer traffic.
 * **Verification:** store tests (bounds, dedupe, ordering, clear); offscreen QML tests; `make verify` passes.
+
+### UI Milestone 28.5: Archive False-Positive Rejection
+* **Goal:** Stop archive.org same-name false positives (for example a *Deep Cuts* album by another artist) from being offered as the requested album/track. The resolver must treat album-name agreement as recall only, and admit a file only after strong local evidence.
+* **Deliverable:** the archive matcher now requires a real title/filename token match, rejects a known artist mismatch (except `Various Artists`/compilation filenames carrying the track artist), and rejects duration deltas beyond ±10 s or 5% (max 15 s) when both sides are known. Album match is only a score boost. Album Sources queries all representative tracks for the archive provider, so a source needs multiple matched tracks rather than one loose match.
+* **Verification:** regression tests for the *Deep Cuts* same-name/wrong-artist case, duration mismatch, and a legitimate `Various Artists` compilation; resolver/album-source/client suites and `make verify` pass.

@@ -12,6 +12,30 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.27.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 28.5 — Archive False-Positive Rejection
+([SPEC.md §8 UI M28.5](SPEC.md#ui-milestone-285-archive-false-positive-rejection)).
+
+### Fixed
+
+- Archive file matching no longer admits a candidate from album-name and
+  approximate-duration agreement alone. It requires a title/filename token
+  match, rejects known artist mismatches (except compilation/Various Artists
+  files carrying the track artist), and rejects duration differences beyond
+  ±10 s or 5% (capped at 15 s) when both durations are known. This prevents a
+  same-named *Deep Cuts* item by another artist from playing the wrong track.
+- Album Sources now queries all representative tracks for the archive provider
+  so an archive album source requires multiple consistent matches.
+
+### Verification
+
+- Regression tests for same album name/wrong artist, duration mismatch and a
+  legitimate Various Artists compilation; resolver, app and client suites;
+  `make verify` passes.
+
 ## [0.26.0] - 2026-12-06
 
 ### Milestone

@@ -141,3 +141,69 @@ func TestArchiveSearchQueriesPreferAlbumField(t *testing.T) {
 		t.Fatalf("artist+album fallback missing: %+v", queries)
 	}
 }
+
+type deepCutsBridge struct {
+	files []*pbv1.ArchiveFile
+}
+
+func (d *deepCutsBridge) SupportsArchive() bool { return true }
+func (d *deepCutsBridge) SearchArchive(context.Context, *pbv1.SearchArchiveRequest) (*pbv1.SearchArchiveResponse, error) {
+	return &pbv1.SearchArchiveResponse{Items: []*pbv1.ArchiveSearchItem{{Identifier: "deep-cuts-other", Title: "Deep Cuts"}}}, nil
+}
+func (d *deepCutsBridge) GetArchiveItem(context.Context, string) (*pbv1.GetArchiveItemResponse, error) {
+	return &pbv1.GetArchiveItemResponse{
+		Item:  &pbv1.ArchiveItem{Identifier: "deep-cuts-other", Title: "Deep Cuts", Creator: "The Knife"},
+		Files: d.files,
+	}, nil
+}
+func (d *deepCutsBridge) OpenArchiveStream(context.Context, *pbv1.OpenArchiveStreamRequest) (*pbv1.OpenArchiveStreamResponse, error) {
+	return nil, nil
+}
+
+func TestArchiveResolverRejectsSameAlbumNameWrongArtist(t *testing.T) {
+	bridge := &deepCutsBridge{files: []*pbv1.ArchiveFile{{
+		Name: "Deep Cuts/01 The Knife - Heartbeats.flac", Title: "Heartbeats",
+		Artist: "The Knife", Album: "Deep Cuts", DurationMs: 231830, Format: "Flac",
+	}}}
+	cands, err := NewArchiveResolver(bridge).Resolve(context.Background(), metadata.TrackMeta{
+		Title: "Digital Love", ArtistName: "Daft Punk", AlbumTitle: "Deep Cuts", DurationMS: 224000,
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if len(cands) != 0 {
+		t.Fatalf("same album name wrong artist produced candidates: %+v", cands)
+	}
+}
+
+func TestArchiveResolverRejectsDurationMismatch(t *testing.T) {
+	bridge := &deepCutsBridge{files: []*pbv1.ArchiveFile{{
+		Name: "Deep Cuts/01 Digital Love.flac", Title: "Digital Love",
+		Artist: "Daft Punk", Album: "Deep Cuts", DurationMs: 340000, Format: "Flac",
+	}}}
+	cands, err := NewArchiveResolver(bridge).Resolve(context.Background(), metadata.TrackMeta{
+		Title: "Digital Love", ArtistName: "Daft Punk", AlbumTitle: "Deep Cuts", DurationMS: 224000,
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if len(cands) != 0 {
+		t.Fatalf("duration mismatch produced candidates: %+v", cands)
+	}
+}
+
+func TestArchiveResolverAcceptsCompilationArtist(t *testing.T) {
+	bridge := &deepCutsBridge{files: []*pbv1.ArchiveFile{{
+		Name: "Deep Cuts/01 Daft Punk - Digital Love.flac", Title: "Digital Love",
+		Artist: "Various Artists", Album: "Deep Cuts", DurationMs: 224500, Format: "Flac",
+	}}}
+	cands, err := NewArchiveResolver(bridge).Resolve(context.Background(), metadata.TrackMeta{
+		Title: "Digital Love", ArtistName: "Daft Punk", AlbumTitle: "Deep Cuts", DurationMS: 224000,
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if len(cands) != 1 {
+		t.Fatalf("compilation candidate = %+v", cands)
+	}
+}

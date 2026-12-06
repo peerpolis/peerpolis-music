@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.27.0" date="2026-12-06">
+      <description>
+        <p>
+          Rejects archive.org same-name false positives: title/filename token
+          matching, artist compatibility, and duration tolerance are required
+          before a file is offered; album-name agreement alone is no longer
+          sufficient. Album Sources checks all representative tracks.
+        </p>
+      </description>
+    </release>
     <release version="0.26.0" date="2026-12-06">
       <description>
         <p>

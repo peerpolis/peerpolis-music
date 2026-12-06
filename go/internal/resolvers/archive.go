@@ -189,37 +189,128 @@ func archiveFileMatchScore(track metadata.TrackMeta, f *pbv1.ArchiveFile) float6
 	}
 	fileTitle := normalizeArchiveToken(f.GetTitle())
 	fileName := normalizeArchiveToken(strings.TrimSuffix(path.Base(f.GetName()), path.Ext(f.GetName())))
-	score := 0.0
-	if fileTitle != "" && fileTitle == title {
-		score += 100
-	} else if strings.Contains(fileTitle, title) || strings.Contains(title, fileTitle) {
-		score += 60
+
+	titleScore := archiveTitleScore(title, fileTitle, fileName)
+	if titleScore == 0 {
+		return 0
 	}
-	if fileName == title {
-		score += 90
-	} else if strings.Contains(fileName, title) {
-		score += 45
+	if !archiveArtistCompatible(track.ArtistName, f.GetArtist(), fileTitle+" "+fileName) {
+		return 0
 	}
+	durationScore, durationOK := archiveDurationScore(track.DurationMS, int64(f.GetDurationMs()))
+	if !durationOK {
+		return 0
+	}
+
+	score := titleScore + durationScore
 	album := normalizeArchiveToken(track.AlbumTitle)
-	if album != "" && strings.Contains(normalizeArchiveToken(f.GetAlbum()), album) {
+	fileAlbum := normalizeArchiveToken(f.GetAlbum())
+	if album != "" && fileAlbum != "" && archiveTokenOverlap(album, fileAlbum) {
 		score += 20
 	}
-	artist := normalizeArchiveToken(firstNonEmptyString(track.ArtistName))
-	if artist != "" && strings.Contains(normalizeArchiveToken(f.GetArtist()), artist) {
+	artist := normalizeArchiveToken(track.ArtistName)
+	fileArtist := normalizeArchiveToken(f.GetArtist())
+	if artist != "" && fileArtist != "" && archiveTokenOverlap(artist, fileArtist) {
 		score += 15
 	}
-	if score > 0 && track.DurationMS > 0 && f.GetDurationMs() > 0 {
-		delta := track.DurationMS - int64(f.GetDurationMs())
-		if delta < 0 {
-			delta = -delta
-		}
-		if delta <= 3000 {
-			score += 40
-		} else if delta <= 10000 {
-			score += 15
+	return score
+}
+
+// archiveTitleScore requires a real title/filename match. Album or duration
+// agreement alone must never admit a candidate: a same-named album by another
+// artist is a common false positive.
+func archiveTitleScore(title, fileTitle, fileName string) float64 {
+	switch {
+	case fileTitle != "" && fileTitle == title:
+		return 100
+	case fileName != "" && fileName == title:
+		return 90
+	case fileTitle != "" && archiveTokensContain(fileTitle, title):
+		return 75
+	case fileName != "" && archiveTokensContain(fileName, title):
+		return 65
+	default:
+		return 0
+	}
+}
+
+func archiveArtistCompatible(want, got, haystack string) bool {
+	want = normalizeArchiveToken(want)
+	got = normalizeArchiveToken(got)
+	if want == "" || got == "" {
+		return true
+	}
+	if got == "various artists" || got == "va" || got == "v a" {
+		return true
+	}
+	if archiveTokenOverlap(want, got) {
+		return true
+	}
+	// Compilation files often carry only the track artist in the file name.
+	return archiveTokensContain(haystack, want)
+}
+
+// archiveDurationScore rejects recordings whose lengths are too different when
+// both sides are known. Unknown durations are allowed only after title/artist
+// agreement.
+func archiveDurationScore(want, got int64) (float64, bool) {
+	if want <= 0 || got <= 0 {
+		return 0, true
+	}
+	delta := want - got
+	if delta < 0 {
+		delta = -delta
+	}
+	tolerance := int64(10000)
+	if pct := want / 20; pct > tolerance {
+		tolerance = pct // 5%
+	}
+	if tolerance > 15000 {
+		tolerance = 15000
+	}
+	if delta > tolerance {
+		return 0, false
+	}
+	if delta <= 3000 {
+		return 40, true
+	}
+	if delta <= tolerance {
+		return 15, true
+	}
+	return 0, false
+}
+
+func archiveTokensContain(haystack, needle string) bool {
+	have := archiveTokenSet(haystack)
+	if len(have) == 0 {
+		return false
+	}
+	for token := range archiveTokenSet(needle) {
+		if _, ok := have[token]; !ok {
+			return false
 		}
 	}
-	return score
+	return true
+}
+
+func archiveTokenOverlap(a, b string) bool {
+	as := archiveTokenSet(a)
+	for token := range archiveTokenSet(b) {
+		if _, ok := as[token]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func archiveTokenSet(raw string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, token := range strings.Fields(normalizeArchiveToken(raw)) {
+		if len(token) > 1 {
+			out[token] = struct{}{}
+		}
+	}
+	return out
 }
 
 func isArchiveAudioFile(name, format, mime string) bool {
