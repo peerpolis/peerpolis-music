@@ -50,6 +50,18 @@ Item {
     property bool natReachabilityForced: false
     property var portMapping: ({ mappings: [] })
 
+    // Port reachability self-test (UI M25.1 / Core M16.1)
+    property bool reachabilitySupported: false
+    property bool reachabilityActionEnabled: false
+    property string reachabilityDisabledCode: ""
+    property string reachabilityDisabledMessage: ""
+    property bool reachabilityRunning: false
+    property var reachabilityResult: null   // last executed evidence (open/closed/timeout)
+    property var reachabilityOutcome: null  // last precondition attempt (cooldown/no_peer/...)
+    property string reachabilityError: ""
+    property bool reachabilityUnsupportedLatched: false
+    property string reqReachabilityId: ""
+
     // Connection & tracker telemetry (UI M25 / Core M17)
     property string networkDiagnosticsState: "unknown" // unsupported|empty|ok|error
     property var connections: []
@@ -269,6 +281,23 @@ Item {
         reqAuditId = coreBridge.callAsyncParams("diagnostics.runAudit", { group_id: "", skip_repair: false })
     }
 
+    function runReachabilityTest() {
+        if (!daemonOnline || reachabilityRunning || reqReachabilityId !== "") return
+        if (!reachabilityActionEnabled || reachabilityUnsupportedLatched) return
+        reachabilityRunning = true
+        reachabilityError = ""
+        reqReachabilityId = coreBridge.callAsyncParams("diagnostics.runReachabilityTest", {})
+    }
+
+    function clearReachabilitySession() {
+        reachabilityRunning = false
+        reqReachabilityId = ""
+        reachabilityResult = null
+        reachabilityOutcome = null
+        reachabilityError = ""
+        reachabilityUnsupportedLatched = false
+    }
+
     function applyDiagnostics(data) {
         if (!data) return
         natReachability = data.nat_reachability || "UNKNOWN"
@@ -294,6 +323,23 @@ Item {
         internetReachable = !!data.internet_reachable
         natReachabilityForced = !!data.nat_reachability_forced
         portMapping = data.port_mapping || ({ mappings: [] })
+        reachabilitySupported = !!data.reachability_test_supported
+        reachabilityActionEnabled = !!data.reachability_test_action_enabled
+        reachabilityDisabledCode = String(data.reachability_test_disabled_code || "")
+        reachabilityDisabledMessage = String(data.reachability_test_disabled_message || "")
+        if (data.daemon_connected === false) {
+            // The daemon's evidence store is memory-only; a disconnected epoch
+            // must never keep a pre-restart result on screen.
+            clearReachabilitySession()
+        } else {
+            var incoming = data.last_reachability_test !== undefined ? data.last_reachability_test : null
+            if (incoming) {
+                var currentTs = reachabilityResult ? Number(reachabilityResult.tested_at || 0) : -1
+                if (Number(incoming.tested_at || 0) >= currentTs) {
+                    reachabilityResult = incoming
+                }
+            }
+        }
         networkDiagnosticsState = data.network_diagnostics_state || "unsupported"
         connections = data.connections || []
         connectionsTotal = Number(data.connections_total || 0)
@@ -323,7 +369,13 @@ Item {
         target: diagnosticsView.hasBridge ? coreBridge : null
 
         function onDaemonStatusChanged() {
-            if (diagnosticsView.visible && coreBridge.daemonConnected) {
+            if (!coreBridge.daemonConnected) {
+                diagnosticsView.clearReachabilitySession()
+                diagnosticsView.reachabilitySupported = false
+                diagnosticsView.reachabilityActionEnabled = false
+                return
+            }
+            if (diagnosticsView.visible) {
                 diagnosticsView.refresh()
             }
         }
@@ -413,6 +465,33 @@ Item {
                     .arg(Number(data && data.repaired_chunks ? data.repaired_chunks : 0))
                 diagnosticsView.actionBannerIsError = false
                 diagnosticsView.refresh()
+            } else if (requestId === diagnosticsView.reqReachabilityId && method === "diagnostics.runReachabilityTest") {
+                diagnosticsView.reqReachabilityId = ""
+                diagnosticsView.reachabilityRunning = false
+                if (!ok) {
+                    if (coreBridge.lastErrorCode === "unsupported") {
+                        // A capability that looked supported turned out not to
+                        // exist; latch it off for this daemon epoch so a stale
+                        // support flag cannot re-enable a failing action.
+                        diagnosticsView.reachabilityUnsupportedLatched = true
+                    }
+                    diagnosticsView.reachabilityError = error || qsTr("The reachability test failed.")
+                    return
+                }
+                if (!data) {
+                    diagnosticsView.reachabilityError = qsTr("The daemon returned no reachability result.")
+                    return
+                }
+                diagnosticsView.reachabilityError = ""
+                if (data.executed === true) {
+                    diagnosticsView.reachabilityResult = data
+                    diagnosticsView.reachabilityOutcome = null
+                } else {
+                    // Preconditions (cooldown, no_peer, no_mapping, disabled,
+                    // unsupported) are attempts, not stored evidence: keep the
+                    // previous result visible.
+                    diagnosticsView.reachabilityOutcome = data
+                }
             }
         }
     }
@@ -1086,6 +1165,14 @@ Item {
                 natForced: diagnosticsView.natReachabilityForced
                 daemonOnline: diagnosticsView.daemonOnline
                 supported: true
+                testSupported: diagnosticsView.reachabilitySupported
+                testActionEnabled: diagnosticsView.reachabilityActionEnabled && !diagnosticsView.reachabilityUnsupportedLatched
+                testDisabledMessage: diagnosticsView.reachabilityDisabledMessage
+                testRunning: diagnosticsView.reachabilityRunning
+                testResult: diagnosticsView.reachabilityResult
+                testOutcome: diagnosticsView.reachabilityOutcome
+                testError: diagnosticsView.reachabilityError
+                onTestRequested: diagnosticsView.runReachabilityTest()
             }
 
             // 2x2 Responsive Telemetry Card Grid

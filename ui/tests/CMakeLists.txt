@@ -585,6 +585,33 @@ set_target_properties(test_m25_ui PROPERTIES
 
 add_test(NAME m25_ui COMMAND test_m25_ui)
 
+# UI Milestone 25.1: port reachability self-test (Core M16.1).
+qt_add_executable(test_m25_1_ui
+    test_m25_1_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m25_1_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_compile_definitions(test_m25_1_ui PRIVATE
+    M25_1_FIXTURE_PATH="${CMAKE_SOURCE_DIR}/ui/tests/fixtures/m25_1_reachability.json"
+)
+
+target_link_libraries(test_m25_1_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m25_1_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m25_1_ui COMMAND test_m25_1_ui)
+
 qt_add_executable(test_m26_ui
     test_m26_ui.cpp
     stub_core_bridge.h

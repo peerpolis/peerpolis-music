@@ -16,6 +16,8 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -216,6 +218,44 @@ type PortMappingDTO struct {
 	Mappings       []PortMappingEntryDTO `json:"mappings"`
 }
 
+// ReachabilityTargetDTO is one tested mapped endpoint from the Core M16.1
+// port reachability self-test.
+type ReachabilityTargetDTO struct {
+	Transport    string `json:"transport"`
+	Purpose      string `json:"purpose"`
+	InternalPort uint32 `json:"internal_port"`
+	ExternalPort uint32 `json:"external_port"`
+	ExternalIP   string `json:"external_ip"`
+	State        string `json:"state"`
+	Evidence     string `json:"evidence"`
+	LatencyMS    uint64 `json:"latency_ms"`
+	ErrorCode    string `json:"error_code"`
+	MappingState string `json:"mapping_state"`
+}
+
+// ReachabilityTestResultDTO is the client-owned projection of
+// PortReachabilityTestResult (Core M16.1). Targets is always non-nil so QML can
+// rely on .length. The full prober peer id is deliberately not projected: only
+// the server-computed short display form reaches the UI.
+type ReachabilityTestResultDTO struct {
+	Verdict           string                  `json:"verdict"`
+	Targets           []ReachabilityTargetDTO `json:"targets"`
+	ExternalIP        string                  `json:"external_ip"`
+	TestedAt          int64                   `json:"tested_at"`
+	ValidUntil        int64                   `json:"valid_until"`
+	ElapsedMS         uint64                  `json:"elapsed_ms"`
+	ProberPeerIDShort string                  `json:"prober_peer_id_short"`
+	ErrorCode         string                  `json:"error_code"`
+	RemediationKey    string                  `json:"remediation_key"`
+	RetryAfterSeconds uint32                  `json:"retry_after_seconds"`
+	MappingState      string                  `json:"mapping_state"`
+	Stale             bool                    `json:"stale"`
+	TargetsTruncated  bool                    `json:"targets_truncated"`
+	// Executed is true when a prober dialogue ran (open/closed/timeout), so the
+	// last result is stored evidence; precondition verdicts are attempts only.
+	Executed bool `json:"executed"`
+}
+
 // ConnectionDTO is one live peer connection from Core M17 telemetry.
 type ConnectionDTO struct {
 	PeerID          string   `json:"peer_id"`
@@ -295,39 +335,45 @@ type TrackerStateCountDTO struct {
 }
 
 type DiagnosticsDTO struct {
-	DaemonConnected          bool                   `json:"daemon_connected"`
-	NATReachability          string                 `json:"nat_reachability"`
-	InternetReachability     string                 `json:"internet_reachability"`
-	InternetReachable        bool                   `json:"internet_reachable"`
-	NATReachabilityForced    bool                   `json:"nat_reachability_forced"`
-	PortMapping              PortMappingDTO         `json:"port_mapping"`
-	NetworkDiagnosticsState  string                 `json:"network_diagnostics_state"`
-	Connections              []ConnectionDTO        `json:"connections"`
-	ConnectionsTotal         uint32                 `json:"connections_total"`
-	ConnectionsLimit         uint32                 `json:"connections_limit"`
-	ConnectionSummary        ConnectionSummaryDTO   `json:"connections_summary"`
-	Trackers                 []TrackerDTO           `json:"trackers"`
-	TrackersTotal            uint32                 `json:"trackers_total"`
-	TrackersLimit            uint32                 `json:"trackers_limit"`
-	TrackerStates            []TrackerStateCountDTO `json:"tracker_states"`
-	ActiveRelayAddrs         []string               `json:"active_relay_addrs"`
-	DCUtRUpgradesTotal       uint64                 `json:"dcutr_upgrades_total"`
-	DHTRoutingTableSize      uint32                 `json:"dht_routing_table_size"`
-	DHTAvgLookupMS           float64                `json:"dht_avg_lookup_ms"`
-	UltrapeerHitRate         float64                `json:"ultrapeer_hit_rate"`
-	UltrapeerHitRatePct      float64                `json:"ultrapeer_hit_rate_pct"`
-	StreamCacheBytes         uint64                 `json:"stream_cache_bytes"`
-	GroupPoolBytes           uint64                 `json:"group_pool_bytes"`
-	LastGCAt                 int64                  `json:"last_gc_at"`
-	LastGCReclaimedBytes     uint64                 `json:"last_gc_reclaimed_bytes"`
-	LastAuditAt              int64                  `json:"last_audit_at"`
-	LastAuditCorruptedChunks uint64                 `json:"last_audit_corrupted_chunks"`
-	LastAuditRepairedChunks  uint64                 `json:"last_audit_repaired_chunks"`
-	ActiveSwarms             []SwarmBottleneckDTO   `json:"active_swarms"`
-	BandwidthPolicy          BandwidthPolicyDTO     `json:"bandwidth_policy"`
-	HeadlessSeedbox          bool                   `json:"headless_seedbox"`
-	MetricsAddr              string                 `json:"metrics_addr,omitempty"`
-	Debrid                   *DebridDiagnosticsDTO  `json:"debrid,omitempty"`
+	DaemonConnected       bool           `json:"daemon_connected"`
+	NATReachability       string         `json:"nat_reachability"`
+	InternetReachability  string         `json:"internet_reachability"`
+	InternetReachable     bool           `json:"internet_reachable"`
+	NATReachabilityForced bool           `json:"nat_reachability_forced"`
+	PortMapping           PortMappingDTO `json:"port_mapping"`
+	// Core M16.1 port reachability self-test projection.
+	ReachabilityTestSupported       bool                       `json:"reachability_test_supported"`
+	ReachabilityTestActionEnabled   bool                       `json:"reachability_test_action_enabled"`
+	ReachabilityTestDisabledCode    string                     `json:"reachability_test_disabled_code,omitempty"`
+	ReachabilityTestDisabledMessage string                     `json:"reachability_test_disabled_message,omitempty"`
+	LastReachabilityTest            *ReachabilityTestResultDTO `json:"last_reachability_test"`
+	NetworkDiagnosticsState         string                     `json:"network_diagnostics_state"`
+	Connections                     []ConnectionDTO            `json:"connections"`
+	ConnectionsTotal                uint32                     `json:"connections_total"`
+	ConnectionsLimit                uint32                     `json:"connections_limit"`
+	ConnectionSummary               ConnectionSummaryDTO       `json:"connections_summary"`
+	Trackers                        []TrackerDTO               `json:"trackers"`
+	TrackersTotal                   uint32                     `json:"trackers_total"`
+	TrackersLimit                   uint32                     `json:"trackers_limit"`
+	TrackerStates                   []TrackerStateCountDTO     `json:"tracker_states"`
+	ActiveRelayAddrs                []string                   `json:"active_relay_addrs"`
+	DCUtRUpgradesTotal              uint64                     `json:"dcutr_upgrades_total"`
+	DHTRoutingTableSize             uint32                     `json:"dht_routing_table_size"`
+	DHTAvgLookupMS                  float64                    `json:"dht_avg_lookup_ms"`
+	UltrapeerHitRate                float64                    `json:"ultrapeer_hit_rate"`
+	UltrapeerHitRatePct             float64                    `json:"ultrapeer_hit_rate_pct"`
+	StreamCacheBytes                uint64                     `json:"stream_cache_bytes"`
+	GroupPoolBytes                  uint64                     `json:"group_pool_bytes"`
+	LastGCAt                        int64                      `json:"last_gc_at"`
+	LastGCReclaimedBytes            uint64                     `json:"last_gc_reclaimed_bytes"`
+	LastAuditAt                     int64                      `json:"last_audit_at"`
+	LastAuditCorruptedChunks        uint64                     `json:"last_audit_corrupted_chunks"`
+	LastAuditRepairedChunks         uint64                     `json:"last_audit_repaired_chunks"`
+	ActiveSwarms                    []SwarmBottleneckDTO       `json:"active_swarms"`
+	BandwidthPolicy                 BandwidthPolicyDTO         `json:"bandwidth_policy"`
+	HeadlessSeedbox                 bool                       `json:"headless_seedbox"`
+	MetricsAddr                     string                     `json:"metrics_addr,omitempty"`
+	Debrid                          *DebridDiagnosticsDTO      `json:"debrid,omitempty"`
 }
 
 type DiagnosticsRunGCRequest struct {
@@ -784,21 +830,26 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 	debridSection := r.collectDebridDiagnostics(ctx)
 	if client == nil || !client.IsConnected() {
 		return EncodeOK(DiagnosticsDTO{
-			DaemonConnected:         false,
-			NATReachability:         "UNKNOWN",
-			InternetReachability:    "unknown",
-			InternetReachable:       false,
-			NATReachabilityForced:   false,
-			PortMapping:             toPortMappingDTO(nil, time.Now().Unix()),
-			NetworkDiagnosticsState: "unsupported",
-			Connections:             []ConnectionDTO{},
-			ConnectionSummary:       emptyConnectionSummaryDTO(),
-			Trackers:                []TrackerDTO{},
-			TrackerStates:           []TrackerStateCountDTO{},
-			ActiveRelayAddrs:        []string{},
-			ActiveSwarms:            []SwarmBottleneckDTO{},
-			BandwidthPolicy:         toBandwidthPolicyDTO(nil),
-			Debrid:                  &debridSection,
+			DaemonConnected:                 false,
+			NATReachability:                 "UNKNOWN",
+			InternetReachability:            "unknown",
+			InternetReachable:               false,
+			NATReachabilityForced:           false,
+			PortMapping:                     toPortMappingDTO(nil, time.Now().Unix()),
+			ReachabilityTestSupported:       false,
+			ReachabilityTestActionEnabled:   false,
+			ReachabilityTestDisabledCode:    "offline",
+			ReachabilityTestDisabledMessage: reachabilityTestDisabledMessage("offline"),
+			LastReachabilityTest:            nil,
+			NetworkDiagnosticsState:         "unsupported",
+			Connections:                     []ConnectionDTO{},
+			ConnectionSummary:               emptyConnectionSummaryDTO(),
+			Trackers:                        []TrackerDTO{},
+			TrackerStates:                   []TrackerStateCountDTO{},
+			ActiveRelayAddrs:                []string{},
+			ActiveSwarms:                    []SwarmBottleneckDTO{},
+			BandwidthPolicy:                 toBandwidthPolicyDTO(nil),
+			Debrid:                          &debridSection,
 		})
 	}
 	resp, err := client.GetDiagnosticsPage(ctx, pageReq)
@@ -834,6 +885,10 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 
 	hitRate := resp.GetUltrapeerHitRate()
 	now := time.Now().Unix()
+	reachabilitySupported := resp.GetReachabilityTestSupported()
+	reachabilityEnabled, reachabilityDisabledCode := reachabilityTestGate(
+		reachabilitySupported, resp.GetPortMapping(), resp.GetNatReachabilityForced(),
+	)
 	networkState := "empty"
 	if !client.SupportsFeature(ctx, daemon.FeatureNetworkDiagnostics) {
 		networkState = "unsupported"
@@ -841,39 +896,44 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		networkState = "ok"
 	}
 	return EncodeOK(DiagnosticsDTO{
-		DaemonConnected:          true,
-		NATReachability:          daemon.FormatNATReachability(resp.GetNatReachability()),
-		InternetReachability:     daemon.FormatInternetReachability(resp.GetInternetReachability()),
-		InternetReachable:        resp.GetInternetReachable(),
-		NATReachabilityForced:    resp.GetNatReachabilityForced(),
-		PortMapping:              toPortMappingDTO(resp.GetPortMapping(), now),
-		NetworkDiagnosticsState:  networkState,
-		Connections:              toConnectionsDTO(resp.GetConnections()),
-		ConnectionsTotal:         resp.GetConnectionsTotal(),
-		ConnectionsLimit:         resp.GetConnectionsLimit(),
-		ConnectionSummary:        toConnectionSummaryDTO(resp.GetConnectionSummary()),
-		Trackers:                 toTrackersDTO(resp.GetTrackers()),
-		TrackersTotal:            resp.GetTrackersTotal(),
-		TrackersLimit:            resp.GetTrackersLimit(),
-		TrackerStates:            deriveTrackerStates(resp.GetTrackers()),
-		ActiveRelayAddrs:         relays,
-		DCUtRUpgradesTotal:       resp.GetDcutrUpgradesTotal(),
-		DHTRoutingTableSize:      resp.GetDhtRoutingTableSize(),
-		DHTAvgLookupMS:           resp.GetDhtAvgLookupMs(),
-		UltrapeerHitRate:         hitRate,
-		UltrapeerHitRatePct:      hitRate * 100.0,
-		StreamCacheBytes:         resp.GetStreamCacheBytes(),
-		GroupPoolBytes:           resp.GetGroupPoolBytes(),
-		LastGCAt:                 resp.GetLastGcAt(),
-		LastGCReclaimedBytes:     resp.GetLastGcReclaimedBytes(),
-		LastAuditAt:              resp.GetLastAuditAt(),
-		LastAuditCorruptedChunks: resp.GetLastAuditCorruptedChunks(),
-		LastAuditRepairedChunks:  resp.GetLastAuditRepairedChunks(),
-		ActiveSwarms:             swarms,
-		BandwidthPolicy:          toBandwidthPolicyDTO(resp.GetBandwidthPolicy()),
-		HeadlessSeedbox:          resp.GetHeadlessSeedbox(),
-		MetricsAddr:              resp.GetMetricsAddr(),
-		Debrid:                   &debridSection,
+		DaemonConnected:                 true,
+		NATReachability:                 daemon.FormatNATReachability(resp.GetNatReachability()),
+		InternetReachability:            daemon.FormatInternetReachability(resp.GetInternetReachability()),
+		InternetReachable:               resp.GetInternetReachable(),
+		NATReachabilityForced:           resp.GetNatReachabilityForced(),
+		PortMapping:                     toPortMappingDTO(resp.GetPortMapping(), now),
+		ReachabilityTestSupported:       reachabilitySupported,
+		ReachabilityTestActionEnabled:   reachabilityEnabled,
+		ReachabilityTestDisabledCode:    reachabilityDisabledCode,
+		ReachabilityTestDisabledMessage: reachabilityTestDisabledMessage(reachabilityDisabledCode),
+		LastReachabilityTest:            toReachabilityTestResultDTO(resp.GetLastReachabilityTest(), now),
+		NetworkDiagnosticsState:         networkState,
+		Connections:                     toConnectionsDTO(resp.GetConnections()),
+		ConnectionsTotal:                resp.GetConnectionsTotal(),
+		ConnectionsLimit:                resp.GetConnectionsLimit(),
+		ConnectionSummary:               toConnectionSummaryDTO(resp.GetConnectionSummary()),
+		Trackers:                        toTrackersDTO(resp.GetTrackers()),
+		TrackersTotal:                   resp.GetTrackersTotal(),
+		TrackersLimit:                   resp.GetTrackersLimit(),
+		TrackerStates:                   deriveTrackerStates(resp.GetTrackers()),
+		ActiveRelayAddrs:                relays,
+		DCUtRUpgradesTotal:              resp.GetDcutrUpgradesTotal(),
+		DHTRoutingTableSize:             resp.GetDhtRoutingTableSize(),
+		DHTAvgLookupMS:                  resp.GetDhtAvgLookupMs(),
+		UltrapeerHitRate:                hitRate,
+		UltrapeerHitRatePct:             hitRate * 100.0,
+		StreamCacheBytes:                resp.GetStreamCacheBytes(),
+		GroupPoolBytes:                  resp.GetGroupPoolBytes(),
+		LastGCAt:                        resp.GetLastGcAt(),
+		LastGCReclaimedBytes:            resp.GetLastGcReclaimedBytes(),
+		LastAuditAt:                     resp.GetLastAuditAt(),
+		LastAuditCorruptedChunks:        resp.GetLastAuditCorruptedChunks(),
+		LastAuditRepairedChunks:         resp.GetLastAuditRepairedChunks(),
+		ActiveSwarms:                    swarms,
+		BandwidthPolicy:                 toBandwidthPolicyDTO(resp.GetBandwidthPolicy()),
+		HeadlessSeedbox:                 resp.GetHeadlessSeedbox(),
+		MetricsAddr:                     resp.GetMetricsAddr(),
+		Debrid:                          &debridSection,
 	})
 }
 
@@ -925,6 +985,68 @@ func (r *Router) handleDiagnosticsRunAudit(ctx context.Context, client *daemon.C
 		"repaired_chunks":     resp.GetRepairedChunks(),
 		"unrepairable_chunks": resp.GetUnrepairableChunks(),
 	})
+}
+
+// reachabilityTestCallTimeout bounds the local RPC so a hung daemon cannot pin
+// a worker thread and a quitting app cannot wait indefinitely. It must exceed
+// the Core M16.1 hard timeout (15 s) so the daemon can return its own timeout
+// verdict as data; the caller deadline only covers an unresponsive daemon.
+const reachabilityTestCallTimeout = 20 * time.Second
+
+// DiagnosticsReachabilityTestRequest is the optional payload for
+// diagnostics.runReachabilityTest. The v1 UI sends {} (daemon default
+// transports and timeout); an explicit timeout is validated defensively.
+type DiagnosticsReachabilityTestRequest struct {
+	TimeoutMS uint32 `json:"timeout_ms,omitempty"`
+}
+
+// handleDiagnosticsRunReachabilityTest dispatches the Core M16.1 one-shot
+// port reachability self-test. Precondition verdicts are data (OK envelope with
+// a result); only transport/request failures are errors, and Unimplemented is
+// surfaced with a stable "unsupported" code so the UI can render the upgrade
+// copy without probing.
+func (r *Router) handleDiagnosticsRunReachabilityTest(ctx context.Context, client *daemon.Client, reqJSON []byte) []byte {
+	if client == nil || !client.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	var req DiagnosticsReachabilityTestRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid diagnostics.runReachabilityTest request: %w", err))
+		}
+	}
+	if req.TimeoutMS != 0 && (req.TimeoutMS < 1000 || req.TimeoutMS > 15000) {
+		return EncodeError(fmt.Errorf("diagnostics.runReachabilityTest: timeout_ms must be 0 or in [1000, 15000]"))
+	}
+	callCtx, cancel := context.WithTimeout(ctx, reachabilityTestCallTimeout)
+	defer cancel()
+	result, err := client.RunPortReachabilityTest(callCtx, nil, req.TimeoutMS)
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return EncodeErrorCode("unsupported", fmt.Errorf("diagnostics.runReachabilityTest: %w", err))
+		}
+		return EncodeError(fmt.Errorf("diagnostics.runReachabilityTest: %w", err))
+	}
+	return EncodeOK(toReachabilityTestResultDTO(result, time.Now().Unix()))
+}
+
+// reachabilityTestDisabledMessage is the single source of the disabled-action
+// copy rendered by the Diagnostics card. Empty code means the action is enabled.
+func reachabilityTestDisabledMessage(code string) string {
+	switch code {
+	case "offline":
+		return "peerpolisd is offline. Connect the daemon to test reachability."
+	case "unsupported":
+		return "This peerpolisd build cannot run the external reachability test. Upgrade peerpolisd to a build with the Core M16.1 reachability self-test."
+	case "disabled_off":
+		return "Port mapping is set to off. Enable port mapping ([network] port_mapping = auto, upnp or natpmp), then test reachability."
+	case "disabled_nat":
+		return "The daemon is running with --disable-nat. Restart peerpolisd without that flag to test reachability."
+	case "disabled_forced_private":
+		return "Reachability is forced private by configuration; the external test is intentionally disabled."
+	default:
+		return ""
+	}
 }
 
 // ==========================================
@@ -1397,4 +1519,89 @@ func splitSchemeAndAuthority(raw string) (string, string, bool) {
 		authority = authority[i+1:]
 	}
 	return scheme, authority, authority != ""
+}
+
+// reachabilityTestGate decides whether the Core M16.1 action is enabled from
+// the no-side-effect diagnostics support flag plus the M16 configuration gates.
+// It never calls the RPC (the probe is side-effecting and cooldown-bound).
+func reachabilityTestGate(supported bool, portMapping *pbv1.PortMappingStatus, natForced bool) (bool, string) {
+	if !supported {
+		return false, "unsupported"
+	}
+	if portMapping != nil {
+		switch strings.TrimSpace(portMapping.GetDisabledReason()) {
+		case "off":
+			return false, "disabled_off"
+		case "nat_disabled":
+			return false, "disabled_nat"
+		case "forced_private":
+			return false, "disabled_forced_private"
+		}
+	}
+	if natForced {
+		return false, "disabled_forced_private"
+	}
+	if portMapping != nil && !portMapping.GetEnabled() {
+		return false, "disabled_off"
+	}
+	return true, ""
+}
+
+// toReachabilityTargetDTO projects one tested endpoint. Text is bounded and
+// lowercased; the vocabulary is the landed Core M16.1 one.
+func toReachabilityTargetDTO(t *pbv1.PortReachabilityTargetResult) ReachabilityTargetDTO {
+	if t == nil {
+		return ReachabilityTargetDTO{Transport: "unknown", State: "unknown", MappingState: "unknown"}
+	}
+	return ReachabilityTargetDTO{
+		Transport:    daemon.FormatPortReachabilityTransport(t.GetTransport()),
+		Purpose:      strings.ToLower(strings.TrimSpace(t.GetPurpose())),
+		InternalPort: t.GetInternalPort(),
+		ExternalPort: t.GetExternalPort(),
+		ExternalIP:   strings.TrimSpace(t.GetExternalIp()),
+		State:        daemon.FormatPortReachabilityTargetState(t.GetState()),
+		Evidence:     strings.ToLower(strings.TrimSpace(t.GetEvidence())),
+		LatencyMS:    t.GetLatencyMs(),
+		ErrorCode:    sanitizeDiagnosticText(t.GetErrorCode()),
+		MappingState: daemon.FormatPortMappingEntryState(t.GetMappingState()),
+	}
+}
+
+// toReachabilityTestResultDTO projects the Core M16.1 result into the stable
+// client JSON shape. A nil result stays nil (the UI has no evidence to render).
+// Staleness is the daemon's flag, defensively recomputed from valid_until so a
+// stale result can never be rendered as current.
+func toReachabilityTestResultDTO(p *pbv1.PortReachabilityTestResult, nowUnix int64) *ReachabilityTestResultDTO {
+	if p == nil {
+		return nil
+	}
+	targets := make([]ReachabilityTargetDTO, 0, len(p.GetTargets()))
+	for _, t := range p.GetTargets() {
+		if t == nil {
+			continue
+		}
+		targets = append(targets, toReachabilityTargetDTO(t))
+	}
+	validUntil := p.GetValidUntil()
+	stale := p.GetStale()
+	if !stale && validUntil > 0 && nowUnix >= validUntil {
+		stale = true
+	}
+	verdict := daemon.FormatPortReachabilityVerdict(p.GetVerdict())
+	return &ReachabilityTestResultDTO{
+		Verdict:           verdict,
+		Targets:           targets,
+		ExternalIP:        strings.TrimSpace(p.GetExternalIp()),
+		TestedAt:          p.GetTestedAt(),
+		ValidUntil:        validUntil,
+		ElapsedMS:         p.GetElapsedMs(),
+		ProberPeerIDShort: strings.TrimSpace(p.GetProberPeerIdShort()),
+		ErrorCode:         sanitizeDiagnosticText(p.GetErrorCode()),
+		RemediationKey:    sanitizeDiagnosticText(p.GetRemediationKey()),
+		RetryAfterSeconds: p.GetRetryAfterSeconds(),
+		MappingState:      daemon.FormatPortMappingState(p.GetMappingState()),
+		Stale:             stale,
+		TargetsTruncated:  p.GetTargetsTruncated(),
+		Executed:          verdict == "open" || verdict == "closed" || verdict == "timeout",
+	}
 }

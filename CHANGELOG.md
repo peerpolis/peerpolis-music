@@ -12,6 +12,57 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.30.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 25.1 — Port Reachability Self-Test UI
+([SPEC.md §8 UI M25.1](SPEC.md#ui-milestone-251-port-reachability-self-test-ui)).
+
+### Added
+
+- A "Test reachability" action in the UPnP/NAT-PMP diagnostics card, gated by the
+  no-side-effect `reachability_test_supported` diagnostics field, with local
+  `idle`/`running`/`error` states and the daemon verdicts
+  `open|closed|cgnat|timeout|no_peer|cooldown|disabled|no_mapping|unsupported`.
+- A persistent evidence panel: per-target transport/endpoint/state/evidence/latency
+  rows, tested-at and validity timestamps, the short prober peer id, elapsed time,
+  a truncated-target footnote and a stale marker; the last executed evidence
+  survives refresh, navigation and a cooldown attempt.
+- Per-verdict remediation copy with one concrete next step (enable UPnP/NAT-PMP,
+  restart the router, forward manually, CG-NAT explanation, connect an external
+  peer, retry after cooldown, enable mapping/NAT, unsupported explanation) and a
+  "what this proves" sentence per transport.
+- Go projections for the reachability result and the action gate
+  (`reachability_test_supported`, `reachability_test_action_enabled`,
+  `reachability_test_disabled_code/message`, `last_reachability_test` with the
+  client-owned `executed` flag), the `diagnostics.runReachabilityTest` command and
+  a bounded 20 s call deadline.
+- Hint/accessibility coverage for the new action and both state badges.
+
+### Changed
+
+- The port-mapping card keeps its existing inference badge untouched: a probe
+  result is separate, timestamped evidence and never rewrites
+  `internet_reachability`/`internet_reachable`.
+- The action never runs automatically: no view load, reconnect, refresh tick or
+  navigation triggers it; re-testing inside the daemon cooldown renders `cooldown`
+  and keeps the previous evidence visible.
+- A daemon disconnect clears the client evidence (the daemon store is memory-only),
+  so pre-restart results are never presented as current.
+
+### Verification
+
+- Go mock-RPC tests for verdict/target projection, unknown enums, the capability
+  gate, `Unimplemented` downgrade, invalid-request zero-call behavior,
+  timeout/cancellation, offline projection and redaction; the daemon wrapper test
+  pins transports/timeout pass-through.
+- New offscreen `m25_1_ui` suite for the deferred-reply running state, every
+  verdict and sub-condition, stale evidence, truncation, double-click
+  single-flight, refresh non-interference, cooldown evidence retention,
+  disconnect/navigation, hint coverage and zero QML warnings; `m25_ui` and
+  `m24_1_ui` stay green (36/36 offscreen tests); `make verify` passes.
+
 ## [0.29.0] - 2026-12-06
 
 ### Milestone

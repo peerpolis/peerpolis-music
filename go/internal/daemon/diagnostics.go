@@ -174,6 +174,27 @@ func (c *Client) RunIntegrityAudit(ctx context.Context, groupID string, skipRepa
 	})
 }
 
+// RunPortReachabilityTest asks peerpolisd to run the Core M16.1 bounded
+// reachability self-test. Precondition outcomes (disabled, cgnat, no_mapping,
+// no_peer, cooldown, unsupported) are returned as data on the result; only
+// transport and request errors surface as errors. transports empty asks the
+// daemon to select every currently mapped, testable endpoint; timeoutMS 0 uses
+// the daemon default.
+func (c *Client) RunPortReachabilityTest(ctx context.Context, transports []pbv1.PortReachabilityTransport, timeoutMS uint32) (*pbv1.PortReachabilityTestResult, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.RunPortReachabilityTest(ctx, &pbv1.RunPortReachabilityTestRequest{
+		Transports: transports,
+		TimeoutMs:  timeoutMS,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetResult(), nil
+}
+
 // FormatNATReachability maps pbv1.NATReachability to a canonical badge string.
 func FormatNATReachability(r pbv1.NATReachability) string {
 	switch r {
@@ -366,6 +387,66 @@ func FormatTrackerState(s pbv1.TrackerState) string {
 		return "error"
 	case pbv1.TrackerState_TRACKER_STATE_DISABLED:
 		return "disabled"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPortReachabilityVerdict maps the Core M16.1 verdict enum to the stable
+// snake_case vocabulary consumed by the Diagnostics card. UNSPECIFIED and any
+// future/unknown member become "unknown" so the UI never guesses a state.
+func FormatPortReachabilityVerdict(v pbv1.PortReachabilityVerdict) string {
+	switch v {
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_OPEN:
+		return "open"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_CLOSED:
+		return "closed"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_CGNAT:
+		return "cgnat"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_TIMEOUT:
+		return "timeout"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_NO_PEER:
+		return "no_peer"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_COOLDOWN:
+		return "cooldown"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_DISABLED:
+		return "disabled"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_NO_MAPPING:
+		return "no_mapping"
+	case pbv1.PortReachabilityVerdict_PORT_REACHABILITY_VERDICT_UNSUPPORTED:
+		return "unsupported"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPortReachabilityTransport maps the tested transport enum to the stable
+// snake_case vocabulary; the UI localizes the label.
+func FormatPortReachabilityTransport(t pbv1.PortReachabilityTransport) string {
+	switch t {
+	case pbv1.PortReachabilityTransport_PORT_REACHABILITY_TRANSPORT_LIBP2P_TCP:
+		return "libp2p_tcp"
+	case pbv1.PortReachabilityTransport_PORT_REACHABILITY_TRANSPORT_LIBP2P_QUIC:
+		return "libp2p_quic"
+	case pbv1.PortReachabilityTransport_PORT_REACHABILITY_TRANSPORT_PUBLIC_BT_TCP:
+		return "public_bt_tcp"
+	default:
+		return "unknown"
+	}
+}
+
+// FormatPortReachabilityTargetState maps a per-target outcome to the stable
+// snake_case vocabulary.
+func FormatPortReachabilityTargetState(s pbv1.PortReachabilityTargetState) string {
+	switch s {
+	case pbv1.PortReachabilityTargetState_PORT_REACHABILITY_TARGET_STATE_OPEN:
+		return "open"
+	case pbv1.PortReachabilityTargetState_PORT_REACHABILITY_TARGET_STATE_CLOSED:
+		return "closed"
+	case pbv1.PortReachabilityTargetState_PORT_REACHABILITY_TARGET_STATE_TIMEOUT:
+		return "timeout"
+	case pbv1.PortReachabilityTargetState_PORT_REACHABILITY_TARGET_STATE_UNSUPPORTED:
+		return "unsupported"
 	default:
 		return "unknown"
 	}
