@@ -632,12 +632,19 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			// managed-tracker injection before the UI sees the new status.
 			if eventType == "daemon.status" {
 				r.syncTrackerInjectionFromDaemonEvent()
-				if r.debridSource != nil {
-					r.debridSource.Notify()
+				// Copy the optional managers under the router lock: Stop nils them
+				// under the same lock while this callback can still fire during
+				// daemon-client shutdown (caught by the embedded -race suite).
+				r.mu.RLock()
+				debridSource := r.debridSource
+				availability := r.availability
+				r.mu.RUnlock()
+				if debridSource != nil {
+					debridSource.Notify()
 				}
-				if r.availability != nil {
+				if availability != nil {
 					if st, ok := payload.(daemon.DaemonStatus); ok {
-						r.availability.OnDaemonStatus(st)
+						availability.OnDaemonStatus(st)
 					}
 				}
 			}
