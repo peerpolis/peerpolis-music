@@ -1840,7 +1840,7 @@ ScrollView {
     }
     ArchiveDialog {
         id: archiveDialog
-        parent: searchView
+        objectName: "searchArchiveDialog"
     }
 
 }

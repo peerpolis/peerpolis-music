@@ -17,7 +17,7 @@ import PeerPolis.Music
 //         local_album | reference_downloading | reference_pinned | canceled.
 // Reference modes (already offline / download running) still resolve cache-first
 // and render the source list read-only with an explanatory banner.
-Popup {
+OverlayPanel {
     id: root
     objectName: "albumSourcesDialog"
 
@@ -999,15 +999,11 @@ Popup {
     }
 
     // ---- Popup lifecycle ---------------------------------------------------
-    parent: Overlay.overlay
-    anchors.centerIn: Overlay.overlay
-    margins: 16
-    width: Math.max(320, Math.min(780, parent ? parent.width - 32 : 720))
-    height: Math.max(360, Math.min(700, parent ? parent.height - 48 : 620))
-    modal: true
-    focus: true
-    closePolicy: Popup.CloseOnEscape
-    padding: 0
+    title: ""
+    minWidth: 320
+    preferredWidth: 780
+    minHeight: 360
+    preferredHeight: 700
 
     onOpened: {
         FocusContext.pushEscapeBlocker()
@@ -1085,7 +1081,8 @@ Popup {
         border.width: 1
     }
 
-    contentItem: FocusScope {
+    body: FocusScope {
+        anchors.fill: parent
         id: contentRoot
 
         Accessible.role: Accessible.Dialog

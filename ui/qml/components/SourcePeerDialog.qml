@@ -7,7 +7,7 @@ import PeerPolis.Music
 // UI Milestone 26: ask a manually configured source peer for one known Tier-4
 // file. The dialog only collects a peer ID + optional public multiaddr and the
 // candidate identity; all validation, consent rules and RPCs stay in Go.
-Popup {
+OverlayPanel {
     id: root
     objectName: "sourcePeerDialog"
 
@@ -28,11 +28,13 @@ Popup {
 
     signal askRequested(var payload)
 
-    modal: true
-    focus: true
-    closePolicy: Popup.CloseOnEscape
-    width: Math.min(560, parent ? parent.width - Theme.spaceLg * 2 : 560)
-    padding: 0
+    title: qsTr("Ask a Source Peer")
+    minWidth: 360
+    preferredWidth: 560
+    minHeight: 460
+    preferredHeight: 620
+    closeObjectName: "sourcePeerDialogClose"
+    initialFocusItem: peerCombo.visible ? peerCombo : peerIdField
 
     function openFor(candidateData, trackData, peerListData) {
         root.candidate = candidateData || null
@@ -95,26 +97,22 @@ Popup {
         root.close()
     }
 
-    background: Rectangle {
-        color: Theme.bgElevated
-        radius: Theme.radiusMd
-        border.color: Theme.borderSubtle
-    }
+    body: ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
 
-    contentItem: ColumnLayout {
-        id: content
-        width: root.width
-        spacing: Theme.spaceSm
+        ScrollView {
+            id: sourcePeerScroll
+            objectName: "sourcePeerDialogBody"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
-        Label {
-            Layout.leftMargin: Theme.spaceLg
-            Layout.rightMargin: Theme.spaceLg
-            Layout.topMargin: Theme.spaceLg
-            text: qsTr("Ask a Source Peer")
-            color: Theme.textPrimary
-            font.pixelSize: Theme.fontLg
-            font.bold: true
-        }
+            ColumnLayout {
+                width: sourcePeerScroll.availableWidth
+                spacing: Theme.spaceSm
 
         Label {
             objectName: "sourcePeerDialogSummary"
@@ -134,6 +132,7 @@ Popup {
         }
 
         ComboBox {
+            id: peerCombo
             objectName: "sourcePeerDialogPeerCombo"
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
@@ -167,6 +166,7 @@ Popup {
         }
 
         TextField {
+            id: peerIdField
             objectName: "sourcePeerDialogPeerIdField"
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
@@ -238,16 +238,6 @@ Popup {
             }
         }
 
-        FileDialog {
-            id: sourceMetainfoDialog
-            title: qsTr("Choose torrent metadata")
-            nameFilters: [qsTr("Torrent metadata (*.torrent)"), qsTr("All files (*)")]
-            onAccepted: {
-                var local = coreBridge.toLocalPath(selectedFile)
-                if (local.length > 0) root.metainfoPath = local
-            }
-        }
-
         Label {
             objectName: "sourcePeerDialogNotice"
             Layout.leftMargin: Theme.spaceLg
@@ -271,6 +261,9 @@ Popup {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
         }
+
+                }
+            }
 
         RowLayout {
             Layout.leftMargin: Theme.spaceLg
@@ -297,6 +290,16 @@ Popup {
                 contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 14; rightPadding: 14 }
                 HoverToolTip { text: qsTr("Send a hash-only request to this source peer") }
             }
+        }
+    }
+
+    FileDialog {
+        id: sourceMetainfoDialog
+        title: qsTr("Choose torrent metadata")
+        nameFilters: [qsTr("Torrent metadata (*.torrent)"), qsTr("All files (*)")]
+        onAccepted: {
+            var local = coreBridge.toLocalPath(selectedFile)
+            if (local.length > 0) root.metainfoPath = local
         }
     }
 }

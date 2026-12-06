@@ -2821,13 +2821,12 @@ ScrollView {
 
     DebridSourceConfigDialog {
         id: sourceConfigDialogHandle
-        parent: addonsView
         onSaveRequested: function(config) { addonsView.saveSourceConfig(config) }
     }
 
     ArchiveDialog {
         id: archiveDialog
-        parent: addonsView
+        objectName: "addonsArchiveDialog"
     }
 
 

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.25.1" date="2026-12-06">
+      <description>
+        <p>
+          Polishes modal geometry across the app: a new shared overlay panel
+          shells the Archive, Debrid source-policy, source-peer, Downloads
+          confirmation and auto-cache dialogs (and the repaired Choose Source
+          dialog), with centered clamped sizing, responsive layouts, scrollable
+          bodies, visible close controls, initial focus and Escape handling.
+        </p>
+      </description>
+    </release>
     <release version="0.25.0" date="2026-12-06">
       <description>
         <p>

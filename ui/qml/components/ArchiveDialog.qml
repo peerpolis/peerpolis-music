@@ -3,14 +3,16 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import PeerPolis.Music
 
-Dialog {
+OverlayPanel {
     id: archiveDialog
     title: qsTr("Internet Archive")
-    modal: true
-    width: Math.min(900, parent ? parent.width - Theme.spaceLg * 2 : 900)
-    height: Math.min(720, parent ? parent.height - Theme.spaceLg * 2 : 720)
-    anchors.centerIn: parent
-    padding: 0
+    minWidth: 360
+    preferredWidth: 900
+    minHeight: 480
+    preferredHeight: 720
+    closeObjectName: "archiveDialogClose"
+    initialFocusItem: queryField
+    readonly property Item windowOverlayRef: Overlay.overlay
 
     property var items: []
     property var item: ({})
@@ -42,6 +44,13 @@ Dialog {
         if (reqConfigId.length === 0) reqConfigId = coreBridge.callAsyncParams("archive.config.get", {})
         if (reqJobsId.length === 0) reqJobsId = coreBridge.callAsyncParams("archive.jobs", { limit: 50 })
         open()
+    }
+
+    // Nested modal: take the archive dialog's overlay parent explicitly, because a
+    // Popup declared inside another Popup resolves Overlay.overlay to the ancestor.
+    function openAutoCachePrompt() {
+        autoCachePrompt.overlayParent = archiveDialog.windowOverlayRef
+        autoCachePrompt.open()
     }
 
     function openItem(identifier) {
@@ -79,7 +88,7 @@ Dialog {
         var estimate = plan && plan.recommended && plan.recommended.estimated_bytes ? Number(plan.recommended.estimated_bytes) : 0
         if (autoCache && autoCachePromptBytes > 0 && estimate > autoCachePromptBytes) {
             pendingAutoCacheRequest = { names: names, estimate: estimate }
-            autoCachePrompt.open()
+            openAutoCachePrompt()
             return
         }
         startDownloadNow(names)
@@ -212,14 +221,20 @@ Dialog {
         }
     }
 
-    Dialog {
+    OverlayPanel {
         id: autoCachePrompt
+        objectName: "archiveAutoCachePrompt"
         title: qsTr("Large archive auto-cache")
-        modal: true
-        anchors.centerIn: parent
-        standardButtons: Dialog.NoButton
+        autoHeight: true
+        minWidth: 340
+        preferredWidth: 460
+        minHeight: 200
+        preferredHeight: 260
+        closeObjectName: "archiveAutoCacheClose"
 
-        ColumnLayout {
+        body: ColumnLayout {
+            x: Theme.spaceMd
+            width: parent.width - 2 * Theme.spaceMd
             spacing: Theme.spaceSm
             Label {
                 text: qsTr("This archive album is %1 MiB and exceeds the %2 MiB prompt threshold. Download it into the archive auto-cache?")
@@ -230,8 +245,13 @@ Dialog {
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                Button { text: qsTr("Cancel"); onClicked: autoCachePrompt.close() }
                 Button {
+                    objectName: "archiveAutoCacheCancel"
+                    text: qsTr("Cancel")
+                    onClicked: autoCachePrompt.close()
+                }
+                Button {
+                    objectName: "archiveAutoCacheConfirm"
                     text: qsTr("Download and cache")
                     onClicked: {
                         autoCachePrompt.close()
@@ -242,7 +262,9 @@ Dialog {
         }
     }
 
-    contentItem: ColumnLayout {
+    body: ColumnLayout {
+        objectName: "archiveDialogBody"
+        anchors.fill: parent
         spacing: Theme.spaceSm
         anchors.margins: Theme.spaceMd
 
@@ -253,6 +275,7 @@ Dialog {
 
             TextField {
                 id: queryField
+                objectName: "archiveSearchField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Search archive.org (artist, album, title)…")
                 color: Theme.textPrimary
@@ -277,13 +300,17 @@ Dialog {
         }
 
         SplitView {
+            id: archiveSplit
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: Theme.spaceMd
-            orientation: Qt.Horizontal
+            orientation: archiveDialog.width < 760 ? Qt.Vertical : Qt.Horizontal
 
             ScrollView {
+                objectName: "archiveDialogItemPane"
                 SplitView.preferredWidth: 300
+                SplitView.preferredHeight: 180
+                SplitView.fillWidth: archiveSplit.orientation === Qt.Vertical
                 clip: true
                 ListView {
                     model: archiveDialog.items
@@ -297,7 +324,9 @@ Dialog {
             }
 
             ScrollView {
-                SplitView.fillWidth: true
+                objectName: "archiveDialogDetailPane"
+                SplitView.fillWidth: archiveSplit.orientation === Qt.Horizontal
+                SplitView.fillHeight: archiveSplit.orientation === Qt.Vertical
                 clip: true
                 ColumnLayout {
                     width: parent.width

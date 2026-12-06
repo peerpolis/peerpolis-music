@@ -12,6 +12,68 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.25.1] - 2026-12-06
+
+### Fixed
+
+- Added the shared `OverlayPanel` modal shell: every audited popup is parented to
+  the window overlay, centered and clamped to the overlay minus a theme margin,
+  uses one modal backdrop, is closeable with Escape and an explicit close button,
+  and sets/restores initial focus.
+- `ArchiveDialog` (both Search and Addons instances) no longer sizes itself from
+  the content view. It has minimum dimensions, a responsive split layout (stacked
+  below 760 px so the detail pane cannot collapse), an initial focus target and a
+  close button; the nested auto-cache prompt opens over the window overlay.
+- `DebridSourceConfigDialog` is overlay-parented and clamped to a usable minimum,
+  keeps its scrollable body, switches its grid to one column below 520 px, and
+  gains shell close/initial focus.
+- `SourcePeerDialog` no longer inherits the 268 px Sources drawer: it opens over
+  the window at a usable width, scrolls its form body between fixed header and
+  footer actions, and gains shell close/initial focus.
+- The Downloads remove/clear confirmation popups are overlay-parented, clamped
+  and auto-height instead of fixed-width parent-centered popups.
+- `AlbumSourcesDialog` now uses the same `OverlayPanel` shell; its M22b/M22c
+  geometry, states and focus behavior are preserved.
+- Removed instance-level `parent:` assignments that reintroduced view-relative
+  sizing, and removed the fixed-width/parent-centered pattern from the audited
+  dialogs.
+
+### Verification
+
+- New `m22d_ui` suite asserts overlay parenting, window bounds, centering,
+  minimum sizes, non-zero scrollable bodies, visible close controls, modal
+  policy, initial focus/Escape and the responsive Archive split at
+  480×800/1024×768/1920×1080; a second ctest row repeats the matrix at
+  `QT_SCALE_FACTOR=1.5`.
+- The new geometry assertions fail on the pre-M22d dialogs (view-sized parents,
+  268 px drawer parent, collapsed panes) and pass after the migration.
+- Full offscreen suite (31/31), M22b/M22c/M26/M27 regressions, `make verify`,
+  `version-check` and `release-check` pass; no Go or protocol changes.
+
+## [0.25.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 28.4 — Archive Capability Exposure & Album-First Search
+([SPEC.md §8 UI M28.4](SPEC.md#ui-milestone-284-archive-capability-exposure--album-first-search)).
+
+### Fixed
+
+- The C++ `daemonCapabilities` feature list now includes `library` and
+  `archive`; the Addons Internet Archive card and switch no longer look
+  unsupported when Core M20 is enabled.
+- `ArchiveResolver` now searches by the album title with fielded archive
+  queries (`title:"<album>" AND mediatype:audio`), with artist+album and
+  track-title fallbacks and cross-query item deduplication. This finds items
+  such as Jupiter Apple's *Plastic Soda* and *Hisscivilization* where the raw
+  artist+track query produced no target item.
+
+### Verification
+
+- New resolver query-generation test; client Go suite; full offscreen UI suite;
+  manual Core provider checks for the reported albums (torrent + HTTP ZIP
+  plans); `make verify` passes.
+
 ## [0.24.1] - 2026-12-06
 
 ### Fixed
@@ -38,30 +100,6 @@ All notable changes to PeerPolis Music are documented here. The format follows
   unavailable copy), all failing on the pre-fix dialog.
 - Full offscreen suite (29/29), `m22b_ui` golden-fixture contract, Go
   zero-CGo/race/vet, and `make verify` pass.
-
-## [0.25.0] - 2026-12-06
-
-### Milestone
-
-UI Milestone 28.4 — Archive Capability Exposure & Album-First Search
-([SPEC.md §8 UI M28.4](SPEC.md#ui-milestone-284-archive-capability-exposure--album-first-search)).
-
-### Fixed
-
-- The C++ `daemonCapabilities` feature list now includes `library` and
-  `archive`; the Addons Internet Archive card and switch no longer look
-  unsupported when Core M20 is enabled.
-- `ArchiveResolver` now searches by the album title with fielded archive
-  queries (`title:"<album>" AND mediatype:audio`), with artist+album and
-  track-title fallbacks and cross-query item deduplication. This finds items
-  such as Jupiter Apple's *Plastic Soda* and *Hisscivilization* where the raw
-  artist+track query produced no target item.
-
-### Verification
-
-- New resolver query-generation test; client Go suite; full offscreen UI suite;
-  manual Core provider checks for the reported albums (torrent + HTTP ZIP
-  plans); `make verify` passes.
 
 ## [0.24.0] - 2026-12-05
 

@@ -824,15 +824,21 @@ Item {
         onTriggered: downloadsView.refresh()
     }
 
-    Popup {
+    OverlayPanel {
         id: removeConfirm
         objectName: "downloadRemoveConfirm"
-        modal: true
-        focus: true
-        anchors.centerIn: parent
-        width: 420
-        contentItem: ColumnLayout {
-            spacing: 8
+        title: qsTr("Remove offline copy?")
+        autoHeight: true
+        minWidth: 320
+        preferredWidth: 420
+        minHeight: 160
+        preferredHeight: 220
+        closeObjectName: "downloadRemoveConfirmClose"
+        initialFocusItem: removeConfirmCancel
+        body: ColumnLayout {
+            x: Theme.spaceMd
+            width: parent.width - 2 * Theme.spaceMd
+            spacing: Theme.spaceSm
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Remove the offline copy? This deletes only PeerPolis-managed offline files. Your shared folders are not touched.")
@@ -842,7 +848,12 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button { text: qsTr("Cancel"); onClicked: removeConfirm.close() }
+                Button {
+                    id: removeConfirmCancel
+                    objectName: "downloadRemoveConfirmCancel"
+                    text: qsTr("Cancel")
+                    onClicked: removeConfirm.close()
+                }
                 Button {
                     objectName: "downloadRemoveConfirmButton"
                     text: qsTr("Remove")
@@ -850,18 +861,23 @@ Item {
                 }
             }
         }
-        background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderSubtle }
     }
 
-    Popup {
+    OverlayPanel {
         id: clearConfirm
         objectName: "downloadsClearConfirm"
-        modal: true
-        focus: true
-        anchors.centerIn: parent
-        width: 420
-        contentItem: ColumnLayout {
-            spacing: 8
+        title: qsTr("Clear finished history?")
+        autoHeight: true
+        minWidth: 320
+        preferredWidth: 420
+        minHeight: 160
+        preferredHeight: 220
+        closeObjectName: "downloadsClearConfirmClose"
+        initialFocusItem: clearConfirmCancel
+        body: ColumnLayout {
+            x: Theme.spaceMd
+            width: parent.width - 2 * Theme.spaceMd
+            spacing: Theme.spaceSm
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Clear finished history? Offline files are kept.")
@@ -871,7 +887,12 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button { text: qsTr("Cancel"); onClicked: clearConfirm.close() }
+                Button {
+                    id: clearConfirmCancel
+                    objectName: "downloadsClearConfirmCancel"
+                    text: qsTr("Cancel")
+                    onClicked: clearConfirm.close()
+                }
                 Button {
                     objectName: "downloadsClearConfirmButton"
                     text: qsTr("Clear History")
@@ -882,6 +903,5 @@ Item {
                 }
             }
         }
-        background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderSubtle }
     }
 }

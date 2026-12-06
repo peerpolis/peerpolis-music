@@ -6,19 +6,20 @@ import PeerPolis.Music
 // UI M26.3: edit the daemon [source] policy and limits through the Core M18.2
 // configuration RPC. The daemon validates and writes the TOML atomically; every
 // save requires a daemon restart, which the response states explicitly.
-Popup {
+OverlayPanel {
     id: root
     objectName: "debridSourceConfigDialog"
 
     property var config: ({})
     signal saveRequested(var config)
 
-    modal: true
-    focus: true
-    closePolicy: Popup.CloseOnEscape
-    width: Math.min(620, parent ? parent.width - Theme.spaceLg * 2 : 620)
-    height: Math.min(640, parent ? parent.height - Theme.spaceLg * 2 : 640)
-    padding: 0
+    title: qsTr("Source policy & limits")
+    minWidth: 360
+    preferredWidth: 620
+    minHeight: 420
+    preferredHeight: 640
+    closeObjectName: "debridSourceConfigDialogClose"
+    initialFocusItem: enabledSwitch
 
     function openWith(configData) {
         root.config = configData || ({})
@@ -69,20 +70,11 @@ Popup {
         root.close()
     }
 
-    background: Rectangle { color: Theme.bgElevated; radius: Theme.radiusMd; border.color: Theme.borderSubtle }
-
-    contentItem: ColumnLayout {
+    body: ColumnLayout {
+        objectName: "debridSourceConfigBody"
+        anchors.fill: parent
         spacing: Theme.spaceSm
 
-        Label {
-            Layout.leftMargin: Theme.spaceLg
-            Layout.rightMargin: Theme.spaceLg
-            Layout.topMargin: Theme.spaceLg
-            text: qsTr("Source policy & limits")
-            color: Theme.textPrimary
-            font.pixelSize: Theme.fontLg
-            font.bold: true
-        }
         Label {
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
@@ -135,7 +127,7 @@ Popup {
 
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: 2
+                    columns: root.width < 520 ? 1 : 2
                     columnSpacing: Theme.spaceSm
                     rowSpacing: Theme.spaceXs
 

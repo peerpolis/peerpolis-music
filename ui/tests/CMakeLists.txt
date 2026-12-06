@@ -659,3 +659,34 @@ set_target_properties(test_m22c_ui PROPERTIES
 )
 
 add_test(NAME m22c_ui COMMAND test_m22c_ui)
+
+# UI Milestone 22d: shared OverlayPanel geometry/modality/focus regressions.
+qt_add_executable(test_m22d_ui
+    test_m22d_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_definitions(test_m22d_ui PRIVATE
+    M22B_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/ui/tests/fixtures/m22b"
+)
+
+target_compile_options(test_m22d_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m22d_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m22d_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m22d_ui COMMAND test_m22d_ui)
+
+add_test(NAME m22d_ui_scale15 COMMAND test_m22d_ui)
+set_tests_properties(m22d_ui_scale15 PROPERTIES ENVIRONMENT "QT_SCALE_FACTOR=1.5")

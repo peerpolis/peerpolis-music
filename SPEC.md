@@ -590,12 +590,16 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   for the dialog shell, and each external source row surfaces its Debrid
   provider and instant-cache status together with explicit disabled/unconfigured
   states (`debrid_enabled`, `debrid_providers_available`).
+* **Shell contract (ui-m22d):** Choose Source also uses the shared
+  `OverlayPanel` modal shell (plan §7), so its overlay/centering/focus contract
+  is enforced by the same component and geometry suite as the other dialogs.
 
 ### UI Milestone 22d: Popup Geometry Audit
 * **Goal:** Audit the remaining popups that size or position themselves from their parent item for the same defect fixed in Choose Source (no overlay/centered sizing, zero-height or off-screen content).
 * **Packages:** `ui/qml/components/ArchiveDialog.qml`, `DebridSourceConfigDialog.qml`, `SourcePeerDialog.qml`, `ui/tests/test_m22d_ui.cpp`.
 * **Deliverable:** every audited popup uses the shared overlay/centered shell with minimum sizes, measured content, and geometry assertions; no parent-relative anchoring can produce an invisible or zero-size popup.
 * **Verification:** offscreen tests assert geometry and visible content for each popup with zero QML errors; `make verify` passes.
+* **Shell contract (ui-m22d):** every modal popup uses `ui/qml/components/OverlayPanel.qml` (overlay parent, centered clamps, fixed header/footer, scrollable body, initial focus and focus restore); the Archive, Debrid and source-peer dialogs, the Downloads confirmations, the nested auto-cache prompt and the repaired Choose Source dialog all adopt it.
 
 ### UI Milestone 23: Search, Follow & Music Taste Naming
 * **Goal:** Fix short/symbol artist searches, make the Follow action behave correctly in every state, and rename the listening-stats view to avoid confusion with Diagnostics.
