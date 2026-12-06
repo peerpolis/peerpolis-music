@@ -29,8 +29,15 @@ sha256_file() {
   fi
 }
 
-core_commit="$(git -C "${CORE_REPO}" rev-parse HEAD)"
-core_subject="$(git -C "${CORE_REPO}" show -s --format=%s HEAD)"
+# The pin identifies the last core commit that actually changed the mirrored contract.
+# Using HEAD here would re-pin on every docs-only or tooling commit in the sibling
+# repository and drag a no-op sync into unrelated client commits.
+core_commit="$(git -C "${CORE_REPO}" rev-list -1 HEAD -- proto/peerpolis/v1)"
+if [[ -z "${core_commit}" ]]; then
+  core_commit="$(git -C "${CORE_REPO}" rev-parse HEAD)"
+  echo "warning: no commit touches proto/peerpolis/v1; pinning HEAD as a fallback" >&2
+fi
+core_subject="$(git -C "${CORE_REPO}" show -s --format=%s "${core_commit}")"
 rpc_count="$(grep -c '^  rpc ' "${DST_DIR}/api.proto" || true)"
 
 # Deterministic provenance: no timestamps or host names, so re-running yields an identical file.

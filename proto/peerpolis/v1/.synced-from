@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=267e597ce2e396260021c2683ccb3ee4c4c4adcf
-core_commit_subject=docs(spec): register follow-up milestones 16.1, 17.1, 18.5 and 19.1
+core_repo=../peerpolis
+core_commit=022e3561736b1fdb00f9914e20a386a42b4689fe
+core_commit_subject=feat(m20): freeze external HTTP archive contract
 api_proto_sha256=2ef3840ba8e6e413857a18072f413b9d078c9e9fbc73726ea0b28b10b1deda40
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=105

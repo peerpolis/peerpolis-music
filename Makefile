@@ -96,6 +96,7 @@ milestone-abort:
 
 workflow-test:
 	./scripts/milestone-workflow-test.sh
+	./scripts/proto-gate-pin-test.sh
 
 build-android:
 	@if [ -z "$(ANDROID_NDK_ROOT)" ] || [ ! -d "$(ANDROID_NDK_ROOT)" ]; then \

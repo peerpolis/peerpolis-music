@@ -8,6 +8,8 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ### Changed
 
+- The contract pin now records the last core commit that changed `proto/peerpolis/v1/` instead of core HEAD, so a docs-only or tooling commit in `peerpolis` no longer drags a no-op mirror sync, a `make proto` run and a re-pin into unrelated client commits. A stale pin with identical content is repaired alone, and `make proto-check` ignores pin staleness while still requiring matching content and generated bindings. `make workflow-test` now also runs `scripts/proto-gate-pin-test.sh`.
+
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
 ## [0.24.1] - 2026-12-06

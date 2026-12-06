@@ -91,25 +91,43 @@ if [[ -n "${CORE_REPO}" ]]; then
     die "core repository has uncommitted proto changes; commit or revert them in ${CORE_REPO} first (the gate never mirrors a dirty contract)."
   fi
 
-  core_head="$(core_git rev-parse HEAD)"
-  core_subject="$(core_git show -s --format=%s HEAD)"
+  # The contract commit is the last core commit that changed proto/peerpolis/v1.
+  # Comparing against core HEAD would treat every docs-only core commit as contract
+  # movement and re-pin an identical mirror.
+  contract_commit="$(core_git rev-list -1 HEAD -- proto/peerpolis/v1)"
+  if [[ -z "${contract_commit}" ]]; then
+    contract_commit="$(core_git rev-parse HEAD)"
+  fi
+  contract_subject="$(core_git show -s --format=%s "${contract_commit}")"
 
+  content_drift=0
   for f in "${PROTO_FILES[@]}"; do
     if ! cmp -s "${CORE_REPO}/proto/peerpolis/v1/${f}" "${MIRROR_DIR}/${f}"; then
       drift=1
+      content_drift=1
       drift_reasons+=("${MIRROR_DIR}/${f} differs from the core repository")
     fi
     expected="$(pin_value "${f%.proto}_proto_sha256")"
     actual="$(sha256_file "${MIRROR_DIR}/${f}")"
     if [[ "${expected}" != "${actual}" ]]; then
       drift=1
+      content_drift=1
       drift_reasons+=("${PIN_FILE} is missing or has a stale ${f} hash")
     fi
   done
 
-  if [[ "$(pin_value core_commit)" != "${core_head}" ]]; then
-    drift=1
-    drift_reasons+=("${PIN_FILE} is pinned to $(pin_value core_commit || true) but core HEAD is ${core_head}")
+  pinned_commit="$(pin_value core_commit || true)"
+  pin_repair=0
+  if [[ "${pinned_commit}" != "${contract_commit}" ]]; then
+    if [[ ${content_drift} -eq 1 ]]; then
+      drift=1
+      drift_reasons+=("${PIN_FILE} is pinned to ${pinned_commit:-missing} but the contract commit is ${contract_commit}")
+    else
+      # Content is already correct: only the provenance pin is stale (for example a
+      # pin recorded before this rule existed, or a rebased contract commit). Repair
+      # the pin without regenerating bindings.
+      pin_repair=1
+    fi
   fi
 
   if [[ ${drift} -eq 1 ]]; then
@@ -120,13 +138,18 @@ if [[ -n "${CORE_REPO}" ]]; then
       exit 1
     fi
 
-    echo "proto-gate: core contract moved to ${core_head} (${core_subject})."
+    echo "proto-gate: core contract moved to ${contract_commit} (${contract_subject})."
     printf '  - %s\n' "${drift_reasons[@]}"
     echo "proto-gate: syncing mirror and regenerating bindings..."
     ./scripts/sync-proto.sh "${CORE_REPO}"
     make proto >/dev/null
     git add -- "${MIRROR_DIR}" "${GEN_DIR}"
-    echo "proto-gate: staged ${MIRROR_DIR}, ${PIN_FILE} and ${GEN_DIR} (re-pinned to ${core_head})."
+    echo "proto-gate: staged ${MIRROR_DIR}, ${PIN_FILE} and ${GEN_DIR} (re-pinned to ${contract_commit})."
+  elif [[ ${pin_repair} -eq 1 && "${MODE}" == "hook" ]]; then
+    echo "proto-gate: pin repaired (${pinned_commit:-missing} -> ${contract_commit}); protos unchanged."
+    ./scripts/sync-proto.sh "${CORE_REPO}" >/dev/null
+    git add -- "${PIN_FILE}"
+    echo "proto-gate: staged ${PIN_FILE}."
   fi
 else
   if [[ "${MODE}" == "check" ]]; then
