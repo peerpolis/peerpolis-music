@@ -105,7 +105,9 @@ Item {
 
     function cancelRow(row) {
         if (!row) return
-        if (String(row.download_id || "").indexOf("cloud:") === 0) {
+        if (String(row.download_id || "").indexOf("archive:") === 0) {
+            coreBridge.callAsyncParams("archive.cancel", { job_id: String(row.download_id || "").substring(8) })
+        } else if (String(row.download_id || "").indexOf("cloud:") === 0) {
             coreBridge.callAsyncParams("debrid.cloud.cancel", { job_id: String(row.cloud_job_id || "") })
         } else if (String(row.download_id || "").indexOf("transfer:") === 0) {
             coreBridge.callAsyncParams("transfers.close", { transfer_id: String(row.transfer_id || "") })
@@ -132,6 +134,10 @@ Item {
 
     function retryRow(row) {
         if (!row) return
+        if (String(row.download_id || "").indexOf("archive:") === 0) {
+            coreBridge.callAsyncParams("archive.retry", { job_id: String(row.download_id || "").substring(8) })
+            return
+        }
         coreBridge.callAsyncParams("downloads.retry", {
             download_id: row.download_id,
             mode: Number(row.unmatched_tracks || 0) > 0 ? "missing" : "failed"
@@ -151,7 +157,11 @@ Item {
 
     function confirmRemove() {
         if (removeArmedId.length === 0) return
-        coreBridge.callAsyncParams("downloads.removeOffline", { download_id: removeArmedId, confirm: true })
+        if (removeArmedId.indexOf("archive:") === 0) {
+            coreBridge.callAsyncParams("archive.remove", { job_id: removeArmedId.substring(8) })
+        } else {
+            coreBridge.callAsyncParams("downloads.removeOffline", { download_id: removeArmedId, confirm: true })
+        }
         removeConfirm.close()
         removeArmedId = ""
     }

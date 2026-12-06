@@ -10,6 +10,42 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.21.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 28 — Internet Archive Audio Experience (Core-First)
+([SPEC.md §8 UI M28](SPEC.md#ui-milestone-28-internet-archive-audio-experience-core-first)).
+
+### Added
+
+- Internet Archive card in Addons with capability/version gating (peerpolisd
+  ≥ 0.24.0) and an archive search/item dialog.
+- Client proxy commands `archive.status|search|item|plan|openStream|download|jobs|job|cancel|retry|remove|config.get|config.set`,
+  forwarding all work to Core M20/M20.1; no client archive network, ZIP or job
+  engine.
+- Archive source plan rendering: torrent default, HTTP per-file/ZIP fallback,
+  format/size/seedability/reason and user transport override.
+- Deliberate/auto_cache archive downloads with seeding opt-in, projected into
+  the existing Downloads view as `archive:<job_id>` rows; cancel/retry/remove
+  route to `archive.*`.
+- Per-file archive playback through the core loopback `OpenArchiveStream` URL
+  via the existing `audioController.applyResolvedStream` path.
+- `FeatureArchive` capability probe (`GetArchiveConfig`) with the canonical
+  disabled/upgrade copy; client tests cover ordering and compatibility.
+
+### Changed
+
+- Mirrored core proto advanced to Core M20.1 (`2eaf8da`, 0.25.0, 105 RPCs).
+- `downloads.list` is now a projection of local client downloads plus core
+  archive jobs; archive content is not mirrored into client `offline_pins`.
+
+### Verification
+
+- Hermetic Go tests with a mock gRPC daemon for archive capability gating and
+  every proxy command; client daemon capability/compatibility tests updated;
+  offscreen QML build and UI test suite; `make verify` passes.
+
 ## [0.20.0] - 2026-12-05
 
 ### Milestone

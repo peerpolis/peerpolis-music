@@ -35,6 +35,9 @@ const (
 	// FeatureLibrary gates Core M19's unified content library RPCs. Appended
 	// last so existing feature ordering stays stable.
 	FeatureLibrary Feature = "library"
+	// FeatureArchive gates Core M20/M20.1 archive.org provider RPCs. Appended
+	// last so existing feature ordering stays stable.
+	FeatureArchive Feature = "archive"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -47,6 +50,7 @@ var AllFeatures = []Feature{
 	FeatureNetworkDiagnostics,
 	FeatureDebridSource,
 	FeatureLibrary,
+	FeatureArchive,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -129,6 +133,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "The Debrid source-peer role requires peerpolisd 0.18.0 or newer. This daemon does not expose the source RPCs; owner contribution and hash requests are unavailable until peerpolisd is upgraded."
 	case FeatureLibrary:
 		return "The unified content library requires peerpolisd 0.19.0 or newer. This daemon stores offline downloads client-side; upgrade peerpolisd to pin content in the daemon library."
+	case FeatureArchive:
+		return "Internet Archive search and downloads require peerpolisd 0.24.0 or newer (Core M20/M20.1). Upgrade peerpolisd to browse and download archive.org items."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -250,6 +256,10 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 		}},
 		{FeatureLibrary, func(ctx context.Context) error {
 			_, err := svc.GetLibraryConfig(ctx, &pbv1.GetLibraryConfigRequest{})
+			return err
+		}},
+		{FeatureArchive, func(ctx context.Context) error {
+			_, err := svc.GetArchiveConfig(ctx, &pbv1.GetArchiveConfigRequest{})
 			return err
 		}},
 		{FeatureGlobalShares, func(ctx context.Context) error {

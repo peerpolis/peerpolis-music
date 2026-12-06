@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=fb4b0b736b2c8e156add2d3ca2808f99d1abcca5
-core_commit_subject=feat(m18.4): add group-scoped signed source-peer discovery
-api_proto_sha256=ee7f88297d6cefa3fba4d948c347f4e8e01f8c572c6fc2505cfaac68dc58a767
+core_commit=2eaf8da8b1b9a3434f27819de650239255876efd
+core_commit_subject=feat(m20.1): add matched archive seeding from HTTP ZIP and extracted files
+api_proto_sha256=2ef3840ba8e6e413857a18072f413b9d078c9e9fbc73726ea0b28b10b1deda40
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=92
+rpc_count=105

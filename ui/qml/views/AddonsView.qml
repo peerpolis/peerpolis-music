@@ -8,6 +8,10 @@ ScrollView {
     id: addonsView
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property var archiveCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
+    readonly property bool archiveSupported: !!(archiveCaps.probed && archiveCaps.archive && archiveCaps.archive.supported)
+    property string archiveStatusMessage: ""
+    property string reqArchiveStatusId: ""
 
     property var httpAddons: []
     property var torznabIndexers: []
@@ -864,6 +868,63 @@ ScrollView {
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSm
                 wrapMode: Text.Wrap
+            }
+        }
+
+        // Internet Archive (Core M20/M20.1) card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: archiveCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: archiveCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Internet Archive")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Search archive.org and download audio through peerpolisd. Torrent is the default when the item exposes a valid archive torrent; HTTP per-file/ZIP is the fallback. Downloads land in the daemon library; matched bytes can seed the archive swarm.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: addonsView.archiveStatusMessage.length > 0
+                    text: addonsView.archiveStatusMessage
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Button {
+                        text: qsTr("Open Internet Archive")
+                        enabled: addonsView.archiveSupported
+                        onClicked: archiveDialog.openDialog()
+                    }
+                    Label {
+                        visible: !addonsView.hasBridge || !addonsView.archiveSupported
+                        text: !addonsView.hasBridge ? qsTr("Connect to peerpolisd to use Internet Archive.")
+                            : qsTr("Requires peerpolisd 0.24.0 or newer (Core M20/M20.1).")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
             }
         }
 
@@ -2709,5 +2770,11 @@ ScrollView {
         parent: addonsView
         onSaveRequested: function(config) { addonsView.saveSourceConfig(config) }
     }
+
+    ArchiveDialog {
+        id: archiveDialog
+        parent: addonsView
+    }
+
 
 }

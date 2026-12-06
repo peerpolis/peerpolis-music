@@ -87,9 +87,9 @@ func TestM25NetworkDiagnosticsFeatureContract(t *testing.T) {
 	if index == -1 {
 		t.Fatal("network_diagnostics must be registered in AllFeatures")
 	}
-	// Core M18 appends debrid_source and UI M27 appends library after this
-	// feature; M25's entry must stay third-to-last so historical ordering stays stable.
-	if index != len(AllFeatures)-3 {
+	// Core M18 appends debrid_source, UI M27 appends library and UI M28 appends
+	// archive after this feature; M25's entry stays fourth-to-last.
+	if index != len(AllFeatures)-4 {
 		t.Fatalf("network_diagnostics must stay third-to-last for stable ordering, got index %d", index)
 	}
 

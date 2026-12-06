@@ -1312,6 +1312,32 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
 		case "library.sync.run":
 			return r.handleLibrarySyncRun(callCtx, tier0Sync, reqJSON)
+		case "archive.status":
+			return r.handleArchiveStatus(callCtx, daemonClient, reqJSON)
+		case "archive.search":
+			return r.handleArchiveSearch(callCtx, daemonClient, reqJSON)
+		case "archive.item":
+			return r.handleArchiveItem(callCtx, daemonClient, reqJSON)
+		case "archive.plan":
+			return r.handleArchivePlan(callCtx, daemonClient, reqJSON)
+		case "archive.openStream":
+			return r.handleArchiveOpenStream(callCtx, daemonClient, reqJSON)
+		case "archive.download":
+			return r.handleArchiveDownload(callCtx, daemonClient, reqJSON)
+		case "archive.jobs":
+			return r.handleArchiveJobs(callCtx, daemonClient, reqJSON)
+		case "archive.job":
+			return r.handleArchiveJob(callCtx, daemonClient, reqJSON)
+		case "archive.cancel":
+			return r.handleArchiveCancel(callCtx, daemonClient, reqJSON)
+		case "archive.retry":
+			return r.handleArchiveRetry(callCtx, daemonClient, reqJSON)
+		case "archive.remove":
+			return r.handleArchiveRemove(callCtx, daemonClient, reqJSON)
+		case "archive.config.get":
+			return r.handleArchiveGetConfig(callCtx, daemonClient, reqJSON)
+		case "archive.config.set":
+			return r.handleArchiveSetConfig(callCtx, daemonClient, reqJSON)
 		case "library.playlists.shareToGroup":
 			return r.handleLibraryPlaylistsShareToGroup(callCtx, libStore, daemonClient, store, netTracker, paths, reqJSON)
 		case "groups.list":

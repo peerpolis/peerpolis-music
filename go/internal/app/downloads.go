@@ -115,6 +115,9 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 		for _, row := range r.cloudDownloadRows(ctx, seenScopes, seenTransfers) {
 			rows = append(rows, row)
 		}
+		for _, row := range r.archiveDownloadRows(ctx) {
+			rows = append(rows, row)
+		}
 		for _, row := range r.autoCacheRows(ctx) {
 			rows = append(rows, row)
 		}
@@ -210,6 +213,48 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 		}
 	}
 	return row
+}
+
+// archiveDownloadRows projects Core M20 archive jobs into the existing
+// downloads.list multi-source row shape. The daemon is authoritative; the
+// client stores no archive job state.
+func (r *Router) archiveDownloadRows(ctx context.Context) []map[string]any {
+	if r.daemonClient == nil || !r.daemonClient.IsConnected() || !r.daemonClient.SupportsArchive() {
+		return nil
+	}
+	resp, err := r.daemonClient.ListArchiveJobs(ctx, &pbv1.ListArchiveJobsRequest{Limit: 100})
+	if err != nil {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(resp.GetJobs()))
+	for _, job := range resp.GetJobs() {
+		state := strings.ToLower(job.GetState().String())
+		progress := 0.0
+		if job.GetTotalBytes() > 0 {
+			progress = float64(job.GetBytesDone()) / float64(job.GetTotalBytes())
+		}
+		actions := map[string]any{
+			"cancel": state != "completed" && state != "failed" && state != "canceled" && state != "interrupted",
+			"retry":  state == "failed" || state == "canceled" || state == "interrupted" || state == "partial",
+			"remove": state != "queued" && state != "resolving" && state != "fetching",
+		}
+		out = append(out, map[string]any{
+			"download_id": "archive:" + job.GetJobId(), "scope_type": "archive_org",
+			"scope_id": job.GetIdentifier(), "scope_key": "archive:" + job.GetJobId(),
+			"kind": "archive", "title": job.GetIdentifier(),
+			"subtitle": strings.ToLower(job.GetTransport().String()),
+			"state":    state, "source_kind": "archive", "source_label": "Internet Archive",
+			"source_tier": 4, "source_provider_name": "archive.org",
+			"total_tracks": job.GetFileCount(), "completed_tracks": job.GetCompletedCount(),
+			"failed_tracks": job.GetFailedCount(), "bytes_done": job.GetBytesDone(),
+			"bytes_total": job.GetTotalBytes(), "progress_percent": progress * 100,
+			"seed_state": job.GetSeedState(), "seed_bytes": job.GetSeedBytes(),
+			"pin_kind": job.GetPinKind(), "error_code": job.GetErrorCode(),
+			"error_text": job.GetErrorText(), "items": []map[string]any{},
+			"actions": actions,
+		})
+	}
+	return out
 }
 
 func (r *Router) cloudDownloadRows(ctx context.Context, seenScopes, seenTransfers map[string]bool) []map[string]any {
