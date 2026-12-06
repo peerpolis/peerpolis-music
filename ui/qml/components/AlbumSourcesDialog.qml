@@ -59,6 +59,8 @@ Popup {
     property string emptyExplanation: ""
     property string externalMode: ""
     property int externalProvidersAvailable: 0
+    property bool debridEnabled: false
+    property int debridProvidersAvailable: 0
     property bool providersReported: false
     property bool daemonReportedOnline: true
 
@@ -377,6 +379,8 @@ Popup {
         root.emptyExplanation = ""
         root.externalMode = ""
         root.externalProvidersAvailable = 0
+        root.debridEnabled = false
+        root.debridProvidersAvailable = 0
         root.providersReported = false
         root.daemonReportedOnline = true
         root.whyExpanded = false
@@ -621,6 +625,10 @@ Popup {
         root.emptyReason = payload.empty_reason ? String(payload.empty_reason) : ""
         root.emptyExplanation = payload.empty_explanation ? String(payload.empty_explanation) : ""
         root.externalMode = payload.external_mode ? String(payload.external_mode) : ""
+        root.debridEnabled = payload.debrid_enabled === true
+        if (payload.debrid_providers_available !== undefined) {
+            root.debridProvidersAvailable = Number(payload.debrid_providers_available)
+        }
         if (payload.external_providers_available !== undefined) {
             root.externalProvidersAvailable = Number(payload.external_providers_available)
             root.providersReported = true
@@ -813,6 +821,59 @@ Popup {
                     : qsTr("This release cannot be downloaded.")
         }
         return ""
+    }
+
+    // Debrid info is shown explicitly for every external release (plan D6):
+    // "cached", "not cached", "cloud ready/downloading", or an actionable
+    // "disabled / no provider configured" state instead of silently hiding.
+    function isDebridCandidate(source) {
+        if (!source) return false
+        if (Number(source.tier || 0) >= 4) return true
+        return String(source.debrid_status || "").length > 0
+            || String(source.debrid_provider_name || "").length > 0
+            || String(source.debrid_cloud_status || "").length > 0
+            || source.requires_debrid_cache === true
+    }
+
+    function debridSummary(source) {
+        if (!root.isDebridCandidate(source)) return ""
+        var status = String(source.debrid_status || "")
+        var cloud = String(source.debrid_cloud_status || "")
+        var provider = String(source.debrid_provider_name || "")
+        var parts = []
+        if (cloud === "ready") {
+            parts.push(qsTr("cached in cloud"))
+        } else if (cloud === "downloading" || cloud === "queued") {
+            parts.push(qsTr("cloud %1").arg(cloud))
+        } else if (status === "cached") {
+            parts.push(qsTr("cached"))
+        } else if (status === "not_cached" || status === "unchecked") {
+            parts.push(qsTr("not cached"))
+        } else if (!root.debridEnabled) {
+            parts.push(qsTr("disabled in Settings"))
+        } else if (root.debridProvidersAvailable <= 0) {
+            parts.push(qsTr("no provider configured"))
+        } else {
+            parts.push(qsTr("not checked"))
+        }
+        if (provider.length > 0) parts.push(provider)
+        return qsTr("Debrid: %1").arg(parts.join(qsTr(" · ")))
+    }
+
+    function debridIsCached(source) {
+        if (!source) return false
+        return String(source.debrid_status || "") === "cached"
+            || String(source.debrid_cloud_status || "") === "ready"
+    }
+
+    function debridDetailText(source) {
+        if (!source) return ""
+        var bits = []
+        if (String(source.debrid_cloud_job_id || "").length > 0) bits.push(qsTr("cloud job %1").arg(source.debrid_cloud_job_id))
+        if (source.requires_debrid_cache === true) bits.push(qsTr("requires Debrid cache"))
+        if (String(source.download_disabled_reason || "").length > 0) bits.push(String(source.download_disabled_reason))
+        if (bits.length === 0) return qsTr("Debrid instant-cache status reported for this release.")
+        return bits.join(qsTr(" · "))
     }
 
     function canToggleExternal() {
@@ -1084,11 +1145,16 @@ Popup {
                     objectName: "albumSourcesDismiss"
                     text: "×"
                     focusPolicy: Qt.StrongFocus
+                    implicitWidth: 32
+                    implicitHeight: 32
                     onClicked: root.close()
                     contentItem: Label {
                         text: "×"
-                        color: Theme.textMuted
-                        font.pixelSize: Theme.fontMd
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
                     }
                     Accessible.name: qsTr("Close album sources")
                     HoverToolTip {
@@ -1114,6 +1180,9 @@ Popup {
                     focusPolicy: Qt.StrongFocus
                     text: qsTr("Search external sources")
                     enabled: root.externalToggleEnabled
+                    spacing: 6
+                    padding: 0
+                    implicitHeight: 28
                     Accessible.name: qsTr("Search external sources")
                     Accessible.description: qsTr("Also query public and Debrid release sources")
                     onToggled: {
@@ -1134,7 +1203,13 @@ Popup {
                         text: externalCheck.text
                         color: externalCheck.enabled ? Theme.textSecondary : Theme.textMuted
                         font.pixelSize: Theme.fontXs
-                        leftPadding: 4
+                        // Reserve the indicator's slot: AbstractButton lays the
+                        // content item out from the control's padding edge, so a
+                        // small fixed leftPadding renders the label over the box.
+                        leftPadding: externalCheck.indicator.width + externalCheck.spacing
+                        rightPadding: externalCheck.rightPadding
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
                     }
                     HoverToolTip {
                         text: qsTr("peerpolisd is offline; external sources are unavailable")
@@ -1391,7 +1466,7 @@ Popup {
                         required property int index
                         objectName: "sourceRow_" + String(modelData.source_id || index)
                         width: sourcesListView.width
-                        implicitHeight: 104
+                        implicitHeight: 118
                         radius: Theme.radiusSm
                         color: root.selectedSourceId === String(modelData.source_id || "") ? Theme.bgHover : Theme.bgSurface
                         border.color: root.selectedSourceId === String(modelData.source_id || "") ? Theme.accent : Theme.borderSubtle
@@ -1466,16 +1541,25 @@ Popup {
                                     color: Theme.statusWarning
                                     font.pixelSize: 10
                                 }
-                                Label {
-                                    visible: String(modelData.debrid_status || "").length > 0
-                                    text: modelData.debrid_cloud_status
-                                          ? qsTr("Debrid • %1").arg(modelData.debrid_cloud_status)
-                                          : (modelData.debrid_status === "cached" ? qsTr("Debrid cached") : qsTr("Debrid not cached"))
-                                    color: Theme.textMuted
-                                    font.pixelSize: 9
-                                    elide: Text.ElideRight
-                                }
                                 Item { Layout.fillWidth: true }
+                            }
+
+                            Label {
+                                id: debridLine
+                                objectName: "albumSourceDebrid_" + String(modelData.source_id || index)
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: root.debridSummary(modelData)
+                                color: root.debridIsCached(modelData) ? Theme.accent : Theme.textSecondary
+                                font.pixelSize: 10
+                                font.bold: root.debridIsCached(modelData)
+                                elide: Text.ElideRight
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                                HoverToolTip {
+                                    text: root.debridDetailText(modelData)
+                                    tooltipEnabled: root.isDebridCandidate(modelData)
+                                }
                             }
 
                             RowLayout {
@@ -1527,10 +1611,64 @@ Popup {
                     }
                 }
 
+                // Loading gets its own centered layer so a big spinner is
+                // vertically and horizontally centered in the popup body
+                // instead of sitting tiny at the right edge of a text row.
+                Item {
+                    id: loadingLayer
+                    objectName: "albumSourcesLoading"
+                    visible: root.loading
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 160
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width - 24, 380)
+                        spacing: 10
+                        BusyIndicator {
+                            objectName: "albumSourcesSpinner"
+                            Layout.alignment: Qt.AlignHCenter
+                            implicitWidth: 56
+                            implicitHeight: 56
+                            running: root.loading && root.opened
+                            visible: root.loading
+                        }
+                        Label {
+                            objectName: "albumSourcesLoadingText"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: root.referenceActive
+                                  ? qsTr("Checking sources for reference…")
+                                  : qsTr("Resolving releases…")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("Resolving local, group, and external releases…")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            objectName: "albumSourcesElapsed"
+                            visible: root.resolveElapsedMs >= 8000
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("Still checking sources… you can cancel.")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                        }
+                    }
+                }
+
                 ScrollView {
                     id: textScroll
                     objectName: "albumSourcesTextBody"
-                    visible: root.textStateActive
+                    visible: root.textStateActive && !root.loading
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 160
@@ -1541,46 +1679,6 @@ Popup {
                     ColumnLayout {
                         width: textScroll.availableWidth
                         spacing: 8
-
-                        // loading
-                        ColumnLayout {
-                            objectName: "albumSourcesLoading"
-                            visible: root.loading
-                            Layout.fillWidth: true
-                            spacing: 6
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spaceSm
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: root.referenceActive
-                                          ? qsTr("Checking sources for reference…")
-                                          : qsTr("Resolving releases…")
-                                    color: Theme.textSecondary
-                                    font.pixelSize: Theme.fontSm
-                                }
-                                BusyIndicator {
-                                    running: root.loading
-                                    Layout.preferredWidth: 24
-                                    Layout.preferredHeight: 24
-                                }
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Resolving local, group, and external releases…")
-                                color: Theme.textMuted
-                                font.pixelSize: Theme.fontXs
-                                wrapMode: Text.Wrap
-                            }
-                            Label {
-                                objectName: "albumSourcesElapsed"
-                                visible: root.resolveElapsedMs >= 8000
-                                Layout.fillWidth: true
-                                text: qsTr("Still checking sources… you can cancel.")
-                                color: Theme.textMuted
-                                font.pixelSize: Theme.fontXs
-                            }
-                        }
 
                         // error
                         ColumnLayout {
@@ -1913,6 +2011,9 @@ Popup {
                     id: fillCheck
                     objectName: "albumSourcesFillUnmatched"
                     focusPolicy: Qt.StrongFocus
+                    spacing: 6
+                    padding: 0
+                    implicitHeight: 24
                     Accessible.name: text
                     Accessible.description: qsTr("Also fill missing tracks from other releases")
                     visible: {
@@ -1926,7 +2027,9 @@ Popup {
                         text: fillCheck.text
                         color: fillCheck.enabled ? Theme.textSecondary : Theme.textMuted
                         font.pixelSize: Theme.fontXs
-                        leftPadding: 4
+                        leftPadding: fillCheck.indicator.width + fillCheck.spacing
+                        rightPadding: fillCheck.rightPadding
+                        verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
                     }
                 }

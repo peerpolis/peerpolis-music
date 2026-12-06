@@ -77,7 +77,8 @@ func m22bReadySources() []resolvers.AlbumSource {
 			ProviderID: "addon-1", ProviderKind: "http_addon", ProviderName: "Demo Addon",
 			InfoHash: "0123456789abcdef0123456789abcdef01234567", Codec: "FLAC", Quality: "lossless",
 			SizeBytes: 640000000, Seeders: 42, MatchedTracks: 3, TotalTracks: 3,
-			Percent: 100, CoverageComplete: true, Downloadable: true, DebridStatus: "not_cached",
+			Percent: 100, CoverageComplete: true, Downloadable: true,
+			DebridStatus: "cached", DebridProviderID: "realdebrid", DebridProvider: "Real-Debrid",
 			TrackCandidates: map[string]resolvers.StreamCandidate{},
 		},
 	}
@@ -153,11 +154,18 @@ func m22bGenerateFixtures(t *testing.T) map[string]map[string]any {
 	// 3 mixed-tier sources, ready.
 	r, _ := startM22Router(t)
 	r.daemonConnectedFn = func() bool { return true }
+	if _, err := r.settingsStore.Mutate(func(s *config.Settings) error {
+		s.Debrid.Enabled = true
+		return nil
+	}); err != nil {
+		t.Fatalf("enable debrid: %v", err)
+	}
 	res := resolvers.AlbumSourcesResult{
 		Sources:               m22bReadySources(),
 		TierMix:               map[string]int{"1": 1, "2": 1, "4": 1},
 		ProviderQueries:       3,
 		ExternalProviderCount: 2,
+		DebridProviderCount:   1,
 		Warnings:              []string{"One release could not be inspected; coverage may be incomplete."},
 	}
 	m22bSeedResolveCache(t, r, true, res, 3)

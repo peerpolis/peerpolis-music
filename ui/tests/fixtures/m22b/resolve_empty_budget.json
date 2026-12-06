@@ -5,6 +5,8 @@
     "cached": true,
     "client_token": "golden-token",
     "daemon_connected": true,
+    "debrid_enabled": true,
+    "debrid_providers_available": 0,
     "empty_explanation": "The provider query budget was reached before a matching release was found. Try again later.",
     "empty_reason": "query_budget_exhausted",
     "expires_at_unix_ms": 1770000000000,

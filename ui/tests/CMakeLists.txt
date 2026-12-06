@@ -630,3 +630,32 @@ set_target_properties(test_m22b_ui PROPERTIES
 )
 
 add_test(NAME m22b_ui COMMAND test_m22b_ui)
+
+# UI Milestone 22c: Choose Source dialog polish (checkbox overlap, close glyph,
+# centered spinner, visible Debrid instant-cache info).
+qt_add_executable(test_m22c_ui
+    test_m22c_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m22c_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_compile_definitions(test_m22c_ui PRIVATE
+    M22B_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/ui/tests/fixtures/m22b"
+)
+
+target_link_libraries(test_m22c_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m22c_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m22c_ui COMMAND test_m22c_ui)

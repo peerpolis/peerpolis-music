@@ -85,6 +85,7 @@ type AlbumSourcesResult struct {
 	InspectCalls          int
 	ExternalQueried       bool
 	ExternalProviderCount int
+	DebridProviderCount   int
 }
 
 type inspectCacheEntry struct {
@@ -297,6 +298,7 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 
 	// Debrid instant-cache status for one representative per group.
 	if a.resolver.debrid != nil {
+		out.DebridProviderCount = len(a.resolver.debrid.RegistryProviders())
 		for _, g := range groups {
 			enriched := a.resolver.debrid.Enrich(ctx, []StreamCandidate{g.primary})
 			if len(enriched) > 0 {

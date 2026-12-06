@@ -132,6 +132,16 @@ func (r *Router) externalFallbackMode() string {
 	return config.ExternalFallbackAuto
 }
 
+// debridEnabled reports the user's Debrid enrichment toggle. The UI uses it to
+// distinguish "no provider configured" from "Debrid disabled" instead of
+// silently omitting every cache-status line.
+func (r *Router) debridEnabled() bool {
+	if r == nil || r.settingsStore == nil {
+		return false
+	}
+	return r.settingsStore.Get().Debrid.Enabled
+}
+
 // isDaemonConnected reports daemon connectivity through the injectable probe
 // installed by Start (tests may override it after Start).
 func (r *Router) isDaemonConnected() bool {

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.24.1" date="2026-12-06">
+      <description>
+        <p>
+          Polishes the Choose Source dialog: checkbox labels no longer overlap
+          their indicators, the close glyph fills its button, the loading
+          spinner is large and centered, and every external source shows its
+          Debrid provider and instant-cache status (including disabled or
+          unconfigured states).
+        </p>
+      </description>
+    </release>
     <release version="0.24.0" date="2026-12-06">
       <description>
         <p>

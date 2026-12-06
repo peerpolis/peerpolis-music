@@ -101,6 +101,8 @@ type AlbumSourcesResolveResponse struct {
 	ExternalRequested          bool                      `json:"external_requested"`
 	ExternalIncluded           bool                      `json:"external_included"`
 	ExternalProvidersAvailable int                       `json:"external_providers_available"`
+	DebridEnabled              bool                      `json:"debrid_enabled"`
+	DebridProvidersAvailable   int                       `json:"debrid_providers_available"`
 	EmptyReason                string                    `json:"empty_reason,omitempty"`
 	EmptyExplanation           string                    `json:"empty_explanation,omitempty"`
 }
@@ -199,6 +201,8 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		ExternalRequested:          req.IncludeExternal != nil,
 		ExternalIncluded:           include,
 		ExternalProvidersAvailable: res.ExternalProviderCount,
+		DebridEnabled:              r.debridEnabled(),
+		DebridProvidersAvailable:   res.DebridProviderCount,
 	}
 	out.State = albumSourcesState(out.Sources)
 	if len(out.Sources) == 0 {

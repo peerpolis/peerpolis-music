@@ -5,6 +5,8 @@
     "cached": true,
     "client_token": "golden-token",
     "daemon_connected": true,
+    "debrid_enabled": true,
+    "debrid_providers_available": 0,
     "empty_explanation": "No local or group release matched, and no external providers are enabled. Add a provider in Settings -\u003e Addons.",
     "empty_reason": "no_external_providers",
     "expires_at_unix_ms": 1770000000000,

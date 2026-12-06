@@ -10,6 +10,56 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.24.1] - 2026-12-06
+
+### Fixed
+
+- Choose Source checkbox labels no longer overlap their indicators: the content
+  item reserves `indicator.width + spacing` for both “Search external sources”
+  and “Fill missing tracks…”.
+- The close “×” glyph is now sized and centered to fill its 32×32 button instead
+  of rendering as a 15 px glyph inside a larger default button.
+- The loading state uses a 56 px spinner that is horizontally and vertically
+  centered in the popup body and explicitly running, replacing the 24 px
+  right-aligned indicator.
+- Source rows now surface Debrid instant-cache information for every external
+  release: cached / not cached / cloud state, Debrid provider name, and
+  actionable “disabled in Settings” / “no provider configured” / “not checked”
+  states. `album.sources.resolve` exposes additive `debrid_enabled` and
+  `debrid_providers_available` fields; the golden fixture was regenerated with a
+  cached Real-Debrid release.
+
+### Verification
+
+- New `m22c_ui` regressions cover checkbox indicator clearance, close-glyph
+  sizing, centered/running spinner geometry, and Debrid info (present,
+  unavailable copy), all failing on the pre-fix dialog.
+- Full offscreen suite (29/29), `m22b_ui` golden-fixture contract, Go
+  zero-CGo/race/vet, and `make verify` pass.
+
+## [0.24.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 28.3 — Archive Opt-In Enablement & Disabled-State UX
+([SPEC.md §8 UI M28.3](SPEC.md#ui-milestone-283-archive-opt-in-enablement--disabled-state-ux)).
+
+### Fixed
+
+- The core archive provider defaults to disabled; the client now exposes an
+  Internet Archive enable switch in Addons that writes the full `[archive]`
+  config through `archive.config.set` and preserves all other core-owned fields.
+- Archive Search and the item dialog read the live config/status, explain that
+  the provider is disabled and do not issue search/download RPCs until enabled.
+- `ArchiveResolver` treats core `FailedPrecondition` (provider disabled) as an
+  empty result instead of a provider error, eliminating the misleading
+  "Provider request failed" notice before opt-in.
+
+### Verification
+
+- Disabled-provider resolver regression test; full Go suite; offscreen QML build
+  and all 28 UI tests; `make verify` passes.
+
 ## [0.23.1] - 2026-12-06
 
 ### Fixed
@@ -38,29 +88,6 @@ All notable changes to PeerPolis Music are documented here. The format follows
   full offscreen suite pass with zero QML warnings.
 - Go `TestM22b*` contract/golden tests, zero-CGo, race, vet, `make proto-check`,
   `make version-check`, `make release-check`, and `make verify` pass.
-
-## [0.24.0] - 2026-12-05
-
-### Milestone
-
-UI Milestone 28.3 — Archive Opt-In Enablement & Disabled-State UX
-([SPEC.md §8 UI M28.3](SPEC.md#ui-milestone-283-archive-opt-in-enablement--disabled-state-ux)).
-
-### Fixed
-
-- The core archive provider defaults to disabled; the client now exposes an
-  Internet Archive enable switch in Addons that writes the full `[archive]`
-  config through `archive.config.set` and preserves all other core-owned fields.
-- Archive Search and the item dialog read the live config/status, explain that
-  the provider is disabled and do not issue search/download RPCs until enabled.
-- `ArchiveResolver` treats core `FailedPrecondition` (provider disabled) as an
-  empty result instead of a provider error, eliminating the misleading
-  "Provider request failed" notice before opt-in.
-
-### Verification
-
-- Disabled-provider resolver regression test; full Go suite; offscreen QML build
-  and all 28 UI tests; `make verify` passes.
 
 ## [0.23.0] - 2026-12-05
 
