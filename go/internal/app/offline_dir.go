@@ -114,6 +114,16 @@ func (r *Router) handleOfflineGetDir(deps offlineDirDeps) []byte {
 	}
 	current := deps.settings.Get().EffectiveOfflineDir(deps.paths.OfflineDir)
 	probe := library.ProbeOfflineDir(current, false)
+	if errors.Is(probe.Error, library.ErrOfflineDirMissing) {
+		// UI M27.1: the legacy folder is created lazily, so an absent folder is
+		// the normal retired state rather than an error for the read projection.
+		probe = library.OfflineDirProbe{Path: current, CleanedPath: current}
+		payload := deps.snapshot(current, probe, []string{
+			"The legacy folder does not exist. It is created only if a legacy download needs it.",
+		})
+		payload["valid"] = true
+		return EncodeOK(payload)
+	}
 	return EncodeOK(deps.snapshot(current, probe, nil))
 }
 

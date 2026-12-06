@@ -124,9 +124,14 @@ func ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, dataDirOverr
 	}, nil
 }
 
-// EnsureDirs creates the config, cache, artwork, plugins, offline, sync, and logs directories if absent.
+// EnsureDirs creates the config, cache, artwork, plugins, sync, and logs directories if absent.
+//
+// The legacy offline downloads directory is deliberately not pre-created
+// (UI M27.1): it is created lazily by the offline pin manager only when a
+// client-side fallback copy is actually written, so removing the empty legacy
+// folder after migration stays removed across restarts.
 func (p Paths) EnsureDirs() error {
-	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir, p.OfflineDir, p.Tier0SyncDir, p.SharedPlaylistsDir, p.LogsDir} {
+	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.ArtworkDir, p.PluginsDir, p.Tier0SyncDir, p.SharedPlaylistsDir, p.LogsDir} {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}

@@ -48,11 +48,15 @@ func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 	if err := paths.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs failed: %v", err)
 	}
-	for _, dir := range []string{paths.ConfigDir, paths.CacheDir, paths.ArtworkDir, paths.PluginsDir, paths.OfflineDir} {
+	for _, dir := range []string{paths.ConfigDir, paths.CacheDir, paths.ArtworkDir, paths.PluginsDir} {
 		info, statErr := os.Stat(dir)
 		if statErr != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist", dir)
 		}
+	}
+	// UI M27.1: the legacy offline root is created lazily, never at startup.
+	if _, statErr := os.Stat(paths.OfflineDir); !os.IsNotExist(statErr) {
+		t.Fatalf("legacy offline dir %q must not be pre-created by EnsureDirs", paths.OfflineDir)
 	}
 
 	overrideCfg := filepath.Join(t.TempDir(), "custom-cfg")

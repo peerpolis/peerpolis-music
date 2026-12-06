@@ -1507,6 +1507,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryImportLegacy(callCtx, reqJSON)
 		case "library.cleanupLegacy":
 			return r.handleLibraryCleanupLegacy(callCtx, reqJSON)
+		case "library.removeLegacyRoot":
+			return r.handleRemoveLegacyRoot(callCtx, reqJSON)
 		case "library.migrationStatus":
 			return r.handleLibraryMigrationStatus(callCtx)
 		case "channels.list":
