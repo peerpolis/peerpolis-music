@@ -168,6 +168,7 @@ func (l *StoreProviderLoader) LoadExternalResolvers(ctx context.Context) ([]Exte
 type StreamResolver struct {
 	daemon         DaemonClient
 	externalBridge ExternalTorrentBridge
+	archiveBridge  ArchiveBridge
 	matcher        *TrackMatcher
 
 	mu                    sync.RWMutex
@@ -207,6 +208,11 @@ func NewStreamResolver(daemonClient DaemonClient, defaultQuality string) *Stream
 	}
 	if bridge, ok := daemonClient.(ExternalTorrentBridge); ok {
 		r.externalBridge = bridge
+	}
+	if bridge, ok := daemonClient.(ArchiveBridge); ok && bridge.SupportsArchive() {
+		r.archiveBridge = bridge
+		archiveResolver := NewArchiveResolver(bridge)
+		r.externalResolvers = append(r.externalResolvers, archiveResolver)
 	}
 	return r
 }
@@ -997,6 +1003,55 @@ func (r *StreamResolver) openSingleCandidate(
 			return OpenCandidateResult{}, trace, err
 		}
 		trace.StreamURL = candidate.StreamURL
+		trace.OK = true
+		return OpenCandidateResult{Candidate: candidate}, trace, nil
+	}
+
+	// Core M20 archive playback: open the daemon loopback Range proxy. The
+	// upstream archive URL never reaches the client.
+	if candidate.Delivery == DeliveryArchive {
+		r.mu.RLock()
+		archive := r.archiveBridge
+		effectiveOffline, _ := r.effectiveNetworkPolicyLocked()
+		r.mu.RUnlock()
+		if effectiveOffline {
+			err := errors.New("offline mode active: archive stream playback is disabled")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		if archive == nil || !archive.SupportsArchive() {
+			err := daemon.ErrExternalStreamsUnsupported
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		if candidate.ArchiveIdentifier == "" || candidate.ArchiveFileName == "" {
+			err := errors.New("archive candidate is missing identifier/file name")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		resp, aerr := archive.OpenArchiveStream(ctx, &pbv1.OpenArchiveStreamRequest{
+			Identifier: candidate.ArchiveIdentifier, FileName: candidate.ArchiveFileName,
+			Transport: archiveTransportPB(candidate.ArchiveTransport), Seed: true,
+		})
+		if aerr != nil {
+			trace.Error = aerr.Error()
+			return OpenCandidateResult{}, trace, aerr
+		}
+		urlStr := strings.TrimSpace(resp.GetStreamUrl())
+		if !isLoopbackHTTPURL(urlStr) {
+			err := errors.New("archive stream URL is not a loopback HTTP URL")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		candidate.StreamURL = urlStr
+		candidate.SizeBytes = resp.GetSizeBytes()
+		if resp.GetMimeType() != "" {
+			candidate.MimeType = resp.GetMimeType()
+		}
+		candidate.FileName = resp.GetFileName()
+		candidate.ArchiveSeedable = resp.GetSeedable()
+		candidate.Tier = TierExternal
+		trace.StreamURL = urlStr
 		trace.OK = true
 		return OpenCandidateResult{Candidate: candidate}, trace, nil
 	}

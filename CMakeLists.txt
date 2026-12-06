@@ -201,6 +201,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/TransferStatusPopover.qml
         ui/qml/components/AlbumSourcesDialog.qml
         ui/qml/components/ArchiveDialog.qml
+        ui/qml/components/ArchiveSearchSection.qml
         ui/qml/components/AlbumCacheBadge.qml
         ui/qml/components/OfflineDownloadProgress.qml
         ui/qml/components/ToastService.qml

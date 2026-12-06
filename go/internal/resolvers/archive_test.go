@@ -1,0 +1,60 @@
+package resolvers
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+)
+
+type fakeArchiveBridge struct {
+	opened *pbv1.OpenArchiveStreamRequest
+}
+
+func (f *fakeArchiveBridge) SupportsArchive() bool { return true }
+func (f *fakeArchiveBridge) SearchArchive(context.Context, *pbv1.SearchArchiveRequest) (*pbv1.SearchArchiveResponse, error) {
+	return &pbv1.SearchArchiveResponse{Items: []*pbv1.ArchiveSearchItem{{Identifier: "item-1", Title: "Album"}}}, nil
+}
+func (f *fakeArchiveBridge) GetArchiveItem(context.Context, string) (*pbv1.GetArchiveItemResponse, error) {
+	return &pbv1.GetArchiveItemResponse{
+		Item: &pbv1.ArchiveItem{Identifier: "item-1", Title: "Album", Creator: "Artist"},
+		Files: []*pbv1.ArchiveFile{{
+			Name: "01 - Track.flac", Format: "Flac", Title: "Track", Artist: "Artist", Album: "Album",
+			SizeBytes: 42, Seedable: true, MimeType: "audio/flac",
+		}},
+	}, nil
+}
+func (f *fakeArchiveBridge) OpenArchiveStream(_ context.Context, req *pbv1.OpenArchiveStreamRequest) (*pbv1.OpenArchiveStreamResponse, error) {
+	f.opened = req
+	return &pbv1.OpenArchiveStreamResponse{
+		StreamUrl: "http://127.0.0.1:17420/stream/archive/abcdef0123456789abcdef0123456789",
+		FileName:  req.GetFileName(), SizeBytes: 42, MimeType: "audio/flac", Seedable: true,
+	}, nil
+}
+
+func TestArchiveResolverResolveAndOpenLoopback(t *testing.T) {
+	bridge := &fakeArchiveBridge{}
+	resolver := &StreamResolver{archiveBridge: bridge, matcher: NewTrackMatcher(), logger: slog.Default()}
+	archive := NewArchiveResolver(bridge)
+	cands, err := archive.Resolve(context.Background(), metadata.TrackMeta{
+		Title: "Track", ArtistName: "Artist", AlbumTitle: "Album", DurationMS: 200000,
+	}, ResolveOptions{})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if len(cands) == 0 || cands[0].Delivery != DeliveryArchive || cands[0].ArchiveIdentifier != "item-1" {
+		t.Fatalf("candidates = %+v", cands)
+	}
+	res, err := resolver.OpenCandidate(context.Background(), cands[0], metadata.TrackMeta{Title: "Track"}, "")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if bridge.opened == nil || bridge.opened.GetIdentifier() != "item-1" {
+		t.Fatalf("open request = %+v", bridge.opened)
+	}
+	if res.Candidate.StreamURL == "" || res.Candidate.SizeBytes != 42 {
+		t.Fatalf("open result = %+v", res)
+	}
+}

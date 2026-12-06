@@ -30,14 +30,25 @@ Dialog {
     property string reqCancelId: ""
     property string reqOpenId: ""
     property string reqStatusId: ""
+    property string reqConfigId: ""
+    property double autoCachePromptBytes: 0
+    property var pendingAutoCacheRequest: ({})
     property var pendingPlayFile: ({})
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
 
     function openDialog() {
         message = ""
         if (reqStatusId.length === 0) reqStatusId = coreBridge.callAsyncParams("archive.status", {})
+        if (reqConfigId.length === 0) reqConfigId = coreBridge.callAsyncParams("archive.config.get", {})
         if (reqJobsId.length === 0) reqJobsId = coreBridge.callAsyncParams("archive.jobs", { limit: 50 })
         open()
+    }
+
+    function openItem(identifier) {
+        if (!identifier) return
+        if (!opened) open()
+        message = ""
+        selectItem(identifier)
     }
 
     function search() {
@@ -65,6 +76,17 @@ Dialog {
             message = qsTr("No downloadable audio files in this item.")
             return
         }
+        var estimate = plan && plan.recommended && plan.recommended.estimated_bytes ? Number(plan.recommended.estimated_bytes) : 0
+        if (autoCache && autoCachePromptBytes > 0 && estimate > autoCachePromptBytes) {
+            pendingAutoCacheRequest = { names: names, estimate: estimate }
+            autoCachePrompt.open()
+            return
+        }
+        startDownloadNow(names)
+    }
+
+    function startDownloadNow(names) {
+        if (!names || names.length === 0) return
         busy = true
         reqDownloadId = coreBridge.callAsyncParams("archive.download", {
             identifier: item.identifier,
@@ -95,6 +117,13 @@ Dialog {
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === archiveDialog.reqConfigId) {
+                archiveDialog.reqConfigId = ""
+                if (ok && data && data.config) {
+                    archiveDialog.autoCachePromptBytes = Number(data.config.auto_cache_prompt_over_bytes || 0)
+                }
+                return
+            }
             if (requestId === archiveDialog.reqStatusId) {
                 archiveDialog.reqStatusId = ""
                 if (ok && data) {
@@ -179,6 +208,36 @@ Dialog {
                 if (ok) archiveDialog.refreshJobs()
                 else archiveDialog.message = error
                 return
+            }
+        }
+    }
+
+    Dialog {
+        id: autoCachePrompt
+        title: qsTr("Large archive auto-cache")
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.NoButton
+
+        ColumnLayout {
+            spacing: Theme.spaceSm
+            Label {
+                text: qsTr("This archive album is %1 MiB and exceeds the %2 MiB prompt threshold. Download it into the archive auto-cache?")
+                    .arg(Math.round((archiveDialog.pendingAutoCacheRequest.estimate || 0) / 1048576))
+                    .arg(Math.round(archiveDialog.autoCachePromptBytes / 1048576))
+                wrapMode: Text.Wrap
+                Layout.preferredWidth: 420
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { text: qsTr("Cancel"); onClicked: autoCachePrompt.close() }
+                Button {
+                    text: qsTr("Download and cache")
+                    onClicked: {
+                        autoCachePrompt.close()
+                        archiveDialog.startDownloadNow(archiveDialog.pendingAutoCacheRequest.names || [])
+                    }
+                }
             }
         }
     }

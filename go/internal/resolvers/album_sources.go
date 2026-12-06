@@ -42,36 +42,37 @@ type UnmatchedTrack struct {
 
 // AlbumSource is one coherent release discovered for an album.
 type AlbumSource struct {
-	SourceID         string                     `json:"source_id"`
-	ReleaseTitle     string                     `json:"release_title"`
-	Tier             int                        `json:"tier"`
-	AvailabilityTier string                     `json:"availability_tier"`
-	Visibility       string                     `json:"visibility"`
-	GroupID          string                     `json:"group_id,omitempty"`
-	GroupName        string                     `json:"group_name,omitempty"`
-	ProviderID       string                     `json:"provider_id,omitempty"`
-	ProviderKind     string                     `json:"provider_kind,omitempty"`
-	ProviderName     string                     `json:"provider_name,omitempty"`
-	InfoHash         string                     `json:"info_hash,omitempty"`
-	InfoHashV2       string                     `json:"info_hash_v2,omitempty"`
-	Delivery         string                     `json:"delivery,omitempty"`
-	Codec            string                     `json:"codec,omitempty"`
-	Quality          string                     `json:"quality,omitempty"`
-	SizeBytes        uint64                     `json:"size_bytes,omitempty"`
-	Seeders          int                        `json:"seeders"`
-	MatchedTracks    int                        `json:"matched_tracks"`
-	TotalTracks      int                        `json:"total_tracks"`
-	Percent          int                        `json:"coverage_percent"`
-	CoverageComplete bool                       `json:"coverage_complete"`
-	UnmatchedCount   int                        `json:"unmatched_count"`
-	Unmatched        []UnmatchedTrack           `json:"unmatched_tracks,omitempty"`
-	DebridStatus     string                     `json:"debrid_status,omitempty"`
-	DebridProviderID string                     `json:"debrid_provider_id,omitempty"`
-	DebridProvider   string                     `json:"debrid_provider_name,omitempty"`
-	Downloadable     bool                       `json:"downloadable"`
-	RequiresDebrid   bool                       `json:"requires_debrid_cache"`
-	DisabledReason   string                     `json:"download_disabled_reason,omitempty"`
-	TrackCandidates  map[string]StreamCandidate `json:"-"`
+	SourceID          string                     `json:"source_id"`
+	ReleaseTitle      string                     `json:"release_title"`
+	Tier              int                        `json:"tier"`
+	AvailabilityTier  string                     `json:"availability_tier"`
+	Visibility        string                     `json:"visibility"`
+	GroupID           string                     `json:"group_id,omitempty"`
+	GroupName         string                     `json:"group_name,omitempty"`
+	ProviderID        string                     `json:"provider_id,omitempty"`
+	ProviderKind      string                     `json:"provider_kind,omitempty"`
+	ProviderName      string                     `json:"provider_name,omitempty"`
+	InfoHash          string                     `json:"info_hash,omitempty"`
+	InfoHashV2        string                     `json:"info_hash_v2,omitempty"`
+	ArchiveIdentifier string                     `json:"archive_identifier,omitempty"`
+	Delivery          string                     `json:"delivery,omitempty"`
+	Codec             string                     `json:"codec,omitempty"`
+	Quality           string                     `json:"quality,omitempty"`
+	SizeBytes         uint64                     `json:"size_bytes,omitempty"`
+	Seeders           int                        `json:"seeders"`
+	MatchedTracks     int                        `json:"matched_tracks"`
+	TotalTracks       int                        `json:"total_tracks"`
+	Percent           int                        `json:"coverage_percent"`
+	CoverageComplete  bool                       `json:"coverage_complete"`
+	UnmatchedCount    int                        `json:"unmatched_count"`
+	Unmatched         []UnmatchedTrack           `json:"unmatched_tracks,omitempty"`
+	DebridStatus      string                     `json:"debrid_status,omitempty"`
+	DebridProviderID  string                     `json:"debrid_provider_id,omitempty"`
+	DebridProvider    string                     `json:"debrid_provider_name,omitempty"`
+	Downloadable      bool                       `json:"downloadable"`
+	RequiresDebrid    bool                       `json:"requires_debrid_cache"`
+	DisabledReason    string                     `json:"download_disabled_reason,omitempty"`
+	TrackCandidates   map[string]StreamCandidate `json:"-"`
 }
 
 // AlbumSourcesResult is the complete scan output before session wrapping.
@@ -462,35 +463,36 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 	seeders := g.bestSeeders()
 	debr := bestDebrid(g.cands)
 	src := AlbumSource{
-		SourceID:         "src_" + fmt.Sprintf("%d", len(g.key)%997),
-		ReleaseTitle:     firstNonEmpty(g.primary.ReleaseTitle, g.primary.FileName, g.primary.ProviderName, "Release"),
-		Tier:             albumSourceTier(g.primary),
-		AvailabilityTier: g.primary.AvailabilityTier,
-		Visibility:       g.primary.Visibility,
-		GroupID:          g.primary.GroupID,
-		GroupName:        g.primary.GroupName,
-		ProviderID:       g.primary.ProviderID,
-		ProviderKind:     g.primary.ProviderKind,
-		ProviderName:     g.primary.ProviderName,
-		InfoHash:         g.primary.InfoHash,
-		InfoHashV2:       g.primary.InfoHashV2Hex,
-		Delivery:         g.primary.Delivery,
-		Codec:            codec,
-		Quality:          quality,
-		SizeBytes:        size,
-		Seeders:          seeders,
-		MatchedTracks:    matched,
-		TotalTracks:      total,
-		Percent:          percent,
-		CoverageComplete: len(unmatched) == 0,
-		UnmatchedCount:   len(unmatched),
-		Unmatched:        truncateUnmatched(unmatched),
-		DebridStatus:     debr.status,
-		DebridProviderID: debr.providerID,
-		DebridProvider:   debr.providerName,
-		TrackCandidates:  g.trackCands,
+		SourceID:          "src_" + fmt.Sprintf("%d", len(g.key)%997),
+		ReleaseTitle:      firstNonEmpty(g.primary.ReleaseTitle, g.primary.FileName, g.primary.ProviderName, "Release"),
+		Tier:              albumSourceTier(g.primary),
+		AvailabilityTier:  g.primary.AvailabilityTier,
+		Visibility:        g.primary.Visibility,
+		GroupID:           g.primary.GroupID,
+		GroupName:         g.primary.GroupName,
+		ProviderID:        g.primary.ProviderID,
+		ProviderKind:      g.primary.ProviderKind,
+		ProviderName:      g.primary.ProviderName,
+		InfoHash:          g.primary.InfoHash,
+		InfoHashV2:        g.primary.InfoHashV2Hex,
+		ArchiveIdentifier: g.primary.ArchiveIdentifier,
+		Delivery:          g.primary.Delivery,
+		Codec:             codec,
+		Quality:           quality,
+		SizeBytes:         size,
+		Seeders:           seeders,
+		MatchedTracks:     matched,
+		TotalTracks:       total,
+		Percent:           percent,
+		CoverageComplete:  len(unmatched) == 0,
+		UnmatchedCount:    len(unmatched),
+		Unmatched:         truncateUnmatched(unmatched),
+		DebridStatus:      debr.status,
+		DebridProviderID:  debr.providerID,
+		DebridProvider:    debr.providerName,
+		TrackCandidates:   g.trackCands,
 	}
-	src.Downloadable = src.Tier < TierExternal || canonicalAlbumHash(g.primary) != ""
+	src.Downloadable = src.Tier < TierExternal || canonicalAlbumHash(g.primary) != "" || g.primary.ArchiveIdentifier != ""
 	if src.Tier >= TierExternal && src.DebridStatus == DebridStatusNotCached {
 		src.Downloadable = false
 		src.RequiresDebrid = true

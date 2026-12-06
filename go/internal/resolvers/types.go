@@ -32,6 +32,7 @@ const (
 	ProviderKindHTTPAddon        = "http_addon"
 	ProviderKindTorznab          = "torznab"
 	ProviderKindSubprocessPlugin = "subprocess_plugin"
+	ProviderKindArchive          = "archive_org"
 )
 
 const (
@@ -41,6 +42,9 @@ const (
 	DeliverySwarm = "swarm"
 	// DeliveryDebrid marks a Tier 4 candidate delivered by a Debrid provider.
 	DeliveryDebrid = "debrid"
+	// DeliveryArchive marks a Tier 4 candidate delivered by Core M20's archive
+	// provider; playback opens Core's loopback proxy, never a direct archive URL.
+	DeliveryArchive = "archive"
 )
 
 const (
@@ -100,6 +104,12 @@ type StreamCandidate struct {
 	DebridCloudStatus      string `json:"debrid_cloud_status,omitempty"`
 	DebridCloudProgressPct int    `json:"debrid_cloud_progress_pct,omitempty"`
 	Prefetched             bool   `json:"prefetched,omitempty"`
+	// Archive metadata (Client UI M28.1). The direct upstream URL is never
+	// stored in the candidate; playback calls Core OpenArchiveStream.
+	ArchiveIdentifier string `json:"archive_identifier,omitempty"`
+	ArchiveFileName   string `json:"archive_file_name,omitempty"`
+	ArchiveTransport  string `json:"archive_transport,omitempty"`
+	ArchiveSeedable   bool   `json:"archive_seedable,omitempty"`
 
 	// HTTPSURL and HTTPHeaders are secrets: never serialized, logged or persisted.
 	HTTPSURL    string            `json:"-"`
@@ -215,6 +225,15 @@ type ExternalTorrentBridge interface {
 	SupportsExternalStreams() bool
 	InspectExternalTorrent(ctx context.Context, req *pbv1.InspectExternalTorrentRequest) (*pbv1.InspectExternalTorrentResponse, error)
 	OpenExternalPublicStream(ctx context.Context, req *pbv1.OpenExternalPublicStreamRequest) (*pbv1.OpenExternalPublicStreamResponse, error)
+}
+
+// ArchiveBridge is implemented by daemon.Client for Core M20 archive search and
+// loopback stream opening. Optional so existing mocks keep compiling.
+type ArchiveBridge interface {
+	SupportsArchive() bool
+	SearchArchive(ctx context.Context, req *pbv1.SearchArchiveRequest) (*pbv1.SearchArchiveResponse, error)
+	GetArchiveItem(ctx context.Context, identifier string) (*pbv1.GetArchiveItemResponse, error)
+	OpenArchiveStream(ctx context.Context, req *pbv1.OpenArchiveStreamRequest) (*pbv1.OpenArchiveStreamResponse, error)
 }
 
 // DebridStreamBridge is implemented by daemon.Client for Debrid-to-swarm handoff.

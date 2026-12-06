@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=2eaf8da8b1b9a3434f27819de650239255876efd
-core_commit_subject=feat(m20.1): add matched archive seeding from HTTP ZIP and extracted files
+core_commit=8332f95a9813f5b51b537472e135060f1277bef5
+core_commit_subject=feat(m20.2): persist archive seeds and enforce auto-cache budget
 api_proto_sha256=2ef3840ba8e6e413857a18072f413b9d078c9e9fbc73726ea0b28b10b1deda40
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=105

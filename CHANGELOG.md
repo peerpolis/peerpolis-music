@@ -10,6 +10,37 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Artifact builds are deferred to milestone readiness and landing: `make verify` runs the full verification loop and writes a tree-keyed marker, `scripts/milestone.sh finish` refuses to land without it, and the `post-merge` landing build refreshes `build/lib/libmusiccore.so` and `build/ui/peerpolis-music`. The per-commit `post-commit` hook is removed because a rebase replays it once per commit (and `git commit --amend` fires it too); `PEERPOLIS_SKIP_VERIFY_GATE=1` and `PEERPOLIS_SKIP_POST_COMMIT_BUILD=1` remain emergency-only escape hatches.
 
+## [0.22.0] - 2026-12-05
+
+### Milestone
+
+UI Milestone 28.1 — Internet Archive Search, Resolver & Auto-Cache Refinements
+([SPEC.md §8 UI M28.1](SPEC.md#ui-milestone-281-internet-archive-search-resolver--auto-cache-refinements)).
+
+### Added
+
+- Dedicated Internet Archive section in Search, loaded on demand and kept
+  separate from `catalog.search`/All/counts/Home; opens the archive item dialog.
+- `ArchiveResolver` external provider and `DeliveryArchive` playback branch:
+  maps core archive files to tracks, opens only the core loopback
+  `OpenArchiveStream` URL, and fails closed offline/unsupported.
+- Archive candidates participate in external album sources with
+  `ArchiveIdentifier` and `Downloadable=true`.
+- Auto-cache confirmation prompt above the core
+  `auto_cache_prompt_over_bytes` threshold.
+
+### Changed
+
+- Background prefetch never opens archive candidates by default; archive
+  playback remains user-triggered/resolve-only in prefetch.
+- Mirrored core proto pin advanced to Core M20.2 (`8332f95`, 0.26.0).
+
+### Verification
+
+- Resolver tests for archive search/item mapping and loopback open; client Go
+  suite and all 27 offscreen UI tests pass, including the M18 Search
+  keyboard/grid regression; `make verify` passes.
+
 ## [0.21.0] - 2026-12-05
 
 ### Milestone

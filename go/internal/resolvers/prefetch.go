@@ -359,7 +359,12 @@ func (m *PrefetchManager) finishCandidate(ctx context.Context, entry *prefetchEn
 	entry.muSetCandidate(&best, "resolved")
 	entry.muSetState("warming")
 
-	if strings.TrimSpace(best.StreamURL) != "" {
+	if best.Delivery == DeliveryArchive {
+		// Archive playback opens a core loopback stream; background prefetch is
+		// intentionally opt-in and remains off by default.
+		entry.muSetState("resolved")
+		entry.muSetReady(false, "resolved")
+	} else if strings.TrimSpace(best.StreamURL) != "" {
 		entry.muSetReady(true, "ready")
 	} else if best.Tier >= TierExternal && allowOpen {
 		queue := []StreamCandidate{best}

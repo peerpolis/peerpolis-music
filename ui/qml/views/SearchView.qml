@@ -589,6 +589,11 @@ ScrollView {
         width: searchView.availableWidth
         spacing: Theme.spaceLg
 
+        ArchiveSearchSection {
+            query: searchView.query
+            onOpenItemRequested: function(identifier) { archiveDialog.openItem(identifier) }
+        }
+
         // Header + Filter Chips
         ColumnLayout {
             Layout.fillWidth: true
@@ -1833,4 +1838,9 @@ ScrollView {
             }
         }
     }
+    ArchiveDialog {
+        id: archiveDialog
+        parent: searchView
+    }
+
 }
