@@ -37,6 +37,30 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - Full offscreen suite (29/29), `m22b_ui` golden-fixture contract, Go
   zero-CGo/race/vet, and `make verify` pass.
 
+## [0.25.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 28.4 — Archive Capability Exposure & Album-First Search
+([SPEC.md §8 UI M28.4](SPEC.md#ui-milestone-284-archive-capability-exposure--album-first-search)).
+
+### Fixed
+
+- The C++ `daemonCapabilities` feature list now includes `library` and
+  `archive`; the Addons Internet Archive card and switch no longer look
+  unsupported when Core M20 is enabled.
+- `ArchiveResolver` now searches by the album title with fielded archive
+  queries (`title:"<album>" AND mediatype:audio`), with artist+album and
+  track-title fallbacks and cross-query item deduplication. This finds items
+  such as Jupiter Apple's *Plastic Soda* and *Hisscivilization* where the raw
+  artist+track query produced no target item.
+
+### Verification
+
+- New resolver query-generation test; client Go suite; full offscreen UI suite;
+  manual Core provider checks for the reported albums (torrent + HTTP ZIP
+  plans); `make verify` passes.
+
 ## [0.24.0] - 2026-12-05
 
 ### Milestone

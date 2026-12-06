@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.25.0" date="2026-12-06">
+      <description>
+        <p>
+          Exposes library/archive daemon capabilities to QML and switches
+          Internet Archive resolution to album-first fielded search with
+          artist/album and track-title fallbacks, so archive sources appear for
+          items whose metadata does not match a raw artist+track query.
+        </p>
+      </description>
+    </release>
     <release version="0.24.1" date="2026-12-06">
       <description>
         <p>

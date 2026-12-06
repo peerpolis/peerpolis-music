@@ -120,3 +120,24 @@ func TestArchiveResolverDisabledIsSilent(t *testing.T) {
 		t.Fatalf("disabled archive resolve = %+v err=%v, want empty/nil", cands, err)
 	}
 }
+
+func TestArchiveSearchQueriesPreferAlbumField(t *testing.T) {
+	queries := archiveSearchQueries(metadata.TrackMeta{
+		AlbumTitle: "Plastic Soda", ArtistName: "Jupiter Apple", Title: "Track",
+	})
+	if len(queries) == 0 {
+		t.Fatal("no queries")
+	}
+	if queries[0] != `title:"Plastic Soda" AND mediatype:audio` {
+		t.Fatalf("first query = %q", queries[0])
+	}
+	foundArtistAlbum := false
+	for _, q := range queries {
+		if q == `title:"Plastic Soda" AND mediatype:audio AND creator:"Jupiter Apple"` {
+			foundArtistAlbum = true
+		}
+	}
+	if !foundArtistAlbum {
+		t.Fatalf("artist+album fallback missing: %+v", queries)
+	}
+}

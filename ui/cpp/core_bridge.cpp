@@ -36,6 +36,8 @@ const QStringList& capabilityFeatureNames() {
         QStringLiteral("storage_config"),
         QStringLiteral("network_diagnostics"),
         QStringLiteral("debrid_source"),
+        QStringLiteral("library"),
+        QStringLiteral("archive"),
     };
     return names;
 }

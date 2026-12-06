@@ -37,28 +37,16 @@ func (a *ArchiveResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		// Older daemons are a normal capability gap, not a provider error.
 		return nil, nil
 	}
-	query := strings.TrimSpace(strings.Join(nonEmpty(track.ArtistName, track.AlbumTitle, track.Title), " "))
-	if query == "" {
-		return nil, errors.New("archive: empty track query")
-	}
-	if track.Title != "" {
-		query = strings.TrimSpace(track.ArtistName + " " + track.Title)
-	}
-	search, err := a.bridge.SearchArchive(ctx, &pbv1.SearchArchiveRequest{Query: query, Limit: 8})
+	items, err := a.searchItems(ctx, track)
 	if err != nil {
-		if status.Code(err) == codes.FailedPrecondition {
-			// Archive provider is disabled by core config; this is an opt-in
-			// state, not a provider failure.
-			return nil, nil
-		}
-		return nil, fmt.Errorf("archive search: %w", err)
+		return nil, err
 	}
 	type scored struct {
 		cand  StreamCandidate
 		score float64
 	}
 	scoredCandidates := make([]scored, 0)
-	for _, itemSummary := range search.GetItems() {
+	for _, itemSummary := range items {
 		if itemSummary.GetRestricted() || itemSummary.GetDark() {
 			continue
 		}
@@ -109,6 +97,89 @@ func (a *ArchiveResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		}
 	}
 	return out, nil
+}
+
+// searchItems uses fielded archive queries instead of a raw artist+title blob.
+// The album title query is the highest-recall path; track title and raw
+// artist/album text are fallbacks for items whose metadata differs.
+func (a *ArchiveResolver) searchItems(ctx context.Context, track metadata.TrackMeta) ([]*pbv1.ArchiveSearchItem, error) {
+	queries := archiveSearchQueries(track)
+	if len(queries) == 0 {
+		return nil, errors.New("archive: empty track query")
+	}
+	seen := map[string]bool{}
+	out := make([]*pbv1.ArchiveSearchItem, 0)
+	var lastErr error
+	for _, query := range queries {
+		page, err := a.bridge.SearchArchive(ctx, &pbv1.SearchArchiveRequest{Query: query, Limit: 8})
+		if err != nil {
+			if status.Code(err) == codes.FailedPrecondition {
+				return nil, nil
+			}
+			lastErr = err
+			continue
+		}
+		for _, item := range page.GetItems() {
+			if item == nil || item.GetIdentifier() == "" || seen[item.GetIdentifier()] {
+				continue
+			}
+			seen[item.GetIdentifier()] = true
+			out = append(out, item)
+		}
+		if len(out) >= 12 {
+			break
+		}
+	}
+	if len(out) == 0 && lastErr != nil {
+		return nil, fmt.Errorf("archive search: %w", lastErr)
+	}
+	return out, nil
+}
+
+func archiveSearchQueries(track metadata.TrackMeta) []string {
+	album := strings.TrimSpace(track.AlbumTitle)
+	artist := strings.TrimSpace(track.ArtistName)
+	title := strings.TrimSpace(track.Title)
+	var out []string
+	add := func(q string) {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			return
+		}
+		for _, existing := range out {
+			if existing == q {
+				return
+			}
+		}
+		out = append(out, q)
+	}
+	if album != "" {
+		add(`title:"` + archiveQueryQuote(album) + `" AND mediatype:audio`)
+		if artist != "" {
+			add(`title:"` + archiveQueryQuote(album) + `" AND mediatype:audio AND creator:"` + archiveQueryQuote(artist) + `"`)
+		}
+		add(`title:"` + archiveQueryQuote(album) + `"`)
+	}
+	if title != "" {
+		if artist != "" {
+			add(`title:"` + archiveQueryQuote(title) + `" AND mediatype:audio AND creator:"` + archiveQueryQuote(artist) + `"`)
+		}
+		add(`title:"` + archiveQueryQuote(title) + `" AND mediatype:audio`)
+	}
+	if artist != "" && album != "" {
+		add(artist + " " + album)
+	}
+	if artist != "" && title != "" {
+		add(artist + " " + title)
+	}
+	if title != "" {
+		add(title)
+	}
+	return out
+}
+
+func archiveQueryQuote(raw string) string {
+	return strings.ReplaceAll(raw, `"`, ` `)
 }
 
 func archiveFileMatchScore(track metadata.TrackMeta, f *pbv1.ArchiveFile) float64 {
