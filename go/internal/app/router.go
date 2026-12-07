@@ -156,6 +156,11 @@ type StreamResolveRequest struct {
 	IncludeExternal       *bool                    `json:"include_external,omitempty"`
 	PreferPeerPolisGroups *bool                    `json:"prefer_peerpolis_groups,omitempty"`
 	ExternalFallbackMode  string                   `json:"external_fallback_mode,omitempty"`
+	// UI Milestone 35: client-correlated progressive resolve. ResolveToken is
+	// opaque and echoed in every progress event; CancelToken is the control form
+	// that cancels the in-flight resolve carrying that token.
+	ResolveToken string `json:"resolve_token,omitempty"`
+	CancelToken  string `json:"cancel_token,omitempty"`
 	// Flattened track fields accepted for ergonomic callers.
 	RecordingMBID string `json:"recording_mbid,omitempty"`
 	ISRC          string `json:"isrc,omitempty"`
@@ -454,6 +459,11 @@ type Router struct {
 	albumSourcesInflightMu sync.Mutex
 	albumSourcesInflight   map[string]*albumSourcesInflight
 
+	// UI Milestone 35: track-resolve cancellation registry. A resolve token is
+	// client-generated; a cancel_token control call cancels exactly that context.
+	resolveInflightMu sync.Mutex
+	resolveInflight   map[string]context.CancelFunc
+
 	playbackMu        sync.Mutex
 	playbackTransfers []playbackTransfer
 
@@ -481,6 +491,7 @@ func NewRouter(cfg Config, emitter EventEmitter) *Router {
 		searchFlights:        make(map[searchCacheKey]*searchFlight),
 		searchNow:            time.Now,
 		albumSourcesInflight: make(map[string]*albumSourcesInflight),
+		resolveInflight:      make(map[string]context.CancelFunc),
 	}
 }
 
@@ -1066,6 +1077,13 @@ func (r *Router) Stop() {
 	r.searchLRU = list.New()
 	r.searchCacheGen++
 	r.searchMu.Unlock()
+
+	r.resolveInflightMu.Lock()
+	for _, resolveCancel := range r.resolveInflight {
+		resolveCancel()
+	}
+	r.resolveInflight = make(map[string]context.CancelFunc)
+	r.resolveInflightMu.Unlock()
 
 	r.mu.Lock()
 	cancel := r.cancel
@@ -2442,7 +2460,49 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 // interactiveExternalBudget bounds the total external-provider fan-out of a
 // user-initiated resolution (UI Milestone 29). Providers run in parallel, so the
 // whole phase is capped at this value.
-const interactiveExternalBudget = 6 * time.Second
+const (
+	interactiveExternalBudget = 6 * time.Second
+	// interactiveResolveTimeout bounds the whole interactive stream.resolve handler,
+	// not just each provider call (UI M35). A provider that ignores its per-call
+	// context can no longer hold the response past this deadline.
+	interactiveResolveTimeout = 12 * time.Second
+)
+
+func (r *Router) registerTrackResolve(token string, cancel context.CancelFunc) {
+	if r == nil || token == "" || cancel == nil {
+		return
+	}
+	r.resolveInflightMu.Lock()
+	if previous := r.resolveInflight[token]; previous != nil {
+		previous()
+	}
+	r.resolveInflight[token] = cancel
+	r.resolveInflightMu.Unlock()
+}
+
+func (r *Router) unregisterTrackResolve(token string) {
+	if r == nil || token == "" {
+		return
+	}
+	r.resolveInflightMu.Lock()
+	delete(r.resolveInflight, token)
+	r.resolveInflightMu.Unlock()
+}
+
+func (r *Router) cancelTrackResolve(token string) bool {
+	if r == nil || token == "" {
+		return false
+	}
+	r.resolveInflightMu.Lock()
+	cancel := r.resolveInflight[token]
+	delete(r.resolveInflight, token)
+	r.resolveInflightMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
 
 func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.StreamResolver, audioStore *library.AudioPrefsStore, reqJSON []byte) []byte {
 	if resolver == nil {
@@ -2453,6 +2513,12 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 		if err := json.Unmarshal(trimmed, &req); err != nil {
 			return EncodeError(fmt.Errorf("invalid stream.resolve request: %w", err))
 		}
+	}
+	if strings.TrimSpace(req.CancelToken) != "" {
+		// UI M35 control form of the existing command: cancel exactly the
+		// in-flight resolve with this client-generated token.
+		canceled := r.cancelTrackResolve(strings.TrimSpace(req.CancelToken))
+		return EncodeOK(map[string]any{"canceled": canceled, "resolve_token": req.CancelToken})
 	}
 	track := req.resolvedTrack()
 	if strings.TrimSpace(track.Title) == "" && strings.TrimSpace(track.RecordingMBID) == "" {
@@ -2468,17 +2534,38 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 		resolveOpts.ProviderTimeout = interactiveExternalBudget
 	}
 	resolveOpts.WarmFirst = resolveOpts.IncludeExternal == nil
-	res, err := resolver.Resolve(ctx, track, resolveOpts)
+
+	runCtx, runCancel := context.WithTimeout(ctx, interactiveResolveTimeout)
+	defer runCancel()
+	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+	if strings.TrimSpace(req.ResolveToken) != "" {
+		r.registerTrackResolve(req.ResolveToken, runCancel)
+		defer r.unregisterTrackResolve(req.ResolveToken)
+		emitter := newStreamResolveProgressEmitter(req.ResolveToken, trackKey, r.Emit, func(candidate resolvers.StreamCandidate) {
+			if r.candidateCache != nil {
+				r.candidateCache.Put(candidate, trackKey)
+			}
+		})
+		resolveOpts.Progress = emitter.handle
+	}
+
+	res, err := resolver.Resolve(runCtx, track, resolveOpts)
 	if err != nil {
+		if runCtx.Err() != nil {
+			res.Warning = "Source search timed out; showing partial results."
+			res.Complete = false
+			res.ResolveToken = req.ResolveToken
+			return EncodeOK(res)
+		}
 		return EncodeErrorCode("stream_resolve_failed", errors.New("Stream resolution failed."))
 	}
+	res.ResolveToken = req.ResolveToken
 	if r.candidateCache != nil {
-		trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
 		for _, candidate := range res.Candidates {
 			r.candidateCache.Put(candidate, trackKey)
 		}
 	}
-	if res.Warning != "" {
+	if res.Warning != "" && res.Complete {
 		res.Warning = "Some sources could not be queried."
 	}
 	for i := range res.ProviderErrors {

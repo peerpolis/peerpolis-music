@@ -556,6 +556,8 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	startedAt := time.Now()
+	progress := opts.Progress
 
 	r.mu.RLock()
 	effectiveOffline, quality := r.effectiveNetworkPolicyLocked()
@@ -616,6 +618,21 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		} else {
 			res.Warning = "Offline mode active; track is not pinned for offline playback."
 		}
+		if progress != nil {
+			progress(ResolveProgress{
+				Phase:             ResolvePhaseLocal,
+				Candidates:        append([]StreamCandidate(nil), candidates...),
+				ExternalPhase:     "skipped",
+				ExternalAvailable: false,
+				LocalPlayable:     len(candidates) > 0,
+				ElapsedMS:         time.Since(startedAt).Milliseconds(),
+			})
+		}
+		res.Complete = true
+		res.TimingsMS = map[string]int64{
+			"local": time.Since(startedAt).Milliseconds(),
+			"total": time.Since(startedAt).Milliseconds(),
+		}
 		return res, nil
 	}
 
@@ -640,6 +657,17 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		ppCandidates, err := r.resolvePeerPolisTiers(ctx, track, opts, quality)
 		if err != nil {
 			if len(candidates) == 0 {
+				if ctx.Err() != nil {
+					res.Complete = false
+					res.Warning = "Source search timed out; showing partial results."
+					if progress != nil {
+						progress(ResolveProgress{
+							Phase:     ResolvePhaseTimeout,
+							ElapsedMS: time.Since(startedAt).Milliseconds(),
+						})
+					}
+					return res, nil
+				}
 				return res, err
 			}
 			res.Warning = err.Error()
@@ -711,6 +739,23 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		res.ExternalFallbackNeeded = false
 	}
 
+	localElapsedMS := time.Since(startedAt).Milliseconds()
+	if progress != nil {
+		externalPhase := "skipped"
+		if shouldQueryExternal {
+			externalPhase = "pending"
+		}
+		progress(ResolveProgress{
+			Phase:             ResolvePhaseLocal,
+			Candidates:        append([]StreamCandidate(nil), candidates...),
+			ExternalPhase:     externalPhase,
+			ExternalAvailable: res.ExternalAvailable,
+			LocalPlayable:     localPlayable,
+			ProvidersTotal:    len(providers),
+			ElapsedMS:         localElapsedMS,
+		})
+	}
+
 	resolveStart := time.Now()
 	traceCtx, tc := withTraceCollector(recorderCtx)
 
@@ -723,10 +768,12 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		externalCount = len(extCandidates)
 		candidates = append(candidates, extCandidates...)
 	}
+	providersElapsedMS := time.Since(startedAt).Milliseconds()
 
 	if r.debrid != nil && res.ExternalQueried {
 		candidates = r.debrid.Enrich(ctx, candidates)
 	}
+	debridElapsedMS := time.Since(startedAt).Milliseconds()
 
 	// Record every TierExternal candidate's source trackers (origin magnet)
 	// before the candidate list is truncated. Group/pool candidates are never
@@ -866,6 +913,31 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		"total_candidates", len(res.Candidates),
 		"provider_errors", len(res.ProviderErrors),
 	)
+	rankElapsedMS := time.Since(startedAt).Milliseconds()
+	res.TimingsMS = map[string]int64{
+		"local":     localElapsedMS,
+		"providers": providersElapsedMS,
+		"debrid":    debridElapsedMS,
+		"rank":      rankElapsedMS,
+		"total":     rankElapsedMS,
+	}
+	res.Complete = true
+	if ctx.Err() != nil {
+		res.Complete = false
+		if res.Warning == "" {
+			res.Warning = "Source search timed out; showing partial results."
+		}
+		if progress != nil {
+			phase := ResolvePhaseCanceled
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				phase = ResolvePhaseTimeout
+			}
+			progress(ResolveProgress{
+				Phase:     phase,
+				ElapsedMS: time.Since(startedAt).Milliseconds(),
+			})
+		}
+	}
 	return res, nil
 }
 
@@ -1592,12 +1664,28 @@ func (r *StreamResolver) queryExternalProviders(
 
 	var wg sync.WaitGroup
 	for i, prov := range providers {
+		if prov == nil {
+			continue
+		}
 		if !r.providerAvailable(prov) {
+			if opts.Progress != nil {
+				opts.Progress(ResolveProgress{
+					Phase: ResolvePhaseProvider,
+					Provider: &ProviderProgress{
+						ID: prov.ID(), Kind: prov.Kind(), Name: prov.Name(),
+						Priority: prov.Priority(), State: "skipped",
+					},
+					ExternalPhase:   "running",
+					ExternalQueried: true,
+					ProvidersTotal:  len(providers),
+				})
+			}
 			continue
 		}
 		wg.Add(1)
 		go func(idx int, p ExternalResolver) {
 			defer wg.Done()
+			providerStart := time.Now()
 			provCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
@@ -1617,6 +1705,23 @@ func (r *StreamResolver) queryExternalProviders(
 					ProviderName: p.Name(),
 					Error:        err.Error(),
 					HTTPStatus:   status,
+				}
+				if opts.Progress != nil {
+					state, code := "error", "failed"
+					if errors.Is(provCtx.Err(), context.DeadlineExceeded) {
+						state, code = "timeout", "timeout"
+					}
+					opts.Progress(ResolveProgress{
+						Phase: ResolvePhaseProvider,
+						Provider: &ProviderProgress{
+							ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
+							State: state, ErrorCode: code,
+							ElapsedMS: time.Since(providerStart).Milliseconds(),
+						},
+						ExternalPhase:   "running",
+						ExternalQueried: true,
+						ProvidersTotal:  len(providers),
+					})
 				}
 				return
 			}
@@ -1653,6 +1758,20 @@ func (r *StreamResolver) queryExternalProviders(
 				kept = append(kept, cands[j])
 			}
 			batches[idx].candidates = kept
+			if opts.Progress != nil {
+				opts.Progress(ResolveProgress{
+					Phase: ResolvePhaseProvider,
+					Provider: &ProviderProgress{
+						ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
+						State: "ok", Candidates: len(kept),
+						ElapsedMS: time.Since(providerStart).Milliseconds(),
+					},
+					Candidates:      kept,
+					ExternalPhase:   "running",
+					ExternalQueried: true,
+					ProvidersTotal:  len(providers),
+				})
+			}
 		}(i, prov)
 	}
 	wg.Wait()
@@ -1666,6 +1785,23 @@ func (r *StreamResolver) queryExternalProviders(
 			errs = append(errs, *b.err)
 		}
 		rawAll = append(rawAll, b.candidates...)
+	}
+	if opts.Progress != nil {
+		done, failed := 0, 0
+		for _, b := range batches {
+			done++
+			if b.err != nil {
+				failed++
+			}
+		}
+		opts.Progress(ResolveProgress{
+			Phase:           ResolvePhaseExternalDone,
+			ExternalPhase:   "done",
+			ExternalQueried: true,
+			ProvidersTotal:  len(providers),
+			ProvidersDone:   done,
+			ProvidersFailed: failed,
+		})
 	}
 
 	return deduplicateExternalCandidates(rawAll), errs

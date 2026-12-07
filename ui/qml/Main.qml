@@ -686,8 +686,13 @@ ApplicationWindow {
             rightDrawerOpen = true
         }
         if (hasCtrl && track) {
+            if (audioController.sourcesSearching) audioController.cancelSourceResolve()
             audioController.resolveSourcesForTrack(track, false)
         }
+    }
+
+    function cancelSourceSearch() {
+        if (hasCtrl && audioController.sourcesSearching) audioController.cancelSourceResolve()
     }
 
     function focusSearchBar() {
@@ -700,6 +705,7 @@ ApplicationWindow {
     function toggleDrawerTab(tabName) {
         if (compactLayout) {
             if (nowPlayingSheet.opened && nowPlayingSheet.activeTab === tabName) {
+                if (tabName === "Sources") cancelSourceSearch()
                 nowPlayingSheet.close()
             } else {
                 activeDrawerTab = tabName
@@ -709,6 +715,7 @@ ApplicationWindow {
         }
         if (rightDrawerOpen && activeDrawerTab === tabName) {
             var wasInDrawer = regionOf(root.activeFocusItem) === "drawer"
+            if (tabName === "Sources") cancelSourceSearch()
             rightDrawerOpen = false
             if (wasInDrawer) {
                 contentFocusScope.forceActiveFocus()
@@ -955,6 +962,7 @@ ApplicationWindow {
         }
         // 5. The desktop right drawer.
         if (root.rightDrawerOpen && !root.compactLayout) {
+            if (root.activeDrawerTab === "Sources") root.cancelSourceSearch()
             root.rightDrawerOpen = false
             contentFocusScope.forceActiveFocus()
             return

@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=../peerpolis
-core_commit=5ea76f690dfe8a82a2a4146613827f68b4a5d0b4
-core_commit_subject=feat(m19.1): auto-promote verified fills and prove reference-lease seeding
-api_proto_sha256=ece2a4025316670b58081a2b2c719f710f4c587bc35513654dcf5185f60fce82
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=187d5d46d96722000894b011995b863ae82a49ce
+core_commit_subject=feat(m18.4.2): expose per-group discovery channel state
+api_proto_sha256=816b355a15d3d9a35fe0781aadb548f202f6475b6b1c33cfc6e647ac0edce108
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=106

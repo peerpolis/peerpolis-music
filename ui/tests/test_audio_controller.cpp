@@ -119,6 +119,11 @@ private slots:
     void m29SecondPhaseIsOneShotAndCanceledOnStop();
     void m29AskModeNeverSecondPhases();
 #endif
+    // UI Milestone 35: progressive sources, stale tokens, cancellation and memo.
+    void m35PartialProgressMergesWithoutAutoPlay();
+    void m35StaleTokenAndLateEventsIgnored();
+    void m35CancelKeepsRowsAndClearsLoading();
+    void m35MemoInstantRenderAndInvalidation();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -1919,6 +1924,147 @@ void TestAudioController::m29AskModeNeverSecondPhases() {
     QCOMPARE(requested.size(), 0);
     QCOMPARE(fallbackSpy.count(), 1);
     QVERIFY(ctrl.externalFallbackNeeded());
+}
+
+void TestAudioController::m35PartialProgressMergesWithoutAutoPlay() {
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    const QVariantMap track = makeTrack(QStringLiteral("rec-m35"), QStringLiteral("M35 Track"),
+                                        QStringLiteral("Artist"), 200000);
+    ctrl.resolveSourcesForTrack(track, false);
+    const QString token = ctrl.sourcesToken();
+    QVERIFY(!token.isEmpty());
+
+    const QVariantMap local = makeCandidate(QStringLiteral("local-1"),
+                                            QStringLiteral("http://127.0.0.1:17420/stream/local/1"));
+    QVariantMap progress;
+    progress.insert(QStringLiteral("resolve_token"), token);
+    progress.insert(QStringLiteral("phase"), QStringLiteral("local"));
+    progress.insert(QStringLiteral("candidates"), QVariantList{local});
+    ctrl.applyResolveProgress(progress);
+
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+    QVERIFY(ctrl.sourcesLoading());
+    QCOMPARE(ctrl.sourcesPhase(), QStringLiteral("local"));
+    QVERIFY(ctrl.currentStreamUrl().isEmpty());
+
+    // The same delta twice must not duplicate the row.
+    ctrl.applyResolveProgress(progress);
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+
+    QVariantMap finalRes;
+    finalRes.insert(QStringLiteral("resolve_token"), token);
+    finalRes.insert(QStringLiteral("complete"), true);
+    finalRes.insert(QStringLiteral("candidates"), QVariantList{local});
+    finalRes.insert(QStringLiteral("external_available"), false);
+    finalRes.insert(QStringLiteral("external_queried"), false);
+    finalRes.insert(QStringLiteral("external_fallback_needed"), false);
+    finalRes.insert(QStringLiteral("external_mode"), QStringLiteral("auto"));
+    finalRes.insert(QStringLiteral("local_playable"), true);
+    ctrl.applyResolveResult(finalRes, false);
+
+    QVERIFY(!ctrl.sourcesLoading());
+    QCOMPARE(ctrl.sourcesPhase(), QStringLiteral("done"));
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+    QVERIFY(ctrl.currentStreamUrl().isEmpty());
+}
+
+void TestAudioController::m35StaleTokenAndLateEventsIgnored() {
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    const QVariantMap track = makeTrack(QStringLiteral("rec-m35-stale"), QStringLiteral("M35 Stale"),
+                                        QStringLiteral("Artist"), 200000);
+    ctrl.resolveSourcesForTrack(track, false);
+    const QString token = ctrl.sourcesToken();
+
+    QVariantMap local;
+    local.insert(QStringLiteral("candidate_id"), QStringLiteral("local-1"));
+    local.insert(QStringLiteral("tier"), 1);
+    local.insert(QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/local/1"));
+    QVariantMap progress;
+    progress.insert(QStringLiteral("resolve_token"), token);
+    progress.insert(QStringLiteral("phase"), QStringLiteral("local"));
+    progress.insert(QStringLiteral("candidates"), QVariantList{local});
+    ctrl.applyResolveProgress(progress);
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+
+    QVariantMap stale = progress;
+    stale.insert(QStringLiteral("resolve_token"), QStringLiteral("999"));
+    QVariantMap other;
+    other.insert(QStringLiteral("candidate_id"), QStringLiteral("stale-1"));
+    other.insert(QStringLiteral("tier"), 1);
+    stale.insert(QStringLiteral("candidates"), QVariantList{other});
+    ctrl.applyResolveProgress(stale);
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+
+    QVariantMap finalRes;
+    finalRes.insert(QStringLiteral("resolve_token"), token);
+    finalRes.insert(QStringLiteral("complete"), true);
+    finalRes.insert(QStringLiteral("candidates"), QVariantList{local});
+    ctrl.applyResolveResult(finalRes, false);
+    QCOMPARE(ctrl.sourcesPhase(), QStringLiteral("done"));
+
+    // A late provider event after the final must not mutate the completed list.
+    QVariantMap late = progress;
+    late.insert(QStringLiteral("phase"), QStringLiteral("provider"));
+    late.insert(QStringLiteral("candidates"), QVariantList{other});
+    ctrl.applyResolveProgress(late);
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+}
+
+void TestAudioController::m35CancelKeepsRowsAndClearsLoading() {
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    const QVariantMap track = makeTrack(QStringLiteral("rec-m35-cancel"), QStringLiteral("M35 Cancel"),
+                                        QStringLiteral("Artist"), 200000);
+    ctrl.resolveSourcesForTrack(track, false);
+    const QString token = ctrl.sourcesToken();
+
+    const QVariantMap local = makeCandidate(QStringLiteral("local-1"),
+                                            QStringLiteral("http://127.0.0.1:17420/stream/local/1"));
+    QVariantMap progress;
+    progress.insert(QStringLiteral("resolve_token"), token);
+    progress.insert(QStringLiteral("phase"), QStringLiteral("local"));
+    progress.insert(QStringLiteral("candidates"), QVariantList{local});
+    ctrl.applyResolveProgress(progress);
+    QVERIFY(ctrl.sourcesLoading());
+
+    ctrl.cancelSourceResolve();
+    QVERIFY(!ctrl.sourcesLoading());
+    QCOMPARE(ctrl.sourcesPhase(), QStringLiteral("canceled"));
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+    QVERIFY(ctrl.sourcesToken() != token);
+
+    QVariantMap staleFinal;
+    staleFinal.insert(QStringLiteral("resolve_token"), token);
+    staleFinal.insert(QStringLiteral("complete"), true);
+    staleFinal.insert(QStringLiteral("candidates"), QVariantList{});
+    ctrl.applyResolveResult(staleFinal, false);
+    QCOMPARE(ctrl.sourcesPhase(), QStringLiteral("canceled"));
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+}
+
+void TestAudioController::m35MemoInstantRenderAndInvalidation() {
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    const QVariantMap track = makeTrack(QStringLiteral("rec-m35-memo"), QStringLiteral("M35 Memo"),
+                                        QStringLiteral("Artist"), 200000);
+    ctrl.resolveSourcesForTrack(track, false);
+    const QString token = ctrl.sourcesToken();
+    const QVariantMap local = makeCandidate(QStringLiteral("local-1"),
+                                            QStringLiteral("http://127.0.0.1:17420/stream/local/1"));
+    QVariantMap finalRes;
+    finalRes.insert(QStringLiteral("resolve_token"), token);
+    finalRes.insert(QStringLiteral("complete"), true);
+    finalRes.insert(QStringLiteral("candidates"), QVariantList{local});
+    ctrl.applyResolveResult(finalRes, false);
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+
+    ctrl.resolveSourcesForTrack(track, false);
+    QVERIFY(ctrl.sourcesCached());
+    QCOMPARE(ctrl.resolvedCandidates().size(), 1);
+    QVERIFY(ctrl.sourcesCachedAgeMs() >= 0);
+
+    ctrl.resolveSourcesForTrack(makeTrack(QStringLiteral("rec-m35-other"), QStringLiteral("Other"),
+                                          QStringLiteral("Artist"), 200000), false);
+    QVERIFY(!ctrl.sourcesCached());
+    QCOMPARE(ctrl.resolvedCandidates().size(), 0);
 }
 
 QTEST_MAIN(TestAudioController)

@@ -50,6 +50,16 @@ OverlayPanel {
     property bool daemonOffline: false
     property bool sourcesExpired: false
     property var inspectProgress: null
+    // UI Milestone 35: progressive search state (upsert rows keyed by source_key).
+    property string searchPhase: ""
+    property int searchProvidersTotal: 0
+    property int searchProvidersDone: 0
+    property int searchProvidersFailed: 0
+    property var searchProviderStates: []
+    property int inspectDoneCount: 0
+    property int inspectTotalCount: 0
+    property string selectedSourceKey: ""
+    property int closedGeneration: 0
 
     // "" | "downloading" | "pinned" — resolves first, renders reference list.
     property string referenceMode: ""
@@ -108,9 +118,11 @@ OverlayPanel {
     readonly property bool loading: dialogState === "loading"
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool bridgeReady: hasBridge && coreBridge.coreConnected === true
+    readonly property bool progressiveActive: dialogState === "loading" && sources.length > 0
     readonly property bool listStateActive: dialogState === "ready"
                                             || dialogState === "reference_downloading"
                                             || dialogState === "reference_pinned"
+                                            || progressiveActive
     readonly property bool referenceActive: referenceMode.length > 0
     readonly property bool daemonOfflineEffective: daemonOffline || !daemonReportedOnline
     readonly property bool textStateActive: !listStateActive && dialogState !== "idle"
@@ -225,6 +237,17 @@ OverlayPanel {
         return qsTr("External search follows your Playback setting (Auto or Ask).")
     }
     readonly property string providerCountText: qsTr("%1 external providers").arg(root.externalProvidersAvailable)
+    readonly property string searchPhaseText: {
+        if (!root.progressiveActive) return ""
+        if (root.searchPhase === "inspect") {
+            return qsTr("Inspecting releases… %1 of %2").arg(root.inspectDoneCount).arg(root.inspectTotalCount)
+        }
+        if (root.searchPhase === "provider" || root.searchPhase === "external_done") {
+            return qsTr("Searching %1 addons… %2 of %3 done")
+                .arg(root.searchProvidersTotal).arg(root.searchProvidersDone).arg(root.searchProvidersTotal)
+        }
+        return qsTr("Searching local, group and external sources…")
+    }
 
     readonly property string noTracksText: root.tracklistLoading
                                                ? qsTr("The tracklist is still loading.")
@@ -349,6 +372,14 @@ OverlayPanel {
         root.sources = []
         root.sessionId = ""
         root.selectedSourceId = ""
+        root.selectedSourceKey = ""
+        root.searchPhase = ""
+        root.searchProvidersTotal = 0
+        root.searchProvidersDone = 0
+        root.searchProvidersFailed = 0
+        root.searchProviderStates = []
+        root.inspectDoneCount = 0
+        root.inspectTotalCount = 0
         root.expiresInMs = 0
         root.errorText = ""
         root.errorCode = ""
@@ -507,6 +538,8 @@ OverlayPanel {
         root.reqResolveId = ""
         coreBridge.callAsyncParams("album.sources.cancel", {
             album_mbid: mbid,
+            album_title: root.albumTitle,
+            artist_name: root.artistName,
             client_token: token
         })
     }
@@ -613,6 +646,55 @@ OverlayPanel {
         root.resolve(true)
     }
 
+    function applyProgress(payload) {
+        if (!payload || !root.opened) return
+        if (String(payload.client_token || "") !== root.clientToken) return
+        if (root.reqResolveGeneration !== root.openGeneration) return
+        var phase = String(payload.phase || "")
+        if (phase.length > 0) root.searchPhase = phase
+        root.searchProvidersTotal = Number(payload.providers_total || 0)
+        root.searchProvidersDone = Math.max(root.searchProvidersDone, Number(payload.providers_done || 0))
+        root.searchProvidersFailed = Math.max(root.searchProvidersFailed, Number(payload.providers_failed || 0))
+        root.inspectDoneCount = Number(payload.inspect_done || 0)
+        root.inspectTotalCount = Number(payload.inspect_total || 0)
+
+        var provider = payload.provider
+        if (provider && provider.id) {
+            var states = root.searchProviderStates.slice(0)
+            var replaced = false
+            for (var s = 0; s < states.length; ++s) {
+                if (String(states[s].id || "") === String(provider.id)) {
+                    states[s] = provider
+                    replaced = true
+                    break
+                }
+            }
+            if (!replaced) states.push(provider)
+            root.searchProviderStates = states
+        }
+
+        var rows = payload.sources && payload.sources.length !== undefined ? payload.sources : []
+        var next = root.sources.slice(0)
+        for (var i = 0; i < rows.length; ++i) {
+            var row = rows[i]
+            if (!row) continue
+            var key = String(row.source_key || "")
+            if (key.length === 0) continue
+            var found = -1
+            for (var j = 0; j < next.length; ++j) {
+                if (String(next[j].source_key || "") === key) {
+                    found = j
+                    break
+                }
+            }
+            if (found >= 0) next[found] = row
+            else next.push(row)
+        }
+        root.sources = next
+        root.providersReported = true
+        root.logStage("progress", { phase: phase, source_count: next.length })
+    }
+
     function applyResolveResult(data) {
         var payload = data && typeof data === "object" ? data : ({})
         root.updatingFromResponse = true
@@ -644,6 +726,25 @@ OverlayPanel {
 
         var state = payload.state ? String(payload.state) : ""
         var list = payload.sources && payload.sources.length !== undefined ? payload.sources : []
+        var complete = payload.complete !== false
+
+        if (!complete) {
+            // A timed-out resolve may omit rows that already streamed; keep the
+            // union keyed by source_key so no visible row disappears.
+            var merged = list.slice(0)
+            var seen = ({})
+            for (var m = 0; m < merged.length; ++m) {
+                seen[String(merged[m].source_key || "")] = true
+            }
+            for (var p = 0; p < root.sources.length; ++p) {
+                var existing = root.sources[p]
+                var existingKey = String(existing.source_key || "")
+                if (existingKey.length === 0 || seen[existingKey]) continue
+                merged.push(existing)
+            }
+            list = merged
+        }
+        root.searchPhase = "done"
 
         root.logStage("reply", {
             state: state.length > 0 ? state : "absent",
@@ -664,7 +765,7 @@ OverlayPanel {
         // Contract checks: state is authoritative for ready/partial/empty, but an
         // empty reply that still carries sources (or a ready reply without any)
         // is a violation rendered as an explicit error, never a blank panel.
-        if (state === "empty" && list.length > 0) {
+        if (complete && state === "empty" && list.length > 0) {
             root.sources = []
             root.sessionId = ""
             root.selectedSourceId = ""
@@ -701,15 +802,29 @@ OverlayPanel {
         if (root.referenceMode === "downloading") root.dialogState = "reference_downloading"
         else if (root.referenceMode === "pinned") root.dialogState = "reference_pinned"
         else root.dialogState = "ready"
+        var preferredKey = root.selectedSourceKey
+        var selectedByKey = ""
         var firstDownloadable = ""
         var firstAny = ""
         for (var i = 0; i < list.length; ++i) {
             var sourceId = String(list[i].source_id || "")
+            var sourceKey = String(list[i].source_key || "")
             if (sourceId.length === 0) continue
             if (firstAny.length === 0) firstAny = sourceId
+            if (selectedByKey.length === 0 && preferredKey.length > 0 && sourceKey === preferredKey) {
+                selectedByKey = sourceId
+            }
             if (list[i].downloadable !== false && firstDownloadable.length === 0) firstDownloadable = sourceId
         }
-        root.selectedSourceId = firstDownloadable.length > 0 ? firstDownloadable : firstAny
+        root.selectedSourceId = selectedByKey.length > 0 ? selectedByKey
+            : (firstDownloadable.length > 0 ? firstDownloadable : firstAny)
+        root.selectedSourceKey = ""
+        for (var k = 0; k < list.length; ++k) {
+            if (String(list[k].source_id || "") === root.selectedSourceId) {
+                root.selectedSourceKey = String(list[k].source_key || "")
+                break
+            }
+        }
         root.listIndex = 0
         root.retryAllowed = true
         root.focusPending = true
@@ -814,6 +929,7 @@ OverlayPanel {
         if (root.referenceMode === "pinned") {
             return qsTr("Read-only: this album is already offline. Remove the offline copy to change the source.")
         }
+        if (root.progressiveActive) return qsTr("Available when the source search finishes.")
         if (root.sourcesExpired) return qsTr("Sources expired. Refresh before downloading.")
         if (source && source.downloadable === false) {
             return source.download_disabled_reason
@@ -897,6 +1013,23 @@ OverlayPanel {
     // ---- M20 API (unchanged semantics; reference modes are read-only) -------
     function selectSource(sourceId) {
         root.selectedSourceId = String(sourceId || "")
+        for (var i = 0; i < root.sources.length; ++i) {
+            if (String(root.sources[i].source_id || "") === root.selectedSourceId) {
+                root.selectedSourceKey = String(root.sources[i].source_key || "")
+                return
+            }
+        }
+    }
+
+    function selectSourceByKey(sourceKey) {
+        var key = String(sourceKey || "")
+        for (var i = 0; i < root.sources.length; ++i) {
+            if (String(root.sources[i].source_key || "") === key) {
+                root.selectedSourceKey = key
+                root.selectedSourceId = String(root.sources[i].source_id || "")
+                return
+            }
+        }
     }
 
     function canDownload(source) {
@@ -1016,6 +1149,8 @@ OverlayPanel {
         root.dialogState = "idle"
         root.referenceMode = ""
         root.reqResolveGeneration = 0
+        root.closedGeneration = root.openGeneration
+        root.searchPhase = ""
         root.resolveStartedAt = 0
         root.firstSourceDownloadItem = null
         root.focusPending = false
@@ -1044,6 +1179,19 @@ OverlayPanel {
     Connections {
         target: root.hasBridge ? coreBridge : null
         ignoreUnknownSignals: true
+
+        function onCoreEvent(eventType, payloadJson) {
+            if (eventType !== "album.sources.progress") return
+            if (!root.opened) return
+            if (root.closedGeneration > 0 && root.closedGeneration === root.openGeneration) return
+            var payload = null
+            try {
+                payload = JSON.parse(payloadJson)
+            } catch (e) {
+                return
+            }
+            root.applyProgress(payload)
+        }
 
         function onCallCompleted(requestId, method, ok, data, error) {
             if (method === "album.sources.resolve") {
@@ -1376,6 +1524,16 @@ OverlayPanel {
                         spacing: 4
 
                         Label {
+                            objectName: "albumSourcesSearching"
+                            visible: root.progressiveActive
+                            Layout.fillWidth: true
+                            text: root.searchPhaseText
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
                             objectName: "albumSourcesWarnings"
                             visible: root.warningsVisible
                             Layout.fillWidth: true
@@ -1480,7 +1638,7 @@ OverlayPanel {
 
                         MouseArea {
                             anchors.fill: parent
-                            onClicked: root.selectSource(String(sourceCard.modelData.source_id || ""))
+                            onClicked: root.selectSourceByKey(String(sourceCard.modelData.source_key || ""))
                         }
 
                         ColumnLayout {
@@ -1508,14 +1666,18 @@ OverlayPanel {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: root.downloadBlockedReason(modelData).length > 0
-                                      ? root.downloadBlockedReason(modelData)
-                                      : (root.sourceTierLabel(modelData.tier)
-                                         + (modelData.provider_name ? " • " + String(modelData.provider_name) : "")
-                                         + (modelData.codec ? " • " + String(modelData.codec) : "")
-                                         + (modelData.quality ? " • " + String(modelData.quality) : "")
-                                         + (modelData.size_bytes ? " • " + root.formatBytesLabel(Number(modelData.size_bytes)) : ""))
-                                color: root.downloadBlockedReason(modelData).length > 0 ? Theme.statusWarning : Theme.textSecondary
+                                text: modelData.inspect_state === "pending"
+                                      ? qsTr("Checking coverage…")
+                                      : (root.downloadBlockedReason(modelData).length > 0
+                                          ? root.downloadBlockedReason(modelData)
+                                          : (root.sourceTierLabel(modelData.tier)
+                                             + (modelData.provider_name ? " • " + String(modelData.provider_name) : "")
+                                             + (modelData.codec ? " • " + String(modelData.codec) : "")
+                                             + (modelData.quality ? " • " + String(modelData.quality) : "")
+                                             + (modelData.size_bytes ? " • " + root.formatBytesLabel(Number(modelData.size_bytes)) : "")))
+                                color: modelData.inspect_state === "pending"
+                                       ? Theme.textSecondary
+                                       : (root.downloadBlockedReason(modelData).length > 0 ? Theme.statusWarning : Theme.textSecondary)
                                 font.pixelSize: 10
                                 elide: Text.ElideRight
                             }
@@ -1589,6 +1751,7 @@ OverlayPanel {
                                     text: qsTr("Cache on Debrid & Download")
                                     enabled: !root.referenceActive
                                              && !root.sourcesExpired
+                                             && root.dialogState === "ready"
                                              && String(modelData.info_hash || "").length === 40
                                              && !root.cacheBusy
                                     onClicked: root.cacheOnDebrid(modelData)
@@ -1610,7 +1773,7 @@ OverlayPanel {
                 Item {
                     id: loadingLayer
                     objectName: "albumSourcesLoading"
-                    visible: root.loading
+                    visible: root.loading && root.sources.length === 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 160

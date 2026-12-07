@@ -456,6 +456,29 @@ set_target_properties(test_m22_dialog_ui PROPERTIES
 
 add_test(NAME m22_dialog_ui COMMAND test_m22_dialog_ui)
 
+qt_add_executable(test_m35_ui
+    test_m35_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m35_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m35_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m35_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m35_ui COMMAND test_m35_ui)
+
 qt_add_executable(test_m22_cache_ui
     test_m22_cache_ui.cpp
     stub_core_bridge.h

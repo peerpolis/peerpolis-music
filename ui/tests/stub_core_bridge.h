@@ -406,6 +406,19 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QVariantList resolvedCandidates MEMBER resolvedCandidates NOTIFY propertyChanged)
     Q_PROPERTY(bool sourcesLoading MEMBER sourcesLoading NOTIFY propertyChanged)
     Q_PROPERTY(QString sourcesWarning MEMBER sourcesWarning NOTIFY propertyChanged)
+    // UI Milestone 35 progressive sources contract (mirrors the real controller).
+    Q_PROPERTY(QString sourcesPhase MEMBER sourcesPhase NOTIFY propertyChanged)
+    Q_PROPERTY(bool sourcesSearching MEMBER sourcesSearching NOTIFY propertyChanged)
+    Q_PROPERTY(QString sourcesExternalPhase MEMBER sourcesExternalPhase NOTIFY propertyChanged)
+    Q_PROPERTY(int sourcesProvidersTotal MEMBER sourcesProvidersTotal NOTIFY propertyChanged)
+    Q_PROPERTY(int sourcesProvidersDone MEMBER sourcesProvidersDone NOTIFY propertyChanged)
+    Q_PROPERTY(int sourcesProvidersFailed MEMBER sourcesProvidersFailed NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantList sourcesProviderStates MEMBER sourcesProviderStates NOTIFY propertyChanged)
+    Q_PROPERTY(bool sourcesCached MEMBER sourcesCached NOTIFY propertyChanged)
+    Q_PROPERTY(qint64 sourcesCachedAgeMs MEMBER sourcesCachedAgeMs NOTIFY propertyChanged)
+    Q_PROPERTY(bool sourcesPartial MEMBER sourcesPartial NOTIFY propertyChanged)
+    Q_PROPERTY(QString sourcesPhaseDetail MEMBER sourcesPhaseDetail NOTIFY propertyChanged)
+    Q_PROPERTY(QString sourcesToken MEMBER sourcesToken NOTIFY propertyChanged)
     Q_PROPERTY(int streamActivePeers MEMBER streamActivePeers NOTIFY propertyChanged)
     Q_PROPERTY(int streamBitrateKbps MEMBER streamBitrateKbps NOTIFY propertyChanged)
     Q_PROPERTY(QString streamCodec MEMBER streamCodec NOTIFY propertyChanged)
@@ -518,6 +531,46 @@ public:
 
     Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
     Q_INVOKABLE void searchExternalSources() { ++searchExternalCalls; }
+    Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress) {
+        sourcesPhase = progress.value(QStringLiteral("phase")).toString();
+        sourcesLoading = sourcesPhase != QStringLiteral("done")
+            && sourcesPhase != QStringLiteral("partial")
+            && sourcesPhase != QStringLiteral("error");
+        sourcesSearching = sourcesLoading;
+        if (progress.contains(QStringLiteral("providers_total"))) {
+            sourcesProvidersTotal = progress.value(QStringLiteral("providers_total")).toInt();
+        }
+        if (progress.contains(QStringLiteral("providers_done"))) {
+            sourcesProvidersDone = progress.value(QStringLiteral("providers_done")).toInt();
+        }
+        if (progress.contains(QStringLiteral("providers_failed"))) {
+            sourcesProvidersFailed = progress.value(QStringLiteral("providers_failed")).toInt();
+        }
+        if (progress.contains(QStringLiteral("external_phase"))) {
+            sourcesExternalPhase = progress.value(QStringLiteral("external_phase")).toString();
+        }
+        for (const QVariant& item : progress.value(QStringLiteral("candidates")).toList()) {
+            const QVariantMap candidate = item.toMap();
+            const QString id = candidate.value(QStringLiteral("candidate_id")).toString();
+            bool seen = false;
+            for (const QVariant& existing : resolvedCandidates) {
+                if (existing.toMap().value(QStringLiteral("candidate_id")).toString() == id) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) {
+                resolvedCandidates.append(candidate);
+            }
+        }
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void cancelSourceResolve() {
+        sourcesLoading = false;
+        sourcesSearching = false;
+        sourcesPhase = QStringLiteral("canceled");
+        emit propertyChanged();
+    }
     Q_INVOKABLE void selectStreamCandidate(const QVariant& candidate, const QVariant& = QVariant()) {
         ++selectCandidateCalls;
         selectedCandidate = candidate.toMap();
@@ -648,6 +701,18 @@ public:
     QVariantList resolvedCandidates;
     bool sourcesLoading = false;
     QString sourcesWarning;
+    QString sourcesPhase = QStringLiteral("idle");
+    bool sourcesSearching = false;
+    QString sourcesExternalPhase;
+    int sourcesProvidersTotal = 0;
+    int sourcesProvidersDone = 0;
+    int sourcesProvidersFailed = 0;
+    QVariantList sourcesProviderStates;
+    bool sourcesCached = false;
+    qint64 sourcesCachedAgeMs = 0;
+    bool sourcesPartial = false;
+    QString sourcesPhaseDetail;
+    QString sourcesToken = QStringLiteral("0");
     int streamActivePeers = 0;
     int streamBitrateKbps = 0;
     QString streamCodec;

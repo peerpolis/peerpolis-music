@@ -172,6 +172,49 @@ type ResolveOptions struct {
 	// WarmFirst consumes a live prefetched candidate before the Tier 4 fan-out.
 	// Internal only: never accepted from JSON.
 	WarmFirst bool `json:"-"`
+	// Progress receives additive phase events for the interactive stream.resolve
+	// handler. Nil for background callers (prefetch, album warmup, tests).
+	Progress func(ResolveProgress) `json:"-"`
+}
+
+// ResolvePhase identifies one progressive phase of a stream resolve.
+type ResolvePhase string
+
+const (
+	ResolvePhaseLocal        ResolvePhase = "local"
+	ResolvePhaseProvider     ResolvePhase = "provider"
+	ResolvePhaseExternalDone ResolvePhase = "external_done"
+	ResolvePhaseCanceled     ResolvePhase = "canceled"
+	ResolvePhaseTimeout      ResolvePhase = "timeout"
+)
+
+// ProviderProgress describes one external provider inside a progress event.
+type ProviderProgress struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Priority   int    `json:"priority,omitempty"`
+	State      string `json:"state"` // ok | error | timeout | skipped
+	Candidates int    `json:"candidate_count"`
+	ErrorCode  string `json:"error_code,omitempty"` // timeout | unavailable | failed
+	ElapsedMS  int64  `json:"elapsed_ms"`
+}
+
+// ResolveProgress is one additive event emitted while Resolve is running. The
+// app layer adds the resolve token, sequence and counts; the resolver only
+// reports what it has found so far.
+type ResolveProgress struct {
+	Phase             ResolvePhase
+	Provider          *ProviderProgress
+	Candidates        []StreamCandidate
+	ExternalPhase     string // pending | running | done | skipped
+	ExternalAvailable bool
+	ExternalQueried   bool
+	LocalPlayable     bool
+	ProvidersTotal    int
+	ProvidersDone     int
+	ProvidersFailed   int
+	ElapsedMS         int64
 }
 
 // ResolveResult is the structured payload returned by stream.resolve.
@@ -194,6 +237,10 @@ type ResolveResult struct {
 	ProviderErrors           []ProviderError `json:"provider_errors,omitempty"`
 	Warning                  string          `json:"warning,omitempty"`
 	Prefetch                 *PrefetchWarm   `json:"prefetch,omitempty"`
+	// UI Milestone 35: progressive resolve correlation and completion state.
+	ResolveToken string           `json:"resolve_token,omitempty"`
+	Complete     bool             `json:"complete"`
+	TimingsMS    map[string]int64 `json:"timings_ms,omitempty"`
 }
 
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.

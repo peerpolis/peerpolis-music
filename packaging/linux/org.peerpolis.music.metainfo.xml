@@ -34,6 +34,20 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.34.0" date="2026-12-07">
+      <description>
+        <p>
+          Sources now appear progressively: local and group results render
+          immediately and external addon results are appended as each provider
+          answers, so rows are interactive (including the context menu) during
+          the search. Album Sources shows provisional coverage before torrent
+          inspection and unlocks downloads when the search finishes. Provider
+          failures and timeouts are shown per provider without blanking the
+          list, and closing the panel or switching tracks cancels the in-flight
+          search.
+        </p>
+      </description>
+    </release>
     <release version="0.33.0" date="2026-12-06">
       <description>
         <p>

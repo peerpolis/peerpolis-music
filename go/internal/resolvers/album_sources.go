@@ -2,6 +2,7 @@ package resolvers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -31,6 +32,29 @@ type AlbumSourcesOptions struct {
 	ArtistName      string
 	IncludeExternal bool
 	Quality         string
+	// UI Milestone 35: interactive budgets and additive progress. Zero values
+	// keep the historical background defaults (45 s total, 20 s per phase).
+	TotalTimeout    time.Duration
+	ProviderTimeout time.Duration
+	InspectTimeout  time.Duration
+	Progress        func(AlbumSourcesProgress)
+}
+
+// AlbumSourcesProgress is one incremental album-source update. Sources are
+// upserts keyed by SourceKey; the client appends new keys and updates existing
+// rows in place. InspectState drives the provisional coverage copy.
+type AlbumSourcesProgress struct {
+	Phase           string
+	Sources         []AlbumSource
+	Provider        *ProviderProgress
+	ProvidersDone   int
+	ProvidersTotal  int
+	ProvidersFailed int
+	InspectDone     int
+	InspectTotal    int
+	ExternalQueried bool
+	Complete        bool
+	ElapsedMS       int64
 }
 
 // UnmatchedTrack explains why a release does not cover an album track.
@@ -43,6 +67,8 @@ type UnmatchedTrack struct {
 // AlbumSource is one coherent release discovered for an album.
 type AlbumSource struct {
 	SourceID          string                     `json:"source_id"`
+	SourceKey         string                     `json:"source_key,omitempty"`
+	InspectState      string                     `json:"inspect_state,omitempty"`
 	ReleaseTitle      string                     `json:"release_title"`
 	Tier              int                        `json:"tier"`
 	AvailabilityTier  string                     `json:"availability_tier"`
@@ -86,6 +112,8 @@ type AlbumSourcesResult struct {
 	ExternalQueried       bool
 	ExternalProviderCount int
 	DebridProviderCount   int
+	Complete              bool
+	TimingsMS             map[string]int64
 }
 
 type inspectCacheEntry struct {
@@ -121,6 +149,35 @@ func (a *AlbumSourceResolver) WithClock(fn func() time.Time) *AlbumSourceResolve
 	return a
 }
 
+type albumTaggedCandidate struct {
+	track metadata.TrackMeta
+	cand  StreamCandidate
+}
+
+// buildAlbumGroups merges tagged candidates into coherent releases. Group and
+// external planes are never merged, and the key becomes the stable SourceKey.
+func buildAlbumGroups(taggedCands []albumTaggedCandidate) map[string]*albumGroup {
+	groups := map[string]*albumGroup{}
+	for _, tc := range taggedCands {
+		key := albumReleaseKey(tc.cand)
+		g := groups[key]
+		if g == nil {
+			g = &albumGroup{key: key, plane: albumPlane(tc.cand), cands: make([]StreamCandidate, 0, 4), covers: map[string]bool{}}
+			groups[key] = g
+		}
+		g.add(tc.cand)
+		trKey := albumTrackKey(tc.track)
+		g.covers[trKey] = true
+		if g.trackCands == nil {
+			g.trackCands = map[string]StreamCandidate{}
+		}
+		if g.trackCands[trKey].CandidateID == "" {
+			g.trackCands[trKey] = tc.cand
+		}
+	}
+	return groups
+}
+
 // Resolve performs the album-level pass. It never opens a stream; it only
 // resolves candidates, inspects external torrents and matches file lists.
 func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOptions) (AlbumSourcesResult, error) {
@@ -129,7 +186,28 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		return out, fmt.Errorf("album source resolver is not initialized")
 	}
 	ctx = WithManagedTrackersDisabled(ctx)
-	ctx, cancel := context.WithTimeout(ctx, albumSourceTotalTimeout)
+	totalTimeout := opts.TotalTimeout
+	if totalTimeout <= 0 {
+		totalTimeout = albumSourceTotalTimeout
+	}
+	providerTimeout := opts.ProviderTimeout
+	if providerTimeout <= 0 {
+		providerTimeout = 20 * time.Second
+	}
+	inspectTimeout := opts.InspectTimeout
+	if inspectTimeout <= 0 {
+		inspectTimeout = albumSourceInspectTimeout
+	}
+	startedAt := time.Now()
+	progress := opts.Progress
+	emit := func(event AlbumSourcesProgress) {
+		if progress == nil {
+			return
+		}
+		event.ElapsedMS = time.Since(startedAt).Milliseconds()
+		progress(event)
+	}
+	ctx, cancel := context.WithTimeout(ctx, totalTimeout)
 	defer cancel()
 
 	tracks := dedupeAlbumTracks(opts.Tracks, opts.AlbumTitle, opts.ArtistName)
@@ -141,11 +219,7 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		_, quality = a.resolver.effectiveNetworkPolicyLocked()
 	}
 
-	type tagged struct {
-		track metadata.TrackMeta
-		cand  StreamCandidate
-	}
-	var taggedCands []tagged
+	var taggedCands []albumTaggedCandidate
 
 	// Tier 1-3: daemon-local, group and pool candidates. Concurrency 2.
 	incExt := false
@@ -174,12 +248,13 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				if c.Tier >= TierExternal {
 					continue
 				}
-				taggedCands = append(taggedCands, tagged{track: tr, cand: c})
+				taggedCands = append(taggedCands, albumTaggedCandidate{track: tr, cand: c})
 			}
 			mu.Unlock()
 		}()
 	}
 	wg.Wait()
+	localElapsedMS := time.Since(startedAt).Milliseconds()
 
 	// External provider inventory is always reported so the UI can explain an
 	// empty result even when external search was not requested (Ask mode) or
@@ -191,7 +266,48 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: "store", ProviderKind: "registry", ProviderName: "Addons", Error: "Provider registry unavailable."})
 	}
 
-	// Tier 4: representative tracks only, bounded calls, concurrency 2.
+	// UI Milestone 35: group the local/group plane and emit it before any
+	// external work. Every row carries a stable SourceKey.
+	groups := buildAlbumGroups(taggedCands)
+	lastEmitted := map[string]string{}
+	sourceSignature := func(src AlbumSource) string {
+		return fmt.Sprintf("%d|%d|%d|%t|%s", src.MatchedTracks, src.Percent, src.Seeders, src.Downloadable, src.InspectState)
+	}
+	changedExternalRows := func() []AlbumSource {
+		rows := make([]AlbumSource, 0)
+		for _, g := range groups {
+			if g.plane != "external" {
+				continue
+			}
+			src := g.toSource(tracks)
+			sig := sourceSignature(src)
+			if lastEmitted[src.SourceKey] == sig {
+				continue
+			}
+			lastEmitted[src.SourceKey] = sig
+			rows = append(rows, src)
+		}
+		return rows
+	}
+	localRows := make([]AlbumSource, 0)
+	for _, g := range groups {
+		if g.plane == "external" {
+			continue
+		}
+		src := g.toSource(tracks)
+		lastEmitted[src.SourceKey] = sourceSignature(src)
+		localRows = append(localRows, src)
+	}
+	emit(AlbumSourcesProgress{
+		Phase:          "local",
+		Sources:        localRows,
+		ProvidersTotal: len(providers),
+	})
+
+	// Tier 4: representative tracks only, bounded calls. Each provider emits a
+	// delta as soon as it settles; the client upserts by SourceKey.
+	providersDone := 0
+	providersFailed := 0
 	if opts.IncludeExternal && a.resolver.externalBridge != nil && a.resolver.externalBridge.SupportsExternalStreams() {
 		out.ExternalQueried = true
 		reps := representativeTracks(tracks)
@@ -200,6 +316,7 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 			if calls >= albumSourceMaxProviderCalls {
 				break
 			}
+			providerStart := time.Now()
 			n := 1
 			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin || p.Kind() == ProviderKindArchive {
 				// Archive items are discovered per-track; checking every
@@ -210,48 +327,64 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 			if calls+n > albumSourceMaxProviderCalls {
 				n = albumSourceMaxProviderCalls - calls
 			}
+			providerOK := false
+			providerTimedOut := false
 			for i := 0; i < n; i++ {
 				if ctx.Err() != nil {
 					break
 				}
 				calls++
 				out.ProviderQueries++
-				callCtx, callCancel := context.WithTimeout(ctx, 20*time.Second)
-				cands, err := safeInvokeExternalResolver(callCtx, p, reps[i], ResolveOptions{QualityProfile: quality, ProviderTimeout: 20 * time.Second})
+				callCtx, callCancel := context.WithTimeout(ctx, providerTimeout)
+				cands, err := safeInvokeExternalResolver(callCtx, p, reps[i], ResolveOptions{QualityProfile: quality, ProviderTimeout: providerTimeout})
+				timedOut := errors.Is(callCtx.Err(), context.DeadlineExceeded)
 				callCancel()
 				if err != nil {
 					out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: p.ID(), ProviderKind: p.Kind(), ProviderName: p.Name(), Error: "Provider request failed."})
+					providerTimedOut = providerTimedOut || timedOut
 					continue
 				}
+				providerOK = true
 				for _, c := range cands {
 					if c.Tier == 0 {
 						c.Tier = TierExternal
 					}
-					taggedCands = append(taggedCands, tagged{track: reps[i], cand: c})
+					taggedCands = append(taggedCands, albumTaggedCandidate{track: reps[i], cand: c})
 				}
 			}
+			providersDone++
+			state, code := "ok", ""
+			if !providerOK {
+				state, code = "error", "failed"
+				if providerTimedOut {
+					state, code = "timeout", "timeout"
+				}
+				providersFailed++
+			}
+			groups = buildAlbumGroups(taggedCands)
+			emit(AlbumSourcesProgress{
+				Phase:           "provider",
+				Sources:         changedExternalRows(),
+				ExternalQueried: true,
+				ProvidersDone:   providersDone,
+				ProvidersTotal:  len(providers),
+				ProvidersFailed: providersFailed,
+				Provider: &ProviderProgress{
+					ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
+					State: state, ErrorCode: code,
+					ElapsedMS: time.Since(providerStart).Milliseconds(),
+				},
+			})
 		}
+		emit(AlbumSourcesProgress{
+			Phase:           "external_done",
+			ExternalQueried: true,
+			ProvidersDone:   providersDone,
+			ProvidersTotal:  len(providers),
+			ProvidersFailed: providersFailed,
+		})
 	}
-
-	// Group candidates. Group and external planes are never merged.
-	groups := map[string]*albumGroup{}
-	for _, tc := range taggedCands {
-		key := albumReleaseKey(tc.cand)
-		g := groups[key]
-		if g == nil {
-			g = &albumGroup{key: key, plane: albumPlane(tc.cand), cands: make([]StreamCandidate, 0, 4), covers: map[string]bool{}}
-			groups[key] = g
-		}
-		g.add(tc.cand)
-		trKey := albumTrackKey(tc.track)
-		g.covers[trKey] = true
-		if g.trackCands == nil {
-			g.trackCands = map[string]StreamCandidate{}
-		}
-		if g.trackCands[trKey].CandidateID == "" {
-			g.trackCands[trKey] = tc.cand
-		}
-	}
+	providersElapsedMS := time.Since(startedAt).Milliseconds()
 
 	// Inspect the top external groups once each.
 	ordered := make([]*albumGroup, 0, len(groups))
@@ -259,45 +392,66 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		ordered = append(ordered, g)
 	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].bestSeeders() > ordered[j].bestSeeders() })
-	inspected := 0
+	inspectCandidates := make([]*albumGroup, 0, len(ordered))
 	for _, g := range ordered {
-		if inspected >= albumSourceMaxInspect || ctx.Err() != nil {
-			break
-		}
 		if g.plane != "external" || g.primary.InfoHash == "" && g.primary.MagnetURI == "" {
 			continue
 		}
-		inspected++
+		if len(inspectCandidates) >= albumSourceMaxInspect {
+			break
+		}
+		inspectCandidates = append(inspectCandidates, g)
+	}
+	inspectTotal := len(inspectCandidates)
+	inspectDone := 0
+	for _, g := range inspectCandidates {
+		if ctx.Err() != nil {
+			break
+		}
 		out.InspectCalls++
-		ent, err := a.inspectGroup(ctx, g)
+		ent, err := a.inspectGroup(ctx, g, inspectTimeout)
 		if err != nil || ent == nil {
 			g.inspectFailed = true
 			out.Warnings = append(out.Warnings, "A release could not be inspected; coverage may be incomplete.")
-			continue
+		} else {
+			for _, tr := range tracks {
+				match, _, mErr := a.resolver.matcher.MatchDetailed(ent.resp.GetFiles(), tr, quality, 0)
+				if mErr != nil {
+					continue
+				}
+				c := g.primary
+				idx := match.FileIndex
+				c.FileIndex = &idx
+				if match.Path != "" {
+					c.FileName = baseName(match.Path)
+				}
+				if match.SizeBytes > 0 {
+					c.SizeBytes = match.SizeBytes
+				}
+				if match.Codec != "" {
+					c.Codec = match.Codec
+				}
+				c.FileIndex = &idx
+				g.trackCands[albumTrackKey(tr)] = c
+				g.covers[albumTrackKey(tr)] = true
+			}
+			g.inspected = true
 		}
-		for _, tr := range tracks {
-			match, _, mErr := a.resolver.matcher.MatchDetailed(ent.resp.GetFiles(), tr, quality, 0)
-			if mErr != nil {
-				continue
-			}
-			c := g.primary
-			idx := match.FileIndex
-			c.FileIndex = &idx
-			if match.Path != "" {
-				c.FileName = baseName(match.Path)
-			}
-			if match.SizeBytes > 0 {
-				c.SizeBytes = match.SizeBytes
-			}
-			if match.Codec != "" {
-				c.Codec = match.Codec
-			}
-			c.FileIndex = &idx
-			g.trackCands[albumTrackKey(tr)] = c
-			g.covers[albumTrackKey(tr)] = true
-		}
-		g.inspected = true
+		inspectDone++
+		src := g.toSource(tracks)
+		lastEmitted[src.SourceKey] = sourceSignature(src)
+		emit(AlbumSourcesProgress{
+			Phase:           "inspect",
+			Sources:         []AlbumSource{src},
+			InspectDone:     inspectDone,
+			InspectTotal:    inspectTotal,
+			ProvidersDone:   providersDone,
+			ProvidersTotal:  len(providers),
+			ProvidersFailed: providersFailed,
+			ExternalQueried: out.ExternalQueried,
+		})
 	}
+	inspectElapsedMS := time.Since(startedAt).Milliseconds()
 
 	// Debrid instant-cache status for one representative per group.
 	if a.resolver.debrid != nil {
@@ -324,6 +478,27 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		sources = sources[:albumSourceMaxSources]
 	}
 	out.Sources = sources
+	out.Complete = ctx.Err() == nil
+	totalElapsedMS := time.Since(startedAt).Milliseconds()
+	out.TimingsMS = map[string]int64{
+		"local":     localElapsedMS,
+		"providers": providersElapsedMS,
+		"inspect":   inspectElapsedMS,
+		"total":     totalElapsedMS,
+	}
+	if !out.Complete {
+		out.Warnings = append(out.Warnings, "Source search timed out; showing partial results.")
+		emit(AlbumSourcesProgress{
+			Phase:           "timeout",
+			Complete:        false,
+			ProvidersDone:   providersDone,
+			ProvidersTotal:  len(providers),
+			ProvidersFailed: providersFailed,
+			InspectDone:     inspectDone,
+			InspectTotal:    inspectTotal,
+			ExternalQueried: out.ExternalQueried,
+		})
+	}
 	return out, nil
 }
 
@@ -476,8 +651,21 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 	}
 	seeders := g.bestSeeders()
 	debr := bestDebrid(g.cands)
+	inspectState := "skipped"
+	if g.plane == "external" {
+		switch {
+		case g.inspected:
+			inspectState = "inspected"
+		case g.inspectFailed:
+			inspectState = "failed"
+		default:
+			inspectState = "pending"
+		}
+	}
 	src := AlbumSource{
 		SourceID:          "src_" + fmt.Sprintf("%d", len(g.key)%997),
+		SourceKey:         g.key,
+		InspectState:      inspectState,
 		ReleaseTitle:      firstNonEmpty(g.primary.ReleaseTitle, g.primary.FileName, g.primary.ProviderName, "Release"),
 		Tier:              albumSourceTier(g.primary),
 		AvailabilityTier:  g.primary.AvailabilityTier,
@@ -511,6 +699,14 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		src.Downloadable = false
 		src.RequiresDebrid = true
 		src.DisabledReason = "This Debrid source is not cached yet."
+	}
+	switch inspectState {
+	case "pending":
+		src.Downloadable = false
+		src.DisabledReason = "Available when the source search finishes."
+	case "failed":
+		src.Downloadable = false
+		src.DisabledReason = "Release inspection failed; coverage may be incomplete."
 	}
 	return src
 }
@@ -612,7 +808,10 @@ func sortAlbumSources(s []AlbumSource) {
 	}
 }
 
-func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup) (*inspectCacheEntry, error) {
+func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, timeout time.Duration) (*inspectCacheEntry, error) {
+	if timeout <= 0 {
+		timeout = albumSourceInspectTimeout
+	}
 	hash := canonicalAlbumHash(g.primary)
 	if hash == "" {
 		return nil, fmt.Errorf("no hash")
@@ -643,10 +842,10 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup) (
 		magnet = buildHybridMagnetURI(c.InfoHash, c.InfoHashV2Hex, firstNonEmpty(c.ReleaseTitle, "album"), trackers)
 	}
 	infoHash := c.InfoHash
-	inspectCtx, cancel := context.WithTimeout(ctx, albumSourceInspectTimeout)
+	inspectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := a.resolver.externalBridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
-		MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers, TimeoutMs: 20000,
+		MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers, TimeoutMs: uint32(timeout / time.Millisecond),
 	})
 	if err != nil {
 		return nil, err

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 
 namespace {
@@ -90,6 +91,39 @@ double mapDouble(const QVariantMap& m, const QString& key, double fallback = 0.0
     return ok ? val : fallback;
 }
 
+// UI Milestone 35: canonical identity for the per-track sources memo and for
+// rejecting progress events that belong to another inspected track.
+QString sourcesIdentityKey(const QVariantMap& track) {
+    auto norm = [](const QString& value) {
+        return value.trimmed().toLower();
+    };
+    const QString mbid = norm(track.value(QStringLiteral("recording_mbid")).toString());
+    if (!mbid.isEmpty()) {
+        return QStringLiteral("mbid:") + mbid;
+    }
+    return QStringLiteral("track:")
+        + norm(track.value(QStringLiteral("artist_name")).toString()) + QLatin1Char('|')
+        + norm(track.value(QStringLiteral("title")).toString()) + QLatin1Char('|')
+        + norm(track.value(QStringLiteral("album_title")).toString());
+}
+
+// Tier 4 candidates dedupe by normalized info hash (matching the Go final
+// dedupe); local/group rows dedupe by their stable candidate id.
+QString sourcesCandidateKey(const QVariantMap& candidate) {
+    if (candidate.value(QStringLiteral("tier")).toInt() >= 4) {
+        const QString hash = candidate.value(QStringLiteral("info_hash")).toString().trimmed().toLower();
+        if (!hash.isEmpty()) {
+            return QStringLiteral("h:") + hash;
+        }
+    }
+    const QString id = candidate.value(QStringLiteral("candidate_id")).toString().trimmed();
+    if (!id.isEmpty()) {
+        return QStringLiteral("c:") + id;
+    }
+    const QString magnet = candidate.value(QStringLiteral("magnet_uri")).toString().trimmed();
+    return magnet.isEmpty() ? QString() : QStringLiteral("m:") + magnet;
+}
+
 } // namespace
 
 AudioController::AudioController(QObject* parent)
@@ -101,6 +135,18 @@ AudioController::AudioController(QObject* parent)
     m_prefetchTimeoutTimer.setSingleShot(true);
     m_prefetchTimeoutTimer.setInterval(30000);
     connect(&m_prefetchTimeoutTimer, &QTimer::timeout, this, &AudioController::onPrefetchTimeout);
+    m_sourcesWatchdog.setSingleShot(true);
+    m_sourcesWatchdog.setInterval(15000);
+    connect(&m_sourcesWatchdog, &QTimer::timeout, this, [this]() {
+        if (!m_sourcesLoading) {
+            return;
+        }
+        m_sourcesLoading = false;
+        m_sourcesPhase = QStringLiteral("timeout");
+        m_sourcesPartial = true;
+        m_sourcesWarning = QStringLiteral("Search timed out — showing partial results.");
+        emit sourcesChanged();
+    });
 
     initializeBackend(createBackendForPreference(m_audioBackendPreference));
 
@@ -118,6 +164,18 @@ AudioController::AudioController(std::unique_ptr<AudioBackend> customBackend, QO
     m_prefetchTimeoutTimer.setSingleShot(true);
     m_prefetchTimeoutTimer.setInterval(30000);
     connect(&m_prefetchTimeoutTimer, &QTimer::timeout, this, &AudioController::onPrefetchTimeout);
+    m_sourcesWatchdog.setSingleShot(true);
+    m_sourcesWatchdog.setInterval(15000);
+    connect(&m_sourcesWatchdog, &QTimer::timeout, this, [this]() {
+        if (!m_sourcesLoading) {
+            return;
+        }
+        m_sourcesLoading = false;
+        m_sourcesPhase = QStringLiteral("timeout");
+        m_sourcesPartial = true;
+        m_sourcesWarning = QStringLiteral("Search timed out — showing partial results.");
+        emit sourcesChanged();
+    });
 
     if (customBackend != nullptr) {
         initializeBackend(std::move(customBackend));
@@ -1473,16 +1531,92 @@ void AudioController::applyResolveError(const QString& errorMessage) {
 }
 
 void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPlayBest) {
-    m_sourcesLoading = false;
-    m_resolvedCandidates = resMap.value(QStringLiteral("candidates")).toList();
-    m_externalAvailable = resMap.value(QStringLiteral("external_available")).toBool();
-    m_externalQueried = resMap.value(QStringLiteral("external_queried")).toBool();
-    m_externalFallbackNeeded = resMap.value(QStringLiteral("external_fallback_needed")).toBool();
-    m_externalMode = resMap.value(QStringLiteral("external_mode")).toString().trimmed().toLower();
-    m_localPlayable = resMap.value(QStringLiteral("local_playable")).toBool();
-    m_externalSupportsLiveOpen = resMap.value(QStringLiteral("external_supports_live_open")).toBool();
-    m_providerErrors = resMap.value(QStringLiteral("provider_errors")).toList();
-    m_sourcesWarning = resMap.value(QStringLiteral("warning")).toString();
+    const QString responseToken = resMap.value(QStringLiteral("resolve_token")).toString().trimmed();
+    if (!responseToken.isEmpty() && responseToken != QString::number(m_sourcesToken)) {
+        return;
+    }
+    const bool sourcesResponse = !responseToken.isEmpty() && !autoPlayBest;
+    const bool playbackDuringSources = autoPlayBest && m_sourcesLoading;
+    const QVariantList nextCandidates = resMap.value(QStringLiteral("candidates")).toList();
+
+    if (!playbackDuringSources) {
+        m_externalAvailable = resMap.value(QStringLiteral("external_available")).toBool();
+        m_externalQueried = resMap.value(QStringLiteral("external_queried")).toBool();
+        m_externalFallbackNeeded = resMap.value(QStringLiteral("external_fallback_needed")).toBool();
+        m_externalMode = resMap.value(QStringLiteral("external_mode")).toString().trimmed().toLower();
+        m_localPlayable = resMap.value(QStringLiteral("local_playable")).toBool();
+        m_externalSupportsLiveOpen = resMap.value(QStringLiteral("external_supports_live_open")).toBool();
+        m_providerErrors = resMap.value(QStringLiteral("provider_errors")).toList();
+        m_sourcesWarning = resMap.value(QStringLiteral("warning")).toString();
+    }
+
+    if (sourcesResponse) {
+        m_sourcesTokenFinal = true;
+        m_sourcesLoading = false;
+        const bool complete = !resMap.contains(QStringLiteral("complete"))
+            || resMap.value(QStringLiteral("complete")).toBool();
+        m_sourcesPartial = !complete;
+        m_sourcesPhase = m_sourcesPartial ? QStringLiteral("partial") : QStringLiteral("done");
+        m_sourcesExternalPhase = QStringLiteral("done");
+        m_sourcesExternalPhaseActive = false;
+        m_sourcesPhaseDetail.clear();
+        m_sourcesWatchdog.stop();
+        if (m_sourcesLocalRefresh) {
+            // Local-only revalidation: replace Tier 1-3 rows with the fresh
+            // response and keep the memo's Tier 4 rows (no external query was made).
+            QVariantList merged = nextCandidates;
+            QSet<QString> seen;
+            for (const QVariant& item : merged) {
+                const QString key = sourcesCandidateKey(item.toMap());
+                if (!key.isEmpty()) {
+                    seen.insert(key);
+                }
+            }
+            for (const QVariant& item : m_resolvedCandidates) {
+                const QVariantMap candidate = item.toMap();
+                if (candidate.value(QStringLiteral("tier")).toInt() < 4) {
+                    continue;
+                }
+                const QString key = sourcesCandidateKey(candidate);
+                if (!key.isEmpty() && seen.contains(key)) {
+                    continue;
+                }
+                merged.append(candidate);
+            }
+            m_resolvedCandidates = merged;
+            m_sourcesLocalRefresh = false;
+        } else {
+            m_resolvedCandidates = nextCandidates;
+            m_sourcesCached = false;
+            m_sourcesCachedAtMs = 0;
+            if (!m_sourcesPartial && !m_sourcesTrackKey.isEmpty()) {
+                SourcesMemoEntry entry;
+                entry.candidates = m_resolvedCandidates;
+                entry.storedAtMs = QDateTime::currentMSecsSinceEpoch();
+                m_sourcesMemo.insert(m_sourcesTrackKey, entry);
+                while (m_sourcesMemo.size() > 8) {
+                    QString oldestKey;
+                    qint64 oldest = std::numeric_limits<qint64>::max();
+                    for (auto it = m_sourcesMemo.constBegin(); it != m_sourcesMemo.constEnd(); ++it) {
+                        if (it->storedAtMs < oldest) {
+                            oldest = it->storedAtMs;
+                            oldestKey = it.key();
+                        }
+                    }
+                    if (oldestKey.isEmpty()) {
+                        break;
+                    }
+                    m_sourcesMemo.remove(oldestKey);
+                }
+            }
+        }
+    } else if (!playbackDuringSources) {
+        m_resolvedCandidates = nextCandidates;
+        m_sourcesLoading = false;
+        if (m_sourcesPhase != QStringLiteral("idle")) {
+            m_sourcesPhase = QStringLiteral("done");
+        }
+    }
     emit sourcesChanged();
 
     if (!autoPlayBest) {
@@ -1523,7 +1657,8 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
     if (streamUrl.isEmpty() || tier >= 4) {
         QVariantList fallbacks;
         const QString bestId = best.value(QStringLiteral("candidate_id")).toString();
-        for (const QVariant& item : m_resolvedCandidates) {
+        const QVariantList fallbackPool = nextCandidates.isEmpty() ? m_resolvedCandidates : nextCandidates;
+        for (const QVariant& item : fallbackPool) {
             const QVariantMap candMap = item.toMap();
             if (candMap.isEmpty()) {
                 continue;
@@ -1543,33 +1678,226 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
     applyResolvedStream(best);
 }
 
+qint64 AudioController::sourcesCachedAgeMs() const {
+    if (!m_sourcesCached || m_sourcesCachedAtMs <= 0) {
+        return 0;
+    }
+    return qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - m_sourcesCachedAtMs);
+}
+
 void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool includeExternal) {
     const QVariantMap cleanTrack = sanitizeTrackMap(track);
     if (cleanTrack.isEmpty()) {
         return;
     }
 
+    const QString trackKey = sourcesIdentityKey(cleanTrack);
+    const bool sameTrack = !trackKey.isEmpty() && trackKey == m_sourcesTrackKey;
+
+    ++m_sourcesToken;
+    m_sourcesTokenFinal = false;
+    m_sourcesTrackKey = trackKey;
     m_inspectedTrack = cleanTrack;
+    m_sourcesPhase = QStringLiteral("resolving");
+    m_sourcesExternalPhase.clear();
+    m_sourcesExternalPhaseActive = false;
+    m_sourcesProvidersTotal = 0;
+    m_sourcesProvidersDone = 0;
+    m_sourcesProvidersFailed = 0;
+    m_sourcesProviderStates.clear();
+    m_sourcesPartial = false;
+    m_sourcesLocalRefresh = false;
+    m_sourcesSeenCandidateKeys.clear();
+    m_sourcesSeenProviderIds.clear();
+    m_sourcesPhaseDetail.clear();
     m_sourcesLoading = true;
     m_sourcesWarning.clear();
     m_providerErrors.clear();
     if (includeExternal) {
         m_externalFallbackNeeded = false;
     }
+
+    if (!sameTrack) {
+        // Never show another track's candidates while the new resolve runs.
+        m_resolvedCandidates.clear();
+        m_sourcesCached = false;
+        m_sourcesCachedAtMs = 0;
+    }
+
+    const auto memoIt = m_sourcesMemo.constFind(trackKey);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool memoFresh = memoIt != m_sourcesMemo.constEnd()
+        && !memoIt->candidates.isEmpty()
+        && (now - memoIt->storedAtMs) <= 90000;
+    if (memoFresh) {
+        m_resolvedCandidates = memoIt->candidates;
+        m_sourcesCached = true;
+        m_sourcesCachedAtMs = memoIt->storedAtMs;
+        if (!includeExternal) {
+            // A plain reopen revalidates only the local/group plane; it never
+            // issues an external provider query.
+            m_sourcesLocalRefresh = true;
+            m_sourcesPhaseDetail = QStringLiteral("local");
+        }
+    } else if (!sameTrack) {
+        m_sourcesCached = false;
+    }
+
     emit sourcesChanged();
 
     if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        m_sourcesWatchdog.start();
         QVariantMap params;
         params.insert(QStringLiteral("track"), m_inspectedTrack);
-        if (includeExternal) {
+        if (m_sourcesLocalRefresh) {
+            params.insert(QStringLiteral("include_external"), false);
+        } else if (includeExternal) {
             params.insert(QStringLiteral("include_external"), true);
         }
+        params.insert(QStringLiteral("resolve_token"), QString::number(m_sourcesToken));
         m_pendingSourcesReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
     } else {
+        m_sourcesWatchdog.stop();
         m_sourcesLoading = false;
+        m_sourcesPhase = QStringLiteral("error");
         m_sourcesWarning = QStringLiteral("Go core is not connected.");
         emit sourcesChanged();
     }
+}
+
+void AudioController::applyResolveProgress(const QVariantMap& progress) {
+    const QString token = progress.value(QStringLiteral("resolve_token")).toString().trimmed();
+    if (token.isEmpty() || token != QString::number(m_sourcesToken) || m_sourcesTokenFinal) {
+        return;
+    }
+    const QString trackKey = progress.value(QStringLiteral("track_key")).toString().trimmed();
+    if (!trackKey.isEmpty() && !m_sourcesTrackKey.isEmpty() && trackKey != m_sourcesTrackKey) {
+        return;
+    }
+
+    const QString phase = progress.value(QStringLiteral("phase")).toString().trimmed();
+    if (!phase.isEmpty()) {
+        m_sourcesPhase = phase;
+    }
+    if (phase == QStringLiteral("timeout")) {
+        m_sourcesPartial = true;
+        m_sourcesWarning = QStringLiteral("Search timed out — showing partial results.");
+    } else if (phase == QStringLiteral("canceled")) {
+        m_sourcesWarning = QStringLiteral("Search canceled — showing the sources found so far.");
+    }
+
+    if (progress.contains(QStringLiteral("external_phase"))) {
+        m_sourcesExternalPhase = progress.value(QStringLiteral("external_phase")).toString();
+        m_sourcesExternalPhaseActive = m_sourcesExternalPhase == QStringLiteral("pending")
+            || m_sourcesExternalPhase == QStringLiteral("running");
+    }
+    if (progress.contains(QStringLiteral("external_available"))) {
+        m_externalAvailable = progress.value(QStringLiteral("external_available")).toBool();
+    }
+    if (progress.contains(QStringLiteral("external_queried"))) {
+        m_externalQueried = progress.value(QStringLiteral("external_queried")).toBool();
+    }
+    if (progress.contains(QStringLiteral("local_playable"))) {
+        m_localPlayable = progress.value(QStringLiteral("local_playable")).toBool();
+    }
+
+    m_sourcesProvidersTotal = qMax(m_sourcesProvidersTotal,
+        progress.value(QStringLiteral("providers_total")).toInt());
+    m_sourcesProvidersDone = qMax(m_sourcesProvidersDone,
+        progress.value(QStringLiteral("providers_done")).toInt());
+    m_sourcesProvidersFailed = qMax(m_sourcesProvidersFailed,
+        progress.value(QStringLiteral("providers_failed")).toInt());
+
+    const QVariantMap provider = progress.value(QStringLiteral("provider")).toMap();
+    if (!provider.isEmpty()) {
+        const QString providerId = provider.value(QStringLiteral("id")).toString();
+        if (!providerId.isEmpty()) {
+            QVariantMap state;
+            state.insert(QStringLiteral("id"), providerId);
+            state.insert(QStringLiteral("name"), provider.value(QStringLiteral("name")));
+            state.insert(QStringLiteral("kind"), provider.value(QStringLiteral("kind")));
+            state.insert(QStringLiteral("state"), provider.value(QStringLiteral("state")));
+            state.insert(QStringLiteral("candidate_count"), provider.value(QStringLiteral("candidate_count")));
+            state.insert(QStringLiteral("elapsed_ms"), provider.value(QStringLiteral("elapsed_ms")));
+            bool replaced = false;
+            for (int i = 0; i < m_sourcesProviderStates.size(); ++i) {
+                const QVariantMap existing = m_sourcesProviderStates.at(i).toMap();
+                if (existing.value(QStringLiteral("id")).toString() == providerId) {
+                    m_sourcesProviderStates[i] = state;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                m_sourcesProviderStates.append(state);
+            }
+            const QString providerState = state.value(QStringLiteral("state")).toString();
+            if (providerState == QStringLiteral("error") || providerState == QStringLiteral("timeout")) {
+                bool alreadyReported = false;
+                for (const QVariant& item : m_providerErrors) {
+                    if (item.toMap().value(QStringLiteral("provider_id")).toString() == providerId) {
+                        alreadyReported = true;
+                        break;
+                    }
+                }
+                if (!alreadyReported) {
+                    QVariantMap error;
+                    error.insert(QStringLiteral("provider_id"), providerId);
+                    error.insert(QStringLiteral("provider_name"), state.value(QStringLiteral("name")));
+                    error.insert(QStringLiteral("error"),
+                        providerState == QStringLiteral("timeout")
+                            ? QStringLiteral("Provider timed out.")
+                            : QStringLiteral("Provider request failed."));
+                    m_providerErrors.append(error);
+                }
+            }
+        }
+    }
+
+    for (const QVariant& item : progress.value(QStringLiteral("candidates")).toList()) {
+        if (m_resolvedCandidates.size() >= 40) {
+            break;
+        }
+        const QVariantMap candidate = item.toMap();
+        const QString key = sourcesCandidateKey(candidate);
+        if (!key.isEmpty() && m_sourcesSeenCandidateKeys.contains(key)) {
+            continue;
+        }
+        if (!key.isEmpty()) {
+            m_sourcesSeenCandidateKeys.insert(key);
+        }
+        m_resolvedCandidates.append(candidate);
+    }
+
+    m_sourcesLoading = phase != QStringLiteral("done")
+        && phase != QStringLiteral("partial")
+        && phase != QStringLiteral("error");
+    if (m_sourcesLoading) {
+        m_sourcesWatchdog.start();
+    }
+    emit sourcesChanged();
+}
+
+void AudioController::cancelSourceResolve() {
+    if (m_sourcesPhase == QStringLiteral("idle") && !m_sourcesLoading && m_pendingSourcesReqId.isEmpty()) {
+        return;
+    }
+    const QString oldToken = QString::number(m_sourcesToken);
+    ++m_sourcesToken;
+    m_sourcesTokenFinal = true;
+    m_pendingSourcesReqId.clear();
+    m_sourcesWatchdog.stop();
+    m_sourcesLoading = false;
+    m_sourcesPhase = QStringLiteral("canceled");
+    m_sourcesExternalPhase.clear();
+    m_sourcesExternalPhaseActive = false;
+    m_sourcesWarning = QStringLiteral("Search canceled — showing the sources found so far.");
+    if (m_coreBridge != nullptr && m_coreBridge->coreConnected() && m_sourcesToken > 1) {
+        QVariantMap params;
+        params.insert(QStringLiteral("cancel_token"), oldToken);
+        m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
+    }
+    emit sourcesChanged();
 }
 
 void AudioController::searchExternalSources() {
@@ -3106,12 +3434,26 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
 }
 
 void AudioController::onCoreEvent(const QString& eventType, const QString& payloadJson) {
+    if (eventType == QStringLiteral("stream.resolve.progress")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        if (doc.isObject()) {
+            applyResolveProgress(doc.object().toVariantMap());
+        }
+        return;
+    }
+
     if (eventType == QStringLiteral("settings.updated")) {
         const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
         if (doc.isObject()) {
             const QVariantMap pb = doc.object().value(QStringLiteral("playback")).toObject().toVariantMap();
             applyPlaybackSettingsMap(pb);
         }
+        m_sourcesMemo.clear();
+        return;
+    }
+
+    if (eventType == QStringLiteral("daemon.status")) {
+        m_sourcesMemo.clear();
         return;
     }
 

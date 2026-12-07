@@ -4,10 +4,13 @@
 #include "json_list_model.h"
 
 #include <QAudioDevice>
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QList>
 #include <QMediaDevices>
 #include <QObject>
+#include <QSet>
 
 #include <functional>
 #include <QString>
@@ -109,6 +112,20 @@ class AudioController : public QObject {
     Q_PROPERTY(bool externalSupportsLiveOpen READ externalSupportsLiveOpen NOTIFY sourcesChanged)
     Q_PROPERTY(QVariantList providerErrors READ providerErrors NOTIFY sourcesChanged)
     Q_PROPERTY(QString sourcesWarning READ sourcesWarning NOTIFY sourcesChanged)
+    // UI Milestone 35: progressive source phases. Rows stay interactive while any
+    // phase is in flight; these properties only drive the phase header/counters.
+    Q_PROPERTY(QString sourcesPhase READ sourcesPhase NOTIFY sourcesChanged)
+    Q_PROPERTY(bool sourcesSearching READ sourcesSearching NOTIFY sourcesChanged)
+    Q_PROPERTY(QString sourcesExternalPhase READ sourcesExternalPhase NOTIFY sourcesChanged)
+    Q_PROPERTY(int sourcesProvidersTotal READ sourcesProvidersTotal NOTIFY sourcesChanged)
+    Q_PROPERTY(int sourcesProvidersDone READ sourcesProvidersDone NOTIFY sourcesChanged)
+    Q_PROPERTY(int sourcesProvidersFailed READ sourcesProvidersFailed NOTIFY sourcesChanged)
+    Q_PROPERTY(QVariantList sourcesProviderStates READ sourcesProviderStates NOTIFY sourcesChanged)
+    Q_PROPERTY(bool sourcesCached READ sourcesCached NOTIFY sourcesChanged)
+    Q_PROPERTY(qint64 sourcesCachedAgeMs READ sourcesCachedAgeMs NOTIFY sourcesChanged)
+    Q_PROPERTY(bool sourcesPartial READ sourcesPartial NOTIFY sourcesChanged)
+    Q_PROPERTY(QString sourcesPhaseDetail READ sourcesPhaseDetail NOTIFY sourcesChanged)
+    Q_PROPERTY(QString sourcesToken READ sourcesToken NOTIFY sourcesChanged)
 
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatModeChanged)
@@ -227,6 +244,18 @@ public:
     bool externalSupportsLiveOpen() const { return m_externalSupportsLiveOpen; }
     QVariantList providerErrors() const { return m_providerErrors; }
     QString sourcesWarning() const { return m_sourcesWarning; }
+    QString sourcesPhase() const { return m_sourcesPhase; }
+    bool sourcesSearching() const { return m_sourcesLoading; }
+    QString sourcesExternalPhase() const { return m_sourcesExternalPhase; }
+    int sourcesProvidersTotal() const { return m_sourcesProvidersTotal; }
+    int sourcesProvidersDone() const { return m_sourcesProvidersDone; }
+    int sourcesProvidersFailed() const { return m_sourcesProvidersFailed; }
+    QVariantList sourcesProviderStates() const { return m_sourcesProviderStates; }
+    bool sourcesCached() const { return m_sourcesCached; }
+    qint64 sourcesCachedAgeMs() const;
+    bool sourcesPartial() const { return m_sourcesPartial; }
+    QString sourcesPhaseDetail() const { return m_sourcesPhaseDetail; }
+    QString sourcesToken() const { return QString::number(m_sourcesToken); }
 
     bool shuffle() const { return m_shuffle; }
     QString repeatMode() const { return m_repeatMode; }
@@ -327,8 +356,10 @@ public:
     Q_INVOKABLE void applyResolvedStream(const QVariantMap& candidate);
     Q_INVOKABLE void applyResolveError(const QString& errorMessage);
     Q_INVOKABLE void applyResolveResult(const QVariantMap& resolveResult, bool autoPlayBest = false);
+    Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress);
     Q_INVOKABLE void resolveSourcesForTrack(const QVariantMap& track, bool includeExternal = false);
     Q_INVOKABLE void searchExternalSources();
+    Q_INVOKABLE void cancelSourceResolve();
     Q_INVOKABLE void selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack = QVariantMap());
 
     // UI Milestone 7: Auto-Radio queue controls
@@ -607,6 +638,31 @@ private:
     bool m_externalSupportsLiveOpen{false};
     QVariantList m_providerErrors;
     QString m_sourcesWarning;
+
+    // UI Milestone 35 progressive state and the short-lived per-track memo.
+    struct SourcesMemoEntry {
+        QVariantList candidates;
+        qint64 storedAtMs{0};
+    };
+    quint64 m_sourcesToken{0};
+    QString m_sourcesTrackKey;
+    QString m_sourcesPhase{QStringLiteral("idle")};
+    QString m_sourcesExternalPhase;
+    int m_sourcesProvidersTotal{0};
+    int m_sourcesProvidersDone{0};
+    int m_sourcesProvidersFailed{0};
+    QVariantList m_sourcesProviderStates;
+    bool m_sourcesCached{false};
+    qint64 m_sourcesCachedAtMs{0};
+    bool m_sourcesPartial{false};
+    QString m_sourcesPhaseDetail;
+    bool m_sourcesExternalPhaseActive{false};
+    bool m_sourcesLocalRefresh{false};
+    bool m_sourcesTokenFinal{false};
+    QSet<QString> m_sourcesSeenCandidateKeys;
+    QSet<QString> m_sourcesSeenProviderIds;
+    QHash<QString, SourcesMemoEntry> m_sourcesMemo;
+    QTimer m_sourcesWatchdog;
 
     QList<QVariantMap> m_contextTracks;
     QList<int> m_playOrder;

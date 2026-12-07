@@ -30,6 +30,8 @@ type AlbumSourcesResolveRequest struct {
 
 type AlbumSourcesCancelRequest struct {
 	AlbumMBID   string `json:"album_mbid,omitempty"`
+	AlbumTitle  string `json:"album_title,omitempty"`
+	ArtistName  string `json:"artist_name,omitempty"`
 	ClientToken string `json:"client_token,omitempty"`
 }
 
@@ -45,10 +47,13 @@ type AlbumSourceCoverage struct {
 	TotalTracks   int  `json:"total_tracks"`
 	Percent       int  `json:"percent"`
 	Complete      bool `json:"complete"`
+	Provisional   bool `json:"provisional,omitempty"`
 }
 
 type AlbumSourceDTO struct {
 	SourceID             string                     `json:"source_id"`
+	SourceKey            string                     `json:"source_key,omitempty"`
+	InspectState         string                     `json:"inspect_state,omitempty"`
 	Rank                 int                        `json:"rank"`
 	ReleaseTitle         string                     `json:"release_title"`
 	Tier                 int                        `json:"tier"`
@@ -105,6 +110,8 @@ type AlbumSourcesResolveResponse struct {
 	DebridProvidersAvailable   int                       `json:"debrid_providers_available"`
 	EmptyReason                string                    `json:"empty_reason,omitempty"`
 	EmptyExplanation           string                    `json:"empty_explanation,omitempty"`
+	Complete                   bool                      `json:"complete"`
+	TimingsMS                  map[string]int64          `json:"timings_ms,omitempty"`
 }
 
 type albumSourcesInflight struct {
@@ -171,8 +178,22 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		}
 	}()
 
+	var progressEmitter *albumSourcesProgressEmitter
+	if strings.TrimSpace(req.ClientToken) != "" {
+		progressEmitter = newAlbumSourcesProgressEmitter(req.ClientToken, r.Emit, func(src resolvers.AlbumSource) AlbumSourceDTO {
+			dtos := mapAlbumSources(r, []resolvers.AlbumSource{src}, false)
+			if len(dtos) > 0 {
+				return dtos[0]
+			}
+			return AlbumSourceDTO{SourceKey: src.SourceKey, InspectState: src.InspectState}
+		})
+	}
+	var progressArgs []func(resolvers.AlbumSourcesProgress)
+	if progressEmitter != nil {
+		progressArgs = append(progressArgs, progressEmitter.handle)
+	}
 	res, cached, err := resolveAlbumSourcesForCache(runCtx, r.albumSources, r.sourceSessions,
-		albumKey, albumTitle, artistName, tracks, include, req.ForceRefresh, true)
+		albumKey, albumTitle, artistName, tracks, include, req.ForceRefresh, true, progressArgs...)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return EncodeOK(map[string]any{"state": "canceled", "canceled": true, "album_key": albumKey})
@@ -203,6 +224,8 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		ExternalProvidersAvailable: res.ExternalProviderCount,
 		DebridEnabled:              r.debridEnabled(),
 		DebridProvidersAvailable:   res.DebridProviderCount,
+		Complete:                   res.Complete,
+		TimingsMS:                  res.TimingsMS,
 	}
 	out.State = albumSourcesState(out.Sources)
 	if len(out.Sources) == 0 {
@@ -266,6 +289,7 @@ func resolveAlbumSourcesForCache(
 	albumKey, albumTitle, artistName string,
 	tracks []metadata.TrackMeta,
 	includeExternal, forceRefresh, writeCache bool,
+	progress ...func(resolvers.AlbumSourcesProgress),
 ) (resolvers.AlbumSourcesResult, bool, error) {
 	if resolver == nil || sessions == nil {
 		return resolvers.AlbumSourcesResult{}, false, errors.New("album source resolver is not initialized")
@@ -273,13 +297,25 @@ func resolveAlbumSourcesForCache(
 	cacheKey := albumSourcesResultCacheKey(albumKey, includeExternal, len(tracks))
 	if !forceRefresh {
 		if res, ok := sessions.GetCached(cacheKey); ok {
+			res.Complete = true
 			return res, true, nil
 		}
 	}
-	res, err := resolver.Resolve(ctx, resolvers.AlbumSourcesOptions{
+	var progressFn func(resolvers.AlbumSourcesProgress)
+	if len(progress) > 0 {
+		progressFn = progress[0]
+	}
+	options := resolvers.AlbumSourcesOptions{
 		Tracks: tracks, AlbumTitle: albumTitle, ArtistName: artistName,
-		IncludeExternal: includeExternal, Quality: "",
-	})
+		IncludeExternal: includeExternal, Quality: "", Progress: progressFn,
+	}
+	if writeCache {
+		// Interactive dialog budgets; the background warm planner keeps 45 s.
+		options.TotalTimeout = 25 * time.Second
+		options.ProviderTimeout = 8 * time.Second
+		options.InspectTimeout = 8 * time.Second
+	}
+	res, err := resolver.Resolve(ctx, options)
 	if err != nil {
 		return resolvers.AlbumSourcesResult{}, false, err
 	}
@@ -310,7 +346,8 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 	cloud := r.cloudJobsByHash()
 	for i, src := range sources {
 		dto := AlbumSourceDTO{
-			SourceID: src.SourceID, Rank: i + 1, ReleaseTitle: src.ReleaseTitle,
+			SourceID: src.SourceID, SourceKey: src.SourceKey, InspectState: src.InspectState,
+			Rank: i + 1, ReleaseTitle: src.ReleaseTitle,
 			Tier: src.Tier, AvailabilityTier: src.AvailabilityTier, Visibility: src.Visibility,
 			GroupID: src.GroupID, GroupName: src.GroupName,
 			ProviderID: src.ProviderID, ProviderKind: src.ProviderKind, ProviderName: src.ProviderName,
@@ -319,6 +356,7 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			Coverage: AlbumSourceCoverage{
 				MatchedTracks: src.MatchedTracks, TotalTracks: src.TotalTracks,
 				Percent: src.Percent, Complete: src.CoverageComplete,
+				Provisional: src.InspectState == "pending",
 			},
 			UnmatchedCount: src.UnmatchedCount, UnmatchedTracks: src.Unmatched,
 			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
@@ -387,7 +425,7 @@ func (r *Router) handleAlbumSourcesCancel(reqJSON []byte) []byte {
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
 		return EncodeErrorCode("invalid_argument", errors.New("Invalid album.sources.cancel request."))
 	}
-	albumKey := albumKeyFor(req.AlbumMBID, "", "")
+	albumKey := albumKeyFor(req.AlbumMBID, req.ArtistName, req.AlbumTitle)
 	key := albumKey + "|" + strings.TrimSpace(req.ClientToken)
 	if r.albumSourcesInflight == nil {
 		return EncodeOK(map[string]any{"canceled": false})

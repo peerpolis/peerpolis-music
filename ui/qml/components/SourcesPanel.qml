@@ -195,6 +195,56 @@ ScrollView {
     readonly property bool hasTargetTrack: !!(targetTrack && (targetTrack.title || targetTrack.recording_mbid))
     readonly property var candidatesList: hasCtrl && audioController.resolvedCandidates ? audioController.resolvedCandidates : []
     readonly property var providerErrorsList: hasCtrl && audioController.providerErrors ? audioController.providerErrors : []
+    // UI Milestone 35: progressive phase copy. These helpers tolerate the test
+    // double and older cores by treating unknown phases as "resolving".
+    readonly property bool sourcesSearchActive: hasCtrl && (audioController.sourcesLoading || audioController.sourcesPartial)
+    readonly property string sourcesPhaseText: {
+        if (!hasCtrl) return ""
+        var phase = audioController.sourcesPhase ? String(audioController.sourcesPhase) : ""
+        if (phase === "local" || phase === "resolving") {
+            return qsTr("Searching local & group sources… %1 found").arg(candidatesList.length)
+        }
+        if (phase === "provider") {
+            var total = Number(audioController.sourcesProvidersTotal || 0)
+            var done = Number(audioController.sourcesProvidersDone || 0)
+            if (total > 0) {
+                return qsTr("Searching %1 addons… %2 of %3 done").arg(total).arg(done).arg(total)
+            }
+            return qsTr("Searching external addons… %1 found").arg(candidatesList.length)
+        }
+        if (phase === "external_done") {
+            return qsTr("Search complete — %1 sources found").arg(candidatesList.length)
+        }
+        if (phase === "timeout" || phase === "partial") {
+            return qsTr("Search timed out — showing the sources found so far.")
+        }
+        if (phase === "canceled") {
+            return qsTr("Search canceled — showing the sources found so far.")
+        }
+        return qsTr("Resolving stream sources across tiers…")
+    }
+    readonly property string sourcesCachedText: {
+        if (!hasCtrl || !audioController.sourcesCached) return ""
+        var ageSec = Math.max(0, Math.round(Number(audioController.sourcesCachedAgeMs || 0) / 1000))
+        return qsTr("Cached · %1s ago").arg(ageSec)
+    }
+    function providerStatesText() {
+        if (!hasCtrl || !audioController.sourcesProviderStates) return ""
+        var parts = []
+        var states = audioController.sourcesProviderStates
+        for (var i = 0; i < states.length; ++i) {
+            var entry = states[i]
+            if (!entry) continue
+            var name = entry.name ? String(entry.name) : qsTr("Addon")
+            var state = entry.state ? String(entry.state) : ""
+            var suffix = state === "ok" ? qsTr("%1 results").arg(Number(entry.candidate_count || 0))
+                       : (state === "timeout" ? qsTr("timed out")
+                       : (state === "error" ? qsTr("failed")
+                       : (state === "skipped" ? qsTr("skipped") : qsTr("searching"))))
+            parts.push(name + " · " + suffix)
+        }
+        return parts.join("  •  ")
+    }
     readonly property var daemonCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool externalStreamsProbed: !!daemonCaps.probed
     readonly property bool externalStreamsSupported: !!(daemonCaps.external_streams && daemonCaps.external_streams.supported)
@@ -440,16 +490,19 @@ ScrollView {
                 id: refreshSourcesBtn
                 objectName: "sourcesRefreshButton"
                 visible: sourcesPanel.hasTargetTrack
-                enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
+                enabled: sourcesPanel.hasCtrl
                 implicitWidth: 28
                 implicitHeight: 28
                 text: "↻"
                 Accessible.name: qsTr("Refresh stream sources")
                 onClicked: {
                     if (sourcesPanel.hasCtrl) {
+                        if (audioController.sourcesSearching) {
+                            audioController.cancelSourceResolve()
+                        }
                         audioController.resolveSourcesForTrack(
                             sourcesPanel.targetTrack,
-                            audioController.externalQueried || audioController.externalFallbackNeeded || audioController.externalAvailable
+                            audioController.externalQueried
                         )
                     }
                 }
@@ -601,26 +654,84 @@ ScrollView {
             }
         }
 
-        // Busy indicator while resolving or inspecting external torrent
-        RowLayout {
-            visible: sourcesPanel.hasCtrl && (audioController.sourcesLoading || audioController.openingCandidate)
+        // UI Milestone 35: progressive phase header. It never disables rows; it
+        // only reports what is still being searched and offers a bounded stop.
+        ColumnLayout {
+            visible: sourcesPanel.hasCtrl && (sourcesPanel.sourcesSearchActive || audioController.openingCandidate)
             Layout.fillWidth: true
-            spacing: Theme.spaceSm
+            spacing: Theme.spaceXs
 
-            BusyIndicator {
-                running: visible
-                implicitWidth: 18
-                implicitHeight: 18
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                BusyIndicator {
+                    running: sourcesPanel.hasCtrl
+                             && (sourcesPanel.sourcesSearchActive || audioController.openingCandidate)
+                    implicitWidth: 18
+                    implicitHeight: 18
+                }
+
+                Label {
+                    objectName: "sourcesPhaseText"
+                    Layout.fillWidth: true
+                    text: (sourcesPanel.hasCtrl && audioController.openingCandidate)
+                        ? qsTr("Inspecting torrent & matching track via peerpolisd...")
+                        : sourcesPanel.sourcesPhaseText
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    id: stopSourcesBtn
+                    objectName: "sourcesStopSearchButton"
+                    visible: sourcesPanel.hasCtrl && audioController.sourcesSearching && !audioController.openingCandidate
+                    Layout.preferredWidth: 58
+                    implicitHeight: 24
+                    text: qsTr("Stop")
+                    Accessible.name: qsTr("Stop searching for sources")
+                    onClicked: if (sourcesPanel.hasCtrl) audioController.cancelSourceResolve()
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: stopSourcesBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                        border.color: Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: Label {
+                        text: stopSourcesBtn.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
             }
 
             Label {
+                objectName: "sourcesProviderStates"
                 Layout.fillWidth: true
-                text: (sourcesPanel.hasCtrl && audioController.openingCandidate)
-                    ? qsTr("Inspecting torrent & matching track via peerpolisd...")
-                    : qsTr("Resolving stream sources across tiers...")
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontXs
+                visible: text.length > 0
+                text: sourcesPanel.providerStatesText()
+                color: Theme.textMuted
+                font.pixelSize: 10
                 wrapMode: Text.Wrap
+            }
+
+            ColumnLayout {
+                visible: sourcesPanel.hasCtrl && sourcesPanel.candidatesList.length === 0
+                         && audioController.sourcesSearching
+                Layout.fillWidth: true
+                spacing: Theme.spaceXs
+
+                Repeater {
+                    model: 3
+                    delegate: Skeleton {
+                        Layout.fillWidth: true
+                        implicitHeight: 54
+                        variant: "block"
+                    }
+                }
             }
         }
 
@@ -667,7 +778,9 @@ ScrollView {
                     id: searchExternalBtn
                     objectName: "sourcesSearchExternalButton"
                     Layout.fillWidth: true
-                    enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
+                    enabled: sourcesPanel.hasCtrl
+                             && audioController.sourcesExternalPhase !== "pending"
+                             && audioController.sourcesExternalPhase !== "running"
                     text: qsTr("Search External Addons")
                     onClicked: if (sourcesPanel.hasCtrl) audioController.searchExternalSources()
                     background: Rectangle {
@@ -701,6 +814,14 @@ ScrollView {
             visible: sourcesPanel.candidatesList.length > 0
             Layout.fillWidth: true
             spacing: Theme.spaceXs
+
+            Label {
+                objectName: "sourcesCachedChip"
+                visible: sourcesPanel.sourcesCachedText.length > 0
+                text: sourcesPanel.sourcesCachedText
+                color: Theme.textSecondary
+                font.pixelSize: 10
+            }
 
             Label {
                 text: qsTr("Available Sources (%1)").arg(sourcesPanel.candidatesList.length)
@@ -747,6 +868,7 @@ ScrollView {
 
                     delegate: Rectangle {
                         id: candCard
+                        objectName: "sourcesCandidateCard"
                         required property int index
                         required property var modelData
                         readonly property string candId: modelData && modelData.candidate_id ? modelData.candidate_id : (modelData && modelData.stream_url ? modelData.stream_url : "")
@@ -996,7 +1118,7 @@ ScrollView {
 
         // Empty state + Manage Addons shortcut
         ColumnLayout {
-            visible: !sourcesPanel.hasTargetTrack || (sourcesPanel.candidatesList.length === 0 && !(sourcesPanel.hasCtrl && (audioController.sourcesLoading || audioController.externalFallbackNeeded)))
+            visible: !sourcesPanel.hasTargetTrack || (sourcesPanel.candidatesList.length === 0 && !(sourcesPanel.hasCtrl && (audioController.sourcesLoading || audioController.sourcesPartial || audioController.externalFallbackNeeded)))
             Layout.fillWidth: true
             Layout.topMargin: Theme.spaceSm
             spacing: Theme.spaceXs

@@ -4,6 +4,7 @@
     "album_mbid": "alb-ready",
     "cached": true,
     "client_token": "golden-token",
+    "complete": true,
     "daemon_connected": true,
     "debrid_enabled": true,
     "debrid_providers_available": 0,

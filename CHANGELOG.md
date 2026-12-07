@@ -10,6 +10,58 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Test determinism for the metadata rate limiter: the client now routes every wait through an injectable sleep seam, and `TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent` asserts the computed pacing against a fake clock instead of wall-clock timestamps recorded by the test server. The test is stable under `-race` and full-suite load, so `make verify` no longer needs the `GOFLAGS=-p=1` workaround.
 
+## [0.34.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 35 — Sources Responsiveness & Interaction
+([SPEC.md §8 UI M35](SPEC.md#ui-milestone-35-sources-responsiveness--interaction)).
+
+### Added
+
+- Progressive source discovery on both source surfaces: `stream.resolve.progress`
+  and `album.sources.progress` events stream local/group rows first and provider
+  rows as each provider answers, over the existing event bus and the existing
+  commands (no new RPC).
+- Phase headers with provider counters, per-provider error/timeout chips, a
+  "Stop searching" action and a cached-results badge on Track Sources; a
+  "Searching addons… / Inspecting releases…" indicator and provisional coverage
+  rows on Album Sources.
+
+### Changed
+
+- Source rows are interactive as soon as they render: the context menu, play,
+  copy, pin and ask-the-source-peer actions no longer wait for the slowest
+  provider, and `sourcesLoading` only drives phase indicators and the refresh
+  button.
+- Album Sources renders local/group sources and per-provider coverage rows while
+  the search continues; coverage is marked provisional until BEP 9 inspection,
+  and Download / Cache on Debrid unlock only when the final response creates the
+  source session.
+- Interactive source budgets: 12 s end-to-end for `stream.resolve` (6 s per
+  provider) and 25 s for the album dialog (8 s per provider/inspect); background
+  warmup keeps the existing 45 s budget.
+- Album source identity is now `source_key`; `source_id` remains the
+  session-scoped ordinal and is never used as a merge key (prepares UI M34).
+
+### Fixed
+
+- Opening Sources for a different track no longer shows the previous track's
+  candidates; closing the drawer/tab or the album dialog cancels the in-flight
+  search, and late results for a superseded request are ignored.
+- Album Sources cancellation now uses the same album key as the resolve when the
+  album has no MusicBrainz ID.
+- A provider failure or timeout no longer blanks the source list; it is shown as
+  a provider notice next to the rows that succeeded.
+
+### Verification
+
+- Hermetic Go tests for phase ordering, per-provider deltas/dedupe, cancellation,
+  handler deadlines, album provisional/inspect updates and the stable source key;
+  C++ controller merge/staleness tests; offscreen QML tests for rows and context
+  menus during loading, album progressive rows and zero QML warnings; `m24_1_ui`
+  hint inventory green; `make verify` passes.
+
 ## [0.33.0] - 2026-12-06
 
 ### Milestone
