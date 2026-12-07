@@ -9,6 +9,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 ### Fixed
 
 - Test determinism for the metadata rate limiter: the client now routes every wait through an injectable sleep seam, and `TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent` asserts the computed pacing against a fake clock instead of wall-clock timestamps recorded by the test server. The test is stable under `-race` and full-suite load, so `make verify` no longer needs the `GOFLAGS=-p=1` workaround.
+- UI M35 progressive source events (`stream.resolve.progress`, `album.sources.progress`) are excluded from the debug last-event summary, so candidate, magnet and tracker payloads never leak into the debug view or the diagnostic export.
 
 ## [0.34.0] - 2026-12-07
 

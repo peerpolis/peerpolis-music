@@ -798,6 +798,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	if len(candidates) > maxCandidates {
 		candidates = candidates[:maxCandidates]
 	}
+	rankElapsedMS := time.Since(startedAt).Milliseconds()
 
 	res.Candidates = candidates
 	if len(candidates) > 0 {
@@ -913,13 +914,13 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		"total_candidates", len(res.Candidates),
 		"provider_errors", len(res.ProviderErrors),
 	)
-	rankElapsedMS := time.Since(startedAt).Milliseconds()
+	totalElapsedMS := time.Since(startedAt).Milliseconds()
 	res.TimingsMS = map[string]int64{
 		"local":     localElapsedMS,
 		"providers": providersElapsedMS,
 		"debrid":    debridElapsedMS,
 		"rank":      rankElapsedMS,
-		"total":     rankElapsedMS,
+		"total":     totalElapsedMS,
 	}
 	res.Complete = true
 	if ctx.Err() != nil {

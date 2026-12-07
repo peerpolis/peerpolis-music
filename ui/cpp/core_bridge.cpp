@@ -403,7 +403,11 @@ void CoreBridge::handleCoreEvent(const QString& eventType, const QString& payloa
         eventType != QStringLiteral("transfers.updated") &&
         eventType != QStringLiteral("offline.progress") &&
         eventType != QStringLiteral("debrid.source.fill") &&
-        eventType != QStringLiteral("debrid.source.updated")) {
+        eventType != QStringLiteral("debrid.source.updated") &&
+        // UI M35: high-volume progressive events carry candidate/magnet data;
+        // never copy them into the debug last-event summary.
+        eventType != QStringLiteral("stream.resolve.progress") &&
+        eventType != QStringLiteral("album.sources.progress")) {
         setLastEventSummary(QStringLiteral("%1 • %2").arg(eventType, payloadJson));
     }
     if (eventType == QStringLiteral("transfers.updated")) {
