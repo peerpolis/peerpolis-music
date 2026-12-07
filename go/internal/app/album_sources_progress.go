@@ -23,6 +23,11 @@ type albumSourcesProgressEvent struct {
 	InspectTotal    int                         `json:"inspect_total"`
 	Partial         bool                        `json:"partial"`
 	ElapsedMS       int64                       `json:"elapsed_ms"`
+	// UI M33: Debrid phase counters. These are independent of the search provider
+	// counters above and must not drive the search progress bar.
+	DebridProvidersDone  int  `json:"debrid_providers_done,omitempty"`
+	DebridProvidersTotal int  `json:"debrid_providers_total,omitempty"`
+	DebridDone           bool `json:"debrid_done,omitempty"`
 }
 
 type albumSourcesProgressEmitter struct {
@@ -75,6 +80,32 @@ func (e *albumSourcesProgressEmitter) handle(p resolvers.AlbumSourcesProgress) {
 			continue
 		}
 		ev.Sources = append(ev.Sources, e.mapSource(src))
+	}
+	_ = e.emit("album.sources.progress", ev)
+}
+
+// emitDebrid sends a post-final availability update. Rows are full AlbumSourceDTOs keyed by
+// source_key, so the consumer can upsert them without reordering the list.
+func (e *albumSourcesProgressEmitter) emitDebrid(rows []AlbumSourceDTO, providersDone, providersTotal int, finished bool) {
+	if e == nil || e.emit == nil {
+		return
+	}
+	if len(rows) == 0 && !finished {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seq++
+	ev := albumSourcesProgressEvent{
+		ClientToken:          e.token,
+		Seq:                  e.seq,
+		Phase:                "debrid",
+		Sources:              rows,
+		Partial:              true,
+		ElapsedMS:            time.Since(e.started).Milliseconds(),
+		DebridProvidersDone:  providersDone,
+		DebridProvidersTotal: providersTotal,
+		DebridDone:           finished,
 	}
 	_ = e.emit("album.sources.progress", ev)
 }

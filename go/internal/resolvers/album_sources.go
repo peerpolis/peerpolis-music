@@ -453,18 +453,11 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	inspectElapsedMS := time.Since(startedAt).Milliseconds()
 
-	// Debrid instant-cache status for one representative per group.
+	// Debrid availability is deliberately NOT resolved here (UI M33): the provider calls run
+	// after the rows render, driven by the app layer, so the response is never delayed by a
+	// per-release availability check. The registry count stays for the empty-state copy.
 	if a.resolver.debrid != nil {
 		out.DebridProviderCount = len(a.resolver.debrid.RegistryProviders())
-		for _, g := range groups {
-			enriched := a.resolver.debrid.Enrich(ctx, []StreamCandidate{g.primary})
-			if len(enriched) > 0 {
-				g.primary.DebridStatus = enriched[0].DebridStatus
-				g.primary.DebridProviderID = enriched[0].DebridProviderID
-				g.primary.DebridProviderName = enriched[0].DebridProviderName
-				g.primary.DebridCloudStatus = enriched[0].DebridCloudStatus
-			}
-		}
 	}
 
 	sources := make([]AlbumSource, 0, len(groups))
@@ -650,7 +643,13 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		}
 	}
 	seeders := g.bestSeeders()
-	debr := bestDebrid(g.cands)
+	// The representative candidate is the one a per-candidate enrichment would annotate, so it
+	// participates in the best-state selection alongside the raw candidates.
+	debrCands := g.cands
+	if g.primary.DebridStatus != "" {
+		debrCands = append(append([]StreamCandidate(nil), g.cands...), g.primary)
+	}
+	debr := bestDebrid(debrCands)
 	inspectState := "skipped"
 	if g.plane == "external" {
 		switch {

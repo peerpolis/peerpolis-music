@@ -6,6 +6,58 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 33 — Debrid-Aware Album Sources
+([SPEC.md §8 UI M33](SPEC.md#ui-milestone-33-debrid-aware-album-sources)).
+
+### Added
+
+- Per-source Debrid availability in Album Sources, resolved after the rows render: one
+  bounded check job per album/token updates each torrent row through the existing
+  `album.sources.progress` stream with `phase:"debrid"` (`checking` → `cached` /
+  `not cached`; `unknown` on timeout/error; `rate limited`; `unavailable` with a reason for
+  no provider, unsupported provider, disabled Debrid or a v2-only hash).
+- "Download via Debrid" for a cached row (Debrid delivery through the existing source
+  session) and "Cache on Debrid & Download" for a `not_cached` row, with an explicit
+  confirmation showing provider, coverage, release size, cache slots and the real
+  automatic-download policy.
+
+### Changed
+
+- The album resolver no longer runs the synchronous per-release Debrid enrichment; the
+  response is not delayed by availability checks and rows are never left without a state.
+- Debrid availability answers carry provenance and a checked-at timestamp; cache hits show
+  how old the answer is, and an explicit refresh re-checks live.
+- A fresh cached M32 mapping is used as the Debrid answer (mapping provenance) and is
+  demoted to `stale` only by a definitive negative.
+- The dialog keeps the cache confirmation open, shows the resulting `caching` state and no
+  longer promises an automatic download that the global setting disables.
+
+### Fixed
+
+- `DebridService.Enrich` no longer records a timeout or provider error as `not_cached`; a
+  negative is published only when every configured provider answered.
+- The Debrid result computed by the album resolver and the DTO it rendered can no longer
+  disagree; the group's enriched state is written through to its candidates.
+- "Debrid: not checked" and the loading-phase "Debrid: disabled in Settings" are gone;
+  every row states what is known and why.
+
+### Security/Privacy
+
+- The check uses the existing client-side provider calls; only the configured provider
+  receives a v1 info hash, and only for rows the user is looking at. Nothing new is
+  persisted. Events and the audit log contain counts, states and opaque provider ids only.
+
+### Verification
+
+- Failing-first Go test for `checking` before and `cached` after the `debrid` event; timeout
+  → `unknown`; mapping short-circuit and demotion; provider priority; cancellation; download
+  confirmation; QML offscreen matrix for every state and the confirmation panel; hint
+  inventory; `make verify` passes.
+
 ## [0.36.0] - 2026-12-07
 
 ### Milestone

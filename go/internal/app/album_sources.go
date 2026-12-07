@@ -51,40 +51,55 @@ type AlbumSourceCoverage struct {
 }
 
 type AlbumSourceDTO struct {
-	SourceID             string                     `json:"source_id"`
-	SourceKey            string                     `json:"source_key,omitempty"`
-	InspectState         string                     `json:"inspect_state,omitempty"`
-	Rank                 int                        `json:"rank"`
-	ReleaseTitle         string                     `json:"release_title"`
-	Tier                 int                        `json:"tier"`
-	AvailabilityTier     string                     `json:"availability_tier,omitempty"`
-	Visibility           string                     `json:"visibility,omitempty"`
-	GroupID              string                     `json:"group_id,omitempty"`
-	GroupName            string                     `json:"group_name,omitempty"`
-	ProviderID           string                     `json:"provider_id,omitempty"`
-	ProviderKind         string                     `json:"provider_kind,omitempty"`
-	ProviderName         string                     `json:"provider_name,omitempty"`
-	InfoHash             string                     `json:"info_hash,omitempty"`
-	InfoHashV2           string                     `json:"info_hash_v2,omitempty"`
-	Delivery             string                     `json:"delivery,omitempty"`
-	Codec                string                     `json:"codec,omitempty"`
-	Quality              string                     `json:"quality,omitempty"`
-	SizeBytes            uint64                     `json:"size_bytes,omitempty"`
-	Seeders              int                        `json:"seeders"`
-	Coverage             AlbumSourceCoverage        `json:"coverage"`
-	UnmatchedCount       int                        `json:"unmatched_count"`
-	UnmatchedTracks      []resolvers.UnmatchedTrack `json:"unmatched_tracks,omitempty"`
-	DebridStatus         string                     `json:"debrid_status,omitempty"`
-	DebridProviderID     string                     `json:"debrid_provider_id,omitempty"`
-	DebridProviderName   string                     `json:"debrid_provider_name,omitempty"`
-	DebridCloudStatus    string                     `json:"debrid_cloud_status,omitempty"`
-	DebridCloudJobID     string                     `json:"debrid_cloud_job_id,omitempty"`
-	DebridMappingID      string                     `json:"debrid_mapping_id,omitempty"`
-	DebridMappingState   string                     `json:"debrid_mapping_state,omitempty"`
-	Downloadable         bool                       `json:"downloadable"`
-	RequiresDebridCache  bool                       `json:"requires_debrid_cache"`
-	DownloadDisabledText string                     `json:"download_disabled_reason,omitempty"`
-	TrackCandidateIDs    map[string]string          `json:"track_candidate_ids,omitempty"`
+	SourceID               string                     `json:"source_id"`
+	SourceKey              string                     `json:"source_key,omitempty"`
+	InspectState           string                     `json:"inspect_state,omitempty"`
+	Rank                   int                        `json:"rank"`
+	ReleaseTitle           string                     `json:"release_title"`
+	Tier                   int                        `json:"tier"`
+	AvailabilityTier       string                     `json:"availability_tier,omitempty"`
+	Visibility             string                     `json:"visibility,omitempty"`
+	GroupID                string                     `json:"group_id,omitempty"`
+	GroupName              string                     `json:"group_name,omitempty"`
+	ProviderID             string                     `json:"provider_id,omitempty"`
+	ProviderKind           string                     `json:"provider_kind,omitempty"`
+	ProviderName           string                     `json:"provider_name,omitempty"`
+	InfoHash               string                     `json:"info_hash,omitempty"`
+	InfoHashV2             string                     `json:"info_hash_v2,omitempty"`
+	Delivery               string                     `json:"delivery,omitempty"`
+	Codec                  string                     `json:"codec,omitempty"`
+	Quality                string                     `json:"quality,omitempty"`
+	SizeBytes              uint64                     `json:"size_bytes,omitempty"`
+	Seeders                int                        `json:"seeders"`
+	Coverage               AlbumSourceCoverage        `json:"coverage"`
+	UnmatchedCount         int                        `json:"unmatched_count"`
+	UnmatchedTracks        []resolvers.UnmatchedTrack `json:"unmatched_tracks,omitempty"`
+	DebridStatus           string                     `json:"debrid_status,omitempty"`
+	DebridProviderID       string                     `json:"debrid_provider_id,omitempty"`
+	DebridProviderName     string                     `json:"debrid_provider_name,omitempty"`
+	DebridCloudStatus      string                     `json:"debrid_cloud_status,omitempty"`
+	DebridCloudJobID       string                     `json:"debrid_cloud_job_id,omitempty"`
+	DebridMappingID        string                     `json:"debrid_mapping_id,omitempty"`
+	DebridMappingState     string                     `json:"debrid_mapping_state,omitempty"`
+	DebridStateSource      string                     `json:"debrid_state_source,omitempty"`
+	DebridCheckReason      string                     `json:"debrid_check_reason,omitempty"`
+	DebridCheckedAtUnixMS  int64                      `json:"debrid_checked_at_unix_ms,omitempty"`
+	DebridCloudProgressPct int                        `json:"debrid_cloud_progress_pct,omitempty"`
+	Downloadable           bool                       `json:"downloadable"`
+	RequiresDebridCache    bool                       `json:"requires_debrid_cache"`
+	DownloadDisabledText   string                     `json:"download_disabled_reason,omitempty"`
+	TrackCandidateIDs      map[string]string          `json:"track_candidate_ids,omitempty"`
+}
+
+// AlbumSourcesDebridCheck describes the post-render availability job that was scheduled for
+// this response. It is additive and absent when no check can run (no client token, no
+// checkable provider, or every row already answered by a mapping/cloud job).
+type AlbumSourcesDebridCheck struct {
+	Scheduled bool `json:"scheduled"`
+	Rows      int  `json:"rows"`
+	Hashes    int  `json:"hashes"`
+	Providers int  `json:"providers"`
+	BudgetMS  int  `json:"budget_ms"`
 }
 
 type AlbumSourcesResolveResponse struct {
@@ -110,6 +125,7 @@ type AlbumSourcesResolveResponse struct {
 	ExternalProvidersAvailable int                       `json:"external_providers_available"`
 	DebridEnabled              bool                      `json:"debrid_enabled"`
 	DebridProvidersAvailable   int                       `json:"debrid_providers_available"`
+	DebridCheck                *AlbumSourcesDebridCheck  `json:"debrid_check,omitempty"`
 	EmptyReason                string                    `json:"empty_reason,omitempty"`
 	EmptyExplanation           string                    `json:"empty_explanation,omitempty"`
 	Complete                   bool                      `json:"complete"`
@@ -180,10 +196,11 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		}
 	}()
 
+	cap := r.albumDebridCapability(strings.TrimSpace(req.ClientToken) != "")
 	var progressEmitter *albumSourcesProgressEmitter
 	if strings.TrimSpace(req.ClientToken) != "" {
 		progressEmitter = newAlbumSourcesProgressEmitter(req.ClientToken, r.Emit, func(src resolvers.AlbumSource) AlbumSourceDTO {
-			dtos := mapAlbumSources(r, []resolvers.AlbumSource{src}, false, nil)
+			dtos := mapAlbumSources(r, []resolvers.AlbumSource{src}, false, nil, cap)
 			if len(dtos) > 0 {
 				return dtos[0]
 			}
@@ -219,7 +236,7 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 			InspectCallsUsed: res.InspectCalls, InspectCallsLimit: 8,
 		},
 		Warnings: res.Warnings, ProviderErrors: res.ProviderErrors,
-		Sources:                    mapAlbumSources(r, res.Sources, req.IncludeCandidateIDs, mappingRefs),
+		Sources:                    mapAlbumSources(r, res.Sources, req.IncludeCandidateIDs, mappingRefs, cap),
 		DaemonConnected:            r.isDaemonConnected(),
 		ExternalMode:               r.externalFallbackMode(),
 		ExternalRequested:          req.IncludeExternal != nil,
@@ -229,6 +246,11 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		DebridProvidersAvailable:   res.DebridProviderCount,
 		Complete:                   res.Complete,
 		TimingsMS:                  res.TimingsMS,
+	}
+	applyAlbumDebridFinalStates(out.Sources, cap, req.ForceRefresh)
+	plan := r.planAlbumDebridCheck(albumKey, req.ClientToken, req.ForceRefresh, out.Sources, mappingRefs, cap, progressEmitter)
+	if plan != nil {
+		out.DebridCheck = plan.summary()
 	}
 	out.State = albumSourcesState(out.Sources)
 	if len(out.Sources) == 0 {
@@ -264,7 +286,17 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		EmptyReason:        out.EmptyReason,
 		StartedAt:          startedAt,
 	})
-	return EncodeOK(out)
+	resp := EncodeOK(out)
+	if plan != nil {
+		base := r.ctx
+		if base == nil {
+			base = context.Background()
+		}
+		checkCtx, checkCancel := context.WithTimeout(base, albumDebridJobBudget)
+		r.registerDebridInflight(plan.key, checkCancel)
+		go r.runAlbumDebridCheck(checkCtx, plan, checkCancel)
+	}
+	return resp
 }
 
 // albumSourcesResultCacheKey builds the shared album-source result cache key. The
@@ -344,7 +376,7 @@ func albumSourcesState(sources []AlbumSourceDTO) string {
 	return "partial"
 }
 
-func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool, mappingRefs map[string]debridMappingRef) []AlbumSourceDTO {
+func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool, mappingRefs map[string]debridMappingRef, cap albumDebridCapability) []AlbumSourceDTO {
 	out := make([]AlbumSourceDTO, 0, len(sources))
 	cloud := r.cloudJobsByHash()
 	for i, src := range sources {
@@ -369,16 +401,25 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 		if ref, ok := mappingRefs[strings.ToLower(strings.TrimSpace(src.InfoHash))]; ok {
 			dto.DebridMappingID = ref.MapID
 			dto.DebridMappingState = ref.State
+			if dto.DebridProviderID == "" && ref.ProviderID != "" {
+				dto.DebridProviderID = ref.ProviderID
+				dto.DebridProviderName = cap.providerName(ref.ProviderID)
+			}
+			if ref.CheckedAt > 0 {
+				dto.DebridCheckedAtUnixMS = ref.CheckedAt * 1000
+			}
 		}
 		if job, ok := cloud[strings.ToLower(src.InfoHash)]; ok {
 			dto.DebridCloudStatus = job.Status
 			dto.DebridCloudJobID = job.JobID
+			dto.DebridCloudProgressPct = job.ProgressPercent
 			if job.Status == library.DebridCloudReady {
 				dto.Downloadable = true
 				dto.RequiresDebridCache = false
 				dto.DownloadDisabledText = ""
 			}
 		}
+		applyAlbumDebridCapabilityState(&dto, cap)
 		if includeIDs {
 			ids := make(map[string]string, len(src.TrackCandidates))
 			for k, c := range src.TrackCandidates {
@@ -440,9 +481,10 @@ func (r *Router) handleAlbumSourcesCancel(reqJSON []byte) []byte {
 	r.albumSourcesInflightMu.Lock()
 	ent := r.albumSourcesInflight[key]
 	r.albumSourcesInflightMu.Unlock()
+	debridCanceled := r.cancelDebridInflight(key)
 	if ent != nil {
 		ent.cancel()
-		return EncodeOK(map[string]any{"canceled": true, "album_key": albumKey})
+		return EncodeOK(map[string]any{"canceled": true, "album_key": albumKey, "debrid_canceled": debridCanceled})
 	}
-	return EncodeOK(map[string]any{"canceled": false})
+	return EncodeOK(map[string]any{"canceled": debridCanceled, "album_key": albumKey, "debrid_canceled": debridCanceled})
 }

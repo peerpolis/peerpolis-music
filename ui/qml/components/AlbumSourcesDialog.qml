@@ -74,6 +74,23 @@ OverlayPanel {
     property bool providersReported: false
     property bool daemonReportedOnline: true
 
+    // UI Milestone 33: post-render Debrid availability. Rows arrive on the existing
+    // album.sources.progress stream with phase="debrid"; they are buffered until the final
+    // response has been applied so a fast event can never be overwritten by the final list.
+    property var debridUpdates: ({})
+    property bool debridFinalApplied: false
+    property int debridProvidersDone: 0
+    property int debridProvidersTotal: 0
+    property var debridConfirmSource: null
+    property string debridConfirmProviderID: ""
+    property string debridConfirmProviderName: ""
+    property var debridSlots: ({})
+    property bool debridAutoDownload: false
+    property bool debridSettingsReady: false
+    property string debridConfirmError: ""
+    property string reqDebridSettingsId: ""
+    property string reqDebridSlotsId: ""
+
     // Presentation only.
     property bool whyExpanded: false
     property bool focusPending: false
@@ -412,6 +429,19 @@ OverlayPanel {
         root.externalProvidersAvailable = 0
         root.debridEnabled = false
         root.debridProvidersAvailable = 0
+        root.debridUpdates = ({})
+        root.debridFinalApplied = false
+        root.debridProvidersDone = 0
+        root.debridProvidersTotal = 0
+        root.debridConfirmSource = null
+        root.debridConfirmProviderID = ""
+        root.debridConfirmProviderName = ""
+        root.debridSlots = ({})
+        root.debridAutoDownload = false
+        root.debridSettingsReady = false
+        root.debridConfirmError = ""
+        root.reqDebridSettingsId = ""
+        root.reqDebridSlotsId = ""
         root.providersReported = false
         root.daemonReportedOnline = true
         root.whyExpanded = false
@@ -582,6 +612,15 @@ OverlayPanel {
         root.emptyExplanation = ""
         root.externalMode = ""
         root.externalProvidersAvailable = 0
+        root.debridUpdates = ({})
+        root.debridFinalApplied = false
+        root.debridProvidersDone = 0
+        root.debridProvidersTotal = 0
+        root.debridConfirmSource = null
+        root.debridConfirmError = ""
+        root.debridSettingsReady = false
+        root.reqDebridSettingsId = ""
+        root.reqDebridSlotsId = ""
         root.providersReported = false
         root.daemonReportedOnline = true
         root.resolveElapsedMs = 0
@@ -651,6 +690,10 @@ OverlayPanel {
         if (String(payload.client_token || "") !== root.clientToken) return
         if (root.reqResolveGeneration !== root.openGeneration) return
         var phase = String(payload.phase || "")
+        if (phase === "debrid") {
+            root.applyDebridEvent(payload)
+            return
+        }
         if (phase.length > 0) root.searchPhase = phase
         root.searchProvidersTotal = Number(payload.providers_total || 0)
         root.searchProvidersDone = Math.max(root.searchProvidersDone, Number(payload.providers_done || 0))
@@ -695,6 +738,73 @@ OverlayPanel {
         root.logStage("progress", { phase: phase, source_count: next.length })
     }
 
+    // UI M33: buffer debrid rows until the final response is applied, then merge by
+    // source_key. A late event after the final merges immediately.
+    function applyDebridEvent(payload) {
+        root.debridProvidersTotal = Math.max(root.debridProvidersTotal, Number(payload.debrid_providers_total || 0))
+        root.debridProvidersDone = Math.max(root.debridProvidersDone, Number(payload.debrid_providers_done || 0))
+        var rows = payload.sources && payload.sources.length !== undefined ? payload.sources : []
+        if (rows.length > 0) {
+            var updates = {}
+            for (var k in root.debridUpdates) updates[k] = root.debridUpdates[k]
+            for (var i = 0; i < rows.length; ++i) {
+                var row = rows[i]
+                if (!row) continue
+                var key = String(row.source_key || "")
+                if (key.length === 0) continue
+                updates[key] = row
+            }
+            root.debridUpdates = updates
+        }
+        if (root.debridFinalApplied) root.mergeDebridUpdates()
+        root.logStage("debrid", {
+            rows: rows.length,
+            done: payload.debrid_done === true ? "true" : "false",
+            providers: root.debridProvidersDone + "/" + root.debridProvidersTotal
+        })
+    }
+
+    function mergeDebridUpdates() {
+        var updates = root.debridUpdates || ({})
+        var keys = Object.keys(updates)
+        if (keys.length === 0) return
+        var next = root.sources.slice(0)
+        var changed = false
+        for (var i = 0; i < next.length; ++i) {
+            var key = String(next[i].source_key || "")
+            if (key.length === 0 || !updates[key]) continue
+            next[i] = updates[key]
+            changed = true
+        }
+        root.debridUpdates = ({})
+        if (changed) root.sources = next
+    }
+
+    function hasCheckingRows() {
+        for (var i = 0; i < root.sources.length; ++i) {
+            if (String(root.sources[i].debrid_status || "") === "checking") return true
+        }
+        return false
+    }
+
+    function debridWatchdogFired() {
+        var next = root.sources.slice(0)
+        var changed = false
+        for (var i = 0; i < next.length; ++i) {
+            if (String(next[i].debrid_status || "") !== "checking") continue
+            var row = {}
+            for (var k in next[i]) row[k] = next[i][k]
+            row.debrid_status = "unknown"
+            row.debrid_check_reason = "no_answer"
+            next[i] = row
+            changed = true
+        }
+        if (changed) {
+            root.sources = next
+            root.logStage("debrid_timeout", {})
+        }
+    }
+
     function applyResolveResult(data) {
         var payload = data && typeof data === "object" ? data : ({})
         root.updatingFromResponse = true
@@ -710,6 +820,9 @@ OverlayPanel {
         root.debridEnabled = payload.debrid_enabled === true
         if (payload.debrid_providers_available !== undefined) {
             root.debridProvidersAvailable = Number(payload.debrid_providers_available)
+        }
+        if (payload.debrid_check && payload.debrid_check.scheduled === true) {
+            root.debridProvidersTotal = Number(payload.debrid_check.providers || 0)
         }
         if (payload.external_providers_available !== undefined) {
             root.externalProvidersAvailable = Number(payload.external_providers_available)
@@ -727,6 +840,7 @@ OverlayPanel {
         var state = payload.state ? String(payload.state) : ""
         var list = payload.sources && payload.sources.length !== undefined ? payload.sources : []
         var complete = payload.complete !== false
+        root.debridFinalApplied = true
 
         if (!complete) {
             // A timed-out resolve may omit rows that already streamed; keep the
@@ -755,6 +869,7 @@ OverlayPanel {
         })
 
         if (state === "canceled") {
+            root.debridUpdates = ({})
             root.dialogState = root.opened ? "canceled" : "idle"
             root.errorText = root.opened ? qsTr("The request was canceled.") : ""
             root.logStage("final", { dialog_state: root.dialogState })
@@ -766,6 +881,7 @@ OverlayPanel {
         // empty reply that still carries sources (or a ready reply without any)
         // is a violation rendered as an explicit error, never a blank panel.
         if (complete && state === "empty" && list.length > 0) {
+            root.debridUpdates = ({})
             root.sources = []
             root.sessionId = ""
             root.selectedSourceId = ""
@@ -777,6 +893,7 @@ OverlayPanel {
             return
         }
         if (state === "error" && list.length === 0) {
+            root.debridUpdates = ({})
             root.sources = []
             root.sessionId = ""
             root.selectedSourceId = ""
@@ -787,6 +904,7 @@ OverlayPanel {
             return
         }
         if (list.length === 0) {
+            root.debridUpdates = ({})
             root.sources = []
             root.sessionId = ""
             root.selectedSourceId = ""
@@ -799,6 +917,7 @@ OverlayPanel {
         }
 
         root.sources = list
+        root.mergeDebridUpdates()
         if (root.referenceMode === "downloading") root.dialogState = "reference_downloading"
         else if (root.referenceMode === "pinned") root.dialogState = "reference_pinned"
         else root.dialogState = "ready"
@@ -939,57 +1058,119 @@ OverlayPanel {
         return ""
     }
 
-    // Debrid info is shown explicitly for every external release (plan D6):
-    // "cached", "not cached", "cloud ready/downloading", or an actionable
-    // "disabled / no provider configured" state instead of silently hiding.
+    // UI M33: the Debrid line is a pure function of the row state. The legacy static
+    // label no longer exists; an unknown or legacy state renders as unknown.
     function isDebridCandidate(source) {
         if (!source) return false
-        if (Number(source.tier || 0) >= 4) return true
-        return String(source.debrid_status || "").length > 0
-            || String(source.debrid_provider_name || "").length > 0
-            || String(source.debrid_cloud_status || "").length > 0
-            || source.requires_debrid_cache === true
+        if (Number(source.tier || 0) < 4) return false
+        if (String(source.delivery || "") === "archive") return false
+        if (String(source.archive_identifier || "").length > 0) return false
+        return true
+    }
+
+    function debridAgeText(ts) {
+        var value = Number(ts || 0)
+        if (value <= 0) return ""
+        var secs = Math.max(0, Math.floor((Date.now() - value) / 1000))
+        if (secs < 60) return qsTr("just now")
+        var mins = Math.floor(secs / 60)
+        if (mins < 60) return qsTr("%1m ago").arg(mins)
+        var hours = Math.floor(mins / 60)
+        return qsTr("%1h ago").arg(hours)
+    }
+
+    function debridState(source) {
+        var none = { kind: "none", text: "", detail: "", cached: false }
+        if (!root.isDebridCandidate(source)) return none
+        var cloud = String(source.debrid_cloud_status || "")
+        var provider = String(source.debrid_provider_name || "")
+        var status = String(source.debrid_status || "")
+        var pct = Number(source.debrid_cloud_progress_pct || 0)
+        if (cloud === "ready") {
+            return {
+                kind: "cached_cloud",
+                text: qsTr("Debrid: cached in cloud"),
+                detail: qsTr("The cloud job finished; this release can be downloaded through Debrid."),
+                cached: true
+            }
+        }
+        if (cloud === "downloading" || cloud === "queued") {
+            return {
+                kind: "caching",
+                text: pct > 0 ? qsTr("Debrid: caching %1%").arg(pct) : qsTr("Debrid: caching"),
+                detail: qsTr("The provider is caching this release. Download unlocks when it finishes."),
+                cached: false
+            }
+        }
+        var age = root.debridAgeText(source.debrid_checked_at_unix_ms)
+        var providerLabel = provider.length > 0 ? provider : qsTr("your provider")
+        switch (status) {
+        case "cached":
+            var cachedDetail = String(source.debrid_state_source || "") === "mapping"
+                ? qsTr("Cached on %1 by an earlier download. Last confirmed %2.").arg(providerLabel).arg(age.length > 0 ? age : qsTr("recently"))
+                : qsTr("Cached on %1. Checked %2.").arg(providerLabel).arg(age.length > 0 ? age : qsTr("just now"))
+            return {
+                kind: "cached",
+                text: provider.length > 0 ? qsTr("Debrid: cached · %1").arg(provider) : qsTr("Debrid: cached"),
+                detail: cachedDetail,
+                cached: true
+            }
+        case "not_cached":
+            return {
+                kind: "not_cached",
+                text: qsTr("Debrid: not cached"),
+                detail: qsTr("Checked %1: none of your Debrid providers has this release cached. Cache it to download through Debrid.")
+                    .arg(age.length > 0 ? age : qsTr("just now")),
+                cached: false
+            }
+        case "checking":
+            return {
+                kind: "checking",
+                text: qsTr("Debrid: checking"),
+                detail: qsTr("Checking whether your Debrid provider has this release cached."),
+                cached: false
+            }
+        case "rate_limited":
+            return {
+                kind: "rate_limited",
+                text: qsTr("Debrid: rate limited"),
+                detail: qsTr("The provider asked us to slow down. Try again in a moment."),
+                cached: false
+            }
+        case "unavailable":
+            var reason = String(source.debrid_check_reason || "")
+            var unavailableDetail = qsTr("This release cannot be checked with Debrid.")
+            if (reason === "no_provider") unavailableDetail = qsTr("Add a Debrid provider in Settings to check this release.")
+            else if (reason === "provider_unsupported") unavailableDetail = qsTr("Your Debrid provider does not support instant availability checks.")
+            else if (reason === "disabled") unavailableDetail = qsTr("Debrid is disabled in Settings.")
+            else if (reason === "v2_only") unavailableDetail = qsTr("This release only has a v2 info hash; Debrid cannot check it.")
+            else if (reason === "no_v1_hash") unavailableDetail = qsTr("This release has no Debrid-checkable info hash.")
+            return {
+                kind: "unavailable",
+                text: qsTr("Debrid: unavailable"),
+                detail: unavailableDetail,
+                cached: false
+            }
+        default:
+            return {
+                kind: "unknown",
+                text: qsTr("Debrid: unknown"),
+                detail: qsTr("A provider did not answer in time. You can still download from the swarm, or refresh to check again."),
+                cached: false
+            }
+        }
     }
 
     function debridSummary(source) {
-        if (!root.isDebridCandidate(source)) return ""
-        var status = String(source.debrid_status || "")
-        var cloud = String(source.debrid_cloud_status || "")
-        var provider = String(source.debrid_provider_name || "")
-        var parts = []
-        if (cloud === "ready") {
-            parts.push(qsTr("cached in cloud"))
-        } else if (cloud === "downloading" || cloud === "queued") {
-            parts.push(qsTr("cloud %1").arg(cloud))
-        } else if (status === "cached") {
-            parts.push(qsTr("cached"))
-        } else if (status === "not_cached" || status === "unchecked") {
-            parts.push(qsTr("not cached"))
-        } else if (!root.debridEnabled) {
-            parts.push(qsTr("disabled in Settings"))
-        } else if (root.debridProvidersAvailable <= 0) {
-            parts.push(qsTr("no provider configured"))
-        } else {
-            parts.push(qsTr("not checked"))
-        }
-        if (provider.length > 0) parts.push(provider)
-        return qsTr("Debrid: %1").arg(parts.join(qsTr(" · ")))
+        return root.debridState(source).text
     }
 
     function debridIsCached(source) {
-        if (!source) return false
-        return String(source.debrid_status || "") === "cached"
-            || String(source.debrid_cloud_status || "") === "ready"
+        return root.debridState(source).cached
     }
 
     function debridDetailText(source) {
-        if (!source) return ""
-        var bits = []
-        if (String(source.debrid_cloud_job_id || "").length > 0) bits.push(qsTr("cloud job %1").arg(source.debrid_cloud_job_id))
-        if (source.requires_debrid_cache === true) bits.push(qsTr("requires Debrid cache"))
-        if (String(source.download_disabled_reason || "").length > 0) bits.push(String(source.download_disabled_reason))
-        if (bits.length === 0) return qsTr("Debrid instant-cache status reported for this release.")
-        return bits.join(qsTr(" · "))
+        return root.debridState(source).detail
     }
 
     function canToggleExternal() {
@@ -1037,6 +1218,8 @@ OverlayPanel {
         if (root.referenceActive) return false
         if (root.dialogState !== "ready") return false
         if (root.sourcesExpired) return false
+        var cloud = String(source.debrid_cloud_status || "")
+        if (cloud === "queued" || cloud === "downloading") return false
         if (source.downloadable === false) return false
         return root.selectedSourceId.length > 0
     }
@@ -1063,12 +1246,15 @@ OverlayPanel {
         return String(source.release_title || "") + " · " + root.sourceRangeLabel(source)
     }
 
-    function cacheOnDebrid(source) {
+    // UI M33: explicit cache-then-download. The confirmation shows the provider, coverage,
+    // release size, client cache slots and the real global auto-download policy before any
+    // provider call is made.
+    function openDebridConfirm(source) {
         if (root.referenceActive) {
             root.statusText = qsTr("This view is read-only while the album is pinned or downloading.")
             return
         }
-        if (!source || !source.info_hash || String(source.info_hash).length !== 40) {
+        if (!source || String(source.info_hash || "").length !== 40) {
             root.statusText = qsTr("This source has no usable v1 info hash.")
             return
         }
@@ -1077,8 +1263,77 @@ OverlayPanel {
             root.statusText = qsTr("The music core is not connected. Reconnect and try again.")
             return
         }
-        root.cacheBusy = true
-        root.pendingCacheSourceId = String(source.source_id || "")
+        root.debridConfirmSource = source
+        root.debridConfirmProviderID = String(source.debrid_provider_id || "")
+        root.debridConfirmProviderName = String(source.debrid_provider_name || "")
+        root.debridSlots = ({})
+        root.debridAutoDownload = false
+        root.debridSettingsReady = false
+        root.debridConfirmError = ""
+        root.reqDebridSettingsId = coreBridge.callAsyncParams("debrid.cloud.settings", {})
+        root.reqDebridSlotsId = coreBridge.callAsyncParams("debrid.cloud.list", { limit: 1 })
+        root.logStage("debrid_confirm_open", { source_id: String(source.source_id || "") })
+        Qt.callLater(function() {
+            if (debridConfirmStartBtn) debridConfirmStartBtn.forceActiveFocus()
+        })
+    }
+
+    function closeDebridConfirm() {
+        if (root.cacheBusy) return
+        root.debridConfirmSource = null
+        root.debridConfirmError = ""
+        root.debridSettingsReady = false
+        root.reqDebridSettingsId = ""
+        root.reqDebridSlotsId = ""
+    }
+
+    function debridConfirmProviderLabel() {
+        return root.debridConfirmProviderName.length > 0
+            ? root.debridConfirmProviderName : qsTr("Your Debrid provider")
+    }
+
+    function debridConfirmProviderText() {
+        var source = root.debridConfirmSource
+        if (!source) return ""
+        var title = String(source.release_title || qsTr("this release"))
+        return qsTr("%1 will cache “%2”.").arg(root.debridConfirmProviderLabel()).arg(title)
+    }
+
+    function debridConfirmTracksText() {
+        var source = root.debridConfirmSource
+        if (!source) return ""
+        var matched = source.coverage ? Number(source.coverage.matched_tracks || 0) : 0
+        var total = source.coverage ? Number(source.coverage.total_tracks || 0) : 0
+        var text = qsTr("%1 of %2 tracks matched").arg(matched).arg(total)
+        if (Number(source.size_bytes || 0) > 0) text += qsTr(" · about %1").arg(root.formatBytesLabel(Number(source.size_bytes)))
+        return text
+    }
+
+    function debridConfirmSlotsText() {
+        var slots = root.debridSlots || ({})
+        if (slots.global_max === undefined) return ""
+        return qsTr("Cache slots: %1 of %2 in use.").arg(Number(slots.global_used || 0)).arg(Number(slots.global_max || 0))
+    }
+
+    function debridConfirmAutoText() {
+        if (!root.debridSettingsReady) return qsTr("Reading your Debrid settings…")
+        if (root.debridAutoDownload) return qsTr("The album downloads to this device as soon as caching finishes.")
+        return qsTr("Caching does not download the album. Once it is ready, reopen this dialog and choose Download via Debrid.")
+    }
+
+    function startDebridCache() {
+        var source = root.debridConfirmSource
+        if (!source || root.cacheBusy) return
+        if (!root.hasBridge || !root.bridgeReady) {
+            root.debridConfirmError = qsTr("The music core is not connected. Reconnect and try again.")
+            return
+        }
+        if (root.sourcesExpired || root.dialogState !== "ready") {
+            root.debridConfirmError = root.sourcesExpired
+                ? qsTr("Sources expired. Refresh before downloading.")
+                : qsTr("Wait for the source search to finish.")
+            return
+        }
         var payloadTracks = []
         for (var i = 0; i < root.tracks.length; ++i) {
             var track = root.tracks[i]
@@ -1092,16 +1347,56 @@ OverlayPanel {
                 duration_ms: track.duration_ms || 0
             })
         }
+        root.cacheBusy = true
+        root.debridConfirmError = ""
+        root.pendingCacheSourceId = String(source.source_key || "")
         root.reqCacheId = coreBridge.callAsyncParams("debrid.cloud.submit", {
-            provider_id: source.debrid_provider_id || "",
+            provider_id: root.debridConfirmProviderID,
             info_hash: source.info_hash,
             info_hash_v2: source.info_hash_v2 || "",
             album_mbid: root.albumMbid,
             album_title: root.albumTitle,
             artist_name: root.artistName,
             tracks: payloadTracks,
-            auto_download_after_cache: true
+            auto_download_after_cache: root.debridAutoDownload
         })
+    }
+
+    function applyDebridCloudJob(sourceKey, job) {
+        if (!sourceKey || !job) return
+        var next = root.sources.slice(0)
+        for (var i = 0; i < next.length; ++i) {
+            if (String(next[i].source_key || "") !== sourceKey) continue
+            var row = {}
+            for (var k in next[i]) row[k] = next[i][k]
+            row.debrid_cloud_status = String(job.status || "queued")
+            row.debrid_cloud_job_id = String(job.job_id || "")
+            row.debrid_cloud_progress_pct = Number(job.progress_percent || 0)
+            row.debrid_status = ""
+            next[i] = row
+            break
+        }
+        root.sources = next
+    }
+
+    function debridSubmitErrorCopy(error) {
+        var code = root.hasBridge ? String(coreBridge.lastErrorCode || "") : ""
+        switch (code) {
+        case "cloud_disabled":
+            return qsTr("Debrid is disabled in Settings.")
+        case "no_provider":
+        case "provider_not_found":
+            return qsTr("No Debrid provider can cache this release. Add one in Settings.")
+        case "queue_full":
+            return qsTr("All cache slots are busy. Try again in a moment.")
+        case "provider_auth":
+            return qsTr("Your Debrid provider rejected the saved credentials. Update them in Settings.")
+        case "provider_rate_limited":
+            return qsTr("The provider asked us to slow down. Try again shortly.")
+        case "cloud_unsupported":
+            return qsTr("Your provider does not support server-side caching.")
+        }
+        return error && error.length > 0 ? String(error) : qsTr("Could not start caching. Try again.")
     }
 
     function sourceRangeLabel(source) {
@@ -1133,6 +1428,9 @@ OverlayPanel {
 
     // ---- Popup lifecycle ---------------------------------------------------
     title: ""
+    // The cache confirmation owns Escape while it is open; closing the dialog would
+    // discard the confirmation without submitting.
+    closePolicy: root.debridConfirmSource !== null ? Popup.NoAutoClose : Popup.CloseOnEscape
     minWidth: 320
     preferredWidth: 780
     minHeight: 360
@@ -1176,6 +1474,16 @@ OverlayPanel {
         }
     }
 
+    Timer {
+        // UI M33: a lost debrid event must not leave a row on "checking" forever. The Go job
+        // caps at 6 s; this is a purely local guard and never contacts a provider.
+        objectName: "albumSourcesDebridWatchdog"
+        interval: 8000
+        repeat: false
+        running: root.opened && root.debridFinalApplied && root.hasCheckingRows()
+        onTriggered: root.debridWatchdogFired()
+    }
+
     Connections {
         target: root.hasBridge ? coreBridge : null
         ignoreUnknownSignals: true
@@ -1208,16 +1516,46 @@ OverlayPanel {
                 root.applyResolveResult(data)
                 return
             }
+            if (method === "debrid.cloud.settings" && requestId === root.reqDebridSettingsId) {
+                root.reqDebridSettingsId = ""
+                if (ok && data) {
+                    root.debridAutoDownload = data.auto_download_after_cache === true
+                    if (root.debridConfirmProviderID.length === 0
+                            && data.cache_candidates && data.cache_candidates.length !== undefined) {
+                        for (var c = 0; c < data.cache_candidates.length; ++c) {
+                            var candidate = data.cache_candidates[c]
+                            if (!candidate || candidate.capable !== true || candidate.enabled === false) continue
+                            root.debridConfirmProviderID = String(candidate.provider_id || "")
+                            root.debridConfirmProviderName = String(candidate.name || "")
+                            break
+                        }
+                    }
+                }
+                root.debridSettingsReady = true
+                return
+            }
+            if (method === "debrid.cloud.list" && requestId === root.reqDebridSlotsId) {
+                root.reqDebridSlotsId = ""
+                if (ok && data && data.slots) root.debridSlots = data.slots
+                return
+            }
             if (method === "debrid.cloud.submit" && requestId === root.reqCacheId) {
                 root.reqCacheId = ""
                 root.cacheBusy = false
-                root.pendingCacheSourceId = ""
                 if (!ok) {
-                    root.statusText = error && error.length > 0 ? error : qsTr("Could not cache on Debrid.")
+                    root.debridConfirmError = root.debridSubmitErrorCopy(error)
+                    root.pendingCacheSourceId = ""
                     return
                 }
-                root.statusText = qsTr("Caching on Debrid — this download will start automatically when ready.")
-                root.close()
+                var job = data && data.job ? data.job : ({})
+                root.applyDebridCloudJob(root.pendingCacheSourceId, job)
+                root.pendingCacheSourceId = ""
+                root.closeDebridConfirm()
+                root.statusText = qsTr("Caching on Debrid — track progress in Downloads.")
+                if (typeof ToastService !== "undefined" && ToastService) {
+                    ToastService.show(root.statusText, "info", "debrid-cache:" + String(job.job_id || root.albumMbid))
+                }
+                root.logStage("debrid_submit", { job_id: String(job.job_id || ""), status: String(job.status || "") })
             }
         }
     }
@@ -1506,6 +1844,116 @@ OverlayPanel {
                     }
                 }
 
+                // UI M33: explicit confirmation before any provider cache slot is spent.
+                Rectangle {
+                    id: debridConfirmPanel
+                    objectName: "albumSourcesDebridConfirm"
+                    visible: root.debridConfirmSource !== null
+                    Layout.fillWidth: true
+                    implicitHeight: debridConfirmCol.implicitHeight + 12
+                    radius: Theme.radiusSm
+                    color: Theme.tintColor(Theme.accent, 0.10)
+                    border.color: Theme.tintColor(Theme.accent, 0.40)
+                    border.width: 1
+                    Accessible.role: Accessible.Grouping
+                    Accessible.name: qsTr("Cache this album on Debrid?")
+                    Keys.onEscapePressed: {
+                        event.accepted = true
+                        root.closeDebridConfirm()
+                    }
+
+                    ColumnLayout {
+                        id: debridConfirmCol
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        spacing: 3
+                        Label {
+                            objectName: "albumSourcesDebridConfirmTitle"
+                            Layout.fillWidth: true
+                            text: qsTr("Cache this album on Debrid?")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                        }
+                        Label {
+                            objectName: "albumSourcesDebridConfirmProvider"
+                            Layout.fillWidth: true
+                            text: root.debridConfirmProviderText()
+                            color: Theme.textSecondary
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            objectName: "albumSourcesDebridConfirmTracks"
+                            Layout.fillWidth: true
+                            text: root.debridConfirmTracksText()
+                            color: Theme.textSecondary
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            objectName: "albumSourcesDebridConfirmSlots"
+                            visible: text.length > 0
+                            Layout.fillWidth: true
+                            text: root.debridConfirmSlotsText()
+                            color: Theme.textSecondary
+                            font.pixelSize: 10
+                        }
+                        Label {
+                            objectName: "albumSourcesDebridConfirmAuto"
+                            Layout.fillWidth: true
+                            text: root.debridConfirmAutoText()
+                            color: Theme.textSecondary
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            objectName: "albumSourcesDebridConfirmPrivacy"
+                            Layout.fillWidth: true
+                            text: qsTr("Only your Debrid provider receives this release's info hash.")
+                            color: Theme.textMuted
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            objectName: "albumSourcesDebridConfirmError"
+                            visible: text.length > 0
+                            Layout.fillWidth: true
+                            text: root.debridConfirmError
+                            color: Theme.statusWarning
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                        RowLayout {
+                            spacing: Theme.spaceSm
+                            Button {
+                                id: debridConfirmStartBtn
+                                objectName: "albumSourcesDebridConfirmStart"
+                                text: qsTr("Cache on Debrid")
+                                focusPolicy: Qt.StrongFocus
+                                Layout.preferredHeight: 26
+                                enabled: !root.cacheBusy && !root.sourcesExpired && root.dialogState === "ready"
+                                Accessible.name: qsTr("Cache this album on Debrid")
+                                Accessible.description: qsTr("Starts a provider-side cache job and uses one cache slot.")
+                                onClicked: root.startDebridCache()
+                                HoverToolTip { text: qsTr("Ask your Debrid provider to cache this release") }
+                            }
+                            Button {
+                                objectName: "albumSourcesDebridConfirmCancel"
+                                text: qsTr("Cancel")
+                                focusPolicy: Qt.StrongFocus
+                                Layout.preferredHeight: 26
+                                enabled: !root.cacheBusy
+                                Accessible.name: qsTr("Cancel caching this album")
+                                Accessible.description: qsTr("Closes this confirmation without caching anything.")
+                                onClicked: root.closeDebridConfirm()
+                                HoverToolTip { text: qsTr("Close this confirmation without caching") }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+                }
+
                 ListView {
                     id: sourcesListView
                     objectName: "albumSourcesList"
@@ -1530,6 +1978,17 @@ OverlayPanel {
                             text: root.searchPhaseText
                             color: Theme.textSecondary
                             font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            objectName: "albumSourcesDebridProgress"
+                            visible: root.debridProvidersTotal > 0 && root.hasCheckingRows()
+                            Layout.fillWidth: true
+                            text: qsTr("Checking Debrid availability… %1 of %2 providers")
+                                .arg(root.debridProvidersDone).arg(root.debridProvidersTotal)
+                            color: Theme.textMuted
+                            font.pixelSize: 10
                             wrapMode: Text.Wrap
                         }
 
@@ -1711,6 +2170,7 @@ OverlayPanel {
                                 elide: Text.ElideRight
                                 Accessible.role: Accessible.StaticText
                                 Accessible.name: text
+                                Accessible.description: root.debridDetailText(modelData)
                                 HoverToolTip {
                                     text: root.debridDetailText(modelData)
                                     tooltipEnabled: root.isDebridCandidate(modelData)
@@ -1725,10 +2185,14 @@ OverlayPanel {
                                     objectName: "albumSourceDownload_" + String(modelData.source_id || index)
                                     focusPolicy: Qt.StrongFocus
                                     Layout.preferredHeight: 26
-                                    Accessible.name: qsTr("Download from this release")
-                                    text: modelData.coverage && modelData.coverage.percent < 100
-                                        ? qsTr("Download %1 Matched Tracks").arg(modelData.coverage.matched_tracks)
-                                        : qsTr("Download from This Source")
+                                    Accessible.name: root.debridIsCached(modelData)
+                                        ? qsTr("Download the album via Debrid")
+                                        : qsTr("Download from this release")
+                                    text: root.debridIsCached(modelData)
+                                        ? qsTr("Download via Debrid")
+                                        : (modelData.coverage && modelData.coverage.percent < 100
+                                           ? qsTr("Download %1 Matched Tracks").arg(modelData.coverage.matched_tracks)
+                                           : qsTr("Download from This Source"))
                                     enabled: root.canDownload(modelData)
                                              && root.selectedSourceId === String(modelData.source_id || "")
                                     onClicked: {
@@ -1738,7 +2202,9 @@ OverlayPanel {
                                     HoverToolTip {
                                         text: root.downloadBlockedReason(modelData).length > 0
                                             ? root.downloadBlockedReason(modelData)
-                                            : qsTr("Download the matched tracks from this release")
+                                            : (root.debridIsCached(modelData)
+                                               ? qsTr("Download the matched tracks through your Debrid provider")
+                                               : qsTr("Download the matched tracks from this release"))
                                     }
                                 }
                                 Button {
@@ -1746,15 +2212,16 @@ OverlayPanel {
                                     focusPolicy: Qt.StrongFocus
                                     Layout.preferredHeight: 26
                                     Accessible.name: qsTr("Cache on Debrid and download")
-                                    visible: modelData.requires_debrid_cache === true
-                                        || (modelData.debrid_status === "not_cached" && modelData.debrid_cloud_status !== "ready")
+                                    visible: (modelData.requires_debrid_cache === true
+                                              || root.debridState(modelData).kind === "not_cached")
+                                             && String(modelData.debrid_cloud_status || "").length === 0
                                     text: qsTr("Cache on Debrid & Download")
                                     enabled: !root.referenceActive
                                              && !root.sourcesExpired
                                              && root.dialogState === "ready"
                                              && String(modelData.info_hash || "").length === 40
                                              && !root.cacheBusy
-                                    onClicked: root.cacheOnDebrid(modelData)
+                                    onClicked: root.openDebridConfirm(modelData)
                                     HoverToolTip {
                                         text: root.referenceActive
                                             ? root.downloadBlockedReason(modelData)

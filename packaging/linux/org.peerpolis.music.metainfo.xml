@@ -34,6 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.37.0" date="2026-12-07">
+      <description>
+        <p>
+Album Sources now shows the real Debrid state of every torrent release.
+          Rows render first with "Debrid: checking" and update in place to
+          cached, not cached, unknown, rate limited or unavailable as the
+          provider answers, without blocking the list or adding any polling.
+          A cached release downloads through Debrid directly, while an
+          uncached release offers an explicit "Cache on Debrid &amp; Download"
+          confirmation that names the provider, coverage, cache slots and
+          whether the album will download automatically, so no provider slot
+          is spent silently.
+        </p>
+      </description>
+    </release>
     <release version="0.36.0" date="2026-12-07">
       <description>
         <p>

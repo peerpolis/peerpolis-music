@@ -237,7 +237,10 @@ private slots:
         for (int i = 0; i < sources.size(); ++i) {
             QVariantMap source = sources[i].toMap();
             if (source.value(QStringLiteral("source_id")).toString() == QStringLiteral("src_ext")) {
-                source.remove(QStringLiteral("debrid_status"));
+                // UI M33: the server states why a row cannot be checked; the dialog never
+                // infers "disabled" from its own settings snapshot.
+                source.insert(QStringLiteral("debrid_status"), QStringLiteral("unavailable"));
+                source.insert(QStringLiteral("debrid_check_reason"), QStringLiteral("disabled"));
                 source.remove(QStringLiteral("debrid_provider_name"));
                 sources[i] = source;
             }
@@ -252,8 +255,46 @@ private slots:
 
         QQuickItem* debrid = visibleItem(f.window, QStringLiteral("albumSourceDebrid_src_ext"));
         QVERIFY(debrid != nullptr);
-        QVERIFY2(labelText(debrid).contains(QStringLiteral("disabled in Settings"), Qt::CaseInsensitive),
+        QVERIFY2(labelText(debrid).contains(QStringLiteral("unavailable"), Qt::CaseInsensitive),
                  qPrintable(labelText(debrid)));
+
+        m16::verifyNoWarnings(f.harness.warnings);
+        QObject* dialog = f.findObject(QStringLiteral("albumSourcesDialog"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        f.waitSettled(20);
+    }
+
+    // UI M33: an empty or legacy status is unknown, never "not checked" or "not cached".
+    void debridUnknownIsNeverNotChecked()
+    {
+        m16::MainFixture f;
+        QVERIFY(openAlbum(f));
+        QVERIFY(openDialog(f));
+
+        QVariantMap data = loadFixtureData(QStringLiteral("resolve_ready_mixed.json"));
+        QVariantList sources = data.value(QStringLiteral("sources")).toList();
+        for (int i = 0; i < sources.size(); ++i) {
+            QVariantMap source = sources[i].toMap();
+            if (source.value(QStringLiteral("source_id")).toString() == QStringLiteral("src_ext")) {
+                source.remove(QStringLiteral("debrid_status"));
+                source.remove(QStringLiteral("debrid_provider_name"));
+                source.remove(QStringLiteral("debrid_cloud_status"));
+                source.remove(QStringLiteral("requires_debrid_cache"));
+                sources[i] = source;
+            }
+        }
+        data.insert(QStringLiteral("sources"), sources);
+        const QString request = f.bridge.lastRequestIdFor(QStringLiteral("album.sources.resolve"));
+        QVERIFY(!request.isEmpty());
+        f.bridge.reply(request, QStringLiteral("album.sources.resolve"), data);
+        f.waitSettled(50);
+
+        QQuickItem* debrid = visibleItem(f.window, QStringLiteral("albumSourceDebrid_src_ext"));
+        QVERIFY(debrid != nullptr);
+        const QString text = labelText(debrid);
+        QVERIFY2(text.contains(QStringLiteral("unknown"), Qt::CaseInsensitive), qPrintable(text));
+        QVERIFY2(!text.contains(QStringLiteral("not checked"), Qt::CaseInsensitive), qPrintable(text));
+        QVERIFY2(!text.contains(QStringLiteral("not cached"), Qt::CaseInsensitive), qPrintable(text));
 
         m16::verifyNoWarnings(f.harness.warnings);
         QObject* dialog = f.findObject(QStringLiteral("albumSourcesDialog"));

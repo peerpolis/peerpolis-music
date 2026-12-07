@@ -225,8 +225,29 @@ func (d *DebridService) providers() []DebridProvider {
 	return out
 }
 
+// DebridAnswer is one provider availability answer plus where it came from.
+// Source is "provider", "memory" or "sqlite"; CheckedAt is the observation time.
+type DebridAnswer struct {
+	Cached    bool
+	Files     []DebridFileEntry
+	Source    string
+	CheckedAt time.Time
+}
+
+// debridLedger accumulates one hash's answers across the providers that were asked.
+type debridLedger struct {
+	positive           *DebridAnswer
+	positivePriority   int
+	positiveProviderID string
+	negatives          int
+	noAnswer           int
+	rateLimited        int
+}
+
 // Enrich annotates Tier 4 candidates with instant-cache status. It never mints links and
-// respects a 2.5s aggregate budget with 1.5s per provider.
+// respects a 2.5s aggregate budget with 1.5s per provider. A timeout, an auth/transport error
+// or a partial answer is recorded as unknown, never as not_cached: only a definitive negative
+// from every configured provider can produce DebridStatusNotCached.
 func (d *DebridService) Enrich(ctx context.Context, candidates []StreamCandidate) []StreamCandidate {
 	providers := d.providers()
 	if len(providers) == 0 || len(candidates) == 0 {
@@ -266,18 +287,16 @@ func (d *DebridService) Enrich(ctx context.Context, candidates []StreamCandidate
 	type providerResult struct {
 		providerID string
 		priority   int
-		answers    map[string]DebridAvailability
+		answers    map[string]DebridAnswer
+		err        error
 	}
 	results := make(chan providerResult, len(providers))
 	for _, p := range providers {
 		go func(p DebridProvider) {
 			callCtx, callCancel := context.WithTimeout(budgetCtx, 1500*time.Millisecond)
 			defer callCancel()
-			answers, err := d.availability(callCtx, p, hashes)
-			if err != nil {
-				answers = nil
-			}
-			results <- providerResult{providerID: p.ID(), priority: p.Priority(), answers: answers}
+			answers, err := d.lookupAvailability(callCtx, p, hashes, false)
+			results <- providerResult{providerID: p.ID(), priority: p.Priority(), answers: answers, err: err}
 		}(p)
 	}
 
@@ -285,45 +304,69 @@ func (d *DebridService) Enrich(ctx context.Context, candidates []StreamCandidate
 	for _, p := range providers {
 		providerByID[p.ID()] = p
 	}
-	answered := make(map[string]DebridAvailability)
-	answeredProvider := make(map[string]string)
-	bestPriority := make(map[string]int)
+	ledgers := make(map[string]*debridLedger, len(hashes))
+	for _, h := range hashes {
+		ledgers[h] = &debridLedger{}
+	}
+	answered := 0
+	collect := func(res providerResult) {
+		answered++
+		for _, h := range hashes {
+			led := ledgers[h]
+			if av, ok := res.answers[h]; ok {
+				if av.Cached {
+					if led.positive == nil || res.priority < led.positivePriority {
+						answer := av
+						led.positive = &answer
+						led.positivePriority = res.priority
+						led.positiveProviderID = res.providerID
+					}
+				} else {
+					led.negatives++
+				}
+				continue
+			}
+			if errors.Is(res.err, ErrDebridRateLimited) {
+				led.rateLimited++
+			} else {
+				led.noAnswer++
+			}
+		}
+	}
+loop:
 	for i := 0; i < len(providers); i++ {
-		var res providerResult
 		select {
-		case res = <-results:
+		case res := <-results:
+			collect(res)
 		case <-budgetCtx.Done():
-			i = len(providers)
-			continue
+			break loop
 		}
-		if res.answers == nil {
-			continue
-		}
-		for h, av := range res.answers {
-			if !av.Cached {
-				continue
-			}
-			if prev, ok := bestPriority[h]; ok && prev <= res.priority {
-				continue
-			}
-			answered[h] = av
-			bestPriority[h] = res.priority
-			answeredProvider[h] = res.providerID
+	}
+	// A provider that never settled is a no-answer, never a negative.
+	for i := answered; i < len(providers); i++ {
+		for _, h := range hashes {
+			ledgers[h].noAnswer++
 		}
 	}
 
 	for i, idx := range indexes {
 		c := &candidates[idx]
-		if _, ok := answered[hashes[i]]; !ok {
+		led := ledgers[hashes[i]]
+		switch {
+		case led.positive != nil:
+			c.DebridStatus = DebridStatusCached
+			c.Delivery = DeliveryDebrid
+			if provider := providerByID[led.positiveProviderID]; provider != nil {
+				c.DebridProviderID = provider.ID()
+				c.DebridProviderName = provider.Name()
+				c.DebridProviderKind = provider.Kind()
+			}
+		case led.negatives == len(providers) && led.negatives > 0:
 			c.DebridStatus = DebridStatusNotCached
-			continue
-		}
-		c.DebridStatus = DebridStatusCached
-		c.Delivery = DeliveryDebrid
-		if provider := providerByID[answeredProvider[hashes[i]]]; provider != nil {
-			c.DebridProviderID = provider.ID()
-			c.DebridProviderName = provider.Name()
-			c.DebridProviderKind = provider.Kind()
+		case led.rateLimited > 0 && led.noAnswer == 0 && led.negatives == 0:
+			c.DebridStatus = DebridStatusRateLimited
+		default:
+			c.DebridStatus = DebridStatusUnknown
 		}
 	}
 	d.annotateCloudStatus(ctx, candidates)
@@ -355,32 +398,45 @@ func (d *DebridService) annotateCloudStatus(ctx context.Context, candidates []St
 	}
 }
 
-func (d *DebridService) availability(ctx context.Context, p DebridProvider, hashes []string) (map[string]DebridAvailability, error) {
-	out := make(map[string]DebridAvailability, len(hashes))
+// lookupAvailability returns per-hash answers with provenance. When force is true the cached
+// reads are skipped (the provider is asked for every hash) while fresh answers are still
+// written back to the memory and SQLite caches.
+func (d *DebridService) lookupAvailability(ctx context.Context, p DebridProvider, hashes []string, force bool) (map[string]DebridAnswer, error) {
+	out := make(map[string]DebridAnswer, len(hashes))
 	missing := make([]string, 0, len(hashes))
 	now := time.Now()
 	metrics := d.metrics
 	d.mu.RLock()
 	for _, h := range hashes {
-		if entry, ok := d.mem[p.ID()+"|"+h+"|t"]; ok && entry.expiresAt.After(now) {
-			out[h] = DebridAvailability{Cached: entry.available, Files: entry.files}
-			if metrics != nil {
-				metrics.RecordAvailability(p.ID(), "memory", entry.available, nil)
+		if !force {
+			if entry, ok := d.mem[p.ID()+"|"+h+"|t"]; ok && entry.expiresAt.After(now) {
+				out[h] = DebridAnswer{
+					Cached: entry.available, Files: entry.files, Source: "memory",
+					CheckedAt: entry.expiresAt.Add(-10 * time.Minute),
+				}
+				if metrics != nil {
+					metrics.RecordAvailability(p.ID(), "memory", entry.available, nil)
+				}
+				continue
 			}
-			continue
 		}
 		missing = append(missing, h)
 	}
 	cache := d.cache
 	d.mu.RUnlock()
-	for _, h := range missing {
-		if cache == nil {
-			break
-		}
-		if rec, ok, err := cache.Get(ctx, p.ID(), h, -1); err == nil && ok {
-			out[h] = DebridAvailability{Cached: rec.Available}
-			if metrics != nil {
-				metrics.RecordAvailability(p.ID(), "sqlite", rec.Available, nil)
+	if !force {
+		for _, h := range missing {
+			if cache == nil {
+				break
+			}
+			if rec, ok, err := cache.Get(ctx, p.ID(), h, -1); err == nil && ok {
+				out[h] = DebridAnswer{
+					Cached: rec.Available, Source: "sqlite",
+					CheckedAt: time.Unix(rec.CheckedAt, 0).UTC(),
+				}
+				if metrics != nil {
+					metrics.RecordAvailability(p.ID(), "sqlite", rec.Available, nil)
+				}
 			}
 		}
 	}
@@ -405,7 +461,7 @@ func (d *DebridService) availability(ctx context.Context, p DebridProvider, hash
 		}
 		d.mu.Lock()
 		for h, av := range fresh {
-			out[h] = av
+			out[h] = DebridAnswer{Cached: av.Cached, Files: av.Files, Source: "provider", CheckedAt: now}
 			d.mem[p.ID()+"|"+h+"|t"] = debridMemEntry{available: av.Cached, files: av.Files, expiresAt: now.Add(10 * time.Minute)}
 		}
 		d.mu.Unlock()
@@ -426,10 +482,9 @@ func (d *DebridService) availability(ctx context.Context, p DebridProvider, hash
 	return out, nil
 }
 
-// CheckProviderAvailability asks exactly one configured provider for instant-cache
-// answers, reusing the in-memory and SQLite availability caches. It never contacts a
-// provider other than the one named; UI M32 uses it as the pre-flight probe.
-func (d *DebridService) CheckProviderAvailability(ctx context.Context, providerID string, hashes []string) (map[string]DebridAvailability, error) {
+// CheckProviderAnswers asks exactly one configured provider and returns per-hash answers with
+// provenance. force bypasses the memory/SQLite reads (UI M33 explicit refresh).
+func (d *DebridService) CheckProviderAnswers(ctx context.Context, providerID string, hashes []string, force bool) (map[string]DebridAnswer, error) {
 	if d == nil {
 		return nil, ErrDebridUnavailable
 	}
@@ -461,9 +516,27 @@ func (d *DebridService) CheckProviderAvailability(ctx context.Context, providerI
 		}
 	}
 	if len(cleaned) == 0 {
-		return map[string]DebridAvailability{}, nil
+		return map[string]DebridAnswer{}, nil
 	}
-	return d.availability(ctx, provider, cleaned)
+	return d.lookupAvailability(ctx, provider, cleaned, force)
+}
+
+// CheckableProviders returns the instant-check-capable providers in priority order (the same
+// set Enrich uses). The app layer derives the UI plan from this list.
+func (d *DebridService) CheckableProviders() []DebridProvider {
+	return d.providers()
+}
+
+// CheckProviderAvailability asks exactly one configured provider for instant-cache
+// answers, reusing the in-memory and SQLite availability caches. It never contacts a
+// provider other than the one named; UI M32 uses it as the pre-flight probe.
+func (d *DebridService) CheckProviderAvailability(ctx context.Context, providerID string, hashes []string) (map[string]DebridAvailability, error) {
+	answers, err := d.CheckProviderAnswers(ctx, providerID, hashes, false)
+	out := make(map[string]DebridAvailability, len(answers))
+	for h, av := range answers {
+		out[h] = DebridAvailability{Cached: av.Cached, Files: av.Files}
+	}
+	return out, err
 }
 
 // OpenCandidate executes the Debrid handoff for a candidate: inspect, exact-file match,

@@ -50,7 +50,23 @@ const (
 const (
 	DebridStatusCached    = "cached"
 	DebridStatusNotCached = "not_cached"
+	// DebridStatusUnchecked is a legacy value kept for compatibility with older
+	// payloads. UI M33 never emits it and renders it as unknown.
 	DebridStatusUnchecked = "unchecked"
+	// DebridStatusChecking is the initial state of an album source whose
+	// availability is resolved after the list renders (UI M33).
+	DebridStatusChecking = "checking"
+	// DebridStatusUnknown means no provider gave a usable answer (timeout,
+	// auth/transport error, partial answer, or a provider that was not asked).
+	// It is never a promise that the content is missing.
+	DebridStatusUnknown = "unknown"
+	// DebridStatusRateLimited means every provider that was asked refused with a
+	// rate limit. The content state is unknown.
+	DebridStatusRateLimited = "rate_limited"
+	// DebridStatusUnavailable means the release structurally cannot be checked
+	// with the configured providers (no provider, unsupported provider, Debrid
+	// disabled, v2-only hash).
+	DebridStatusUnavailable = "unavailable"
 )
 
 // StreamCandidate represents a single audio stream candidate resolved across Tiers 1-4.

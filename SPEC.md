@@ -866,9 +866,14 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 ### UI Milestone 33: Debrid-Aware Album Sources
 * **Goal:** Replace the static "Debrid: not checked" label with the real per-source availability of the album's release, checked asynchronously after the list renders (checking → cached / not cached), and allow downloading the album through Debrid.
 * **Dependency:** UI M32 (mapping), UI M35 (loading model), UI M19 (cloud jobs).
-* **Packages:** `ui/qml/components/AlbumSourcesDialog.qml`, `go/internal/app/album_sources.go`, Debrid availability cache, resolvers, tests.
-* **Deliverables:** per-row async state with request ids and cancellation on dialog close; "Download album via Debrid" using a coherent release and the stored mapping/file list; copy for checking, cached, not cached, rate-limited and unavailable; the initial list never blocks on availability.
-* **Verification:** Go fixture tests for cached/uncached/rate-limited/timeout, QML offscreen tests for every state, zero QML errors; `make verify` passes.
+* **Packages:** `ui/qml/components/AlbumSourcesDialog.qml`, `ui/qml/components/HintRegistry.qml`, `go/internal/app/album_sources.go`, `go/internal/app/album_sources_debrid.go`, `go/internal/resolvers/debrid.go`, `go/internal/resolvers/album_sources.go`, tests.
+* **Deliverables:**
+  * **Async check:** a post-render `album.sources.progress` `phase:"debrid"` job keyed by the existing `client_token`, started only after the final rows are returned; one batch per provider in priority order, deduped v1 hashes, 2 s/provider and 6 s/job, cancelled by `album.sources.cancel`; no new RPC.
+  * **States:** `checking` (initial) → `cached` / `not_cached` / `unknown` / `rate_limited`; `unavailable` for no provider, unsupported provider, disabled Debrid or a v2-only hash; a timeout is `unknown`, never `not_cached`; `not_cached` requires every configured provider to answer negative.
+  * **Mapping-first:** a fresh (≤ 6 h) M32 `cached` mapping renders `cached` with mapping provenance and skips the provider call; a definitive negative demotes the mapping to `stale`; absent/old mappings fall back to the check.
+  * **Download via Debrid:** a cached row downloads through Debrid delivery (`offline.pin` unchanged); a `not_cached` row offers "Cache on Debrid & Download" with an explicit confirmation (provider, matched tracks, release size, cache slots and whether auto-download is enabled); the submit reuses `debrid.cloud.submit` with the global `auto_download_after_cache` policy, never overrides it, and the dialog stays open showing `caching`.
+  * **Copy/degradation:** no "Debrid: not checked" anywhere; explicit copy for every state and reason; rows are never disabled by an unproven negative.
+* **Verification:** failing-first Go test (rows render `checking`, the terminal state arrives on the `debrid` phase), timeout→`unknown`, mapping short-circuit, provider priority, cancellation, download confirmation; QML offscreen matrix for every state plus the confirmation sheet; `m24_1_ui` hint inventory green; zero QML errors; `make verify` passes.
 
 ### UI Milestone 34: Source Ordering Configuration
 * **Goal:** Make the ordering of sources for albums and tracks intentional and configurable (for example Internet Archive first, then Debrid-cached sources, then the rest) instead of an incidental result of resolver concatenation.

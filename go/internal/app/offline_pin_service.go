@@ -83,6 +83,17 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			return nil, "source_not_found", errors.New("That source is no longer available. Refresh sources.")
 		}
 		source = src
+		// UI M33: a post-render check may have proven this release cached after the
+		// session was created. Apply the terminal answer to the local source copy so
+		// the candidates open through the Debrid path, without mutating the session.
+		if st, ok := r.debridStates.get(got.AlbumKey, src.InfoHash); ok && st.Status == resolvers.DebridStatusCached {
+			source.DebridStatus = resolvers.DebridStatusCached
+			source.DebridProviderID = st.ProviderID
+			source.DebridProvider = st.ProviderName
+			source.Delivery = resolvers.DeliveryDebrid
+			source.Downloadable = true
+			source.RequiresDebrid = false
+		}
 		plan.Source = offlinePinSourceInfo{
 			SourceID: src.SourceID, AlbumKey: got.AlbumKey, ReleaseTitle: src.ReleaseTitle,
 			Visibility: src.Visibility, Tier: src.Tier, Provider: src.ProviderName,
@@ -134,6 +145,12 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			}
 			plan.Unmatched = append(plan.Unmatched, spec)
 			continue
+		}
+		if source.DebridStatus == resolvers.DebridStatusCached && strings.EqualFold(strings.TrimSpace(cand.InfoHash), strings.TrimSpace(source.InfoHash)) {
+			cand.DebridStatus = resolvers.DebridStatusCached
+			cand.DebridProviderID = source.DebridProviderID
+			cand.DebridProviderName = source.DebridProvider
+			cand.Delivery = resolvers.DeliveryDebrid
 		}
 		plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, cand, spec)})
 		recordPlanContent(plan, spec, cand)

@@ -461,6 +461,12 @@ type Router struct {
 	albumSourcesInflightMu sync.Mutex
 	albumSourcesInflight   map[string]*albumSourcesInflight
 
+	// UI Milestone 33: post-render Debrid checks and the terminal answers the
+	// download path consumes without mutating source sessions.
+	albumDebridInflightMu sync.Mutex
+	albumDebridInflight   map[string]context.CancelFunc
+	debridStates          *debridStateCache
+
 	// UI Milestone 35: track-resolve cancellation registry. A resolve token is
 	// client-generated; a cancel_token control call cancels exactly that context.
 	resolveInflightMu sync.Mutex
@@ -493,6 +499,8 @@ func NewRouter(cfg Config, emitter EventEmitter) *Router {
 		searchFlights:        make(map[searchCacheKey]*searchFlight),
 		searchNow:            time.Now,
 		albumSourcesInflight: make(map[string]*albumSourcesInflight),
+		albumDebridInflight:  make(map[string]context.CancelFunc),
+		debridStates:         newDebridStateCache(),
 		resolveInflight:      make(map[string]context.CancelFunc),
 	}
 }

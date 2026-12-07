@@ -12,8 +12,10 @@ import (
 
 // debridMappingRef annotates an album source with its UI M32 mapping identity.
 type debridMappingRef struct {
-	MapID string
-	State string
+	MapID      string
+	State      string
+	ProviderID string
+	CheckedAt  int64
 }
 
 // injectCachedDebridSources appends one synthetic Debrid source per fresh cached
@@ -46,7 +48,10 @@ func (r *Router) injectCachedDebridSources(ctx context.Context, albumKey string,
 			continue
 		}
 		if present[hash] {
-			refs[hash] = debridMappingRef{MapID: mapping.MapID, State: mapping.State}
+			refs[hash] = debridMappingRef{
+				MapID: mapping.MapID, State: mapping.State,
+				ProviderID: mapping.ProviderID, CheckedAt: mapping.CheckedAt,
+			}
 			continue
 		}
 		candidates := make(map[string]resolvers.StreamCandidate, len(mapping.Files))
@@ -115,7 +120,10 @@ func (r *Router) injectCachedDebridSources(ctx context.Context, albumKey string,
 			TrackCandidates:  candidates,
 		})
 		present[hash] = true
-		refs[hash] = debridMappingRef{MapID: mapping.MapID, State: mapping.State}
+		refs[hash] = debridMappingRef{
+			MapID: mapping.MapID, State: mapping.State,
+			ProviderID: mapping.ProviderID, CheckedAt: mapping.CheckedAt,
+		}
 	}
 	if len(sources) > len(res.Sources) {
 		res.Sources = sources

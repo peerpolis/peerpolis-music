@@ -1,0 +1,544 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+)
+
+// UI Milestone 33: per-source Debrid availability, resolved after the album rows render.
+//
+// The check is one bounded job per (album_key, client_token). It is started only after the
+// album.sources.resolve response has been produced, it emits album.sources.progress events
+// with phase="debrid", and it is cancelled by album.sources.cancel. Nothing here runs on the
+// request path, and a timeout can never be reported as not_cached.
+const (
+	albumDebridJobBudget      = 6 * time.Second
+	albumDebridProviderBudget = 2 * time.Second
+	albumDebridMaxProviders   = 3
+	albumDebridMaxHashes      = 20
+	albumDebridStateTTL       = 30 * time.Minute
+	albumDebridStateMax       = 512
+
+	debridNotCachedReason = "This Debrid source is not cached yet."
+)
+
+// albumDebridCapability is the per-request snapshot of what the UI may promise.
+type albumDebridCapability struct {
+	Enabled       bool
+	Promise       bool // a client token is present, so a check may run and update rows
+	HasProviders  bool // any configured provider, even without instant-check support
+	ProviderIDs   []string
+	ProviderNames map[string]string
+}
+
+func (c albumDebridCapability) canCheckProvider(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	for _, pid := range c.ProviderIDs {
+		if pid == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (c albumDebridCapability) providerName(id string) string {
+	return c.ProviderNames[strings.TrimSpace(id)]
+}
+
+// albumDebridCapability snapshots the Debrid settings and the checkable provider order.
+func (r *Router) albumDebridCapability(promise bool) albumDebridCapability {
+	cap := albumDebridCapability{Promise: promise, Enabled: r.debridEnabled()}
+	if r == nil || r.resolver == nil {
+		return cap
+	}
+	svc := r.resolver.DebridService()
+	if svc == nil {
+		return cap
+	}
+	cap.ProviderNames = make(map[string]string)
+	for _, p := range svc.RegistryProviders() {
+		cap.HasProviders = true
+		cap.ProviderNames[p.ID()] = p.Name()
+	}
+	for _, p := range svc.CheckableProviders() {
+		cap.ProviderIDs = append(cap.ProviderIDs, p.ID())
+	}
+	return cap
+}
+
+// albumDebridState is the terminal answer the download path needs. It is keyed by album and
+// hash so a row that became cached after render still downloads through Debrid.
+type albumDebridState struct {
+	Status       string
+	ProviderID   string
+	ProviderName string
+	CheckedAt    time.Time
+}
+
+type debridStateCache struct {
+	mu    sync.RWMutex
+	byKey map[string]albumDebridState
+}
+
+func newDebridStateCache() *debridStateCache {
+	return &debridStateCache{byKey: make(map[string]albumDebridState)}
+}
+
+func debridStateKey(albumKey, hash string) string {
+	return strings.ToLower(strings.TrimSpace(albumKey)) + "|" + strings.ToLower(strings.TrimSpace(hash))
+}
+
+func (c *debridStateCache) put(albumKey, hash string, st albumDebridState) {
+	if c == nil || strings.TrimSpace(albumKey) == "" || len(hash) != 40 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.byKey) >= albumDebridStateMax {
+		c.byKey = make(map[string]albumDebridState)
+	}
+	c.byKey[debridStateKey(albumKey, hash)] = st
+}
+
+func (c *debridStateCache) get(albumKey, hash string) (albumDebridState, bool) {
+	if c == nil || strings.TrimSpace(albumKey) == "" || len(hash) != 40 {
+		return albumDebridState{}, false
+	}
+	key := debridStateKey(albumKey, hash)
+	c.mu.RLock()
+	st, ok := c.byKey[key]
+	c.mu.RUnlock()
+	if !ok {
+		return albumDebridState{}, false
+	}
+	if st.CheckedAt.IsZero() || time.Since(st.CheckedAt) > albumDebridStateTTL {
+		c.mu.Lock()
+		delete(c.byKey, key)
+		c.mu.Unlock()
+		return albumDebridState{}, false
+	}
+	return st, true
+}
+
+// applyAlbumDebridCapabilityState sets the state a progress row may carry before the check
+// runs. Cloud jobs and fresh mappings are filled by applyAlbumDebridFinalStates instead.
+func applyAlbumDebridCapabilityState(dto *AlbumSourceDTO, cap albumDebridCapability) {
+	if dto == nil || dto.Tier < 4 || dto.Delivery == resolvers.DeliveryArchive {
+		return
+	}
+	// A pre-populated answer (for example the M32 synthetic mapping source) wins.
+	if dto.DebridStatus != "" {
+		return
+	}
+	if dto.DebridCloudStatus != "" || dto.DebridMappingState == library.DebridContentCached {
+		return
+	}
+	dto.DebridStatus, dto.DebridCheckReason = albumDebridInitialState(dto, cap)
+}
+
+// albumDebridInitialState returns the state for a row that is not already answered by a cloud
+// job or a fresh mapping.
+func albumDebridInitialState(dto *AlbumSourceDTO, cap albumDebridCapability) (string, string) {
+	if !cap.Promise {
+		return "", ""
+	}
+	if !cap.Enabled {
+		return resolvers.DebridStatusUnavailable, "disabled"
+	}
+	if len(dto.InfoHash) != 40 {
+		if len(dto.InfoHashV2) == 64 {
+			return resolvers.DebridStatusUnavailable, "v2_only"
+		}
+		return resolvers.DebridStatusUnavailable, "no_v1_hash"
+	}
+	if len(cap.ProviderIDs) == 0 {
+		if cap.HasProviders {
+			return resolvers.DebridStatusUnavailable, "provider_unsupported"
+		}
+		return resolvers.DebridStatusUnavailable, "no_provider"
+	}
+	return resolvers.DebridStatusChecking, ""
+}
+
+// applyAlbumDebridFinalStates applies cloud/mapping precedence and the initial state to the
+// final response rows. force re-checks mapping rows instead of trusting the mapping.
+func applyAlbumDebridFinalStates(dtos []AlbumSourceDTO, cap albumDebridCapability, force bool) {
+	for i := range dtos {
+		dto := &dtos[i]
+		if dto.Tier < 4 || dto.Delivery == resolvers.DeliveryArchive {
+			continue
+		}
+		switch dto.DebridCloudStatus {
+		case library.DebridCloudReady:
+			dto.DebridStatus = resolvers.DebridStatusCached
+			dto.DebridStateSource = "cloud"
+			dto.RequiresDebridCache = false
+			dto.DownloadDisabledText = ""
+			continue
+		case library.DebridCloudQueued, library.DebridCloudDownloading:
+			dto.DebridStatus = ""
+			dto.DebridStateSource = "cloud"
+			continue
+		}
+		if dto.DebridMappingState == library.DebridContentCached {
+			if !force && cap.canCheckProvider(dto.DebridProviderID) {
+				dto.DebridStatus = resolvers.DebridStatusCached
+				dto.DebridStateSource = "mapping"
+				dto.RequiresDebridCache = false
+				dto.DownloadDisabledText = ""
+				continue
+			}
+			// Forced refresh, or the mapping provider is gone: re-check this row.
+			dto.DebridStatus, dto.DebridCheckReason = albumDebridInitialState(dto, cap)
+			dto.DebridStateSource = ""
+			continue
+		}
+		// A pre-populated non-mapping answer (for example a caller-supplied fixture) wins.
+		if dto.DebridStatus != "" && dto.DebridStatus != resolvers.DebridStatusChecking {
+			continue
+		}
+		dto.DebridStatus, dto.DebridCheckReason = albumDebridInitialState(dto, cap)
+	}
+}
+
+// albumDebridCheckItem is one row scheduled for the post-render check.
+type albumDebridCheckItem struct {
+	SourceKey string
+	Hash      string
+}
+
+type albumDebridPlan struct {
+	albumKey string
+	token    string
+	force    bool
+	cap      albumDebridCapability
+	items    []albumDebridCheckItem
+	hashes   []string
+	mappings map[string]debridMappingRef
+	dtos     []AlbumSourceDTO
+	emitter  *albumSourcesProgressEmitter
+	key      string
+}
+
+func (p *albumDebridPlan) summary() *AlbumSourcesDebridCheck {
+	if p == nil {
+		return nil
+	}
+	providers := len(p.cap.ProviderIDs)
+	if providers > albumDebridMaxProviders {
+		providers = albumDebridMaxProviders
+	}
+	return &AlbumSourcesDebridCheck{
+		Scheduled: true, Rows: len(p.items), Hashes: len(p.hashes),
+		Providers: providers, BudgetMS: int(albumDebridJobBudget / time.Millisecond),
+	}
+}
+
+// planAlbumDebridCheck selects the rows to check and marks overflow rows explicitly. It also
+// snapshots the DTOs so the job never races with the response serialization.
+func (r *Router) planAlbumDebridCheck(albumKey, token string, force bool, dtos []AlbumSourceDTO, mappings map[string]debridMappingRef, cap albumDebridCapability, emitter *albumSourcesProgressEmitter) *albumDebridPlan {
+	if strings.TrimSpace(token) == "" || emitter == nil || !cap.Promise || len(cap.ProviderIDs) == 0 {
+		return nil
+	}
+	plan := &albumDebridPlan{
+		albumKey: albumKey, token: token, force: force, cap: cap,
+		mappings: mappings, emitter: emitter, key: albumKey + "|" + token,
+	}
+	seen := make(map[string]bool)
+	for i := range dtos {
+		dto := &dtos[i]
+		if dto.DebridStatus != resolvers.DebridStatusChecking {
+			continue
+		}
+		hash := strings.ToLower(strings.TrimSpace(dto.InfoHash))
+		if len(hash) != 40 {
+			dto.DebridStatus = resolvers.DebridStatusUnavailable
+			dto.DebridCheckReason = "no_v1_hash"
+			continue
+		}
+		if !seen[hash] && len(plan.hashes) >= albumDebridMaxHashes {
+			dto.DebridStatus = resolvers.DebridStatusUnknown
+			dto.DebridCheckReason = "batch_limit"
+			continue
+		}
+		if !seen[hash] {
+			seen[hash] = true
+			plan.hashes = append(plan.hashes, hash)
+		}
+		plan.items = append(plan.items, albumDebridCheckItem{SourceKey: dto.SourceKey, Hash: hash})
+	}
+	if len(plan.items) == 0 {
+		return nil
+	}
+	plan.dtos = append([]AlbumSourceDTO(nil), dtos...)
+	return plan
+}
+
+type albumDebridLedger struct {
+	positive           *resolvers.DebridAnswer
+	positiveProviderID string
+	negatives          int
+	noAnswer           int
+	rateLimited        int
+}
+
+// runAlbumDebridCheck performs the bounded post-render availability check and emits
+// phase="debrid" row updates. It never runs on the request path.
+func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan, cancel context.CancelFunc) {
+	if plan == nil {
+		return
+	}
+	defer cancel()
+	defer r.unregisterDebridInflight(plan.key)
+	defer func() { r.emitDebridAudit(plan, ctx.Err()) }()
+
+	svc := r.debridService()
+	if svc == nil {
+		return
+	}
+	providers := plan.cap.ProviderIDs
+	if len(providers) > albumDebridMaxProviders {
+		providers = providers[:albumDebridMaxProviders]
+	}
+	if len(providers) == 0 {
+		return
+	}
+
+	byHash := make(map[string][]int, len(plan.hashes))
+	for i := range plan.dtos {
+		hash := strings.ToLower(strings.TrimSpace(plan.dtos[i].InfoHash))
+		byHash[hash] = append(byHash[hash], i)
+	}
+	ledgers := make(map[string]*albumDebridLedger, len(plan.hashes))
+	pending := make(map[string]bool, len(plan.hashes))
+	for _, h := range plan.hashes {
+		ledgers[h] = &albumDebridLedger{}
+		pending[h] = true
+	}
+
+	providersDone := 0
+	for _, providerID := range providers {
+		if ctx.Err() != nil {
+			return
+		}
+		if len(pending) == 0 {
+			break
+		}
+		hashes := make([]string, 0, len(pending))
+		for h := range pending {
+			hashes = append(hashes, h)
+		}
+		sort.Strings(hashes)
+		callCtx, callCancel := context.WithTimeout(ctx, albumDebridProviderBudget)
+		answers, err := svc.CheckProviderAnswers(callCtx, providerID, hashes, plan.force)
+		callCancel()
+		providersDone++
+
+		positives := make([]string, 0, len(hashes))
+		for _, h := range hashes {
+			led := ledgers[h]
+			if av, ok := answers[h]; ok {
+				if av.Cached {
+					if led.positive == nil {
+						answer := av
+						led.positive = &answer
+						led.positiveProviderID = providerID
+						positives = append(positives, h)
+					}
+				} else {
+					led.negatives++
+				}
+				continue
+			}
+			if errors.Is(err, resolvers.ErrDebridRateLimited) {
+				led.rateLimited++
+			} else {
+				led.noAnswer++
+			}
+		}
+		// Emit positive answers immediately; the user sees cached rows without waiting for
+		// the remaining providers.
+		var rows []AlbumSourceDTO
+		for _, h := range positives {
+			rows = append(rows, r.applyDebridCached(plan, h, ledgers[h], byHash[h])...)
+			delete(pending, h)
+		}
+		if len(rows) > 0 && ctx.Err() == nil {
+			plan.emitter.emitDebrid(rows, providersDone, len(providers), false)
+		}
+	}
+	// Providers that never settled (budget/cancel/error) are no-answers, never negatives.
+	notAsked := len(providers) - providersDone
+	if notAsked > 0 {
+		for h := range pending {
+			ledgers[h].noAnswer += notAsked
+		}
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+
+	var rows []AlbumSourceDTO
+	for _, h := range plan.hashes {
+		if !pending[h] {
+			continue
+		}
+		status, reason := albumDebridFinalStatus(ledgers[h], len(providers))
+		rows = append(rows, r.applyDebridTerminal(ctx, plan, h, status, reason, byHash[h])...)
+	}
+	plan.emitter.emitDebrid(rows, providersDone, len(providers), true)
+}
+
+// albumDebridFinalStatus applies the complete-negative rule.
+func albumDebridFinalStatus(led *albumDebridLedger, providerCount int) (string, string) {
+	switch {
+	case led.positive != nil:
+		return resolvers.DebridStatusCached, ""
+	case led.negatives == providerCount && led.negatives > 0:
+		return resolvers.DebridStatusNotCached, "all_negative"
+	case led.rateLimited > 0 && led.noAnswer == 0 && led.negatives == 0:
+		return resolvers.DebridStatusRateLimited, "rate_limited"
+	default:
+		return resolvers.DebridStatusUnknown, "no_answer"
+	}
+}
+
+func (r *Router) applyDebridCached(plan *albumDebridPlan, hash string, led *albumDebridLedger, indexes []int) []AlbumSourceDTO {
+	if led == nil || led.positive == nil {
+		return nil
+	}
+	providerName := plan.cap.providerName(led.positiveProviderID)
+	if providerName == "" {
+		providerName = led.positiveProviderID
+	}
+	stateSource := strings.TrimSpace(led.positive.Source)
+	if stateSource == "" {
+		stateSource = "provider"
+	}
+	checkedAt := led.positive.CheckedAt
+	if checkedAt.IsZero() {
+		checkedAt = time.Now().UTC()
+	}
+	r.debridStates.put(plan.albumKey, hash, albumDebridState{
+		Status: resolvers.DebridStatusCached, ProviderID: led.positiveProviderID,
+		ProviderName: providerName, CheckedAt: checkedAt,
+	})
+	rows := make([]AlbumSourceDTO, 0, len(indexes))
+	for _, idx := range indexes {
+		dto := plan.dtos[idx]
+		r.setDebridResult(&dto, resolvers.DebridStatusCached, led.positiveProviderID, providerName, stateSource, "", checkedAt)
+		plan.dtos[idx] = dto
+		rows = append(rows, dto)
+	}
+	return rows
+}
+
+func (r *Router) applyDebridTerminal(ctx context.Context, plan *albumDebridPlan, hash, status, reason string, indexes []int) []AlbumSourceDTO {
+	rows := make([]AlbumSourceDTO, 0, len(indexes))
+	checkedAt := time.Now().UTC()
+	for _, idx := range indexes {
+		dto := plan.dtos[idx]
+		r.setDebridResult(&dto, status, "", "", "", reason, checkedAt)
+		if status == resolvers.DebridStatusNotCached && plan.force && r.debridContentStore != nil {
+			if ref, ok := plan.mappings[dto.SourceKey]; ok && ref.ProviderID != "" {
+				if err := r.debridContentStore.MarkHashUnavailable(ctx, ref.ProviderID, hash, "availability_miss"); err == nil {
+					dto.DebridMappingState = library.DebridContentStale
+				}
+			}
+		}
+		plan.dtos[idx] = dto
+		rows = append(rows, dto)
+	}
+	return rows
+}
+
+func (r *Router) setDebridResult(dto *AlbumSourceDTO, status, providerID, providerName, stateSource, reason string, checkedAt time.Time) {
+	prev := dto.DebridStatus
+	dto.DebridStatus = status
+	dto.DebridProviderID = providerID
+	dto.DebridProviderName = providerName
+	dto.DebridStateSource = stateSource
+	dto.DebridCheckReason = reason
+	dto.DebridCheckedAtUnixMS = checkedAt.UnixMilli()
+	switch status {
+	case resolvers.DebridStatusCached:
+		dto.RequiresDebridCache = false
+		dto.Delivery = resolvers.DeliveryDebrid
+		if prev == resolvers.DebridStatusNotCached {
+			dto.Downloadable = true
+			dto.DownloadDisabledText = ""
+		}
+	case resolvers.DebridStatusNotCached:
+		dto.Downloadable = false
+		dto.RequiresDebridCache = true
+		dto.DownloadDisabledText = debridNotCachedReason
+	case resolvers.DebridStatusUnknown, resolvers.DebridStatusRateLimited:
+		dto.RequiresDebridCache = false
+		dto.DownloadDisabledText = ""
+	}
+}
+
+func (r *Router) debridService() *resolvers.DebridService {
+	if r == nil || r.resolver == nil {
+		return nil
+	}
+	return r.resolver.DebridService()
+}
+
+func (r *Router) registerDebridInflight(key string, cancel context.CancelFunc) {
+	if r == nil || key == "" {
+		return
+	}
+	r.albumDebridInflightMu.Lock()
+	if r.albumDebridInflight == nil {
+		r.albumDebridInflight = make(map[string]context.CancelFunc)
+	}
+	r.albumDebridInflight[key] = cancel
+	r.albumDebridInflightMu.Unlock()
+}
+
+func (r *Router) unregisterDebridInflight(key string) {
+	if r == nil || key == "" {
+		return
+	}
+	r.albumDebridInflightMu.Lock()
+	delete(r.albumDebridInflight, key)
+	r.albumDebridInflightMu.Unlock()
+}
+
+func (r *Router) cancelDebridInflight(key string) bool {
+	if r == nil || key == "" {
+		return false
+	}
+	r.albumDebridInflightMu.Lock()
+	cancel := r.albumDebridInflight[key]
+	r.albumDebridInflightMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
+
+func (r *Router) emitDebridAudit(plan *albumDebridPlan, ctxErr error) {
+	if r == nil || plan == nil || r.logger == nil {
+		return
+	}
+	r.logger.Debug("album debrid check finished",
+		"album_key", plan.albumKey,
+		"rows", len(plan.items),
+		"hashes", len(plan.hashes),
+		"canceled", ctxErr != nil,
+	)
+}
