@@ -825,3 +825,43 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Goal:** Stop archive.org same-name false positives (for example a *Deep Cuts* album by another artist) from being offered as the requested album/track. The resolver must treat album-name agreement as recall only, and admit a file only after strong local evidence.
 * **Deliverable:** the archive matcher now requires a real title/filename token match, rejects a known artist mismatch (except `Various Artists`/compilation filenames carrying the track artist), and rejects duration deltas beyond ±10 s or 5% (max 15 s) when both sides are known. Album match is only a score boost. Album Sources queries all representative tracks for the archive provider, so a source needs multiple matched tracks rather than one loose match.
 * **Verification:** regression tests for the *Deep Cuts* same-name/wrong-artist case, duration mismatch, and a legitimate `Various Artists` compilation; resolver/album-source/client suites and `make verify` pass.
+
+### UI Milestone 31: Library "All" Tab & Liked Songs Rendering
+* **Goal:** Make "Your Library" default to an "All" view that shows Liked Songs, Playlists, Saved Albums and Followed Artists at once, each in its own container, and fix the liked-songs list where rows render without any track information (including the title).
+* **Packages:** `ui/qml/views/LibraryView.qml`, shared shelf/card components, `go/internal/app/` library commands, tests.
+* **Deliverables:** default "All" filter with per-section containers, counts and empty states; optional per-section collapse; liked-songs rows populated with title, artist, album, duration, artwork and the existing now-playing/availability states; consistent ordering and limits; offline/daemon-disconnected behavior; hints and accessible names for the new filter and rows.
+* **Verification:** Go tests for the library payloads (sections, ordering, empty), QML offscreen tests for the All tab and a populated liked-songs row, zero QML errors; `make verify` passes.
+
+### UI Milestone 32: Debrid Remote Cache & Album Content Mapping
+* **Goal:** Add an opt-in Debrid option that asks the provider to cache, server-side, content downloaded locally from a torrent that was not cached (improving availability and sometimes download speed), and persist the album↔Debrid content mapping so a cached Debrid source can be reused to play a specific album track.
+* **Dependency:** Builds on UI M19 (cloud jobs) and UI M11/M20 (Debrid resolver, downloads manager). Migration number is assigned at landing and reconciled with parallel milestones.
+* **Packages:** `go/internal/resolvers/debrid*.go`, `go/internal/library/` (new migration + mapping store), `go/internal/app/debrid*.go`, `ui/qml/views/AddonsView.qml`, `SettingsView.qml`, tests.
+* **Deliverables:** per-provider opt-in policy (manual action and/or automatic after a completed local download), deduplicated cloud-job submission reusing the existing slot caps and budgets, persisted album/release↔provider torrent id/infohash/file-index mapping (with content identity), reuse of a cached mapping in Sources/Album Sources, redacted status telemetry, and no submission when the provider already reports cached.
+* **Verification:** hermetic provider fixtures for submit/poll/cached/uncached/rate-limited, mapping dedupe and budget guards, no duplicate submissions; client Go tests and `make verify` pass.
+
+### UI Milestone 33: Debrid-Aware Album Sources
+* **Goal:** Replace the static "Debrid: not checked" label with the real per-source availability of the album's release, checked asynchronously after the list renders (checking → cached / not cached), and allow downloading the album through Debrid.
+* **Dependency:** UI M32 (mapping), UI M35 (loading model), UI M19 (cloud jobs).
+* **Packages:** `ui/qml/components/AlbumSourcesDialog.qml`, `go/internal/app/album_sources.go`, Debrid availability cache, resolvers, tests.
+* **Deliverables:** per-row async state with request ids and cancellation on dialog close; "Download album via Debrid" using a coherent release and the stored mapping/file list; copy for checking, cached, not cached, rate-limited and unavailable; the initial list never blocks on availability.
+* **Verification:** Go fixture tests for cached/uncached/rate-limited/timeout, QML offscreen tests for every state, zero QML errors; `make verify` passes.
+
+### UI Milestone 34: Source Ordering Configuration
+* **Goal:** Make the ordering of sources for albums and tracks intentional and configurable (for example Internet Archive first, then Debrid-cached sources, then the rest) instead of an incidental result of resolver concatenation.
+* **Dependency:** UI M33 (availability states) and the archive provider (M28).
+* **Packages:** resolver ranking (`go/internal/resolvers/`), settings, `SourcesPanel.qml`, `AlbumSourcesDialog.qml`, tests.
+* **Deliverables:** a deterministic ranking key (tier → availability → quality profile → seeders → provider priority), user-configurable source-kind order persisted in settings, a visible explanation of the active order, and stable tie-breaking.
+* **Verification:** table-driven ranking tests, settings round-trip, QML tests proving the configured order renders; `make verify` passes.
+
+### UI Milestone 35: Sources Responsiveness & Interaction
+* **Goal:** Fix slow album-source loading by identifying the bottleneck/timeout and presenting results as they arrive, and make a source row interactive (context menu) while external sources are still loading.
+* **Packages:** `go/internal/app/album_sources.go` (incremental emission), `ui/qml/components/SourcesPanel.qml`, `AlbumSourcesDialog.qml`, router events, tests.
+* **Deliverables:** progressive results (local/group first, external appended), per-phase timeouts and cancellation, per-row actions available immediately, phase skeletons and a truthful "still searching" indicator, no full-list wait for context menus.
+* **Verification:** Go timing/progressive-emission tests with fake providers, QML tests for partial lists and immediate menu availability, zero QML errors; `make verify` passes.
+
+### UI Milestone 36: Downloads State & Track List Truthfulness
+* **Goal:** Completed Debrid downloads must leave "Active" and appear under "Completed", and Debrid-sourced downloads must expose a real track list (as torrent-sourced downloads already do).
+* **Dependency:** UI M32 (album↔Debrid mapping/file list) and the UI M20 downloads manager.
+* **Packages:** `go/internal/app/downloads.go`, `go/internal/library/downloads_store.go`, `ui/qml/views/DownloadsView.qml`, tests.
+* **Deliverables:** state derived from actual completion (100% + verified) instead of provider phase, correct Active/Completed/Failed classification, Tracks expansion for Debrid jobs backed by the mapping/file list, consistent retry/open/remove actions.
+* **Verification:** Go tests for state transitions and classification, QML tests for tabs and the Tracks list, zero QML errors; `make verify` passes.
