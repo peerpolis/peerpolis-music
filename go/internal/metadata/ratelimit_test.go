@@ -20,12 +20,10 @@ func TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent(t *testing.T) {
 
 	var (
 		mu         sync.Mutex
-		timestamps []time.Time
 		userAgents []string
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		timestamps = append(timestamps, time.Now())
 		userAgents = append(userAgents, r.Header.Get("User-Agent"))
 		mu.Unlock()
 		w.Header().Set("ETag", `"abc-123"`)
@@ -46,8 +44,17 @@ func TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent(t *testing.T) {
 		t.Fatalf("musicbrainz.org interval = %v, want >= 1s", got)
 	}
 
-	// Use a deterministic 120ms interval on the local test server host to verify pacing quickly.
+	// Pacing is asserted against a fake clock advanced only by the injected sleep, so
+	// scheduling jitter can never make this test flaky.
 	const testInterval = 120 * time.Millisecond
+	now := time.Unix(1_700_000_000, 0)
+	var sleeps []time.Duration
+	client.now = func() time.Time { return now }
+	client.sleep = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		now = now.Add(d)
+		return nil
+	}
 	client.SetHostInterval(u.Host, testInterval)
 
 	for i := 0; i < 3; i++ {
@@ -62,18 +69,20 @@ func TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(timestamps) != 3 {
-		t.Fatalf("expected 3 requests, got %d", len(timestamps))
+	if len(userAgents) != 3 {
+		t.Fatalf("expected 3 requests, got %d", len(userAgents))
 	}
 	for i, ua := range userAgents {
 		if !strings.HasPrefix(ua, "PeerPolisMusic/0.3.0-test ") || !strings.Contains(ua, "peerpolis-music") {
 			t.Fatalf("request %d invalid User-Agent: %q", i, ua)
 		}
 	}
-	for i := 1; i < len(timestamps); i++ {
-		gap := timestamps[i].Sub(timestamps[i-1])
-		if gap < testInterval-20*time.Millisecond {
-			t.Fatalf("gap between req %d and %d was %v, want >= %v", i-1, i, gap, testInterval)
+	if len(sleeps) != 2 {
+		t.Fatalf("expected 2 pacing waits, got %d (%v)", len(sleeps), sleeps)
+	}
+	for i, wait := range sleeps {
+		if wait != testInterval {
+			t.Fatalf("pacing wait %d = %v, want %v", i, wait, testInterval)
 		}
 	}
 }

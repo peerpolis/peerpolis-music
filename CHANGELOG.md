@@ -6,6 +6,10 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Test determinism for the metadata rate limiter: the client now routes every wait through an injectable sleep seam, and `TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent` asserts the computed pacing against a fake clock instead of wall-clock timestamps recorded by the test server. The test is stable under `-race` and full-suite load, so `make verify` no longer needs the `GOFLAGS=-p=1` workaround.
+
 ## [0.33.0] - 2026-12-06
 
 ### Milestone

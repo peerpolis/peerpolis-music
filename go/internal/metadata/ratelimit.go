@@ -77,6 +77,9 @@ type RateLimitedHTTPClient struct {
 	maxRetries  int
 	baseBackoff time.Duration
 	now         func() time.Time
+	// sleep waits for d or returns early when ctx is cancelled. It is injectable so
+	// timing-sensitive behavior can be asserted without wall-clock races.
+	sleep func(context.Context, time.Duration) error
 
 	mu            sync.Mutex
 	hostIntervals map[string]time.Duration
@@ -94,6 +97,7 @@ func NewRateLimitedHTTPClient(version string, httpClient *http.Client) *RateLimi
 		maxRetries:  defaultMaxRetries,
 		baseBackoff: defaultBaseBackoff,
 		now:         time.Now,
+		sleep:       sleepContext,
 		hostIntervals: map[string]time.Duration{
 			"musicbrainz.org":      MusicBrainzMinInterval,
 			"coverartarchive.org":  100 * time.Millisecond,
@@ -175,7 +179,7 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 			}
 			lastErr = fmt.Errorf("http get %q: %w", rawURL, err)
 			if attempt < maxRetries {
-				if sleepErr := sleepContext(ctx, backoffDuration(baseBackoff, attempt)); sleepErr != nil {
+				if sleepErr := c.sleepFor(ctx, backoffDuration(baseBackoff, attempt)); sleepErr != nil {
 					return nil, sleepErr
 				}
 				continue
@@ -222,7 +226,7 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 			if delay <= 0 {
 				delay = backoffDuration(baseBackoff, attempt)
 			}
-			if sleepErr := sleepContext(ctx, delay); sleepErr != nil {
+			if sleepErr := c.sleepFor(ctx, delay); sleepErr != nil {
 				return nil, sleepErr
 			}
 			lastErr = statusErr
@@ -290,7 +294,7 @@ func (c *RateLimitedHTTPClient) Post(
 			}
 			lastErr = fmt.Errorf("http post %q: %w", safeURL, err)
 			if attempt < maxRetries {
-				if sleepErr := sleepContext(ctx, backoffDuration(baseBackoff, attempt)); sleepErr != nil {
+				if sleepErr := c.sleepFor(ctx, backoffDuration(baseBackoff, attempt)); sleepErr != nil {
 					return nil, sleepErr
 				}
 				continue
@@ -327,7 +331,7 @@ func (c *RateLimitedHTTPClient) Post(
 			if delay <= 0 {
 				delay = backoffDuration(baseBackoff, attempt)
 			}
-			if sleepErr := sleepContext(ctx, delay); sleepErr != nil {
+			if sleepErr := c.sleepFor(ctx, delay); sleepErr != nil {
 				return nil, sleepErr
 			}
 			lastErr = statusErr
@@ -394,14 +398,10 @@ func (c *RateLimitedHTTPClient) waitSlot(ctx context.Context, u *url.URL) error 
 	if interval > 0 && !lim.lastReq.IsZero() {
 		elapsed := c.now().Sub(lim.lastReq)
 		if wait := interval - elapsed; wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if err := c.sleepFor(ctx, wait); err != nil {
 				// Release gate without advancing lastReq so active callers aren't penalized.
 				lim.gate <- struct{}{}
-				return ctx.Err()
-			case <-timer.C:
+				return err
 			}
 		}
 	}
@@ -420,6 +420,15 @@ func backoffDuration(base time.Duration, attempt int) time.Duration {
 		return 10 * time.Second
 	}
 	return d
+}
+
+// sleepFor routes every wait through the injectable seam, falling back to the real
+// context-aware sleep when a client was not built through the constructor.
+func (c *RateLimitedHTTPClient) sleepFor(ctx context.Context, d time.Duration) error {
+	if c.sleep != nil {
+		return c.sleep(ctx, d)
+	}
+	return sleepContext(ctx, d)
 }
 
 func parseRetryAfter(header string, now time.Time) time.Duration {
