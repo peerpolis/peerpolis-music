@@ -385,6 +385,8 @@ func (m *Manager) RecordCommand(cmd string, duration time.Duration, ok bool, err
 		lowerCmd := strings.ToLower(c)
 		if strings.HasPrefix(lowerCmd, "identity.") ||
 			strings.HasPrefix(lowerCmd, "trackers.") ||
+			strings.HasPrefix(lowerCmd, "search.history.") ||
+			lowerCmd == "catalog.search" ||
 			lowerCmd == "clipboard.tracker" {
 			reqSummary = "[REDACTED PAYLOAD]"
 			respSummary = "[REDACTED PAYLOAD]"

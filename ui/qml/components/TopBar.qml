@@ -37,6 +37,9 @@ Rectangle {
     signal backClicked()
     signal forwardClicked()
     signal searchSubmitted(string query)
+    // UI M30: explicit submission (Enter) is a distinct commit from the typing
+    // debounce above; only this signal may record a recent search.
+    signal searchCommitted(string query)
     signal drawerToggleClicked()
     signal daemonStatusClicked()
     signal networkBadgeClicked()
@@ -162,7 +165,9 @@ Rectangle {
             }
             onAccepted: {
                 searchDebounce.stop()
-                topBar.searchSubmitted(text.trim())
+                var submitted = text.trim()
+                topBar.searchSubmitted(submitted)
+                topBar.searchCommitted(submitted)
             }
 
             background: Rectangle {

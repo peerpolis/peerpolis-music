@@ -78,6 +78,11 @@ func IsSensitiveCommand(cmd string) bool {
 		return true
 	case strings.HasPrefix(c, "trackers."):
 		return true
+	case strings.HasPrefix(c, "search.history."):
+		return true
+	case c == "catalog.search":
+		// UI M30: search text is user data; debug payloads must not retain it.
+		return true
 	case c == "clipboard.tracker":
 		return true
 	case strings.HasPrefix(c, "transfers.close"):

@@ -21,7 +21,7 @@ func TestTrackerCommandsAreSensitive(t *testing.T) {
 			t.Fatalf("expected %q to be a sensitive command", cmd)
 		}
 	}
-	for _, cmd := range []string{"clipboard.track", "stream.openCandidate", "catalog.search"} {
+	for _, cmd := range []string{"clipboard.track", "stream.openCandidate", "catalog.artist"} {
 		if IsSensitiveCommand(cmd) {
 			t.Fatalf("expected %q to stay non-sensitive for tracker redaction", cmd)
 		}
@@ -72,15 +72,15 @@ func TestTrackerCommandPayloadsAreFullyRedacted(t *testing.T) {
 		}
 	}
 
-	// Non-tracker commands still get sanitized summaries rather than a blanket
+	// Non-sensitive commands still get sanitized summaries rather than a blanket
 	// "[REDACTED PAYLOAD]" so the RPC view stays useful.
-	mgr.RecordCommand("catalog.search", time.Millisecond, true, "", json.RawMessage(`{"q":"nirvana"}`), map[string]any{"count": 1})
-	search := mgr.Commands(1)[0]
-	if search.Command != "catalog.search" {
-		t.Fatalf("expected catalog.search newest, got %q", search.Command)
+	mgr.RecordCommand("catalog.artist", time.Millisecond, true, "", json.RawMessage(`{"mbid":"abc"}`), map[string]any{"name": "Artist"})
+	artist := mgr.Commands(1)[0]
+	if artist.Command != "catalog.artist" {
+		t.Fatalf("expected catalog.artist newest, got %q", artist.Command)
 	}
-	if search.RequestSummary == "[REDACTED PAYLOAD]" {
-		t.Fatal("non-tracker command should keep a sanitized summary")
+	if artist.RequestSummary == "[REDACTED PAYLOAD]" {
+		t.Fatal("non-sensitive command should keep a sanitized summary")
 	}
 
 	// The export snapshot is Debug Mode's shareable artifact: it must not leak

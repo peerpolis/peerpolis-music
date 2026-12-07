@@ -277,6 +277,15 @@ type Settings struct {
 	// the Core M18 Debrid source-peer role.
 	DebridSource DebridSourceSettings `json:"debrid_source"`
 	Trackers     TrackerSettings      `json:"trackers"`
+	// Search is the UI M30 client-local search convenience configuration.
+	Search SearchSettings `json:"search"`
+}
+
+// SearchSettings controls client-local search conveniences (UI M30).
+type SearchSettings struct {
+	// RememberHistory persists submitted search queries on this device. Default true;
+	// turning it off deletes the stored rows through search.history.setEnabled.
+	RememberHistory bool `json:"remember_history"`
 }
 
 // RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
@@ -418,6 +427,9 @@ func DefaultSettings() Settings {
 		Trackers: TrackerSettings{
 			UseManagedTrackers:   true,
 			AutoEnableDiscovered: false,
+		},
+		Search: SearchSettings{
+			RememberHistory: true,
 		},
 	}
 }

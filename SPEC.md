@@ -816,10 +816,17 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Verification:** Go tests for availability and auto-resolution; offscreen QML tests for the icon and the focus ring; `make verify` passes.
 
 ### UI Milestone 30: Search History
-* **Goal:** Remember recent searches with quick access and explicit clearing, without syncing them off-device.
-* **Packages:** `go/internal/library` (migration), `go/internal/app/` (search command), `ui/qml/views/SearchView.qml`, tests.
-* **Deliverable:** a bounded, deduplicated recent-search list shown on an empty query, per-item removal, clear-all, and local-only storage; no server or peer traffic.
-* **Verification:** store tests (bounds, dedupe, ordering, clear); offscreen QML tests; `make verify` passes.
+* **Goal:** Remember recent catalog searches with one-click replay and explicit clearing, without syncing them off-device or adding any network traffic.
+* **Dependency:** none (client-only; no core RPC/proto/daemon change). `golang.org/x/text` is already a direct dependency.
+* **Packages:** `go/internal/library/migrations/015_search_history.sql`, `go/internal/library/search_history.go`, `go/internal/app/search_history.go`, `go/internal/app/router.go`, `go/internal/config/settings.go`, `go/internal/debuglog/redact.go`, `go/internal/debuglog/manager.go`, `ui/qml/views/SearchView.qml`, `ui/qml/Main.qml`, `ui/qml/components/TopBar.qml`, `ui/qml/components/HintRegistry.qml`, `ui/tests/test_m30_ui.cpp`, tests.
+* **Deliverables:**
+  * **Commit point:** records only an explicit submit (Enter), a primary result activation (open artist/album, play track/album, start radio) and a history replay; typing/debounce, filter chips, programmatic route restores and archive searches never record.
+  * **Storage:** a `search_history` table in the existing client SQLite DB with a normalized dedupe key (NFKC + case fold + diacritic removal + whitespace collapse), the latest display text and a monotonic recency counter; hard cap 20 with LRU eviction; no timestamps, counts, filters or results; one-character/symbol queries (`@`, `a`, `!!!`) are valid.
+  * **Commands:** `search.history.list|record|remove|clear|setEnabled`, client-local and validated; `clear` is a real `DELETE`; `remove` is idempotent; disabling the "Remember recent searches" switch (default on) persists the setting and deletes stored rows; a delete-generation token prevents an in-flight record from resurrecting a cleared/removed query.
+  * **UI:** the empty-query Search panel shows "Recent searches" with ordered rows, click-to-replay (filter reset to `All`), per-row remove, a confirmed "Clear all" with the shared `OverlayPanel` shell, empty/disabled/loading/unavailable states, a local-only privacy note, and keyboard/accessibility coverage registered in the hint inventory.
+  * **Privacy:** no daemon/peer/provider traffic, no telemetry, no query logging; `search.history.*` and `catalog.search` debug payloads are fully redacted from the RPC ring buffer and diagnostic export; the stored table contains no wall-clock timestamps or device/user identifiers.
+* **Refusals:** no daemon RPC or proto change, no cross-device or group sync, no history for the archive search box, no autocomplete/suggestion engine, no wall-clock timestamps or popularity counts, no QML-side normalization/dedupe/capping, no soft-delete ("clear" deletes rows), no rewrite of shipped migrations.
+* **Verification:** failing-first store tests (normalization/dedupe, one-character queries, cap/eviction, ordering, remove, clear, delete-generation); command tests with the daemon disabled (local-only, validation, disabled setting, purge); debug-redaction tests (ring/export/disk); offscreen QML matrix for empty/populated/removed/cleared/disabled/unavailable/offline states, the Enter-vs-debounce commit point, and zero non-local commands; `m24_1_ui` hint inventory green; `make verify` passes.
 
 ### UI Milestone 28.5: Archive False-Positive Rejection
 * **Goal:** Stop archive.org same-name false positives (for example a *Deep Cuts* album by another artist) from being offered as the requested album/track. The resolver must treat album-name agreement as recall only, and admit a file only after strong local evidence.

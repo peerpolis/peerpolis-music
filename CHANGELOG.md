@@ -6,6 +6,50 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 30 — Search History
+([SPEC.md §8 UI M30](SPEC.md#ui-milestone-30-search-history)).
+
+### Added
+
+- A client-local recent-search list on the Search view's empty-query panel: the
+  last 20 committed catalog queries, newest first, deduplicated by a normalized
+  key (Unicode NFKC + case fold + diacritic removal + whitespace collapse), with
+  one-click replay, per-entry removal and a confirmed "Clear all".
+- `search.history.list|record|remove|clear|setEnabled` client-local commands
+  backed by migration `015_search_history.sql`; they never call `peerpolisd`, a
+  peer or a metadata provider, and one-character/symbol queries (`@`, `a`,
+  `!!!`) are remembered like any other query.
+- A "Remember recent searches" switch (default on) in the Search panel; turning
+  it off persists the setting and deletes the searches stored on the device.
+
+### Changed
+
+- Enter in the search field is now a distinct commit from the 320 ms
+  instant-search debounce: only explicit submits, primary result activations
+  (open artist/album, play track/album, start radio) and history replays are
+  remembered, so typing prefixes never enter the history.
+- Replaying a recent search runs it with the `All` filter; filters are not
+  stored in the history.
+
+### Security
+
+- `search.history.*` and `catalog.search` request/response payloads are fully
+  redacted from debug command traces and the diagnostic export; search queries
+  are never written to debug logs or telemetry. The history table stores no
+  wall-clock timestamps, device identifiers or results, and a delete-generation
+  token prevents an in-flight record from resurrecting a cleared entry.
+
+### Verification
+
+- Hermetic Go store/command/redaction tests (`-race`), offscreen QML state
+  matrix for the empty-query panel, Enter-vs-debounce commit-point test and
+  zero non-local command assertions; `m24_1_ui` hint inventory green;
+  `make verify` passes.
+
 ## [0.32.0] - 2026-12-06
 
 ### Milestone

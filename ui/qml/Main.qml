@@ -1844,6 +1844,11 @@ ApplicationWindow {
                                 root.navigateTo("Search", { query: q })
                             }
                         }
+                        onSearchCommitted: function(q) {
+                            // UI M30: only an explicit submit is a committed search;
+                            // the debounced onSearchSubmitted above never records.
+                            if (q.length > 0) searchView.recordSearch(q)
+                        }
                     }
 
                     // Active View Container
@@ -1876,9 +1881,11 @@ ApplicationWindow {
                             likedKeys: root.likedKeys
                             pinnedTrackKeys: root.pinnedTrackKeys
                             localTrackStates: root.localTrackStates
-                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
-                            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
-                            onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
+                            // UI M30: opening or playing a result confirms the query
+                            // that produced it; follow-up actions (like/queue/pin/...) do not.
+                            onOpenArtist: function(mbid, hint) { searchView.recordCurrentSearch(); root.navigateTo("Artist", { id: mbid, hint: hint }) }
+                            onOpenAlbum: function(mbid, hint) { searchView.recordCurrentSearch(); root.navigateTo("Album", { id: mbid, hint: hint }) }
+                            onPlayTrack: function(track) { searchView.recordCurrentSearch(); if (root.hasCtrl) audioController.playTrack(track) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
                             onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
@@ -1886,9 +1893,13 @@ ApplicationWindow {
                             onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
                             onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
-                            onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
-                            onStartRadioFromArtist: function(mbid, name) { root.startRadioFromArtist(mbid, name) }
-                            onPlayAlbumRequested: function(mbid, shuffle) { root.playAlbumById(mbid, shuffle) }
+                            onStartRadioFromTrack: function(track) { searchView.recordCurrentSearch(); root.startRadioFromTrack(track) }
+                            onStartRadioFromArtist: function(mbid, name) { searchView.recordCurrentSearch(); root.startRadioFromArtist(mbid, name) }
+                            onPlayAlbumRequested: function(mbid, shuffle) { searchView.recordCurrentSearch(); root.playAlbumById(mbid, shuffle) }
+                            onSearchQueryReplayed: function(q) {
+                                topBar.setSearchQuerySilently(q)
+                                root.currentRoute = { view: "Search", id: "", query: q }
+                            }
                         }
 
                         ArtistView {

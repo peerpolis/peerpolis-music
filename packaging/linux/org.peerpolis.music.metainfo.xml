@@ -34,6 +34,20 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.33.0" date="2026-12-06">
+      <description>
+        <p>
+          Adds Spotify-like recent searches to Search: the last 20 committed
+          catalog queries are remembered in the client's local SQLite database
+          (bounded, deduplicated and ordered by recency), shown on the
+          empty-query panel with one-click replay, per-entry removal and a
+          confirmed clear-all. Typing prefixes are never recorded, queries are
+          never sent to the daemon, peers or metadata providers, and a
+          "Remember recent searches" switch (default on) stops recording and
+          deletes the stored entries when turned off.
+        </p>
+      </description>
+    </release>
     <release version="0.32.0" date="2026-12-06">
       <description>
         <p>
@@ -46,6 +60,9 @@
           groups; the source-policy dialog and pending restart writes preserve
           the persisted discovery selection, and an offline daemon keeps the last
           known selection read-only.
+        </p>
+      </description>
+    </release>
         </p>
       </description>
     </release>

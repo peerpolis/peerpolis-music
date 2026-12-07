@@ -17,6 +17,20 @@ ScrollView {
     property var pinnedTrackKeys: ({})
     property var localTrackStates: ({})
 
+    // UI M30 client-local recent searches. The model is a projection of the Go
+    // SQLite store; QML never normalizes, dedupes or caps on its own.
+    property bool historyEnabled: true
+    property bool historyLoaded: false
+    property bool historyStale: true
+    property bool historyLoading: false
+    property bool historyBusy: false
+    property string historyError: ""
+    readonly property bool historyUnavailable: !coreBridge || !coreBridge.coreConnected
+        || historyError.length > 0
+    property int historyGeneration: 0
+    property string historyListRequestId: ""
+    readonly property int historyCount: searchHistoryModel.count
+
     // UI Milestone 18 presentation state. Counts come from the applied response
     // slices, never from the models (which are cleared while loading).
     property int trackResultCount: -1
@@ -113,6 +127,7 @@ ScrollView {
     signal startRadioFromTrack(var track)
     signal startRadioFromArtist(string mbid, string name)
     signal playAlbumRequested(string mbid, bool shuffle)
+    signal searchQueryReplayed(string query)
 
     // Card / hero menu target (updated when a card requests its menu).
     property string menuCardKind: ""
@@ -472,6 +487,7 @@ ScrollView {
         resetViewsAndScroll()
 
         if (query.length === 0) {
+            ensureHistoryFresh()
             loading = false
             pendingRequestId = ""
             tracksModel.clear()
@@ -543,13 +559,98 @@ ScrollView {
         runSearch(undefined, undefined, true)
     }
 
+    // --- UI M30 recent searches -------------------------------------------------
+
+    function ensureHistoryFresh() {
+        if (!coreBridge || !coreBridge.coreConnected) return
+        if (query.length !== 0) return
+        if (historyLoading || historyBusy) return
+        if (historyLoaded && !historyStale) return
+        historyLoading = true
+        historyError = ""
+        historyListRequestId = coreBridge.callAsyncParams("search.history.list", {})
+    }
+
+    function applyHistoryList(data) {
+        var items = data && data.entries ? data.entries : []
+        searchHistoryModel.setItems(items)
+        historyEnabled = data && data.enabled !== undefined ? data.enabled === true : true
+        var generation = data && data.generation !== undefined ? Number(data.generation) : 0
+        if (generation > historyGeneration) historyGeneration = generation
+        historyLoaded = true
+        historyStale = false
+        historyLoading = false
+        historyBusy = false
+        historyError = ""
+    }
+
+    function recordSearch(q) {
+        if (!coreBridge || !coreBridge.coreConnected) return
+        var trimmed = String(q === undefined || q === null ? "" : q).trim()
+        if (trimmed.length === 0) return
+        historyStale = true
+        coreBridge.callAsyncParams("search.history.record", {
+            query: trimmed,
+            generation: historyGeneration
+        })
+    }
+
+    function recordCurrentSearch() {
+        recordSearch(query)
+    }
+
+    function replaySearch(entryQuery) {
+        var trimmed = String(entryQuery === undefined || entryQuery === null ? "" : entryQuery).trim()
+        if (trimmed.length === 0) return
+        activeFilter = "all"
+        runSearch(trimmed, "all", false)
+        recordSearch(trimmed)
+        searchQueryReplayed(trimmed)
+    }
+
+    function removeHistoryEntry(entryQuery, rowIndex) {
+        if (!coreBridge || !coreBridge.coreConnected) return
+        var trimmed = String(entryQuery === undefined || entryQuery === null ? "" : entryQuery).trim()
+        if (trimmed.length === 0) return
+        var items = []
+        for (var i = 0; i < searchHistoryModel.count; ++i) {
+            var it = searchHistoryModel.get(i)
+            if (!it) continue
+            if (String(it.query) === trimmed) continue
+            items.push({ query: String(it.query) })
+        }
+        searchHistoryModel.setItems(items)
+        historyBusy = true
+        historyError = ""
+        coreBridge.callAsyncParams("search.history.remove", { query: trimmed })
+        if (searchHistoryModel.count > 0) {
+            searchHistoryList.focusIndex(Math.max(0, Math.min(rowIndex, searchHistoryModel.count - 1)))
+        } else {
+            searchHistoryRememberToggle.forceActiveFocus()
+        }
+    }
+
+    function confirmClearHistory() {
+        if (!coreBridge || !coreBridge.coreConnected) return
+        historyBusy = true
+        historyError = ""
+        coreBridge.callAsyncParams("search.history.clear", {})
+    }
+
+    function setHistoryEnabled(enabled) {
+        if (!coreBridge || !coreBridge.coreConnected) return
+        historyBusy = true
+        historyError = ""
+        coreBridge.callAsyncParams("search.history.setEnabled", { enabled: enabled === true })
+    }
+
     function focusTracks() {
         return searchTracksList.focusFirst()
     }
 
     // Main.focusPrimaryList() dispatch for the Search view (plan section 6.3).
     function focusPrimaryResult() {
-        if (query.length === 0) return false
+        if (query.length === 0) return searchHistoryList.focusFirst()
         if (activeFilter === "artists") {
             if (artistsModel.count <= 0) return false
             return searchArtistsGrid.focusFirst()
@@ -577,9 +678,15 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
 
+    Component.onCompleted: ensureHistoryFresh()
+    onVisibleChanged: {
+        if (visible) ensureHistoryFresh()
+    }
+
     JsonListModel { id: tracksModel }
     JsonListModel { id: artistsModel }
     JsonListModel { id: albumsModel }
+    JsonListModel { id: searchHistoryModel }
 
     Connections {
         target: coreBridge
@@ -595,6 +702,93 @@ ScrollView {
             }
             searchView.errorMessage = ""
             searchView.applyResults(data)
+        }
+    }
+
+    Connections {
+        target: coreBridge
+        function onCoreConnectedChanged() {
+            if (coreBridge.coreConnected) searchView.ensureHistoryFresh()
+        }
+    }
+
+    // UI M30 recent-search command completions. A list only applies to its own
+    // request; mutations never clear the model on failure (they re-list instead).
+    Connections {
+        target: coreBridge
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "search.history.list") {
+                if (requestId !== searchView.historyListRequestId) return
+                searchView.historyListRequestId = ""
+                if (!ok) {
+                    searchView.historyLoading = false
+                    searchView.historyError = qsTr("Recent searches are unavailable right now.")
+                    return
+                }
+                searchView.applyHistoryList(data)
+                return
+            }
+            if (method === "search.history.record") {
+                if (ok && data && data.generation !== undefined) {
+                    var recGen = Number(data.generation)
+                    if (recGen > searchView.historyGeneration) searchView.historyGeneration = recGen
+                }
+                searchView.historyStale = true
+                return
+            }
+            if (method === "search.history.remove") {
+                searchView.historyBusy = false
+                if (ok) {
+                    if (data && data.generation !== undefined) {
+                        var remGen = Number(data.generation)
+                        if (remGen > searchView.historyGeneration) searchView.historyGeneration = remGen
+                    }
+                } else {
+                    searchView.historyError = qsTr("Recent searches are unavailable right now.")
+                    searchView.historyStale = true
+                    searchView.ensureHistoryFresh()
+                }
+                return
+            }
+            if (method === "search.history.clear") {
+                searchView.historyBusy = false
+                if (ok) {
+                    searchHistoryModel.clear()
+                    if (data && data.generation !== undefined) {
+                        var clearGen = Number(data.generation)
+                        if (clearGen > searchView.historyGeneration) searchView.historyGeneration = clearGen
+                    }
+                } else {
+                    searchView.historyError = qsTr("Recent searches are unavailable right now.")
+                    searchView.historyStale = true
+                    searchView.ensureHistoryFresh()
+                }
+                return
+            }
+            if (method === "search.history.setEnabled") {
+                searchView.historyBusy = false
+                if (ok && data) {
+                    searchView.historyEnabled = data.enabled === true
+                    searchHistoryRememberToggle.checked = searchView.historyEnabled
+                    if (data.generation !== undefined) {
+                        var enGen = Number(data.generation)
+                        if (enGen > searchView.historyGeneration) searchView.historyGeneration = enGen
+                    }
+                    if (searchView.historyEnabled) {
+                        searchView.historyStale = true
+                        searchView.ensureHistoryFresh()
+                    } else {
+                        searchHistoryModel.clear()
+                        searchView.historyLoaded = true
+                        searchView.historyStale = false
+                        searchView.historyError = ""
+                    }
+                } else {
+                    searchView.historyError = qsTr("Recent searches are unavailable right now.")
+                    searchView.historyStale = true
+                    searchView.ensureHistoryFresh()
+                }
+            }
         }
     }
 
@@ -954,35 +1148,303 @@ ScrollView {
             }
         }
 
-        // Empty prompt state
+        // UI M30 recent searches (client-local; shown only for an empty query).
         Rectangle {
+            id: searchHistorySection
+            objectName: "searchHistorySection"
             visible: searchView.query.length === 0
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
-            implicitHeight: 132
+            implicitHeight: searchHistoryColumn.implicitHeight + Theme.spaceLg * 2
             radius: Theme.radiusMd
             color: Theme.bgElevated
             border.color: Theme.borderSubtle
             border.width: 1
 
             ColumnLayout {
-                anchors.centerIn: parent
-                spacing: Theme.spaceXs
+                id: searchHistoryColumn
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
 
-                Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Find your favorite artists, albums, and tracks")
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontMd
-                    font.bold: true
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        text: qsTr("Recent searches")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontMd
+                        font.bold: true
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        id: searchHistoryClearAllButton
+                        objectName: "searchHistoryClearAllButton"
+                        visible: searchView.historyEnabled && searchView.historyCount > 0
+                        enabled: !searchView.historyBusy
+                        text: qsTr("Clear all")
+                        Accessible.name: text
+                        Accessible.description: qsTr("Permanently deletes all recent searches stored on this device")
+                        onClicked: clearHistoryConfirm.open()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: searchHistoryClearAllButton.hovered ? Theme.bgHover : "transparent"
+                            border.color: Theme.borderSubtle
+                            border.width: 1
+                        }
+                        contentItem: Label {
+                            text: searchHistoryClearAllButton.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: Theme.spaceSm
+                            rightPadding: Theme.spaceSm
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        HoverToolTip {
+                            text: qsTr("Deletes every recent search stored on this device; search results and peerpolisd data are unaffected")
+                            tooltipEnabled: searchHistoryClearAllButton.visible && searchHistoryClearAllButton.enabled
+                        }
+                    }
                 }
 
                 Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Type in the search bar above — searches are rate-limited and cached locally in SQLite.")
+                    Layout.fillWidth: true
+                    visible: searchView.historyLoading
+                    text: qsTr("Loading recent searches…")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "searchHistoryErrorLabel"
+                    Layout.fillWidth: true
+                    visible: searchView.historyUnavailable
+                    text: searchView.historyError
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    id: searchHistoryRetryButton
+                    objectName: "searchHistoryRetryButton"
+                    visible: searchView.historyUnavailable
+                    enabled: !searchView.historyBusy
+                    text: qsTr("Retry")
+                    Accessible.name: text
+                    onClicked: {
+                        searchView.historyError = ""
+                        searchView.historyStale = true
+                        searchView.ensureHistoryFresh()
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: searchHistoryRetryButton.hovered ? Theme.bgHover : "transparent"
+                        border.color: Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: Label {
+                        text: searchHistoryRetryButton.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        leftPadding: Theme.spaceSm
+                        rightPadding: Theme.spaceSm
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: !searchView.historyEnabled
+                    text: qsTr("Recent searches are off. Turning them off deletes the searches stored on this device.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: searchView.historyEnabled && !searchView.historyLoading
+                        && searchView.historyCount === 0 && !searchView.historyUnavailable
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("No recent searches yet. Submit a search and it will appear here.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Find your favorite artists, albums, and tracks")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Type in the search bar above — searches are rate-limited and cached locally in SQLite.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Item {
+                    id: searchHistoryListContainer
+                    objectName: "searchHistoryList"
+                    Layout.fillWidth: true
+                    visible: searchView.historyEnabled && searchView.historyCount > 0
+                    implicitHeight: searchHistoryList.implicitHeight
+                    readonly property int count: searchHistoryList.count
+                    readonly property int currentIndex: searchHistoryList.currentIndex
+                    readonly property var payload: searchHistoryList.payload
+                    readonly property bool keyboardActive: searchHistoryList.keyboardActive
+                    readonly property string listId: searchHistoryList.listId
+
+                    function focusFirst() { return searchHistoryList.focusFirst() }
+                    function focusLast() { return searchHistoryList.focusLast() }
+                    function focusIndex(i) { return searchHistoryList.focusIndex(i) }
+                    function move(delta) { return searchHistoryList.move(delta) }
+                    function reset() { return searchHistoryList.reset() }
+                    function reveal(i) { return searchHistoryList.reveal(i) }
+                    function delegateItem(i) { return searchHistoryList.delegateItem(i) }
+                    function activateCurrent() { return searchHistoryList.activateCurrent() }
+
+                    KeyboardList {
+                        id: searchHistoryList
+                        anchors.fill: parent
+                        listId: "recentSearches"
+                        region: "content"
+                        accessibleTitle: qsTr("Recent searches")
+                        flickable: searchView.contentItem
+                        count: searchHistoryModel.count
+                        itemAt: function(i) { return searchHistoryModel.get(i) }
+                        payloadAt: function(i) {
+                            var it = searchHistoryModel.get(i)
+                            if (!it) return null
+                            return { kind: "recentSearch", query: String(it.query), title: String(it.query) }
+                        }
+                        onActivated: function(i, it) {
+                            if (it && it.query) searchView.replaySearch(it.query)
+                        }
+
+                        Repeater {
+                            model: searchHistoryModel
+
+                            delegate: Rectangle {
+                                id: searchHistoryRow
+                                objectName: "searchHistoryRow"
+                                required property int index
+                                required property var item
+                                readonly property string entryQuery: item && item.query !== undefined ? String(item.query) : ""
+                                Layout.fillWidth: true
+                                implicitHeight: 44
+                                radius: Theme.radiusSm
+                                color: (searchHistoryMouse.containsMouse
+                                    || (searchHistoryList.keyboardActive && searchHistoryList.currentIndex === index))
+                                    ? Theme.bgHover : "transparent"
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: qsTr("Search again for %1").arg(entryQuery)
+                                Accessible.description: qsTr("Runs this search again with all result types")
+
+                                MouseArea {
+                                    id: searchHistoryMouse
+                                    anchors.fill: parent
+                                    anchors.rightMargin: 44
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        searchHistoryList.focusIndex(index)
+                                        searchView.replaySearch(searchHistoryRow.entryQuery)
+                                    }
+                                }
+
+                                Label {
+                                    objectName: "searchHistoryRowLabel"
+                                    anchors.left: parent.left
+                                    anchors.right: searchHistoryRemoveButton.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: Theme.spaceSm
+                                    anchors.rightMargin: Theme.spaceSm
+                                    text: searchHistoryRow.entryQuery
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    elide: Text.ElideRight
+                                }
+
+                                ToolButton {
+                                    id: searchHistoryRemoveButton
+                                    objectName: "searchHistoryRemoveButton"
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    implicitWidth: 36
+                                    implicitHeight: 36
+                                    enabled: !searchView.historyBusy
+                                    text: "×"
+                                    Accessible.name: qsTr("Remove %1 from recent searches").arg(searchHistoryRow.entryQuery)
+                                    Accessible.description: qsTr("Deletes only this entry from this device")
+                                    onClicked: searchView.removeHistoryEntry(searchHistoryRow.entryQuery, searchHistoryRow.index)
+                                    contentItem: Label {
+                                        text: searchHistoryRemoveButton.text
+                                        color: Theme.textSecondary
+                                        font.pixelSize: Theme.fontMd
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: Theme.radiusPill
+                                        color: searchHistoryRemoveButton.hovered ? Theme.bgHover : "transparent"
+                                    }
+                                    HoverToolTip {
+                                        text: qsTr("Removes only this search from this device")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    CheckBox {
+                        id: searchHistoryRememberToggle
+                        objectName: "searchHistoryRememberToggle"
+                        enabled: !!coreBridge && coreBridge.coreConnected && !searchView.historyBusy
+                        text: qsTr("Remember recent searches")
+                        checked: searchView.historyEnabled
+                        onToggled: searchView.setHistoryEnabled(checked)
+                        Accessible.name: text
+                        Accessible.description: qsTr("Stores submitted searches only on this device; turning this off deletes the stored searches")
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Stored only on this device. Never sent to peerpolisd, peers, or metadata providers.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
                 }
             }
         }
@@ -1897,6 +2359,58 @@ ScrollView {
     ArchiveDialog {
         id: archiveDialog
         objectName: "searchArchiveDialog"
+    }
+
+    // UI M30: destructive clear-all confirmation (M22d OverlayPanel shell).
+    OverlayPanel {
+        id: clearHistoryConfirm
+        objectName: "searchHistoryClearConfirm"
+        title: qsTr("Clear recent searches?")
+        autoHeight: true
+        minWidth: 320
+        preferredWidth: 420
+        minHeight: 160
+        preferredHeight: 220
+        closeObjectName: "searchHistoryClearConfirmClose"
+        initialFocusItem: searchHistoryClearConfirmCancel
+        body: ColumnLayout {
+            x: Theme.spaceMd
+            width: parent.width - 2 * Theme.spaceMd
+            spacing: Theme.spaceSm
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This permanently deletes all recent searches stored on this device. Search results, playlists and peerpolisd data are not affected.")
+                color: Theme.textPrimary
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    id: searchHistoryClearConfirmCancel
+                    objectName: "searchHistoryClearConfirmCancel"
+                    text: qsTr("Cancel")
+                    onClicked: clearHistoryConfirm.close()
+                }
+
+                Button {
+                    objectName: "searchHistoryClearConfirmButton"
+                    text: qsTr("Clear all")
+                    Accessible.description: qsTr("Permanently deletes all recent searches stored on this device")
+                    onClicked: {
+                        searchView.confirmClearHistory()
+                        clearHistoryConfirm.close()
+                    }
+                    HoverToolTip {
+                        text: qsTr("Permanently deletes the recent searches stored on this device; nothing else is affected")
+                    }
+                }
+            }
+        }
     }
 
 }

@@ -412,6 +412,7 @@ type Router struct {
 	defaultLogger      *slog.Logger
 	db                 *library.DB
 	libraryStore       *library.LibraryStore
+	searchHistoryStore *library.SearchHistoryStore
 	audioPrefsStore    *library.AudioPrefsStore
 	offlineStore       *library.OfflinePinStore
 	offlineMgr         *library.OfflinePinManager
@@ -552,6 +553,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	metaCache := library.NewMetadataCache(db)
 	libStore := library.NewLibraryStore(db)
+	searchHistoryStore := library.NewSearchHistoryStore(db)
 	audioPrefsStore := library.NewAudioPrefsStore(db)
 	offlineStore := library.NewOfflinePinStore(db)
 	scrobbleStore := library.NewScrobbleStore(db)
@@ -949,6 +951,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.netTracker = netTracker
 	r.db = db
 	r.libraryStore = libStore
+	r.searchHistoryStore = searchHistoryStore
 	r.audioPrefsStore = audioPrefsStore
 	r.offlineStore = offlineStore
 	r.offlineMgr = offlineMgr
@@ -1081,6 +1084,7 @@ func (r *Router) Stop() {
 	r.db = nil
 	r.debugMgr = nil
 	r.libraryStore = nil
+	r.searchHistoryStore = nil
 	r.audioPrefsStore = nil
 	r.offlineStore = nil
 	r.offlineMgr = nil
@@ -1199,6 +1203,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	store := r.settingsStore
 	netTracker := r.netTracker
 	libStore := r.libraryStore
+	searchHistoryStore := r.searchHistoryStore
 	audioPrefsStore := r.audioPrefsStore
 	offlineStore := r.offlineStore
 	offlineMgr := r.offlineMgr
@@ -1342,6 +1347,16 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryHistoryRecord(callCtx, libStore, r.albumCache, r.settingsStore, reqJSON)
 		case "library.history.list":
 			return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
+		case "search.history.list":
+			return r.handleSearchHistoryList(callCtx, searchHistoryStore, store, reqJSON)
+		case "search.history.record":
+			return r.handleSearchHistoryRecord(callCtx, searchHistoryStore, store, reqJSON)
+		case "search.history.remove":
+			return r.handleSearchHistoryRemove(callCtx, searchHistoryStore, reqJSON)
+		case "search.history.clear":
+			return r.handleSearchHistoryClear(callCtx, searchHistoryStore, reqJSON)
+		case "search.history.setEnabled":
+			return r.handleSearchHistorySetEnabled(callCtx, searchHistoryStore, store, reqJSON)
 		case "library.sync.status":
 			return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
 		case "library.sync.run":
@@ -2168,6 +2183,14 @@ func (r *Router) handleSettingsUpdate(
 	updated, err := store.Update(next)
 	if err != nil {
 		return EncodeError(fmt.Errorf("persist settings: %w", err))
+	}
+	// UI M30: disabling recent-search history must also delete the stored rows, even
+	// when the flag is written through a generic settings.update instead of
+	// search.history.setEnabled.
+	if before.Search.RememberHistory && !updated.Search.RememberHistory && r.searchHistoryStore != nil {
+		if _, clearErr := r.searchHistoryStore.Clear(context.Background()); clearErr != nil {
+			return EncodeError(fmt.Errorf("clear recent searches after disabling: %w", clearErr))
+		}
 	}
 	// Provider toggles/keys/metadata settings changed: cached search results may
 	// no longer match the active configuration.

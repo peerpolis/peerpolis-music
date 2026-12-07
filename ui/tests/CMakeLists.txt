@@ -821,3 +821,28 @@ set_target_properties(test_m29_availability_ui PROPERTIES
 )
 
 add_test(NAME m29_availability_ui COMMAND test_m29_availability_ui)
+
+# UI Milestone 30: client-local recent searches (empty-query state machine, commit
+# point and zero non-local command assertions).
+qt_add_executable(test_m30_ui
+    test_m30_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m30_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m30_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m30_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m30_ui COMMAND test_m30_ui)
