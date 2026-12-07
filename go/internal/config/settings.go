@@ -49,29 +49,82 @@ const (
 	MaxCrossfadeSec       = 12.0
 	MinReplayGainPreampDB = -6.0
 	MaxReplayGainPreampDB = 6.0
+
+	SourceKindArchive        = "archive"
+	SourceKindDebridCached   = "debrid_cached"
+	SourceKindPeerPolisGroup = "peerpolis_groups"
+	SourceKindPublicSwarm    = "public_swarm"
 )
+
+// DefaultSourceOrder returns the default remote source priority order.
+// Local / on-disk sources always rank first outside this list.
+func DefaultSourceOrder() []string {
+	return []string{
+		SourceKindArchive,
+		SourceKindDebridCached,
+		SourceKindPeerPolisGroup,
+		SourceKindPublicSwarm,
+	}
+}
+
+// NormalizeSourceOrder canonicalizes a remote source priority list, preserving
+// first occurrences, dropping unknown entries, and backfilling any omitted
+// canonical kinds in default order so the result always has length 4.
+func NormalizeSourceOrder(order []string) []string {
+	defaults := DefaultSourceOrder()
+	out := make([]string, 0, len(defaults))
+	seen := make(map[string]struct{}, len(defaults))
+	for _, raw := range order {
+		var canonical string
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case SourceKindArchive, "internet_archive", "archive_org", "archive.org":
+			canonical = SourceKindArchive
+		case SourceKindDebridCached, "debrid", "debrid-cached":
+			canonical = SourceKindDebridCached
+		case SourceKindPeerPolisGroup, "groups", "peerpolis", "peerpolis-groups":
+			canonical = SourceKindPeerPolisGroup
+		case SourceKindPublicSwarm, "swarm", "public-swarm":
+			canonical = SourceKindPublicSwarm
+		default:
+			continue
+		}
+		if _, dup := seen[canonical]; dup {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
+	}
+	for _, kind := range defaults {
+		if _, ok := seen[kind]; !ok {
+			seen[kind] = struct{}{}
+			out = append(out, kind)
+		}
+	}
+	return out
+}
 
 // PlaybackSettings configures preferred audio quality, stream resolution preferences,
 // output device, default volume, and UI Milestone 6 audiophile playback controls.
 type PlaybackSettings struct {
-	QualityProfile            string  `json:"quality_profile"`         // "lossless", "balanced", or "fastest"
-	PreferPeerPolisGroups     bool    `json:"prefer_peerpolis_groups"` // default true
-	ExternalFallbackMode      string  `json:"external_fallback_mode"`  // "auto" or "ask"
-	AudioOutputDeviceID       string  `json:"audio_output_device_id"`
-	Volume                    float64 `json:"volume"`
-	AudioBackend              string  `json:"audio_backend"`               // "auto", "mpv", or "qt"
-	GaplessEnabled            bool    `json:"gapless_enabled"`             // default true
-	CrossfadeSec              float64 `json:"crossfade_sec"`               // 0..12 seconds, default 0
-	ReplayGainMode            string  `json:"replaygain_mode"`             // "off", "track", or "album"
-	ReplayGainPreampDB        float64 `json:"replaygain_preamp_db"`        // -6.0..+6.0 dB, default 0.0
-	ReplayGainPreventClipping bool    `json:"replaygain_prevent_clipping"` // default true
-	EQEnabled                 bool    `json:"eq_enabled"`                  // default false
-	EQActivePresetID          string  `json:"eq_active_preset_id"`         // default "flat"
-	PrefetchEnabled           bool    `json:"prefetch_enabled"`            // default true
-	PrefetchTier4             bool    `json:"prefetch_tier4"`              // default true
-	WarmOnAlbumView           bool    `json:"warm_on_album_view"`          // default false
-	AlbumAutoCache            bool    `json:"album_auto_cache"`            // default false
-	PreferDebridOverSwarm     bool    `json:"prefer_debrid_over_swarm"`    // default true
+	QualityProfile            string   `json:"quality_profile"`         // "lossless", "balanced", or "fastest"
+	PreferPeerPolisGroups     bool     `json:"prefer_peerpolis_groups"` // default true
+	ExternalFallbackMode      string   `json:"external_fallback_mode"`  // "auto" or "ask"
+	AudioOutputDeviceID       string   `json:"audio_output_device_id"`
+	Volume                    float64  `json:"volume"`
+	AudioBackend              string   `json:"audio_backend"`               // "auto", "mpv", or "qt"
+	GaplessEnabled            bool     `json:"gapless_enabled"`             // default true
+	CrossfadeSec              float64  `json:"crossfade_sec"`               // 0..12 seconds, default 0
+	ReplayGainMode            string   `json:"replaygain_mode"`             // "off", "track", or "album"
+	ReplayGainPreampDB        float64  `json:"replaygain_preamp_db"`        // -6.0..+6.0 dB, default 0.0
+	ReplayGainPreventClipping bool     `json:"replaygain_prevent_clipping"` // default true
+	EQEnabled                 bool     `json:"eq_enabled"`                  // default false
+	EQActivePresetID          string   `json:"eq_active_preset_id"`         // default "flat"
+	PrefetchEnabled           bool     `json:"prefetch_enabled"`            // default true
+	PrefetchTier4             bool     `json:"prefetch_tier4"`              // default true
+	WarmOnAlbumView           bool     `json:"warm_on_album_view"`          // default false
+	AlbumAutoCache            bool     `json:"album_auto_cache"`            // default false
+	PreferDebridOverSwarm     bool     `json:"prefer_debrid_over_swarm"`    // default true
+	SourceOrder               []string `json:"source_order"`                // ordered permutation of ["archive", "debrid_cached", "peerpolis_groups", "public_swarm"]
 }
 
 // NetworkSettings configures Wi-Fi vs. metered quality profiles, sync/seeding constraints,
@@ -423,6 +476,7 @@ func DefaultSettings() Settings {
 			WarmOnAlbumView:           false,
 			AlbumAutoCache:            false,
 			PreferDebridOverSwarm:     true,
+			SourceOrder:               DefaultSourceOrder(),
 		},
 		Network: NetworkSettings{
 			WiFiQualityProfile:       "lossless",
@@ -546,6 +600,7 @@ func normalizeSettings(s Settings) Settings {
 	if s.Playback.EQActivePresetID == "" {
 		s.Playback.EQActivePresetID = "flat"
 	}
+	s.Playback.SourceOrder = NormalizeSourceOrder(s.Playback.SourceOrder)
 
 	s.Network.WiFiQualityProfile = normalizeQualityProfile(s.Network.WiFiQualityProfile, "lossless")
 	s.Network.MeteredQualityProfile = normalizeQualityProfile(s.Network.MeteredQualityProfile, "balanced")

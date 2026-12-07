@@ -183,6 +183,7 @@ type ResolveOptions struct {
 	MaxCandidates         int           `json:"max_candidates,omitempty"`
 	IncludeExternal       *bool         `json:"include_external,omitempty"`
 	PreferPeerPolisGroups *bool         `json:"prefer_peerpolis_groups,omitempty"`
+	SourceOrder           []string      `json:"source_order,omitempty"`
 	ExternalFallbackMode  string        `json:"external_fallback_mode,omitempty"` // "auto" or "ask"
 	ProviderTimeout       time.Duration `json:"-"`
 	// WarmFirst consumes a live prefetched candidate before the Tier 4 fan-out.
@@ -250,6 +251,8 @@ type ResolveResult struct {
 	ExternalSupportsLiveOpen bool            `json:"external_supports_live_open"`
 	OfflineMode              bool            `json:"offline_mode,omitempty"`
 	EffectiveQualityProfile  string          `json:"effective_quality_profile,omitempty"`
+	SourceOrderApplied       []string        `json:"source_order_applied,omitempty"`
+	OrderingSummary          string          `json:"ordering_summary,omitempty"`
 	ProviderErrors           []ProviderError `json:"provider_errors,omitempty"`
 	Warning                  string          `json:"warning,omitempty"`
 	Prefetch                 *PrefetchWarm   `json:"prefetch,omitempty"`

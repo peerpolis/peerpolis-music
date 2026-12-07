@@ -222,12 +222,90 @@ type albumDebridPlan struct {
 	token    string
 	force    bool
 	cap      albumDebridCapability
+	policy   resolvers.SourceRankingPolicy
 	items    []albumDebridCheckItem
 	hashes   []string
 	mappings map[string]debridMappingRef
 	dtos     []AlbumSourceDTO
 	emitter  *albumSourcesProgressEmitter
 	key      string
+}
+
+func (r *Router) currentSourceRankingPolicy() resolvers.SourceRankingPolicy {
+	if r != nil && r.resolver != nil {
+		return r.resolver.RankingPolicy(resolvers.ResolveOptions{})
+	}
+	policy := resolvers.DefaultSourceRankingPolicy()
+	if r != nil && r.settingsStore != nil {
+		cur := r.settingsStore.Get()
+		policy.SourceOrder = resolvers.NormalizeSourceOrder(cur.Playback.SourceOrder)
+		policy.QualityProfile = cur.Playback.QualityProfile
+		policy.PreferPeerPolisGroups = cur.Playback.PreferPeerPolisGroups
+		policy.PreferDebridOverSwarm = cur.Playback.PreferDebridOverSwarm
+	}
+	return policy
+}
+
+// SortAlbumSourcesDTOs sorts AlbumSourceDTO rows using the shared Go ranking
+// policy and updates Rank (1-based) while preserving SourceID for session lookup.
+func SortAlbumSourcesDTOs(dtos []AlbumSourceDTO, policy resolvers.SourceRankingPolicy) {
+	classify := func(d AlbumSourceDTO) string {
+		return resolvers.ClassifySourceFields(
+			d.Tier,
+			false,
+			d.Delivery,
+			d.ProviderKind,
+			d.ArchiveIdentifier,
+			d.DebridStatus,
+			d.DebridCloudStatus,
+		)
+	}
+	sort.SliceStable(dtos, func(i, j int) bool {
+		a, b := dtos[i], dtos[j]
+		return resolvers.CompareAlbumSourceFields(
+			policy,
+			a.Downloadable, a.Coverage.Percent, a.Tier, classify(a), a.Quality, a.Codec, a.Seeders, a.ReleaseTitle, a.SourceKey,
+			b.Downloadable, b.Coverage.Percent, b.Tier, classify(b), b.Quality, b.Codec, b.Seeders, b.ReleaseTitle, b.SourceKey,
+		)
+	})
+	for i := range dtos {
+		dtos[i].Rank = i + 1
+	}
+}
+
+func rebuildPlanHashIndex(dtos []AlbumSourceDTO) map[string][]int {
+	byHash := make(map[string][]int, len(dtos))
+	for i := range dtos {
+		hash := strings.ToLower(strings.TrimSpace(dtos[i].InfoHash))
+		if hash != "" {
+			byHash[hash] = append(byHash[hash], i)
+		}
+	}
+	return byHash
+}
+
+func dtoSourceKeys(dtos []AlbumSourceDTO) []string {
+	keys := make([]string, 0, len(dtos))
+	for _, dto := range dtos {
+		if dto.SourceKey != "" {
+			keys = append(keys, dto.SourceKey)
+		}
+	}
+	return keys
+}
+
+func collectRowsForHashes(dtos []AlbumSourceDTO, hashes map[string]bool) []AlbumSourceDTO {
+	if len(hashes) == 0 {
+		return nil
+	}
+	rows := make([]AlbumSourceDTO, 0, len(hashes))
+	for _, dto := range dtos {
+		hash := strings.ToLower(strings.TrimSpace(dto.InfoHash))
+		if hashes[hash] {
+			rows = append(rows, dto)
+		}
+	}
+	return rows
 }
 
 func (p *albumDebridPlan) summary() *AlbumSourcesDebridCheck {
@@ -246,12 +324,12 @@ func (p *albumDebridPlan) summary() *AlbumSourcesDebridCheck {
 
 // planAlbumDebridCheck selects the rows to check and marks overflow rows explicitly. It also
 // snapshots the DTOs so the job never races with the response serialization.
-func (r *Router) planAlbumDebridCheck(albumKey, token string, force bool, dtos []AlbumSourceDTO, mappings map[string]debridMappingRef, cap albumDebridCapability, emitter *albumSourcesProgressEmitter) *albumDebridPlan {
+func (r *Router) planAlbumDebridCheck(albumKey, token string, force bool, dtos []AlbumSourceDTO, mappings map[string]debridMappingRef, cap albumDebridCapability, policy resolvers.SourceRankingPolicy, emitter *albumSourcesProgressEmitter) *albumDebridPlan {
 	if strings.TrimSpace(token) == "" || emitter == nil || !cap.Promise || len(cap.ProviderIDs) == 0 {
 		return nil
 	}
 	plan := &albumDebridPlan{
-		albumKey: albumKey, token: token, force: force, cap: cap,
+		albumKey: albumKey, token: token, force: force, cap: cap, policy: policy,
 		mappings: mappings, emitter: emitter, key: albumKey + "|" + token,
 	}
 	seen := make(map[string]bool)
@@ -314,11 +392,7 @@ func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan,
 		return
 	}
 
-	byHash := make(map[string][]int, len(plan.hashes))
-	for i := range plan.dtos {
-		hash := strings.ToLower(strings.TrimSpace(plan.dtos[i].InfoHash))
-		byHash[hash] = append(byHash[hash], i)
-	}
+	byHash := rebuildPlanHashIndex(plan.dtos)
 	ledgers := make(map[string]*albumDebridLedger, len(plan.hashes))
 	pending := make(map[string]bool, len(plan.hashes))
 	for _, h := range plan.hashes {
@@ -367,14 +441,18 @@ func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan,
 			}
 		}
 		// Emit positive answers immediately; the user sees cached rows without waiting for
-		// the remaining providers.
-		var rows []AlbumSourceDTO
+		// the remaining providers, re-ranked according to source_order.
+		changedHashes := make(map[string]bool, len(positives))
 		for _, h := range positives {
-			rows = append(rows, r.applyDebridCached(plan, h, ledgers[h], byHash[h])...)
+			r.applyDebridCached(plan, h, ledgers[h], byHash[h])
+			changedHashes[h] = true
 			delete(pending, h)
 		}
-		if len(rows) > 0 && ctx.Err() == nil {
-			plan.emitter.emitDebrid(rows, providersDone, len(providers), false)
+		if len(changedHashes) > 0 && ctx.Err() == nil {
+			SortAlbumSourcesDTOs(plan.dtos, plan.policy)
+			byHash = rebuildPlanHashIndex(plan.dtos)
+			rows := collectRowsForHashes(plan.dtos, changedHashes)
+			plan.emitter.emitDebrid(rows, dtoSourceKeys(plan.dtos), providersDone, len(providers), false)
 		}
 	}
 	// Providers that never settled (budget/cancel/error) are no-answers, never negatives.
@@ -389,15 +467,18 @@ func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan,
 		return
 	}
 
-	var rows []AlbumSourceDTO
+	terminalHashes := make(map[string]bool, len(pending))
 	for _, h := range plan.hashes {
 		if !pending[h] {
 			continue
 		}
 		status, reason := albumDebridFinalStatus(ledgers[h], len(providers))
-		rows = append(rows, r.applyDebridTerminal(ctx, plan, h, status, reason, byHash[h])...)
+		r.applyDebridTerminal(ctx, plan, h, status, reason, byHash[h])
+		terminalHashes[h] = true
 	}
-	plan.emitter.emitDebrid(rows, providersDone, len(providers), true)
+	SortAlbumSourcesDTOs(plan.dtos, plan.policy)
+	rows := collectRowsForHashes(plan.dtos, terminalHashes)
+	plan.emitter.emitDebrid(rows, dtoSourceKeys(plan.dtos), providersDone, len(providers), true)
 }
 
 // albumDebridFinalStatus applies the complete-negative rule.

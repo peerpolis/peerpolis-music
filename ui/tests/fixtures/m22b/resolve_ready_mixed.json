@@ -14,6 +14,7 @@
     "external_mode": "auto",
     "external_providers_available": 2,
     "external_requested": true,
+    "ordering_summary": "Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm (Lossless First)",
     "query_budget": {
       "inspect_calls_limit": 8,
       "inspect_calls_used": 0,
@@ -22,6 +23,12 @@
     },
     "server_time_ms": 1769998200000,
     "session_id": "golden-session",
+    "source_order_applied": [
+      "archive",
+      "debrid_cached",
+      "peerpolis_groups",
+      "public_swarm"
+    ],
     "sources": [
       {
         "availability_tier": "local",
@@ -45,36 +52,6 @@
         "visibility": "LOCAL"
       },
       {
-        "availability_tier": "private_group",
-        "codec": "FLAC",
-        "coverage": {
-          "complete": false,
-          "matched_tracks": 2,
-          "percent": 66,
-          "total_tracks": 3
-        },
-        "downloadable": true,
-        "group_id": "grp-1",
-        "group_name": "Friends",
-        "quality": "lossless",
-        "rank": 2,
-        "release_title": "Discovery (Group FLAC)",
-        "requires_debrid_cache": false,
-        "seeders": 4,
-        "size_bytes": 512000000,
-        "source_id": "src_group",
-        "tier": 2,
-        "unmatched_count": 1,
-        "unmatched_tracks": [
-          {
-            "reason": "not_in_release",
-            "title": "Digital Love",
-            "track_key": "rec-3"
-          }
-        ],
-        "visibility": "HYBRID_RECIPROCAL"
-      },
-      {
         "availability_tier": "external",
         "codec": "FLAC",
         "coverage": {
@@ -92,7 +69,7 @@
         "provider_kind": "http_addon",
         "provider_name": "Demo Addon",
         "quality": "lossless",
-        "rank": 3,
+        "rank": 2,
         "release_title": "Discovery (2001) [FLAC]",
         "requires_debrid_cache": false,
         "seeders": 42,
@@ -101,6 +78,36 @@
         "tier": 4,
         "unmatched_count": 0,
         "visibility": "PUBLIC_OPEN"
+      },
+      {
+        "availability_tier": "private_group",
+        "codec": "FLAC",
+        "coverage": {
+          "complete": false,
+          "matched_tracks": 2,
+          "percent": 66,
+          "total_tracks": 3
+        },
+        "downloadable": true,
+        "group_id": "grp-1",
+        "group_name": "Friends",
+        "quality": "lossless",
+        "rank": 3,
+        "release_title": "Discovery (Group FLAC)",
+        "requires_debrid_cache": false,
+        "seeders": 4,
+        "size_bytes": 512000000,
+        "source_id": "src_group",
+        "tier": 2,
+        "unmatched_count": 1,
+        "unmatched_tracks": [
+          {
+            "reason": "not_in_release",
+            "title": "Digital Love",
+            "track_key": "rec-3"
+          }
+        ],
+        "visibility": "HYBRID_RECIPROCAL"
       }
     ],
     "state": "ready",

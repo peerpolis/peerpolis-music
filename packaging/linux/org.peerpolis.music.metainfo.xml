@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.39.0" date="2026-12-07">
+      <description>
+        <p>
+          Track and album sources now follow an intentional, user-configurable
+          source priority order (defaulting to Local, Internet Archive, Debrid
+          Cached, PeerPolis Groups, and Public Swarm). Settings lets you reorder
+          or reset source kinds, Sources and Album Sources explain the active
+          order, and post-render Debrid availability updates promote newly
+          cached releases into place automatically while keeping your selection.
+        </p>
+      </description>
+    </release>
     <release version="0.38.0" date="2026-12-07">
       <description>
         <p>

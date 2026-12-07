@@ -126,6 +126,7 @@ class AudioController : public QObject {
     Q_PROPERTY(bool sourcesPartial READ sourcesPartial NOTIFY sourcesChanged)
     Q_PROPERTY(QString sourcesPhaseDetail READ sourcesPhaseDetail NOTIFY sourcesChanged)
     Q_PROPERTY(QString sourcesToken READ sourcesToken NOTIFY sourcesChanged)
+    Q_PROPERTY(QString sourcesOrderingSummary READ sourcesOrderingSummary NOTIFY sourcesChanged)
 
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatModeChanged)
@@ -256,6 +257,7 @@ public:
     bool sourcesPartial() const { return m_sourcesPartial; }
     QString sourcesPhaseDetail() const { return m_sourcesPhaseDetail; }
     QString sourcesToken() const { return QString::number(m_sourcesToken); }
+    QString sourcesOrderingSummary() const { return m_sourcesOrderingSummary; }
 
     bool shuffle() const { return m_shuffle; }
     QString repeatMode() const { return m_repeatMode; }
@@ -642,6 +644,7 @@ private:
     // UI Milestone 35 progressive state and the short-lived per-track memo.
     struct SourcesMemoEntry {
         QVariantList candidates;
+        QString orderingSummary;
         qint64 storedAtMs{0};
     };
     quint64 m_sourcesToken{0};
@@ -656,6 +659,7 @@ private:
     qint64 m_sourcesCachedAtMs{0};
     bool m_sourcesPartial{false};
     QString m_sourcesPhaseDetail;
+    QString m_sourcesOrderingSummary;
     bool m_sourcesExternalPhaseActive{false};
     bool m_sourcesLocalRefresh{false};
     bool m_sourcesTokenFinal{false};

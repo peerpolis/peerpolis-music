@@ -194,6 +194,12 @@ ScrollView {
     }
     readonly property bool hasTargetTrack: !!(targetTrack && (targetTrack.title || targetTrack.recording_mbid))
     readonly property var candidatesList: hasCtrl && audioController.resolvedCandidates ? audioController.resolvedCandidates : []
+    readonly property string orderingSummaryText: {
+        if (hasCtrl && audioController.sourcesOrderingSummary && String(audioController.sourcesOrderingSummary).length > 0) {
+            return String(audioController.sourcesOrderingSummary)
+        }
+        return qsTr("Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm")
+    }
     readonly property var providerErrorsList: hasCtrl && audioController.providerErrors ? audioController.providerErrors : []
     // UI Milestone 35: progressive phase copy. These helpers tolerate the test
     // double and older cores by treating unknown phases as "resolving".
@@ -521,6 +527,24 @@ ScrollView {
                     text: qsTr("Refresh stream sources")
                 }
             }
+        }
+
+        Label {
+            id: sourcesOrderingSummaryLbl
+            objectName: "sourcesOrderingSummary"
+            property bool hintStateBearing: true
+            readonly property string stateHint: qsTr("Active source priority order configured in Settings")
+            readonly property string stateName: sourcesPanel.orderingSummaryText
+            visible: sourcesPanel.hasTargetTrack || sourcesPanel.candidatesList.length > 0
+            Layout.fillWidth: true
+            text: qsTr("Order: %1").arg(sourcesPanel.orderingSummaryText)
+            color: Theme.textMuted
+            font.pixelSize: 10
+            wrapMode: Text.Wrap
+            HoverToolTip { text: qsTr("Active source priority order configured in Settings") }
+            Accessible.role: Accessible.StaticText
+            Accessible.name: sourcesOrderingSummaryLbl.stateName
+            Accessible.description: sourcesOrderingSummaryLbl.stateHint
         }
 
         // Managed tracker usage chip (shared Settings state, no tracker URLs).

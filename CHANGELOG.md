@@ -6,6 +6,50 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 34 — Source Ordering Configuration
+([SPEC.md §8 UI M34](SPEC.md#ui-milestone-34-source-ordering-configuration)).
+
+### Added
+
+- Persisted `playback.source_order` configuration in `config.PlaybackSettings`
+  over canonical remote source kinds (`archive`, `debrid_cached`,
+  `peerpolis_groups`, `public_swarm`) with alias normalization, deduplication,
+  backfill, and a default placing **Internet Archive** first and **Debrid Cached**
+  second (`Local` on-disk files always rank first).
+- Unified Go ranking engine (`go/internal/resolvers/ranking.go`: `SourceRankingPolicy`,
+  `ClassifyCandidateSourceKind`, `ClassifyAlbumSourceKind`, `DescribeSourceOrder`,
+  `RankCandidatesWithPolicy`, `SortAlbumSourcesWithPolicy`) shared across track
+  and album source resolution.
+- `source_order_applied` and `ordering_summary` on `stream.resolve` and
+  `album.sources.resolve`, plus `AudioController.sourcesOrderingSummary`.
+- Post-render Debrid re-ranking in `go/internal/app/album_sources_debrid.go`:
+  `SortAlbumSourcesDTOs` updates `Rank` and emits `ranked_keys` on
+  `album.sources.progress` (`phase: "debrid"`) while preserving `SourceID` and
+  `selectedSourceKey`.
+- **Source Priority Order** controls (Move Up, Move Down, Reset Order, and active
+  order summary) in `SettingsView.qml` (`SettingsHelp` + `HintRegistry` entries),
+  and visible active-order banners in `SourcesPanel.qml` and `AlbumSourcesDialog.qml`.
+
+### Changed
+
+- `rankCandidates` and `sortAlbumSources` delegate to `RankCandidatesWithPolicy`
+  and `SortAlbumSourcesWithPolicy`, preserving legacy `prefer_peerpolis_groups`
+  and `prefer_debrid_over_swarm` compatibility.
+- Cached `album.sources.resolve` sessions immediately re-apply the current
+  `SourceRankingPolicy` and `ordering_summary` when `playback.source_order` changes.
+
+### Verification
+
+- Table-driven Go ranking, config round-trip, and app-layer cached-session /
+  `phase: "debrid"` re-ranking tests (`CGO_ENABLED=0` and `-race`).
+- Offscreen QML tests (`test_m34_ui`, `test_m24_ui`, `test_m24_1_ui`, full
+  `ctest`) with zero QML warnings; `make proto-check`, `make version-check`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.38.0] - 2026-12-07
 
 ### Milestone

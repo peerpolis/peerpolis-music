@@ -15,6 +15,7 @@ type albumSourcesProgressEvent struct {
 	Seq             int                         `json:"seq"`
 	Phase           string                      `json:"phase"`
 	Sources         []AlbumSourceDTO            `json:"sources,omitempty"`
+	RankedKeys      []string                    `json:"ranked_keys,omitempty"`
 	Provider        *resolvers.ProviderProgress `json:"provider,omitempty"`
 	ProvidersTotal  int                         `json:"providers_total"`
 	ProvidersDone   int                         `json:"providers_done"`
@@ -85,8 +86,8 @@ func (e *albumSourcesProgressEmitter) handle(p resolvers.AlbumSourcesProgress) {
 }
 
 // emitDebrid sends a post-final availability update. Rows are full AlbumSourceDTOs keyed by
-// source_key, so the consumer can upsert them without reordering the list.
-func (e *albumSourcesProgressEmitter) emitDebrid(rows []AlbumSourceDTO, providersDone, providersTotal int, finished bool) {
+// source_key, and RankedKeys carries the full Go-ordered SourceKey list after re-ranking.
+func (e *albumSourcesProgressEmitter) emitDebrid(rows []AlbumSourceDTO, rankedKeys []string, providersDone, providersTotal int, finished bool) {
 	if e == nil || e.emit == nil {
 		return
 	}
@@ -101,6 +102,7 @@ func (e *albumSourcesProgressEmitter) emitDebrid(rows []AlbumSourceDTO, provider
 		Seq:                  e.seq,
 		Phase:                "debrid",
 		Sources:              rows,
+		RankedKeys:           rankedKeys,
 		Partial:              true,
 		ElapsedMS:            time.Since(e.started).Milliseconds(),
 		DebridProvidersDone:  providersDone,

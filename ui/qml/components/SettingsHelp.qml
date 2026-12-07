@@ -59,6 +59,10 @@ QtObject {
         "playback.prefer_peerpolis_groups": {
             text: qsTr("Try local and group sources before external addons.")
         },
+        "playback.source_order": {
+            text: qsTr("Set the priority order for Internet Archive, Debrid-cached, PeerPolis group, and public swarm sources."),
+            note: qsTr("Local on-disk files always play first.")
+        },
         "playback.quality_profile": {
             text: qsTr("Preferred audio quality when several sources exist."),
             note: qsTr("Higher quality uses more bandwidth.")

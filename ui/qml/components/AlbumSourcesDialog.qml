@@ -78,7 +78,9 @@ OverlayPanel {
     // album.sources.progress stream with phase="debrid"; they are buffered until the final
     // response has been applied so a fast event can never be overwritten by the final list.
     property var debridUpdates: ({})
+    property var debridRankedKeys: []
     property bool debridFinalApplied: false
+    property string orderingSummary: ""
     property int debridProvidersDone: 0
     property int debridProvidersTotal: 0
     property var debridConfirmSource: null
@@ -430,7 +432,9 @@ OverlayPanel {
         root.debridEnabled = false
         root.debridProvidersAvailable = 0
         root.debridUpdates = ({})
+        root.debridRankedKeys = []
         root.debridFinalApplied = false
+        root.orderingSummary = ""
         root.debridProvidersDone = 0
         root.debridProvidersTotal = 0
         root.debridConfirmSource = null
@@ -613,7 +617,9 @@ OverlayPanel {
         root.externalMode = ""
         root.externalProvidersAvailable = 0
         root.debridUpdates = ({})
+        root.debridRankedKeys = []
         root.debridFinalApplied = false
+        root.orderingSummary = ""
         root.debridProvidersDone = 0
         root.debridProvidersTotal = 0
         root.debridConfirmSource = null
@@ -756,6 +762,9 @@ OverlayPanel {
             }
             root.debridUpdates = updates
         }
+        if (payload.ranked_keys && payload.ranked_keys.length !== undefined) {
+            root.debridRankedKeys = payload.ranked_keys
+        }
         if (root.debridFinalApplied) root.mergeDebridUpdates()
         root.logStage("debrid", {
             rows: rows.length,
@@ -767,7 +776,9 @@ OverlayPanel {
     function mergeDebridUpdates() {
         var updates = root.debridUpdates || ({})
         var keys = Object.keys(updates)
-        if (keys.length === 0) return
+        var ranked = root.debridRankedKeys && root.debridRankedKeys.length !== undefined
+            ? root.debridRankedKeys : []
+        if (keys.length === 0 && ranked.length === 0) return
         var next = root.sources.slice(0)
         var changed = false
         for (var i = 0; i < next.length; ++i) {
@@ -776,8 +787,48 @@ OverlayPanel {
             next[i] = updates[key]
             changed = true
         }
+        if (ranked.length > 0) {
+            var byKey = ({})
+            for (var r = 0; r < next.length; ++r) {
+                var rKey = String(next[r].source_key || "")
+                if (rKey.length > 0) byKey[rKey] = next[r]
+            }
+            var reordered = []
+            var used = ({})
+            for (var p = 0; p < ranked.length; ++p) {
+                var rk = String(ranked[p] || "")
+                if (rk.length === 0 || !byKey[rk] || used[rk]) continue
+                reordered.push(byKey[rk])
+                used[rk] = true
+            }
+            for (var t = 0; t < next.length; ++t) {
+                var tk = String(next[t].source_key || "")
+                if (tk.length > 0 && used[tk]) continue
+                reordered.push(next[t])
+            }
+            for (var u = 0; u < reordered.length; ++u) {
+                var copy = ({})
+                for (var prop in reordered[u]) copy[prop] = reordered[u][prop]
+                copy.rank = u + 1
+                reordered[u] = copy
+            }
+            next = reordered
+            changed = true
+        }
         root.debridUpdates = ({})
-        if (changed) root.sources = next
+        root.debridRankedKeys = []
+        if (changed) {
+            root.sources = next
+            if (root.selectedSourceKey.length > 0) {
+                for (var s = 0; s < next.length; ++s) {
+                    if (String(next[s].source_key || "") === root.selectedSourceKey) {
+                        var sid = String(next[s].source_id || "")
+                        if (sid.length > 0) root.selectedSourceId = sid
+                        break
+                    }
+                }
+            }
+        }
     }
 
     function hasCheckingRows() {
@@ -817,6 +868,7 @@ OverlayPanel {
         root.emptyReason = payload.empty_reason ? String(payload.empty_reason) : ""
         root.emptyExplanation = payload.empty_explanation ? String(payload.empty_explanation) : ""
         root.externalMode = payload.external_mode ? String(payload.external_mode) : ""
+        root.orderingSummary = payload.ordering_summary ? String(payload.ordering_summary) : ""
         root.debridEnabled = payload.debrid_enabled === true
         if (payload.debrid_providers_available !== undefined) {
             root.debridProvidersAvailable = Number(payload.debrid_providers_available)
@@ -1952,6 +2004,26 @@ OverlayPanel {
                             Item { Layout.fillWidth: true }
                         }
                     }
+                }
+
+                Label {
+                    id: albumSourcesOrderingSummaryLbl
+                    objectName: "albumSourcesOrderingSummary"
+                    property bool hintStateBearing: true
+                    readonly property string stateHint: qsTr("Active source priority order configured in Settings")
+                    readonly property string stateName: root.orderingSummary.length > 0
+                        ? root.orderingSummary
+                        : qsTr("Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm")
+                    visible: root.listStateActive
+                    Layout.fillWidth: true
+                    text: qsTr("Order: %1").arg(albumSourcesOrderingSummaryLbl.stateName)
+                    color: Theme.textMuted
+                    font.pixelSize: 10
+                    wrapMode: Text.Wrap
+                    HoverToolTip { text: qsTr("Active source priority order configured in Settings") }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: albumSourcesOrderingSummaryLbl.stateName
+                    Accessible.description: albumSourcesOrderingSummaryLbl.stateHint
                 }
 
                 ListView {

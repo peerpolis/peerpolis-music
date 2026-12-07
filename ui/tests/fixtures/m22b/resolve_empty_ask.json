@@ -16,6 +16,7 @@
     "external_mode": "ask",
     "external_providers_available": 2,
     "external_requested": false,
+    "ordering_summary": "Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm (Lossless First)",
     "query_budget": {
       "inspect_calls_limit": 8,
       "inspect_calls_used": 0,
@@ -24,6 +25,12 @@
     },
     "server_time_ms": 1769998200000,
     "session_id": "golden-session",
+    "source_order_applied": [
+      "archive",
+      "debrid_cached",
+      "peerpolis_groups",
+      "public_swarm"
+    ],
     "sources": [],
     "state": "empty",
     "tier_mix": null,

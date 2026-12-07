@@ -419,6 +419,7 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool sourcesPartial MEMBER sourcesPartial NOTIFY propertyChanged)
     Q_PROPERTY(QString sourcesPhaseDetail MEMBER sourcesPhaseDetail NOTIFY propertyChanged)
     Q_PROPERTY(QString sourcesToken MEMBER sourcesToken NOTIFY propertyChanged)
+    Q_PROPERTY(QString sourcesOrderingSummary MEMBER sourcesOrderingSummary NOTIFY propertyChanged)
     Q_PROPERTY(int streamActivePeers MEMBER streamActivePeers NOTIFY propertyChanged)
     Q_PROPERTY(int streamBitrateKbps MEMBER streamBitrateKbps NOTIFY propertyChanged)
     Q_PROPERTY(QString streamCodec MEMBER streamCodec NOTIFY propertyChanged)
@@ -713,6 +714,7 @@ public:
     bool sourcesPartial = false;
     QString sourcesPhaseDetail;
     QString sourcesToken = QStringLiteral("0");
+    QString sourcesOrderingSummary;
     int streamActivePeers = 0;
     int streamBitrateKbps = 0;
     QString streamCodec;

@@ -32,6 +32,7 @@ type AlbumSourcesOptions struct {
 	ArtistName      string
 	IncludeExternal bool
 	Quality         string
+	SourceOrder     []string
 	// UI Milestone 35: interactive budgets and additive progress. Zero values
 	// keep the historical background defaults (45 s total, 20 s per phase).
 	TotalTimeout    time.Duration
@@ -112,6 +113,8 @@ type AlbumSourcesResult struct {
 	ExternalQueried       bool
 	ExternalProviderCount int
 	DebridProviderCount   int
+	SourceOrderApplied    []string
+	OrderingSummary       string
 	Complete              bool
 	TimingsMS             map[string]int64
 }
@@ -466,11 +469,17 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		out.TierMix[fmt.Sprintf("%d", src.Tier)]++
 		sources = append(sources, src)
 	}
-	sortAlbumSources(sources)
+	policy := a.resolver.RankingPolicy(ResolveOptions{
+		QualityProfile: quality,
+		SourceOrder:    opts.SourceOrder,
+	})
+	SortAlbumSourcesWithPolicy(sources, policy)
 	if len(sources) > albumSourceMaxSources {
 		sources = sources[:albumSourceMaxSources]
 	}
 	out.Sources = sources
+	out.SourceOrderApplied = append([]string(nil), policy.SourceOrder...)
+	out.OrderingSummary = DescribeSourceOrder(policy)
 	out.Complete = ctx.Err() == nil
 	totalElapsedMS := time.Since(startedAt).Milliseconds()
 	out.TimingsMS = map[string]int64{
@@ -783,28 +792,7 @@ func isLosslessCodec(codec string) bool {
 }
 
 func sortAlbumSources(s []AlbumSource) {
-	sort.SliceStable(s, func(i, j int) bool {
-		a, b := s[i], s[j]
-		if a.Downloadable != b.Downloadable {
-			return a.Downloadable
-		}
-		if a.Percent != b.Percent {
-			return a.Percent > b.Percent
-		}
-		if a.Tier != b.Tier {
-			return a.Tier < b.Tier
-		}
-		if (a.DebridStatus == DebridStatusCached) != (b.DebridStatus == DebridStatusCached) {
-			return a.DebridStatus == DebridStatusCached
-		}
-		if a.Seeders != b.Seeders {
-			return a.Seeders > b.Seeders
-		}
-		return a.ReleaseTitle < b.ReleaseTitle
-	})
-	for i := range s {
-		s[i].SourceID = fmt.Sprintf("src_%d", i+1)
-	}
+	SortAlbumSourcesWithPolicy(s, DefaultSourceRankingPolicy())
 }
 
 func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, timeout time.Duration) (*inspectCacheEntry, error) {

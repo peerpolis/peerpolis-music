@@ -59,6 +59,7 @@ ScrollView {
     property bool playbackPrefetchTier4: true
     property bool playbackWarmOnAlbumView: false
     property bool playbackPreferDebrid: true
+    property var sourceOrder: ["archive", "debrid_cached", "peerpolis_groups", "public_swarm"]
     property bool playbackAlbumAutoCache: false
     property bool networkWifiOnlyAlbumCache: true
     property bool networkPrefetchOnMetered: false
@@ -669,6 +670,80 @@ ScrollView {
         pendingScrobbleFlushReqId = coreBridge.callAsyncParams("scrobble.flush", {})
     }
 
+    function defaultSourceOrder() {
+        return ["archive", "debrid_cached", "peerpolis_groups", "public_swarm"]
+    }
+
+    function normalizeSourceOrder(order) {
+        var defaults = defaultSourceOrder()
+        var out = []
+        var seen = ({})
+        if (order && order.length !== undefined) {
+            for (var i = 0; i < order.length; ++i) {
+                var k = String(order[i] || "").trim().toLowerCase()
+                if (defaults.indexOf(k) < 0 || seen[k]) continue
+                seen[k] = true
+                out.push(k)
+            }
+        }
+        for (var j = 0; j < defaults.length; ++j) {
+            if (!seen[defaults[j]]) out.push(defaults[j])
+        }
+        return out
+    }
+
+    function sourceOrderMeta(kind) {
+        switch (String(kind || "")) {
+        case "archive":
+            return {
+                title: qsTr("Internet Archive"),
+                subtitle: qsTr("Public audio releases and lossless items from archive.org")
+            }
+        case "debrid_cached":
+            return {
+                title: qsTr("Debrid Cached"),
+                subtitle: qsTr("Instant-cached releases and ready jobs on your Debrid providers")
+            }
+        case "peerpolis_groups":
+            return {
+                title: qsTr("PeerPolis Groups"),
+                subtitle: qsTr("Joined private, dyadic, and public group swarms")
+            }
+        case "public_swarm":
+            return {
+                title: qsTr("Public Swarm"),
+                subtitle: qsTr("Uncached external torrents and public P2P swarms")
+            }
+        default:
+            return { title: String(kind || ""), subtitle: "" }
+        }
+    }
+
+    function sourceOrderSummaryText() {
+        var list = normalizeSourceOrder(sourceOrder)
+        var names = [qsTr("Local")]
+        for (var i = 0; i < list.length; ++i) {
+            names.push(sourceOrderMeta(list[i]).title)
+        }
+        return qsTr("Active order: %1").arg(names.join(" → "))
+    }
+
+    function moveSourceOrder(index, delta) {
+        var next = normalizeSourceOrder(sourceOrder).slice(0)
+        var target = index + delta
+        if (index < 0 || index >= next.length || target < 0 || target >= next.length) return
+        var tmp = next[index]
+        next[index] = next[target]
+        next[target] = tmp
+        sourceOrder = next
+        saveSettings()
+    }
+
+    function resetSourceOrder() {
+        sourceOrder = defaultSourceOrder()
+        saveSettings()
+    }
+
     function saveSettings() {
         if (!hasBridge || !coreBridge.coreConnected) {
             return
@@ -708,6 +783,7 @@ ScrollView {
                 prefetch_tier4: playbackPrefetchTier4,
                 warm_on_album_view: playbackWarmOnAlbumView,
                 prefer_debrid_over_swarm: playbackPreferDebrid,
+                source_order: normalizeSourceOrder(sourceOrder),
                 album_auto_cache: playbackAlbumAutoCache
             },
             network: {
@@ -793,6 +869,7 @@ ScrollView {
             playbackPrefetchTier4 = data.playback.prefetch_tier4 !== undefined ? !!data.playback.prefetch_tier4 : true
             playbackWarmOnAlbumView = data.playback.warm_on_album_view !== undefined ? !!data.playback.warm_on_album_view : false
             playbackPreferDebrid = data.playback.prefer_debrid_over_swarm !== undefined ? !!data.playback.prefer_debrid_over_swarm : true
+            sourceOrder = normalizeSourceOrder(data.playback.source_order)
             playbackAlbumAutoCache = data.playback.album_auto_cache !== undefined ? !!data.playback.album_auto_cache : false
         }
         if (data.network) {
@@ -2053,6 +2130,178 @@ ScrollView {
                         Layout.fillWidth: true
                         Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                         helpKey: "playback.audio_output_device_id"
+                    }
+                }
+
+                Label {
+                    text: qsTr("Source Priority Order")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "playback.source_order"
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Local / Pool on-disk files always play first for instant zero-network startup.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                ColumnLayout {
+                    objectName: "settingsSourceOrderList"
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Repeater {
+                        model: settingsView.sourceOrder
+                        delegate: Rectangle {
+                            id: sourceOrderRow
+                            required property int index
+                            required property string modelData
+                            readonly property var meta: settingsView.sourceOrderMeta(modelData)
+
+                            Layout.fillWidth: true
+                            implicitHeight: sourceOrderRowLayout.implicitHeight + Theme.spaceSm * 2
+                            radius: Theme.radiusSm
+                            color: Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                            border.width: 1
+
+                            RowLayout {
+                                id: sourceOrderRowLayout
+                                anchors.fill: parent
+                                anchors.margins: Theme.spaceSm
+                                spacing: Theme.spaceSm
+
+                                Label {
+                                    text: "#" + (sourceOrderRow.index + 1)
+                                    color: Theme.accent
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                    Layout.preferredWidth: 24
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: sourceOrderRow.meta.title
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSm
+                                        font.bold: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: sourceOrderRow.meta.subtitle
+                                        color: Theme.textMuted
+                                        font.pixelSize: 10
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+
+                                ToolButton {
+                                    objectName: "settingsSourceOrderUp_" + sourceOrderRow.modelData
+                                    property string helpKey: "playback.source_order"
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    enabled: sourceOrderRow.index > 0
+                                    text: "↑"
+                                    Accessible.name: qsTr("Move %1 up").arg(sourceOrderRow.meta.title)
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    onClicked: settingsView.moveSourceOrder(sourceOrderRow.index, -1)
+                                    contentItem: Label {
+                                        text: parent.text
+                                        color: parent.enabled ? Theme.textPrimary : Theme.textMuted
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: 4
+                                        color: parent.hovered ? Theme.bgHover : "transparent"
+                                    }
+                                    HoverToolTip {
+                                        text: qsTr("Move %1 higher in source priority").arg(sourceOrderRow.meta.title)
+                                    }
+                                }
+
+                                ToolButton {
+                                    objectName: "settingsSourceOrderDown_" + sourceOrderRow.modelData
+                                    property string helpKey: "playback.source_order"
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    enabled: sourceOrderRow.index < settingsView.sourceOrder.length - 1
+                                    text: "↓"
+                                    Accessible.name: qsTr("Move %1 down").arg(sourceOrderRow.meta.title)
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    onClicked: settingsView.moveSourceOrder(sourceOrderRow.index, 1)
+                                    contentItem: Label {
+                                        text: parent.text
+                                        color: parent.enabled ? Theme.textPrimary : Theme.textMuted
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: 4
+                                        color: parent.hovered ? Theme.bgHover : "transparent"
+                                    }
+                                    HoverToolTip {
+                                        text: qsTr("Move %1 lower in source priority").arg(sourceOrderRow.meta.title)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: settingsSourceOrderSummaryLbl
+                        objectName: "settingsSourceOrderSummary"
+                        property bool hintStateBearing: true
+                        readonly property string stateHint: qsTr("Current priority order applied to track and album sources")
+                        readonly property string stateName: settingsView.sourceOrderSummaryText()
+                        Layout.fillWidth: true
+                        text: settingsView.sourceOrderSummaryText()
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                        HoverToolTip { text: qsTr("Current priority order applied to track and album sources") }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: settingsSourceOrderSummaryLbl.stateName
+                        Accessible.description: settingsSourceOrderSummaryLbl.stateHint
+                    }
+
+                    Button {
+                        id: resetSourceOrderBtn
+                        objectName: "settingsSourceOrderResetButton"
+                        property string helpKey: "playback.source_order"
+                        text: qsTr("Reset Order")
+                        Accessible.name: qsTr("Reset source priority order")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        onClicked: settingsView.resetSourceOrder()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: resetSourceOrderBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: resetSourceOrderBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                        HoverToolTip { text: qsTr("Restore the default source priority order") }
                     }
                 }
 

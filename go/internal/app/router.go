@@ -155,6 +155,7 @@ type StreamResolveRequest struct {
 	Options               resolvers.ResolveOptions `json:"options,omitempty"`
 	IncludeExternal       *bool                    `json:"include_external,omitempty"`
 	PreferPeerPolisGroups *bool                    `json:"prefer_peerpolis_groups,omitempty"`
+	SourceOrder           []string                 `json:"source_order,omitempty"`
 	ExternalFallbackMode  string                   `json:"external_fallback_mode,omitempty"`
 	// UI Milestone 35: client-correlated progressive resolve. ResolveToken is
 	// opaque and echoed in every progress event; CancelToken is the control form
@@ -208,6 +209,9 @@ func (r StreamResolveRequest) resolvedOptions() resolvers.ResolveOptions {
 	}
 	if opts.PreferPeerPolisGroups == nil && r.PreferPeerPolisGroups != nil {
 		opts.PreferPeerPolisGroups = r.PreferPeerPolisGroups
+	}
+	if len(opts.SourceOrder) == 0 && len(r.SourceOrder) > 0 {
+		opts.SourceOrder = append([]string(nil), r.SourceOrder...)
 	}
 	if opts.ExternalFallbackMode == "" && r.ExternalFallbackMode != "" {
 		opts.ExternalFallbackMode = r.ExternalFallbackMode
@@ -696,6 +700,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		curSettings.Playback.PreferPeerPolisGroups,
 		curSettings.Playback.ExternalFallbackMode,
 	)
+	streamResolver.SetSourceOrder(curSettings.Playback.SourceOrder)
 	streamResolver.SetOfflinePinLookup(offlineStore)
 	streamResolver.SetExternalProviderLoader(providerLoader)
 	streamResolver.SetMetaInfoCache(metainfoCache)
@@ -2247,6 +2252,7 @@ func (r *Router) handleSettingsUpdate(
 			updated.Playback.PreferPeerPolisGroups,
 			updated.Playback.ExternalFallbackMode,
 		)
+		resolver.SetSourceOrder(updated.Playback.SourceOrder)
 		if reg, regErr := buildDebridRegistry(updated, metadata.DefaultUserAgent(version.Release()), r.debridMetrics); regErr == nil {
 			resolver.SetDebridRegistry(reg)
 			if r.debridCloud != nil {

@@ -1548,6 +1548,10 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
         m_externalSupportsLiveOpen = resMap.value(QStringLiteral("external_supports_live_open")).toBool();
         m_providerErrors = resMap.value(QStringLiteral("provider_errors")).toList();
         m_sourcesWarning = resMap.value(QStringLiteral("warning")).toString();
+        const QString summary = resMap.value(QStringLiteral("ordering_summary")).toString().trimmed();
+        if (!summary.isEmpty()) {
+            m_sourcesOrderingSummary = summary;
+        }
     }
 
     if (sourcesResponse) {
@@ -1592,6 +1596,7 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
             if (!m_sourcesPartial && !m_sourcesTrackKey.isEmpty()) {
                 SourcesMemoEntry entry;
                 entry.candidates = m_resolvedCandidates;
+                entry.orderingSummary = m_sourcesOrderingSummary;
                 entry.storedAtMs = QDateTime::currentMSecsSinceEpoch();
                 m_sourcesMemo.insert(m_sourcesTrackKey, entry);
                 while (m_sourcesMemo.size() > 8) {
@@ -1720,6 +1725,7 @@ void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool incl
     if (!sameTrack) {
         // Never show another track's candidates while the new resolve runs.
         m_resolvedCandidates.clear();
+        m_sourcesOrderingSummary.clear();
         m_sourcesCached = false;
         m_sourcesCachedAtMs = 0;
     }
@@ -1731,6 +1737,9 @@ void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool incl
         && (now - memoIt->storedAtMs) <= 90000;
     if (memoFresh) {
         m_resolvedCandidates = memoIt->candidates;
+        if (!memoIt->orderingSummary.isEmpty()) {
+            m_sourcesOrderingSummary = memoIt->orderingSummary;
+        }
         m_sourcesCached = true;
         m_sourcesCachedAtMs = memoIt->storedAtMs;
         if (!includeExternal) {
@@ -2123,6 +2132,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     setErrorString(QString());
 
     m_resolvedCandidates.clear();
+    m_sourcesOrderingSummary.clear();
     m_providerErrors.clear();
     m_sourcesWarning.clear();
     m_externalFallbackNeeded = false;

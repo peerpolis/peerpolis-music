@@ -188,6 +188,7 @@ type StreamResolver struct {
 	userAgent             string
 	defaultQuality        string
 	preferPeerPolisGroups bool
+	sourceOrder           []string
 	externalFallbackMode  string
 	providerLoader        ExternalProviderLoader
 	externalResolvers     []ExternalResolver
@@ -215,6 +216,7 @@ func NewStreamResolver(daemonClient DaemonClient, defaultQuality string) *Stream
 		userAgent:             defaultUserAgent(),
 		defaultQuality:        normalizeQuality(defaultQuality),
 		preferPeerPolisGroups: true,
+		sourceOrder:           DefaultSourceOrder(),
 		externalFallbackMode:  FallbackAuto,
 	}
 	if bridge, ok := daemonClient.(ExternalTorrentBridge); ok {
@@ -503,6 +505,45 @@ func (r *StreamResolver) SetPreferences(qualityProfile string, preferPeerPolisGr
 	r.mu.Unlock()
 }
 
+// SetSourceOrder updates the persisted remote source priority order.
+func (r *StreamResolver) SetSourceOrder(order []string) {
+	r.mu.Lock()
+	r.sourceOrder = NormalizeSourceOrder(order)
+	r.mu.Unlock()
+}
+
+// RankingPolicy returns the effective SourceRankingPolicy for optional resolve overrides.
+func (r *StreamResolver) RankingPolicy(opts ResolveOptions) SourceRankingPolicy {
+	r.mu.RLock()
+	_, quality := r.effectiveNetworkPolicyLocked()
+	preferPeerPolis := r.preferPeerPolisGroups
+	sourceOrder := append([]string(nil), r.sourceOrder...)
+	debridSvc := r.debrid
+	r.mu.RUnlock()
+
+	if strings.TrimSpace(opts.QualityProfile) != "" {
+		quality = normalizeQuality(opts.QualityProfile)
+	}
+	if opts.PreferPeerPolisGroups != nil {
+		preferPeerPolis = *opts.PreferPeerPolisGroups
+	}
+	if len(opts.SourceOrder) > 0 {
+		sourceOrder = opts.SourceOrder
+	}
+	preferDebrid := false
+	if debridSvc != nil {
+		preferDebrid = debridSvc.PreferDebrid()
+	} else {
+		preferDebrid = true
+	}
+	return SourceRankingPolicy{
+		SourceOrder:           NormalizeSourceOrder(sourceOrder),
+		QualityProfile:        quality,
+		PreferPeerPolisGroups: preferPeerPolis,
+		PreferDebridOverSwarm: preferDebrid,
+	}
+}
+
 // SetOfflinePinLookup attaches the SQLite offline_pins lookup for zero-network Tier 1 playback.
 func (r *StreamResolver) SetOfflinePinLookup(lookup OfflinePinLookup) {
 	r.mu.Lock()
@@ -562,6 +603,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	r.mu.RLock()
 	effectiveOffline, quality := r.effectiveNetworkPolicyLocked()
 	preferPeerPolis := r.preferPeerPolisGroups
+	sourceOrder := append([]string(nil), r.sourceOrder...)
 	fallbackMode := r.externalFallbackMode
 	bridge := r.externalBridge
 	offlinePins := r.offlinePins
@@ -573,6 +615,10 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	if opts.PreferPeerPolisGroups != nil {
 		preferPeerPolis = *opts.PreferPeerPolisGroups
 	}
+	if len(opts.SourceOrder) > 0 {
+		sourceOrder = opts.SourceOrder
+	}
+	sourceOrder = NormalizeSourceOrder(sourceOrder)
 	if strings.TrimSpace(opts.ExternalFallbackMode) != "" {
 		fallbackMode = normalizeFallbackMode(opts.ExternalFallbackMode)
 	}
@@ -581,10 +627,23 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		maxCandidates = 20
 	}
 
+	preferDebrid := true
+	if r.debrid != nil {
+		preferDebrid = r.debrid.PreferDebrid()
+	}
+	policy := SourceRankingPolicy{
+		SourceOrder:           sourceOrder,
+		QualityProfile:        quality,
+		PreferPeerPolisGroups: preferPeerPolis,
+		PreferDebridOverSwarm: preferDebrid,
+	}
+
 	res := ResolveResult{
 		Candidates:              make([]StreamCandidate, 0),
 		OfflineMode:             effectiveOffline,
 		EffectiveQualityProfile: quality,
+		SourceOrderApplied:      append([]string(nil), policy.SourceOrder...),
+		OrderingSummary:         DescribeSourceOrder(policy),
 	}
 
 	var candidates []StreamCandidate
@@ -607,7 +666,9 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 				}
 			}
 		}
-		rankCandidates(candidates, preferPeerPolis, false)
+		offlinePolicy := policy
+		offlinePolicy.PreferDebridOverSwarm = false
+		RankCandidatesWithPolicy(candidates, offlinePolicy)
 		if len(candidates) > maxCandidates {
 			candidates = candidates[:maxCandidates]
 		}
@@ -790,11 +851,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		recordTrackers(recorderCtx, trackerOriginMagnet, infoHash, cand.Trackers)
 	}
 
-	preferDebrid := false
-	if r.debrid != nil {
-		preferDebrid = r.debrid.PreferDebrid()
-	}
-	rankCandidates(candidates, preferPeerPolis, preferDebrid)
+	RankCandidatesWithPolicy(candidates, policy)
 	if len(candidates) > maxCandidates {
 		candidates = candidates[:maxCandidates]
 	}
@@ -1963,46 +2020,10 @@ func isDiscographyReleaseTitle(normRelease string) bool {
 }
 
 func rankCandidates(candidates []StreamCandidate, preferPeerPolis, preferDebrid bool) {
-	sort.SliceStable(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		if preferPeerPolis {
-			if a.Tier != b.Tier {
-				return a.Tier < b.Tier
-			}
-		} else {
-			// Local / Donated Pool (Tier 1) always ranks ahead of network swarms for instant zero-network start.
-			aLocal := a.Tier == TierLocal
-			bLocal := b.Tier == TierLocal
-			if aLocal != bLocal {
-				return aLocal
-			}
-		}
-		// Relevance-first ranking among external (Tier 4) candidates: never let a high-seeder
-		// lower-relevance release outrank an exact album/track match.
-		if a.Tier == TierExternal && b.Tier == TierExternal && a.RelevanceTier != b.RelevanceTier {
-			return a.RelevanceTier > b.RelevanceTier
-		}
-		if preferDebrid && a.Tier == TierExternal && b.Tier == TierExternal && a.RelevanceTier == b.RelevanceTier {
-			aDebrid := a.Delivery == DeliveryDebrid
-			bDebrid := b.Delivery == DeliveryDebrid
-			if aDebrid != bDebrid {
-				return aDebrid
-			}
-		}
-		if a.Score != b.Score {
-			return a.Score > b.Score
-		}
-		if a.Seeders != b.Seeders {
-			return a.Seeders > b.Seeders
-		}
-		if a.Tier != b.Tier {
-			return a.Tier < b.Tier
-		}
-		if a.ProviderPriority != b.ProviderPriority && a.ProviderPriority > 0 && b.ProviderPriority > 0 {
-			return a.ProviderPriority < b.ProviderPriority
-		}
-		return a.SizeBytes > b.SizeBytes
-	})
+	policy := DefaultSourceRankingPolicy()
+	policy.PreferPeerPolisGroups = preferPeerPolis
+	policy.PreferDebridOverSwarm = preferDebrid
+	RankCandidatesWithPolicy(candidates, policy)
 }
 
 func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metadata.TrackMeta, opts ResolveOptions, quality string) ([]StreamCandidate, error) {

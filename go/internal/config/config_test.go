@@ -309,3 +309,52 @@ func TestM7SettingsRedactionAndNetworkPolicy(t *testing.T) {
 		t.Fatalf("unexpected forced offline decision: %+v", offlineDec)
 	}
 }
+
+func TestM34SourceOrderDefaultsNormalizationAndPersistence(t *testing.T) {
+	t.Parallel()
+
+	wantDefault := []string{SourceKindArchive, SourceKindDebridCached, SourceKindPeerPolisGroup, SourceKindPublicSwarm}
+	if got := DefaultSourceOrder(); len(got) != 4 || got[0] != wantDefault[0] || got[1] != wantDefault[1] || got[2] != wantDefault[2] || got[3] != wantDefault[3] {
+		t.Fatalf("DefaultSourceOrder() = %v, want %v", got, wantDefault)
+	}
+
+	normalized := NormalizeSourceOrder([]string{"  SWARM ", "Internet_Archive", "unknown_kind", "debrid", "swarm"})
+	wantNorm := []string{SourceKindPublicSwarm, SourceKindArchive, SourceKindDebridCached, SourceKindPeerPolisGroup}
+	if len(normalized) != 4 || normalized[0] != wantNorm[0] || normalized[1] != wantNorm[1] || normalized[2] != wantNorm[2] || normalized[3] != wantNorm[3] {
+		t.Fatalf("NormalizeSourceOrder() = %v, want %v", normalized, wantNorm)
+	}
+
+	settingsPath := filepath.Join(t.TempDir(), "settings-m34.json")
+	store, err := NewSettingsStore(settingsPath)
+	if err != nil {
+		t.Fatalf("NewSettingsStore failed: %v", err)
+	}
+	def := store.Get()
+	if len(def.Playback.SourceOrder) != 4 || def.Playback.SourceOrder[0] != SourceKindArchive || def.Playback.SourceOrder[1] != SourceKindDebridCached {
+		t.Fatalf("unexpected default SourceOrder: %v", def.Playback.SourceOrder)
+	}
+
+	next := def
+	next.Playback.SourceOrder = []string{"groups", "debrid_cached", "bogus", "groups"}
+	updated, err := store.Update(next)
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	wantPersisted := []string{SourceKindPeerPolisGroup, SourceKindDebridCached, SourceKindArchive, SourceKindPublicSwarm}
+	for i := range wantPersisted {
+		if updated.Playback.SourceOrder[i] != wantPersisted[i] {
+			t.Fatalf("updated SourceOrder = %v, want %v", updated.Playback.SourceOrder, wantPersisted)
+		}
+	}
+
+	reloadedStore, err := NewSettingsStore(settingsPath)
+	if err != nil {
+		t.Fatalf("reload SettingsStore failed: %v", err)
+	}
+	reloaded := reloadedStore.Get()
+	for i := range wantPersisted {
+		if reloaded.Playback.SourceOrder[i] != wantPersisted[i] {
+			t.Fatalf("reloaded SourceOrder = %v, want %v", reloaded.Playback.SourceOrder, wantPersisted)
+		}
+	}
+}

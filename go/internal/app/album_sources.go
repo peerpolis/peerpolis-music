@@ -66,6 +66,7 @@ type AlbumSourceDTO struct {
 	ProviderName           string                     `json:"provider_name,omitempty"`
 	InfoHash               string                     `json:"info_hash,omitempty"`
 	InfoHashV2             string                     `json:"info_hash_v2,omitempty"`
+	ArchiveIdentifier      string                     `json:"archive_identifier,omitempty"`
 	Delivery               string                     `json:"delivery,omitempty"`
 	Codec                  string                     `json:"codec,omitempty"`
 	Quality                string                     `json:"quality,omitempty"`
@@ -126,6 +127,8 @@ type AlbumSourcesResolveResponse struct {
 	DebridEnabled              bool                      `json:"debrid_enabled"`
 	DebridProvidersAvailable   int                       `json:"debrid_providers_available"`
 	DebridCheck                *AlbumSourcesDebridCheck  `json:"debrid_check,omitempty"`
+	SourceOrderApplied         []string                  `json:"source_order_applied,omitempty"`
+	OrderingSummary            string                    `json:"ordering_summary,omitempty"`
 	EmptyReason                string                    `json:"empty_reason,omitempty"`
 	EmptyExplanation           string                    `json:"empty_explanation,omitempty"`
 	Complete                   bool                      `json:"complete"`
@@ -221,6 +224,8 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 	}
 
 	res, mappingRefs := r.injectCachedDebridSources(runCtx, albumKey, tracks, res)
+	policy := r.currentSourceRankingPolicy()
+	resolvers.SortAlbumSourcesPreservingIDs(res.Sources, policy)
 	sess, err := r.sourceSessions.Create(albumKey, req.AlbumMBID, req.ClientToken, tracks, res)
 	if err != nil {
 		return EncodeErrorCode("session_error", errors.New("Could not create a source session."))
@@ -244,11 +249,14 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		ExternalProvidersAvailable: res.ExternalProviderCount,
 		DebridEnabled:              r.debridEnabled(),
 		DebridProvidersAvailable:   res.DebridProviderCount,
+		SourceOrderApplied:         append([]string(nil), policy.SourceOrder...),
+		OrderingSummary:            resolvers.DescribeSourceOrder(policy),
 		Complete:                   res.Complete,
 		TimingsMS:                  res.TimingsMS,
 	}
 	applyAlbumDebridFinalStates(out.Sources, cap, req.ForceRefresh)
-	plan := r.planAlbumDebridCheck(albumKey, req.ClientToken, req.ForceRefresh, out.Sources, mappingRefs, cap, progressEmitter)
+	SortAlbumSourcesDTOs(out.Sources, policy)
+	plan := r.planAlbumDebridCheck(albumKey, req.ClientToken, req.ForceRefresh, out.Sources, mappingRefs, cap, policy, progressEmitter)
 	if plan != nil {
 		out.DebridCheck = plan.summary()
 	}
@@ -386,7 +394,7 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			Tier: src.Tier, AvailabilityTier: src.AvailabilityTier, Visibility: src.Visibility,
 			GroupID: src.GroupID, GroupName: src.GroupName,
 			ProviderID: src.ProviderID, ProviderKind: src.ProviderKind, ProviderName: src.ProviderName,
-			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2, Delivery: src.Delivery,
+			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2, ArchiveIdentifier: src.ArchiveIdentifier, Delivery: src.Delivery,
 			Codec: src.Codec, Quality: src.Quality, SizeBytes: src.SizeBytes, Seeders: src.Seeders,
 			Coverage: AlbumSourceCoverage{
 				MatchedTracks: src.MatchedTracks, TotalTracks: src.TotalTracks,
