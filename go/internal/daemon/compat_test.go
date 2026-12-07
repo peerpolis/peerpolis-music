@@ -162,3 +162,31 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 		t.Fatalf("unexpected unknown message: %q", unk.Message)
 	}
 }
+
+// TestCompatGroupDiscoveryMinVersion covers the Core M18.4 gate used by the
+// group-scoped discovery selector (UI M26.6).
+func TestCompatGroupDiscoveryMinVersion(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		raw       string
+		supported bool
+		known     bool
+	}{
+		{"0.22.0", false, true},
+		{"0.23.0", true, true},
+		{"0.23.0+dev", true, true},
+		{"0.28.0+dev", true, true},
+		{"v0.24.0", true, true},
+		{"0.10.0-dev", false, true},
+		{"", false, false},
+		{"garbage", false, false},
+	}
+	for _, tc := range cases {
+		supported, known := GroupDiscoveryVersionSupported(tc.raw)
+		if supported != tc.supported || known != tc.known {
+			t.Fatalf("GroupDiscoveryVersionSupported(%q) = (%v, %v), want (%v, %v)",
+				tc.raw, supported, known, tc.supported, tc.known)
+		}
+	}
+}

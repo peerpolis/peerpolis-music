@@ -58,6 +58,10 @@ type m26SourceMockServer struct {
 	grantResp        *pbv1.CreateSourcePeerGrantResponse
 	importResp       *pbv1.ImportSourcePeerGrantResponse
 
+	// UI M26.6 joined-group projection fixture and call counter.
+	groups         []*pbv1.GroupSummary
+	listGroupsHits int
+
 	reports  []*pbv1.ReportDebridSourceFillRequest
 	closes   []*pbv1.CloseTransferRequest
 	openReqs []*pbv1.OpenDebridPublicStreamRequest
@@ -193,8 +197,17 @@ func (m *m26SourceMockServer) SetDebridSourceDiscoveryConfig(_ context.Context, 
 	m.discoverySetReqs = append(m.discoverySetReqs, req)
 	return &pbv1.SetDebridSourceDiscoveryConfigResponse{
 		DiscoverGlobal: req.GetDiscoverGlobal(), AdvertiseGlobal: req.GetAdvertiseGlobal(),
-		Warnings: []string{"warning"},
+		DiscoveryGroups: append([]string(nil), req.GetDiscoveryGroups()...),
+		AdvertiseGroups: append([]string(nil), req.GetAdvertiseGroups()...),
+		Warnings:        []string{"warning"},
 	}, nil
+}
+
+func (m *m26SourceMockServer) ListGroups(context.Context, *pbv1.ListGroupsRequest) (*pbv1.ListGroupsResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listGroupsHits++
+	return &pbv1.ListGroupsResponse{Groups: m.groups}, nil
 }
 
 func (m *m26SourceMockServer) ListDiscoveredSourcePeers(context.Context, *pbv1.ListDiscoveredSourcePeersRequest) (*pbv1.ListDiscoveredSourcePeersResponse, error) {

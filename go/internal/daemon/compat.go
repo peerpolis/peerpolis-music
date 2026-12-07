@@ -55,6 +55,11 @@ var (
 	minVersionDebridSource       = SemVer{Major: 0, Minor: 18, Patch: 0}
 	minVersionLibrary            = SemVer{Major: 0, Minor: 19, Patch: 0}
 	minVersionArchive            = SemVer{Major: 0, Minor: 24, Patch: 0}
+	// minVersionGroupDiscovery is Core M18.4 (group-scoped signed source-peer
+	// discovery). It is a version gate only because an M18.3 daemon answers the
+	// discovery RPC with no group fields, which is indistinguishable on the wire
+	// from an M18.4 daemon with empty group lists.
+	minVersionGroupDiscovery = SemVer{Major: 0, Minor: 23, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -141,6 +146,20 @@ func CompareCore(a, b SemVer) int {
 // daemon is too old.
 func IsLegacyVersion(v SemVer) bool {
 	return v.Major == 0 && v.Minor == 10 && v.Patch == 0
+}
+
+// GroupDiscoveryVersionSupported reports whether the connected peerpolisd
+// version is new enough for Core M18.4 group-scoped discovery. Runtime probes
+// remain authoritative for signed discovery itself; this gate exists because an
+// older daemon silently ignores the discovery group fields. `known` is false
+// when the version string cannot be parsed, in which case callers must not claim
+// the feature works.
+func GroupDiscoveryVersionSupported(raw string) (supported bool, known bool) {
+	parsed, ok := ParseDaemonVersion(raw)
+	if !ok {
+		return false, false
+	}
+	return CompareCore(parsed, minVersionGroupDiscovery) >= 0, true
 }
 
 // FeatureMinimumVersion returns the documented minimum peerpolisd version for

@@ -622,6 +622,10 @@ target_compile_options(test_m26_ui PRIVATE
     -Wextra
 )
 
+target_compile_definitions(test_m26_ui PRIVATE
+    M26_SOURCE_DIR="${CMAKE_SOURCE_DIR}/ui/qml"
+)
+
 target_link_libraries(test_m26_ui PRIVATE
     peerpolis_music_ui
     peerpolis_music_uiplugin

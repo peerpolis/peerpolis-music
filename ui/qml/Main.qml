@@ -2013,6 +2013,7 @@ ApplicationWindow {
                             id: addonsView
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Addons"
+                            onOpenGroupsRequested: root.navigateTo("Groups", {})
                         }
 
                         DiagnosticsView {

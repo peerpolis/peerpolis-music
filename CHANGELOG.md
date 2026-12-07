@@ -6,6 +6,65 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-06
+
+### Milestone
+
+UI Milestone 26.6 — Group Discovery Selector
+([SPEC.md §8 UI M26.6](SPEC.md#ui-milestone-266-group-discovery-selector)).
+
+### Added
+
+- A joined-group selector for group-scoped source discovery: a searchable
+  modal with one row per group and separate Discover/Announce toggles,
+  per-column select-all/clear with the 32-group limit, selected counts,
+  disabled explanations for personal and public groups, and an empty state
+  that links to the Groups screen; the user never copies a group ID.
+- A `debrid.source.discovery.groups` client command that projects
+  `groups.list` plus the live discovery config into eligible/ineligible rows,
+  stale saved-ID rows, the current selection arrays, counts and warnings, with
+  a Core M18.4 (peerpolisd >= 0.23.0) support gate.
+- Explicit stale-ID handling: saved group IDs that the daemon no longer lists
+  are shown and removable, never silently dropped or silently re-sent.
+
+### Changed
+
+- The global discovery switches now write the full state (both booleans and
+  both group arrays); an omitted array means "keep the current list" and an
+  explicit empty array means "clear".
+- `debrid.source.status` always reports the discovery lists when loaded and
+  adds `discovery_loaded`, `group_discovery_supported`,
+  `group_discovery_reason` and a non-sticky `config_restart_required`; an
+  offline daemon keeps the last known selection read-only.
+- The comma-separated group-ID fields and the "Save groups" button were
+  removed; the discovery card now shows a selection summary and opens the
+  selector.
+
+### Fixed
+
+- Toggling a global discovery switch silently cleared both group lists (live
+  and persisted in `[source]` TOML).
+- Saving "Source policy & limits" silently erased the persisted group lists on
+  the next daemon restart.
+- Saving discovery while a `[source]` policy change was pending restart
+  silently reverted the pending policy in TOML.
+- The status returned right after a discovery save could show the previous
+  selection because the client's discovery cache was not refreshed.
+- Older M18.3 daemons no longer present an editable selector that would
+  silently ignore the group fields.
+
+### Verification
+
+- Failing-first Go regressions for omitted-array preservation, config-set
+  preservation, pending-config re-apply, cache refresh and the version gate.
+- Hermetic Go tests for eligibility/ordering/stale rows/counts, dedupe,
+  oversize rejection and offline/unsupported states.
+- Offscreen QML state matrix (populated, empty, searching, stale, over-limit,
+  unsupported, offline, saving, error) plus the no-ID-typing source scan and
+  the updated M24.1 hint inventory.
+- `make verify`, `make proto-check`, `make version-check` and
+  `make release-check` pass.
+
 ## [0.31.0] - 2026-12-06
 
 ### Milestone

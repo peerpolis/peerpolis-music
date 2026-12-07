@@ -12,6 +12,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QFile>
 #include <QSignalSpy>
 #include <QtTest/QtTest>
 
@@ -168,6 +169,10 @@ QVariantMap sourceStatus(bool roleEnabled, bool consent, bool local = true)
     status.insert(QStringLiteral("budget_warning"), false);
     status.insert(QStringLiteral("indexer_lookup_enabled"), true);
     status.insert(QStringLiteral("indexer_lookup_available"), true);
+    status.insert(QStringLiteral("discovery_loaded"), true);
+    status.insert(QStringLiteral("group_discovery_supported"), true);
+    status.insert(QStringLiteral("discovery_groups"), QVariantList {});
+    status.insert(QStringLiteral("advertise_groups"), QVariantList {});
     QVariantList providers;
     QVariantMap provider;
     provider.insert(QStringLiteral("id"), QStringLiteral("rd_main"));
@@ -182,6 +187,163 @@ QVariantMap sourceStatus(bool roleEnabled, bool consent, bool local = true)
     status.insert(QStringLiteral("activity"), QVariantList {});
     status.insert(QStringLiteral("requests"), QVariantList {});
     return status;
+}
+
+QObject* accessibleAttached(QQuickItem* item)
+{
+    if (item == nullptr) {
+        return nullptr;
+    }
+    for (QObject* child : item->children()) {
+        if (QString::fromLatin1(child->metaObject()->className())
+                .contains(QStringLiteral("AccessibleAttached"))) {
+            return child;
+        }
+    }
+    return nullptr;
+}
+
+QString accessibleName(QQuickItem* item)
+{
+    QObject* attached = accessibleAttached(item);
+    return attached == nullptr ? QString() : attached->property("name").toString();
+}
+
+QStringList variantStrings(const QVariant& value)
+{
+    QStringList out;
+    for (const QVariant& entry : value.toList()) {
+        out.append(entry.toString());
+    }
+    return out;
+}
+
+QVariantMap groupRow(const QString& id, const QString& name, const QString& tier,
+                     const QString& tierLabel, bool eligible, const QString& reasonCode,
+                     int memberCount = 3, int activePeers = 1)
+{
+    QVariantMap row;
+    row.insert(QStringLiteral("group_id"), id);
+    row.insert(QStringLiteral("name"), name);
+    row.insert(QStringLiteral("tier"), tier);
+    row.insert(QStringLiteral("tier_label"), tierLabel);
+    row.insert(QStringLiteral("member_count"), memberCount);
+    row.insert(QStringLiteral("active_peer_count"), activePeers);
+    row.insert(QStringLiteral("eligible"), eligible);
+    row.insert(QStringLiteral("reason_code"), reasonCode);
+    row.insert(QStringLiteral("discover_selected"), false);
+    row.insert(QStringLiteral("advertise_selected"), false);
+    return row;
+}
+
+QVariantMap staleGroupRow(const QString& id)
+{
+    QVariantMap row;
+    row.insert(QStringLiteral("group_id"), id);
+    row.insert(QStringLiteral("discover_selected"), true);
+    row.insert(QStringLiteral("advertise_selected"), false);
+    return row;
+}
+
+QVariantMap discoveryOptions(const QVariantList& groups, const QVariantList& stale,
+                             const QVariantList& discoverIds, const QVariantList& advertiseIds,
+                             const QStringList& warnings = QStringList())
+{
+    QVariantMap options;
+    options.insert(QStringLiteral("supported"), true);
+    options.insert(QStringLiteral("editable"), true);
+    options.insert(QStringLiteral("daemon_connected"), true);
+    options.insert(QStringLiteral("max_groups"), 32);
+    options.insert(QStringLiteral("groups"), groups);
+    options.insert(QStringLiteral("stale_groups"), stale);
+    options.insert(QStringLiteral("discover_ids"), discoverIds);
+    options.insert(QStringLiteral("advertise_ids"), advertiseIds);
+    options.insert(QStringLiteral("warnings"), warnings);
+    return options;
+}
+
+QVariantMap discoveryStatus(bool roleEnabled, bool consent)
+{
+    QVariantMap status = sourceStatus(roleEnabled, consent);
+    status.insert(QStringLiteral("discovery_editable"), true);
+    status.insert(QStringLiteral("discovery_loaded"), true);
+    status.insert(QStringLiteral("group_discovery_supported"), true);
+    status.insert(QStringLiteral("discovery_groups"), QVariantList {});
+    status.insert(QStringLiteral("advertise_groups"), QVariantList {});
+    return status;
+}
+
+QVariantMap savedDiscoveryStatus(const QVariantMap& base, const QVariantList& discover,
+                                 const QVariantList& advertise, bool discoverGlobal = false,
+                                 bool advertiseGlobal = false)
+{
+    QVariantMap saved = base;
+    saved.insert(QStringLiteral("discovery_loaded"), true);
+    saved.insert(QStringLiteral("discover_global"), discoverGlobal);
+    saved.insert(QStringLiteral("advertise_global"), advertiseGlobal);
+    saved.insert(QStringLiteral("discovery_groups"), discover);
+    saved.insert(QStringLiteral("advertise_groups"), advertise);
+    return saved;
+}
+
+int invokeVisibleRows(QObject* dialog)
+{
+    if (dialog == nullptr) {
+        return -1;
+    }
+    QVariant result;
+    if (!QMetaObject::invokeMethod(dialog, "visibleRowCount", Q_RETURN_ARG(QVariant, result))) {
+        return -1;
+    }
+    return result.toInt();
+}
+
+QQuickItem* dialogItem(QObject* dialog, const QString& objectName)
+{
+    if (dialog == nullptr) {
+        return nullptr;
+    }
+    QQuickItem* content = dialog->property("contentItem").value<QQuickItem*>();
+    if (content == nullptr) {
+        return nullptr;
+    }
+    return firstItem(content, objectName);
+}
+
+QObject* openGroupDiscoveryDialog(StubCoreBridge& bridge, QQuickItem* view,
+                                  const QVariantMap& status, const QVariantMap& options)
+{
+    if (view == nullptr) {
+        return nullptr;
+    }
+    if (!QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status)))) {
+        return nullptr;
+    }
+    QTest::qWait(30);
+    QString lastReplied = bridge.lastRequestIdFor(QStringLiteral("debrid.source.discovery.groups"));
+    if (!lastReplied.isEmpty()) {
+        bridge.reply(lastReplied, QStringLiteral("debrid.source.discovery.groups"), options);
+        QTest::qWait(30);
+    }
+    if (!QMetaObject::invokeMethod(view, "openGroupDiscovery")) {
+        return nullptr;
+    }
+    QTest::qWait(30);
+    const QString request = bridge.lastRequestIdFor(QStringLiteral("debrid.source.discovery.groups"));
+    if (!request.isEmpty() && request != lastReplied) {
+        bridge.reply(request, QStringLiteral("debrid.source.discovery.groups"), options);
+        QTest::qWait(30);
+    }
+    return view->findChild<QObject*>(QStringLiteral("groupDiscoveryDialog"));
+}
+
+QString readSourceFile(const QString& relativePath)
+{
+    QFile file(QStringLiteral(M26_SOURCE_DIR) + QLatin1Char('/') + relativePath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return QString();
+    }
+    return QString::fromUtf8(file.readAll());
 }
 
 QVariantMap verifiedRequest()
@@ -653,10 +815,10 @@ private slots:
         QObject* dialog = view->findChild<QObject*>(QStringLiteral("debridSourceConfigDialog"));
         QVERIFY(dialog != nullptr);
         QVERIFY(dialog->property("opened").toBool());
-        QQuickItem* concurrency = dialog->findChild<QQuickItem*>(QStringLiteral("debridSourceConfigConcurrency"));
+        QQuickItem* concurrency = dialogItem(dialog, QStringLiteral("debridSourceConfigConcurrency"));
         QVERIFY(concurrency != nullptr);
         concurrency->setProperty("text", QStringLiteral("3"));
-        QQuickItem* save = dialog->findChild<QQuickItem*>(QStringLiteral("debridSourceConfigDialogSave"));
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("debridSourceConfigDialogSave"));
         QVERIFY(save != nullptr);
         QVERIFY(clickItem(save));
         QTest::qWait(30);
@@ -688,8 +850,7 @@ private slots:
         bool ok = false;
         QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
         QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
-        QVariantMap status = sourceStatus(true, true);
-        status.insert(QStringLiteral("discovery_editable"), true);
+        QVariantMap status = discoveryStatus(true, true);
         status.insert(QStringLiteral("discovered_peers"), QVariantList {
             QVariantMap {
                 { QStringLiteral("peer_id"), QStringLiteral("12D3KooWdisc") },
@@ -698,31 +859,46 @@ private slots:
                 { QStringLiteral("scope"), QStringLiteral("GLOBAL") },
             },
         });
-        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status))));
-        QTest::qWait(30);
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("group-b"), QStringLiteral("Studio"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, QVariantList {}, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, status, options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QVERIFY(dialog->property("opened").toBool());
 
-        QQuickItem* discover = firstItem(view, QStringLiteral("debridSourceDiscoverGlobalSwitch"));
-        QVERIFY(discover != nullptr);
+        // Global switches must always carry the confirmed group arrays.
         QVERIFY(QMetaObject::invokeMethod(view, "setSourceDiscovery", Q_ARG(QVariant, true), Q_ARG(QVariant, false)));
         QTest::qWait(20);
         const StubCoreBridge::Call* setCall = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
         QVERIFY(setCall != nullptr);
         QVERIFY(setCall->params.value(QStringLiteral("discover_global")).toBool());
+        QVERIFY(setCall->params.contains(QStringLiteral("discovery_groups")));
+        QVERIFY(setCall->params.contains(QStringLiteral("advertise_groups")));
+        bridge.reply(setCall->requestId, QStringLiteral("debrid.source.discovery.set"), QVariantMap {
+            { QStringLiteral("status"), discoveryStatus(true, true) },
+        });
+        QTest::qWait(20);
 
-        QQuickItem* groupsField = firstItem(view, QStringLiteral("debridSourceDiscoveryGroupsField"));
-        QVERIFY(groupsField != nullptr);
-        view->setProperty("sourceDiscoveryGroupsText", QStringLiteral("group-a, group-b"));
-        view->setProperty("sourceAdvertiseGroupsText", QStringLiteral("group-b"));
-        QVERIFY(QMetaObject::invokeMethod(view, "setSourceDiscoveryGroups"));
+        // Staged group save emits both lists through the dialog and closes it.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-b"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QQuickItem* saveGroups = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(saveGroups != nullptr);
+        QVERIFY(clickItem(saveGroups));
         QTest::qWait(20);
         const StubCoreBridge::Call* groupCall = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
         QVERIFY(groupCall != nullptr);
-        const QVariantList discoverGroups = groupCall->params.value(QStringLiteral("discovery_groups")).toList();
-        QCOMPARE(discoverGroups.size(), 2);
-        QCOMPARE(discoverGroups.at(0).toString(), QStringLiteral("group-a"));
-        const QVariantList advertiseGroups = groupCall->params.value(QStringLiteral("advertise_groups")).toList();
-        QCOMPARE(advertiseGroups.size(), 1);
-        QCOMPARE(advertiseGroups.at(0).toString(), QStringLiteral("group-b"));
+        QCOMPARE(variantStrings(groupCall->params.value(QStringLiteral("discovery_groups"))),
+                 QStringList { QStringLiteral("group-b") });
+        bridge.reply(groupCall->requestId, QStringLiteral("debrid.source.discovery.set"), QVariantMap {
+            { QStringLiteral("status"), savedDiscoveryStatus(status, QVariantList { QStringLiteral("group-b") }, QVariantList {}) },
+        });
+        QTest::qWait(30);
 
         QQuickItem* create = firstItem(view, QStringLiteral("debridSourceGrantCreateButton"));
         QVERIFY(create != nullptr);
@@ -758,6 +934,563 @@ private slots:
         verifyNoWarnings(harness.warnings);
     }
 
+    void groupDiscoverySelectorPopulatedSavesFullState()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantMap status = discoveryStatus(true, true);
+        status.insert(QStringLiteral("discover_global"), true);
+        status.insert(QStringLiteral("advertise_global"), false);
+        status.insert(QStringLiteral("discovery_groups"), QVariantList { QStringLiteral("group-a"), QStringLiteral("legacy-id") });
+        status.insert(QStringLiteral("advertise_groups"), QVariantList { QStringLiteral("group-b") });
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("group-b"), QStringLiteral("Studio"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+            groupRow(QStringLiteral("self-1"), QStringLiteral("My devices"),
+                     QStringLiteral("GROUP_TIER_SELF"), QStringLiteral("Self / Tier 0"), false, QStringLiteral("SELF_TIER")),
+            groupRow(QStringLiteral("public-1"), QStringLiteral("Open swarm"),
+                     QStringLiteral("GROUP_TIER_PUBLIC"), QStringLiteral("Public"), false, QStringLiteral("PUBLIC_TIER")),
+        };
+        QVariantList stale { staleGroupRow(QStringLiteral("legacy-id")) };
+        QVariantMap options = discoveryOptions(groups, stale,
+            QVariantList { QStringLiteral("group-a"), QStringLiteral("legacy-id") },
+            QVariantList { QStringLiteral("group-b") });
+
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, status, options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QVERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("discoverCount").toInt(), 2);
+        QCOMPARE(dialog->property("advertiseCount").toInt(), 1);
+        QCOMPARE(invokeVisibleRows(dialog), 5);
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-b"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QCOMPARE(dialog->property("discoverCount").toInt(), 3);
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(save->property("enabled").toBool());
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        QVERIFY(call->params.value(QStringLiteral("discover_global")).toBool());
+        QCOMPARE(call->params.value(QStringLiteral("advertise_global")).toBool(), false);
+        const QStringList discover = variantStrings(call->params.value(QStringLiteral("discovery_groups")));
+        QCOMPARE(discover.size(), 3);
+        QVERIFY(discover.contains(QStringLiteral("group-a")));
+        QVERIFY(discover.contains(QStringLiteral("group-b")));
+        QVERIFY(discover.contains(QStringLiteral("legacy-id")));
+        QCOMPARE(variantStrings(call->params.value(QStringLiteral("advertise_groups"))),
+                 QStringList { QStringLiteral("group-b") });
+
+        QVariantList savedDiscover { QStringLiteral("group-a"), QStringLiteral("legacy-id"), QStringLiteral("group-b") };
+        bridge.reply(call->requestId, QStringLiteral("debrid.source.discovery.set"), QVariantMap {
+            { QStringLiteral("status"), savedDiscoveryStatus(status, savedDiscover, QVariantList { QStringLiteral("group-b") }, true, false) },
+        });
+        QTest::qWait(30);
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY2(labelTexts(view).join(QStringLiteral(" ")).contains(QStringLiteral("Discovering in 3 group(s)")),
+                 "card summary did not update after save");
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoverySelectorEmptyStateOpensGroups()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("self-1"), QStringLiteral("My devices"),
+                     QStringLiteral("GROUP_TIER_SELF"), QStringLiteral("Self / Tier 0"), false, QStringLiteral("SELF_TIER")),
+            groupRow(QStringLiteral("public-1"), QStringLiteral("Open swarm"),
+                     QStringLiteral("GROUP_TIER_PUBLIC"), QStringLiteral("Public"), false, QStringLiteral("PUBLIC_TIER")),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, QVariantList {}, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QQuickItem* empty = dialogItem(dialog, QStringLiteral("groupDiscoveryEmptyNotice"));
+        QVERIFY(empty != nullptr && empty->isVisible());
+        QQuickItem* openGroups = dialogItem(dialog, QStringLiteral("groupDiscoveryOpenGroupsButton"));
+        QVERIFY(openGroups != nullptr && openGroups->isVisible());
+        QSignalSpy spy(view, SIGNAL(openGroupsRequested()));
+        QVERIFY(clickItem(openGroups));
+        QTest::qWait(20);
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY(bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set")) == nullptr);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoverySearchKeepsSelection()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Alpha"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("group-b"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+            groupRow(QStringLiteral("group-c"), QStringLiteral("Chamber"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, QVariantList { QStringLiteral("group-a") }, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QCOMPARE(invokeVisibleRows(dialog), 3);
+
+        dialog->setProperty("filterText", QStringLiteral("band"));
+        QTest::qWait(20);
+        QCOMPARE(invokeVisibleRows(dialog), 1);
+        QCOMPARE(dialog->property("discoverCount").toInt(), 1);
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-b"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QCOMPARE(dialog->property("discoverCount").toInt(), 2);
+        dialog->setProperty("filterText", QString());
+        QTest::qWait(20);
+        QCOMPARE(invokeVisibleRows(dialog), 3);
+        QCOMPARE(dialog->property("discoverCount").toInt(), 2);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryStaleRequiresExplicitRemoval()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantMap options = discoveryOptions(groups,
+            QVariantList { staleGroupRow(QStringLiteral("legacy-1")) },
+            QVariantList { QStringLiteral("group-a"), QStringLiteral("legacy-1") },
+            QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setAdvertiseSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-a"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* first = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(first != nullptr);
+        QVERIFY(variantStrings(first->params.value(QStringLiteral("discovery_groups")))
+                    .contains(QStringLiteral("legacy-1")));
+        bridge.reply(first->requestId, QStringLiteral("debrid.source.discovery.set"), QVariantMap {
+            { QStringLiteral("status"), savedDiscoveryStatus(discoveryStatus(true, true),
+                  QVariantList { QStringLiteral("group-a"), QStringLiteral("legacy-1") }, QVariantList {}) },
+        });
+        QTest::qWait(30);
+
+        QVariantMap options2 = discoveryOptions(groups,
+            QVariantList { staleGroupRow(QStringLiteral("legacy-1")), staleGroupRow(QStringLiteral("legacy-2")) },
+            QVariantList { QStringLiteral("group-a"), QStringLiteral("legacy-1"), QStringLiteral("legacy-2") },
+            QVariantList {});
+        QVERIFY(QMetaObject::invokeMethod(view, "openGroupDiscovery"));
+        QTest::qWait(20);
+        const QString request = bridge.lastRequestIdFor(QStringLiteral("debrid.source.discovery.groups"));
+        QVERIFY(!request.isEmpty());
+        bridge.reply(request, QStringLiteral("debrid.source.discovery.groups"), options2);
+        QTest::qWait(30);
+        dialog = view->findChild<QObject*>(QStringLiteral("groupDiscoveryDialog"));
+        QVERIFY(dialog != nullptr && dialog->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "removeAllStale"));
+        save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* second = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(second != nullptr);
+        QCOMPARE(variantStrings(second->params.value(QStringLiteral("discovery_groups"))),
+                 QStringList { QStringLiteral("group-a") });
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void globalToggleSendsFullGroupState()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantMap status = discoveryStatus(true, true);
+        status.insert(QStringLiteral("discovery_groups"), QVariantList { QStringLiteral("group-a") });
+        status.insert(QStringLiteral("advertise_groups"), QVariantList { QStringLiteral("group-b") });
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status))));
+        QTest::qWait(30);
+
+        QVERIFY(QMetaObject::invokeMethod(view, "setSourceDiscovery", Q_ARG(QVariant, true), Q_ARG(QVariant, false)));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        QVERIFY(call->params.value(QStringLiteral("discover_global")).toBool());
+        QCOMPARE(call->params.value(QStringLiteral("advertise_global")).toBool(), false);
+        QCOMPARE(variantStrings(call->params.value(QStringLiteral("discovery_groups"))),
+                 QStringList { QStringLiteral("group-a") });
+        QCOMPARE(variantStrings(call->params.value(QStringLiteral("advertise_groups"))),
+                 QStringList { QStringLiteral("group-b") });
+        QCOMPARE(view->property("sourceDiscoverySaveSource").toString(), QStringLiteral("global"));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryUnsupportedDaemonShowsUpgradeNotice()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantMap status = sourceStatus(true, true);
+        status.insert(QStringLiteral("discovery_editable"), true);
+        status.insert(QStringLiteral("discovery_loaded"), true);
+        status.insert(QStringLiteral("group_discovery_supported"), false);
+        status.insert(QStringLiteral("group_discovery_reason"), QStringLiteral("DAEMON_TOO_OLD"));
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status))));
+        QTest::qWait(30);
+
+        QQuickItem* notice = firstItem(view, QStringLiteral("debridSourceGroupSupportNotice"));
+        QVERIFY(notice != nullptr && notice->isVisible());
+        QVERIFY2(notice->property("text").toString().contains(QStringLiteral("0.23.0")),
+                 qPrintable(notice->property("text").toString()));
+        QQuickItem* manage = firstItem(view, QStringLiteral("debridSourceGroupManageButton"));
+        QVERIFY(manage != nullptr);
+        QVERIFY(!manage->property("enabled").toBool());
+
+        const int before = bridge.requestCount(QStringLiteral("debrid.source.discovery.groups"));
+        QVERIFY(QMetaObject::invokeMethod(view, "openGroupDiscovery"));
+        QTest::qWait(20);
+        QCOMPARE(bridge.requestCount(QStringLiteral("debrid.source.discovery.groups")), before);
+        QObject* dialog = view->findChild<QObject*>(QStringLiteral("groupDiscoveryDialog"));
+        QVERIFY(dialog != nullptr);
+        QVERIFY(!dialog->property("opened").toBool());
+
+        QVERIFY(QMetaObject::invokeMethod(view, "setSourceDiscovery", Q_ARG(QVariant, true), Q_ARG(QVariant, false)));
+        QTest::qWait(20);
+        QVERIFY(bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set")) != nullptr);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryOfflineShowsCachedReadOnly()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantMap status = sourceStatus(true, true);
+        status.insert(QStringLiteral("daemon_connected"), false);
+        status.insert(QStringLiteral("discovery_editable"), false);
+        status.insert(QStringLiteral("discovery_loaded"), true);
+        status.insert(QStringLiteral("group_discovery_supported"), false);
+        status.insert(QStringLiteral("group_discovery_reason"), QStringLiteral("DAEMON_OFFLINE"));
+        status.insert(QStringLiteral("discovery_groups"), QVariantList { QStringLiteral("group-a") });
+        status.insert(QStringLiteral("advertise_groups"), QVariantList {});
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status))));
+        QTest::qWait(30);
+
+        QQuickItem* summary = firstItem(view, QStringLiteral("debridSourceGroupSummary"));
+        QVERIFY(summary != nullptr);
+        QVERIFY2(summary->property("text").toString().contains(QStringLiteral("Discovering in 1 group(s)")),
+                 qPrintable(summary->property("text").toString()));
+        QQuickItem* notice = firstItem(view, QStringLiteral("debridSourceGroupSupportNotice"));
+        QVERIFY(notice != nullptr && notice->isVisible());
+        QVERIFY2(notice->property("text").toString().contains(QStringLiteral("offline")),
+                 qPrintable(notice->property("text").toString()));
+        QQuickItem* manage = firstItem(view, QStringLiteral("debridSourceGroupManageButton"));
+        QVERIFY(manage != nullptr);
+        QVERIFY(!manage->property("enabled").toBool());
+
+        const int before = bridge.requestCount(QStringLiteral("debrid.source.discovery.groups"));
+        QVERIFY(QMetaObject::invokeMethod(view, "openGroupDiscovery"));
+        QTest::qWait(20);
+        QCOMPARE(bridge.requestCount(QStringLiteral("debrid.source.discovery.groups")), before);
+        QVERIFY(bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set")) == nullptr);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoverySaveFailureKeepsStagedState()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("group-b"), QStringLiteral("Studio"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, QVariantList {}, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-b"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        bridge.fail(call->requestId, QStringLiteral("debrid.source.discovery.set"),
+                    QStringLiteral("Could not save discovery preferences."));
+        QTest::qWait(30);
+
+        QVERIFY(dialog->property("opened").toBool());
+        QQuickItem* error = dialogItem(dialog, QStringLiteral("groupDiscoveryErrorNotice"));
+        QVERIFY(error != nullptr && error->isVisible());
+        QVERIFY2(error->property("text").toString().contains(QStringLiteral("Could not save")),
+                 qPrintable(error->property("text").toString()));
+        QVERIFY(dialog->property("dirty").toBool());
+        QQuickItem* toggle = dialogItem(dialog, QStringLiteral("groupDiscoveryDiscoverToggle_1"));
+        QVERIFY(toggle != nullptr);
+        QVERIFY(toggle->property("checked").toBool());
+        save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr && save->property("enabled").toBool());
+
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        QCOMPARE(bridge.requestCount(QStringLiteral("debrid.source.discovery.set")), 2);
+        const StubCoreBridge::Call* retry = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(retry != nullptr);
+        QVERIFY(variantStrings(retry->params.value(QStringLiteral("discovery_groups")))
+                    .contains(QStringLiteral("group-b")));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryLimitBlocksSave()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups;
+        QVariantList ids;
+        for (int i = 0; i < 33; ++i) {
+            const QString id = QStringLiteral("g%1").arg(i);
+            groups.append(groupRow(id, QStringLiteral("Group %1").arg(i),
+                                   QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"),
+                                   true, QString()));
+            ids.append(id);
+        }
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, ids, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QCOMPARE(dialog->property("discoverCount").toInt(), 33);
+
+        QQuickItem* limit = dialogItem(dialog, QStringLiteral("groupDiscoveryLimitNotice"));
+        QVERIFY(limit != nullptr && limit->isVisible());
+        QVERIFY2(limit->property("text").toString().contains(QStringLiteral("32")),
+                 qPrintable(limit->property("text").toString()));
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(!save->property("enabled").toBool());
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("g0"))),
+                                          Q_ARG(QVariant, QVariant(false))));
+        QCOMPARE(dialog->property("discoverCount").toInt(), 32);
+        QVERIFY(save->property("enabled").toBool());
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(variantStrings(call->params.value(QStringLiteral("discovery_groups"))).size(), 32);
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryAccessibleNamesAndNoIdFields()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, QVariantList {}, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QQuickItem* toggle = dialogItem(dialog, QStringLiteral("groupDiscoveryDiscoverToggle_0"));
+        QVERIFY(toggle != nullptr);
+        const QString name = accessibleName(toggle);
+        QVERIFY2(name.contains(QStringLiteral("Band Practice")), qPrintable(name));
+        QVERIFY2(name.contains(QStringLiteral("Discover")), qPrintable(name));
+
+        QVERIFY(findItems(view, QStringLiteral("debridSourceDiscoveryGroupsField")).isEmpty());
+        QVERIFY(findItems(view, QStringLiteral("debridSourceAdvertiseGroupsField")).isEmpty());
+        QVERIFY(findItems(view, QStringLiteral("debridSourceGroupsSaveButton")).isEmpty());
+
+        const QString addonsSource = readSourceFile(QStringLiteral("views/AddonsView.qml"));
+        QVERIFY(!addonsSource.isEmpty());
+        for (const QString& token : { QStringLiteral("parseGroupList"),
+                                      QStringLiteral("comma-separated IDs"),
+                                      QStringLiteral("debridSourceDiscoveryGroupsField"),
+                                      QStringLiteral("debridSourceAdvertiseGroupsField"),
+                                      QStringLiteral("debridSourceGroupsSaveButton") }) {
+            QVERIFY2(!addonsSource.contains(token), qPrintable(QStringLiteral("AddonsView still contains %1").arg(token)));
+        }
+        const QString dialogSource = readSourceFile(QStringLiteral("components/GroupDiscoveryDialog.qml"));
+        QVERIFY(!dialogSource.isEmpty());
+        QVERIFY(dialogSource.contains(QStringLiteral("groupDiscoveryDiscoverToggle_")));
+        QVERIFY2(!dialogSource.contains(QStringLiteral("parseGroupList")), "dialog parses group IDs");
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void globalToggleFailureRestoresSwitch()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus",
+                                          Q_ARG(QVariant, QVariant(discoveryStatus(true, true)))));
+        QTest::qWait(30);
+        QVERIFY(!view->property("sourceDiscoverGlobal").toBool());
+
+        QVERIFY(QMetaObject::invokeMethod(view, "setSourceDiscovery", Q_ARG(QVariant, true), Q_ARG(QVariant, false)));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        QVERIFY(view->property("sourceDiscoverGlobal").toBool());
+        bridge.fail(call->requestId, QStringLiteral("debrid.source.discovery.set"),
+                    QStringLiteral("Could not save the discovery switch."));
+        QTest::qWait(30);
+        QVERIFY(!view->property("sourceDiscoverGlobal").toBool());
+        QVERIFY2(view->property("sourceMessage").toString().contains(QStringLiteral("Could not save")),
+                 qPrintable(view->property("sourceMessage").toString()));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoverySaveBusyDisablesControls()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("group-b"), QStringLiteral("Studio"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, QVariantList {}, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-b"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        QVERIFY(dialog->property("busy").toBool());
+        QVERIFY(!save->property("enabled").toBool());
+        QQuickItem* toggle = dialogItem(dialog, QStringLiteral("groupDiscoveryDiscoverToggle_0"));
+        QVERIFY(toggle != nullptr);
+        QVERIFY(!toggle->property("enabled").toBool());
+
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        bridge.reply(call->requestId, QStringLiteral("debrid.source.discovery.set"), QVariantMap {
+            { QStringLiteral("status"), savedDiscoveryStatus(discoveryStatus(true, true),
+                  QVariantList { QStringLiteral("group-b") }, QVariantList {}) },
+        });
+        QTest::qWait(30);
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY2(labelTexts(view).join(QStringLiteral(" ")).contains(QStringLiteral("Discovering in 1 group(s)")),
+                 "card summary did not update after save");
+        verifyNoWarnings(harness.warnings);
+    }
+
     void hintRegistryHasM26Entries()
     {
         Harness harness;
@@ -777,7 +1510,16 @@ private slots:
                  QStringLiteral("debridSourceConfigDialogSave"),
                  QStringLiteral("debridSourceDiscoverGlobalSwitch"),
                  QStringLiteral("debridSourceGrantImportButton"),
-                 QStringLiteral("debridSourceGroupsSaveButton"),
+                 QStringLiteral("debridSourceGroupSummary"),
+                 QStringLiteral("debridSourceGroupManageButton"),
+                 QStringLiteral("debridSourceGroupSupportNotice"),
+                 QStringLiteral("groupDiscoverySearchField"),
+                 QStringLiteral("groupDiscoveryDiscoverToggle_"),
+                 QStringLiteral("groupDiscoveryAdvertiseToggle_"),
+                 QStringLiteral("groupDiscoveryStaleRemove_"),
+                 QStringLiteral("groupDiscoverySaveButton"),
+                 QStringLiteral("groupDiscoveryCancelButton"),
+                 QStringLiteral("groupDiscoveryOpenGroupsButton"),
                  QStringLiteral("debridSourceCopyUserId_"),
                  QStringLiteral("debridSourceIndexerLookupSwitch"),
              }) {

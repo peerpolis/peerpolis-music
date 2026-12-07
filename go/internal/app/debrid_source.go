@@ -23,6 +23,7 @@ import (
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // UI M26 Debrid source-peer application manager.
@@ -168,13 +169,20 @@ type debridSourceStatusDTO struct {
 	IndexerLookupAvailable bool `json:"indexer_lookup_available"`
 
 	// Core M18.3 signed discovery projection.
-	DiscoverGlobal    bool                      `json:"discover_global"`
-	AdvertiseGlobal   bool                      `json:"advertise_global"`
-	DiscoveryGroups   []string                  `json:"discovery_groups,omitempty"`
-	AdvertiseGroups   []string                  `json:"advertise_groups,omitempty"`
-	DiscoveryEditable bool                      `json:"discovery_editable"`
-	DiscoveryWarnings []string                  `json:"discovery_warnings,omitempty"`
-	DiscoveredPeers   []discoveredSourcePeerDTO `json:"discovered_peers,omitempty"`
+	DiscoverGlobal  bool     `json:"discover_global"`
+	AdvertiseGlobal bool     `json:"advertise_global"`
+	DiscoveryGroups []string `json:"discovery_groups"`
+	AdvertiseGroups []string `json:"advertise_groups"`
+	// DiscoveryLoaded is true when the projected discovery lists are known: live
+	// from the daemon, or restored from the last cache while the daemon is
+	// offline. QML only replaces its confirmed selection when this is true.
+	DiscoveryLoaded   bool     `json:"discovery_loaded"`
+	DiscoveryEditable bool     `json:"discovery_editable"`
+	DiscoveryWarnings []string `json:"discovery_warnings,omitempty"`
+	// UI M26.6 group-scoped selector support gate (Core M18.4).
+	GroupDiscoverySupported bool                      `json:"group_discovery_supported"`
+	GroupDiscoveryReason    string                    `json:"group_discovery_reason,omitempty"`
+	DiscoveredPeers         []discoveredSourcePeerDTO `json:"discovered_peers,omitempty"`
 
 	// Core M18.2 [source] configuration projection.
 	SourceConfig          *debridSourceConfigDTO `json:"source_config,omitempty"`
@@ -265,6 +273,11 @@ type debridSourceManager struct {
 	sourceConfigAt        time.Time
 	sourceConfigProbed    bool
 	sourceConfigSupported bool
+	// pendingSourceConfig is the [source] policy/limits written by config.set
+	// that the running daemon applies only after a restart. It is the single
+	// source of truth for config_restart_required; configRestartRequired is a
+	// derived mirror kept for compatibility with existing projections.
+	pendingSourceConfig   *pbv1.DebridSourceConfig
 	configRestartRequired bool
 	configWarnings        []string
 
@@ -1110,19 +1123,43 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 		out.IndexerLookupAvailable = lookup.HasEnabledIndexers(probeCtx)
 		cancel()
 	}
-	out.ConfigRestartRequired = m.configRestartRequired
+	m.mu.Lock()
+	out.ConfigRestartRequired = m.pendingSourceConfig != nil
 	out.ConfigWarnings = append([]string(nil), m.configWarnings...)
+	m.mu.Unlock()
 	if out.DaemonConnected && out.Supported {
-		if cfg, peers, warnings := m.refreshDiscovery(ctx, false); cfg != nil {
+		cfg, peers, warnings := m.refreshDiscovery(ctx, false)
+		m.mu.Lock()
+		discoveryProbed, discoverySupported := m.discoveryProbed, m.discoverySupported
+		m.mu.Unlock()
+		if cfg != nil {
 			out.DiscoverGlobal = cfg.GetDiscoverGlobal()
 			out.AdvertiseGlobal = cfg.GetAdvertiseGlobal()
-			out.DiscoveryGroups = append([]string(nil), cfg.GetDiscoveryGroups()...)
-			out.AdvertiseGroups = append([]string(nil), cfg.GetAdvertiseGroups()...)
+			out.DiscoveryGroups = append([]string{}, cfg.GetDiscoveryGroups()...)
+			out.AdvertiseGroups = append([]string{}, cfg.GetAdvertiseGroups()...)
+			out.DiscoveryLoaded = true
 			out.DiscoveryEditable = true
 			out.DiscoveryWarnings = append(out.DiscoveryWarnings, warnings...)
+			out.GroupDiscoverySupported, out.GroupDiscoveryReason = m.groupDiscoverySupport()
 			_ = peers
+		} else if discoveryProbed && !discoverySupported {
+			out.GroupDiscoveryReason = discoveryGroupReasonUnsupported
 		}
 		out.DiscoveredPeers = m.currentDiscoveredPeers()
+	} else if !out.DaemonConnected {
+		// Keep the last known selection visible read-only while the daemon is
+		// offline; never replace it with an empty payload.
+		m.mu.Lock()
+		cached := m.discoveryConfig
+		m.mu.Unlock()
+		if cached != nil {
+			out.DiscoverGlobal = cached.GetDiscoverGlobal()
+			out.AdvertiseGlobal = cached.GetAdvertiseGlobal()
+			out.DiscoveryGroups = append([]string{}, cached.GetDiscoveryGroups()...)
+			out.AdvertiseGroups = append([]string{}, cached.GetAdvertiseGroups()...)
+			out.DiscoveryLoaded = true
+		}
+		out.GroupDiscoveryReason = discoveryGroupReasonOffline
 	}
 	if out.DaemonConnected && out.Supported {
 		if cfg := m.refreshSourceConfig(ctx, false); cfg != nil {
@@ -1167,8 +1204,32 @@ func (m *debridSourceManager) refreshSourceConfig(ctx context.Context, force boo
 	m.sourceConfigAt = now
 	m.sourceConfigProbed = true
 	m.sourceConfigSupported = true
+	// The running daemon now enforces the pending [source] policy: clear the
+	// restart requirement instead of leaving it sticky forever.
+	if m.pendingSourceConfig != nil && sourceConfigEqualIgnoringDiscovery(resp.GetConfig(), m.pendingSourceConfig) {
+		m.pendingSourceConfig = nil
+		m.configRestartRequired = false
+	}
 	m.mu.Unlock()
 	return resp.GetConfig()
+}
+
+// sourceConfigEqualIgnoringDiscovery reports whether two [source] configs match
+// on every non-discovery field. Discovery has its own writer
+// (debrid.source.discovery.set), so it must not make a restart look "pending".
+func sourceConfigEqualIgnoringDiscovery(a, b *pbv1.DebridSourceConfig) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ca := proto.Clone(a).(*pbv1.DebridSourceConfig)
+	cb := proto.Clone(b).(*pbv1.DebridSourceConfig)
+	for _, cfg := range []*pbv1.DebridSourceConfig{ca, cb} {
+		cfg.DiscoverGlobal = false
+		cfg.AdvertiseGlobal = false
+		cfg.DiscoveryGroups = nil
+		cfg.AdvertiseGroups = nil
+	}
+	return proto.Equal(ca, cb)
 }
 
 func sourceConfigDTOFromProto(in *pbv1.DebridSourceConfig) *debridSourceConfigDTO {
@@ -1293,9 +1354,27 @@ func (r *Router) handleDebridSourceConfigSet(ctx context.Context, reqJSON []byte
 	if code, verr := validateSourceConfigDTO(req.Config); verr != nil {
 		return EncodeErrorCode(code, verr)
 	}
+	// The daemon rewrites the whole [source] TOML table from this request. Keep
+	// the live discovery fields in it, otherwise saving policy/limits wipes the
+	// persisted group discovery lists on the next restart.
+	protoCfg := sourceConfigProtoFromDTO(req.Config)
+	liveDiscovery, _, _ := m.refreshDiscovery(ctx, true)
+	m.mu.Lock()
+	discoveryProbed, discoverySupported := m.discoveryProbed, m.discoverySupported
+	m.mu.Unlock()
+	if liveDiscovery != nil {
+		protoCfg.DiscoverGlobal = liveDiscovery.GetDiscoverGlobal()
+		protoCfg.AdvertiseGlobal = liveDiscovery.GetAdvertiseGlobal()
+		protoCfg.DiscoveryGroups = append([]string(nil), liveDiscovery.GetDiscoveryGroups()...)
+		protoCfg.AdvertiseGroups = append([]string(nil), liveDiscovery.GetAdvertiseGroups()...)
+	} else if m.client.IsConnected() && !(discoveryProbed && !discoverySupported) {
+		// The daemon exposes discovery but this probe failed transiently. Refuse
+		// the write instead of risking a silent discovery wipe.
+		return EncodeErrorCode("source_unreachable", errors.New("Could not read the current discovery preferences; try again."))
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	resp, err := m.client.SetDebridSourceConfig(callCtx, sourceConfigProtoFromDTO(req.Config))
+	resp, err := m.client.SetDebridSourceConfig(callCtx, protoCfg)
 	if err != nil {
 		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
 			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version cannot edit the source configuration."))
@@ -1312,6 +1391,11 @@ func (r *Router) handleDebridSourceConfigSet(ctx context.Context, reqJSON []byte
 	m.sourceConfigProbed = true
 	m.sourceConfigSupported = true
 	m.configRestartRequired = resp.GetRestartRequired()
+	if resp.GetRestartRequired() {
+		m.pendingSourceConfig = proto.Clone(resp.GetConfig()).(*pbv1.DebridSourceConfig)
+	} else {
+		m.pendingSourceConfig = nil
+	}
 	m.configWarnings = append([]string(nil), resp.GetWarnings()...)
 	m.mu.Unlock()
 	m.emitEvent("owner_info", "", "config", "")
@@ -1394,6 +1478,11 @@ type debridSourceDiscoverySetRequest struct {
 }
 
 // handleDebridSourceDiscoverySet applies signed-discovery preferences live.
+//
+// Every write is a full-state write: the two global booleans plus both group
+// arrays. An omitted/null array means "keep the current list" (legacy callers);
+// an explicit empty array means clear. The UI always sends both arrays, so a
+// global toggle can never silently clear group-scoped discovery.
 func (r *Router) handleDebridSourceDiscoverySet(ctx context.Context, reqJSON []byte) []byte {
 	m := r.debridSource
 	if m == nil || m.client == nil {
@@ -1403,24 +1492,124 @@ func (r *Router) handleDebridSourceDiscoverySet(ctx context.Context, reqJSON []b
 	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
 		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.source.discovery.set request."))
 	}
+	discoveryGroups := normalizeDiscoveryGroupIDs(req.DiscoveryGroups)
+	advertiseGroups := normalizeDiscoveryGroupIDs(req.AdvertiseGroups)
+	if len(discoveryGroups) > discoveryMaxGroupIDs || len(advertiseGroups) > discoveryMaxGroupIDs {
+		return EncodeErrorCode("invalid_argument", errors.New("Select at most 32 groups per list."))
+	}
+	if req.DiscoveryGroups == nil || req.AdvertiseGroups == nil {
+		if !m.client.IsConnected() {
+			return EncodeErrorCode("source_unavailable", errors.New("peerpolisd is offline; discovery preferences cannot be saved."))
+		}
+		current, _, _ := m.refreshDiscovery(ctx, true)
+		if current == nil {
+			return EncodeErrorCode("source_unreachable", errors.New("Could not read the current discovery preferences; retry."))
+		}
+		if req.DiscoveryGroups == nil {
+			discoveryGroups = normalizeDiscoveryGroupIDs(current.GetDiscoveryGroups())
+		}
+		if req.AdvertiseGroups == nil {
+			advertiseGroups = normalizeDiscoveryGroupIDs(current.GetAdvertiseGroups())
+		}
+	}
+	pending := m.pendingSourceConfigSnapshot()
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	resp, err := m.client.SetDebridSourceDiscoveryConfig(callCtx, req.DiscoverGlobal, req.AdvertiseGlobal,
-		req.DiscoveryGroups, req.AdvertiseGroups)
+		discoveryGroups, advertiseGroups)
 	if err != nil {
 		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
 			return EncodeErrorCode("unsupported", errors.New("This peerpolisd version does not support signed discovery."))
 		}
 		return EncodeErrorCode("source_unreachable", errors.New("Could not reach peerpolisd to save discovery preferences."))
 	}
+	m.cacheAppliedDiscovery(resp)
+	warnings := append([]string(nil), resp.GetWarnings()...)
+	if pending != nil {
+		reapplyWarnings, reapplyErr := m.reapplyPendingSourceConfig(ctx, resp)
+		warnings = append(warnings, reapplyWarnings...)
+		if reapplyErr != nil {
+			m.logger.Warn("re-apply pending source config after discovery save failed", "err", reapplyErr)
+		}
+	}
 	return EncodeOK(map[string]any{
 		"discover_global":  resp.GetDiscoverGlobal(),
 		"advertise_global": resp.GetAdvertiseGlobal(),
 		"discovery_groups": append([]string(nil), resp.GetDiscoveryGroups()...),
 		"advertise_groups": append([]string(nil), resp.GetAdvertiseGroups()...),
-		"warnings":         append([]string(nil), resp.GetWarnings()...),
+		"warnings":         warnings,
 		"status":           m.status(ctx),
 	})
+}
+
+// cacheAppliedDiscovery stores the applied discovery state so the status built
+// right after a save is the new state, never a stale cache entry.
+func (m *debridSourceManager) cacheAppliedDiscovery(resp *pbv1.SetDebridSourceDiscoveryConfigResponse) *pbv1.GetDebridSourceDiscoveryConfigResponse {
+	if resp == nil {
+		return nil
+	}
+	cfg := &pbv1.GetDebridSourceDiscoveryConfigResponse{
+		DiscoverGlobal:  resp.GetDiscoverGlobal(),
+		AdvertiseGlobal: resp.GetAdvertiseGlobal(),
+		DiscoveryGroups: append([]string{}, resp.GetDiscoveryGroups()...),
+		AdvertiseGroups: append([]string{}, resp.GetAdvertiseGroups()...),
+		Warnings:        append([]string{}, resp.GetWarnings()...),
+	}
+	m.mu.Lock()
+	m.discoveryConfig = cfg
+	m.discoveryAt = m.now()
+	m.discoveryProbed = true
+	m.discoverySupported = true
+	m.discoveryWarnings = append([]string(nil), resp.GetWarnings()...)
+	m.mu.Unlock()
+	return cfg
+}
+
+// pendingSourceConfigSnapshot returns the [source] policy/limits awaiting a
+// restart, or nil when the running daemon already matches the saved config.
+func (m *debridSourceManager) pendingSourceConfigSnapshot() *pbv1.DebridSourceConfig {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pendingSourceConfig == nil {
+		return nil
+	}
+	return proto.Clone(m.pendingSourceConfig).(*pbv1.DebridSourceConfig)
+}
+
+// reapplyPendingSourceConfig re-writes the pending [source] policy with the
+// freshly applied discovery fields. The core's discovery RPC re-renders the
+// whole [source] table from the running config, which would otherwise silently
+// revert a policy change that is waiting for restart.
+func (m *debridSourceManager) reapplyPendingSourceConfig(ctx context.Context, applied *pbv1.SetDebridSourceDiscoveryConfigResponse) ([]string, error) {
+	pending := m.pendingSourceConfigSnapshot()
+	if pending == nil {
+		return nil, nil
+	}
+	pending.DiscoverGlobal = applied.GetDiscoverGlobal()
+	pending.AdvertiseGlobal = applied.GetAdvertiseGlobal()
+	pending.DiscoveryGroups = append([]string(nil), applied.GetDiscoveryGroups()...)
+	pending.AdvertiseGroups = append([]string(nil), applied.GetAdvertiseGroups()...)
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := m.client.SetDebridSourceConfig(callCtx, pending)
+	if err != nil {
+		return []string{"Discovery was saved, but the pending [source] policy change could not be re-applied. Re-save Source policy & limits after restarting peerpolisd."}, err
+	}
+	now := m.now()
+	m.mu.Lock()
+	m.sourceConfig = resp.GetConfig()
+	m.sourceConfigAt = now
+	m.sourceConfigProbed = true
+	m.sourceConfigSupported = true
+	m.configRestartRequired = resp.GetRestartRequired()
+	if resp.GetRestartRequired() {
+		m.pendingSourceConfig = proto.Clone(resp.GetConfig()).(*pbv1.DebridSourceConfig)
+	} else {
+		m.pendingSourceConfig = nil
+	}
+	m.configWarnings = append([]string(nil), resp.GetWarnings()...)
+	m.mu.Unlock()
+	return nil, nil
 }
 
 type debridSourceGrantCreateRequest struct {

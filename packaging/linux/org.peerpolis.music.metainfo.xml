@@ -34,6 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.32.0" date="2026-12-06">
+      <description>
+        <p>
+          Group discovery selector: the signed source-peer card replaces the
+          comma-separated group-ID fields with a searchable selector of joined
+          groups and per-group Discover/Announce toggles, including explicit
+          stale-ID removal, an empty state that links to Groups, and a Core M18.4
+          support gate. Discovery writes are now full-state (globals plus both
+          group lists), so toggling a global switch can no longer clear saved
+          groups; the source-policy dialog and pending restart writes preserve
+          the persisted discovery selection, and an offline daemon keeps the last
+          known selection read-only.
+        </p>
+      </description>
+    </release>
     <release version="0.31.0" date="2026-12-06">
       <description>
         <p>

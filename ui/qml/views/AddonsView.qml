@@ -7,6 +7,8 @@ import PeerPolis.Music
 ScrollView {
     id: addonsView
 
+    signal openGroupsRequested()
+
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property var archiveCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool archiveSupported: !!(archiveCaps.probed && archiveCaps.archive && archiveCaps.archive.supported)
@@ -89,8 +91,18 @@ ScrollView {
     property string sourceGrantText: ""
     property real sourceGrantExpiresAt: 0
     property string sourceGrantImportText: ""
-    property string sourceDiscoveryGroupsText: ""
-    property string sourceAdvertiseGroupsText: ""
+    property bool sourceDiscoveryLoaded: false
+    property bool sourceGroupDiscoverySupported: false
+    property string sourceGroupDiscoveryReason: ""
+    property var sourceDiscoveryGroupIds: []
+    property var sourceAdvertiseGroupIds: []
+    property var sourceGroupOptions: ({})
+    property bool sourceGroupOptionsLoaded: false
+    property string reqSourceGroupOptionsId: ""
+    property string sourceDiscoverySaveSource: ""
+    property bool sourceDiscoverGlobalPrev: false
+    property bool sourceAdvertiseGlobalPrev: false
+    property bool pendingGroupDialogOpen: false
     readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool sourceProbed: !!sourceCaps.probed
     readonly property bool sourceSupported: !!(sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
@@ -102,6 +114,37 @@ ScrollView {
     readonly property bool sourceRoleEnabled: !!(sourceStatus && sourceStatus.role_enabled)
     readonly property bool sourceLocalDaemon: !(sourceStatus && sourceStatus.local_daemon === false)
     readonly property bool sourceConsentOn: !!(sourceStatus && sourceStatus.owner_client_enabled)
+    readonly property bool sourceDiscoveryBusy: reqSourceDiscoveryId.length > 0
+    readonly property bool sourceDaemonConnected: !sourceStatus || sourceStatus.daemon_connected !== false
+    readonly property bool sourceGroupDiscoveryAvailable: sourceGroupDiscoverySupported
+                                                        && sourceDiscoveryEditable
+                                                        && sourceDaemonConnected
+    readonly property string sourceGroupSummaryText: {
+        if (!sourceSupported) return ""
+        if (!sourceDiscoveryLoaded) return qsTr("Group discovery selection unavailable")
+        return qsTr("Discovering in %1 group(s) · Announcing in %2 group(s)")
+            .arg(sourceDiscoveryGroupIds.length).arg(sourceAdvertiseGroupIds.length)
+    }
+    readonly property string sourceGroupSupportNoticeText: {
+        if (!sourceSupported) return ""
+        if (!sourceDaemonConnected)
+            return qsTr("peerpolisd is offline. Showing the last known group discovery selection; changes are disabled.")
+        if (!sourceDiscoveryEditable) {
+            if (sourceGroupDiscoveryReason === "DISCOVERY_UNSUPPORTED")
+                return qsTr("Signed discovery needs peerpolisd 0.22.0 or newer.")
+            return ""
+        }
+        if (!sourceGroupDiscoverySupported) {
+            if (sourceGroupDiscoveryReason === "DAEMON_TOO_OLD")
+                return qsTr("Group-scoped discovery needs peerpolisd 0.23.0 or newer (Core M18.4). This daemon supports global discovery only.")
+            if (sourceGroupDiscoveryReason === "VERSION_UNKNOWN")
+                return qsTr("Could not confirm this peerpolisd version. Group-scoped discovery is disabled; older daemons would silently ignore the group lists.")
+            return qsTr("Group-scoped discovery is unavailable on this peerpolisd.")
+        }
+        return ""
+    }
+    readonly property var sourceGroupWarnings: sourceGroupOptions && sourceGroupOptions.warnings
+        ? sourceGroupOptions.warnings : []
 
     property string statusMessage: ""
     property bool statusIsError: false
@@ -288,13 +331,19 @@ ScrollView {
         sourceConfigEditable = data.config_editable === true
         sourceConfigRestartRequired = data.config_restart_required === true
         sourceConfigWarnings = data.config_warnings ? data.config_warnings : []
-        sourceDiscoverGlobal = data.discover_global === true
-        sourceAdvertiseGlobal = data.advertise_global === true
         sourceDiscoveryEditable = data.discovery_editable === true
+        sourceGroupDiscoverySupported = data.group_discovery_supported === true
+        sourceGroupDiscoveryReason = data.group_discovery_reason ? String(data.group_discovery_reason) : ""
+        if (data.discovery_loaded === true) {
+            sourceDiscoveryLoaded = true
+            sourceDiscoverGlobal = data.discover_global === true
+            sourceAdvertiseGlobal = data.advertise_global === true
+            sourceDiscoveryGroupIds = data.discovery_groups ? data.discovery_groups : []
+            sourceAdvertiseGroupIds = data.advertise_groups ? data.advertise_groups : []
+        }
         sourceDiscoveredPeers = data.discovered_peers ? data.discovered_peers : []
-        sourceDiscoveryGroupsText = data.discovery_groups ? data.discovery_groups.join(", ") : ""
-        sourceAdvertiseGroupsText = data.advertise_groups ? data.advertise_groups.join(", ") : ""
         sourceDiscoveryWarnings = data.discovery_warnings ? data.discovery_warnings : []
+        if (sourceGroupDiscoveryAvailable && !sourceGroupOptionsLoaded) refreshSourceGroupOptions()
     }
 
     function setSourceConsent(enabled) {
@@ -327,30 +376,53 @@ ScrollView {
     }
 
     function setSourceDiscovery(discover, advertise) {
-        if (!hasBridge) return
+        if (!hasBridge || sourceDiscoveryBusy) return
+        sourceDiscoverGlobalPrev = addonsView.sourceDiscoverGlobal
+        sourceAdvertiseGlobalPrev = addonsView.sourceAdvertiseGlobal
+        sourceDiscoverGlobal = !!discover
+        sourceAdvertiseGlobal = !!advertise
+        sourceDiscoverySaveSource = "global"
         reqSourceDiscoveryId = coreBridge.callAsyncParams("debrid.source.discovery.set", {
             discover_global: !!discover,
-            advertise_global: !!advertise
+            advertise_global: !!advertise,
+            discovery_groups: addonsView.sourceDiscoveryGroupIds,
+            advertise_groups: addonsView.sourceAdvertiseGroupIds
         })
     }
 
-    function parseGroupList(text) {
-        var out = []
-        var parts = String(text || "").split(",")
-        for (var i = 0; i < parts.length; i++) {
-            var id = parts[i].trim()
-            if (id.length > 0 && out.indexOf(id) < 0) out.push(id)
-        }
-        return out
+    function refreshSourceGroupOptions() {
+        if (!hasBridge || reqSourceGroupOptionsId.length > 0) return
+        reqSourceGroupOptionsId = coreBridge.callAsyncParams("debrid.source.discovery.groups", {})
     }
 
-    function setSourceDiscoveryGroups() {
-        if (!hasBridge) return
+    function applySourceGroupOptions(data) {
+        sourceGroupOptions = data ? data : ({})
+        sourceGroupOptionsLoaded = true
+    }
+
+    function openGroupDiscovery() {
+        if (!hasBridge || !sourceGroupDiscoveryAvailable) return
+        pendingGroupDialogOpen = true
+        if (sourceGroupOptionsLoaded) {
+            openGroupDiscoveryDialog()
+        } else {
+            refreshSourceGroupOptions()
+        }
+    }
+
+    function openGroupDiscoveryDialog() {
+        pendingGroupDialogOpen = false
+        groupDiscoveryDialogHandle.openWith(addonsView.sourceGroupOptions, addonsView.sourceRoleEnabled)
+    }
+
+    function saveDiscoveryGroups(discoverIds, advertiseIds) {
+        if (!hasBridge || sourceDiscoveryBusy) return
+        sourceDiscoverySaveSource = "groups"
         reqSourceDiscoveryId = coreBridge.callAsyncParams("debrid.source.discovery.set", {
             discover_global: addonsView.sourceDiscoverGlobal,
             advertise_global: addonsView.sourceAdvertiseGlobal,
-            discovery_groups: addonsView.parseGroupList(addonsView.sourceDiscoveryGroupsText),
-            advertise_groups: addonsView.parseGroupList(addonsView.sourceAdvertiseGroupsText)
+            discovery_groups: discoverIds,
+            advertise_groups: advertiseIds
         })
     }
 
@@ -631,16 +703,28 @@ ScrollView {
         refreshDebridSource()
     }
 
+    onVisibleChanged: {
+        // Refresh on every visit so groups joined in the Groups screen appear
+        // without restarting the app or reopening the dialog twice.
+        if (visible && addonsView.sourceGroupDiscoveryAvailable)
+            addonsView.refreshSourceGroupOptions()
+    }
+
     Connections {
         target: addonsView.hasBridge ? coreBridge : null
 
         function onDaemonStatusChanged() {
+            // A reconnect can mean new/removed groups; force the projection to
+            // refetch after the status refresh below.
+            addonsView.sourceGroupOptionsLoaded = false
             addonsView.refreshDebridSource()
         }
 
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "debrid.providers.updated" || eventType === "debrid.source.updated") {
                 addonsView.refreshDebridSource()
+                if (addonsView.sourceGroupDiscoveryAvailable)
+                    addonsView.refreshSourceGroupOptions()
             }
         }
 
@@ -740,13 +824,46 @@ ScrollView {
                 if (ok && data) addonsView.applyDebridSourceStatus(data)
                 return
             }
+            if (requestId.length > 0 && requestId === addonsView.reqSourceGroupOptionsId && method === "debrid.source.discovery.groups") {
+                addonsView.reqSourceGroupOptionsId = ""
+                if (ok && data && data.supported !== false) {
+                    addonsView.applySourceGroupOptions(data)
+                    if (addonsView.pendingGroupDialogOpen) addonsView.openGroupDiscoveryDialog()
+                } else if (ok && data) {
+                    addonsView.pendingGroupDialogOpen = false
+                    addonsView.sourceGroupOptionsLoaded = false
+                    addonsView.sourceMessage = data.message
+                        ? String(data.message)
+                        : qsTr("Group-scoped discovery is unavailable on this peerpolisd.")
+                } else {
+                    addonsView.pendingGroupDialogOpen = false
+                    addonsView.sourceMessage = error || qsTr("Could not load your groups from peerpolisd. Try again.")
+                }
+                return
+            }
             if (requestId.length > 0 && requestId === addonsView.reqSourceDiscoveryId && method === "debrid.source.discovery.set") {
                 addonsView.reqSourceDiscoveryId = ""
+                var saveSource = addonsView.sourceDiscoverySaveSource
+                addonsView.sourceDiscoverySaveSource = ""
                 if (ok && data) {
                     if (data.status) addonsView.applyDebridSourceStatus(data.status)
-                    addonsView.sourceMessage = qsTr("Discovery preferences saved.")
+                    if (data.warnings) addonsView.sourceDiscoveryWarnings = data.warnings
+                    if (saveSource === "groups") {
+                        addonsView.sourceGroupOptionsLoaded = false
+                        groupDiscoveryDialogHandle.applySaveSuccess()
+                        addonsView.sourceMessage = qsTr("Group discovery preferences saved.")
+                    } else {
+                        addonsView.sourceMessage = qsTr("Discovery preferences saved.")
+                    }
                 } else {
-                    addonsView.sourceMessage = error || qsTr("Could not save discovery preferences.")
+                    if (saveSource === "groups") {
+                        groupDiscoveryDialogHandle.applySaveError(error)
+                        addonsView.sourceMessage = error || qsTr("Could not save discovery preferences.")
+                    } else {
+                        addonsView.sourceDiscoverGlobal = addonsView.sourceDiscoverGlobalPrev
+                        addonsView.sourceAdvertiseGlobal = addonsView.sourceAdvertiseGlobalPrev
+                        addonsView.sourceMessage = error || qsTr("Could not save the discovery switch.")
+                    }
                 }
                 return
             }
@@ -2378,7 +2495,15 @@ ScrollView {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Group IDs for group-scoped discovery (from the Groups screen; only joined groups with key material are used):")
+                        Layout.topMargin: Theme.spaceSm
+                        text: qsTr("Group-scoped discovery")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Private discovery inside the groups you choose: the topic is derived from each group's current key, so only current members can see the advertisements. This is independent of the global switches above. Announce also joins the group's topic, so an announcing peer can receive advertisements while it announces.")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontXs
                         wrapMode: Text.Wrap
@@ -2386,35 +2511,63 @@ ScrollView {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSm
-                        TextField {
-                            objectName: "debridSourceDiscoveryGroupsField"
+                        Label {
+                            id: debridSourceGroupSummary
+                            objectName: "debridSourceGroupSummary"
+                            property bool hintStateBearing: true
+                            readonly property string stateHint: qsTr("Group discovery is separate from the global switches: the summary shows which joined groups are used for private discovery and announcements")
+                            readonly property string stateName: addonsView.sourceGroupSummaryText
                             Layout.fillWidth: true
-                            text: addonsView.sourceDiscoveryGroupsText
-                            placeholderText: qsTr("Discover in groups (comma-separated IDs)")
+                            text: addonsView.sourceGroupSummaryText
                             color: Theme.textPrimary
-                            onTextEdited: addonsView.sourceDiscoveryGroupsText = text
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                            Accessible.name: qsTr("Discover in groups")
-                        }
-                        TextField {
-                            objectName: "debridSourceAdvertiseGroupsField"
-                            Layout.fillWidth: true
-                            text: addonsView.sourceAdvertiseGroupsText
-                            placeholderText: qsTr("Advertise in groups (comma-separated IDs)")
-                            color: Theme.textPrimary
-                            onTextEdited: addonsView.sourceAdvertiseGroupsText = text
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                            Accessible.name: qsTr("Advertise in groups")
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                            HoverToolTip { text: qsTr("Shows which joined groups are used for private discovery and announcements") }
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: debridSourceGroupSummary.stateName
+                            Accessible.description: debridSourceGroupSummary.stateHint
                         }
                         Button {
-                            objectName: "debridSourceGroupsSaveButton"
-                            text: qsTr("Save groups")
-                            Accessible.name: qsTr("Save group-scoped discovery preferences")
-                            Accessible.description: qsTr("Replaces both group lists; peerpolisd uses only groups you have joined")
-                            onClicked: addonsView.setSourceDiscoveryGroups()
+                            objectName: "debridSourceGroupManageButton"
+                            text: qsTr("Choose groups…")
+                            enabled: addonsView.sourceGroupDiscoveryAvailable && !addonsView.sourceDiscoveryBusy
+                            onClicked: addonsView.openGroupDiscovery()
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
                             contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
-                            HoverToolTip { text: qsTr("Apply the discovery and advertise group lists to peerpolisd") }
+                            Accessible.name: qsTr("Choose the groups used for group-scoped discovery")
+                            Accessible.description: qsTr("Opens the joined-group selector with separate Discover and Announce toggles for each group.")
+                            HoverToolTip { text: qsTr("Choose which joined groups discover and announce inside the group") }
+                        }
+                    }
+                    Label {
+                        id: debridSourceGroupSupportNotice
+                        objectName: "debridSourceGroupSupportNotice"
+                        property bool hintStateBearing: true
+                        readonly property string stateHint: addonsView.sourceGroupSupportNoticeText
+                        readonly property string stateName: addonsView.sourceGroupSupportNoticeText.length > 0
+                            ? qsTr("Group discovery availability notice")
+                            : qsTr("Group discovery is available")
+                        Layout.fillWidth: true
+                        visible: addonsView.sourceGroupSupportNoticeText.length > 0
+                        text: addonsView.sourceGroupSupportNoticeText
+                        color: Theme.statusWarning
+                        font.pixelSize: 10
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        HoverToolTip { text: qsTr("Why group-scoped discovery is disabled or read-only right now") }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: debridSourceGroupSupportNotice.stateName
+                        Accessible.description: debridSourceGroupSupportNotice.stateHint
+                    }
+                    Repeater {
+                        model: addonsView.sourceGroupWarnings
+                        delegate: Label {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: String(modelData)
+                            color: Theme.statusWarning
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
                         }
                     }
 
@@ -3013,6 +3166,20 @@ ScrollView {
     DebridSourceConfigDialog {
         id: sourceConfigDialogHandle
         onSaveRequested: function(config) { addonsView.saveSourceConfig(config) }
+    }
+
+    GroupDiscoveryDialog {
+        id: groupDiscoveryDialogHandle
+        roleEnabled: addonsView.sourceRoleEnabled
+        busy: addonsView.sourceDiscoveryBusy && addonsView.sourceDiscoverySaveSource === "groups"
+        onSaveRequested: function(discoverIds, advertiseIds) {
+            addonsView.saveDiscoveryGroups(discoverIds, advertiseIds)
+        }
+        onOpenGroupsRequested: {
+            addonsView.pendingGroupDialogOpen = false
+            addonsView.openGroupsRequested()
+        }
+        onPanelClosed: addonsView.pendingGroupDialogOpen = false
     }
 
     ArchiveDialog {

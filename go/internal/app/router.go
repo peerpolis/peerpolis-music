@@ -1448,6 +1448,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDebridSourceConfigSet(callCtx, reqJSON)
 		case "debrid.source.discovery.set":
 			return r.handleDebridSourceDiscoverySet(callCtx, reqJSON)
+		case "debrid.source.discovery.groups":
+			return r.handleDebridSourceDiscoveryGroups(callCtx, reqJSON)
 		case "debrid.source.grant.create":
 			return r.handleDebridSourceGrantCreate(callCtx, reqJSON)
 		case "debrid.source.grant.import":
