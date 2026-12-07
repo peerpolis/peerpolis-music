@@ -350,8 +350,8 @@ func (s *DownloadSessionStore) List(ctx context.Context, f DownloadSessionFilter
 	if f.Limit <= 0 {
 		f.Limit = 20
 	}
-	if f.Limit > 50 {
-		f.Limit = 50
+	if f.Limit > 500 {
+		f.Limit = 500
 	}
 	if f.Offset < 0 {
 		f.Offset = 0

@@ -20,7 +20,10 @@ Item {
     property bool scanBusy: false
     property string expandedId: ""
     property var expandedItems: []
+    property bool itemsLoading: false
+    property string expandedUnavailableReason: ""
     property string removeArmedId: ""
+    property string removeArmedKind: ""
     property string reqListId: ""
     property string reqStatsId: ""
     property string reqItemsId: ""
@@ -80,6 +83,9 @@ Item {
         activeTab = tab
         expandedId = ""
         expandedItems = []
+        expandedUnavailableReason = ""
+        itemsLoading = false
+        reqItemsId = ""
         refresh()
     }
 
@@ -96,10 +102,15 @@ Item {
         if (expandedId === id) {
             expandedId = ""
             expandedItems = []
+            expandedUnavailableReason = ""
+            itemsLoading = false
+            reqItemsId = ""
             return
         }
         expandedId = id
         expandedItems = row.items ? row.items : []
+        expandedUnavailableReason = row.track_list_reason ? String(row.track_list_reason) : ""
+        itemsLoading = true
         reqItemsId = coreBridge.callAsyncParams("downloads.items", {
             download_id: id, offset: 0, limit: 100
         })
@@ -175,6 +186,7 @@ Item {
     function armRemove(row) {
         if (!row) return
         removeArmedId = String(row.download_id || "")
+        removeArmedKind = String(row.kind || "")
         removeConfirm.open()
     }
 
@@ -187,6 +199,7 @@ Item {
         }
         removeConfirm.close()
         removeArmedId = ""
+        removeArmedKind = ""
     }
 
     function playRow(row) {
@@ -214,7 +227,7 @@ Item {
 
     function countFor(tab) {
         if (!counts) return 0
-        if (tab === "active") return Number(counts.active_tab || 0) + Number(counts.cloud_cache || 0) + Number(counts.auto_cache || 0) + Number(counts.transfers || 0)
+        if (tab === "active") return Number(counts.active_tab || 0)
         if (tab === "completed") return Number(counts.completed_tab || 0)
         return Number(counts.failed_tab || 0)
     }
@@ -230,8 +243,69 @@ Item {
         case "interrupted": return qsTr("Interrupted")
         case "queued": return qsTr("Queued")
         case "downloading": return qsTr("Downloading")
-        case "ready": return qsTr("Ready")
+        case "ready": return qsTr("Cached on Debrid")
+        case "pinned": return qsTr("Downloaded")
+        case "pending": return qsTr("Pending")
+        case "unmatched": return qsTr("Not in release")
+        case "matched": return qsTr("Matched")
+        case "seeding": return qsTr("Seeding")
         default: return String(state || "")
+        }
+    }
+
+    function rowStateLabel(row) {
+        if (!row) return ""
+        if (String(row.kind || "") === "cloud_cache") {
+            var st = String(row.state || "")
+            var ho = String(row.handoff_state || "")
+            if (st === "queued") return qsTr("Queued on Debrid")
+            if (st === "downloading") return qsTr("Caching on Debrid")
+            if (st === "ready") {
+                if (ho === "queued") return qsTr("Preparing download")
+                if (ho === "running") return qsTr("Downloading to device")
+                if (ho === "error") return qsTr("Download failed")
+                if (ho === "canceled") return qsTr("Canceled")
+                return qsTr("Cached on Debrid")
+            }
+            if (st === "error") return qsTr("Failed")
+            if (st === "canceled") return qsTr("Canceled")
+        }
+        return stateLabel(row.state)
+    }
+
+    function isRowActive(row) {
+        if (!row) return false
+        var st = String(row.state || "")
+        if (st === "active" || st === "paused" || st === "queued" || st === "downloading" || st === "running") {
+            return true
+        }
+        if (String(row.kind || "") === "cloud_cache" && st === "ready") {
+            var ho = String(row.handoff_state || "")
+            return ho === "queued" || ho === "running"
+        }
+        return false
+    }
+
+    function cloudDetailText(row) {
+        if (!row || String(row.kind || "") !== "cloud_cache") return ""
+        var st = String(row.state || "")
+        var ho = String(row.handoff_state || "")
+        if (st === "ready") {
+            if (ho === "queued") return qsTr("Cached on Debrid; queued to download to this device…")
+            if (ho === "running") return qsTr("Cached on Debrid; downloading to this device…")
+            if (ho === "error") return qsTr("Cached on Debrid, but the local download failed.")
+            if (ho === "canceled") return qsTr("Cached on Debrid; local download was canceled.")
+        }
+        switch (String(row.wait_reason || "")) {
+        case "slot": return qsTr("Waiting for a Debrid cache slot…")
+        case "backoff": return qsTr("Provider busy; retrying shortly…")
+        case "awaiting_metadata": return qsTr("Waiting for torrent metadata…")
+        case "stalled": return qsTr("Torrent appears stalled on the provider…")
+        case "provider_auth": return qsTr("Provider authentication failed; check Settings.")
+        case "account_expired": return qsTr("Debrid account expired or inactive.")
+        case "daemon_offline": return qsTr("Waiting for peerpolisd to connect…")
+        case "daemon_unsupported": return qsTr("This peerpolisd build cannot inspect torrents.")
+        default: return ""
         }
     }
 
@@ -305,7 +379,13 @@ Item {
                 return
             }
             if (method === "downloads.items" && requestId === downloadsView.reqItemsId) {
-                if (ok && data) downloadsView.expandedItems = data.items ? data.items : []
+                downloadsView.itemsLoading = false
+                if (ok && data) {
+                    downloadsView.expandedItems = data.items ? data.items : []
+                    downloadsView.expandedUnavailableReason = data.track_list_reason ? String(data.track_list_reason) : ""
+                } else if (!ok && downloadsView.expandedItems.length === 0) {
+                    downloadsView.expandedUnavailableReason = qsTr("Track list unavailable for this download.")
+                }
                 return
             }
             if (method === "offline.list" && requestId === downloadsView.reqPlayId) {
@@ -357,7 +437,8 @@ Item {
             if (method === "downloads.retry" || method === "downloads.verify" ||
                 method === "downloads.removeOffline" || method === "downloads.clearHistory" ||
                 method === "downloads.bulk" || method === "offline.cancel" ||
-                method === "offline.pause" || method === "offline.resume") {
+                method === "offline.pause" || method === "offline.resume" ||
+                method === "debrid.cloud.cancel" || method === "debrid.cloud.delete") {
                 if (method === "downloads.retry" && ok && data && data.started === false) {
                     ToastService.show(data.message || qsTr("Nothing to retry."), "info")
                 }
@@ -548,9 +629,9 @@ Item {
             Layout.margins: Theme.spaceLg
             text: downloadsView.rows.length > 0 && downloadsView.pinKindFilter !== "all"
                 ? qsTr("No downloads match this pin-kind filter.")
-                : (downloadsView.activeTab === "active" ? qsTr("No active downloads. Album and track downloads will appear here.")
-                    : (downloadsView.activeTab === "completed" ? qsTr("Nothing downloaded yet. Use Download Offline or Choose Source… on an album.")
-                                                               : qsTr("No failed downloads.")))
+                : (downloadsView.activeTab === "active" ? qsTr("No active downloads. Album, track, and Debrid cache jobs will appear here.")
+                    : (downloadsView.activeTab === "completed" ? qsTr("Nothing downloaded or cached yet. Use Download Offline or Choose Source… on an album.")
+                                                               : qsTr("No failed or canceled downloads.")))
             color: Theme.textMuted
             font.pixelSize: Theme.fontSm
             wrapMode: Text.Wrap
@@ -585,10 +666,10 @@ Item {
                         Accessible.role: Accessible.ListItem
                         Accessible.name: qsTr("%1, %2, %3")
                             .arg(String(modelData.title || qsTr("Untitled")))
-                            .arg(downloadsView.stateLabel(modelData.state))
+                            .arg(downloadsView.rowStateLabel(modelData))
                             .arg(downloadsView.pinKindLabel(modelData.pin_kind).length > 0
                                 ? downloadsView.pinKindLabel(modelData.pin_kind)
-                                : qsTr("offline copy"))
+                                : (modelData.kind === "cloud_cache" ? qsTr("Debrid cache") : qsTr("offline copy")))
                         Layout.fillWidth: true
                         implicitHeight: rowCol.implicitHeight + 16
                         radius: Theme.radiusSm
@@ -613,8 +694,8 @@ Item {
                                     elide: Text.ElideRight
                                 }
                                 Label {
-                                    text: downloadsView.stateLabel(modelData.state)
-                                    color: modelData.state === "failed" || modelData.state === "canceled" ? Theme.statusWarning : Theme.textSecondary
+                                    text: downloadsView.rowStateLabel(modelData)
+                                    color: modelData.state === "failed" || modelData.state === "canceled" || modelData.state === "error" || modelData.handoff_state === "error" ? Theme.statusWarning : Theme.textSecondary
                                     font.pixelSize: 10
                                 }
                                 Label {
@@ -699,10 +780,19 @@ Item {
 
                             ProgressBar {
                                 Layout.fillWidth: true
-                                visible: modelData.state === "active" || modelData.state === "paused" || modelData.kind === "cloud_cache" || modelData.kind === "auto_cache"
+                                visible: downloadsView.isRowActive(modelData)
                                 from: 0
                                 to: 100
                                 value: modelData.progress ? Number(modelData.progress.percent || 0) : Number(modelData.progress_percent || 0)
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: downloadsView.cloudDetailText(modelData).length > 0
+                                text: downloadsView.cloudDetailText(modelData)
+                                color: modelData.handoff_state === "error" ? Theme.statusWarning : Theme.textSecondary
+                                font.pixelSize: 10
+                                wrapMode: Text.Wrap
                             }
 
                             Label {
@@ -730,6 +820,7 @@ Item {
                                 spacing: 6
                                 Button {
                                     objectName: "downloadExpand_" + String(modelData.download_id || "")
+                                    visible: Number(modelData.total_tracks || 0) > 0 || (modelData.items && modelData.items.length > 0) || modelData.kind === "cloud_cache"
                                     text: downloadsView.expandedId === String(modelData.download_id || "") ? qsTr("Hide tracks") : qsTr("Tracks")
                                     implicitHeight: 24
                                     Accessible.name: downloadsView.expandedId === String(modelData.download_id || "")
@@ -832,7 +923,7 @@ Item {
                                 Button {
                                     objectName: "downloadShowFolder_" + String(modelData.download_id || "")
                                     visible: String(modelData.canonical_path || "").length > 0
-                                        || (downloadsView.storage && String(downloadsView.storage.offline_dir || "").length > 0)
+                                        || (modelData.kind !== "cloud_cache" && downloadsView.storage && String(downloadsView.storage.offline_dir || "").length > 0)
                                     text: qsTr("Show in Files")
                                     implicitHeight: 24
                                     Accessible.name: qsTr("Show this item in the file manager")
@@ -849,8 +940,14 @@ Item {
                                     visible: modelData.actions && modelData.actions.remove === true
                                     text: qsTr("Remove")
                                     implicitHeight: 24
-                                    Accessible.description: qsTr("Only PeerPolis-managed offline files are deleted")
-                                    HoverToolTip { text: qsTr("Remove the offline copy from this device") }
+                                    Accessible.description: modelData.kind === "cloud_cache"
+                                        ? qsTr("Removes this Debrid cache entry without deleting local offline downloads")
+                                        : qsTr("Only PeerPolis-managed offline files are deleted")
+                                    HoverToolTip {
+                                        text: modelData.kind === "cloud_cache"
+                                            ? qsTr("Remove this Debrid cache entry; local downloads stay untouched")
+                                            : qsTr("Remove the offline copy from this device")
+                                    }
                                     onClicked: downloadsView.armRemove(modelData)
                                 }
                                 Item { Layout.fillWidth: true }
@@ -869,6 +966,20 @@ Item {
                                 Layout.fillWidth: true
                                 visible: downloadsView.expandedId === String(modelData.download_id || "")
                                 spacing: 2
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: downloadsView.expandedItems.length === 0
+                                    text: downloadsView.itemsLoading
+                                        ? qsTr("Loading tracks…")
+                                        : (downloadsView.expandedUnavailableReason.length > 0
+                                            ? downloadsView.expandedUnavailableReason
+                                            : (rowCard.modelData.kind === "cloud_cache"
+                                                ? qsTr("Track list unavailable for this cache job.")
+                                                : qsTr("No track details available.")))
+                                    color: Theme.textMuted
+                                    font.pixelSize: 10
+                                    wrapMode: Text.Wrap
+                                }
                                 Repeater {
                                     model: downloadsView.expandedItems
                                     delegate: RowLayout {
@@ -948,7 +1059,9 @@ Item {
     OverlayPanel {
         id: removeConfirm
         objectName: "downloadRemoveConfirm"
-        title: qsTr("Remove offline copy?")
+        title: downloadsView.removeArmedKind === "cloud_cache"
+            ? qsTr("Remove Debrid cache entry?")
+            : qsTr("Remove offline copy?")
         autoHeight: true
         minWidth: 320
         preferredWidth: 420
@@ -956,13 +1069,19 @@ Item {
         preferredHeight: 220
         closeObjectName: "downloadRemoveConfirmClose"
         initialFocusItem: removeConfirmCancel
+        onClosed: {
+            downloadsView.removeArmedId = ""
+            downloadsView.removeArmedKind = ""
+        }
         body: ColumnLayout {
             x: Theme.spaceMd
             width: parent.width - 2 * Theme.spaceMd
             spacing: Theme.spaceSm
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Remove the offline copy? This deletes only PeerPolis-managed offline files. Your shared folders are not touched.")
+                text: downloadsView.removeArmedKind === "cloud_cache"
+                    ? qsTr("Remove this Debrid cache entry? If the torrent is still on your Debrid provider, PeerPolis will ask the provider to delete it. Local offline downloads on this device are not touched.")
+                    : qsTr("Remove the offline copy? This deletes only PeerPolis-managed offline files. Your shared folders are not touched.")
                 color: Theme.textPrimary
                 wrapMode: Text.Wrap
             }
@@ -978,8 +1097,14 @@ Item {
                 Button {
                     objectName: "downloadRemoveConfirmButton"
                     text: qsTr("Remove")
-                    Accessible.description: qsTr("Deletes only PeerPolis-managed offline files, never shared folders")
-                    HoverToolTip { text: qsTr("Delete this offline copy; shared folders stay untouched") }
+                    Accessible.description: downloadsView.removeArmedKind === "cloud_cache"
+                        ? qsTr("Removes the Debrid cache entry without touching local offline files")
+                        : qsTr("Deletes only PeerPolis-managed offline files, never shared folders")
+                    HoverToolTip {
+                        text: downloadsView.removeArmedKind === "cloud_cache"
+                            ? qsTr("Remove this Debrid cache entry; local downloads stay untouched")
+                            : qsTr("Delete this offline copy; shared folders stay untouched")
+                    }
                     onClicked: downloadsView.confirmRemove()
                 }
             }

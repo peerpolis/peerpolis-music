@@ -64,71 +64,31 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 			return EncodeErrorCode("invalid_argument", errors.New("Invalid downloads.list request."))
 		}
 	}
-	if req.Tab == "" {
-		req.Tab = "active"
+	tab := strings.ToLower(strings.TrimSpace(req.Tab))
+	if tab == "" {
+		tab = "active"
 	}
-	sessions, counts, err := r.downloadsStore.List(ctx, library.DownloadSessionFilter{
-		Tab: req.Tab, Kind: req.Kind, Query: req.Query, Sort: req.Sort,
-		Limit: req.Limit, Offset: req.Offset,
-	})
+	proj, err := r.projectDownloads(ctx)
 	if err != nil {
 		return EncodeErrorCode("store_error", errors.New("Could not load downloads."))
 	}
-	pinByTrack := map[string]library.OfflinePin{}
-	if pins, perr := r.offlineStore.ListPins(ctx, "", "", ""); perr == nil {
-		for _, p := range pins {
-			pinByTrack[p.TrackKey] = p
-		}
+	var rows []map[string]any
+	switch tab {
+	case "completed":
+		rows = proj.Completed
+	case "failed":
+		rows = proj.Failed
+	default:
+		rows = proj.Active
 	}
-	rows := make([]map[string]any, 0, len(sessions)+8)
-	seenScopes := map[string]bool{}
-	seenTransfers := map[string]bool{}
-	for i := range sessions {
-		s := &sessions[i]
-		seenScopes[s.ScopeKey] = true
-		items, _ := r.downloadsStore.ListItems(ctx, s.SessionID, 0, 20)
-		rows = append(rows, r.downloadRow(ctx, s, items, false, pinByTrack))
-		if s.State == "active" || s.State == "paused" {
-			for _, id := range s.TransferIDs {
-				seenTransfers[id] = true
-			}
-		}
+	rows = filterDownloadRows(rows, req.Kind, req.Query)
+	sortDownloadRows(rows, req.Sort)
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 50
 	}
-	if req.Tab == "active" || req.Tab == "" {
-		if r.telemetry != nil {
-			for _, ev := range r.telemetry.OfflineScopes() {
-				if seenScopes[ev.ScopeKey] || ev.ScopeState == "done" || ev.ScopeState == "canceled" || ev.ScopeState == "error" {
-					continue
-				}
-				seenScopes[ev.ScopeKey] = true
-				rows = append(rows, map[string]any{
-					"download_id": "live:" + ev.ScopeKey, "scope_type": ev.ScopeType,
-					"scope_id": ev.ScopeID, "scope_key": ev.ScopeKey, "kind": "download",
-					"title": ev.Title, "state": ev.ScopeState, "total_tracks": ev.TotalTracks,
-					"completed_tracks": ev.CompletedTracks, "failed_tracks": ev.FailedTracks,
-					"progress": ev, "live_percent": ev.Percent,
-					"actions": map[string]any{"cancel": true, "pause": ev.ScopeType != "track", "resume": ev.ScopeState == "paused"},
-					"items":   []map[string]any{},
-				})
-			}
-		}
-		for _, row := range r.cloudDownloadRows(ctx, seenScopes, seenTransfers) {
-			rows = append(rows, row)
-		}
-		for _, row := range r.archiveDownloadRows(ctx) {
-			rows = append(rows, row)
-		}
-		for _, row := range r.autoCacheRows(ctx) {
-			rows = append(rows, row)
-		}
-		for _, row := range r.standaloneTransferRows(seenTransfers) {
-			rows = append(rows, row)
-		}
-	}
-	if req.Tab == "completed" || req.Tab == "failed" {
-		legacy, _ := r.legacyDownloadRows(ctx, req.Tab, req.Kind, req.Query)
-		rows = append(rows, legacy...)
-	}
+	rows = paginateMaps(rows, req.Offset, limit)
+
 	stats, _ := r.offlineStore.Stats(ctx)
 	dir := r.effectiveOfflineDir()
 	free, total, ok := library.DiskSpace(dir)
@@ -141,7 +101,7 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 		storage["pins_outside_bytes"] = bytesOut
 	}
 	return EncodeOK(map[string]any{
-		"rows": rows, "counts": counts, "storage": storage,
+		"rows": rows, "counts": proj.Counts, "storage": storage,
 		"bandwidth":               map[string]any{"download_bps": r.aggregateBPS(), "speed_text": ""},
 		"missing_check_truncated": false,
 	})
@@ -245,15 +205,15 @@ func (r *Router) archiveDownloadRows(ctx context.Context) []map[string]any {
 	}
 	out := make([]map[string]any, 0, len(resp.GetJobs()))
 	for _, job := range resp.GetJobs() {
-		state := strings.ToLower(job.GetState().String())
+		state := strings.TrimPrefix(strings.ToLower(job.GetState().String()), "archive_job_state_")
 		progress := 0.0
 		if job.GetTotalBytes() > 0 {
 			progress = float64(job.GetBytesDone()) / float64(job.GetTotalBytes())
 		}
 		actions := map[string]any{
-			"cancel": state != "completed" && state != "failed" && state != "canceled" && state != "interrupted",
+			"cancel": state != "completed" && state != "partial" && state != "seeding" && state != "failed" && state != "canceled" && state != "interrupted",
 			"retry":  state == "failed" || state == "canceled" || state == "interrupted" || state == "partial",
-			"remove": state != "queued" && state != "resolving" && state != "fetching",
+			"remove": state != "queued" && state != "resolving" && state != "fetching" && state != "verifying" && state != "extracting" && state != "importing",
 		}
 		out = append(out, map[string]any{
 			"download_id": "archive:" + job.GetJobId(), "scope_type": "archive_org",
@@ -268,42 +228,9 @@ func (r *Router) archiveDownloadRows(ctx context.Context) []map[string]any {
 			"seed_state": job.GetSeedState(), "seed_bytes": job.GetSeedBytes(),
 			"pin_kind": job.GetPinKind(), "error_code": job.GetErrorCode(),
 			"error_text": job.GetErrorText(), "items": []map[string]any{},
-			"actions": actions,
-		})
-	}
-	return out
-}
-
-func (r *Router) cloudDownloadRows(ctx context.Context, seenScopes, seenTransfers map[string]bool) []map[string]any {
-	if r.debridCloud == nil {
-		return nil
-	}
-	jobs, err := r.debridCloud.ListJobs(ctx, library.DebridCloudJobFilter{Limit: 100})
-	if err != nil {
-		return nil
-	}
-	out := make([]map[string]any, 0)
-	for _, job := range jobs {
-		if job.Status != library.DebridCloudQueued && job.Status != library.DebridCloudDownloading && job.Status != library.DebridCloudReady {
-			continue
-		}
-		if job.HandoffScopeKey != "" && seenScopes[job.HandoffScopeKey] {
-			continue
-		}
-		for _, id := range job.OpenTransferIDs {
-			seenTransfers[id] = true
-		}
-		items := r.cloudMappingItems(ctx, job)
-		out = append(out, map[string]any{
-			"download_id": "cloud:" + job.JobID, "scope_key": "cloud:" + job.JobID,
-			"kind": "cloud_cache", "title": job.AlbumTitle, "subtitle": job.ProviderID,
-			"state": job.Status, "progress_percent": job.ProgressPercent,
-			"bytes_total": 0, "source_provider_name": job.ProviderID,
-			"cloud_job_id": job.JobID, "wait_reason": job.WaitReason,
-			"error_code": job.ErrorCode, "error_text": job.ErrorText,
-			"debrid_map_id": job.MappingID, "debrid_map_state": "",
-			"actions": map[string]any{"cancel": job.Status != library.DebridCloudReady, "remove": job.Status == library.DebridCloudReady || job.Status == library.DebridCloudError, "open_album": job.AlbumMBID != ""},
-			"items":   items,
+			"created_at": job.GetCreatedAtMs() / 1000, "updated_at": job.GetUpdatedAtMs() / 1000,
+			"finished_at": job.GetFinishedAtMs() / 1000,
+			"actions":     actions,
 		})
 	}
 	return out
@@ -324,7 +251,10 @@ func (r *Router) autoCacheRows(ctx context.Context) []map[string]any {
 		}
 		out = append(out, map[string]any{
 			"download_id": "auto:" + job.AlbumKey, "scope_key": "auto:" + job.AlbumKey,
-			"kind": "auto_cache", "title": job.AlbumKey, "state": job.State,
+			"kind": "auto_cache", "title": firstNonEmpty(job.SourceRelease, job.AlbumKey),
+			"state": job.State, "total_tracks": job.TotalTracks, "completed_tracks": job.CompletedTracks,
+			"bytes_done": job.BytesDone, "bytes_total": job.BytesTotal,
+			"updated_at":       job.UpdatedAt,
 			"progress_percent": library.OfflinePercent(job.BytesDone, job.BytesTotal),
 			"actions":          map[string]any{"cancel": true}, "items": []map[string]any{},
 		})
@@ -332,7 +262,7 @@ func (r *Router) autoCacheRows(ctx context.Context) []map[string]any {
 	return out
 }
 
-func (r *Router) standaloneTransferRows(seenTransfers map[string]bool) []map[string]any {
+func (r *Router) standaloneTransferRows(seenTransfers, activeHandoffHashes map[string]bool) []map[string]any {
 	if r.telemetry == nil {
 		return nil
 	}
@@ -345,18 +275,22 @@ func (r *Router) standaloneTransferRows(seenTransfers map[string]bool) []map[str
 		if row.SourceKind != "external_torrent" && row.SourceKind != "debrid_hybrid" {
 			continue
 		}
+		if row.SourceKind == "debrid_hybrid" && activeHandoffHashes[strings.ToLower(strings.TrimSpace(row.InfoHash))] {
+			continue
+		}
 		out = append(out, map[string]any{
 			"download_id": "transfer:" + row.TransferID, "scope_key": "transfer:" + row.TransferID,
 			"kind": "transfer", "title": row.Title, "state": row.State,
 			"progress_percent": row.ProgressPercent, "transfer_id": row.TransferID,
-			"source_kind": row.SourceKind, "actions": map[string]any{"cancel": true},
-			"items": []map[string]any{},
+			"source_kind": row.SourceKind, "updated_at": row.UpdatedAtMS / 1000,
+			"actions": map[string]any{"cancel": true},
+			"items":   []map[string]any{},
 		})
 	}
 	return out
 }
 
-func (r *Router) legacyDownloadRows(ctx context.Context, tab, kind, query string) ([]map[string]any, error) {
+func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, error) {
 	scopes, err := r.downloadsStore.ScopesWithPinsWithoutFinishedSession(ctx)
 	if err != nil {
 		return nil, err
@@ -368,30 +302,22 @@ func (r *Router) legacyDownloadRows(ctx context.Context, tab, kind, query string
 			continue
 		}
 		st, sid := parts[0], parts[1]
-		if kind != "" && kind != st {
-			continue
-		}
 		pins, _ := r.offlineStore.ListPins(ctx, st, sid, "")
 		completed := 0
+		var updatedAt int64
 		for _, p := range pins {
 			if p.Status == library.OfflineStatusPinned {
 				completed++
+			}
+			if p.PinnedAt > updatedAt {
+				updatedAt = p.PinnedAt
 			}
 		}
 		state := "completed"
 		if completed == 0 {
 			state = "failed"
 		}
-		if tab == "completed" && state != "completed" {
-			continue
-		}
-		if tab == "failed" && state == "completed" {
-			continue
-		}
 		title, artist := legacyTitle(pins, sid)
-		if q := strings.ToLower(strings.TrimSpace(query)); q != "" && !strings.Contains(strings.ToLower(title+" "+artist), q) {
-			continue
-		}
 		items := make([]map[string]any, 0, len(pins))
 		rowKind := ""
 		rowCanonical := ""
@@ -413,17 +339,40 @@ func (r *Router) legacyDownloadRows(ctx context.Context, tab, kind, query string
 				"library_state": p.LibraryState, "library_rel_path": p.RelPath,
 			})
 		}
+		albumMBID := ""
+		if st == library.OfflineScopeAlbum {
+			albumMBID = sid
+		}
 		out = append(out, map[string]any{
 			"download_id": "legacy:" + key, "scope_key": key, "scope_type": st,
 			"scope_id": sid, "kind": st, "title": title, "subtitle": artist,
+			"album_mbid": albumMBID, "artist_name": artist,
 			"state": state, "legacy": true, "total_tracks": len(pins),
 			"completed_tracks": completed, "bytes_total": legacyBytes(pins),
+			"updated_at": updatedAt, "finished_at": updatedAt,
 			"pin_kind": rowKind, "canonical_path": rowCanonical, "library_state": rowState,
-			"actions": map[string]any{"verify": true, "remove": true, "retry": false},
+			"actions": map[string]any{"verify": true, "remove": true, "retry": false, "open_album": albumMBID != ""},
 			"items":   items,
 		})
 	}
 	return out, nil
+}
+
+func (r *Router) legacyDownloadRows(ctx context.Context, tab, kind, query string) ([]map[string]any, error) {
+	all, err := r.allLegacyDownloadRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(all))
+	wantTab := downloadTab(strings.ToLower(strings.TrimSpace(tab)))
+	for _, row := range all {
+		target := classifyDownloadRow(downloadSourceLegacyPin, stringValue(row["state"]), intValue(row["completed_tracks"]), "", "")
+		if wantTab != "" && target != wantTab {
+			continue
+		}
+		out = append(out, row)
+	}
+	return filterDownloadRows(out, kind, query), nil
 }
 
 func legacyTitle(pins []library.OfflinePin, fallback string) (string, string) {
@@ -451,23 +400,50 @@ func (r *Router) handleDownloadsItems(ctx context.Context, reqJSON []byte) []byt
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil || strings.TrimSpace(req.DownloadID) == "" {
 		return EncodeErrorCode("invalid_argument", errors.New("download_id is required."))
 	}
-	items, total, legacy, err := r.downloadItemsFor(ctx, req.DownloadID, req.Offset, req.Limit, req.State)
+	items, total, legacy, unavailableReason, err := r.downloadItemsFor(ctx, req.DownloadID, req.Offset, req.Limit, req.State)
 	if err != nil {
 		return EncodeErrorCode("not_found", errors.New("Download not found."))
 	}
-	return EncodeOK(map[string]any{"download_id": req.DownloadID, "items": items, "total": total, "legacy": legacy})
+	resp := map[string]any{"download_id": req.DownloadID, "items": items, "total": total, "legacy": legacy}
+	if unavailableReason != "" {
+		resp["track_list_unavailable"] = true
+		resp["track_list_reason"] = unavailableReason
+	}
+	return EncodeOK(resp)
 }
 
-func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit int, state string) ([]map[string]any, int, bool, error) {
+func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit int, state string) ([]map[string]any, int, bool, string, error) {
+	if strings.HasPrefix(id, "cloud:") || strings.HasPrefix(id, "debrid:") {
+		if r.debridCloud == nil {
+			return nil, 0, false, "", errors.New("debrid cloud not initialized")
+		}
+		jobID := strings.TrimPrefix(id, "cloud:")
+		jobID = strings.TrimPrefix(jobID, "debrid:")
+		job, err := r.debridCloud.Job(ctx, strings.TrimSpace(jobID))
+		if err != nil {
+			return nil, 0, false, "", err
+		}
+		allItems, _, unavailableReason := r.resolveCloudTracks(ctx, job)
+		filtered := allItems
+		if st := strings.TrimSpace(state); st != "" {
+			filtered = make([]map[string]any, 0, len(allItems))
+			for _, it := range allItems {
+				if stringValue(it["state"]) == st {
+					filtered = append(filtered, it)
+				}
+			}
+		}
+		return paginateMaps(filtered, offset, limit), len(filtered), false, unavailableReason, nil
+	}
 	if strings.HasPrefix(id, "legacy:") {
 		key := strings.TrimPrefix(id, "legacy:")
 		parts := strings.SplitN(key, ":", 2)
 		if len(parts) != 2 {
-			return nil, 0, true, errors.New("bad legacy id")
+			return nil, 0, true, "", errors.New("bad legacy id")
 		}
 		pins, err := r.offlineStore.ListPins(ctx, parts[0], parts[1], "")
 		if err != nil {
-			return nil, 0, true, err
+			return nil, 0, true, "", err
 		}
 		out := make([]map[string]any, 0, len(pins))
 		for _, p := range pins {
@@ -480,11 +456,11 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 				"bytes_done": p.SizeBytes, "bytes_total": p.SizeBytes,
 			})
 		}
-		return paginateMaps(out, offset, limit), len(out), true, nil
+		return paginateMaps(out, offset, limit), len(out), true, "", nil
 	}
 	tracks, err := r.downloadsStore.ListItems(ctx, id, offset, limit)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, false, "", err
 	}
 	all, _ := r.downloadsStore.ListItems(ctx, id, 0, 10000)
 	out := make([]map[string]any, 0, len(tracks))
@@ -500,7 +476,7 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 			"source_tier": tr.SourceTier, "source_label": tr.SourceLabel,
 		})
 	}
-	return out, len(all), false, nil
+	return out, len(all), false, "", nil
 }
 
 func paginateMaps(in []map[string]any, offset, limit int) []map[string]any {
@@ -521,16 +497,12 @@ func paginateMaps(in []map[string]any, offset, limit int) []map[string]any {
 }
 
 func (r *Router) handleDownloadsStats(ctx context.Context) []byte {
-	counts, _ := r.downloadsStore.Counts(ctx)
-	cloud := len(r.cloudDownloadRows(ctx, map[string]bool{}, map[string]bool{}))
-	auto := len(r.autoCacheRows(ctx))
-	transfers := len(r.standaloneTransferRows(map[string]bool{}))
-	counts.CloudCache, counts.AutoCache, counts.Transfers = cloud, auto, transfers
+	proj, _ := r.projectDownloads(ctx)
 	stats, _ := r.offlineStore.Stats(ctx)
 	dir := r.effectiveOfflineDir()
 	free, total, ok := library.DiskSpace(dir)
 	return EncodeOK(map[string]any{
-		"counts": counts,
+		"counts": proj.Counts,
 		"storage": map[string]any{
 			"offline_dir": dir, "used_bytes": stats.TotalBytes, "free_bytes": free,
 			"total_bytes": total, "space_supported": ok,
@@ -801,6 +773,21 @@ func (r *Router) handleDownloadRemoveOffline(ctx context.Context, reqJSON []byte
 	if !req.Confirm {
 		return EncodeErrorCode("confirm_required", errors.New("Confirm removing the offline copy."))
 	}
+	if strings.HasPrefix(req.DownloadID, "cloud:") {
+		if r.debridCloud == nil {
+			return EncodeErrorCode("cloud_disabled", errors.New("Debrid cloud caching is not available."))
+		}
+		jobID := strings.TrimSpace(strings.TrimPrefix(req.DownloadID, "cloud:"))
+		res, err := r.debridCloud.Delete(ctx, jobID)
+		if err != nil {
+			return r.debridCloudErrorEnvelope(err)
+		}
+		_ = r.Emit("downloads.updated", map[string]any{"download_id": req.DownloadID, "action": "remove", "state": "removed"})
+		return EncodeOK(map[string]any{
+			"removed_pins": 0, "removed_files": 0, "reclaimed_bytes": 0,
+			"remote_deleted": res.RemoteDeleted, "remote_delete_error": res.RemoteDeleteError,
+		})
+	}
 	scopeType, scopeID := "", ""
 	if strings.HasPrefix(req.DownloadID, "legacy:") {
 		parts := strings.SplitN(strings.TrimPrefix(req.DownloadID, "legacy:"), ":", 2)
@@ -972,32 +959,11 @@ func (r *Router) canOfferDebridWarm(mapping library.DebridContentMap) bool {
 	return r.settingsStore.Get().Debrid.Enabled
 }
 
-// cloudMappingItems projects mapping file rows as a real track list for Debrid
-// downloads (the UI M36 dependency).
+// cloudMappingItems is kept as a narrow wrapper over resolveCloudTracks for callers/tests.
 func (r *Router) cloudMappingItems(ctx context.Context, job library.DebridCloudJob) []map[string]any {
-	out := make([]map[string]any, 0, 4)
-	if r.debridContentStore == nil || job.MappingID == "" {
-		return out
+	items, _, _ := r.resolveCloudTracks(ctx, job)
+	if items == nil {
+		return []map[string]any{}
 	}
-	mapping, ok, err := r.debridContentStore.Get(ctx, job.MappingID)
-	if err != nil || !ok {
-		return out
-	}
-	for _, f := range mapping.Files {
-		state := "pending"
-		if f.FileIndex >= 0 && (mapping.State == library.DebridContentCached || job.Status == library.DebridCloudReady) {
-			state = "pinned"
-		}
-		out = append(out, map[string]any{
-			"track_key": f.TrackKey, "title": f.Title, "artist_name": f.ArtistName,
-			"state": state, "percent": func() int {
-				if state == "pinned" {
-					return 100
-				}
-				return -1
-			}(),
-			"file_index": f.FileIndex, "size_bytes": f.SizeBytes,
-		})
-	}
-	return out
+	return items
 }

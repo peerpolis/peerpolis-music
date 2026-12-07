@@ -34,6 +34,19 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.38.0" date="2026-12-07">
+      <description>
+        <p>
+          Downloads now classifies Debrid cache jobs and transfers truthfully:
+          100% ready Debrid jobs leave Active and appear under Completed (or
+          deduplicate cleanly with completed local downloads), and clicking
+          Tracks on any Debrid download opens its real track list from the M32
+          content mapping and release metadata with explicit unavailability copy
+          when metadata is absent, plus safe non-destructive Debrid cache
+          removal.
+        </p>
+      </description>
+    </release>
     <release version="0.37.0" date="2026-12-07">
       <description>
         <p>

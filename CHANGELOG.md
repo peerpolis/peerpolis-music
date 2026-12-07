@@ -6,6 +6,65 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 36 — Downloads State & Track List Truthfulness
+([SPEC.md §8 UI M36](SPEC.md#ui-milestone-36-downloads-state--track-list-truthfulness)).
+
+### Added
+
+- `downloads.items` now supports `cloud:` (and `debrid:`) download IDs, projecting
+  the landed UI M32 `DebridContentStore` mapping files (`Get`, `LatestByAlbum`,
+  `LatestByProviderHash`) with fallback to `job.Tracklist` + `SelectedFiles`
+  (`MatchDebridJobTracks`) and `SelectedFiles`, or an explicit
+  `"Track list unavailable for this cache job."` notice when no track metadata exists.
+- Unified Go download classifier and deduper (`classifyDownloadRow`, `projectDownloads`)
+  covering sessions, live telemetry scopes, Debrid cloud jobs, Internet Archive jobs,
+  auto-cache jobs, standalone stream transfers, and legacy offline pins across
+  Active, Completed, and Failed & Canceled before filtering, sorting, and pagination.
+- Truthful Debrid row copy in Downloads: state labels (`Queued on Debrid`,
+  `Caching on Debrid`, `Cached on Debrid`, `Preparing download`, `Downloading to device`),
+  safe wait-reason/handoff descriptions, and Debrid-specific non-destructive
+  remove confirmation copy.
+
+### Changed
+
+- `downloads.list` and `downloads.stats` now compute `counts` from the same
+  classified and deduplicated projection; `DownloadsView.qml` and `Main.qml` read
+  `counts.active_tab` directly instead of adding `cloud_cache`/`auto_cache`/`transfers`
+  on top of `active_tab`.
+- `downloads.removeOffline` handles `cloud:<job_id>` via `DebridCloudManager.Delete`
+  (marking the M32 mapping stale and optionally removing the remote provider
+  torrent without touching local offline downloads); `downloads.bulk` (`clear_finished`)
+  leaves `ready` Debrid cloud jobs untouched.
+- Consumes the landed UI M32 mapping schema (`016_debrid_content_map.sql`) with no new
+  SQLite migration and no new RPC.
+
+### Fixed
+
+- 100% `ready` Debrid cloud jobs no longer stay listed under Downloads → Active;
+  they move to Completed (unless an auto-download handoff is actively queued or
+  running, or deduped into a completed local session/pin row).
+- Finished (`completed`/`seeding`/`error`/`canceled`) `debrid_hybrid` and external
+  stream transfers no longer linger in Downloads → Active.
+- Clicking **Tracks** on a Debrid download no longer wipes the expanded track list
+  with an empty `downloads.items` reply or renders a blank expander; `cloud_cache`
+  rows now expose `total_tracks`, `completed_tracks`, `bytes_total`, `artist_name`,
+  and `album_mbid` (fixing **Open Album** visibility) while hiding the progress bar
+  and **Show in Files** when inapplicable.
+
+### Verification
+
+- Failing-first Go tests (`TestM36ReadyCloudJobMovesFromActiveToCompleted`,
+  `TestM36CloudDownloadItemsProjectsMappingAndFallbacks`) plus classifier matrix,
+  stats consistency, dedupe precedence, non-destructive `cloud:` removal, and
+  search/sort/pagination tests under `CGO_ENABLED=0` and `-race`.
+- Offscreen QML suite (`test_m36_ui`, `test_m24_1_ui`, full `ctest`) with zero
+  QML warnings; `make proto-check`, `make version-check`, `make release-check`,
+  and `make verify` pass.
+
 ## [0.37.0] - 2026-12-07
 
 ### Milestone

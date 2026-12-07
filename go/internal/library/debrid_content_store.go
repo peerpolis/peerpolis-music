@@ -354,6 +354,33 @@ func (s *DebridContentStore) LatestByAlbum(ctx context.Context, albumKey string)
 	return m, true, nil
 }
 
+// LatestByProviderHash returns the most relevant mapping for (providerID, infoHash)
+// along with its file rows. Used when a cloud job has no explicit mapping_id.
+func (s *DebridContentStore) LatestByProviderHash(ctx context.Context, providerID, infoHash string) (DebridContentMap, bool, error) {
+	if err := s.ready(); err != nil {
+		return DebridContentMap{}, false, err
+	}
+	ctx = defaultCtx(ctx)
+	row := s.db.sqlDB.QueryRowContext(ctx, debridContentMapSelect+`
+		WHERE provider_id = ? AND info_hash = ?
+		ORDER BY CASE state WHEN 'cached' THEN 0 WHEN 'submitted' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END,
+		         updated_at DESC, map_id ASC LIMIT 1`,
+		strings.TrimSpace(providerID), normalizeContentHash(infoHash))
+	m, err := scanDebridContentMap(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return DebridContentMap{}, false, nil
+		}
+		return DebridContentMap{}, false, err
+	}
+	files, err := s.listFiles(ctx, m.MapID)
+	if err != nil {
+		return DebridContentMap{}, false, err
+	}
+	m.Files = files
+	return m, true, nil
+}
+
 // ResolveTrack finds a fresh cached file row for an album track.
 func (s *DebridContentStore) ResolveTrack(ctx context.Context, albumKey, trackKey string) (DebridContentMap, DebridContentFile, bool, error) {
 	if err := s.ready(); err != nil {

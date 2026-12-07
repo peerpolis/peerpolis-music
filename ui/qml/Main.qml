@@ -1391,9 +1391,7 @@ ApplicationWindow {
             if (method === "downloads.stats" && requestId === root.reqDownloadsStatsId) {
                 root.reqDownloadsStatsId = ""
                 if (ok && data && data.counts) {
-                    var c = data.counts
-                    root.downloadsActiveCount = Number(c.active_tab || 0) + Number(c.cloud_cache || 0) +
-                        Number(c.auto_cache || 0) + Number(c.transfers || 0)
+                    root.downloadsActiveCount = Number(data.counts.active_tab || 0)
                 }
                 return
             }
