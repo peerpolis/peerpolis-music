@@ -25,6 +25,10 @@ type DebridCloudSubmitRequest struct {
 	ArtistName             string                    `json:"artist_name,omitempty"`
 	Tracks                 []DebridCloudTrackRequest `json:"tracks,omitempty"`
 	AutoDownloadAfterCache bool                      `json:"auto_download_after_cache,omitempty"`
+	// MappingID selects the UI M32 per-download warm action. When present the
+	// server derives provider/hash/tracklist from the client-local mapping and
+	// the payload's hash/tracks are ignored.
+	MappingID string `json:"mapping_id,omitempty"`
 }
 
 type DebridCloudTrackRequest struct {
@@ -60,6 +64,10 @@ type DebridCloudSettingsRequest struct {
 	MaxConcurrentJobs      int    `json:"max_concurrent_jobs,omitempty"`
 	PerProviderCap         int    `json:"per_provider_cap,omitempty"`
 	AutoDownloadAfterCache *bool  `json:"auto_download_after_cache,omitempty"`
+	// UI M32: automatic warm consent. The provider list is the explicit
+	// per-provider boundary.
+	CacheDownloadedTorrents *bool     `json:"cache_downloaded_torrents,omitempty"`
+	CacheProviderIDs        *[]string `json:"cache_provider_ids,omitempty"`
 }
 
 func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []byte {
@@ -69,6 +77,30 @@ func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []
 	var req DebridCloudSubmitRequest
 	if err := jsonUnmarshalStrict(bytesTrim(reqJSON), &req); err != nil {
 		return EncodeErrorCode("invalid_argument", errors.New("Invalid debrid.cloud.submit request."))
+	}
+	if strings.TrimSpace(req.MappingID) != "" {
+		settings := r.settingsStore.Get()
+		if !settings.Debrid.Enabled {
+			return EncodeErrorCode("cloud_disabled", errors.New("Debrid is disabled."))
+		}
+		if r.debridWarm == nil {
+			return EncodeErrorCode("cloud_disabled", errors.New("Debrid cloud caching is not available."))
+		}
+		job, created, werr := r.debridWarm.SubmitManual(ctx, req.MappingID)
+		if werr != nil {
+			switch {
+			case errors.Is(werr, errWarmAlreadyCached):
+				return EncodeErrorCode("already_cached", errors.New("This content is already cached on Debrid."))
+			case errors.Is(werr, errWarmDisabled):
+				return EncodeErrorCode("cloud_disabled", errors.New("Debrid is disabled."))
+			case errors.Is(werr, errWarmNoProvider):
+				return EncodeErrorCode("no_provider", errors.New("No Debrid provider can cache this content."))
+			case errors.Is(werr, errWarmQueueFull), errors.Is(werr, resolvers.ErrCloudQueueFull()):
+				return EncodeErrorCode("queue_full", errors.New("The Debrid queue is full. Try again later."))
+			}
+			return EncodeErrorCode(debridErrorCode(werr), errors.New("Could not cache this content on Debrid."))
+		}
+		return r.encodeCloudSubmitOK(ctx, job, created, settings)
 	}
 	if len(req.Tracks) > 100 {
 		return EncodeErrorCode("invalid_argument", errors.New("Too many tracks (max 100)."))
@@ -100,6 +132,10 @@ func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []
 	if err != nil {
 		return r.debridCloudErrorEnvelope(err)
 	}
+	return r.encodeCloudSubmitOK(ctx, job, created, settings)
+}
+
+func (r *Router) encodeCloudSubmitOK(ctx context.Context, job library.DebridCloudJob, created bool, settings config.Settings) []byte {
 	other := make([]map[string]any, 0, 2)
 	if jobs, err := r.debridCloud.ListJobs(ctx, library.DebridCloudJobFilter{Limit: 50}); err == nil {
 		for _, j := range jobs {
@@ -259,6 +295,16 @@ func (r *Router) handleDebridCloudSettingsSet(reqJSON []byte) []byte {
 			return EncodeErrorCode("invalid_argument", errors.New("mode must be manual or auto."))
 		}
 	}
+	var warmIDs []string
+	if req.CacheProviderIDs != nil {
+		warmIDs = config.NormalizeCloudProviderIDs(*req.CacheProviderIDs)
+		capable := r.cloudCapableProviderIDs()
+		for _, id := range warmIDs {
+			if !containsProviderID(capable, id) {
+				return EncodeErrorCode("invalid_argument", errors.New("One of the selected providers cannot cache on Debrid."))
+			}
+		}
+	}
 	updated, err := r.settingsStore.Mutate(func(next *config.Settings) error {
 		cloud := next.Debrid.Cloud
 		if strings.TrimSpace(req.Mode) != "" {
@@ -272,6 +318,12 @@ func (r *Router) handleDebridCloudSettingsSet(reqJSON []byte) []byte {
 		}
 		if req.AutoDownloadAfterCache != nil {
 			cloud.AutoDownloadAfterCache = *req.AutoDownloadAfterCache
+		}
+		if req.CacheDownloadedTorrents != nil {
+			cloud.CacheDownloadedTorrents = *req.CacheDownloadedTorrents
+		}
+		if req.CacheProviderIDs != nil {
+			cloud.CacheProviderIDs = append([]string(nil), warmIDs...)
 		}
 		next.Debrid.Cloud = config.NormalizeCloud(cloud)
 		return nil
@@ -296,10 +348,27 @@ func (r *Router) cloudSettingsDTO(s config.Settings) map[string]any {
 			}
 		}
 	}
+	candidates := make([]map[string]any, 0, len(s.Debrid.Providers))
+	for _, p := range s.Debrid.Providers {
+		isCapable := containsProviderID(capable, p.ID)
+		reason := ""
+		if !p.Enabled {
+			reason = "This provider is disabled."
+		} else if !isCapable {
+			reason = "This provider does not support server-side caching."
+		}
+		candidates = append(candidates, map[string]any{
+			"provider_id": p.ID, "name": p.Name, "enabled": p.Enabled,
+			"capable": isCapable, "reason": reason,
+		})
+	}
 	return map[string]any{
 		"debrid_enabled": s.Debrid.Enabled, "mode": cloud.Mode,
 		"max_concurrent_jobs": cloud.MaxConcurrentJobs, "per_provider_cap": cloud.PerProviderCap,
 		"auto_download_after_cache": cloud.AutoDownloadAfterCache,
+		"cache_downloaded_torrents": cloud.CacheDownloadedTorrents,
+		"cache_provider_ids":        cloud.CacheProviderIDs,
+		"cache_candidates":          candidates,
 		"limits": map[string]any{
 			"max_concurrent_min": config.DebridCloudMaxConcurrentMin, "max_concurrent_max": config.DebridCloudMaxConcurrentMax,
 			"per_provider_cap_min": config.DebridCloudPerProviderMin, "per_provider_cap_max": config.DebridCloudPerProviderMax,
@@ -354,7 +423,8 @@ func (r *Router) cloudJobDTOWithQueue(job library.DebridCloudJob) DebridCloudJob
 
 func (r *Router) cloudJobDTO(job library.DebridCloudJob) DebridCloudJobDTO {
 	dto := DebridCloudJobDTO{
-		JobID: job.JobID, ProviderID: job.ProviderID, AlbumMBID: job.AlbumMBID,
+		JobID: job.JobID, ProviderID: job.ProviderID, Origin: job.Origin,
+		MappingID: job.MappingID, AlbumMBID: job.AlbumMBID,
 		AlbumTitle: job.AlbumTitle, ArtistName: job.ArtistName, InfoHash: job.InfoHash,
 		Status: job.Status, WaitReason: job.WaitReason, HandoffState: job.HandoffState,
 		ProgressPercent: job.ProgressPercent, Seeders: job.Seeders, SpeedBps: job.SpeedBps,
@@ -549,4 +619,26 @@ func (r *Router) noCacheOrPending(ctx context.Context, candidate resolvers.Strea
 		return EncodeErrorCode("debrid_not_cached", errors.New("This source is not cached on Debrid yet."))
 	}
 	return nil
+}
+
+// cloudCapableProviderIDs lists enabled providers that can cache server-side, in
+// registry priority order.
+func (r *Router) cloudCapableProviderIDs() []string {
+	providers := r.resolversProviders()
+	out := make([]string, 0, len(providers))
+	for _, p := range providers {
+		if _, ok := resolvers.DebridCloudProviderFor(p); ok {
+			out = append(out, p.ID())
+		}
+	}
+	return out
+}
+
+func containsProviderID(ids []string, want string) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
 }

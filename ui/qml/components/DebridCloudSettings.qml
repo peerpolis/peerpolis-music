@@ -11,6 +11,8 @@ Rectangle {
 
     property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     property var cloudSettings: ({})
+    property var cacheCandidates: []
+    property var warmSelection: []
     property string reqGetId: ""
     property string reqSetId: ""
     property string statusMessage: ""
@@ -34,8 +36,40 @@ Rectangle {
             mode: debridCloudMode.currentText === qsTr("Automatic") ? "auto" : "manual",
             max_concurrent_jobs: maxJobsSpin.value,
             per_provider_cap: perProviderSpin.value,
-            auto_download_after_cache: autoDownloadToggle.checked
+            auto_download_after_cache: autoDownloadToggle.checked,
+            cache_downloaded_torrents: warmToggle.checked,
+            cache_provider_ids: selectedWarmProviders()
         })
+    }
+
+    function selectedWarmProviders() {
+        var out = []
+        for (var i = 0; i < warmSelection.length; ++i) {
+            var id = String(warmSelection[i])
+            for (var j = 0; j < cacheCandidates.length; ++j) {
+                if (String(cacheCandidates[j].provider_id) === id && cacheCandidates[j].capable === true) {
+                    out.push(id)
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    function isWarmSelected(providerID) {
+        for (var i = 0; i < warmSelection.length; ++i) {
+            if (String(warmSelection[i]) === String(providerID)) return true
+        }
+        return false
+    }
+
+    function setWarmSelected(providerID, selected) {
+        var next = []
+        for (var i = 0; i < warmSelection.length; ++i) {
+            if (String(warmSelection[i]) !== String(providerID)) next.push(String(warmSelection[i]))
+        }
+        if (selected) next.push(String(providerID))
+        warmSelection = next
     }
 
     function applySettings(data) {
@@ -46,6 +80,11 @@ Rectangle {
         maxJobsSpin.value = Number(data.max_concurrent_jobs || 2)
         perProviderSpin.value = Number(data.per_provider_cap || 1)
         autoDownloadToggle.checked = !!data.auto_download_after_cache
+        warmToggle.checked = !!data.cache_downloaded_torrents
+        cacheCandidates = data.cache_candidates || []
+        warmSelection = []
+        var ids = data.cache_provider_ids || []
+        for (var i = 0; i < ids.length; ++i) warmSelection.push(String(ids[i]))
         suppressSave = false
     }
 
@@ -163,6 +202,90 @@ Rectangle {
             }
         }
         HelpText { Layout.fillWidth: true; helpKey: "debrid.auto_download_after_cache" }
+
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("This remote-first option downloads albums this device does not have. It is never used when caching content you already downloaded.")
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+        CheckBox {
+            id: warmToggle
+            objectName: "debridCloudWarmToggle"
+            property string helpKey: "debrid.cache_downloaded_torrents"
+            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+            Layout.fillWidth: true
+            text: qsTr("Cache downloaded torrents on Debrid for other listeners")
+            onToggled: debridCloudSettings.saveSettings()
+            contentItem: Label {
+                text: warmToggle.text
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                leftPadding: warmToggle.indicator.width + warmToggle.spacing
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.Wrap
+            }
+        }
+        HelpText { Layout.fillWidth: true; helpKey: "debrid.cache_downloaded_torrents" }
+
+        Label {
+            Layout.fillWidth: true
+            visible: warmToggle.checked
+            text: qsTr("Allow these providers:")
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: warmToggle.checked
+            spacing: 2
+            Repeater {
+                model: debridCloudSettings.cacheCandidates
+                delegate: CheckBox {
+                    id: warmProviderCheck
+                    objectName: "debridCloudWarmProvider_" + String(modelData.provider_id || "")
+                    Layout.fillWidth: true
+                    checked: debridCloudSettings.isWarmSelected(modelData.provider_id)
+                    enabled: modelData.capable === true && modelData.enabled === true
+                    text: String(modelData.name || modelData.provider_id || "")
+                    Accessible.name: text
+                    Accessible.description: modelData.reason ? String(modelData.reason) : qsTr("Uses this provider's quota")
+                    onToggled: {
+                        debridCloudSettings.setWarmSelected(modelData.provider_id, checked)
+                        debridCloudSettings.saveSettings()
+                    }
+                    contentItem: Label {
+                        text: warmProviderCheck.text
+                        color: warmProviderCheck.enabled ? Theme.textSecondary : Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        leftPadding: warmProviderCheck.indicator.width + warmProviderCheck.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: warmToggle.checked && debridCloudSettings.cacheCandidates.length === 0
+            text: qsTr("No Debrid provider is configured yet.")
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+        Label {
+            objectName: "debridCloudWarmCostNote"
+            Layout.fillWidth: true
+            visible: warmToggle.checked
+            text: qsTr("Automatic caching spends your Debrid account's traffic. At most one automatic job runs per provider at a time, and your own cloud jobs always go first.")
+            color: Theme.statusWarning
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
 
         Label {
             objectName: "debridCloudSettingsStatus"

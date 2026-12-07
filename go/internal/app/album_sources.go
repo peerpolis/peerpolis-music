@@ -79,6 +79,8 @@ type AlbumSourceDTO struct {
 	DebridProviderName   string                     `json:"debrid_provider_name,omitempty"`
 	DebridCloudStatus    string                     `json:"debrid_cloud_status,omitempty"`
 	DebridCloudJobID     string                     `json:"debrid_cloud_job_id,omitempty"`
+	DebridMappingID      string                     `json:"debrid_mapping_id,omitempty"`
+	DebridMappingState   string                     `json:"debrid_mapping_state,omitempty"`
 	Downloadable         bool                       `json:"downloadable"`
 	RequiresDebridCache  bool                       `json:"requires_debrid_cache"`
 	DownloadDisabledText string                     `json:"download_disabled_reason,omitempty"`
@@ -181,7 +183,7 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 	var progressEmitter *albumSourcesProgressEmitter
 	if strings.TrimSpace(req.ClientToken) != "" {
 		progressEmitter = newAlbumSourcesProgressEmitter(req.ClientToken, r.Emit, func(src resolvers.AlbumSource) AlbumSourceDTO {
-			dtos := mapAlbumSources(r, []resolvers.AlbumSource{src}, false)
+			dtos := mapAlbumSources(r, []resolvers.AlbumSource{src}, false, nil)
 			if len(dtos) > 0 {
 				return dtos[0]
 			}
@@ -201,6 +203,7 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		return EncodeErrorCode("album_sources_failed", errors.New("Could not resolve album sources."))
 	}
 
+	res, mappingRefs := r.injectCachedDebridSources(runCtx, albumKey, tracks, res)
 	sess, err := r.sourceSessions.Create(albumKey, req.AlbumMBID, req.ClientToken, tracks, res)
 	if err != nil {
 		return EncodeErrorCode("session_error", errors.New("Could not create a source session."))
@@ -216,7 +219,7 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 			InspectCallsUsed: res.InspectCalls, InspectCallsLimit: 8,
 		},
 		Warnings: res.Warnings, ProviderErrors: res.ProviderErrors,
-		Sources:                    mapAlbumSources(r, res.Sources, req.IncludeCandidateIDs),
+		Sources:                    mapAlbumSources(r, res.Sources, req.IncludeCandidateIDs, mappingRefs),
 		DaemonConnected:            r.isDaemonConnected(),
 		ExternalMode:               r.externalFallbackMode(),
 		ExternalRequested:          req.IncludeExternal != nil,
@@ -341,7 +344,7 @@ func albumSourcesState(sources []AlbumSourceDTO) string {
 	return "partial"
 }
 
-func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool) []AlbumSourceDTO {
+func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool, mappingRefs map[string]debridMappingRef) []AlbumSourceDTO {
 	out := make([]AlbumSourceDTO, 0, len(sources))
 	cloud := r.cloudJobsByHash()
 	for i, src := range sources {
@@ -362,6 +365,10 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
 			DebridProviderName: src.DebridProvider, Downloadable: src.Downloadable,
 			RequiresDebridCache: src.RequiresDebrid, DownloadDisabledText: src.DisabledReason,
+		}
+		if ref, ok := mappingRefs[strings.ToLower(strings.TrimSpace(src.InfoHash))]; ok {
+			dto.DebridMappingID = ref.MapID
+			dto.DebridMappingState = ref.State
 		}
 		if job, ok := cloud[strings.ToLower(src.InfoHash)]; ok {
 			dto.DebridCloudStatus = job.Status

@@ -22,6 +22,14 @@ const (
 	DebridCloudCanceled    = "canceled"
 )
 
+// Debrid cloud job origins. User-origin jobs always claim provider slots
+// before automatic ones.
+const (
+	DebridCloudOriginUser         = "user"
+	DebridCloudOriginPlaybackAuto = "playback_auto"
+	DebridCloudOriginLocalWarm    = "local_warm"
+)
+
 // Debrid cloud handoff states.
 const (
 	DebridCloudHandoffNone     = "none"
@@ -55,6 +63,9 @@ type DebridCloudTrack struct {
 type DebridCloudJob struct {
 	JobID                  string
 	ProviderID             string
+	Origin                 string
+	AlbumKey               string
+	MappingID              string
 	AlbumMBID              string
 	AlbumTitle             string
 	ArtistName             string
@@ -236,19 +247,24 @@ func (s *DebridCloudJobStore) Create(ctx context.Context, job DebridCloudJob) (D
 		job.CreatedAt = now
 	}
 	job.UpdatedAt = now
+	if job.Origin == "" {
+		job.Origin = DebridCloudOriginUser
+	}
 	if job.HandoffState == "" {
 		job.HandoffState = DebridCloudHandoffNone
 	}
 	res, err := s.db.sqlDB.ExecContext(ctx, `
 		INSERT INTO debrid_cloud_jobs
-			(job_id, provider_id, album_mbid, album_title, artist_name, info_hash, info_hash_v2,
+			(job_id, provider_id, origin, album_key, mapping_id,
+			 album_mbid, album_title, artist_name, info_hash, info_hash_v2,
 			 remote_torrent_id, status, wait_reason, handoff_state, handoff_error_code, handoff_scope_key,
 			 progress_percent, seeders, speed_bps, file_count, selected_files_json, tracklist_json,
 			 auto_download_after_cache, error_code, error_text, attempts, poll_failures, next_poll_at,
 			 last_polled_at, last_progress_at, open_transfer_ids_json, created_at, updated_at, ready_at, terminal_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, 0, 0, ?, ?, ?, ?, '', '', 0, 0, 0, 0, 0, '[]', ?, ?, 0, 0)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, 0, 0, ?, ?, ?, ?, '', '', 0, 0, 0, 0, 0, '[]', ?, ?, 0, 0)
 		ON CONFLICT(provider_id, info_hash) DO NOTHING`,
-		job.JobID, job.ProviderID, job.AlbumMBID, job.AlbumTitle, job.ArtistName,
+		job.JobID, job.ProviderID, job.Origin, job.AlbumKey, job.MappingID,
+		job.AlbumMBID, job.AlbumTitle, job.ArtistName,
 		job.InfoHash, job.InfoHashV2, job.RemoteTorrentID, job.Status, job.WaitReason,
 		job.HandoffState, job.FileCount, encodeCloudJSON(job.SelectedFiles), encodeCloudTracks(job.Tracklist),
 		boolToInt(job.AutoDownloadAfterCache), job.CreatedAt, job.UpdatedAt)
@@ -284,7 +300,8 @@ func (s *DebridCloudJobStore) Get(ctx context.Context, jobID string) (DebridClou
 	return job, nil
 }
 
-const cloudJobSelect = `SELECT job_id, provider_id, album_mbid, album_title, artist_name,
+const cloudJobSelect = `SELECT job_id, provider_id, origin, album_key, mapping_id,
+	album_mbid, album_title, artist_name,
 	info_hash, info_hash_v2, remote_torrent_id, status, wait_reason, handoff_state,
 	handoff_error_code, handoff_scope_key, progress_percent, seeders, speed_bps, file_count,
 	selected_files_json, tracklist_json, auto_download_after_cache, error_code, error_text,
@@ -301,7 +318,8 @@ func scanCloudJob(row cloudRowScanner) (DebridCloudJob, error) {
 	var selected, tracklist, transfers string
 	var autoDownload int
 	if err := row.Scan(
-		&job.JobID, &job.ProviderID, &job.AlbumMBID, &job.AlbumTitle, &job.ArtistName,
+		&job.JobID, &job.ProviderID, &job.Origin, &job.AlbumKey, &job.MappingID,
+		&job.AlbumMBID, &job.AlbumTitle, &job.ArtistName,
 		&job.InfoHash, &job.InfoHashV2, &job.RemoteTorrentID, &job.Status, &job.WaitReason,
 		&job.HandoffState, &job.HandoffErrorCode, &job.HandoffScopeKey, &job.ProgressPercent,
 		&job.Seeders, &job.SpeedBps, &job.FileCount, &selected, &tracklist, &autoDownload,
@@ -568,7 +586,8 @@ func (s *DebridCloudJobStore) ClaimQueued(ctx context.Context, providerID string
 		SELECT job_id FROM debrid_cloud_jobs
 		WHERE provider_id = ? AND status = 'queued' AND next_poll_at <= ?
 		  AND wait_reason NOT IN ('provider_auth','account_expired','daemon_unsupported')
-		ORDER BY created_at ASC, job_id ASC LIMIT 1`, strings.TrimSpace(providerID), now).Scan(&jobID)
+		ORDER BY CASE origin WHEN ? THEN 0 ELSE 1 END, created_at ASC, job_id ASC LIMIT 1`,
+		strings.TrimSpace(providerID), now, DebridCloudOriginUser).Scan(&jobID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return DebridCloudJob{}, false, nil

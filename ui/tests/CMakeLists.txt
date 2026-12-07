@@ -869,3 +869,28 @@ set_target_properties(test_m30_ui PROPERTIES
 )
 
 add_test(NAME m30_ui COMMAND test_m30_ui)
+
+# UI Milestone 32: Debrid warm consent (default off, per-provider allow-list) and
+# the per-download "Cache on Debrid" action (mapping-id-only payload).
+qt_add_executable(test_m32_ui
+    test_m32_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m32_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m32_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m32_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m32_ui COMMAND test_m32_ui)

@@ -74,6 +74,7 @@ type DebridService struct {
 	links        map[string]debridLinkEntry
 	cloudJobs    DebridCloudJobs
 	metrics      *DebridMetrics
+	recorder     DebridContentRecorder
 	cacheGen     uint64
 }
 
@@ -425,6 +426,46 @@ func (d *DebridService) availability(ctx context.Context, p DebridProvider, hash
 	return out, nil
 }
 
+// CheckProviderAvailability asks exactly one configured provider for instant-cache
+// answers, reusing the in-memory and SQLite availability caches. It never contacts a
+// provider other than the one named; UI M32 uses it as the pre-flight probe.
+func (d *DebridService) CheckProviderAvailability(ctx context.Context, providerID string, hashes []string) (map[string]DebridAvailability, error) {
+	if d == nil {
+		return nil, ErrDebridUnavailable
+	}
+	d.mu.RLock()
+	reg := d.registry
+	d.mu.RUnlock()
+	if reg == nil || reg.Empty() {
+		return nil, ErrDebridUnavailable
+	}
+	providerID = strings.TrimSpace(providerID)
+	var provider DebridProvider
+	for _, p := range reg.Providers() {
+		if p.ID() == providerID {
+			provider = p
+			break
+		}
+	}
+	if provider == nil {
+		return nil, fmt.Errorf("debrid provider %q is not configured", providerID)
+	}
+	if !provider.SupportsInstantCheck() {
+		return nil, errors.New("this Debrid provider does not support instant availability checks")
+	}
+	cleaned := make([]string, 0, len(hashes))
+	for _, h := range hashes {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if len(h) == 40 {
+			cleaned = append(cleaned, h)
+		}
+	}
+	if len(cleaned) == 0 {
+		return map[string]DebridAvailability{}, nil
+	}
+	return d.availability(ctx, provider, cleaned)
+}
+
 // OpenCandidate executes the Debrid handoff for a candidate: inspect, exact-file match,
 // provider link mint, and OpenDebridPublicStream.
 func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandidate, track metadata.TrackMeta, quality string) (OpenCandidateResult, error) {
@@ -463,27 +504,9 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 		magnet = buildHybridMagnetURI(infoHash, candidate.InfoHashV2Hex, candidate.ReleaseTitle, candidate.Trackers)
 	}
 
-	inspectCtx, inspectCancel := context.WithTimeout(ctx, 25*time.Second)
-	inspect, err := bridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
-		MagnetUri: magnet, InfoHash: infoHash, Trackers: candidate.Trackers, TimeoutMs: 20000,
-	})
-	inspectCancel()
-	if err != nil {
-		return OpenCandidateResult{}, fmt.Errorf("inspect debrid source: %w", err)
-	}
-	// M14: record the inspect echo with its origin before any matching failure can
-	// return. The observation batch is deduplicated per flow by the recorder.
-	observedHash := infoHash
-	if h := normalizeInfoHash(inspect.GetInfoHash()); h != "" {
-		observedHash = h
-	}
-	recordInspectTrackers(ctx, observedHash, inspect.GetTrackers())
-	match, _, err := d.matcher.MatchDetailed(inspect.GetFiles(), track, normalizeQuality(quality), 3)
-	if err != nil {
-		return OpenCandidateResult{}, fmt.Errorf("match debrid file: %w", err)
-	}
-
-	var link DebridLink
+	// A ready cloud job exists for this content: it owns the provider-side
+	// torrent and its file selection. A queued/downloading job fails closed
+	// before any inspect, so a mapped source never blocks for 20 seconds.
 	var cloudJob library.DebridCloudJob
 	var hasCloudJob bool
 	d.mu.RLock()
@@ -499,11 +522,6 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 				}
 			}
 			switch job.Status {
-			case library.DebridCloudReady:
-				link, err = d.resolveCloudLink(ctx, provider, job, match)
-				if err != nil {
-					return OpenCandidateResult{}, err
-				}
 			case library.DebridCloudQueued, library.DebridCloudDownloading:
 				return OpenCandidateResult{}, &DebridCloudPendingError{
 					JobID: job.JobID, Status: job.Status, ProgressPercent: job.ProgressPercent,
@@ -511,25 +529,86 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 			}
 		}
 	}
-	if strings.TrimSpace(link.URL) == "" {
-		if cache.link.URL != "" && cache.expiresAt.After(time.Now()) && strings.EqualFold(cache.providerID, provider.ID()) {
-			link = cache.link
-		} else {
-			link, err = provider.ResolveLink(ctx, DebridLinkRequest{
-				InfoHashV1: infoHash,
-				InfoHashV2: candidate.InfoHashV2Hex,
-				MagnetURI:  magnet,
-				FilePath:   match.Path,
-				SizeBytes:  match.SizeBytes,
-				FileIndex:  match.FileIndex,
-			})
-			if err != nil {
-				return OpenCandidateResult{}, err
-			}
-			d.mu.Lock()
-			d.links[candidate.CandidateID] = debridLinkEntry{link: link, providerID: provider.ID(), expiresAt: time.Now().Add(5 * time.Minute)}
-			d.mu.Unlock()
+
+	inspectAndMatch := func() (TrackMatchResult, string, error) {
+		inspectCtx, inspectCancel := context.WithTimeout(ctx, 25*time.Second)
+		inspect, err := bridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
+			MagnetUri: magnet, InfoHash: infoHash, Trackers: candidate.Trackers, TimeoutMs: 20000,
+		})
+		inspectCancel()
+		if err != nil {
+			return TrackMatchResult{}, "", fmt.Errorf("inspect debrid source: %w", err)
 		}
+		// M14: record the inspect echo with its origin before any matching failure
+		// can return. The observation batch is deduplicated per flow by the recorder.
+		observedHash := infoHash
+		if h := normalizeInfoHash(inspect.GetInfoHash()); h != "" {
+			observedHash = h
+		}
+		recordInspectTrackers(ctx, observedHash, inspect.GetTrackers())
+		match, _, err := d.matcher.MatchDetailed(inspect.GetFiles(), track, normalizeQuality(quality), 3)
+		if err != nil {
+			return TrackMatchResult{}, inspect.GetTorrentName(), fmt.Errorf("match debrid file: %w", err)
+		}
+		return match, inspect.GetTorrentName(), nil
+	}
+
+	// UI M32 fast path: a candidate that carries a complete file hint (the
+	// synthetic mapping source, or an album-source candidate inspected during
+	// resolution) skips the inspect. The size check below falls back once when
+	// the hint is stale or wrong.
+	var match TrackMatchResult
+	var torrentName string
+	usedHint := false
+	if candidate.FileIndex != nil && *candidate.FileIndex >= 0 &&
+		strings.TrimSpace(candidate.FileName) != "" && candidate.SizeBytes > 0 {
+		match = TrackMatchResult{FileIndex: *candidate.FileIndex, Path: candidate.FileName, SizeBytes: candidate.SizeBytes}
+		usedHint = true
+	} else {
+		m, name, err := inspectAndMatch()
+		if err != nil {
+			d.markContentUnavailable(ctx, provider.ID(), infoHash, "inspect_failed")
+			return OpenCandidateResult{}, err
+		}
+		match, torrentName = m, name
+	}
+
+	mintLink := func(m TrackMatchResult) (DebridLink, error) {
+		if hasCloudJob && cloudJob.Status == library.DebridCloudReady {
+			return d.resolveCloudLink(ctx, provider, cloudJob, m)
+		}
+		if cache.link.URL != "" && cache.expiresAt.After(time.Now()) && strings.EqualFold(cache.providerID, provider.ID()) {
+			return cache.link, nil
+		}
+		link, err := provider.ResolveLink(ctx, DebridLinkRequest{
+			InfoHashV1: infoHash,
+			InfoHashV2: candidate.InfoHashV2Hex,
+			MagnetURI:  magnet,
+			FilePath:   m.Path,
+			SizeBytes:  m.SizeBytes,
+			FileIndex:  m.FileIndex,
+		})
+		if err != nil {
+			return DebridLink{}, err
+		}
+		d.mu.Lock()
+		d.links[candidate.CandidateID] = debridLinkEntry{link: link, providerID: provider.ID(), expiresAt: time.Now().Add(5 * time.Minute)}
+		d.mu.Unlock()
+		return link, nil
+	}
+
+	link, err := mintLink(match)
+	if err != nil && usedHint {
+		if m, name, ierr := inspectAndMatch(); ierr == nil {
+			match, torrentName, usedHint = m, name, false
+			link, err = mintLink(match)
+		}
+	}
+	if err != nil {
+		if errors.Is(err, ErrDebridNoCache) || errors.Is(err, ErrDebridCloudNotFound) {
+			d.markContentUnavailable(ctx, provider.ID(), infoHash, "provider_no_cache")
+		}
+		return OpenCandidateResult{}, err
 	}
 	if link.SizeBytes == 0 {
 		link.SizeBytes = match.SizeBytes
@@ -538,7 +617,26 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 		return OpenCandidateResult{}, ErrDebridCloudSizeUnknown
 	}
 	if match.SizeBytes > 0 && link.SizeBytes != match.SizeBytes {
-		return OpenCandidateResult{}, errors.New("provider link size does not match the torrent file")
+		if usedHint {
+			// The cached link was minted from the stale hint; drop it before the
+			// fallback re-mints from the inspected match.
+			d.mu.Lock()
+			delete(d.links, candidate.CandidateID)
+			d.mu.Unlock()
+			if m, name, ierr := inspectAndMatch(); ierr == nil {
+				match, torrentName, usedHint = m, name, false
+				link, err = mintLink(match)
+			}
+		}
+		if err != nil {
+			return OpenCandidateResult{}, err
+		}
+		if link.SizeBytes == 0 {
+			link.SizeBytes = match.SizeBytes
+		}
+		if match.SizeBytes > 0 && link.SizeBytes != match.SizeBytes {
+			return OpenCandidateResult{}, errors.New("provider link size does not match the torrent file")
+		}
 	}
 	if strings.TrimSpace(link.URL) == "" {
 		return OpenCandidateResult{}, ErrDebridUnavailable
@@ -563,6 +661,9 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 		HttpHeaders: link.Headers,
 	})
 	if err != nil {
+		if errors.Is(err, ErrDebridNoCache) {
+			d.markContentUnavailable(ctx, provider.ID(), infoHash, "provider_no_cache")
+		}
 		return OpenCandidateResult{}, err
 	}
 	if d.metrics != nil {
@@ -611,7 +712,51 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 		out.Leechers = int(stats.GetLeechers())
 		out.ActivePeers = int(stats.GetPeers())
 	}
-	return OpenCandidateResult{Candidate: out, TorrentName: inspect.GetTorrentName(), MatchedFilePath: match.Path, MatchedScore: match.Score}, nil
+	d.recordFileHint(ctx, provider.ID(), infoHash, candidate.InfoHashV2Hex, track, match)
+	return OpenCandidateResult{Candidate: out, TorrentName: torrentName, MatchedFilePath: match.Path, MatchedScore: match.Score}, nil
+}
+
+// DebridContentRecorder receives non-secret mapping hints learned during playback.
+// The app implementation persists them in the UI M32 content mapping; resolver-only
+// tests leave it nil.
+type DebridContentRecorder interface {
+	RecordDebridFileHint(ctx context.Context, hint library.DebridFileHint) error
+	MarkDebridContentUnavailable(ctx context.Context, providerID, infoHash, reason string) error
+}
+
+// SetContentRecorder attaches the optional mapping recorder.
+func (d *DebridService) SetContentRecorder(rec DebridContentRecorder) {
+	d.mu.Lock()
+	d.recorder = rec
+	d.mu.Unlock()
+}
+
+func (d *DebridService) contentRecorder() DebridContentRecorder {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.recorder
+}
+
+func (d *DebridService) recordFileHint(ctx context.Context, providerID, infoHash, infoHashV2 string, track metadata.TrackMeta, match TrackMatchResult) {
+	rec := d.contentRecorder()
+	if rec == nil {
+		return
+	}
+	_ = rec.RecordDebridFileHint(ctx, library.DebridFileHint{
+		ProviderID: providerID, InfoHash: infoHash, InfoHashV2: infoHashV2,
+		TrackKey:      library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title),
+		RecordingMBID: track.RecordingMBID, Title: track.Title, ArtistName: track.ArtistName,
+		AlbumTitle: track.AlbumTitle, FileIndex: match.FileIndex, FilePath: match.Path,
+		SizeBytes: match.SizeBytes,
+	})
+}
+
+func (d *DebridService) markContentUnavailable(ctx context.Context, providerID, infoHash, reason string) {
+	rec := d.contentRecorder()
+	if rec == nil {
+		return
+	}
+	_ = rec.MarkDebridContentUnavailable(ctx, providerID, infoHash, reason)
 }
 
 // registryProviderByID finds a provider in the registry by id.

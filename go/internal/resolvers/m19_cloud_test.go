@@ -23,6 +23,7 @@ type m19FakeCloudProvider struct {
 	files         []DebridFileEntry
 	linkURL       string
 	submitErr     error
+	lastSubmitted []DebridFileEntry
 }
 
 func (p *m19FakeCloudProvider) ID() string                 { return p.id }
@@ -52,6 +53,7 @@ func (p *m19FakeCloudProvider) TestAccount(ctx context.Context) (DebridAccount, 
 
 func (p *m19FakeCloudProvider) SubmitCloudTorrent(ctx context.Context, req CloudSubmitRequest) (CloudTorrentStatus, error) {
 	p.submitCalls++
+	p.lastSubmitted = append([]DebridFileEntry(nil), req.AudioFiles...)
 	if p.submitErr != nil {
 		return CloudTorrentStatus{}, p.submitErr
 	}

@@ -423,9 +423,11 @@ type Router struct {
 	offlineMgr         *library.OfflinePinManager
 	debridAvailability *library.DebridAvailabilityStore
 	debridCloudStore   *library.DebridCloudJobStore
+	debridContentStore *library.DebridContentStore
 	debridStatsStore   *library.DebridStatsStore
 	debridMetrics      *resolvers.DebridMetrics
 	debridCloud        *resolvers.DebridCloudManager
+	debridWarm         *debridWarmManager
 	albumCache         *library.AlbumCacheManager
 	prefetchMgr        *resolvers.PrefetchManager
 	transferWatcher    *daemon.TransferWatcher
@@ -840,6 +842,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	})
 	// UI M19: Debrid cloud-cache jobs, telemetry and handoff.
 	debridCloudStore := library.NewDebridCloudJobStore(db)
+	debridContentStore := library.NewDebridContentStore(db)
+	contentSink := newDebridContentSink(debridContentStore)
 	debridStatsStore := library.NewDebridStatsStore(db)
 	debridMetrics := resolvers.NewDebridMetrics()
 	_ = debridMetrics.Load(rootCtx, debridStatsStore)
@@ -885,6 +889,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		CancelHandoffScope: func(jobID, scopeKey string) {
 			cancelCloudHandoffScope(offlineMgr, jobID, scopeKey)
 		},
+		Mapping:   contentSink,
 		Persister: debridStatsStore,
 		Handoff:   newCloudHandoffSink(streamResolver, offlineMgr, daemonClient),
 	})
@@ -896,6 +901,13 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	cloudMgr.SetRegistry(reg)
 	debridSvc.SetCloudJobs(debridCloudStore)
 	debridSvc.SetMetrics(debridMetrics)
+	debridSvc.SetContentRecorder(&debridPlaybackRecorder{content: debridContentStore})
+	warmMgr := newDebridWarmManager(debridWarmDeps{
+		content: debridContentStore, jobs: debridCloudStore, cloud: cloudMgr,
+		debrid: debridSvc, settings: settingsStore, logger: r.logger,
+		emit: func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
+	})
+	warmMgr.Start(rootCtx)
 	albumWarmupMgr := newAlbumWarmupManager(albumWarmupDeps{
 		prefetch:        prefetchMgr,
 		store:           library.NewAlbumWarmupStore(db),
@@ -968,6 +980,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.offlineMgr = offlineMgr
 	r.debridAvailability = debridAvailability
 	r.debridCloudStore = debridCloudStore
+	r.debridContentStore = debridContentStore
+	r.debridWarm = warmMgr
 	r.debridStatsStore = debridStatsStore
 	r.debridMetrics = debridMetrics
 	r.debridCloud = cloudMgr
@@ -1041,6 +1055,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 func (r *Router) Stop() {
 	if r.debridSource != nil {
 		r.debridSource.Close()
+	}
+	if r.debridWarm != nil {
+		r.debridWarm.Stop()
 	}
 	if r.debridCloud != nil {
 		r.debridCloud.Stop()

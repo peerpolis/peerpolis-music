@@ -75,7 +75,12 @@ func TestM19CloudSubmitIsDBOnlyAndDedupes(t *testing.T) {
 	defer h.clean()
 	var requests int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&requests, 1)
+		// Count only provider submissions. The cloud manager's reconcile pass
+		// legitimately lists remote torrents on its first tick; that is not a
+		// submit and must not make this dedupe assertion timing-dependent.
+		if r.Method == http.MethodPost && r.URL.Path == "/cloud/torrents" {
+			atomic.AddInt32(&requests, 1)
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -240,7 +245,12 @@ func TestM19MaybeAutoCacheRespectsMode(t *testing.T) {
 	defer h.clean()
 	var requests int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&requests, 1)
+		// Count only provider submissions. The cloud manager's reconcile pass
+		// legitimately lists remote torrents on its first tick; that is not a
+		// submit and must not make this dedupe assertion timing-dependent.
+		if r.Method == http.MethodPost && r.URL.Path == "/cloud/torrents" {
+			atomic.AddInt32(&requests, 1)
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()

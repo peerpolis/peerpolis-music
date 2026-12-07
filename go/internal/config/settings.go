@@ -129,6 +129,12 @@ type DebridCloudSettings struct {
 	// AutoDownloadAfterCache opts into pulling a fully cached album into the local
 	// offline directory once the provider reports ready.
 	AutoDownloadAfterCache bool `json:"auto_download_after_cache"`
+	// CacheDownloadedTorrents opts into warming the provider's server-side cache
+	// for content this peer downloaded locally from a public torrent. Default off.
+	CacheDownloadedTorrents bool `json:"cache_downloaded_torrents"`
+	// CacheProviderIDs is the explicit per-provider consent list for warming.
+	// An empty list means no provider may be warmed automatically.
+	CacheProviderIDs []string `json:"cache_provider_ids,omitempty"`
 }
 
 // DebridSettings configures the Debrid provider registry.
@@ -225,7 +231,46 @@ func NormalizeCloud(in DebridCloudSettings) DebridCloudSettings {
 	out.Mode = NormalizedCloudMode(in.Mode)
 	out.MaxConcurrentJobs = ClampCloudInt(in.MaxConcurrentJobs, DebridCloudMaxConcurrentMin, DebridCloudMaxConcurrentMax, 2)
 	out.PerProviderCap = ClampCloudInt(in.PerProviderCap, DebridCloudPerProviderMin, DebridCloudPerProviderMax, 1)
+	out.CacheProviderIDs = NormalizeCloudProviderIDs(in.CacheProviderIDs)
 	return out
+}
+
+// DebridCloudMaxWarmProviders bounds the per-provider consent list.
+const DebridCloudMaxWarmProviders = 16
+
+// NormalizeCloudProviderIDs trims, drops empty/duplicate ids and caps the list.
+func NormalizeCloudProviderIDs(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, id := range in {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		if len(out) >= DebridCloudMaxWarmProviders {
+			break
+		}
+	}
+	return out
+}
+
+// CloudWarmAllowed reports whether providerID may be warmed automatically.
+func CloudWarmAllowed(cloud DebridCloudSettings, providerID string) bool {
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" {
+		return false
+	}
+	for _, id := range cloud.CacheProviderIDs {
+		if id == providerID {
+			return true
+		}
+	}
+	return false
 }
 
 // AcoustIDSettings configures optional Chromaprint/AcoustID audio fingerprinting.

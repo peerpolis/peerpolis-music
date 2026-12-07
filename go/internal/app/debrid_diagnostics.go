@@ -15,28 +15,42 @@ import (
 // DebridDiagnosticsDTO is the token-free Debrid telemetry section. No field can hold
 // a token, signed URL, header, magnet, tracker, or provider response body.
 type DebridDiagnosticsDTO struct {
-	Configured         bool                       `json:"configured"`
-	Enabled            bool                       `json:"enabled"`
-	DaemonConnected    bool                       `json:"daemon_connected"`
-	TransfersSupported bool                       `json:"transfers_supported"`
-	Cloud              DebridCloudSummaryDTO      `json:"cloud"`
-	Cache              DebridCacheStatsDTO        `json:"cache"`
-	Availability       DebridAvailabilityStatsDTO `json:"availability"`
-	Providers          []DebridProviderHealthDTO  `json:"providers"`
-	Reciprocity        DebridReciprocityDTO       `json:"reciprocity"`
-	Degraded           bool                       `json:"degraded"`
-	Messages           []string                   `json:"messages"`
-	UpdatedAtUnix      int64                      `json:"updated_at_unix"`
+	Configured         bool                         `json:"configured"`
+	Enabled            bool                         `json:"enabled"`
+	DaemonConnected    bool                         `json:"daemon_connected"`
+	TransfersSupported bool                         `json:"transfers_supported"`
+	Cloud              DebridCloudSummaryDTO        `json:"cloud"`
+	Cache              DebridCacheStatsDTO          `json:"cache"`
+	Availability       DebridAvailabilityStatsDTO   `json:"availability"`
+	Mapping            DebridContentMappingStatsDTO `json:"mapping"`
+	Providers          []DebridProviderHealthDTO    `json:"providers"`
+	Reciprocity        DebridReciprocityDTO         `json:"reciprocity"`
+	Degraded           bool                         `json:"degraded"`
+	Messages           []string                     `json:"messages"`
+	UpdatedAtUnix      int64                        `json:"updated_at_unix"`
 }
 
 type DebridCloudSummaryDTO struct {
-	Mode                   string                  `json:"mode"`
-	MaxConcurrentJobs      int                     `json:"max_concurrent_jobs"`
-	PerProviderCap         int                     `json:"per_provider_cap"`
-	AutoDownloadAfterCache bool                    `json:"auto_download_after_cache"`
-	Jobs                   DebridCloudJobCountsDTO `json:"jobs"`
-	Slots                  DebridCloudSlotsDTO     `json:"slots"`
-	ActiveJobs             []DebridCloudJobDTO     `json:"active_jobs"`
+	Mode                    string                  `json:"mode"`
+	MaxConcurrentJobs       int                     `json:"max_concurrent_jobs"`
+	PerProviderCap          int                     `json:"per_provider_cap"`
+	AutoDownloadAfterCache  bool                    `json:"auto_download_after_cache"`
+	CacheDownloadedTorrents bool                    `json:"cache_downloaded_torrents"`
+	CacheProviderIDs        []string                `json:"cache_provider_ids,omitempty"`
+	Jobs                    DebridCloudJobCountsDTO `json:"jobs"`
+	Slots                   DebridCloudSlotsDTO     `json:"slots"`
+	ActiveJobs              []DebridCloudJobDTO     `json:"active_jobs"`
+}
+
+// DebridContentMappingStatsDTO is aggregate-only: it never exposes album
+// identity, hashes, paths or provider details.
+type DebridContentMappingStatsDTO struct {
+	Rows    int `json:"rows"`
+	Cached  int `json:"cached"`
+	Pending int `json:"pending"`
+	Failed  int `json:"failed"`
+	Stale   int `json:"stale"`
+	Files   int `json:"files"`
 }
 
 type DebridCloudJobCountsDTO struct {
@@ -63,6 +77,8 @@ type DebridCloudProviderSlot struct {
 type DebridCloudJobDTO struct {
 	JobID                  string   `json:"job_id"`
 	ProviderID             string   `json:"provider_id"`
+	Origin                 string   `json:"origin,omitempty"`
+	MappingID              string   `json:"mapping_id,omitempty"`
 	ProviderName           string   `json:"provider_name"`
 	AlbumMBID              string   `json:"album_mbid,omitempty"`
 	AlbumTitle             string   `json:"album_title"`
@@ -182,6 +198,16 @@ func (r *Router) collectDebridDiagnostics(ctx context.Context) DebridDiagnostics
 	dto.Cloud.MaxConcurrentJobs = cloud.MaxConcurrentJobs
 	dto.Cloud.PerProviderCap = cloud.PerProviderCap
 	dto.Cloud.AutoDownloadAfterCache = cloud.AutoDownloadAfterCache
+	dto.Cloud.CacheDownloadedTorrents = cloud.CacheDownloadedTorrents
+	dto.Cloud.CacheProviderIDs = append([]string(nil), cloud.CacheProviderIDs...)
+	if r.debridContentStore != nil {
+		if counts, err := r.debridContentStore.Counts(ctx); err == nil {
+			dto.Mapping = DebridContentMappingStatsDTO{
+				Rows: counts.Rows, Cached: counts.Cached, Pending: counts.Pending,
+				Failed: counts.Failed, Stale: counts.Stale, Files: counts.Files,
+			}
+		}
+	}
 
 	if r.daemonClient != nil {
 		dto.DaemonConnected = r.daemonClient.IsConnected()

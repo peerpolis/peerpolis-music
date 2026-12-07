@@ -100,6 +100,11 @@ QtObject {
             note: qsTr("This uses your bandwidth and disk; it keeps seeding through peerpolisd."),
             noteLevel: "warning"
         },
+        "debrid.cache_downloaded_torrents": {
+            text: qsTr("Ask your Debrid provider to keep a server-side copy of public torrents this device finished downloading."),
+            note: qsTr("This uses your provider quota and shares the torrent's info hash with that provider. It never re-downloads the album to this device and never runs while this switch is off."),
+            noteLevel: "warning"
+        },
         "playback.prefer_debrid_over_swarm": {
             text: qsTr("Use a Debrid link when the provider already has the release cached.")
         },

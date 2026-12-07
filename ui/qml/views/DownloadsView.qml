@@ -26,6 +26,8 @@ Item {
     property string reqItemsId: ""
     property string reqPlayId: ""
     property string reqScanId: ""
+    property string reqCacheId: ""
+    property bool cacheBusy: false
     property bool dirty: false
     property int refreshGeneration: 0
 
@@ -147,6 +149,27 @@ Item {
     function verifyRow(row) {
         if (!row) return
         coreBridge.callAsyncParams("downloads.verify", { download_id: row.download_id })
+    }
+
+    function cacheOnDebrid(row) {
+        if (!row || cacheBusy) return
+        var mappingID = String(row.debrid_map_id || "")
+        if (mappingID.length === 0) return
+        cacheBusy = true
+        reqCacheId = coreBridge.callAsyncParams("debrid.cloud.submit", { mapping_id: mappingID })
+    }
+
+    function debridMapStatus(row) {
+        if (!row) return ""
+        switch (String(row.debrid_map_state || "")) {
+        case "pending": return qsTr("Waiting to cache on Debrid…")
+        case "submitted": return qsTr("Caching on Debrid…")
+        case "cached": return qsTr("Cached on Debrid")
+        case "failed": return qsTr("Could not cache on Debrid")
+        case "stale": return qsTr("No longer cached on Debrid")
+        case "canceled": return qsTr("Caching on Debrid was canceled")
+        default: return ""
+        }
     }
 
     function armRemove(row) {
@@ -316,6 +339,17 @@ Item {
                         : qsTr("Library scan finished; %1 item(s) still missing.").arg(stillMissing), "info")
                 } else if (!ok) {
                     ToastService.show(error || qsTr("Library scan failed."), "error")
+                }
+                downloadsView.refresh()
+                return
+            }
+            if (method === "debrid.cloud.submit" && requestId === downloadsView.reqCacheId) {
+                downloadsView.reqCacheId = ""
+                downloadsView.cacheBusy = false
+                if (ok) {
+                    ToastService.show(qsTr("Caching on Debrid…"), "info")
+                } else {
+                    ToastService.show(error || qsTr("Could not cache on Debrid."), "error")
                 }
                 downloadsView.refresh()
                 return
@@ -681,6 +715,16 @@ Item {
                                 elide: Text.ElideMiddle
                             }
 
+                            Label {
+                                objectName: "downloadDebridMap_" + String(modelData.download_id || "")
+                                visible: downloadsView.debridMapStatus(modelData).length > 0
+                                text: downloadsView.debridMapStatus(modelData)
+                                color: String(modelData.debrid_map_state || "") === "failed"
+                                    ? Theme.statusError : Theme.accent
+                                font.pixelSize: 10
+                                wrapMode: Text.Wrap
+                            }
+
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 6
@@ -737,6 +781,17 @@ Item {
                                     Accessible.description: qsTr("Checks that the downloaded files still exist on disk")
                                     HoverToolTip { text: qsTr("Check that this download's files still exist on disk") }
                                     onClicked: downloadsView.verifyRow(modelData)
+                                }
+                                Button {
+                                    objectName: "downloadCacheDebrid_" + String(modelData.download_id || "")
+                                    visible: modelData.actions && modelData.actions.cache_on_debrid === true
+                                    enabled: !downloadsView.cacheBusy
+                                    text: qsTr("Cache on Debrid")
+                                    implicitHeight: 24
+                                    Accessible.name: qsTr("Cache this download on Debrid")
+                                    Accessible.description: qsTr("Ask your Debrid provider to keep a server-side copy of this album. Uses your provider quota.")
+                                    HoverToolTip { text: qsTr("Keep a server-side copy so other listeners can stream this album") }
+                                    onClicked: downloadsView.cacheOnDebrid(modelData)
                                 }
                                 Button {
                                     objectName: "downloadPlay_" + String(modelData.download_id || "")

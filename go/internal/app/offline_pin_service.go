@@ -12,12 +12,37 @@ import (
 )
 
 type offlinePinSourceInfo struct {
-	SourceID     string
-	ReleaseTitle string
-	Visibility   string
-	Tier         int
-	Provider     string
-	Mixed        bool
+	SourceID         string
+	AlbumKey         string
+	ReleaseTitle     string
+	Visibility       string
+	Tier             int
+	Provider         string
+	Mixed            bool
+	InfoHash         string
+	InfoHashV2       string
+	DebridStatus     string
+	DebridProviderID string
+	Delivery         string
+}
+
+// offlinePinContent is the non-secret content identity captured while the source
+// candidate is still in memory. UI M32 persists it after a completed download.
+type offlinePinContent struct {
+	TrackKey      string
+	RecordingMBID string
+	Title         string
+	ArtistName    string
+	AlbumTitle    string
+	InfoHash      string
+	InfoHashV2    string
+	FileIndex     int32
+	FileName      string
+	SizeBytes     uint64
+	Tier          int
+	Visibility    string
+	Delivery      string
+	ReleaseTitle  string
 }
 
 type offlinePinPlan struct {
@@ -29,10 +54,11 @@ type offlinePinPlan struct {
 	Baseline     int
 	Mixed        bool
 	Source       offlinePinSourceInfo
+	Content      map[string]offlinePinContent
 }
 
 func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest, specs []library.OfflineTrackSpec, resolver *resolvers.StreamResolver, mgr *library.OfflinePinManager, candidateIDs map[string]string) (*offlinePinPlan, string, error) {
-	plan := &offlinePinPlan{Total: len(specs)}
+	plan := &offlinePinPlan{Total: len(specs), Content: map[string]offlinePinContent{}}
 	fill := req.FillUnmatched
 	scopeType := strings.ToLower(strings.TrimSpace(req.ScopeType))
 	scopeID := strings.TrimSpace(req.ScopeID)
@@ -58,8 +84,11 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 		}
 		source = src
 		plan.Source = offlinePinSourceInfo{
-			SourceID: src.SourceID, ReleaseTitle: src.ReleaseTitle, Visibility: src.Visibility,
-			Tier: src.Tier, Provider: src.ProviderName,
+			SourceID: src.SourceID, AlbumKey: got.AlbumKey, ReleaseTitle: src.ReleaseTitle,
+			Visibility: src.Visibility, Tier: src.Tier, Provider: src.ProviderName,
+			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2,
+			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
+			Delivery: src.Delivery,
 		}
 	}
 
@@ -87,6 +116,7 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 					return nil, code, err
 				}
 				plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, cand, spec)})
+				recordPlanContent(plan, spec, cand)
 			} else {
 				plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec})
 			}
@@ -98,6 +128,7 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 				if _, fb, found := sess.FallbackForTrack(source.SourceID, key); found {
 					plan.Mixed = true
 					plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, fb, spec)})
+					recordPlanContent(plan, spec, fb)
 					continue
 				}
 			}
@@ -105,6 +136,7 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			continue
 		}
 		plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, cand, spec)})
+		recordPlanContent(plan, spec, cand)
 	}
 	plan.Specs = specs
 	plan.MatchedCount = len(plan.Items)
@@ -331,6 +363,9 @@ func (r *Router) finalizeDownloadSession(ctx context.Context, sess *library.Down
 		finished = nowUnix()
 	}
 	_ = r.downloadsStore.SetState(ctx, sess.SessionID, state, "", res.Message, finished)
+	// UI M32: record the album/content mapping for completed downloads before
+	// the event is emitted, so downloads/album-source consumers see it.
+	r.recordCompletedDownloadMapping(ctx, sess, plan, tracks, state, completed)
 	_ = r.Emit("downloads.updated", map[string]any{
 		"download_id": sess.SessionID, "scope_key": sess.ScopeKey,
 		"action": "finalize", "state": state,

@@ -11,6 +11,67 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - Test determinism for the metadata rate limiter: the client now routes every wait through an injectable sleep seam, and `TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent` asserts the computed pacing against a fake clock instead of wall-clock timestamps recorded by the test server. The test is stable under `-race` and full-suite load, so `make verify` no longer needs the `GOFLAGS=-p=1` workaround.
 - UI M35 progressive source events (`stream.resolve.progress`, `album.sources.progress`) are excluded from the debug last-event summary, so candidate, magnet and tracker payloads never leak into the debug view or the diagnostic export.
 
+## [0.35.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 32 — Debrid Remote Cache & Album Content Mapping
+([SPEC.md §8 UI M32](SPEC.md#ui-milestone-32-debrid-remote-cache--album-content-mapping)).
+
+### Added
+
+- An opt-in Debrid warm policy for content this peer downloaded locally from a
+  public torrent that was not cached: `cache_downloaded_torrents` plus an
+  explicit per-provider `cache_provider_ids` allow-list (both default off).
+  Completed local downloads record the album/content mapping first and only
+  then ask the coordinator whether a provider may be warmed; the warm job always
+  persists `auto_download_after_cache=false`, so content that is already on this
+  device is never re-downloaded.
+- Migration `016_debrid_content_map.sql` with `debrid_content_map` (album key,
+  catalog identity, v1/v2 info hash, provider id, provider-opaque torrent id,
+  job link, state/attempts/timestamps) and `debrid_content_files` (track key,
+  torrent file index, torrent-relative path, size, recording identity). No
+  tokens, signed links, URLs, headers, magnets, trackers or local paths.
+- A `debrid.cloud.submit` `mapping_id` input that powers the per-download
+  **Cache on Debrid** action in Downloads; the server derives provider, hash,
+  tracklist and file scope from the client-local mapping and the QML sends only
+  the mapping id.
+- A synthetic, cached Debrid source in Album Sources built from a fresh mapping
+  when the normal album scan no longer finds the torrent, so the album remains
+  playable from the provider. Existing sources are annotated with their mapping
+  id/state instead of being duplicated.
+- Aggregate mapping counters (`rows`, `cached`, `pending`, `failed`, `stale`,
+  `files`) in `debrid.stats` and the Debrid diagnostics section.
+
+### Changed
+
+- `debrid_cloud_jobs` gains `origin`, `album_key` and `mapping_id`. Claims now
+  order user-origin jobs before `playback_auto`/`local_warm` jobs, automatic
+  submissions are bounded to one in-flight job per provider with a six-per-hour
+  budget, and automatic paths never delete and recreate a canceled/errored job.
+- Debrid playback uses the stored track→file hint (mapping source or an
+  album-source candidate inspected during resolution) to skip the torrent
+  inspection, with a single inspect+match fallback on a size mismatch; queued or
+  downloading cloud jobs fail closed before inspecting.
+- Completed download rows expose `debrid_map_id`, `debrid_map_state`,
+  `debrid_map_checked_at` and `actions.cache_on_debrid`; Debrid cache rows get a
+  mapping-backed track list for the Downloads manager.
+
+### Security/Privacy
+
+- The mapping is client-local and never sent to peerpolisd or a peer. Only the
+  provider selected by the user receives the info hash, and only when the warm
+  switch (or the explicit per-download action) allows it. Private/isolated group
+  content and archive content are never eligible, and mapping rows record no
+  provider secrets or local filesystem paths.
+
+### Verification
+
+- New library store/migration tests, resolver claim-order/scope/recreate tests,
+  app warm/dedupe/opt-in/manual-action/source-injection tests, and offscreen QML
+  tests for the settings consent surface, the downloads action and status copy;
+  `make verify` passes.
+
 ## [0.34.0] - 2026-12-07
 
 ### Milestone

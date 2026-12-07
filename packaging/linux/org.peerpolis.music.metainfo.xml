@@ -34,10 +34,26 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.35.0" date="2026-12-07">
+      <description>
+        <p>
+Adds an opt-in Debrid remote-cache option: after a public torrent is
+          downloaded locally and was not cached by the provider, the client can
+          ask one user-selected Debrid provider to keep a server-side copy for
+          other listeners. The option is off by default, names the provider
+          quota cost, never re-downloads content already on the device, and
+          records no provider tokens or links. A durable album-to-Debrid
+          content mapping lets a cached provider copy be reused to play a
+          specific album track, including when the original torrent is no
+          longer discoverable, and exposes the real per-download warm state in
+          Downloads.
+        </p>
+      </description>
+    </release>
     <release version="0.34.0" date="2026-12-07">
       <description>
         <p>
-          Sources now appear progressively: local and group results render
+Sources now appear progressively: local and group results render
           immediately and external addon results are appended as each provider
           answers, so rows are interactive (including the context menu) during
           the search. Album Sources shows provisional coverage before torrent

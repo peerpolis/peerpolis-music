@@ -95,6 +95,13 @@ type CloudHandoffSink interface {
 	HandoffReady(ctx context.Context, req CloudHandoffRequest) (CloudHandoffResult, error)
 }
 
+// CloudMappingSink receives cloud job state for the UI M32 album/content mapping.
+// Implementations must be non-blocking and must never persist provider secrets.
+type CloudMappingSink interface {
+	OnCloudJob(ctx context.Context, job library.DebridCloudJob)
+	OnCloudJobDeleted(ctx context.Context, job library.DebridCloudJob)
+}
+
 // ErrCloudHandoffBusy tells the manager to retry the handoff later.
 var ErrCloudHandoffBusy = errors.New("debrid cloud handoff is busy")
 
@@ -168,6 +175,13 @@ type CloudSubmitJobRequest struct {
 	ArtistName             string
 	Tracks                 []library.DebridCloudTrack
 	AutoDownloadAfterCache bool
+	// UI M32: queue fairness and album mapping. These are internal fields; no
+	// command payload can set them directly.
+	Origin        string
+	AlbumKey      string
+	MappingID     string
+	ScopeFiles    []library.DebridCloudFile
+	AllowRecreate bool
 }
 
 // DebridCloudDeps wires the manager.
@@ -184,13 +198,16 @@ type DebridCloudDeps struct {
 	CloseTransfer func(ctx context.Context, transferID string) bool
 	// CancelHandoffScope cancels the offline scope owned by a job (app callback).
 	CancelHandoffScope func(jobID, scopeKey string)
-	Persister          DebridMetricsPersister
-	Handoff            CloudHandoffSink
-	Now                func() time.Time
-	Rand               func() float64
-	TickEvery          time.Duration
-	ReconcileEvery     time.Duration
-	CallTimeout        time.Duration
+	// Mapping receives job state changes for UI M32 album/content mappings.
+	// nil disables mapping notifications (resolver-only tests).
+	Mapping        CloudMappingSink
+	Persister      DebridMetricsPersister
+	Handoff        CloudHandoffSink
+	Now            func() time.Time
+	Rand           func() float64
+	TickEvery      time.Duration
+	ReconcileEvery time.Duration
+	CallTimeout    time.Duration
 }
 
 // DebridCloudManager owns every provider-side torrent. One goroutine, DB-backed queue.
@@ -422,8 +439,12 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 	if activeProvider >= 50 {
 		return library.DebridCloudJob{}, false, errCloudQueueFull
 	}
+	origin := normalizeCloudOrigin(req.Origin)
 	job := library.DebridCloudJob{
 		ProviderID:             provider.ID(),
+		Origin:                 origin,
+		AlbumKey:               strings.TrimSpace(req.AlbumKey),
+		MappingID:              strings.TrimSpace(req.MappingID),
 		AlbumMBID:              strings.TrimSpace(req.AlbumMBID),
 		AlbumTitle:             strings.TrimSpace(req.AlbumTitle),
 		ArtistName:             strings.TrimSpace(req.ArtistName),
@@ -431,13 +452,14 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 		InfoHashV2:             strings.ToLower(strings.TrimSpace(req.InfoHashV2)),
 		Status:                 library.DebridCloudQueued,
 		Tracklist:              req.Tracks,
+		SelectedFiles:          req.ScopeFiles,
 		AutoDownloadAfterCache: req.AutoDownloadAfterCache && runtime.AutoDownloadAfterCache,
 	}
 	created, isNew, err := m.deps.Store.Create(ctx, job)
 	if err != nil {
 		return library.DebridCloudJob{}, false, err
 	}
-	if !isNew && (created.Status == library.DebridCloudError || created.Status == library.DebridCloudCanceled) {
+	if !isNew && req.AllowRecreate && (created.Status == library.DebridCloudError || created.Status == library.DebridCloudCanceled) {
 		if _, delErr := m.deps.Store.Delete(ctx, created.JobID); delErr != nil {
 			return library.DebridCloudJob{}, false, delErr
 		}
@@ -629,9 +651,15 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 		return
 	}
 	audio := cloudAudioFiles(inspect.Files, 200)
+	audio = filterCloudAudioByScope(audio, job.SelectedFiles)
 	if len(audio) == 0 {
-		_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "no_audio_files", "The torrent contains no supported audio files.")
+		code, text := "no_audio_files", "The torrent contains no supported audio files."
+		if len(job.SelectedFiles) > 0 {
+			code, text = "cloud_file_unmapped", "The provider files do not match the torrent."
+		}
+		_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, code, text)
 		m.emit(job.JobID, "error")
+		m.notifyMapping(ctx, job.JobID)
 		return
 	}
 	magnet := buildHybridMagnetURI(job.InfoHash, job.InfoHashV2, firstNonEmpty(job.AlbumTitle, job.ArtistName), nil)
@@ -651,6 +679,7 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 		return
 	}
 	m.deps.Metrics.RecordCloud(job.ProviderID, "submitted")
+	m.notifyMapping(ctx, job.JobID)
 	m.emit(job.JobID, "created")
 	if status.Phase == CloudPhaseReady {
 		m.markReady(ctx, job, status)
@@ -719,6 +748,7 @@ func (m *DebridCloudManager) handleProviderError(ctx context.Context, job librar
 		_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "internal", "The cloud cache job failed.")
 		m.emit(job.JobID, "error")
 	}
+	m.notifyMapping(ctx, job.JobID)
 }
 
 func (m *DebridCloudManager) rateLimitedNext(err error) int64 {
@@ -752,6 +782,7 @@ func (m *DebridCloudManager) pollJob(ctx context.Context, cp DebridCloudProvider
 		m.markReady(ctx, job, status)
 	case CloudPhaseError:
 		_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "provider_rejected", "The provider reported a failure for this torrent.")
+		m.notifyMapping(ctx, job.JobID)
 		m.emit(job.JobID, "error")
 	case CloudPhaseDownloading, CloudPhaseQueued:
 		moved := status.ProgressPercent > job.ProgressPercent
@@ -781,6 +812,7 @@ func (m *DebridCloudManager) markReady(ctx context.Context, job library.DebridCl
 	if job.AutoDownloadAfterCache && m.deps.Handoff != nil {
 		_ = m.deps.Store.SetHandoff(ctx, job.JobID, library.DebridCloudHandoffQueued, "", "")
 	}
+	m.notifyMapping(ctx, job.JobID)
 	m.emit(job.JobID, "ready")
 	m.Kick()
 }
@@ -839,6 +871,7 @@ func (m *DebridCloudManager) Cancel(ctx context.Context, jobID string) (CloudCan
 	}
 	_ = m.deps.Store.SetStatus(ctx, jobID, library.DebridCloudCanceled, "", "")
 	m.deps.Metrics.RecordCloud(job.ProviderID, "canceled")
+	m.notifyMapping(ctx, jobID)
 	m.emit(jobID, "canceled")
 	if strings.TrimSpace(job.RemoteTorrentID) != "" {
 		if cp, ok := m.providerByID(job.ProviderID); ok {
@@ -945,6 +978,9 @@ func (m *DebridCloudManager) Delete(ctx context.Context, jobID string) (CloudDel
 		}
 	}
 	_ = m.deps.Store.ClearOpenTransfers(ctx, jobID)
+	if m.deps.Mapping != nil {
+		m.deps.Mapping.OnCloudJobDeleted(ctx, job)
+	}
 	if _, err := m.deps.Store.Delete(ctx, jobID); err != nil {
 		return result, err
 	}
@@ -1250,6 +1286,7 @@ func MatchDebridJobTracks(job library.DebridCloudJob, files []DebridFileEntry) [
 // CloudCandidateForJobTrack builds a synthesized candidate for the handoff sink.
 func CloudCandidateForJobTrack(job DebridCloudJobRef, file CloudTrackFile, trackers []string) StreamCandidate {
 	magnet := buildHybridMagnetURI(job.InfoHash, job.InfoHashV2, "", nil)
+	idx := file.File.Index
 	return StreamCandidate{
 		CandidateID:      fmt.Sprintf("cloud:%s:%d", job.JobID, file.File.Index),
 		Tier:             TierExternal,
@@ -1259,8 +1296,59 @@ func CloudCandidateForJobTrack(job DebridCloudJobRef, file CloudTrackFile, track
 		InfoHashV2Hex:    job.InfoHashV2,
 		MagnetURI:        magnet,
 		Trackers:         trackers,
+		FileIndex:        &idx,
+		FileName:         file.File.Path,
+		SizeBytes:        file.File.SizeBytes,
 		DebridProviderID: job.ProviderID,
 		DebridStatus:     DebridStatusCached,
 		Delivery:         DeliveryDebrid,
 	}
+}
+
+// normalizeCloudOrigin clamps an internal origin value. An empty or unknown
+// origin is a user submission: only internal call sites can request otherwise.
+func normalizeCloudOrigin(origin string) string {
+	switch strings.ToLower(strings.TrimSpace(origin)) {
+	case library.DebridCloudOriginPlaybackAuto:
+		return library.DebridCloudOriginPlaybackAuto
+	case library.DebridCloudOriginLocalWarm:
+		return library.DebridCloudOriginLocalWarm
+	default:
+		return library.DebridCloudOriginUser
+	}
+}
+
+// filterCloudAudioByScope narrows a torrent's audio files to the requested
+// file scope. An empty scope keeps every audio file (legacy behaviour).
+func filterCloudAudioByScope(audio []DebridFileEntry, scope []library.DebridCloudFile) []DebridFileEntry {
+	if len(scope) == 0 {
+		return audio
+	}
+	out := make([]DebridFileEntry, 0, len(scope))
+	for _, f := range audio {
+		for _, want := range scope {
+			if want.Index == f.Index {
+				out = append(out, f)
+				break
+			}
+			if normalizedBasename(want.Path) != "" && normalizedBasename(want.Path) == normalizedBasename(f.Path) &&
+				(want.SizeBytes == 0 || f.SizeBytes == 0 || want.SizeBytes == f.SizeBytes) {
+				out = append(out, f)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// notifyMapping pushes the current job state to the mapping sink.
+func (m *DebridCloudManager) notifyMapping(ctx context.Context, jobID string) {
+	if m == nil || m.deps.Mapping == nil || m.deps.Store == nil {
+		return
+	}
+	job, err := m.deps.Store.Get(ctx, jobID)
+	if err != nil {
+		return
+	}
+	m.deps.Mapping.OnCloudJob(ctx, job)
 }

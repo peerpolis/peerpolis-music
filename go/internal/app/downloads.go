@@ -179,6 +179,20 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 			"library_rel_path": relPath,
 		})
 	}
+	debridMapID, debridMapState, debridMapCheckedAt := "", "", int64(0)
+	cacheOnDebrid := false
+	if r.debridContentStore != nil {
+		albumKey := albumKeyFor(s.AlbumMBID, s.ArtistName, s.Title)
+		if s.ScopeType != library.OfflineScopeAlbum {
+			albumKey = ""
+		}
+		if albumKey != "" && albumKey != "album:|" {
+			if mapping, ok, err := r.debridContentStore.LatestByAlbum(ctx, albumKey); err == nil && ok {
+				debridMapID, debridMapState, debridMapCheckedAt = mapping.MapID, mapping.State, mapping.CheckedAt
+				cacheOnDebrid = r.canOfferDebridWarm(mapping)
+			}
+		}
+	}
 	row := map[string]any{
 		"download_id": s.SessionID, "scope_type": s.ScopeType, "scope_id": s.ScopeID,
 		"scope_key": s.ScopeKey, "kind": s.Kind, "title": s.Title, "subtitle": s.Subtitle,
@@ -196,13 +210,16 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 		"started_at": s.StartedAt, "finished_at": s.FinishedAt, "updated_at": s.UpdatedAt,
 		"legacy": legacy, "items": itemsOut,
 		"pin_kind": rowKind, "canonical_path": rowCanonical, "library_state": rowState,
+		"debrid_map_id": debridMapID, "debrid_map_state": debridMapState,
+		"debrid_map_checked_at": debridMapCheckedAt,
 		"actions": map[string]any{
-			"cancel": s.State == "active" || s.State == "paused",
-			"pause":  s.State == "active" && s.Kind != "track" && s.SourceKind != "cloud",
-			"resume": s.State == "paused",
-			"retry":  s.State == "failed" || s.State == "canceled" || s.State == "partial",
-			"verify": s.State == "completed" || s.State == "partial" || s.State == "canceled",
-			"remove": s.State != "active" && s.State != "paused",
+			"cancel":          s.State == "active" || s.State == "paused",
+			"pause":           s.State == "active" && s.Kind != "track" && s.SourceKind != "cloud",
+			"resume":          s.State == "paused",
+			"retry":           s.State == "failed" || s.State == "canceled" || s.State == "partial",
+			"verify":          s.State == "completed" || s.State == "partial" || s.State == "canceled",
+			"remove":          s.State != "active" && s.State != "paused",
+			"cache_on_debrid": cacheOnDebrid,
 		},
 	}
 	if (s.State == "active" || s.State == "paused") && r.telemetry != nil {
@@ -276,6 +293,7 @@ func (r *Router) cloudDownloadRows(ctx context.Context, seenScopes, seenTransfer
 		for _, id := range job.OpenTransferIDs {
 			seenTransfers[id] = true
 		}
+		items := r.cloudMappingItems(ctx, job)
 		out = append(out, map[string]any{
 			"download_id": "cloud:" + job.JobID, "scope_key": "cloud:" + job.JobID,
 			"kind": "cloud_cache", "title": job.AlbumTitle, "subtitle": job.ProviderID,
@@ -283,8 +301,9 @@ func (r *Router) cloudDownloadRows(ctx context.Context, seenScopes, seenTransfer
 			"bytes_total": 0, "source_provider_name": job.ProviderID,
 			"cloud_job_id": job.JobID, "wait_reason": job.WaitReason,
 			"error_code": job.ErrorCode, "error_text": job.ErrorText,
+			"debrid_map_id": job.MappingID, "debrid_map_state": "",
 			"actions": map[string]any{"cancel": job.Status != library.DebridCloudReady, "remove": job.Status == library.DebridCloudReady || job.Status == library.DebridCloudError, "open_album": job.AlbumMBID != ""},
-			"items":   []map[string]any{},
+			"items":   items,
 		})
 	}
 	return out
@@ -933,4 +952,52 @@ func (r *Router) aggregateBPS() int64 {
 		return 0
 	}
 	return r.telemetry.AggregateDownloadBPS()
+}
+
+// canOfferDebridWarm reports whether the per-download warm action is available.
+// The decision lives in Go; QML only renders actions.cache_on_debrid.
+func (r *Router) canOfferDebridWarm(mapping library.DebridContentMap) bool {
+	if r == nil || r.settingsStore == nil || r.debridWarm == nil {
+		return false
+	}
+	if mapping.ProviderID == "" || !containsProviderID(r.cloudCapableProviderIDs(), mapping.ProviderID) {
+		return false
+	}
+	switch mapping.State {
+	case library.DebridContentMapped, library.DebridContentPending,
+		library.DebridContentFailed, library.DebridContentStale:
+	default:
+		return false
+	}
+	return r.settingsStore.Get().Debrid.Enabled
+}
+
+// cloudMappingItems projects mapping file rows as a real track list for Debrid
+// downloads (the UI M36 dependency).
+func (r *Router) cloudMappingItems(ctx context.Context, job library.DebridCloudJob) []map[string]any {
+	out := make([]map[string]any, 0, 4)
+	if r.debridContentStore == nil || job.MappingID == "" {
+		return out
+	}
+	mapping, ok, err := r.debridContentStore.Get(ctx, job.MappingID)
+	if err != nil || !ok {
+		return out
+	}
+	for _, f := range mapping.Files {
+		state := "pending"
+		if f.FileIndex >= 0 && (mapping.State == library.DebridContentCached || job.Status == library.DebridCloudReady) {
+			state = "pinned"
+		}
+		out = append(out, map[string]any{
+			"track_key": f.TrackKey, "title": f.Title, "artist_name": f.ArtistName,
+			"state": state, "percent": func() int {
+				if state == "pinned" {
+					return 100
+				}
+				return -1
+			}(),
+			"file_index": f.FileIndex, "size_bytes": f.SizeBytes,
+		})
+	}
+	return out
 }
