@@ -103,6 +103,11 @@ ScrollView {
     property bool sourceDiscoverGlobalPrev: false
     property bool sourceAdvertiseGlobalPrev: false
     property bool pendingGroupDialogOpen: false
+    property bool sourceGroupChannelSupported: false
+    property string sourceGroupChannelReason: ""
+    property var sourceGroupChannelCounts: ({})
+    property real sourceGroupChannelsCheckedAt: 0
+    property bool sourceGroupChannelsStale: false
     readonly property var sourceCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool sourceProbed: !!sourceCaps.probed
     readonly property bool sourceSupported: !!(sourceCaps.debrid_source && sourceCaps.debrid_source.supported)
@@ -145,6 +150,17 @@ ScrollView {
     }
     readonly property var sourceGroupWarnings: sourceGroupOptions && sourceGroupOptions.warnings
         ? sourceGroupOptions.warnings : []
+    readonly property int sourceGroupChannelActiveCount: Number(sourceGroupChannelCounts.active || 0)
+    readonly property int sourceGroupChannelNeedsAttentionCount: (sourceGroupChannelCounts.needs_attention !== undefined)
+        ? Number(sourceGroupChannelCounts.needs_attention)
+        : (Number(sourceGroupChannelCounts.inactive || 0) + Number(sourceGroupChannelCounts.unavailable || 0))
+    readonly property string sourceGroupRuntimeSummaryText: {
+        if (!sourceGroupChannelSupported || !sourceDiscoveryLoaded) return ""
+        var text = qsTr("Active %1 · Needs attention %2")
+            .arg(sourceGroupChannelActiveCount).arg(sourceGroupChannelNeedsAttentionCount)
+        if (sourceGroupChannelsStale || !sourceDaemonConnected) text += qsTr(" (last known)")
+        return text
+    }
 
     property string statusMessage: ""
     property bool statusIsError: false
@@ -334,6 +350,12 @@ ScrollView {
         sourceDiscoveryEditable = data.discovery_editable === true
         sourceGroupDiscoverySupported = data.group_discovery_supported === true
         sourceGroupDiscoveryReason = data.group_discovery_reason ? String(data.group_discovery_reason) : ""
+        sourceGroupChannelSupported = data.group_channel_state_supported === true
+        sourceGroupChannelReason = data.group_channel_state_reason ? String(data.group_channel_state_reason) : ""
+        sourceGroupChannelCounts = data.group_channel_counts ? data.group_channel_counts : ({})
+        sourceGroupChannelsCheckedAt = data.group_channels_checked_at_ms
+            ? Number(data.group_channels_checked_at_ms) : 0
+        sourceGroupChannelsStale = data.group_channels_stale === true
         if (data.discovery_loaded === true) {
             sourceDiscoveryLoaded = true
             sourceDiscoverGlobal = data.discover_global === true
@@ -828,6 +850,8 @@ ScrollView {
                 addonsView.reqSourceGroupOptionsId = ""
                 if (ok && data && data.supported !== false) {
                     addonsView.applySourceGroupOptions(data)
+                    if (groupDiscoveryDialogHandle.opened)
+                        groupDiscoveryDialogHandle.applyRefreshedOptions(data)
                     if (addonsView.pendingGroupDialogOpen) addonsView.openGroupDiscoveryDialog()
                 } else if (ok && data) {
                     addonsView.pendingGroupDialogOpen = false
@@ -837,6 +861,8 @@ ScrollView {
                         : qsTr("Group-scoped discovery is unavailable on this peerpolisd.")
                 } else {
                     addonsView.pendingGroupDialogOpen = false
+                    if (groupDiscoveryDialogHandle.opened)
+                        groupDiscoveryDialogHandle.applyRefreshError(error)
                     addonsView.sourceMessage = error || qsTr("Could not load your groups from peerpolisd. Try again.")
                 }
                 return
@@ -848,10 +874,16 @@ ScrollView {
                 if (ok && data) {
                     if (data.status) addonsView.applyDebridSourceStatus(data.status)
                     if (data.warnings) addonsView.sourceDiscoveryWarnings = data.warnings
-                    if (saveSource === "groups") {
+                    if (data.options) {
+                        addonsView.applySourceGroupOptions(data.options)
+                    } else if (saveSource === "groups") {
                         addonsView.sourceGroupOptionsLoaded = false
+                    }
+                    if (saveSource === "groups") {
                         groupDiscoveryDialogHandle.applySaveSuccess()
-                        addonsView.sourceMessage = qsTr("Group discovery preferences saved.")
+                        addonsView.sourceMessage = data.options
+                            ? qsTr("Group discovery preferences saved.")
+                            : qsTr("Group discovery preferences saved. Reopen the selector to refresh its runtime state.")
                     } else {
                         addonsView.sourceMessage = qsTr("Discovery preferences saved.")
                     }
@@ -2559,6 +2591,25 @@ ScrollView {
                         Accessible.name: debridSourceGroupSupportNotice.stateName
                         Accessible.description: debridSourceGroupSupportNotice.stateHint
                     }
+                    Label {
+                        id: debridSourceGroupRuntimeSummary
+                        objectName: "debridSourceGroupRuntimeSummary"
+                        property bool hintStateBearing: true
+                        readonly property string stateHint: qsTr("Runtime discovery channel state reported by peerpolisd for the applied group selection; while offline the last known counts are marked")
+                        readonly property string stateName: addonsView.sourceGroupRuntimeSummaryText
+                        Layout.fillWidth: true
+                        visible: addonsView.sourceGroupRuntimeSummaryText.length > 0
+                        text: addonsView.sourceGroupRuntimeSummaryText
+                        color: addonsView.sourceGroupChannelNeedsAttentionCount > 0
+                            ? Theme.statusWarning : Theme.textSecondary
+                        font.pixelSize: 10
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        HoverToolTip { text: qsTr("Active and needs-attention discovery channels reported by peerpolisd") }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: stateName
+                        Accessible.description: stateHint
+                    }
                     Repeater {
                         model: addonsView.sourceGroupWarnings
                         delegate: Label {
@@ -3172,6 +3223,8 @@ ScrollView {
         id: groupDiscoveryDialogHandle
         roleEnabled: addonsView.sourceRoleEnabled
         busy: addonsView.sourceDiscoveryBusy && addonsView.sourceDiscoverySaveSource === "groups"
+        refreshBusy: addonsView.reqSourceGroupOptionsId.length > 0
+        onRefreshRequested: addonsView.refreshSourceGroupOptions()
         onSaveRequested: function(discoverIds, advertiseIds) {
             addonsView.saveDiscoveryGroups(discoverIds, advertiseIds)
         }

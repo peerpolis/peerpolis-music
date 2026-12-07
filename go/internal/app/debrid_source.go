@@ -180,9 +180,20 @@ type debridSourceStatusDTO struct {
 	DiscoveryEditable bool     `json:"discovery_editable"`
 	DiscoveryWarnings []string `json:"discovery_warnings,omitempty"`
 	// UI M26.6 group-scoped selector support gate (Core M18.4).
-	GroupDiscoverySupported bool                      `json:"group_discovery_supported"`
-	GroupDiscoveryReason    string                    `json:"group_discovery_reason,omitempty"`
-	DiscoveredPeers         []discoveredSourcePeerDTO `json:"discovered_peers,omitempty"`
+	GroupDiscoverySupported bool   `json:"group_discovery_supported"`
+	GroupDiscoveryReason    string `json:"group_discovery_reason,omitempty"`
+	// UI M26.6.1 Core M18.4.2 per-group discovery channel runtime state. The
+	// status projection carries counts and channels for the card summary; the
+	// selector itself reads the richer projection command. When the daemon is
+	// offline the cached channels are returned with Stale=true and no per-group
+	// runtime is rendered anywhere.
+	GroupChannelStateSupported bool                       `json:"group_channel_state_supported"`
+	GroupChannelStateReason    string                     `json:"group_channel_state_reason,omitempty"`
+	GroupChannels              []discoveryGroupChannelDTO `json:"group_channels,omitempty"`
+	GroupChannelCounts         discoveryRuntimeCountsDTO  `json:"group_channel_counts"`
+	GroupChannelsCheckedAtMS   int64                      `json:"group_channels_checked_at_ms,omitempty"`
+	GroupChannelsStale         bool                       `json:"group_channels_stale"`
+	DiscoveredPeers            []discoveredSourcePeerDTO  `json:"discovered_peers,omitempty"`
 
 	// Core M18.2 [source] configuration projection.
 	SourceConfig          *debridSourceConfigDTO `json:"source_config,omitempty"`
@@ -1132,6 +1143,7 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 		m.mu.Lock()
 		discoveryProbed, discoverySupported := m.discoveryProbed, m.discoverySupported
 		m.mu.Unlock()
+		out.GroupChannelStateSupported, out.GroupChannelStateReason = m.groupChannelSupport()
 		if cfg != nil {
 			out.DiscoverGlobal = cfg.GetDiscoverGlobal()
 			out.AdvertiseGlobal = cfg.GetAdvertiseGlobal()
@@ -1141,6 +1153,16 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 			out.DiscoveryEditable = true
 			out.DiscoveryWarnings = append(out.DiscoveryWarnings, warnings...)
 			out.GroupDiscoverySupported, out.GroupDiscoveryReason = m.groupDiscoverySupport()
+			if out.GroupChannelStateSupported {
+				out.GroupChannels = channelDTOsFromProto(cfg.GetGroupChannels())
+				out.GroupChannelCounts = runtimeCountsFromChannels(out.GroupChannels)
+				m.mu.Lock()
+				checkedAt := m.discoveryAt
+				m.mu.Unlock()
+				if !checkedAt.IsZero() {
+					out.GroupChannelsCheckedAtMS = checkedAt.UnixMilli()
+				}
+			}
 			_ = peers
 		} else if discoveryProbed && !discoverySupported {
 			out.GroupDiscoveryReason = discoveryGroupReasonUnsupported
@@ -1158,8 +1180,21 @@ func (m *debridSourceManager) status(ctx context.Context) debridSourceStatusDTO 
 			out.DiscoveryGroups = append([]string{}, cached.GetDiscoveryGroups()...)
 			out.AdvertiseGroups = append([]string{}, cached.GetAdvertiseGroups()...)
 			out.DiscoveryLoaded = true
+			out.GroupChannels = channelDTOsFromProto(cached.GetGroupChannels())
+			out.GroupChannelCounts = runtimeCountsFromChannels(out.GroupChannels)
+			m.mu.Lock()
+			checkedAt := m.discoveryAt
+			m.mu.Unlock()
+			if !checkedAt.IsZero() {
+				out.GroupChannelsCheckedAtMS = checkedAt.UnixMilli()
+			}
+			out.GroupChannelsStale = true
 		}
+		out.GroupChannelStateSupported, out.GroupChannelStateReason = m.groupChannelSupport()
 		out.GroupDiscoveryReason = discoveryGroupReasonOffline
+	}
+	if out.DaemonConnected && !out.Supported {
+		out.GroupChannelStateReason = discoveryGroupReasonUnsupported
 	}
 	if out.DaemonConnected && out.Supported {
 		if cfg := m.refreshSourceConfig(ctx, false); cfg != nil {
@@ -1532,14 +1567,31 @@ func (r *Router) handleDebridSourceDiscoverySet(ctx context.Context, reqJSON []b
 			m.logger.Warn("re-apply pending source config after discovery save failed", "err", reapplyErr)
 		}
 	}
-	return EncodeOK(map[string]any{
+	response := map[string]any{
 		"discover_global":  resp.GetDiscoverGlobal(),
 		"advertise_global": resp.GetAdvertiseGlobal(),
 		"discovery_groups": append([]string(nil), resp.GetDiscoveryGroups()...),
 		"advertise_groups": append([]string(nil), resp.GetAdvertiseGroups()...),
+		"group_channels":   channelDTOsFromProto(resp.GetGroupChannels()),
 		"warnings":         warnings,
 		"status":           m.status(ctx),
-	})
+	}
+	// UI M26.6.1: refresh the selector projection from the applied set response
+	// (which carries the new runtime channels) so QML updates badges without a
+	// second fetch. Older daemons without Core M18.4 group support have nothing
+	// to project, so omission there is not a warning.
+	if supported, _ := m.groupDiscoverySupport(); supported {
+		optionsCtx, optionsCancel := context.WithTimeout(ctx, 10*time.Second)
+		options, optionsErr := m.discoveryGroupOptionsFrom(optionsCtx, discoveryConfigFromSetResponse(resp), m.now().UnixMilli())
+		optionsCancel()
+		if optionsErr != nil {
+			warnings = append(warnings, "Discovery was saved, but the selector state could not be refreshed. Reopen the selector or refresh.")
+			response["warnings"] = warnings
+		} else {
+			response["options"] = options
+		}
+	}
+	return EncodeOK(response)
 }
 
 // cacheAppliedDiscovery stores the applied discovery state so the status built
@@ -1553,6 +1605,7 @@ func (m *debridSourceManager) cacheAppliedDiscovery(resp *pbv1.SetDebridSourceDi
 		AdvertiseGlobal: resp.GetAdvertiseGlobal(),
 		DiscoveryGroups: append([]string{}, resp.GetDiscoveryGroups()...),
 		AdvertiseGroups: append([]string{}, resp.GetAdvertiseGroups()...),
+		GroupChannels:   cloneGroupChannelProtos(resp.GetGroupChannels()),
 		Warnings:        append([]string{}, resp.GetWarnings()...),
 	}
 	m.mu.Lock()
@@ -1563,6 +1616,19 @@ func (m *debridSourceManager) cacheAppliedDiscovery(resp *pbv1.SetDebridSourceDi
 	m.discoveryWarnings = append([]string(nil), resp.GetWarnings()...)
 	m.mu.Unlock()
 	return cfg
+}
+
+// cloneGroupChannelProtos copies the discovery channel messages so the cache and
+// the set response cannot alias each other.
+func cloneGroupChannelProtos(in []*pbv1.DebridSourceGroupChannel) []*pbv1.DebridSourceGroupChannel {
+	out := make([]*pbv1.DebridSourceGroupChannel, 0, len(in))
+	for _, ch := range in {
+		if ch == nil {
+			continue
+		}
+		out = append(out, proto.Clone(ch).(*pbv1.DebridSourceGroupChannel))
+	}
+	return out
 }
 
 // pendingSourceConfigSnapshot returns the [source] policy/limits awaiting a

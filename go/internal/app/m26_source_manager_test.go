@@ -55,12 +55,18 @@ type m26SourceMockServer struct {
 	discoveryCfg     *pbv1.GetDebridSourceDiscoveryConfigResponse
 	discoveredPeers  []*pbv1.DiscoveredSourcePeer
 	discoverySetReqs []*pbv1.SetDebridSourceDiscoveryConfigRequest
-	grantResp        *pbv1.CreateSourcePeerGrantResponse
-	importResp       *pbv1.ImportSourcePeerGrantResponse
+	// UI M26.6.1 Core M18.4.2 channel fixtures: Get reports discoveryChannels;
+	// Set swaps to discoveryChannelsAfterSet when provided so a save test can
+	// observe the post-apply runtime state.
+	discoveryChannels         []*pbv1.DebridSourceGroupChannel
+	discoveryChannelsAfterSet []*pbv1.DebridSourceGroupChannel
+	grantResp                 *pbv1.CreateSourcePeerGrantResponse
+	importResp                *pbv1.ImportSourcePeerGrantResponse
 
 	// UI M26.6 joined-group projection fixture and call counter.
 	groups         []*pbv1.GroupSummary
 	listGroupsHits int
+	listGroupsErr  error
 
 	reports  []*pbv1.ReportDebridSourceFillRequest
 	closes   []*pbv1.CloseTransferRequest
@@ -182,10 +188,22 @@ func (m *m26SourceMockServer) GetDebridSourceDiscoveryConfig(context.Context, *p
 	if !m.discoveryEnabled {
 		return nil, status.Error(codes.Unimplemented, "not implemented")
 	}
-	if m.discoveryCfg != nil {
-		return m.discoveryCfg, nil
+	base := m.discoveryCfg
+	if base == nil {
+		base = &pbv1.GetDebridSourceDiscoveryConfigResponse{Warnings: []string{"global discovery is opt-in"}}
 	}
-	return &pbv1.GetDebridSourceDiscoveryConfigResponse{Warnings: []string{"global discovery is opt-in"}}, nil
+	channels := append([]*pbv1.DebridSourceGroupChannel{}, m.discoveryChannels...)
+	if len(m.discoveryChannels) == 0 {
+		channels = append(channels, base.GetGroupChannels()...)
+	}
+	return &pbv1.GetDebridSourceDiscoveryConfigResponse{
+		DiscoverGlobal:  base.GetDiscoverGlobal(),
+		AdvertiseGlobal: base.GetAdvertiseGlobal(),
+		DiscoveryGroups: append([]string(nil), base.GetDiscoveryGroups()...),
+		AdvertiseGroups: append([]string(nil), base.GetAdvertiseGroups()...),
+		Warnings:        append([]string(nil), base.GetWarnings()...),
+		GroupChannels:   channels,
+	}, nil
 }
 
 func (m *m26SourceMockServer) SetDebridSourceDiscoveryConfig(_ context.Context, req *pbv1.SetDebridSourceDiscoveryConfigRequest) (*pbv1.SetDebridSourceDiscoveryConfigResponse, error) {
@@ -195,10 +213,14 @@ func (m *m26SourceMockServer) SetDebridSourceDiscoveryConfig(_ context.Context, 
 		return nil, status.Error(codes.Unimplemented, "not implemented")
 	}
 	m.discoverySetReqs = append(m.discoverySetReqs, req)
+	if m.discoveryChannelsAfterSet != nil {
+		m.discoveryChannels = m.discoveryChannelsAfterSet
+	}
 	return &pbv1.SetDebridSourceDiscoveryConfigResponse{
 		DiscoverGlobal: req.GetDiscoverGlobal(), AdvertiseGlobal: req.GetAdvertiseGlobal(),
 		DiscoveryGroups: append([]string(nil), req.GetDiscoveryGroups()...),
 		AdvertiseGroups: append([]string(nil), req.GetAdvertiseGroups()...),
+		GroupChannels:   append([]*pbv1.DebridSourceGroupChannel{}, m.discoveryChannels...),
 		Warnings:        []string{"warning"},
 	}, nil
 }
@@ -207,6 +229,9 @@ func (m *m26SourceMockServer) ListGroups(context.Context, *pbv1.ListGroupsReques
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listGroupsHits++
+	if m.listGroupsErr != nil {
+		return nil, m.listGroupsErr
+	}
 	return &pbv1.ListGroupsResponse{Groups: m.groups}, nil
 }
 

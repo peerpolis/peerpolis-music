@@ -12,6 +12,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QDateTime>
 #include <QFile>
 #include <QSignalSpy>
 #include <QtTest/QtTest>
@@ -247,19 +248,109 @@ QVariantMap staleGroupRow(const QString& id)
 
 QVariantMap discoveryOptions(const QVariantList& groups, const QVariantList& stale,
                              const QVariantList& discoverIds, const QVariantList& advertiseIds,
-                             const QStringList& warnings = QStringList())
+                             const QStringList& warnings = QStringList(),
+                             const QVariantList& channels = QVariantList(),
+                             bool channelsSupported = false,
+                             qint64 channelsCheckedAt = 0,
+                             const QVariantMap& runtimeCounts = QVariantMap())
 {
+    auto runtimeFields = [](const QVariantMap& channel) {
+        QVariantMap fields;
+        fields.insert(QStringLiteral("runtime_state"), channel.value(QStringLiteral("state")));
+        fields.insert(QStringLiteral("runtime_reason"), channel.value(QStringLiteral("reason")));
+        fields.insert(QStringLiteral("runtime_topic_derived"), channel.value(QStringLiteral("topic_derived")));
+        fields.insert(QStringLiteral("runtime_topic_joined"), channel.value(QStringLiteral("topic_joined")));
+        fields.insert(QStringLiteral("runtime_advertising"), channel.value(QStringLiteral("advertising")));
+        fields.insert(QStringLiteral("runtime_last_publish_ms"), channel.value(QStringLiteral("last_publish_ms")));
+        return fields;
+    };
+    QVariantMap channelById;
+    for (const QVariant& entry : channels) {
+        const QVariantMap channel = entry.toMap();
+        channelById.insert(channel.value(QStringLiteral("group_id")).toString(), channel);
+    }
+    auto mergeRow = [&](const QVariantMap& row) {
+        QVariantMap merged = row;
+        merged.insert(QStringLiteral("runtime_state"), QString());
+        merged.insert(QStringLiteral("runtime_reason"), QString());
+        merged.insert(QStringLiteral("runtime_topic_derived"), false);
+        merged.insert(QStringLiteral("runtime_topic_joined"), false);
+        merged.insert(QStringLiteral("runtime_advertising"), false);
+        merged.insert(QStringLiteral("runtime_last_publish_ms"), qint64(-62135596800000LL));
+        const auto it = channelById.constFind(row.value(QStringLiteral("group_id")).toString());
+        if (it != channelById.constEnd()) {
+            const QVariantMap fields = runtimeFields(it.value().toMap());
+            for (auto fit = fields.constBegin(); fit != fields.constEnd(); ++fit) {
+                merged.insert(fit.key(), fit.value());
+            }
+        }
+        return merged;
+    };
+
+    QVariantList mergedGroups;
+    for (const QVariant& entry : groups) {
+        mergedGroups.append(mergeRow(entry.toMap()));
+    }
+    QVariantList mergedStale;
+    for (const QVariant& entry : stale) {
+        mergedStale.append(mergeRow(entry.toMap()));
+    }
+
+    QVariantMap counts = runtimeCounts;
+    if (counts.isEmpty() && channelsSupported) {
+        int active = 0;
+        int joined = 0;
+        int inactive = 0;
+        int unavailable = 0;
+        for (const QVariant& entry : channels) {
+            const QString state = entry.toMap().value(QStringLiteral("state")).toString();
+            if (state == QStringLiteral("active")) ++active;
+            else if (state == QStringLiteral("joined")) ++joined;
+            else if (state == QStringLiteral("inactive")) ++inactive;
+            else ++unavailable;
+        }
+        counts.insert(QStringLiteral("active"), active);
+        counts.insert(QStringLiteral("joined"), joined);
+        counts.insert(QStringLiteral("inactive"), inactive);
+        counts.insert(QStringLiteral("unavailable"), unavailable);
+        counts.insert(QStringLiteral("not_selected"), groups.size() - channels.size());
+        counts.insert(QStringLiteral("needs_attention"), inactive + unavailable);
+    }
+
     QVariantMap options;
     options.insert(QStringLiteral("supported"), true);
     options.insert(QStringLiteral("editable"), true);
     options.insert(QStringLiteral("daemon_connected"), true);
     options.insert(QStringLiteral("max_groups"), 32);
-    options.insert(QStringLiteral("groups"), groups);
-    options.insert(QStringLiteral("stale_groups"), stale);
+    options.insert(QStringLiteral("groups"), mergedGroups);
+    options.insert(QStringLiteral("stale_groups"), mergedStale);
     options.insert(QStringLiteral("discover_ids"), discoverIds);
     options.insert(QStringLiteral("advertise_ids"), advertiseIds);
     options.insert(QStringLiteral("warnings"), warnings);
+    options.insert(QStringLiteral("channels_supported"), channelsSupported);
+    options.insert(QStringLiteral("channels_reason"),
+                   channelsSupported ? QString() : QStringLiteral("DAEMON_TOO_OLD"));
+    options.insert(QStringLiteral("channels_checked_at_ms"),
+                   channelsCheckedAt > 0 ? channelsCheckedAt : QDateTime::currentMSecsSinceEpoch());
+    options.insert(QStringLiteral("group_channels"), channels);
+    options.insert(QStringLiteral("runtime_counts"), counts);
     return options;
+}
+
+QVariantMap channelRow(const QString& groupId, const QString& state,
+                       const QString& reason = QString(), bool topicDerived = false,
+                       bool topicJoined = false, bool advertising = false,
+                       qint64 lastPublishMs = -62135596800000LL)
+{
+    QVariantMap channel;
+    channel.insert(QStringLiteral("group_id"), groupId);
+    channel.insert(QStringLiteral("state"), state);
+    channel.insert(QStringLiteral("reason"), reason);
+    channel.insert(QStringLiteral("topic_derived"), topicDerived);
+    channel.insert(QStringLiteral("topic_joined"), topicJoined);
+    channel.insert(QStringLiteral("advertising"), advertising);
+    channel.insert(QStringLiteral("last_publish_ms"), lastPublishMs);
+    return channel;
 }
 
 QVariantMap discoveryStatus(bool roleEnabled, bool consent)
@@ -308,6 +399,18 @@ QQuickItem* dialogItem(QObject* dialog, const QString& objectName)
         return nullptr;
     }
     return firstItem(content, objectName);
+}
+
+QString dialogItemText(QObject* dialog, const QString& objectName)
+{
+    QQuickItem* item = dialogItem(dialog, objectName);
+    return item == nullptr ? QString() : item->property("text").toString();
+}
+
+bool dialogItemVisible(QObject* dialog, const QString& objectName)
+{
+    QQuickItem* item = dialogItem(dialog, objectName);
+    return item != nullptr && item->isVisible();
 }
 
 QObject* openGroupDiscoveryDialog(StubCoreBridge& bridge, QQuickItem* view,
@@ -1409,6 +1512,13 @@ private slots:
         const QString dialogSource = readSourceFile(QStringLiteral("components/GroupDiscoveryDialog.qml"));
         QVERIFY(!dialogSource.isEmpty());
         QVERIFY(dialogSource.contains(QStringLiteral("groupDiscoveryDiscoverToggle_")));
+        for (const QString& token : { QStringLiteral("groupDiscoveryRuntimeBadge_"),
+                                      QStringLiteral("groupDiscoveryRuntimeDetail_"),
+                                      QStringLiteral("groupDiscoveryRefreshButton"),
+                                      QStringLiteral("groupDiscoveryRuntimeFallbackNotice"),
+                                      QStringLiteral("groupDiscoveryIneligibleRemove_") }) {
+            QVERIFY2(dialogSource.contains(token), qPrintable(QStringLiteral("dialog missing %1").arg(token)));
+        }
         QVERIFY2(!dialogSource.contains(QStringLiteral("parseGroupList")), "dialog parses group IDs");
         verifyNoWarnings(harness.warnings);
     }
@@ -1491,6 +1601,600 @@ private slots:
         verifyNoWarnings(harness.warnings);
     }
 
+    void groupDiscoveryRuntimeActiveBadge()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QVariantList channels {
+            channelRow(QStringLiteral("group-a"), QStringLiteral("active"), QString(),
+                       true, true, true, now - 120000),
+        };
+        QVariantMap counts;
+        counts.insert(QStringLiteral("active"), 1);
+        counts.insert(QStringLiteral("joined"), 0);
+        counts.insert(QStringLiteral("inactive"), 0);
+        counts.insert(QStringLiteral("unavailable"), 0);
+        counts.insert(QStringLiteral("not_selected"), 0);
+        counts.insert(QStringLiteral("needs_attention"), 0);
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList { QStringLiteral("group-a") },
+            QStringList(), channels, true, now, counts);
+
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QVERIFY(dialog->property("opened").toBool());
+
+        QQuickItem* badge = dialogItem(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0"));
+        QVERIFY2(badge != nullptr, "runtime badge missing for an active channel");
+        QVERIFY(badge->isVisible());
+        QVERIFY2(badge->property("text").toString().contains(QStringLiteral("Active")),
+                 qPrintable(badge->property("text").toString()));
+        QQuickItem* detail = dialogItem(dialog, QStringLiteral("groupDiscoveryRuntimeDetail_0"));
+        QVERIFY2(detail != nullptr, "runtime detail line missing");
+        QVERIFY(detail->isVisible());
+        QVERIFY2(detail->property("text").toString().contains(QStringLiteral("Last published")),
+                 qPrintable(detail->property("text").toString()));
+        QQuickItem* summary = dialogItem(dialog, QStringLiteral("groupDiscoveryRuntimeSummary"));
+        QVERIFY2(summary != nullptr, "runtime summary missing");
+        QVERIFY(summary->isVisible());
+        QVERIFY2(summary->property("text").toString().contains(QStringLiteral("Active 1")),
+                 qPrintable(summary->property("text").toString()));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRuntimeOldDaemonFallback()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("group-b"), QStringLiteral("Studio"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList {});
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QVERIFY(dialog->property("opened").toBool());
+
+        QQuickItem* notice = dialogItem(dialog, QStringLiteral("groupDiscoveryRuntimeFallbackNotice"));
+        QVERIFY2(notice != nullptr, "old-daemon runtime fallback notice missing");
+        QVERIFY(notice->isVisible());
+        QVERIFY2(notice->property("text").toString().contains(QStringLiteral("Runtime channel state is unavailable")),
+                 qPrintable(notice->property("text").toString()));
+        QVERIFY2(!dialogItemVisible(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0")),
+                 "old daemon must not render runtime badges");
+
+        QQuickItem* toggle = dialogItem(dialog, QStringLiteral("groupDiscoveryDiscoverToggle_1"));
+        QVERIFY(toggle != nullptr);
+        QVERIFY(toggle->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-b"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(save->property("enabled").toBool());
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        QCOMPARE(variantStrings(call->params.value(QStringLiteral("discovery_groups"))),
+                 (QStringList { QStringLiteral("group-a"), QStringLiteral("group-b") }));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRuntimeListeningInactiveAndReasons()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        const QStringList ids { QStringLiteral("g-active"), QStringLiteral("g-listening"),
+                                QStringLiteral("g-inactive"), QStringLiteral("g-notjoined"),
+                                QStringLiteral("g-nosecret"), QStringLiteral("g-topic"),
+                                QStringLiteral("g-groups") };
+        QVariantList groups;
+        QVariantList idsVariant;
+        for (const QString& id : ids) {
+            groups.append(groupRow(id, id, QStringLiteral("GROUP_TIER_PRIVATE"),
+                                   QStringLiteral("Private / Tier N"), true, QString()));
+            idsVariant.append(id);
+        }
+        QVariantList channels {
+            channelRow(QStringLiteral("g-active"), QStringLiteral("active"), QString(), true, true, true),
+            channelRow(QStringLiteral("g-listening"), QStringLiteral("joined"), QString(), true, true, false),
+            channelRow(QStringLiteral("g-inactive"), QStringLiteral("inactive"), QStringLiteral("topic_not_joined")),
+            channelRow(QStringLiteral("g-notjoined"), QStringLiteral("unavailable"), QStringLiteral("not_joined")),
+            channelRow(QStringLiteral("g-nosecret"), QStringLiteral("unavailable"), QStringLiteral("no_secret")),
+            channelRow(QStringLiteral("g-topic"), QStringLiteral("unavailable"), QStringLiteral("topic_unavailable")),
+            channelRow(QStringLiteral("g-groups"), QStringLiteral("unavailable"), QStringLiteral("groups_unavailable")),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, idsVariant, QVariantList {},
+                                               QStringList(), channels, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0")), QStringLiteral("Active"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_1")), QStringLiteral("Listening"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_2")), QStringLiteral("Inactive"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_3")), QStringLiteral("Not joined"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_4")), QStringLiteral("No key material"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_5")), QStringLiteral("Topic unavailable"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_6")), QStringLiteral("Group state unavailable"));
+        QVERIFY2(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeDetail_1")).contains(QStringLiteral("announcements are off")),
+                 qPrintable(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeDetail_1"))));
+        QVERIFY2(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeDetail_1")).contains(QStringLiteral("Not advertising")),
+                 qPrintable(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeDetail_1"))));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRuntimeNotSelectedAndNeverActive()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("g-selected"), QStringLiteral("Selected no channel"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("g-unselected"), QStringLiteral("Unselected"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+            groupRow(QStringLiteral("g-unknown"), QStringLiteral("Unknown token"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantList channels {
+            channelRow(QStringLiteral("g-unknown"), QStringLiteral("future_state"),
+                       QStringLiteral("future_reason"), true, true, false),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("g-selected"), QStringLiteral("g-unknown") },
+            QVariantList {}, QStringList(), channels, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0")),
+                 QStringLiteral("State unavailable"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_1")),
+                 QStringLiteral("Not selected"));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_2")),
+                 QStringLiteral("Unknown state"));
+        QVERIFY(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeDetail_1")).isEmpty());
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY2(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_%1").arg(i))
+                         != QStringLiteral("Active"),
+                     "a non-active row rendered Active");
+        }
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryLastPublishCopy()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const QStringList ids { QStringLiteral("g-neg"), QStringLiteral("g-zero"),
+                                QStringLiteral("g-just"), QStringLiteral("g-min"),
+                                QStringLiteral("g-hour"), QStringLiteral("g-day"),
+                                QStringLiteral("g-future"), QStringLiteral("g-idle") };
+        QVariantList groups;
+        QVariantList idsVariant;
+        for (const QString& id : ids) {
+            groups.append(groupRow(id, id, QStringLiteral("GROUP_TIER_PRIVATE"),
+                                   QStringLiteral("Private / Tier N"), true, QString()));
+            idsVariant.append(id);
+        }
+        QVariantList channels {
+            channelRow(QStringLiteral("g-neg"), QStringLiteral("active"), QString(), true, true, true,
+                       qint64(-62135596800000LL)),
+            channelRow(QStringLiteral("g-zero"), QStringLiteral("active"), QString(), true, true, true, 0),
+            channelRow(QStringLiteral("g-just"), QStringLiteral("active"), QString(), true, true, true,
+                       now - 30 * 1000),
+            channelRow(QStringLiteral("g-min"), QStringLiteral("active"), QString(), true, true, true,
+                       now - 5 * 60 * 1000),
+            channelRow(QStringLiteral("g-hour"), QStringLiteral("active"), QString(), true, true, true,
+                       now - 3 * 60 * 60 * 1000),
+            channelRow(QStringLiteral("g-day"), QStringLiteral("active"), QString(), true, true, true,
+                       now - 2 * 24 * 60 * 60 * 1000),
+            channelRow(QStringLiteral("g-future"), QStringLiteral("active"), QString(), true, true, true,
+                       now + 60 * 1000),
+            channelRow(QStringLiteral("g-idle"), QStringLiteral("joined"), QString(), true, true, false),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {}, idsVariant, QVariantList {},
+                                               QStringList(), channels, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        auto detail = [dialog](int index) {
+            return dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeDetail_%1").arg(index));
+        };
+        QCOMPARE(detail(0), QStringLiteral("Discover only · Not published yet"));
+        QCOMPARE(detail(1), QStringLiteral("Discover only · Not published yet"));
+        QCOMPARE(detail(2), QStringLiteral("Discover only · Last published just now"));
+        QVERIFY2(detail(3).contains(QStringLiteral("min ago")), qPrintable(detail(3)));
+        QVERIFY2(detail(4).contains(QStringLiteral("h ago")), qPrintable(detail(4)));
+        QVERIFY2(detail(5).contains(QStringLiteral("d ago")), qPrintable(detail(5)));
+        QCOMPARE(detail(6), QStringLiteral("Discover only · Last published just now"));
+        QCOMPARE(detail(7), QStringLiteral("Topic joined; announcements are off. · Not advertising"));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoverySaveResponseRefreshesRuntime()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantList joinedChannel { channelRow(QStringLiteral("group-a"), QStringLiteral("joined"),
+                                                QString(), true, true, false) };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList {},
+            QStringList(), joinedChannel, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0")),
+                 QStringLiteral("Listening"));
+
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QVariantList activeChannel { channelRow(QStringLiteral("group-a"), QStringLiteral("active"),
+                                                QString(), true, true, true, now - 1000) };
+        QVariantMap savedOptions = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList { QStringLiteral("group-a") },
+            QStringList(), activeChannel, true, now);
+        QVariantMap status = savedDiscoveryStatus(discoveryStatus(true, true),
+            QVariantList { QStringLiteral("group-a") }, QVariantList { QStringLiteral("group-a") });
+        status.insert(QStringLiteral("group_channel_state_supported"), true);
+        status.insert(QStringLiteral("group_channel_counts"), savedOptions.value(QStringLiteral("runtime_counts")));
+        status.insert(QStringLiteral("group_channels_checked_at_ms"), now);
+        status.insert(QStringLiteral("group_channels_stale"), false);
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setAdvertiseSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-a"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        bridge.reply(call->requestId, QStringLiteral("debrid.source.discovery.set"), QVariantMap {
+            { QStringLiteral("status"), status },
+            { QStringLiteral("options"), savedOptions },
+        });
+        QTest::qWait(30);
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY(view->property("sourceGroupOptionsLoaded").toBool());
+
+        const int before = bridge.requestCount(QStringLiteral("debrid.source.discovery.groups"));
+        QVERIFY(QMetaObject::invokeMethod(view, "openGroupDiscovery"));
+        QTest::qWait(30);
+        QCOMPARE(bridge.requestCount(QStringLiteral("debrid.source.discovery.groups")), before);
+        dialog = view->findChild<QObject*>(QStringLiteral("groupDiscoveryDialog"));
+        QVERIFY2(dialog != nullptr && dialog->property("opened").toBool(), "dialog did not reopen from the save response");
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0")), QStringLiteral("Active"));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRefreshPreservesStagedSelection()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Alpha"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("group-b"), QStringLiteral("Beta"),
+                     QStringLiteral("GROUP_TIER_DYADIC"), QStringLiteral("Dyadic / Tier 1"), true, QString()),
+        };
+        QVariantList activeChannel { channelRow(QStringLiteral("group-a"), QStringLiteral("active"),
+                                                QString(), true, true, true) };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList {},
+            QStringList(), activeChannel, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-b"))),
+                                          Q_ARG(QVariant, QVariant(true))));
+        QVERIFY(dialog->property("dirty").toBool());
+        const int before = bridge.requestCount(QStringLiteral("debrid.source.discovery.groups"));
+        QQuickItem* refresh = dialogItem(dialog, QStringLiteral("groupDiscoveryRefreshButton"));
+        QVERIFY(refresh != nullptr);
+        QVERIFY(clickItem(refresh));
+        QTest::qWait(20);
+        QCOMPARE(bridge.requestCount(QStringLiteral("debrid.source.discovery.groups")), before + 1);
+        const QString request = bridge.lastRequestIdFor(QStringLiteral("debrid.source.discovery.groups"));
+        QVERIFY(!request.isEmpty());
+        QVariantList inactiveChannel { channelRow(QStringLiteral("group-a"), QStringLiteral("inactive"),
+                                                  QStringLiteral("topic_not_joined")) };
+        QVariantMap refreshed = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList {},
+            QStringList(), inactiveChannel, true);
+        bridge.reply(request, QStringLiteral("debrid.source.discovery.groups"), refreshed);
+        QTest::qWait(30);
+        QVERIFY(dialog->property("opened").toBool());
+        QVERIFY(dialog->property("dirty").toBool());
+        QVERIFY(variantStrings(dialog->property("discoverIds")).contains(QStringLiteral("group-b")));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0")), QStringLiteral("Inactive"));
+        QVERIFY(refresh->property("enabled").toBool());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryLegacyIneligibleRemoval()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+            groupRow(QStringLiteral("public-1"), QStringLiteral("Open swarm"),
+                     QStringLiteral("GROUP_TIER_PUBLIC"), QStringLiteral("Public"), false,
+                     QStringLiteral("PUBLIC_TIER")),
+        };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a"), QStringLiteral("public-1") },
+            QVariantList { QStringLiteral("public-1") });
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QQuickItem* toggle = dialogItem(dialog, QStringLiteral("groupDiscoveryIneligibleDiscoverToggle_0"));
+        QVERIFY(toggle != nullptr);
+        QVERIFY(toggle->property("checked").toBool());
+        QVERIFY(!toggle->property("enabled").toBool());
+        QQuickItem* saved = dialogItem(dialog, QStringLiteral("groupDiscoveryIneligibleSaved_0"));
+        QVERIFY(saved != nullptr && saved->isVisible());
+        QQuickItem* remove = dialogItem(dialog, QStringLiteral("groupDiscoveryIneligibleRemove_0"));
+        QVERIFY(remove != nullptr && remove->isVisible());
+        QVERIFY(clickItem(remove));
+        QTest::qWait(20);
+        QVERIFY(!variantStrings(dialog->property("discoverIds")).contains(QStringLiteral("public-1")));
+        QVERIFY(!variantStrings(dialog->property("advertiseIds")).contains(QStringLiteral("public-1")));
+        QVERIFY(dialog->property("dirty").toBool());
+        QQuickItem* save = dialogItem(dialog, QStringLiteral("groupDiscoverySaveButton"));
+        QVERIFY(save != nullptr);
+        QVERIFY(clickItem(save));
+        QTest::qWait(20);
+        const StubCoreBridge::Call* call = bridge.lastCallFor(QStringLiteral("debrid.source.discovery.set"));
+        QVERIFY(call != nullptr);
+        QVERIFY(!variantStrings(call->params.value(QStringLiteral("discovery_groups")))
+                     .contains(QStringLiteral("public-1")));
+        QVERIFY(!variantStrings(call->params.value(QStringLiteral("advertise_groups")))
+                     .contains(QStringLiteral("public-1")));
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRuntimeOpenGroups()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantList channels { channelRow(QStringLiteral("group-a"), QStringLiteral("unavailable"),
+                                           QStringLiteral("not_joined")) };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList {},
+            QStringList(), channels, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QQuickItem* openGroups = dialogItem(dialog, QStringLiteral("groupDiscoveryRuntimeOpenGroupsButton"));
+        QVERIFY(openGroups != nullptr && openGroups->isVisible());
+        QSignalSpy spy(view, SIGNAL(openGroupsRequested()));
+        QVERIFY(clickItem(openGroups));
+        QTest::qWait(20);
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(!dialog->property("opened").toBool());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRuntimeAccessibility()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantList channels { channelRow(QStringLiteral("group-a"), QStringLiteral("active"),
+                                           QString(), true, true, true) };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList {},
+            QStringList(), channels, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+
+        QQuickItem* badge = dialogItem(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0"));
+        QVERIFY(badge != nullptr);
+        const QString badgeName = accessibleName(badge);
+        QVERIFY2(badgeName.contains(QStringLiteral("Band Practice")), qPrintable(badgeName));
+        QVERIFY2(badgeName.contains(QStringLiteral("Active")), qPrintable(badgeName));
+        QQuickItem* summary = dialogItem(dialog, QStringLiteral("groupDiscoveryRuntimeSummary"));
+        QVERIFY(summary != nullptr);
+        QVERIFY(!accessibleName(summary).isEmpty());
+        QQuickItem* refresh = dialogItem(dialog, QStringLiteral("groupDiscoveryRefreshButton"));
+        QVERIFY(refresh != nullptr);
+        QVERIFY(!accessibleName(refresh).isEmpty());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRuntimeRefreshFailure()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        QVariantList groups {
+            groupRow(QStringLiteral("group-a"), QStringLiteral("Band Practice"),
+                     QStringLiteral("GROUP_TIER_PRIVATE"), QStringLiteral("Private / Tier N"), true, QString()),
+        };
+        QVariantList channels { channelRow(QStringLiteral("group-a"), QStringLiteral("active"),
+                                           QString(), true, true, true) };
+        QVariantMap options = discoveryOptions(groups, QVariantList {},
+            QVariantList { QStringLiteral("group-a") }, QVariantList {},
+            QStringList(), channels, true);
+        QObject* dialog = openGroupDiscoveryDialog(bridge, view, discoveryStatus(true, true), options);
+        QVERIFY2(dialog != nullptr, "group discovery dialog did not open");
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDiscoverSelected",
+                                          Q_ARG(QVariant, QVariant(QStringLiteral("group-a"))),
+                                          Q_ARG(QVariant, QVariant(false))));
+
+        QQuickItem* refresh = dialogItem(dialog, QStringLiteral("groupDiscoveryRefreshButton"));
+        QVERIFY(refresh != nullptr);
+        QVERIFY(clickItem(refresh));
+        QTest::qWait(20);
+        const QString request = bridge.lastRequestIdFor(QStringLiteral("debrid.source.discovery.groups"));
+        QVERIFY(!request.isEmpty());
+        bridge.fail(request, QStringLiteral("debrid.source.discovery.groups"),
+                    QStringLiteral("Could not load groups."));
+        QTest::qWait(30);
+        QVERIFY(dialog->property("opened").toBool());
+        QQuickItem* error = dialogItem(dialog, QStringLiteral("groupDiscoveryErrorNotice"));
+        QVERIFY(error != nullptr && error->isVisible());
+        QVERIFY2(error->property("text").toString().contains(QStringLiteral("Could not")),
+                 qPrintable(error->property("text").toString()));
+        QCOMPARE(dialogItemText(dialog, QStringLiteral("groupDiscoveryRuntimeBadge_0")), QStringLiteral("Active"));
+        QVERIFY(refresh->property("enabled").toBool());
+        verifyNoWarnings(harness.warnings);
+    }
+
+    void groupDiscoveryRuntimeStatusStale()
+    {
+        StubCoreBridge bridge;
+        bridge.setCapabilities(true, QVariantMap { { QStringLiteral("debrid_source"), true } }, QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+        bool ok = false;
+        QQuickItem* view = createView(harness, host, QStringLiteral("AddonsView"), ok);
+        QVERIFY2(ok && view != nullptr, "AddonsView failed to instantiate");
+
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QVariantMap status = sourceStatus(true, true);
+        status.insert(QStringLiteral("daemon_connected"), false);
+        status.insert(QStringLiteral("local_daemon"), false);
+        status.insert(QStringLiteral("discovery_editable"), false);
+        status.insert(QStringLiteral("discovery_loaded"), true);
+        status.insert(QStringLiteral("group_discovery_supported"), false);
+        status.insert(QStringLiteral("group_discovery_reason"), QStringLiteral("DAEMON_OFFLINE"));
+        status.insert(QStringLiteral("discovery_groups"), QVariantList { QStringLiteral("group-a") });
+        status.insert(QStringLiteral("advertise_groups"), QVariantList {});
+        QVariantMap counts;
+        counts.insert(QStringLiteral("active"), 1);
+        counts.insert(QStringLiteral("joined"), 0);
+        counts.insert(QStringLiteral("inactive"), 0);
+        counts.insert(QStringLiteral("unavailable"), 0);
+        counts.insert(QStringLiteral("needs_attention"), 0);
+        status.insert(QStringLiteral("group_channel_state_supported"), true);
+        status.insert(QStringLiteral("group_channel_counts"), counts);
+        status.insert(QStringLiteral("group_channels_checked_at_ms"), now);
+        status.insert(QStringLiteral("group_channels_stale"), true);
+        QVERIFY(QMetaObject::invokeMethod(view, "applyDebridSourceStatus", Q_ARG(QVariant, QVariant(status))));
+        QTest::qWait(30);
+
+        QQuickItem* runtime = firstItem(view, QStringLiteral("debridSourceGroupRuntimeSummary"));
+        QVERIFY2(runtime != nullptr, "card runtime line missing");
+        QVERIFY(runtime->isVisible());
+        QVERIFY2(runtime->property("text").toString().contains(QStringLiteral("Active 1")),
+                 qPrintable(runtime->property("text").toString()));
+        QVERIFY2(runtime->property("text").toString().contains(QStringLiteral("last known")),
+                 qPrintable(runtime->property("text").toString()));
+        QQuickItem* manage = firstItem(view, QStringLiteral("debridSourceGroupManageButton"));
+        QVERIFY(manage != nullptr);
+        QVERIFY(!manage->property("enabled").toBool());
+        verifyNoWarnings(harness.warnings);
+    }
+
     void hintRegistryHasM26Entries()
     {
         Harness harness;
@@ -1520,6 +2224,18 @@ private slots:
                  QStringLiteral("groupDiscoverySaveButton"),
                  QStringLiteral("groupDiscoveryCancelButton"),
                  QStringLiteral("groupDiscoveryOpenGroupsButton"),
+                 QStringLiteral("debridSourceGroupRuntimeSummary"),
+                 QStringLiteral("groupDiscoveryRuntimeSummary"),
+                 QStringLiteral("groupDiscoveryRuntimeChecked"),
+                 QStringLiteral("groupDiscoveryRefreshButton"),
+                 QStringLiteral("groupDiscoveryRuntimeFallbackNotice"),
+                 QStringLiteral("groupDiscoveryRuntimeBadge_"),
+                 QStringLiteral("groupDiscoveryRuntimeDetail_"),
+                 QStringLiteral("groupDiscoveryRuntimeOpenGroupsButton"),
+                 QStringLiteral("groupDiscoveryIneligibleRemove_"),
+                 QStringLiteral("groupDiscoveryIneligibleSaved_"),
+                 QStringLiteral("groupDiscoveryStaleRuntime_"),
+                 QStringLiteral("groupDiscoveryRuntimeWarning_"),
                  QStringLiteral("debridSourceCopyUserId_"),
                  QStringLiteral("debridSourceIndexerLookupSwitch"),
              }) {

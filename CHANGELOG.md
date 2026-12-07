@@ -6,10 +6,57 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 26.6.1 — Group Discovery Channel State
+([SPEC.md §8 UI M26.6.1](SPEC.md#ui-milestone-2661-group-discovery-channel-state)).
+
+### Added
+
+- The group discovery selector now shows the Core M18.4.2 runtime state of every
+  selected group and saved stale ID: Active, Listening, Inactive, Not joined,
+  No key material, Topic unavailable, Group state unavailable, Not selected or
+  State unavailable, with a last-publish line (relative time, "Not published
+  yet", or "Not advertising") and never a fabricated countdown.
+- A runtime summary (active/listening/needs-attention/not-selected), a checked-at
+  timestamp, an explicit Refresh action and an Open Groups action for selected
+  groups the daemon reports as not joined.
+- Legacy-selected ineligible groups (personal/public/unknown tier) are now shown
+  as "Saved, cannot activate" with a Remove action instead of an unreachable
+  selection.
+- A compact runtime line on the signed-discovery card (active / needs attention,
+  marked "(last known)" while the daemon is offline).
+
+### Changed
+
+- `debrid.source.discovery.groups`, `debrid.source.discovery.set` and
+  `debrid.source.status` project the daemon's `group_channels` (stable tokens,
+  no topic name or secret); a save response now carries the full refreshed
+  selector projection, so runtime badges and counts update without a second
+  fetch.
+- Daemons older than 0.30.0 keep the selector and static eligibility but show an
+  explicit "runtime channel state unavailable" notice; nothing claims Active
+  without a daemon token.
+
 ### Fixed
 
+- The selector no longer promises "eligible" as if it were active, and cannot
+  show a public/personal legacy selection without an explicit removal path.
 - Test determinism for the metadata rate limiter: the client now routes every wait through an injectable sleep seam, and `TestRateLimitedHTTPClientEnforcesIntervalAndUserAgent` asserts the computed pacing against a fake clock instead of wall-clock timestamps recorded by the test server. The test is stable under `-race` and full-suite load, so `make verify` no longer needs the `GOFLAGS=-p=1` workaround.
 - UI M35 progressive source events (`stream.resolve.progress`, `album.sources.progress`) are excluded from the debug last-event summary, so candidate, magnet and tracker payloads never leak into the debug view or the diagnostic export.
+
+### Verification
+
+- Failing-first Go tests for the channel projection and the old-daemon fallback;
+  hermetic tests for every state/reason token, stale rows, missing channels,
+  counts/warnings, version gates, set-response projection and offline cache.
+- Offscreen QML runtime badge matrix, last-publish formatting, save-refresh,
+  refresh-preserves-staged, fallback, legacy removal, Open Groups, offline
+  staleness and accessibility; updated M24.1 hint inventory.
+- `make proto-check`, `make version-check`, `make release-check` and
+  `make verify` pass.
 
 ## [0.35.0] - 2026-12-07
 

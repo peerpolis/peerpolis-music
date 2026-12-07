@@ -60,6 +60,10 @@ var (
 	// discovery RPC with no group fields, which is indistinguishable on the wire
 	// from an M18.4 daemon with empty group lists.
 	minVersionGroupDiscovery = SemVer{Major: 0, Minor: 23, Patch: 0}
+	// minVersionGroupChannelState is Core M18.4.2 (per-group discovery channel
+	// state). The additive proto fields are indistinguishable from absent on the
+	// wire, so an older daemon that ignores them must be detected by version.
+	minVersionGroupChannelState = SemVer{Major: 0, Minor: 30, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -160,6 +164,20 @@ func GroupDiscoveryVersionSupported(raw string) (supported bool, known bool) {
 		return false, false
 	}
 	return CompareCore(parsed, minVersionGroupDiscovery) >= 0, true
+}
+
+// GroupChannelStateSupported reports whether the connected peerpolisd reports
+// Core M18.4.2 per-group discovery channel state. Like the M18.4 gate this is a
+// version check because an older daemon silently ignores the additive
+// group_channels fields, which is indistinguishable from a newer daemon with no
+// configured groups. `known` is false when the version cannot be parsed, in
+// which case callers must not claim runtime state.
+func GroupChannelStateSupported(raw string) (supported bool, known bool) {
+	parsed, ok := ParseDaemonVersion(raw)
+	if !ok {
+		return false, false
+	}
+	return CompareCore(parsed, minVersionGroupChannelState) >= 0, true
 }
 
 // FeatureMinimumVersion returns the documented minimum peerpolisd version for

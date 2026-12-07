@@ -34,6 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.36.0" date="2026-12-07">
+      <description>
+        <p>
+          Group discovery now consumes the daemon's per-group discovery channel
+          state (Core M18.4.2): the selector shows Active, Listening, Inactive,
+          Not joined, No key material, Topic unavailable, Group state unavailable
+          or Not selected per group, with the last publish time, a runtime
+          summary, an explicit refresh and an Open Groups action for not-joined
+          groups. Legacy-selected personal/public groups gain a real remove
+          action, the save response refreshes the badges without a second fetch,
+          older daemons show an explicit runtime-state-unavailable notice, and no
+          group is ever claimed active without a daemon channel token.
+        </p>
+      </description>
+    </release>
     <release version="0.35.0" date="2026-12-07">
       <description>
         <p>
