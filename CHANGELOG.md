@@ -6,6 +6,53 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 37 — Library Policy & Promotion Counters in Settings
+([SPEC.md §8 UI M37](SPEC.md#ui-milestone-37-library-policy--promotion-counters-in-settings)).
+
+### Added
+
+- SemVer compatibility gates in `go/internal/daemon/compat.go` for Core M19.3
+  (`LibraryPolicyVersionSupported`, `0.31.0`) and Core M19.4
+  (`LibraryPromotionTelemetryVersionSupported`, `0.32.0`).
+- `LibraryConfigUpdate` and `(*Client).UpdateLibraryConfig` in
+  `go/internal/daemon/library.go` supporting policy-only, `library_dir`-only,
+  and combined `SetLibraryConfig` updates (preserving `SetLibraryConfig`
+  compatibility).
+- `library.config` and `library.setConfig` policy projection and pre-RPC
+  validation in `go/internal/app/library_storage.go` (`policy_supported`,
+  `policy_message`, normalized `policy`, `auto_cache_max_total_bytes`,
+  `auto_cache_budget_authority`, `policy_restart_required`).
+- `ReasonCountDTO`, `LibraryPromotionTelemetryDTO`, `library_promotion_supported`,
+  and `library_promotion` projection on `diagnostics.get` in
+  `go/internal/app/identity_diagnostics.go`.
+- Auto-promotion policy editor (MiB/% units, origin toggles, validation, dirty
+  gating, Apply/Reset, budget/authority summary, policy restart notice) and
+  promotion/dedupe/eviction telemetry counters + sorted reason breakdowns inside
+  the **Content Library (peerpolisd)** card in `ui/qml/views/SettingsView.qml`,
+  with capability notices for `< 0.31.0` and `< 0.32.0`, `SettingsHelp.qml`
+  copy, and `HintRegistry.qml` schema-v2 entries.
+
+### Changed
+
+- `SettingsView.loadLibraryConfig()` now refreshes both `library.config` and
+  `diagnostics.get` (`connections_limit: 1, trackers_limit: 1`) so Refresh and
+  policy saves update both policy and promotion telemetry.
+- Updated `ui/tests/test_m24_ui.cpp` catalog count expectation from `87` to `95`
+  for the eight new `library.*` settings help entries.
+
+### Verification
+
+- Go unit tests in `go/internal/daemon/m37_library_policy_test.go` and
+  `go/internal/app/m37_library_policy_test.go` (`CGO_ENABLED=0` and `-race`).
+- Offscreen QML tests (`m37_ui`, `m27_ui`, `m24_ui`, `m24_1_ui`, full `ctest`)
+  with zero QML warnings; `make proto-check`, `make workflow-test`,
+  `make version-check`, `make release-check`, `make version-surfaces`, and
+  `make verify` pass.
+
 ## [0.40.1] - 2026-12-07
 
 ### Milestone

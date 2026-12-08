@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc/codes"
@@ -51,20 +52,33 @@ func (c *Client) GetLibraryConfig(ctx context.Context) (*pbv1.GetLibraryConfigRe
 	return resp, nil
 }
 
-// SetLibraryConfig persists a new library root (restart-only, no file moves).
-func (c *Client) SetLibraryConfig(ctx context.Context, libraryDir string) (*pbv1.SetLibraryConfigResponse, error) {
+// LibraryConfigUpdate updates the daemon library root and/or auto-promotion policy.
+type LibraryConfigUpdate struct {
+	LibraryDir string
+	Policy     *pbv1.LibraryPromotionPolicy
+}
+
+// UpdateLibraryConfig persists an updated library root and/or auto-promotion policy.
+func (c *Client) UpdateLibraryConfig(ctx context.Context, upd LibraryConfigUpdate) (*pbv1.SetLibraryConfigResponse, error) {
 	svc, err := c.activeService()
 	if err != nil {
 		return nil, err
 	}
+	dir := strings.TrimSpace(upd.LibraryDir)
 	resp, err := svc.SetLibraryConfig(ctx, &pbv1.SetLibraryConfigRequest{
-		LibraryDir:       libraryDir,
-		AcceptRelocation: true,
+		LibraryDir:       dir,
+		AcceptRelocation: dir != "",
+		Policy:           upd.Policy,
 	})
 	if err != nil {
 		return nil, c.libraryError(err)
 	}
 	return resp, nil
+}
+
+// SetLibraryConfig persists a new library root (restart-only, no file moves).
+func (c *Client) SetLibraryConfig(ctx context.Context, libraryDir string) (*pbv1.SetLibraryConfigResponse, error) {
+	return c.UpdateLibraryConfig(ctx, LibraryConfigUpdate{LibraryDir: libraryDir})
 }
 
 // GetLibraryStats reads item/byte/pin/reference counters.

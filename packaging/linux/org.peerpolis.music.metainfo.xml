@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.41.0" date="2026-12-07">
+      <description>
+        <p>
+          Settings now surfaces the daemon's effective auto-promotion policy and
+          unified auto_cache budget (with live MiB and percentage controls,
+          origin filters, validation, and policy-only saves via SetLibraryConfig)
+          alongside live and persisted promotion, deduplication, eviction, skip,
+          and failure counters from diagnostics, degrading honestly against
+          older peerpolisd releases.
+        </p>
+      </description>
+    </release>
     <release version="0.40.1" date="2026-12-07">
       <description>
         <p>

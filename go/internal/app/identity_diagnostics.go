@@ -342,38 +342,75 @@ type DiagnosticsDTO struct {
 	NATReachabilityForced bool           `json:"nat_reachability_forced"`
 	PortMapping           PortMappingDTO `json:"port_mapping"`
 	// Core M16.1 port reachability self-test projection.
-	ReachabilityTestSupported       bool                       `json:"reachability_test_supported"`
-	ReachabilityTestActionEnabled   bool                       `json:"reachability_test_action_enabled"`
-	ReachabilityTestDisabledCode    string                     `json:"reachability_test_disabled_code,omitempty"`
-	ReachabilityTestDisabledMessage string                     `json:"reachability_test_disabled_message,omitempty"`
-	LastReachabilityTest            *ReachabilityTestResultDTO `json:"last_reachability_test"`
-	NetworkDiagnosticsState         string                     `json:"network_diagnostics_state"`
-	Connections                     []ConnectionDTO            `json:"connections"`
-	ConnectionsTotal                uint32                     `json:"connections_total"`
-	ConnectionsLimit                uint32                     `json:"connections_limit"`
-	ConnectionSummary               ConnectionSummaryDTO       `json:"connections_summary"`
-	Trackers                        []TrackerDTO               `json:"trackers"`
-	TrackersTotal                   uint32                     `json:"trackers_total"`
-	TrackersLimit                   uint32                     `json:"trackers_limit"`
-	TrackerStates                   []TrackerStateCountDTO     `json:"tracker_states"`
-	ActiveRelayAddrs                []string                   `json:"active_relay_addrs"`
-	DCUtRUpgradesTotal              uint64                     `json:"dcutr_upgrades_total"`
-	DHTRoutingTableSize             uint32                     `json:"dht_routing_table_size"`
-	DHTAvgLookupMS                  float64                    `json:"dht_avg_lookup_ms"`
-	UltrapeerHitRate                float64                    `json:"ultrapeer_hit_rate"`
-	UltrapeerHitRatePct             float64                    `json:"ultrapeer_hit_rate_pct"`
-	StreamCacheBytes                uint64                     `json:"stream_cache_bytes"`
-	GroupPoolBytes                  uint64                     `json:"group_pool_bytes"`
-	LastGCAt                        int64                      `json:"last_gc_at"`
-	LastGCReclaimedBytes            uint64                     `json:"last_gc_reclaimed_bytes"`
-	LastAuditAt                     int64                      `json:"last_audit_at"`
-	LastAuditCorruptedChunks        uint64                     `json:"last_audit_corrupted_chunks"`
-	LastAuditRepairedChunks         uint64                     `json:"last_audit_repaired_chunks"`
-	ActiveSwarms                    []SwarmBottleneckDTO       `json:"active_swarms"`
-	BandwidthPolicy                 BandwidthPolicyDTO         `json:"bandwidth_policy"`
-	HeadlessSeedbox                 bool                       `json:"headless_seedbox"`
-	MetricsAddr                     string                     `json:"metrics_addr,omitempty"`
-	Debrid                          *DebridDiagnosticsDTO      `json:"debrid,omitempty"`
+	ReachabilityTestSupported       bool                          `json:"reachability_test_supported"`
+	ReachabilityTestActionEnabled   bool                          `json:"reachability_test_action_enabled"`
+	ReachabilityTestDisabledCode    string                        `json:"reachability_test_disabled_code,omitempty"`
+	ReachabilityTestDisabledMessage string                        `json:"reachability_test_disabled_message,omitempty"`
+	LastReachabilityTest            *ReachabilityTestResultDTO    `json:"last_reachability_test"`
+	NetworkDiagnosticsState         string                        `json:"network_diagnostics_state"`
+	Connections                     []ConnectionDTO               `json:"connections"`
+	ConnectionsTotal                uint32                        `json:"connections_total"`
+	ConnectionsLimit                uint32                        `json:"connections_limit"`
+	ConnectionSummary               ConnectionSummaryDTO          `json:"connections_summary"`
+	Trackers                        []TrackerDTO                  `json:"trackers"`
+	TrackersTotal                   uint32                        `json:"trackers_total"`
+	TrackersLimit                   uint32                        `json:"trackers_limit"`
+	TrackerStates                   []TrackerStateCountDTO        `json:"tracker_states"`
+	ActiveRelayAddrs                []string                      `json:"active_relay_addrs"`
+	DCUtRUpgradesTotal              uint64                        `json:"dcutr_upgrades_total"`
+	DHTRoutingTableSize             uint32                        `json:"dht_routing_table_size"`
+	DHTAvgLookupMS                  float64                       `json:"dht_avg_lookup_ms"`
+	UltrapeerHitRate                float64                       `json:"ultrapeer_hit_rate"`
+	UltrapeerHitRatePct             float64                       `json:"ultrapeer_hit_rate_pct"`
+	StreamCacheBytes                uint64                        `json:"stream_cache_bytes"`
+	GroupPoolBytes                  uint64                        `json:"group_pool_bytes"`
+	LastGCAt                        int64                         `json:"last_gc_at"`
+	LastGCReclaimedBytes            uint64                        `json:"last_gc_reclaimed_bytes"`
+	LastAuditAt                     int64                         `json:"last_audit_at"`
+	LastAuditCorruptedChunks        uint64                        `json:"last_audit_corrupted_chunks"`
+	LastAuditRepairedChunks         uint64                        `json:"last_audit_repaired_chunks"`
+	ActiveSwarms                    []SwarmBottleneckDTO          `json:"active_swarms"`
+	BandwidthPolicy                 BandwidthPolicyDTO            `json:"bandwidth_policy"`
+	HeadlessSeedbox                 bool                          `json:"headless_seedbox"`
+	MetricsAddr                     string                        `json:"metrics_addr,omitempty"`
+	Debrid                          *DebridDiagnosticsDTO         `json:"debrid,omitempty"`
+	LibraryPromotionSupported       bool                          `json:"library_promotion_supported"`
+	LibraryPromotion                *LibraryPromotionTelemetryDTO `json:"library_promotion,omitempty"`
+}
+
+// ReasonCountDTO projects one bounded skip or failure reason counter from Core M19.4.
+type ReasonCountDTO struct {
+	Reason string `json:"reason"`
+	Count  uint64 `json:"count"`
+}
+
+// LibraryPromotionTelemetryDTO projects Core M19.4 LibraryPromotionTelemetry in snake_case JSON.
+type LibraryPromotionTelemetryDTO struct {
+	AutoPromote                     bool             `json:"auto_promote"`
+	AutoPromoteOrigins              []string         `json:"auto_promote_origins"`
+	AutoPromoteMaxFileBytes         uint64           `json:"auto_promote_max_file_bytes"`
+	AutoPromoteMaxAlbumBytes        uint64           `json:"auto_promote_max_album_bytes"`
+	AutoPromoteMaxTotalBytes        uint64           `json:"auto_promote_max_total_bytes"`
+	AutoPromoteMinFreeBytes         uint64           `json:"auto_promote_min_free_bytes"`
+	AutoPromoteMinFreePercent       uint64           `json:"auto_promote_min_free_percent"`
+	AutoPromotePinKind              string           `json:"auto_promote_pin_kind"`
+	PromotedItemsTotal              uint64           `json:"promoted_items_total"`
+	PromotedBytesTotal              uint64           `json:"promoted_bytes_total"`
+	DuplicateItemsTotal             uint64           `json:"duplicate_items_total"`
+	PreflightDedupeHitsTotal        uint64           `json:"preflight_dedupe_hits_total"`
+	PreflightDedupeBytesTotal       uint64           `json:"preflight_dedupe_bytes_total"`
+	SkippedItemsTotal               uint64           `json:"skipped_items_total"`
+	DeferredItemsTotal              uint64           `json:"deferred_items_total"`
+	FailedItemsTotal                uint64           `json:"failed_items_total"`
+	EvictionsTotal                  uint64           `json:"evictions_total"`
+	EvictedBytesTotal               uint64           `json:"evicted_bytes_total"`
+	SkipsByReason                   []ReasonCountDTO `json:"skips_by_reason"`
+	FailuresByReason                []ReasonCountDTO `json:"failures_by_reason"`
+	LibraryItems                    uint64           `json:"library_items"`
+	LibraryBytes                    uint64           `json:"library_bytes"`
+	LibraryDedupeHits               uint64           `json:"library_dedupe_hits"`
+	LibraryDuplicatesPreventedBytes uint64           `json:"library_duplicates_prevented_bytes"`
+	LibraryAutoCachePins            uint64           `json:"library_auto_cache_pins"`
 }
 
 type DiagnosticsRunGCRequest struct {
@@ -850,6 +887,8 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 			ActiveSwarms:                    []SwarmBottleneckDTO{},
 			BandwidthPolicy:                 toBandwidthPolicyDTO(nil),
 			Debrid:                          &debridSection,
+			LibraryPromotionSupported:       false,
+			LibraryPromotion:                nil,
 		})
 	}
 	resp, err := client.GetDiagnosticsPage(ctx, pageReq)
@@ -895,6 +934,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 	} else if resp.GetConnectionsTotal() > 0 || resp.GetTrackersTotal() > 0 {
 		networkState = "ok"
 	}
+	libPromotion := toLibraryPromotionDTO(resp.GetLibraryPromotion())
 	return EncodeOK(DiagnosticsDTO{
 		DaemonConnected:                 true,
 		NATReachability:                 daemon.FormatNATReachability(resp.GetNatReachability()),
@@ -934,6 +974,8 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		HeadlessSeedbox:                 resp.GetHeadlessSeedbox(),
 		MetricsAddr:                     resp.GetMetricsAddr(),
 		Debrid:                          &debridSection,
+		LibraryPromotionSupported:       libPromotion != nil,
+		LibraryPromotion:                libPromotion,
 	})
 }
 
@@ -1603,5 +1645,52 @@ func toReachabilityTestResultDTO(p *pbv1.PortReachabilityTestResult, nowUnix int
 		Stale:             stale,
 		TargetsTruncated:  p.GetTargetsTruncated(),
 		Executed:          verdict == "open" || verdict == "closed" || verdict == "timeout",
+	}
+}
+
+func toReasonCountsDTO(in []*pbv1.ReasonCount) []ReasonCountDTO {
+	out := make([]ReasonCountDTO, 0, len(in))
+	for _, rc := range in {
+		if rc == nil {
+			continue
+		}
+		out = append(out, ReasonCountDTO{
+			Reason: strings.TrimSpace(rc.GetReason()),
+			Count:  rc.GetCount(),
+		})
+	}
+	return out
+}
+
+func toLibraryPromotionDTO(t *pbv1.LibraryPromotionTelemetry) *LibraryPromotionTelemetryDTO {
+	if t == nil {
+		return nil
+	}
+	return &LibraryPromotionTelemetryDTO{
+		AutoPromote:                     t.GetAutoPromote(),
+		AutoPromoteOrigins:              canonicalizeLibraryOrigins(t.GetAutoPromoteOrigins()),
+		AutoPromoteMaxFileBytes:         t.GetAutoPromoteMaxFileBytes(),
+		AutoPromoteMaxAlbumBytes:        t.GetAutoPromoteMaxAlbumBytes(),
+		AutoPromoteMaxTotalBytes:        t.GetAutoPromoteMaxTotalBytes(),
+		AutoPromoteMinFreeBytes:         t.GetAutoPromoteMinFreeBytes(),
+		AutoPromoteMinFreePercent:       t.GetAutoPromoteMinFreePercent(),
+		AutoPromotePinKind:              strings.ToLower(strings.TrimSpace(t.GetAutoPromotePinKind())),
+		PromotedItemsTotal:              t.GetPromotedItemsTotal(),
+		PromotedBytesTotal:              t.GetPromotedBytesTotal(),
+		DuplicateItemsTotal:             t.GetDuplicateItemsTotal(),
+		PreflightDedupeHitsTotal:        t.GetPreflightDedupeHitsTotal(),
+		PreflightDedupeBytesTotal:       t.GetPreflightDedupeBytesTotal(),
+		SkippedItemsTotal:               t.GetSkippedItemsTotal(),
+		DeferredItemsTotal:              t.GetDeferredItemsTotal(),
+		FailedItemsTotal:                t.GetFailedItemsTotal(),
+		EvictionsTotal:                  t.GetEvictionsTotal(),
+		EvictedBytesTotal:               t.GetEvictedBytesTotal(),
+		SkipsByReason:                   toReasonCountsDTO(t.GetSkipsByReason()),
+		FailuresByReason:                toReasonCountsDTO(t.GetFailuresByReason()),
+		LibraryItems:                    t.GetLibraryItems(),
+		LibraryBytes:                    t.GetLibraryBytes(),
+		LibraryDedupeHits:               t.GetLibraryDedupeHits(),
+		LibraryDuplicatesPreventedBytes: t.GetLibraryDuplicatesPreventedBytes(),
+		LibraryAutoCachePins:            t.GetLibraryAutoCachePins(),
 	}
 }

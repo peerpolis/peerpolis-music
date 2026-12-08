@@ -332,6 +332,32 @@ QtObject {
             text: qsTr("Validate checks the daemon path; Apply saves it and Reset restores the default."),
             note: qsTr("Path changes take effect after peerpolisd restarts."),
             noteLevel: "warning"
+        },
+        "library.auto_promote": {
+            text: qsTr("Promote hash-verified Debrid and external fills into the canonical library automatically."),
+            note: qsTr("Promoted tracks become auto-cache pins and may be evicted when the budget is full."),
+            noteLevel: "info"
+        },
+        "library.auto_promote_origins": {
+            text: qsTr("Choose which fill sources may be promoted automatically (Debrid and/or External).")
+        },
+        "library.auto_promote_max_file_bytes": {
+            text: qsTr("Maximum single file size (MiB) eligible for automatic promotion.")
+        },
+        "library.auto_promote_max_album_bytes": {
+            text: qsTr("Maximum total album size (MiB) eligible for automatic promotion.")
+        },
+        "library.auto_promote_max_total_bytes": {
+            text: qsTr("Unified total auto-cache budget (MiB) enforced across the library.")
+        },
+        "library.auto_promote_min_free_bytes": {
+            text: qsTr("Minimum free disk space (MiB) that must remain before auto-promotion runs.")
+        },
+        "library.auto_promote_min_free_percent": {
+            text: qsTr("Minimum percentage of free disk space (1–50%) reserved on the library volume.")
+        },
+        "library.policy_actions": {
+            text: qsTr("Apply persists policy edits to peerpolisd; Reset restores the active configuration.")
         }
     })
 

@@ -162,6 +162,69 @@ ScrollView {
     property var libraryLegacyRoot: ({})
     property bool legacyRootConfirmVisible: false
     property string reqRemoveLegacyRootId: ""
+    // UI Milestone 37: auto-promotion policy & promotion/dedupe telemetry.
+    property bool libraryPolicySupported: false
+    property string libraryPolicyMessage: ""
+    property bool libraryPolicyRestartRequired: false
+    property double libraryAutoCacheMaxTotalBytes: 0
+    property string libraryAutoCacheBudgetAuthority: ""
+    property var libraryLoadedPolicy: ({
+        autoPromote: true,
+        originDebrid: true,
+        originExternal: true,
+        maxFileMib: 2048,
+        maxAlbumMib: 10240,
+        maxTotalMib: 20480,
+        minFreeMib: 2048,
+        minFreePercent: 5,
+        pinKind: "auto_cache"
+    })
+    property string librarySetConfigMode: ""
+    property bool _syncingLibraryPolicy: false
+    property bool libraryDraftAutoPromote: true
+    property bool libraryDraftOriginDebrid: true
+    property bool libraryDraftOriginExternal: true
+    property int libraryDraftMaxFileMib: 2048
+    property int libraryDraftMaxAlbumMib: 10240
+    property int libraryDraftMaxTotalMib: 20480
+    property int libraryDraftMinFreeMib: 2048
+    property int libraryDraftMinFreePercent: 5
+    property string libraryDraftPinKind: "auto_cache"
+    property string reqLibraryPromotionDiagId: ""
+    property bool libraryPromotionLoaded: false
+    property bool libraryPromotionSupported: false
+    property var libraryPromotionTelemetry: ({})
+
+    readonly property bool libraryPolicyDirty: libraryPolicySupported && (
+        libraryDraftAutoPromote !== !!(libraryLoadedPolicy && libraryLoadedPolicy.autoPromote)
+        || libraryDraftOriginDebrid !== !!(libraryLoadedPolicy && libraryLoadedPolicy.originDebrid)
+        || libraryDraftOriginExternal !== !!(libraryLoadedPolicy && libraryLoadedPolicy.originExternal)
+        || libraryDraftMaxFileMib !== Number(libraryLoadedPolicy && libraryLoadedPolicy.maxFileMib !== undefined ? libraryLoadedPolicy.maxFileMib : 2048)
+        || libraryDraftMaxAlbumMib !== Number(libraryLoadedPolicy && libraryLoadedPolicy.maxAlbumMib !== undefined ? libraryLoadedPolicy.maxAlbumMib : 10240)
+        || libraryDraftMaxTotalMib !== Number(libraryLoadedPolicy && libraryLoadedPolicy.maxTotalMib !== undefined ? libraryLoadedPolicy.maxTotalMib : 20480)
+        || libraryDraftMinFreeMib !== Number(libraryLoadedPolicy && libraryLoadedPolicy.minFreeMib !== undefined ? libraryLoadedPolicy.minFreeMib : 2048)
+        || libraryDraftMinFreePercent !== Number(libraryLoadedPolicy && libraryLoadedPolicy.minFreePercent !== undefined ? libraryLoadedPolicy.minFreePercent : 5)
+    )
+    readonly property string libraryPolicyValidationText: {
+        if (libraryDraftMaxFileMib < 1 || libraryDraftMaxAlbumMib < 1
+                || libraryDraftMaxTotalMib < 1 || libraryDraftMinFreeMib < 1) {
+            return qsTr("Size limits must be at least 1 MiB.")
+        }
+        if (libraryDraftMinFreePercent < 1 || libraryDraftMinFreePercent > 50) {
+            return qsTr("Minimum free disk percentage must be between 1% and 50%.")
+        }
+        if (libraryDraftMaxFileMib > libraryDraftMaxAlbumMib) {
+            return qsTr("Max file size cannot exceed max album size.")
+        }
+        if (libraryDraftMaxAlbumMib > libraryDraftMaxTotalMib) {
+            return qsTr("Max album size cannot exceed total auto-cache budget.")
+        }
+        if (libraryDraftAutoPromote && !libraryDraftOriginDebrid && !libraryDraftOriginExternal) {
+            return qsTr("Select at least one auto-promotion origin (Debrid or External).")
+        }
+        return ""
+    }
+    readonly property bool libraryPolicyValid: libraryPolicyValidationText.length === 0
 
     readonly property int libraryMigrationTotal: Number(libraryMigration && libraryMigration.total !== undefined ? libraryMigration.total : 0)
     readonly property int libraryMigrationPending: Number(libraryMigration && libraryMigration.pending !== undefined ? libraryMigration.pending : 0)
@@ -306,10 +369,96 @@ ScrollView {
     }
 
     // ---- Unified content library (UI Milestone 27, SPEC §8) ----
+    function libraryBytesToMib(value, fallbackMib) {
+        var n = Number(value)
+        if (!isFinite(n) || n <= 0) return fallbackMib
+        return Math.max(1, Math.round(n / 1048576))
+    }
+
+    function normalizeLibraryPolicy(data) {
+        var pol = (data && data.policy) ? data.policy : (data || ({}))
+        var hasPolicyFields = !!(pol && (pol.auto_promote !== undefined
+            || pol.auto_promote_origins !== undefined
+            || pol.auto_promote_max_file_bytes !== undefined
+            || pol.auto_promote_max_album_bytes !== undefined
+            || pol.auto_promote_max_total_bytes !== undefined
+            || pol.auto_promote_min_free_bytes !== undefined
+            || pol.auto_promote_min_free_percent !== undefined))
+        var originDebrid = true
+        var originExternal = true
+        if (hasPolicyFields) {
+            var origins = pol.auto_promote_origins
+            originDebrid = false
+            originExternal = false
+            if (origins && origins.length !== undefined && typeof origins !== "string") {
+                for (var oi = 0; oi < origins.length; ++oi) {
+                    var orig = String(origins[oi])
+                    if (orig === "debrid") originDebrid = true
+                    else if (orig === "external") originExternal = true
+                }
+            }
+        }
+        var rawPct = Number(pol && pol.auto_promote_min_free_percent !== undefined ? pol.auto_promote_min_free_percent : 0)
+        var pct = (!isFinite(rawPct) || rawPct <= 0) ? 5 : Math.max(1, Math.min(50, Math.round(rawPct)))
+        return {
+            autoPromote: pol && pol.auto_promote !== undefined ? !!pol.auto_promote : true,
+            originDebrid: originDebrid,
+            originExternal: originExternal,
+            maxFileMib: libraryBytesToMib(pol ? pol.auto_promote_max_file_bytes : 0, 2048),
+            maxAlbumMib: libraryBytesToMib(pol ? pol.auto_promote_max_album_bytes : 0, 10240),
+            maxTotalMib: libraryBytesToMib(pol ? pol.auto_promote_max_total_bytes : 0, 20480),
+            minFreeMib: libraryBytesToMib(pol ? pol.auto_promote_min_free_bytes : 0, 2048),
+            minFreePercent: pct,
+            pinKind: pol && pol.auto_promote_pin_kind ? String(pol.auto_promote_pin_kind) : "auto_cache"
+        }
+    }
+
+    function syncLibraryPolicyControls() {
+        _syncingLibraryPolicy = true
+        libraryDraftAutoPromote = !!(libraryLoadedPolicy && libraryLoadedPolicy.autoPromote)
+        libraryDraftOriginDebrid = !!(libraryLoadedPolicy && libraryLoadedPolicy.originDebrid)
+        libraryDraftOriginExternal = !!(libraryLoadedPolicy && libraryLoadedPolicy.originExternal)
+        libraryDraftMaxFileMib = Number(libraryLoadedPolicy && libraryLoadedPolicy.maxFileMib !== undefined ? libraryLoadedPolicy.maxFileMib : 2048)
+        libraryDraftMaxAlbumMib = Number(libraryLoadedPolicy && libraryLoadedPolicy.maxAlbumMib !== undefined ? libraryLoadedPolicy.maxAlbumMib : 10240)
+        libraryDraftMaxTotalMib = Number(libraryLoadedPolicy && libraryLoadedPolicy.maxTotalMib !== undefined ? libraryLoadedPolicy.maxTotalMib : 20480)
+        libraryDraftMinFreeMib = Number(libraryLoadedPolicy && libraryLoadedPolicy.minFreeMib !== undefined ? libraryLoadedPolicy.minFreeMib : 2048)
+        libraryDraftMinFreePercent = Number(libraryLoadedPolicy && libraryLoadedPolicy.minFreePercent !== undefined ? libraryLoadedPolicy.minFreePercent : 5)
+        libraryDraftPinKind = libraryLoadedPolicy && libraryLoadedPolicy.pinKind ? String(libraryLoadedPolicy.pinKind) : "auto_cache"
+        if (typeof libraryAutoPromoteSwitch !== "undefined" && libraryAutoPromoteSwitch) {
+            libraryAutoPromoteSwitch.checked = libraryDraftAutoPromote
+        }
+        if (typeof libraryOriginDebridCheck !== "undefined" && libraryOriginDebridCheck) {
+            libraryOriginDebridCheck.checked = libraryDraftOriginDebrid
+        }
+        if (typeof libraryOriginExternalCheck !== "undefined" && libraryOriginExternalCheck) {
+            libraryOriginExternalCheck.checked = libraryDraftOriginExternal
+        }
+        if (typeof libraryPolicyMaxFileMibSpin !== "undefined" && libraryPolicyMaxFileMibSpin) {
+            libraryPolicyMaxFileMibSpin.value = libraryDraftMaxFileMib
+        }
+        if (typeof libraryPolicyMaxAlbumMibSpin !== "undefined" && libraryPolicyMaxAlbumMibSpin) {
+            libraryPolicyMaxAlbumMibSpin.value = libraryDraftMaxAlbumMib
+        }
+        if (typeof libraryPolicyMaxTotalMibSpin !== "undefined" && libraryPolicyMaxTotalMibSpin) {
+            libraryPolicyMaxTotalMibSpin.value = libraryDraftMaxTotalMib
+        }
+        if (typeof libraryPolicyMinFreeMibSpin !== "undefined" && libraryPolicyMinFreeMibSpin) {
+            libraryPolicyMinFreeMibSpin.value = libraryDraftMinFreeMib
+        }
+        if (typeof libraryPolicyMinFreePercentSpin !== "undefined" && libraryPolicyMinFreePercentSpin) {
+            libraryPolicyMinFreePercentSpin.value = libraryDraftMinFreePercent
+        }
+        _syncingLibraryPolicy = false
+    }
+
     function loadLibraryConfig() {
         if (!hasBridge || !coreBridge.coreConnected || libraryBusy) return
         libraryLoading = true
         reqLibraryConfigId = coreBridge.callAsyncParams("library.config", {})
+        reqLibraryPromotionDiagId = coreBridge.callAsyncParams("diagnostics.get", {
+            connections_limit: 1,
+            trackers_limit: 1
+        })
         if (reqLibraryConfigId.length === 0) libraryLoading = false
     }
 
@@ -330,7 +479,52 @@ ScrollView {
         libraryStats = data && data.stats ? data.stats : ({})
         libraryMigration = data && data.migration ? data.migration : ({})
         libraryLegacyRoot = data && data.legacy_root ? data.legacy_root : ({})
+        libraryPolicySupported = !!(data && data.policy_supported)
+        libraryPolicyMessage = data && data.policy_message ? String(data.policy_message) : ""
+        libraryPolicyRestartRequired = !!(data && data.policy_restart_required)
+        var polSource = (data && data.policy) ? data.policy : (data || ({}))
+        var budgetBytes = Number(data && data.auto_cache_max_total_bytes !== undefined
+            ? data.auto_cache_max_total_bytes
+            : (polSource && polSource.auto_promote_max_total_bytes !== undefined ? polSource.auto_promote_max_total_bytes : 0))
+        libraryAutoCacheMaxTotalBytes = (isFinite(budgetBytes) && budgetBytes > 0) ? budgetBytes : 0
+        libraryAutoCacheBudgetAuthority = data && data.auto_cache_budget_authority
+            ? String(data.auto_cache_budget_authority) : ""
+        libraryLoadedPolicy = normalizeLibraryPolicy(data)
+        syncLibraryPolicyControls()
         libraryLoading = false
+    }
+
+    function applyLibraryPromotionDiagnostics(data) {
+        libraryPromotionLoaded = true
+        libraryPromotionSupported = !!(data && data.library_promotion_supported && data.library_promotion)
+        libraryPromotionTelemetry = (libraryPromotionSupported && data && data.library_promotion)
+            ? data.library_promotion
+            : ({})
+    }
+
+    function formatPromotionReasonCounts(entries) {
+        if (!entries || entries.length === undefined || typeof entries === "string" || entries.length === 0) {
+            return qsTr("None")
+        }
+        var items = []
+        for (var i = 0; i < entries.length; ++i) {
+            var item = entries[i]
+            if (!item) continue
+            var reason = item.reason ? String(item.reason) : ""
+            if (reason.length === 0) continue
+            items.push({ reason: reason, count: Number(item.count || 0) })
+        }
+        if (items.length === 0) {
+            return qsTr("None")
+        }
+        items.sort(function(a, b) {
+            return a.reason < b.reason ? -1 : (a.reason > b.reason ? 1 : 0)
+        })
+        var parts = []
+        for (var j = 0; j < items.length; ++j) {
+            parts.push(items[j].reason + ": " + items[j].count)
+        }
+        return parts.join(", ")
     }
 
     function applyLibraryFolder() {
@@ -338,8 +532,41 @@ ScrollView {
         var target = libraryFolderInput.trim()
         if (target.length === 0 || target === libraryConfiguredDir) return
         libraryBusy = true
+        librarySetConfigMode = "folder"
         reqLibrarySetConfigId = coreBridge.callAsyncParams("library.setConfig", { library_dir: target })
-        if (reqLibrarySetConfigId.length === 0) libraryBusy = false
+        if (reqLibrarySetConfigId.length === 0) {
+            libraryBusy = false
+            librarySetConfigMode = ""
+        }
+    }
+
+    function applyLibraryPolicy() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryBusy || !libraryPolicySupported || !libraryPolicyValid) return
+        var origins = []
+        if (libraryDraftOriginDebrid) origins.push("debrid")
+        if (libraryDraftOriginExternal) origins.push("external")
+        libraryBusy = true
+        librarySetConfigMode = "policy"
+        reqLibrarySetConfigId = coreBridge.callAsyncParams("library.setConfig", {
+            policy: {
+                auto_promote: libraryDraftAutoPromote,
+                auto_promote_origins: origins,
+                auto_promote_max_file_bytes: Number(libraryDraftMaxFileMib) * 1048576,
+                auto_promote_max_album_bytes: Number(libraryDraftMaxAlbumMib) * 1048576,
+                auto_promote_max_total_bytes: Number(libraryDraftMaxTotalMib) * 1048576,
+                auto_promote_min_free_bytes: Number(libraryDraftMinFreeMib) * 1048576,
+                auto_promote_min_free_percent: Number(libraryDraftMinFreePercent),
+                auto_promote_pin_kind: libraryDraftPinKind || "auto_cache"
+            }
+        })
+        if (reqLibrarySetConfigId.length === 0) {
+            libraryBusy = false
+            librarySetConfigMode = ""
+        }
+    }
+
+    function resetLibraryPolicyDraft() {
+        syncLibraryPolicyControls()
     }
 
     function importLegacyFiles() {
@@ -923,6 +1150,10 @@ ScrollView {
             // qmllint disable unqualified
             if (!coreBridge.daemonConnected) {
                 settingsView.storageLoaded = false
+                settingsView.libraryPromotionLoaded = false
+                settingsView.libraryPromotionSupported = false
+                settingsView.libraryPromotionTelemetry = ({})
+                settingsView.libraryPolicySupported = false
             }
             // qmllint enable unqualified
             if (coreBridge.daemonConnected && settingsView.visible) {
@@ -1084,20 +1315,44 @@ ScrollView {
                     settingsView.statusMessage = error || qsTr("Could not read the content library configuration.")
                     settingsView.statusIsError = true
                 }
+            } else if (requestId === settingsView.reqLibraryPromotionDiagId && method === "diagnostics.get") {
+                settingsView.reqLibraryPromotionDiagId = ""
+                if (ok) {
+                    settingsView.applyLibraryPromotionDiagnostics(data)
+                } else {
+                    settingsView.libraryPromotionLoaded = true
+                    settingsView.libraryPromotionSupported = false
+                    settingsView.libraryPromotionTelemetry = ({})
+                }
             } else if (requestId === settingsView.reqLibrarySetConfigId && method === "library.setConfig") {
+                var setMode = settingsView.librarySetConfigMode
                 settingsView.reqLibrarySetConfigId = ""
+                settingsView.librarySetConfigMode = ""
                 settingsView.libraryBusy = false
                 if (ok && data) {
-                    settingsView.libraryRestartRequired = !!data.restart_required
-                    if (data.library_dir) settingsView.libraryConfiguredDir = String(data.library_dir)
-                    if (data.active_library_dir) settingsView.libraryActiveDir = String(data.active_library_dir)
-                    settingsView.statusMessage = data.restart_required
-                        ? qsTr("Library folder saved. Restart peerpolisd to use the new active library.")
-                        : qsTr("Library folder updated.")
-                    settingsView.statusIsError = false
-                    settingsView.loadLibraryConfig()
+                    if (setMode === "policy") {
+                        if (data.policy_restart_required !== undefined) {
+                            settingsView.libraryPolicyRestartRequired = !!data.policy_restart_required
+                        }
+                        settingsView.statusMessage = data.policy_restart_required
+                            ? qsTr("Auto-promotion policy saved. Restart peerpolisd to apply policy changes.")
+                            : qsTr("Auto-promotion policy saved.")
+                        settingsView.statusIsError = false
+                        settingsView.loadLibraryConfig()
+                    } else {
+                        settingsView.libraryRestartRequired = !!data.restart_required
+                        if (data.library_dir) settingsView.libraryConfiguredDir = String(data.library_dir)
+                        if (data.active_library_dir) settingsView.libraryActiveDir = String(data.active_library_dir)
+                        settingsView.statusMessage = data.restart_required
+                            ? qsTr("Library folder saved. Restart peerpolisd to use the new active library.")
+                            : qsTr("Library folder updated.")
+                        settingsView.statusIsError = false
+                        settingsView.loadLibraryConfig()
+                    }
                 } else {
-                    settingsView.statusMessage = error || qsTr("Could not change the content library folder.")
+                    settingsView.statusMessage = error || (setMode === "policy"
+                        ? qsTr("Could not save the auto-promotion policy.")
+                        : qsTr("Could not change the content library folder."))
                     settingsView.statusIsError = true
                 }
             } else if (requestId === settingsView.reqLibraryImportId && method === "library.importLegacy") {
@@ -3347,6 +3602,478 @@ ScrollView {
                     HelpText {
                         Layout.fillWidth: true
                         helpKey: "storage.path_actions"
+                    }
+
+                    // UI Milestone 37: auto-promotion policy and promotion/dedupe telemetry.
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: settingsView.librarySupported && settingsView.libraryLoaded
+                        spacing: Theme.spaceXs
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 1
+                            color: Theme.borderSubtle
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Auto-promotion policy")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                        }
+
+                        CapabilityNotice {
+                            objectName: "libraryPolicyCapabilityNotice"
+                            probed: settingsView.libraryLoaded && settingsView.librarySupported
+                            supported: settingsView.libraryPolicySupported
+                            message: settingsView.libraryPolicyMessage.length > 0
+                                ? settingsView.libraryPolicyMessage
+                                : qsTr("Auto-promotion policy controls require peerpolisd 0.31.0 or newer.")
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: settingsView.libraryPolicySupported
+                            spacing: Theme.spaceXs
+
+                            Label {
+                                objectName: "libraryPolicyBudgetSummary"
+                                Layout.fillWidth: true
+                                text: qsTr("Auto-cache budget: %1 (authority: %2)")
+                                    .arg(settingsView.libraryFmtBytes(settingsView.libraryAutoCacheMaxTotalBytes))
+                                    .arg(settingsView.libraryAutoCacheBudgetAuthority.length > 0
+                                        ? settingsView.libraryAutoCacheBudgetAuthority : "library")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Rectangle {
+                                objectName: "libraryPolicyRestartNotice"
+                                visible: settingsView.libraryPolicyRestartRequired
+                                Layout.fillWidth: true
+                                implicitHeight: libraryPolicyRestartLabel.implicitHeight + Theme.spaceSm * 2
+                                radius: Theme.radiusSm
+                                color: Theme.tintColor(Theme.statusWarning, 0.16)
+                                border.color: Theme.statusWarning
+                                border.width: 1
+                                Label {
+                                    id: libraryPolicyRestartLabel
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.spaceSm
+                                    text: qsTr("Policy changes were saved, but peerpolisd needs a restart to apply them.")
+                                    color: Theme.statusWarning
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            Switch {
+                                id: libraryAutoPromoteSwitch
+                                objectName: "libraryAutoPromoteSwitch"
+                                property string helpKey: "library.auto_promote"
+                                Accessible.name: qsTr("Auto-promote verified external and Debrid fills")
+                                Accessible.description: SettingsHelp.describe(helpKey)
+                                text: checked
+                                    ? qsTr("Auto-promote verified fills into library")
+                                    : qsTr("Disabled (keep fills in stream cache only)")
+                                checked: settingsView.libraryDraftAutoPromote
+                                onToggled: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftAutoPromote = checked
+                                onCheckedChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftAutoPromote = checked
+                            }
+                            HelpText {
+                                Layout.fillWidth: true
+                                helpKey: "library.auto_promote"
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceMd
+
+                                Label {
+                                    text: qsTr("Allowed origins:")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                CheckBox {
+                                    id: libraryOriginDebridCheck
+                                    objectName: "libraryOriginDebridCheck"
+                                    property string helpKey: "library.auto_promote_origins"
+                                    Accessible.name: qsTr("Auto-promote Debrid fills")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    text: qsTr("Debrid")
+                                    checked: settingsView.libraryDraftOriginDebrid
+                                    onToggled: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftOriginDebrid = checked
+                                    onCheckedChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftOriginDebrid = checked
+                                    contentItem: Label {
+                                        text: parent.text
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSm
+                                        leftPadding: parent.indicator.width + parent.spacing
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+
+                                CheckBox {
+                                    id: libraryOriginExternalCheck
+                                    objectName: "libraryOriginExternalCheck"
+                                    property string helpKey: "library.auto_promote_origins"
+                                    Accessible.name: qsTr("Auto-promote External fills")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    text: qsTr("External")
+                                    checked: settingsView.libraryDraftOriginExternal
+                                    onToggled: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftOriginExternal = checked
+                                    onCheckedChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftOriginExternal = checked
+                                    contentItem: Label {
+                                        text: parent.text
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSm
+                                        leftPadding: parent.indicator.width + parent.spacing
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+                            HelpText {
+                                Layout.fillWidth: true
+                                helpKey: "library.auto_promote_origins"
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: settingsView.narrowLayout ? 1 : 2
+                                columnSpacing: Theme.spaceMd
+                                rowSpacing: Theme.spaceXs
+
+                                Label {
+                                    id: libraryPolicyMaxFileMibLabel
+                                    Layout.preferredWidth: settingsView.narrowLayout ? -1 : 220
+                                    Layout.fillWidth: settingsView.narrowLayout
+                                    text: qsTr("Max file size (MiB):")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                SpinBox {
+                                    id: libraryPolicyMaxFileMibSpin
+                                    objectName: "libraryPolicyMaxFileMibSpin"
+                                    property string helpKey: "library.auto_promote_max_file_bytes"
+                                    Accessible.labelledBy: libraryPolicyMaxFileMibLabel
+                                    Accessible.name: qsTr("Max auto-promoted file size in MiB")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    Layout.fillWidth: true
+                                    from: 1
+                                    to: 1048576
+                                    editable: true
+                                    value: settingsView.libraryDraftMaxFileMib
+                                    onValueModified: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMaxFileMib = value
+                                    onValueChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMaxFileMib = value
+                                }
+                                HelpText {
+                                    Layout.fillWidth: true
+                                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                                    helpKey: "library.auto_promote_max_file_bytes"
+                                }
+
+                                Label {
+                                    id: libraryPolicyMaxAlbumMibLabel
+                                    Layout.preferredWidth: settingsView.narrowLayout ? -1 : 220
+                                    Layout.fillWidth: settingsView.narrowLayout
+                                    text: qsTr("Max album size (MiB):")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                SpinBox {
+                                    id: libraryPolicyMaxAlbumMibSpin
+                                    objectName: "libraryPolicyMaxAlbumMibSpin"
+                                    property string helpKey: "library.auto_promote_max_album_bytes"
+                                    Accessible.labelledBy: libraryPolicyMaxAlbumMibLabel
+                                    Accessible.name: qsTr("Max auto-promoted album size in MiB")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    Layout.fillWidth: true
+                                    from: 1
+                                    to: 1048576
+                                    editable: true
+                                    value: settingsView.libraryDraftMaxAlbumMib
+                                    onValueModified: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMaxAlbumMib = value
+                                    onValueChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMaxAlbumMib = value
+                                }
+                                HelpText {
+                                    Layout.fillWidth: true
+                                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                                    helpKey: "library.auto_promote_max_album_bytes"
+                                }
+
+                                Label {
+                                    id: libraryPolicyMaxTotalMibLabel
+                                    Layout.preferredWidth: settingsView.narrowLayout ? -1 : 220
+                                    Layout.fillWidth: settingsView.narrowLayout
+                                    text: qsTr("Total auto-cache budget (MiB):")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                SpinBox {
+                                    id: libraryPolicyMaxTotalMibSpin
+                                    objectName: "libraryPolicyMaxTotalMibSpin"
+                                    property string helpKey: "library.auto_promote_max_total_bytes"
+                                    Accessible.labelledBy: libraryPolicyMaxTotalMibLabel
+                                    Accessible.name: qsTr("Total auto-cache budget in MiB")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    Layout.fillWidth: true
+                                    from: 1
+                                    to: 1048576
+                                    editable: true
+                                    value: settingsView.libraryDraftMaxTotalMib
+                                    onValueModified: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMaxTotalMib = value
+                                    onValueChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMaxTotalMib = value
+                                }
+                                HelpText {
+                                    Layout.fillWidth: true
+                                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                                    helpKey: "library.auto_promote_max_total_bytes"
+                                }
+
+                                Label {
+                                    id: libraryPolicyMinFreeMibLabel
+                                    Layout.preferredWidth: settingsView.narrowLayout ? -1 : 220
+                                    Layout.fillWidth: settingsView.narrowLayout
+                                    text: qsTr("Min free disk space (MiB):")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                SpinBox {
+                                    id: libraryPolicyMinFreeMibSpin
+                                    objectName: "libraryPolicyMinFreeMibSpin"
+                                    property string helpKey: "library.auto_promote_min_free_bytes"
+                                    Accessible.labelledBy: libraryPolicyMinFreeMibLabel
+                                    Accessible.name: qsTr("Minimum free disk space in MiB")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    Layout.fillWidth: true
+                                    from: 1
+                                    to: 1048576
+                                    editable: true
+                                    value: settingsView.libraryDraftMinFreeMib
+                                    onValueModified: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMinFreeMib = value
+                                    onValueChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMinFreeMib = value
+                                }
+                                HelpText {
+                                    Layout.fillWidth: true
+                                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                                    helpKey: "library.auto_promote_min_free_bytes"
+                                }
+
+                                Label {
+                                    id: libraryPolicyMinFreePercentLabel
+                                    Layout.preferredWidth: settingsView.narrowLayout ? -1 : 220
+                                    Layout.fillWidth: settingsView.narrowLayout
+                                    text: qsTr("Min free disk space (%):")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSm
+                                }
+
+                                SpinBox {
+                                    id: libraryPolicyMinFreePercentSpin
+                                    objectName: "libraryPolicyMinFreePercentSpin"
+                                    property string helpKey: "library.auto_promote_min_free_percent"
+                                    Accessible.labelledBy: libraryPolicyMinFreePercentLabel
+                                    Accessible.name: qsTr("Minimum free disk space percentage")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    Layout.fillWidth: true
+                                    from: 1
+                                    to: 50
+                                    editable: true
+                                    value: settingsView.libraryDraftMinFreePercent
+                                    onValueModified: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMinFreePercent = value
+                                    onValueChanged: if (!settingsView._syncingLibraryPolicy) settingsView.libraryDraftMinFreePercent = value
+                                }
+                                HelpText {
+                                    Layout.fillWidth: true
+                                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                                    helpKey: "library.auto_promote_min_free_percent"
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                Label {
+                                    text: qsTr("Pin kind:")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                }
+
+                                Label {
+                                    objectName: "libraryPolicyPinKindLabel"
+                                    text: settingsView.libraryDraftPinKind || "auto_cache"
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontXs
+                                    font.bold: true
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            Label {
+                                objectName: "libraryPolicyValidationError"
+                                visible: !settingsView.libraryPolicyValid
+                                Layout.fillWidth: true
+                                text: settingsView.libraryPolicyValidationText
+                                color: Theme.statusError
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+
+                                Button {
+                                    id: libraryPolicyApplyBtn
+                                    objectName: "libraryPolicyApplyButton"
+                                    property string helpKey: "library.policy_actions"
+                                    Accessible.name: qsTr("Apply auto-promotion policy")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    enabled: settingsView.libraryPolicySupported
+                                        && settingsView.libraryPolicyDirty
+                                        && settingsView.libraryPolicyValid
+                                        && !settingsView.libraryBusy
+                                    text: qsTr("Apply policy")
+                                    onClicked: settingsView.applyLibraryPolicy()
+                                    background: Rectangle {
+                                        radius: Theme.radiusPill
+                                        color: libraryPolicyApplyBtn.enabled ? Theme.accent : Theme.bgElevated
+                                        border.color: libraryPolicyApplyBtn.enabled ? Theme.accent : Theme.borderSubtle
+                                    }
+                                    contentItem: Label {
+                                        text: libraryPolicyApplyBtn.text
+                                        color: libraryPolicyApplyBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontXs
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                    }
+                                }
+
+                                Button {
+                                    id: libraryPolicyResetBtn
+                                    objectName: "libraryPolicyResetButton"
+                                    property string helpKey: "library.policy_actions"
+                                    Accessible.name: qsTr("Reset auto-promotion policy edits")
+                                    Accessible.description: SettingsHelp.describe(helpKey)
+                                    enabled: settingsView.libraryPolicySupported
+                                        && settingsView.libraryPolicyDirty
+                                        && !settingsView.libraryBusy
+                                    text: qsTr("Reset")
+                                    onClicked: settingsView.resetLibraryPolicyDraft()
+                                    background: Rectangle {
+                                        radius: Theme.radiusPill
+                                        color: Theme.bgSurface
+                                        border.color: Theme.borderSubtle
+                                    }
+                                    contentItem: Label {
+                                        text: libraryPolicyResetBtn.text
+                                        color: libraryPolicyResetBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                        font.pixelSize: Theme.fontXs
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+                            HelpText {
+                                Layout.fillWidth: true
+                                helpKey: "library.policy_actions"
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 1
+                            color: Theme.borderSubtle
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Auto-promotion & deduplication counters")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                        }
+
+                        CapabilityNotice {
+                            objectName: "libraryPromotionCapabilityNotice"
+                            probed: settingsView.libraryLoaded && settingsView.librarySupported && settingsView.libraryPromotionLoaded
+                            supported: settingsView.libraryPromotionSupported
+                            message: qsTr("Promotion counters require peerpolisd 0.32.0 or newer.")
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: settingsView.librarySupported
+                                && settingsView.libraryPromotionLoaded
+                                && settingsView.libraryPromotionSupported
+                            spacing: Theme.spaceXs
+
+                            Label {
+                                objectName: "libraryPromotionCountsSummary"
+                                Layout.fillWidth: true
+                                text: qsTr("Promoted: %1 (%2) • Skipped: %3 • Deferred: %4 • Failed: %5 • Evicted: %6 (%7)")
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.promoted_items_total || 0))
+                                    .arg(settingsView.libraryFmtBytes(Number(settingsView.libraryPromotionTelemetry.promoted_bytes_total || 0)))
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.skipped_items_total || 0))
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.deferred_items_total || 0))
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.failed_items_total || 0))
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.evictions_total || 0))
+                                    .arg(settingsView.libraryFmtBytes(Number(settingsView.libraryPromotionTelemetry.evicted_bytes_total || 0)))
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Label {
+                                objectName: "libraryPromotionDedupeSummary"
+                                Layout.fillWidth: true
+                                text: qsTr("Pre-flight dedupe: %1 (%2) • Ingest duplicates: %3 • Persisted dedupe: %4 (%5) • Active auto-cache pins: %6")
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.preflight_dedupe_hits_total || 0))
+                                    .arg(settingsView.libraryFmtBytes(Number(settingsView.libraryPromotionTelemetry.preflight_dedupe_bytes_total || 0)))
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.duplicate_items_total || 0))
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.library_dedupe_hits || 0))
+                                    .arg(settingsView.libraryFmtBytes(Number(settingsView.libraryPromotionTelemetry.library_duplicates_prevented_bytes || 0)))
+                                    .arg(Number(settingsView.libraryPromotionTelemetry.library_auto_cache_pins || 0))
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Label {
+                                objectName: "libraryPromotionSkipsByReason"
+                                Layout.fillWidth: true
+                                text: qsTr("Skips by reason: %1")
+                                    .arg(settingsView.formatPromotionReasonCounts(settingsView.libraryPromotionTelemetry.skips_by_reason))
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+
+                            Label {
+                                objectName: "libraryPromotionFailuresByReason"
+                                Layout.fillWidth: true
+                                text: qsTr("Failures by reason: %1")
+                                    .arg(settingsView.formatPromotionReasonCounts(settingsView.libraryPromotionTelemetry.failures_by_reason))
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
+                        }
                     }
 
                     // Legacy flat offline/ migration banner (SPEC §8 UI M27)

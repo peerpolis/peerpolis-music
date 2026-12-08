@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
@@ -19,8 +20,20 @@ import (
 // offline import. Canonical paths come from the daemon; this layer never writes
 // audio bytes and never deletes a canonical library file.
 
+type libraryPromotionPolicyInput struct {
+	AutoPromote               bool     `json:"auto_promote"`
+	AutoPromoteOrigins        []string `json:"auto_promote_origins"`
+	AutoPromoteMaxFileBytes   uint64   `json:"auto_promote_max_file_bytes"`
+	AutoPromoteMaxAlbumBytes  uint64   `json:"auto_promote_max_album_bytes"`
+	AutoPromoteMaxTotalBytes  uint64   `json:"auto_promote_max_total_bytes"`
+	AutoPromoteMinFreeBytes   uint64   `json:"auto_promote_min_free_bytes"`
+	AutoPromoteMinFreePercent uint64   `json:"auto_promote_min_free_percent"`
+	AutoPromotePinKind        string   `json:"auto_promote_pin_kind,omitempty"`
+}
+
 type librarySetConfigRequest struct {
-	LibraryDir string `json:"library_dir"`
+	LibraryDir string                       `json:"library_dir,omitempty"`
+	Policy     *libraryPromotionPolicyInput `json:"policy,omitempty"`
 }
 
 type libraryScanRequest struct {
@@ -125,6 +138,156 @@ func (r *Router) libraryUnsupportedMessage() string {
 	return daemon.FeatureMessageForVersion(daemon.FeatureLibrary, st.Version)
 }
 
+func libraryPolicyUnsupportedMessage(version string) string {
+	base := "Auto-promotion policy controls require peerpolisd 0.31.0 or newer."
+	if parsed, ok := daemon.ParseDaemonVersion(version); ok && !daemon.IsLegacyVersion(parsed) {
+		return fmt.Sprintf("Auto-promotion policy controls require peerpolisd 0.31.0 or newer (connected peerpolisd reports %s).", strings.TrimSpace(version))
+	}
+	return base
+}
+
+func canonicalizeLibraryOrigins(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		v := strings.ToLower(strings.TrimSpace(item))
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func applyLibraryPolicyProjection(out map[string]any, cfg *pbv1.GetLibraryConfigResponse, daemonVersion string, includeMessage bool) {
+	out["policy_supported"] = false
+	out["policy"] = nil
+	out["auto_cache_max_total_bytes"] = uint64(0)
+	out["auto_cache_budget_authority"] = ""
+	out["policy_restart_required"] = false
+	if cfg == nil {
+		return
+	}
+	verSupported, known := daemon.LibraryPolicyVersionSupported(daemonVersion)
+	policySupported := cfg.GetPolicy() != nil || (known && verSupported)
+	if !policySupported {
+		if includeMessage {
+			out["policy_message"] = libraryPolicyUnsupportedMessage(daemonVersion)
+		}
+		return
+	}
+
+	var (
+		autoPromote  bool
+		rawOrigins   []string
+		maxFile      uint64
+		maxAlbum     uint64
+		maxTotal     uint64
+		minFreeBytes uint64
+		minFreePct   uint64
+		pinKind      string
+	)
+	if p := cfg.GetPolicy(); p != nil {
+		autoPromote = p.GetAutoPromote()
+		rawOrigins = p.GetAutoPromoteOrigins()
+		maxFile = p.GetAutoPromoteMaxFileBytes()
+		maxAlbum = p.GetAutoPromoteMaxAlbumBytes()
+		maxTotal = p.GetAutoPromoteMaxTotalBytes()
+		minFreeBytes = p.GetAutoPromoteMinFreeBytes()
+		minFreePct = p.GetAutoPromoteMinFreePercent()
+		pinKind = p.GetAutoPromotePinKind()
+	} else {
+		autoPromote = cfg.GetAutoPromote()
+		rawOrigins = cfg.GetAutoPromoteOrigins()
+		maxFile = cfg.GetAutoPromoteMaxFileBytes()
+		maxAlbum = cfg.GetAutoPromoteMaxAlbumBytes()
+		maxTotal = cfg.GetAutoPromoteMaxTotalBytes()
+		minFreeBytes = cfg.GetAutoPromoteMinFreeBytes()
+		minFreePct = cfg.GetAutoPromoteMinFreePercent()
+		pinKind = cfg.GetAutoPromotePinKind()
+	}
+
+	origins := canonicalizeLibraryOrigins(rawOrigins)
+	maxCacheTotal := cfg.GetAutoCacheMaxTotalBytes()
+	if maxCacheTotal == 0 && maxTotal > 0 {
+		maxCacheTotal = maxTotal
+	}
+	out["policy_supported"] = true
+	out["policy"] = map[string]any{
+		"auto_promote":                  autoPromote,
+		"auto_promote_origins":          origins,
+		"auto_promote_max_file_bytes":   maxFile,
+		"auto_promote_max_album_bytes":  maxAlbum,
+		"auto_promote_max_total_bytes":  maxTotal,
+		"auto_promote_min_free_bytes":   minFreeBytes,
+		"auto_promote_min_free_percent": minFreePct,
+		"auto_promote_pin_kind":         strings.ToLower(strings.TrimSpace(pinKind)),
+	}
+	out["auto_cache_max_total_bytes"] = maxCacheTotal
+	out["auto_cache_budget_authority"] = strings.TrimSpace(cfg.GetAutoCacheBudgetAuthority())
+	out["policy_restart_required"] = cfg.GetPolicyRestartRequired()
+}
+
+func validateLibraryPromotionPolicy(in *libraryPromotionPolicyInput) (*pbv1.LibraryPromotionPolicy, error) {
+	if in == nil {
+		return nil, nil
+	}
+	origins := canonicalizeLibraryOrigins(in.AutoPromoteOrigins)
+	for _, origin := range origins {
+		if origin != "debrid" && origin != "external" {
+			return nil, fmt.Errorf("unsupported auto_promote_origins value %q (must be debrid or external).", origin)
+		}
+	}
+	if len(origins) == 0 {
+		if in.AutoPromote {
+			return nil, errors.New("select at least one auto-promotion origin (`debrid` or `external`).")
+		}
+		origins = []string{"debrid", "external"}
+	}
+	pinKind := strings.ToLower(strings.TrimSpace(in.AutoPromotePinKind))
+	if pinKind == "" {
+		pinKind = "auto_cache"
+	} else if pinKind != "auto_cache" {
+		return nil, fmt.Errorf("unsupported auto_promote_pin_kind %q (must be auto_cache).", pinKind)
+	}
+	if in.AutoPromoteMaxFileBytes == 0 {
+		return nil, errors.New("auto_promote_max_file_bytes must be greater than 0.")
+	}
+	if in.AutoPromoteMaxAlbumBytes == 0 {
+		return nil, errors.New("auto_promote_max_album_bytes must be greater than 0.")
+	}
+	if in.AutoPromoteMaxTotalBytes == 0 {
+		return nil, errors.New("auto_promote_max_total_bytes must be greater than 0.")
+	}
+	if in.AutoPromoteMinFreeBytes == 0 {
+		return nil, errors.New("auto_promote_min_free_bytes must be greater than 0.")
+	}
+	if in.AutoPromoteMinFreePercent < 1 || in.AutoPromoteMinFreePercent > 50 {
+		return nil, errors.New("auto_promote_min_free_percent must be between 1 and 50.")
+	}
+	if in.AutoPromoteMaxFileBytes > in.AutoPromoteMaxAlbumBytes {
+		return nil, errors.New("auto_promote_max_file_bytes cannot exceed auto_promote_max_album_bytes.")
+	}
+	if in.AutoPromoteMaxAlbumBytes > in.AutoPromoteMaxTotalBytes {
+		return nil, errors.New("auto_promote_max_album_bytes cannot exceed auto_promote_max_total_bytes.")
+	}
+	return &pbv1.LibraryPromotionPolicy{
+		AutoPromote:               in.AutoPromote,
+		AutoPromoteOrigins:        origins,
+		AutoPromoteMaxFileBytes:   in.AutoPromoteMaxFileBytes,
+		AutoPromoteMaxAlbumBytes:  in.AutoPromoteMaxAlbumBytes,
+		AutoPromoteMaxTotalBytes:  in.AutoPromoteMaxTotalBytes,
+		AutoPromoteMinFreeBytes:   in.AutoPromoteMinFreeBytes,
+		AutoPromoteMinFreePercent: in.AutoPromoteMinFreePercent,
+		AutoPromotePinKind:        pinKind,
+	}, nil
+}
+
 // handleLibraryConfig returns daemon library config/stats plus local migration counts.
 func (r *Router) handleLibraryConfig(ctx context.Context) []byte {
 	migration := r.libraryMigrationStats(ctx)
@@ -138,6 +301,7 @@ func (r *Router) handleLibraryConfig(ctx context.Context) []byte {
 		"migration":   migrationPayload(migration),
 		"legacy_root": legacyRootStatusPayload(r.legacyRootStatus()),
 	}
+	applyLibraryPolicyProjection(out, nil, "", false)
 	if !supported {
 		out["message"] = r.libraryUnsupportedMessage()
 		return EncodeOK(out)
@@ -159,6 +323,8 @@ func (r *Router) handleLibraryConfig(ctx context.Context) []byte {
 	out["free_bytes"] = cfg.GetFreeBytes()
 	out["restart_required"] = cfg.GetRestartRequired()
 	out["marker_state"] = cfg.GetMarkerState()
+	st := r.daemonClient.Status()
+	applyLibraryPolicyProjection(out, cfg, st.Version, true)
 	return EncodeOK(out)
 }
 
@@ -188,7 +354,7 @@ func migrationPayload(st library.MigrationStats) map[string]any {
 	}
 }
 
-// handleLibrarySetConfig persists a new daemon library root (restart-only).
+// handleLibrarySetConfig persists an updated daemon library root and/or promotion policy.
 func (r *Router) handleLibrarySetConfig(ctx context.Context, reqJSON []byte) []byte {
 	if r.daemonClient == nil || !r.daemonClient.IsConnected() || !r.daemonClient.SupportsLibrary() {
 		return EncodeErrorCode("unsupported", errors.New(r.libraryUnsupportedMessage()))
@@ -198,19 +364,35 @@ func (r *Router) handleLibrarySetConfig(ctx context.Context, reqJSON []byte) []b
 		return EncodeErrorCode("invalid_argument", errors.New("Invalid library.setConfig request."))
 	}
 	dir := strings.TrimSpace(req.LibraryDir)
-	if dir == "" || !filepath.IsAbs(dir) {
+	if dir == "" && req.Policy == nil {
+		return EncodeErrorCode("invalid_argument", errors.New("library_dir or policy is required."))
+	}
+	if dir != "" && !filepath.IsAbs(dir) {
 		return EncodeErrorCode("invalid_argument", errors.New("library_dir must be an absolute path."))
 	}
-	resp, err := r.daemonClient.SetLibraryConfig(ctx, dir)
+	pbPolicy, err := validateLibraryPromotionPolicy(req.Policy)
 	if err != nil {
-		return EncodeErrorCode("daemon_error", fmt.Errorf("Could not change the library folder: %v", err))
+		return EncodeErrorCode("invalid_argument", err)
+	}
+	resp, err := r.daemonClient.UpdateLibraryConfig(ctx, daemon.LibraryConfigUpdate{
+		LibraryDir: dir,
+		Policy:     pbPolicy,
+	})
+	if err != nil {
+		if dir != "" && pbPolicy == nil {
+			return EncodeErrorCode("daemon_error", fmt.Errorf("Could not change the library folder: %v", err))
+		}
+		return EncodeErrorCode("daemon_error", fmt.Errorf("Could not update the library configuration: %v", err))
 	}
 	cfg := resp.GetConfig()
-	return EncodeOK(map[string]any{
+	out := map[string]any{
 		"persisted": resp.GetPersisted(), "restart_required": cfg.GetRestartRequired(),
 		"library_dir": cfg.GetLibraryDir(), "active_library_dir": cfg.GetActiveLibraryDir(),
 		"warnings": resp.GetWarnings(),
-	})
+	}
+	st := r.daemonClient.Status()
+	applyLibraryPolicyProjection(out, cfg, st.Version, false)
+	return EncodeOK(out)
 }
 
 // handleLibraryScan re-attaches moved files and reports daemon scan counts.

@@ -68,6 +68,12 @@ var (
 	// (SetDebridSourceDiscoveryConfig patches only the four discovery keys of
 	// [source], preserving any pending policy change awaiting restart).
 	minVersionDiscoveryKeyScopedPatch = SemVer{Major: 0, Minor: 29, Patch: 0}
+	// minVersionLibraryPolicy is Core M19.3 (structured library auto-promotion
+	// policy & unified auto_cache budget authority).
+	minVersionLibraryPolicy = SemVer{Major: 0, Minor: 31, Patch: 0}
+	// minVersionLibraryPromotionTelemetry is Core M19.4 (library promotion and
+	// deduplication telemetry in GetDiagnosticsResponse.library_promotion).
+	minVersionLibraryPromotionTelemetry = SemVer{Major: 0, Minor: 32, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -194,6 +200,29 @@ func DiscoverySavePreservesPendingSourceConfig(raw string) (supported bool, know
 		return false, false
 	}
 	return CompareCore(parsed, minVersionDiscoveryKeyScopedPatch) >= 0, true
+}
+
+// LibraryPolicyVersionSupported reports whether the connected peerpolisd
+// version supports Core M19.3 library auto-promotion policy controls. `known`
+// is false when the version string cannot be parsed.
+func LibraryPolicyVersionSupported(raw string) (supported bool, known bool) {
+	parsed, ok := ParseDaemonVersion(raw)
+	if !ok {
+		return false, false
+	}
+	return CompareCore(parsed, minVersionLibraryPolicy) >= 0, true
+}
+
+// LibraryPromotionTelemetryVersionSupported reports whether the connected
+// peerpolisd version supports Core M19.4 library promotion telemetry in
+// GetDiagnosticsResponse. `known` is false when the version string cannot be
+// parsed.
+func LibraryPromotionTelemetryVersionSupported(raw string) (supported bool, known bool) {
+	parsed, ok := ParseDaemonVersion(raw)
+	if !ok {
+		return false, false
+	}
+	return CompareCore(parsed, minVersionLibraryPromotionTelemetry) >= 0, true
 }
 
 // FeatureMinimumVersion returns the documented minimum peerpolisd version for
