@@ -239,6 +239,8 @@ func TestRouterMilestone1CatalogSettingsAndCacheEndToEnd(t *testing.T) {
 		switch r.URL.Path {
 		case "/lb/1/explore/fresh-releases/":
 			_, _ = w.Write([]byte(`{"payload":{"releases":[{"release_mbid":"rel-1","release_group_mbid":"rg-1","release_name":"Discovery","artist_credit_name":"Daft Punk","artist_mbids":["art-1"],"release_date":"2026-11-15","caa_release_mbid":"rel-1"}]}}`))
+		case "/lb/1/stats/sitewide/release-groups":
+			_, _ = w.Write([]byte(`{"payload":{"release_groups":[{"release_group_mbid":"rg-1","release_group_name":"Discovery","artist_name":"Daft Punk","artist_mbids":["art-1"],"caa_release_mbid":"rel-1","listen_count":42000}]}}`))
 		case "/mb/artist":
 			_, _ = w.Write([]byte(`{"artists":[{"id":"art-1","name":"Daft Punk","country":"FR"}]}`))
 		case "/mb/release-group":
@@ -297,7 +299,7 @@ func TestRouterMilestone1CatalogSettingsAndCacheEndToEnd(t *testing.T) {
 		OK   bool              `json:"ok"`
 		Data metadata.HomeFeed `json:"data"`
 	}
-	if err := json.Unmarshal(rawHome, &homeEnv); err != nil || !homeEnv.OK || len(homeEnv.Data.Shelves) != 1 {
+	if err := json.Unmarshal(rawHome, &homeEnv); err != nil || !homeEnv.OK || len(homeEnv.Data.Shelves) < 1 {
 		t.Fatalf("catalog.home unexpected: %s (err=%v)", string(rawHome), err)
 	}
 

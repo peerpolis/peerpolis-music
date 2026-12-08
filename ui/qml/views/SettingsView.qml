@@ -40,6 +40,39 @@ ScrollView {
     property string lastFMApiKey: ""
     property bool deezerEnabled: false
 
+    // UI M42: configurable Home Discover shelf preferences
+    property bool homeFreshReleasesEnabled: false
+    property bool homePopularAllTimeEnabled: true
+    property bool homePopularMonthEnabled: true
+    property bool homePopularByGenreEnabled: true
+    property string homeSelectedGenre: "rock"
+    property bool homePopularByDecadeEnabled: true
+    property int homeSelectedDecade: 1990
+    readonly property var homeGenreChoices: [
+        { key: "rock", label: qsTr("Rock") },
+        { key: "electronic", label: qsTr("Electronic") },
+        { key: "pop", label: qsTr("Pop") },
+        { key: "hip hop", label: qsTr("Hip Hop") },
+        { key: "jazz", label: qsTr("Jazz") },
+        { key: "metal", label: qsTr("Metal") },
+        { key: "indie", label: qsTr("Indie") },
+        { key: "classical", label: qsTr("Classical") },
+        { key: "folk", label: qsTr("Folk") },
+        { key: "ambient", label: qsTr("Ambient") },
+        { key: "punk", label: qsTr("Punk") },
+        { key: "soul", label: qsTr("Soul") }
+    ]
+    readonly property var homeDecadeChoices: [
+        { key: 2020, label: qsTr("2020s") },
+        { key: 2010, label: qsTr("2010s") },
+        { key: 2000, label: qsTr("2000s") },
+        { key: 1990, label: qsTr("1990s") },
+        { key: 1980, label: qsTr("1980s") },
+        { key: 1970, label: qsTr("1970s") },
+        { key: 1960, label: qsTr("1960s") },
+        { key: 1950, label: qsTr("1950s") }
+    ]
+
     // Bound daemon & playback settings
     property string daemonGrpcAddr: ""
     property string streamBaseUrlOverride: ""
@@ -1165,6 +1198,15 @@ ScrollView {
                 lastfm_api_key: scrobbleLfmApiKey,
                 lastfm_api_secret: scrobbleLfmApiSecret,
                 lastfm_session_key: scrobbleLfmSessionKey
+            },
+            home_discover: {
+                fresh_releases_enabled: homeFreshReleasesEnabled,
+                popular_all_time_enabled: homePopularAllTimeEnabled,
+                popular_month_enabled: homePopularMonthEnabled,
+                popular_by_genre_enabled: homePopularByGenreEnabled,
+                selected_genre: homeSelectedGenre,
+                popular_by_decade_enabled: homePopularByDecadeEnabled,
+                selected_decade: homeSelectedDecade
             }
         })
     }
@@ -1256,6 +1298,16 @@ ScrollView {
             scrobbleLfmApiKey = s.lastfm_api_key ? s.lastfm_api_key : ""
             scrobbleLfmApiSecret = s.lastfm_api_secret ? s.lastfm_api_secret : ""
             scrobbleLfmSessionKey = s.lastfm_session_key ? s.lastfm_session_key : ""
+        }
+        if (data.home_discover) {
+            var hd = data.home_discover
+            homeFreshReleasesEnabled = hd.fresh_releases_enabled !== undefined ? !!hd.fresh_releases_enabled : false
+            homePopularAllTimeEnabled = hd.popular_all_time_enabled !== undefined ? !!hd.popular_all_time_enabled : true
+            homePopularMonthEnabled = hd.popular_month_enabled !== undefined ? !!hd.popular_month_enabled : true
+            homePopularByGenreEnabled = hd.popular_by_genre_enabled !== undefined ? !!hd.popular_by_genre_enabled : true
+            homeSelectedGenre = hd.selected_genre ? String(hd.selected_genre).toLowerCase() : "rock"
+            homePopularByDecadeEnabled = hd.popular_by_decade_enabled !== undefined ? !!hd.popular_by_decade_enabled : true
+            homeSelectedDecade = hd.selected_decade !== undefined && Number(hd.selected_decade) > 0 ? Number(hd.selected_decade) : 1990
         }
     }
 
@@ -5746,6 +5798,182 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "metadata.lrclib_enabled"
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.borderSubtle
+                }
+
+                Label {
+                    text: qsTr("Home Discover Shelves")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                }
+
+                CheckBox {
+                    objectName: "settingsHomePopularAllTimeToggle"
+                    property string helpKey: "home_discover.popular_all_time_enabled"
+                    Accessible.description: SettingsHelp.describe(helpKey)
+                    text: qsTr("Popular Albums (All-Time)")
+                    checked: settingsView.homePopularAllTimeEnabled
+                    onToggled: settingsView.homePopularAllTimeEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "home_discover.popular_all_time_enabled"
+                }
+
+                CheckBox {
+                    objectName: "settingsHomePopularMonthToggle"
+                    property string helpKey: "home_discover.popular_month_enabled"
+                    Accessible.description: SettingsHelp.describe(helpKey)
+                    text: qsTr("Popular This Month (last 30 days)")
+                    checked: settingsView.homePopularMonthEnabled
+                    onToggled: settingsView.homePopularMonthEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "home_discover.popular_month_enabled"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    CheckBox {
+                        objectName: "settingsHomePopularGenreToggle"
+                        property string helpKey: "home_discover.popular_by_genre_enabled"
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        text: qsTr("Popular by Genre")
+                        checked: settingsView.homePopularByGenreEnabled
+                        onToggled: settingsView.homePopularByGenreEnabled = checked
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    ComboBox {
+                        objectName: "settingsHomePopularGenreCombo"
+                        property string helpKey: "home_discover.selected_genre"
+                        Accessible.name: qsTr("Default discovery genre")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: settingsView.homePopularByGenreEnabled
+                        model: settingsView.homeGenreChoices
+                        textRole: "label"
+                        currentIndex: {
+                            for (var i = 0; i < model.length; ++i) {
+                                if (model[i].key === settingsView.homeSelectedGenre) return i
+                            }
+                            return 0
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) settingsView.homeSelectedGenre = model[idx].key
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "home_discover.popular_by_genre_enabled"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "home_discover.selected_genre"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+
+                    CheckBox {
+                        objectName: "settingsHomePopularDecadeToggle"
+                        property string helpKey: "home_discover.popular_by_decade_enabled"
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        text: qsTr("Popular by Decade")
+                        checked: settingsView.homePopularByDecadeEnabled
+                        onToggled: settingsView.homePopularByDecadeEnabled = checked
+                        contentItem: Label {
+                            text: parent.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: parent.indicator.width + parent.spacing
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    ComboBox {
+                        objectName: "settingsHomePopularDecadeCombo"
+                        property string helpKey: "home_discover.selected_decade"
+                        Accessible.name: qsTr("Default discovery decade")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: settingsView.homePopularByDecadeEnabled
+                        model: settingsView.homeDecadeChoices
+                        textRole: "label"
+                        currentIndex: {
+                            for (var i = 0; i < model.length; ++i) {
+                                if (model[i].key === settingsView.homeSelectedDecade) return i
+                            }
+                            return 3
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) settingsView.homeSelectedDecade = model[idx].key
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "home_discover.popular_by_decade_enabled"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "home_discover.selected_decade"
+                }
+
+                CheckBox {
+                    objectName: "settingsHomeFreshReleasesToggle"
+                    property string helpKey: "home_discover.fresh_releases_enabled"
+                    Accessible.description: SettingsHelp.describe(helpKey)
+                    text: qsTr("Fresh Community Releases (ListenBrainz)")
+                    checked: settingsView.homeFreshReleasesEnabled
+                    onToggled: settingsView.homeFreshReleasesEnabled = checked
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "home_discover.fresh_releases_enabled"
                 }
 
                 Rectangle {

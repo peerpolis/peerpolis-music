@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.47.0" date="2026-12-08">
+      <description>
+        <p>
+          Makes Home Discover Music shelves configurable, disabling obscure
+          Fresh Community Releases by default and adding Popular Albums (All-Time),
+          Popular This Month, Popular by Genre, and Popular by Decade shelves with
+          inline Home and Settings controls.
+        </p>
+      </description>
+    </release>
     <release version="0.46.0" date="2026-12-08">
       <description>
         <p>

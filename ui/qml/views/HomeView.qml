@@ -10,10 +10,45 @@ ScrollView {
     property bool offline: false
     property string errorMessage: ""
     property string pendingRequestId: ""
+    property string pendingDiscoverSaveReqId: ""
     property string pendingHistoryReqId: ""
     property string pendingChannelReleasesReqId: ""
     property var warnings: []
     property string accentHex: "#1DB954"
+
+    // UI M42: configurable Home Discover shelf toggles & filters
+    property bool freshReleasesEnabled: false
+    property bool popularAllTimeEnabled: true
+    property bool popularMonthEnabled: true
+    property bool popularByGenreEnabled: true
+    property string selectedGenre: "rock"
+    property bool popularByDecadeEnabled: true
+    property int selectedDecade: 1990
+
+    readonly property var genreChoices: [
+        { key: "rock", label: qsTr("Rock") },
+        { key: "electronic", label: qsTr("Electronic") },
+        { key: "pop", label: qsTr("Pop") },
+        { key: "hip hop", label: qsTr("Hip Hop") },
+        { key: "jazz", label: qsTr("Jazz") },
+        { key: "metal", label: qsTr("Metal") },
+        { key: "indie", label: qsTr("Indie") },
+        { key: "classical", label: qsTr("Classical") },
+        { key: "folk", label: qsTr("Folk") },
+        { key: "ambient", label: qsTr("Ambient") },
+        { key: "punk", label: qsTr("Punk") },
+        { key: "soul", label: qsTr("Soul") }
+    ]
+    readonly property var decadeChoices: [
+        { key: 2020, label: qsTr("2020s") },
+        { key: 2010, label: qsTr("2010s") },
+        { key: 2000, label: qsTr("2000s") },
+        { key: 1990, label: qsTr("1990s") },
+        { key: 1980, label: qsTr("1980s") },
+        { key: 1970, label: qsTr("1970s") },
+        { key: 1960, label: qsTr("1960s") },
+        { key: 1950, label: qsTr("1950s") }
+    ]
 
     signal openAlbum(string mbid, var hint)
     signal openArtist(string mbid, var hint)
@@ -45,13 +80,74 @@ ScrollView {
         pendingChannelReleasesReqId = coreBridge.callAsyncParams("channels.recentReleases", { limit: 12 })
     }
 
-    function refresh() {
+    function genreIndexFor(key) {
+        var norm = String(key || "rock").toLowerCase().trim()
+        for (var i = 0; i < genreChoices.length; ++i) {
+            if (genreChoices[i].key === norm) return i
+        }
+        return 0
+    }
+
+    function decadeIndexFor(decade) {
+        var val = Number(decade || 1990)
+        for (var i = 0; i < decadeChoices.length; ++i) {
+            if (decadeChoices[i].key === val) return i
+        }
+        return 3
+    }
+
+    function applyHomeConfig(cfg) {
+        if (!cfg) return
+        if (cfg.fresh_releases_enabled !== undefined) freshReleasesEnabled = !!cfg.fresh_releases_enabled
+        if (cfg.popular_all_time_enabled !== undefined) popularAllTimeEnabled = !!cfg.popular_all_time_enabled
+        if (cfg.popular_month_enabled !== undefined) popularMonthEnabled = !!cfg.popular_month_enabled
+        if (cfg.popular_by_genre_enabled !== undefined) popularByGenreEnabled = !!cfg.popular_by_genre_enabled
+        if (cfg.selected_genre) selectedGenre = String(cfg.selected_genre).toLowerCase()
+        if (cfg.popular_by_decade_enabled !== undefined) popularByDecadeEnabled = !!cfg.popular_by_decade_enabled
+        if (cfg.selected_decade !== undefined && Number(cfg.selected_decade) > 0) selectedDecade = Number(cfg.selected_decade)
+    }
+
+    function saveHomeDiscoverPreferences() {
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        pendingDiscoverSaveReqId = coreBridge.callAsyncParams("settings.update", {
+            home_discover: {
+                fresh_releases_enabled: freshReleasesEnabled,
+                popular_all_time_enabled: popularAllTimeEnabled,
+                popular_month_enabled: popularMonthEnabled,
+                popular_by_genre_enabled: popularByGenreEnabled,
+                selected_genre: selectedGenre,
+                popular_by_decade_enabled: popularByDecadeEnabled,
+                selected_decade: selectedDecade
+            }
+        })
+    }
+
+    function toggleShelfPref(key) {
+        if (key === "fresh") freshReleasesEnabled = !freshReleasesEnabled
+        else if (key === "all_time") popularAllTimeEnabled = !popularAllTimeEnabled
+        else if (key === "month") popularMonthEnabled = !popularMonthEnabled
+        else if (key === "genre") popularByGenreEnabled = !popularByGenreEnabled
+        else if (key === "decade") popularByDecadeEnabled = !popularByDecadeEnabled
+        saveHomeDiscoverPreferences()
+    }
+
+    function refreshHomeOnly() {
         if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) {
             return
         }
         loading = true
         errorMessage = ""
-        pendingRequestId = coreBridge.callAsyncParams("catalog.home", {})
+        pendingRequestId = coreBridge.callAsyncParams("catalog.home", {
+            genre: selectedGenre,
+            decade: selectedDecade
+        })
+    }
+
+    function refresh() {
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) {
+            return
+        }
+        refreshHomeOnly()
         pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
         pendingChannelReleasesReqId = coreBridge.callAsyncParams("channels.recentReleases", { limit: 12 })
     }
@@ -73,6 +169,14 @@ ScrollView {
                 }
                 return
             }
+            if (requestId === homeView.pendingDiscoverSaveReqId && method === "settings.update") {
+                homeView.pendingDiscoverSaveReqId = ""
+                if (ok) {
+                    if (data && data.home_discover) homeView.applyHomeConfig(data.home_discover)
+                    homeView.refreshHomeOnly()
+                }
+                return
+            }
             if (requestId !== homeView.pendingRequestId || method !== "catalog.home") {
                 return
             }
@@ -84,6 +188,7 @@ ScrollView {
             homeView.errorMessage = ""
             homeView.offline = data && data.offline ? true : false
             homeView.warnings = data && data.warnings ? data.warnings : []
+            if (data && data.config) homeView.applyHomeConfig(data.config)
             var shelves = data && data.shelves ? data.shelves : []
             shelvesModel.setItems(shelves)
         }
@@ -92,6 +197,14 @@ ScrollView {
                 homeView.pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
             } else if (eventType === "channels.updated") {
                 homeView.refreshChannelReleases()
+            } else if (eventType === "settings.updated") {
+                try {
+                    var parsed = JSON.parse(payloadJson)
+                    if (parsed && parsed.home_discover) {
+                        homeView.applyHomeConfig(parsed.home_discover)
+                        homeView.refreshHomeOnly()
+                    }
+                } catch (e) {}
             }
         }
     }
@@ -148,6 +261,85 @@ ScrollView {
                     rightPadding: Theme.spaceMd
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        // Configurable Home Discover shelf filters (UI M42)
+        Flow {
+            id: homeDiscoverControls
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Repeater {
+                model: [
+                    { key: "all_time", label: qsTr("Popular All-Time"), active: homeView.popularAllTimeEnabled },
+                    { key: "month", label: qsTr("Popular This Month"), active: homeView.popularMonthEnabled },
+                    { key: "genre", label: qsTr("By Genre"), active: homeView.popularByGenreEnabled },
+                    { key: "decade", label: qsTr("By Decade"), active: homeView.popularByDecadeEnabled },
+                    { key: "fresh", label: qsTr("Fresh Releases"), active: homeView.freshReleasesEnabled }
+                ]
+                delegate: Button {
+                    required property var modelData
+                    objectName: "homeShelfToggle_" + modelData.key
+                    text: modelData.label
+                    checkable: true
+                    checked: modelData.active
+                    implicitHeight: 28
+                    Accessible.name: qsTr("Toggle %1 shelf").arg(modelData.label)
+                    onClicked: homeView.toggleShelfPref(modelData.key)
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: modelData.active ? Theme.tintColor(Theme.accent, 0.22) : Theme.bgElevated
+                        border.color: modelData.active ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: Label {
+                        text: modelData.label
+                        color: modelData.active ? Theme.accent : Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: modelData.active
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+
+            ComboBox {
+                id: homeGenreCombo
+                objectName: "homeGenreCombo"
+                visible: homeView.popularByGenreEnabled
+                implicitHeight: 28
+                model: homeView.genreChoices
+                textRole: "label"
+                currentIndex: homeView.genreIndexFor(homeView.selectedGenre)
+                Accessible.name: qsTr("Select genre for Popular by Genre shelf")
+                onActivated: function(idx) {
+                    if (idx >= 0 && idx < homeView.genreChoices.length) {
+                        homeView.selectedGenre = homeView.genreChoices[idx].key
+                        homeView.saveHomeDiscoverPreferences()
+                    }
+                }
+            }
+
+            ComboBox {
+                id: homeDecadeCombo
+                objectName: "homeDecadeCombo"
+                visible: homeView.popularByDecadeEnabled
+                implicitHeight: 28
+                model: homeView.decadeChoices
+                textRole: "label"
+                currentIndex: homeView.decadeIndexFor(homeView.selectedDecade)
+                Accessible.name: qsTr("Select decade for Popular by Decade shelf")
+                onActivated: function(idx) {
+                    if (idx >= 0 && idx < homeView.decadeChoices.length) {
+                        homeView.selectedDecade = homeView.decadeChoices[idx].key
+                        homeView.saveHomeDiscoverPreferences()
+                    }
                 }
             }
         }
@@ -533,7 +725,7 @@ ScrollView {
 
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("Use the search bar above to look up any artist, album, or track via MusicBrainz, or enable additional metadata providers in Settings.")
+                    text: qsTr("All discovery shelves are currently disabled or unavailable. Enable shelves above, adjust them in Settings, or use Search to explore MusicBrainz.")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSm
                     wrapMode: Text.Wrap

@@ -162,6 +162,64 @@ func (m *MusicBrainzClient) queryReleaseGroups(ctx context.Context, lucene strin
 	return out, nil
 }
 
+// DiscoverReleaseGroupsByGenre fetches notable official albums matching a MusicBrainz genre tag.
+func (m *MusicBrainzClient) DiscoverReleaseGroupsByGenre(ctx context.Context, genre string, limit int) ([]FreshRelease, error) {
+	if limit <= 0 {
+		limit = 12
+	}
+	safeGenre := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(genre)), `"`, "")
+	if safeGenre == "" {
+		safeGenre = "rock"
+	}
+	lucene := fmt.Sprintf(`tag:%q AND primarytype:album`, safeGenre)
+	albums, err := m.queryReleaseGroups(ctx, lucene, limit, 24*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	return albumsToFreshReleases(albums), nil
+}
+
+// DiscoverReleaseGroupsByDecade fetches notable albums originally released in a given decade (e.g. 1990 for 1990-1999).
+func (m *MusicBrainzClient) DiscoverReleaseGroupsByDecade(ctx context.Context, decade int, limit int) ([]FreshRelease, error) {
+	if limit <= 0 {
+		limit = 12
+	}
+	if decade < 1950 || decade > 2029 {
+		decade = 1990
+	}
+	start := (decade / 10) * 10
+	end := start + 9
+	lucene := fmt.Sprintf(`firstreleasedate:[%d-01-01 TO %d-12-31] AND primarytype:album`, start, end)
+	albums, err := m.queryReleaseGroups(ctx, lucene, limit, 24*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	return albumsToFreshReleases(albums), nil
+}
+
+func albumsToFreshReleases(albums []AlbumMeta) []FreshRelease {
+	out := make([]FreshRelease, 0, len(albums))
+	seen := make(map[string]struct{}, len(albums))
+	for _, a := range albums {
+		id := strings.TrimSpace(a.ReleaseGroupMBID)
+		if id == "" || strings.TrimSpace(a.Title) == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, FreshRelease{
+			ReleaseGroupMBID: id,
+			Title:            strings.TrimSpace(a.Title),
+			ArtistMBID:       strings.TrimSpace(a.ArtistMBID),
+			ArtistName:       strings.TrimSpace(a.ArtistName),
+			ReleaseDate:      strings.TrimSpace(a.ReleaseDate),
+		})
+	}
+	return out
+}
+
 // SearchRecordings searches MusicBrainz recordings (tracks).
 func (m *MusicBrainzClient) SearchRecordings(ctx context.Context, query string, limit int) ([]TrackMeta, error) {
 	return m.searchRecordings(ctx, BuildSearchQueryPlan(query), limit)

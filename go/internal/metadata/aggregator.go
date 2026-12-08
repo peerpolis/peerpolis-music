@@ -18,6 +18,7 @@ type AggregatorOptions struct {
 	Version               string
 	Endpoints             Endpoints
 	Settings              config.MetadataSettings
+	HomeDiscover          config.HomeDiscoverSettings
 	Cache                 *library.MetadataCache
 	Artwork               *ArtworkCache
 	HTTPClient            *RateLimitedHTTPClient
@@ -37,9 +38,10 @@ type ClearCacheResult struct {
 // MetadataAggregator is the unified facade coordinating SQLite cache lookups,
 // rate-limited metadata providers, artwork/color extraction, and local tag fallback.
 type MetadataAggregator struct {
-	mu       sync.RWMutex
-	settings config.MetadataSettings
-	offline  bool
+	mu           sync.RWMutex
+	settings     config.MetadataSettings
+	homeDiscover config.HomeDiscoverSettings
+	offline      bool
 
 	logger                *slog.Logger
 	cache                 *library.MetadataCache
@@ -69,9 +71,22 @@ func NewAggregator(opts AggregatorOptions) *MetadataAggregator {
 	if fb == nil {
 		fb = NoopLocalFallback{}
 	}
+	hd := opts.HomeDiscover
+	if hd == (config.HomeDiscoverSettings{}) {
+		// Legacy unit callers that omit HomeDiscover keep FreshReleasesEnabled.
+		hd = config.HomeDiscoverSettings{
+			FreshReleasesEnabled: true,
+			SelectedGenre:        config.DefaultHomeGenre,
+			SelectedDecade:       config.DefaultHomeDecade,
+		}
+	} else {
+		hd.SelectedGenre = config.NormalizeHomeGenre(hd.SelectedGenre)
+		hd.SelectedDecade = config.NormalizeHomeDecade(hd.SelectedDecade)
+	}
 
 	return &MetadataAggregator{
 		settings:              opts.Settings,
+		homeDiscover:          hd,
 		offline:               opts.OfflineMode,
 		logger:                logger,
 		cache:                 opts.Cache,
@@ -99,6 +114,22 @@ func (a *MetadataAggregator) Settings() config.MetadataSettings {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.settings
+}
+
+// UpdateHomeDiscover updates the configurable Home discovery shelf settings atomically.
+func (a *MetadataAggregator) UpdateHomeDiscover(hd config.HomeDiscoverSettings) {
+	hd.SelectedGenre = config.NormalizeHomeGenre(hd.SelectedGenre)
+	hd.SelectedDecade = config.NormalizeHomeDecade(hd.SelectedDecade)
+	a.mu.Lock()
+	a.homeDiscover = hd
+	a.mu.Unlock()
+}
+
+// HomeDiscover returns a snapshot of the Home discovery shelf configuration.
+func (a *MetadataAggregator) HomeDiscover() config.HomeDiscoverSettings {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.homeDiscover
 }
 
 // SetLocalFallback attaches a PeerPolis local tag fallback provider (used in UI Milestone 2).
@@ -186,14 +217,35 @@ func (a *MetadataAggregator) HTTPClient() *RateLimitedHTTPClient {
 	return a.http
 }
 
-// GetHome builds discovery shelves for HomeView from ListenBrainz (with graceful offline handling).
+// HomeRequestOptions overrides genre/decade filters for a single catalog.home query.
+type HomeRequestOptions struct {
+	Genre  string `json:"genre,omitempty"`
+	Decade int    `json:"decade,omitempty"`
+}
+
+// GetHome builds configurable discovery shelves for HomeView (with graceful offline handling).
 func (a *MetadataAggregator) GetHome(ctx context.Context) (HomeFeed, error) {
+	return a.GetHomeWithOptions(ctx, nil)
+}
+
+// GetHomeWithOptions builds discovery shelves using persisted preferences plus optional filter overrides.
+func (a *MetadataAggregator) GetHomeWithOptions(ctx context.Context, opts *HomeRequestOptions) (HomeFeed, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	settings := a.Settings()
+	hd := a.HomeDiscover()
+	if opts != nil {
+		if strings.TrimSpace(opts.Genre) != "" {
+			hd.SelectedGenre = config.NormalizeHomeGenre(opts.Genre)
+		}
+		if opts.Decade > 0 {
+			hd.SelectedDecade = config.NormalizeHomeDecade(opts.Decade)
+		}
+	}
 	feed := HomeFeed{
 		Shelves:       make([]HomeShelf, 0),
+		Config:        hd,
 		Offline:       a.isOffline(),
 		UpdatedAtUnix: time.Now().UTC().Unix(),
 	}
@@ -203,39 +255,95 @@ func (a *MetadataAggregator) GetHome(ctx context.Context) (HomeFeed, error) {
 		return feed, nil
 	}
 
-	if settings.ListenBrainzEnabled {
-		releases, err := a.lb.GetFreshReleases(ctx, 12)
+	appendShelf := func(id, title, subtitle string, releases []FreshRelease, err error, providerLabel string) bool {
 		if err != nil {
 			if ctx.Err() != nil {
-				return feed, ctx.Err()
+				return false
 			}
-			feed.Warnings = append(feed.Warnings, fmt.Sprintf("ListenBrainz discovery unavailable: %v", err))
-		} else if len(releases) > 0 {
-			items := make([]HomeItem, len(releases))
-			for i, r := range releases {
-				items[i] = HomeItem{
-					EntityType:  "album",
-					ID:          r.ReleaseGroupMBID,
-					Title:       r.Title,
-					Subtitle:    r.ArtistName,
-					ArtistMBID:  r.ArtistMBID,
-					AccentHex:   DefaultAccentHex,
-					ReleaseDate: r.ReleaseDate,
-				}
+			feed.Warnings = append(feed.Warnings, fmt.Sprintf("%s discovery unavailable: %v", providerLabel, err))
+			return true
+		}
+		if len(releases) == 0 {
+			return true
+		}
+		items := make([]HomeItem, len(releases))
+		for i, r := range releases {
+			items[i] = HomeItem{
+				EntityType:  "album",
+				ID:          r.ReleaseGroupMBID,
+				Title:       r.Title,
+				Subtitle:    r.ArtistName,
+				ArtistMBID:  r.ArtistMBID,
+				AccentHex:   DefaultAccentHex,
+				ReleaseDate: r.ReleaseDate,
 			}
-			if settings.CoverArtArchiveEnabled && a.artwork != nil {
-				a.populateHomeItemCovers(ctx, releases, items, 8)
-			}
-			feed.Shelves = append(feed.Shelves, HomeShelf{
-				ID:       "listenbrainz-fresh",
-				Title:    "Fresh Community Releases",
-				Subtitle: "Recent albums & singles surfaced by ListenBrainz",
-				Items:    items,
-			})
+		}
+		if settings.CoverArtArchiveEnabled && a.artwork != nil {
+			a.populateHomeItemCovers(ctx, releases, items, 8)
+		}
+		feed.Shelves = append(feed.Shelves, HomeShelf{
+			ID:       id,
+			Title:    title,
+			Subtitle: subtitle,
+			Items:    items,
+		})
+		return true
+	}
+
+	if hd.PopularAllTimeEnabled && settings.ListenBrainzEnabled {
+		releases, err := a.lb.GetSitewidePopularReleases(ctx, "all_time", 12)
+		if !appendShelf("popular-all-time", "Popular Albums (All-Time)", "Most-listened albums on ListenBrainz", releases, err, "ListenBrainz") {
+			return feed, ctx.Err()
+		}
+	}
+	if hd.PopularMonthEnabled && settings.ListenBrainzEnabled {
+		releases, err := a.lb.GetSitewidePopularReleases(ctx, "this_month", 12)
+		if !appendShelf("popular-month", "Popular This Month", "Top albums over the last 30 days on ListenBrainz", releases, err, "ListenBrainz") {
+			return feed, ctx.Err()
+		}
+	}
+	if hd.PopularByGenreEnabled && settings.MusicBrainzEnabled {
+		genre := config.NormalizeHomeGenre(hd.SelectedGenre)
+		releases, err := a.mb.DiscoverReleaseGroupsByGenre(ctx, genre, 12)
+		if !appendShelf(
+			"popular-genre",
+			fmt.Sprintf("Popular in %s", formatGenreTitle(genre)),
+			fmt.Sprintf("Notable official albums tagged %q on MusicBrainz", genre),
+			releases, err, "MusicBrainz",
+		) {
+			return feed, ctx.Err()
+		}
+	}
+	if hd.PopularByDecadeEnabled && settings.MusicBrainzEnabled {
+		decade := config.NormalizeHomeDecade(hd.SelectedDecade)
+		releases, err := a.mb.DiscoverReleaseGroupsByDecade(ctx, decade, 12)
+		if !appendShelf(
+			"popular-decade",
+			fmt.Sprintf("Popular in the %ds", decade),
+			fmt.Sprintf("Official albums released between %d and %d", decade, decade+9),
+			releases, err, "MusicBrainz",
+		) {
+			return feed, ctx.Err()
+		}
+	}
+	if hd.FreshReleasesEnabled && settings.ListenBrainzEnabled {
+		releases, err := a.lb.GetFreshReleases(ctx, 12)
+		if !appendShelf("listenbrainz-fresh", "Fresh Community Releases", "Recent albums & singles surfaced by ListenBrainz", releases, err, "ListenBrainz") {
+			return feed, ctx.Err()
 		}
 	}
 
 	return feed, nil
+}
+
+func formatGenreTitle(genre string) string {
+	words := strings.Fields(genre)
+	for i, w := range words {
+		if len(w) > 0 {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // Search performs categorized catalog search across MusicBrainz, optional Deezer enricher,

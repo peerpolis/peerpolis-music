@@ -276,6 +276,27 @@ QtObject {
         "metadata.lrclib_enabled": {
             text: qsTr("Fetch time-synced and plain lyrics from LRCLIB.")
         },
+        "home_discover.popular_all_time_enabled": {
+            text: qsTr("Show most-listened all-time albums from ListenBrainz on Home.")
+        },
+        "home_discover.popular_month_enabled": {
+            text: qsTr("Show top albums from the last 30 days on Home.")
+        },
+        "home_discover.popular_by_genre_enabled": {
+            text: qsTr("Show notable official albums matching your chosen genre on Home.")
+        },
+        "home_discover.selected_genre": {
+            text: qsTr("Default musical genre for the Popular by Genre shelf.")
+        },
+        "home_discover.popular_by_decade_enabled": {
+            text: qsTr("Show notable official albums from your chosen decade on Home.")
+        },
+        "home_discover.selected_decade": {
+            text: qsTr("Default decade for the Popular by Decade shelf.")
+        },
+        "home_discover.fresh_releases_enabled": {
+            text: qsTr("Show obscure recent community releases from ListenBrainz on Home.")
+        },
         "metadata.theaudiodb_enabled": {
             text: qsTr("Artist banners and biographies from TheAudioDB.")
         },

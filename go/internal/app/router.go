@@ -773,6 +773,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		Version:               version.Release(),
 		Endpoints:             r.cfg.Endpoints,
 		Settings:              curSettings.Metadata,
+		HomeDiscover:          curSettings.HomeDiscover,
 		Cache:                 metaCache,
 		Artwork:               artworkCache,
 		HTTPClient:            httpClient,
@@ -1960,8 +1961,14 @@ func (r *Router) handleCatalogHome(ctx context.Context, agg *metadata.MetadataAg
 	if agg == nil {
 		return EncodeError(errors.New("metadata aggregator is not initialized"))
 	}
+	var opts metadata.HomeRequestOptions
+	if len(bytes.TrimSpace(reqJSON)) > 0 {
+		if err := json.Unmarshal(reqJSON, &opts); err != nil {
+			return EncodeError(fmt.Errorf("invalid catalog.home request: %w", err))
+		}
+	}
 
-	feed, err := agg.GetHome(ctx)
+	feed, err := agg.GetHomeWithOptions(ctx, &opts)
 	if err != nil {
 		return EncodeError(fmt.Errorf("catalog.home: %w", err))
 	}
@@ -2329,6 +2336,7 @@ func (r *Router) handleSettingsUpdate(
 	r.invalidateSearchCache()
 	if agg != nil {
 		agg.UpdateSettings(updated.Metadata)
+		agg.UpdateHomeDiscover(updated.HomeDiscover)
 	}
 	if resolver != nil {
 		resolver.SetPreferences(

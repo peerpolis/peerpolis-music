@@ -50,11 +50,11 @@ const (
 	MinReplayGainPreampDB = -6.0
 	MaxReplayGainPreampDB = 6.0
 
-	SourceKindArchive        = "archive"
-	SourceKindDebridCached   = "debrid_cached"
-	SourceKindPeerPolisGroup = "peerpolis_groups"
-	SourceKindPublicSwarm    = "public_swarm"
-	SourceKindYouTubeMusic   = "youtube_music"
+	SourceKindArchive            = "archive"
+	SourceKindDebridCached       = "debrid_cached"
+	SourceKindPeerPolisGroup     = "peerpolis_groups"
+	SourceKindPublicSwarm        = "public_swarm"
+	SourceKindYouTubeMusic       = "youtube_music"
 	DefaultWeakTorrentMinSeeders = 2
 	MaxWeakTorrentMinSeeders     = 10
 )
@@ -399,6 +399,45 @@ type Settings struct {
 	Trackers     TrackerSettings      `json:"trackers"`
 	// Search is the UI M30 client-local search convenience configuration.
 	Search SearchSettings `json:"search"`
+	// HomeDiscover configures the optional discovery shelves shown on HomeView (UI M42).
+	HomeDiscover HomeDiscoverSettings `json:"home_discover"`
+}
+
+// HomeDiscoverSettings configures which shelves appear in Home -> Discover Music.
+type HomeDiscoverSettings struct {
+	FreshReleasesEnabled   bool   `json:"fresh_releases_enabled"`
+	PopularAllTimeEnabled  bool   `json:"popular_all_time_enabled"`
+	PopularMonthEnabled    bool   `json:"popular_month_enabled"`
+	PopularByGenreEnabled  bool   `json:"popular_by_genre_enabled"`
+	SelectedGenre          string `json:"selected_genre"`
+	PopularByDecadeEnabled bool   `json:"popular_by_decade_enabled"`
+	SelectedDecade         int    `json:"selected_decade"`
+}
+
+const (
+	DefaultHomeGenre  = "rock"
+	DefaultHomeDecade = 1990
+	MinHomeDecade     = 1950
+	MaxHomeDecade     = 2020
+)
+
+// NormalizeHomeGenre trims and lowercases a user-selected genre, falling back
+// to "rock" when empty or overly long.
+func NormalizeHomeGenre(raw string) string {
+	g := strings.ToLower(strings.TrimSpace(raw))
+	g = strings.Join(strings.Fields(g), " ")
+	if g == "" || len(g) > 48 {
+		return DefaultHomeGenre
+	}
+	return g
+}
+
+// NormalizeHomeDecade snaps a year or decade into [1950..2020] decadal multiples.
+func NormalizeHomeDecade(decade int) int {
+	if decade < MinHomeDecade || decade > MaxHomeDecade+9 {
+		return DefaultHomeDecade
+	}
+	return (decade / 10) * 10
 }
 
 // SearchSettings controls client-local search conveniences (UI M30).
@@ -569,6 +608,15 @@ func DefaultSettings() Settings {
 		},
 		Search: SearchSettings{
 			RememberHistory: true,
+		},
+		HomeDiscover: HomeDiscoverSettings{
+			FreshReleasesEnabled:   false,
+			PopularAllTimeEnabled:  true,
+			PopularMonthEnabled:    true,
+			PopularByGenreEnabled:  true,
+			SelectedGenre:          DefaultHomeGenre,
+			PopularByDecadeEnabled: true,
+			SelectedDecade:         DefaultHomeDecade,
 		},
 	}
 }
@@ -749,6 +797,8 @@ func normalizeSettings(s Settings) Settings {
 		}
 	}
 	s.DebridSource.RequesterPeers = peers
+	s.HomeDiscover.SelectedGenre = NormalizeHomeGenre(s.HomeDiscover.SelectedGenre)
+	s.HomeDiscover.SelectedDecade = NormalizeHomeDecade(s.HomeDiscover.SelectedDecade)
 	return s
 }
 

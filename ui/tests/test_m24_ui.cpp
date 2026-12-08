@@ -218,6 +218,7 @@ private slots:
     void rowNamesAndRoles();
     void noRawTooltipUsage();
     void allComponentsLoad();
+    void homeDiscoverControlsPersistPreferences();
 };
 
 void TestM24Ui::initTestCase() {
@@ -305,7 +306,7 @@ void TestM24Ui::settingsCatalogHasNoOrphans() {
     QTest::qWait(80);
 
     const QStringList catalog = settingsHelpKeys(harness);
-    QCOMPARE(catalog.size(), 101);
+    QCOMPARE(catalog.size(), 108);
     const QStringList captions = captionKeys(view);
     for (const QString& key : catalog) {
         QVERIFY2(captions.contains(key), qPrintable(QStringLiteral("HelpText missing for %1").arg(key)));
@@ -561,6 +562,56 @@ void TestM24Ui::allComponentsLoad() {
         QScopedPointer<QObject> guard(object);
         QTest::qWait(5);
     }
+    verifyNoWarnings(harness.warnings);
+}
+
+void TestM24Ui::homeDiscoverControlsPersistPreferences() {
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    Harness harness;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+    QVERIFY(host.ready());
+
+    auto comp = harness.comp(QStringLiteral("HomeView"));
+    QVERIFY2(comp->status() == QQmlComponent::Ready, qPrintable(comp->errorString()));
+    QScopedPointer<QQuickItem> view(qobject_cast<QQuickItem*>(comp->create(harness.engine.rootContext())));
+    QVERIFY(view != nullptr);
+    view->setSize(QSizeF(960, 720));
+    host.attach(view.data());
+    QTest::qWait(30);
+
+    // Reply with catalog.home config payload (Fresh disabled by default).
+    const QString homeReq = bridge.lastRequestIdFor(QStringLiteral("catalog.home"));
+    QVERIFY(!homeReq.isEmpty());
+    QVariantMap cfg;
+    cfg.insert(QStringLiteral("fresh_releases_enabled"), false);
+    cfg.insert(QStringLiteral("popular_all_time_enabled"), true);
+    cfg.insert(QStringLiteral("popular_month_enabled"), true);
+    cfg.insert(QStringLiteral("popular_by_genre_enabled"), true);
+    cfg.insert(QStringLiteral("selected_genre"), QStringLiteral("rock"));
+    cfg.insert(QStringLiteral("popular_by_decade_enabled"), true);
+    cfg.insert(QStringLiteral("selected_decade"), 1990);
+    bridge.reply(homeReq, QStringLiteral("catalog.home"), QVariantMap{
+        {QStringLiteral("shelves"), QVariantList()},
+        {QStringLiteral("config"), cfg},
+    });
+    QTest::qWait(30);
+
+    QCOMPARE(view->property("freshReleasesEnabled").toBool(), false);
+    QCOMPARE(view->property("popularAllTimeEnabled").toBool(), true);
+
+    // Toggle "Fresh Releases" on and verify settings.update payload + refresh trigger.
+    QVERIFY(QMetaObject::invokeMethod(view.data(), "toggleShelfPref", Q_ARG(QVariant, QStringLiteral("fresh"))));
+    QTest::qWait(20);
+    const StubCoreBridge::Call* upd = bridge.lastCallFor(QStringLiteral("settings.update"));
+    QVERIFY(upd != nullptr);
+    const QVariantMap hd = upd->params.value(QStringLiteral("home_discover")).toMap();
+    QCOMPARE(hd.value(QStringLiteral("fresh_releases_enabled")).toBool(), true);
+    QCOMPARE(hd.value(QStringLiteral("popular_all_time_enabled")).toBool(), true);
+    QCOMPARE(hd.value(QStringLiteral("selected_genre")).toString(), QStringLiteral("rock"));
+    QCOMPARE(hd.value(QStringLiteral("selected_decade")).toInt(), 1990);
+
     verifyNoWarnings(harness.warnings);
 }
 

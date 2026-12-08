@@ -260,3 +260,76 @@ type lbFreshReleasesResponse struct {
 	} `json:"payload"`
 	Releases []lbFreshRelease `json:"releases"`
 }
+
+// GetSitewidePopularReleases fetches top sitewide release groups from ListenBrainz
+// for the requested interval ("all_time" or "this_month").
+func (l *ListenBrainzClient) GetSitewidePopularReleases(ctx context.Context, rangeKey string, limit int) ([]FreshRelease, error) {
+	if limit <= 0 {
+		limit = 12
+	}
+	normRange := strings.ToLower(strings.TrimSpace(rangeKey))
+	switch normRange {
+	case "all_time", "this_month", "month", "this_week", "year", "this_year":
+	default:
+		normRange = "this_month"
+	}
+
+	reqURL := fmt.Sprintf("%s/1/stats/sitewide/release-groups?range=%s&count=%d", l.baseURL, url.QueryEscape(normRange), limit)
+	cacheKey := fmt.Sprintf("lb:stats:sitewide:release-groups:%s:%d", normRange, limit)
+
+	var resp lbSitewideReleaseGroupsResponse
+	if err := fetchCachedJSON(ctx, l.http, l.cache, providerListenBrainz, "popular_releases", cacheKey, reqURL, listenBrainzTTL, &resp); err != nil {
+		return nil, err
+	}
+
+	rows := resp.Payload.ReleaseGroups
+	if len(rows) == 0 {
+		rows = resp.ReleaseGroups
+	}
+
+	out := make([]FreshRelease, 0, min(limit, len(rows)))
+	seen := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		if len(out) >= limit {
+			break
+		}
+		id := strings.TrimSpace(r.ReleaseGroupMBID)
+		title := strings.TrimSpace(r.ReleaseGroupName)
+		if id == "" || title == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		artistMBID := ""
+		if len(r.ArtistMBIDs) > 0 {
+			artistMBID = strings.TrimSpace(r.ArtistMBIDs[0])
+		}
+		out = append(out, FreshRelease{
+			ReleaseGroupMBID: id,
+			ReleaseMBID:      strings.TrimSpace(r.CAAReleaseMBID),
+			Title:            title,
+			ArtistMBID:       artistMBID,
+			ArtistName:       strings.TrimSpace(r.ArtistName),
+			CAAReleaseMBID:   strings.TrimSpace(r.CAAReleaseMBID),
+		})
+	}
+	return out, nil
+}
+
+type lbSitewideReleaseGroup struct {
+	ReleaseGroupMBID string   `json:"release_group_mbid"`
+	ReleaseGroupName string   `json:"release_group_name"`
+	ArtistName       string   `json:"artist_name"`
+	ArtistMBIDs      []string `json:"artist_mbids"`
+	ListenCount      int64    `json:"listen_count"`
+	CAAReleaseMBID   string   `json:"caa_release_mbid"`
+}
+
+type lbSitewideReleaseGroupsResponse struct {
+	Payload struct {
+		ReleaseGroups []lbSitewideReleaseGroup `json:"release_groups"`
+	} `json:"payload"`
+	ReleaseGroups []lbSitewideReleaseGroup `json:"release_groups"`
+}

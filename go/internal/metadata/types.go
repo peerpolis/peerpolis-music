@@ -3,6 +3,8 @@ package metadata
 import (
 	"context"
 	"strings"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/config"
 )
 
 const (
@@ -238,10 +240,11 @@ type HomeShelf struct {
 
 // HomeFeed is returned by catalog.home.
 type HomeFeed struct {
-	Shelves       []HomeShelf `json:"shelves"`
-	Offline       bool        `json:"offline,omitempty"`
-	Warnings      []string    `json:"warnings,omitempty"`
-	UpdatedAtUnix int64       `json:"updated_at_unix"`
+	Shelves       []HomeShelf                 `json:"shelves"`
+	Config        config.HomeDiscoverSettings `json:"config"`
+	Offline       bool                        `json:"offline,omitempty"`
+	Warnings      []string                    `json:"warnings,omitempty"`
+	UpdatedAtUnix int64                       `json:"updated_at_unix"`
 }
 
 // CacheStatsSummary aggregates SQLite metadata cache and local artwork cache usage.

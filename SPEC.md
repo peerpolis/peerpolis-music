@@ -949,3 +949,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Gate `pin_kind` ("Downloaded"/"Auto-cache"/"Prefetch") across Downloads backend projections (`downloadRow`, `downloadItemsFor`, `legacyDownloadRows`, YouTube rows) and `DownloadsView.qml` helpers so only downloaded/pinned/ready/imported items display green pin-kind badges.
   * Support `downloads.trackAction` (`action: "retry"`) via shared session retry launch + YouTube job retry, wired to `downloadTrackRetry_<track_key>` in `DownloadsView.qml` and registered in `HintRegistry.qml`.
 * **Verification:** Go tests (`library`, `app`), offscreen Qt tests (`m36_ui`, `m27_ui`, `m24_1_ui`), `make version-check`, and `make verify` pass with zero QML warnings.
+
+### UI Milestone 42: Configurable Home Discover & Popular / Genre / Decade Shelves
+* **Goal:** Replace the unconfigurable `Fresh Community Releases` Home discovery shelf with user-configurable discovery categories including `Popular Albums (All-Time)`, `Popular This Month`, `Popular by Genre`, `Popular by Decade`, and opt-in `Fresh Community Releases`.
+* **Packages:** `go/internal/config/` (`settings.go`), `go/internal/metadata/` (`listenbrainz.go`, `musicbrainz.go`, `aggregator.go`, `types.go`, `m42_home_discover_test.go`), `go/internal/app/` (`router.go`, `router_test.go`, `m42_home_discover_test.go`), `ui/qml/views/` (`HomeView.qml`, `SettingsView.qml`), `ui/qml/components/` (`SettingsHelp.qml`, `HintRegistry.qml`), `ui/tests/test_m24_ui.cpp`.
+* **Deliverables:**
+  * `HomeDiscoverSettings` persisted in `settings.json` (`fresh_releases_enabled` default `false`, `popular_all_time_enabled`/`popular_month_enabled`/`popular_by_genre_enabled`/`popular_by_decade_enabled` default `true`, `selected_genre` default `"rock"`, `selected_decade` default `1990`) with input normalization.
+  * ListenBrainz sitewide popular release-group client (`all_time`, `this_month`) and MusicBrainz Lucene genre/decade release-group discovery queries, integrated into `MetadataAggregator.GetHomeWithOptions` with SQLite caching, Cover Art Archive artwork resolution, offline degradation, and per-provider fault isolation.
+  * Inline Home Discover toggle pills and Genre/Decade selectors in `HomeView.qml` plus corresponding `Home Discover Shelves` checkboxes/combos in `SettingsView.qml`, `SettingsHelp.qml` docs, and `HintRegistry.qml` schema-v2 entries.
+* **Verification:** Go tests (`metadata`, `app`), offscreen Qt tests (`m24_ui`, `m24_1_ui`), `make version-check`, and `make verify` pass with zero QML warnings.

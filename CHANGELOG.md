@@ -6,6 +6,23 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 42 — Configurable Home Discover & Popular / Genre / Decade Shelves
+([SPEC.md §8 UI M42](SPEC.md#ui-milestone-42-configurable-home-discover--popular--genre--decade-shelves)).
+
+### Added
+
+- Configurable Home Discover preferences (`HomeDiscoverSettings` in `go/internal/config/settings.go`): toggles for `Popular Albums (All-Time)`, `Popular This Month`, `Popular by Genre` (with `selected_genre`), `Popular by Decade` (with `selected_decade`), and `Fresh Community Releases` (now disabled by default).
+- ListenBrainz sitewide popular release-group queries (`GetSitewidePopularReleases` for `all_time` and `this_month`) and MusicBrainz release-group genre/decade discovery (`DiscoverReleaseGroupsByGenre`, `DiscoverReleaseGroupsByDecade`) wired into `MetadataAggregator.GetHomeWithOptions` with SQLite caching, Cover Art Archive thumbnails, and `catalog.home` filter overrides.
+- Inline shelf toggle chips and genre/decade selectors in `HomeView.qml`, matching settings controls in `SettingsView.qml` (`Home Discover Shelves`), `SettingsHelp.qml` descriptions, and `HintRegistry.qml` entries.
+
+### Verification
+
+- `TestM42HomeDiscoverShelvesToggleAndFilter`, `TestM42RouterSettingsUpdateAndCatalogHomeShelves`, `m24_ui` (`homeDiscoverControlsPersistPreferences`, `settingsCatalogHasNoOrphans`), `m24_1_ui`, `make version-check`, and `make verify` pass.
+
 ## [0.46.0] - 2026-12-08
 
 ### Milestone
