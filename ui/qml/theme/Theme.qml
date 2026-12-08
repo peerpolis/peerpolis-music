@@ -125,8 +125,12 @@ QtObject {
         }
     }
 
-    function tintColor(hexStr, alphaValue) {
-        var c = Qt.color(hexStr && hexStr.length > 0 ? hexStr : "#1DB954")
+    function tintColor(colorVal, alphaValue) {
+        var src = colorVal
+        if (src === undefined || src === null || (typeof src === "string" && src.trim().length === 0)) {
+            src = "#1DB954"
+        }
+        var c = Qt.color(src)
         return Qt.rgba(c.r, c.g, c.b, alphaValue)
     }
 }

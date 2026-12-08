@@ -271,6 +271,14 @@ void TestM31Ui::likedSongsRowsRenderCompleteMetadataOfflineSafe()
     // Check in default "all" tab.
     assertPopulatedLikedRow();
 
+    // UI M39: LibrarySectionCard uses neutral dark tint (not green #1DB954 fallback).
+    QQuickItem* likedCard = findVisualByName(view.get(), QStringLiteral("libraryAllSection_liked"));
+    QVERIFY(likedCard != nullptr);
+    const QColor likedCardBg = likedCard->property("color").value<QColor>();
+    QCOMPARE(likedCardBg.red(), likedCardBg.green());
+    QCOMPARE(likedCardBg.green(), likedCardBg.blue());
+    QVERIFY(likedCardBg.alphaF() > 0.4);
+
     // Switch to dedicated "liked" tab and verify again.
     view->setProperty("activeTab", QStringLiteral("liked"));
     QTest::qWait(25);

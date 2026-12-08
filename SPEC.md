@@ -923,3 +923,11 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * **Parity surfaces:** album-sources rows and album download, Downloads classifier/rows/tracks/actions (`youtube:<job_id>`), offline pins (co-located + remote mirror) and availability, stream cache/prefetch/album auto-cache participation, session dedupe.
   * **Failure/privacy:** capability states (`yt-dlp ready/missing/outdated`) surfaced in Addons & Sources, actionable copy for rate limits/unavailable/expiry, and strict query/URL/path redaction in `debuglog` and UI copy.
 * **Verification:** Go (`CGO_ENABLED=0`, `-race`, `-tags embedded_node`, `go vet`) and offscreen QML CTest suites (`m38_ui`, `m34_ui`, `m24_1_ui`, `m24_ui`, `m22b_ui`) with a fake daemon, ordering/weak-torrent/parity/redaction matrices, zero network, zero QML warnings; `make version-check`, `make proto-check`, `make workflow-test`, and `make verify` pass.
+
+### UI Milestone 39: Neutral Dark Scrim & Library Palette Fix
+* **Goal:** Eliminate the green tint fallback appearing on modal backdrops (`OverlayPanel` scrims in Choose Source / dialogs) and on Library cards/rows (`LibrarySectionCard`).
+* **Packages:** `ui/qml/theme/Theme.qml`, `ui/tests/test_m22d_ui.cpp`, `ui/tests/test_m31_ui.cpp`.
+* **Deliverables:**
+  * Update `Theme.tintColor(colorVal, alphaValue)` so QML `color` objects (`Theme.bgCanvas`, `Theme.bgElevated`, `Theme.statusError`, etc.) are tinted faithfully instead of failing `.length` checks and falling back to `#1DB954`.
+  * Regression assertions in `m22d_ui` and `m31_ui` proving modal scrims and Library section cards render neutral dark channels rather than green fallback.
+* **Verification:** `m22d_ui`, `m31_ui`, `m24_1_ui`, `make version-check`, and `make verify` pass with zero QML warnings.

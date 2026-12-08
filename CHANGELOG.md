@@ -10,6 +10,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Build and verification performance across worktrees and landing hooks: `make verify` routes through `scripts/verify-smart.sh` (classifying `docs`, `version`, `scripts`, `ui-only`, `go-only` with `go list` reverse-closure + selective `embedded_node`/`bridge_smoke`, or `full` via `VERIFY_FULL=1` / `make verify-full`), removes hardcoded `-count=1` from local `test-go`/`test-go-embedded`, enables cross-worktree `ccache` (`CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true`) and parallel `ctest --parallel $(CTEST_JOBS)`, preserves `build/lib/libmusiccore.h` timestamps when C-ABI exports do not change, narrows `validate-packaging`/`version-surfaces` to `build-app`, and updates `scripts/post-commit-build.sh` to skip unaffected `core-lib` builds and build only `--target peerpolis-music` on `main`.
 
+## [0.44.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 39 — Neutral Dark Scrim & Library Palette Fix
+([SPEC.md §8 UI M39](SPEC.md#ui-milestone-39-neutral-dark-scrim--library-palette-fix)).
+
+### Fixed
+
+- `Theme.tintColor` (`ui/qml/theme/Theme.qml`): handle QML `color` objects (`Theme.bgCanvas`, `Theme.bgElevated`, `Theme.statusWarning`, `Theme.statusError`, etc.) instead of checking `.length` on non-string values and falling back to `#1DB954` green; restores the dark modal scrim in `OverlayPanel.qml` and neutral card/row backgrounds in `LibrarySectionCard.qml`.
+- Regression color assertions in `ui/tests/test_m22d_ui.cpp` and `ui/tests/test_m31_ui.cpp`.
+
+### Verification
+
+- `make version-check`, offscreen Qt tests (`m22d_ui`, `m31_ui`, and full `ctest`), and `make verify` pass.
+
 ## [0.43.1] - 2026-12-08
 
 ### Fixed

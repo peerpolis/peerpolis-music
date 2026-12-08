@@ -319,6 +319,17 @@ private slots:
         QVERIFY2(dialog != nullptr, "albumSourcesDialog missing");
         QVERIFY(dialog->property("opened").toBool());
         verifyOverlayGeometry(f, dialog, QStringLiteral("albumSourcesDialog"), 320, 360);
+        // UI M39: Overlay.modal backdrop must render dark translucent scrim, never green fallback.
+        {
+            QQmlComponent probeComp(&f.harness.engine);
+            probeComp.setData("import QtQuick\nimport PeerPolis.Music\nRectangle { color: Theme.tintColor(Theme.bgCanvas, 0.55) }", QUrl());
+            std::unique_ptr<QObject> probeObj(probeComp.create());
+            QVERIFY(probeObj != nullptr);
+            const QColor scrim = probeObj->property("color").value<QColor>();
+            QCOMPARE(scrim.red(), scrim.green());
+            QCOMPARE(scrim.green(), scrim.blue());
+            QVERIFY(scrim.red() < 30 && scrim.alphaF() > 0.4);
+        }
         const QString resolveRequest = f.bridge.lastRequestIdFor(QStringLiteral("album.sources.resolve"));
         QVERIFY(!resolveRequest.isEmpty());
         QFile fixture(QStringLiteral(M22B_FIXTURE_DIR "/resolve_ready_mixed.json"));
