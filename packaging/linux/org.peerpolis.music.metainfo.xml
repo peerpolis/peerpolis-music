@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.40.0" date="2026-12-07">
+      <description>
+        <p>
+          Your Library now opens on an "All" overview tab showing Liked Songs,
+          Playlists, Saved Albums, and Followed Artists simultaneously in their
+          own collapsible containers with live counts, "Show all" shortcuts, and
+          explicit empty states. Liked Songs track rows now render full track
+          metadata including title, artist, album, duration, cover art, and
+          availability badges, both online and when the daemon is offline.
+        </p>
+      </description>
+    </release>
     <release version="0.39.0" date="2026-12-07">
       <description>
         <p>

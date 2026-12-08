@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=187d5d46d96722000894b011995b863ae82a49ce
-core_commit_subject=feat(m18.4.2): expose per-group discovery channel state
-api_proto_sha256=816b355a15d3d9a35fe0781aadb548f202f6475b6b1c33cfc6e647ac0edce108
+core_repo=../peerpolis
+core_commit=ab057a11e0e409274109f38bb7fe5bd503cc2c85
+core_commit_subject=feat(m19-4): add promotion counters, diagnostics, and Prometheus metrics
+api_proto_sha256=24dacd785203980376b1a199ab08b710ebab3d60c9afdaf139597d3b647415ed
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=106

@@ -6,6 +6,58 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-07
+
+### Milestone
+
+UI Milestone 31 — Library "All" Tab & Liked Songs Rendering
+([SPEC.md §8 UI M31](SPEC.md#ui-milestone-31-library-all-tab--liked-songs-rendering)).
+
+### Added
+
+- `library.overview` command (`go/internal/app/library_overview.go`, registered in
+  `go/internal/app/router.go`) returning deterministic, bounded snapshots
+  (`liked_songs`, `liked_keys`, `playlists`, `saved_albums`, `followed_artists`),
+  section counts (`counts`), clamped `section_limit` (default 20, `1..200`),
+  query filtering, non-null empty arrays (`[]`), and `daemon_connected` state.
+- `CountLikedSongs` and `sanitizeLikedSong` helpers in `go/internal/library/store.go`
+  ensuring `Title` (falling back to `TrackKey`) and `AvailabilityTier` (defaulting
+  to `"unknown"`) are always populated on `library.liked.list` and `library.overview`.
+- Reusable `LibrarySectionCard` (`ui/qml/components/LibrarySectionCard.qml`) providing
+  a section header, live item count badge, per-section collapse/expand toggle
+  (`librarySectionCollapse_*`), `"Show all"` jump button (`librarySectionViewAll_*`),
+  empty state (`librarySectionEmpty_*`), and filtered-empty state.
+- Default **"All"** tab (`libraryTab_all`, `activeTab: "all"`) in `LibraryView.qml`
+  displaying **Liked Songs**, **Playlists**, **Saved Albums**, and **Followed Artists**
+  simultaneously in bounded preview containers while keeping offline/daemon-disconnected
+  SQLite rendering functional and `library.liked.list` compatibility intact.
+- Schema-v2 `HintRegistry.qml` entries for `librarySectionCollapse_` and
+  `librarySectionViewAll_`, plus `LibrarySectionCard` manifest coverage in
+  `test_m24_1_ui.cpp`.
+
+### Fixed
+
+- Fixed blank **Liked Songs** rows in `ui/qml/views/LibraryView.qml` where
+  `likedTrackRow` (`TrackRow`) omitted bindings for `title`, `artistName`,
+  `albumTitle`, `albumMbid`, `artistMbid`, `coverUrl`, `durationMs`, `durationText`,
+  and `availabilityTier` (with safe `item` fallbacks), and restored `TrackRow`'s
+  native `Accessible.name` projection.
+- Fixed `onUnpinOfflineRequested` signal arity (4 arguments -> 3 arguments) on both
+  `likedTrackRow` and `plTrackRowItem` in `LibraryView.qml`.
+- Added `onCoreConnectedChanged` retry in `LibraryView.qml` and updated
+  `focusActiveList()` to support `"all"` mode.
+
+### Verification
+
+- `go/internal/app/m31_library_test.go` covering `library.overview` and
+  `library.liked.list` (empty arrays, newest-first ordering, `section_limit`
+  bounds/clamping, query filtering, legacy metadata fallback, and offline mode)
+  under `CGO_ENABLED=0` and `-race`.
+- Offscreen QML tests (`test_m31_ui`, `test_m16_focus`, `test_m24_1_ui`, full
+  43-test `ctest` suite) with zero QML warnings; `make version-check`,
+  `make version-check-test`, `make proto-check`, `make version-surfaces`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.39.0] - 2026-12-07
 
 ### Milestone

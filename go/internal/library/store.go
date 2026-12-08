@@ -232,6 +232,30 @@ func (s *LibraryStore) IsTrackLiked(ctx context.Context, keyOrMBID string) (bool
 	return count > 0, nil
 }
 
+func sanitizeLikedSong(item *LikedSong) {
+	if item == nil {
+		return
+	}
+	item.TrackKey = strings.TrimSpace(item.TrackKey)
+	item.RecordingMBID = strings.TrimSpace(item.RecordingMBID)
+	item.Title = strings.TrimSpace(item.Title)
+	item.ArtistMBID = strings.TrimSpace(item.ArtistMBID)
+	item.ArtistName = strings.TrimSpace(item.ArtistName)
+	item.AlbumMBID = strings.TrimSpace(item.AlbumMBID)
+	item.AlbumTitle = strings.TrimSpace(item.AlbumTitle)
+	item.CoverPath = strings.TrimSpace(item.CoverPath)
+	item.AvailabilityTier = strings.TrimSpace(item.AvailabilityTier)
+	if item.TrackKey == "" {
+		item.TrackKey = CanonicalTrackKey(item.RecordingMBID, item.ArtistName, item.Title)
+	}
+	if item.Title == "" {
+		item.Title = item.TrackKey
+	}
+	if item.AvailabilityTier == "" {
+		item.AvailabilityTier = "unknown"
+	}
+}
+
 // ListLikedSongs returns liked songs ordered newest-first, optionally filtered by query.
 func (s *LibraryStore) ListLikedSongs(ctx context.Context, filterQuery string, limit, offset int) ([]LikedSong, error) {
 	ctx = defaultCtx(ctx)
@@ -283,9 +307,32 @@ func (s *LibraryStore) ListLikedSongs(ctx context.Context, filterQuery string, l
 		); err != nil {
 			return nil, fmt.Errorf("scan liked song: %w", err)
 		}
+		sanitizeLikedSong(&item)
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// CountLikedSongs returns the number of liked songs matching filterQuery.
+func (s *LibraryStore) CountLikedSongs(ctx context.Context, filterQuery string) (int, error) {
+	ctx = defaultCtx(ctx)
+	q := strings.TrimSpace(filterQuery)
+	var count int
+	if q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		if err := s.db.SQL().QueryRowContext(ctx,
+			`SELECT COUNT(1) FROM liked_songs
+			 WHERE LOWER(title) LIKE ? OR LOWER(artist_name) LIKE ? OR LOWER(album_title) LIKE ?`,
+			like, like, like,
+		).Scan(&count); err != nil {
+			return 0, fmt.Errorf("count liked songs: %w", err)
+		}
+		return count, nil
+	}
+	if err := s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM liked_songs`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count liked songs: %w", err)
+	}
+	return count, nil
 }
 
 // LikedTrackKeys returns all liked track_keys and non-empty recording_mbids for fast UI checks.

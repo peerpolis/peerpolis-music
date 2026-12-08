@@ -399,6 +399,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("PairingWizard"), QStringLiteral("RecoveryDialog"),
         QStringLiteral("NowPlayingSheet"), QStringLiteral("TransferStatusPopover"),
         QStringLiteral("ToastHost"), QStringLiteral("TrackRow"), QStringLiteral("MediaCard"),
+        QStringLiteral("LibrarySectionCard"),
         QStringLiteral("VisibilityBadge"), QStringLiteral("AlbumCacheBadge"),
         QStringLiteral("WarmupStatePill"), QStringLiteral("NowPlayingIndicator"),
         QStringLiteral("GlobalShareStateChip"), QStringLiteral("PartyBanner"),

@@ -945,6 +945,30 @@ set_target_properties(test_m34_ui PROPERTIES
 
 add_test(NAME m34_ui COMMAND test_m34_ui)
 
+# UI Milestone 31: Library "All" tab, section containers, and Liked Songs row rendering.
+qt_add_executable(test_m31_ui
+    test_m31_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m31_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m31_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m31_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m31_ui COMMAND test_m31_ui)
+
 # UI Milestone 36: Downloads Active/Completed truthfulness, Debrid track lists,
 # and non-destructive Debrid cache removal.
 qt_add_executable(test_m36_ui

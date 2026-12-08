@@ -1359,6 +1359,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleCatalogAlbum(callCtx, agg, reqJSON)
 		case "catalog.lyrics":
 			return r.handleCatalogLyrics(callCtx, agg, reqJSON)
+		case "library.overview":
+			return r.handleLibraryOverview(callCtx, libStore, reqJSON)
 		case "library.liked.list":
 			return r.handleLibraryLikedList(callCtx, libStore, reqJSON)
 		case "library.liked.toggle":

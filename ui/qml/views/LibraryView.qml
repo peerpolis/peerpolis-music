@@ -6,7 +6,9 @@ import PeerPolis.Music
 ScrollView {
     id: libraryView
 
-    property string activeTab: "liked" // "liked", "playlists", "albums", "artists"
+    property string activeTab: "all" // "all", "liked", "playlists", "albums", "artists"
+    readonly property int allPreviewLimit: 8
+    property var sectionCollapsed: ({ liked: false, playlists: false, albums: false, artists: false })
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
     property var localTrackStates: ({})
@@ -151,7 +153,42 @@ ScrollView {
         }
     }
 
+    function isSectionCollapsed(key) {
+        return activeTab === "all" && !!sectionCollapsed[key]
+    }
+
+    function toggleSectionCollapsed(key) {
+        var next = Object.assign({}, sectionCollapsed)
+        next[key] = !next[key]
+        sectionCollapsed = next
+    }
+
+    function visibleTrackCount(modelObj) {
+        if (!modelObj) return 0
+        var n = 0
+        for (var i = 0; i < modelObj.count; ++i) {
+            if (rowVisible(modelObj.get(i))) ++n
+        }
+        return n
+    }
+
+    function visibleAlbumCount() {
+        if (!savedAlbumsModel) return 0
+        var n = 0
+        for (var i = 0; i < savedAlbumsModel.count; ++i) {
+            var it = savedAlbumsModel.get(i)
+            var id = it && it.release_group_mbid ? String(it.release_group_mbid) : (it && it.album_key ? String(it.album_key) : "")
+            if (!offlineOnlyFilter || hasScopeTracks("album", id)) ++n
+        }
+        return n
+    }
+
     function focusActiveList() {
+        if (activeTab === "all") {
+            if (!isSectionCollapsed("liked") && libraryLikedList.focusFirst()) return true
+            if (!isSectionCollapsed("playlists") && libraryPlaylistList.focusFirst()) return true
+            return false
+        }
         if (activeTab === "liked") return libraryLikedList.focusFirst()
         if (activeTab === "playlists") return libraryPlaylistList.focusFirst()
         return false
@@ -337,6 +374,12 @@ ScrollView {
 
     Connections {
         target: hasBridge ? coreBridge : null
+
+        function onCoreConnectedChanged() {
+            if (coreBridge.coreConnected) {
+                libraryView.refreshAll()
+            }
+        }
 
         function onCallCompleted(requestId, method, ok, data, error) {
             if (requestId === libraryView.reqOfflinePinsId && method === "offline.list") {
@@ -973,6 +1016,7 @@ ScrollView {
 
                 Repeater {
                     model: [
+                        { key: "all", label: qsTr("All") },
                         { key: "liked", label: qsTr("Liked Songs (%1)").arg(likedSongsModel.count) },
                         { key: "playlists", label: qsTr("Playlists (%1)").arg(playlistsModel.count) },
                         { key: "albums", label: qsTr("Saved Albums (%1)").arg(savedAlbumsModel.count) },
@@ -1013,703 +1057,739 @@ ScrollView {
             }
         }
 
-        // TAB 1: Liked Songs
+        // Section Containers ("All" shows all four simultaneously; dedicated tabs isolate one section)
         ColumnLayout {
-            visible: libraryView.activeTab === "liked"
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
             spacing: Theme.spaceMd
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spaceSm
+            // SECTION 1: Liked Songs
+            LibrarySectionCard {
+                id: likedSectionCard
+                visible: libraryView.activeTab === "all" || libraryView.activeTab === "liked"
+                sectionKey: "liked"
+                title: qsTr("Liked Songs")
+                itemCount: likedSongsModel.count
+                previewLimit: libraryView.allPreviewLimit
+                emptyText: qsTr("No liked songs yet. Click the heart icon on any track to save it here.")
+                filteredEmpty: likedSongsModel.count > 0 && libraryView.visibleTrackCount(likedSongsModel) === 0
+                collapsed: libraryView.isSectionCollapsed("liked")
+                collapsible: libraryView.activeTab === "all"
+                showViewAll: libraryView.activeTab === "all"
+                onToggleCollapsed: libraryView.toggleSectionCollapsed("liked")
+                onViewAllClicked: libraryView.activeTab = "liked"
 
-                TextField {
-                    id: likedFilterField
-                    objectName: "libraryLikedFilterField"
+                RowLayout {
+                    visible: libraryView.activeTab === "liked"
                     Layout.fillWidth: true
-                    Layout.maximumWidth: 340
-                    placeholderText: qsTr("Filter liked songs...")
-                    Accessible.name: qsTr("Filter liked songs")
-                    placeholderTextColor: Theme.textMuted
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSm
-                    onTextEdited: {
-                        libraryView.likedFilter = text
-                        libraryLikedList.reset()
-                        if (libraryView.hasBridge && coreBridge.coreConnected) {
-                            libraryView.reqLikedId = coreBridge.callAsyncParams("library.liked.list", {
-                                query: libraryView.likedFilter,
-                                limit: 200
-                            })
+                    spacing: Theme.spaceSm
+
+                    TextField {
+                        id: likedFilterField
+                        objectName: "libraryLikedFilterField"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 340
+                        placeholderText: qsTr("Filter liked songs...")
+                        Accessible.name: qsTr("Filter liked songs")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        onTextEdited: {
+                            libraryView.likedFilter = text
+                            libraryLikedList.reset()
+                            if (libraryView.hasBridge && coreBridge.coreConnected) {
+                                libraryView.reqLikedId = coreBridge.callAsyncParams("library.liked.list", {
+                                    query: libraryView.likedFilter,
+                                    limit: 200
+                                })
+                            }
+                        }
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: Theme.bgElevated
+                            border.color: Theme.borderSubtle
                         }
                     }
-                    background: Rectangle {
-                        radius: Theme.radiusPill
-                        color: Theme.bgElevated
-                        border.color: Theme.borderSubtle
+
+                    Button {
+                        id: playLikedBtn
+                        objectName: "libraryLikedPlayAllButton"
+                        enabled: likedSongsModel.count > 0
+                        text: qsTr("▶ Play All")
+                        onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, false)
+                        background: Rectangle { radius: Theme.radiusPill; color: playLikedBtn.enabled ? Theme.accent : Theme.bgElevated }
+                        contentItem: Label { text: playLikedBtn.text; color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
-                }
 
-                Button {
-                    id: playLikedBtn
-                    objectName: "libraryLikedPlayAllButton"
-                    enabled: likedSongsModel.count > 0
-                    text: qsTr("▶ Play All")
-                    onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, false)
-                    background: Rectangle { radius: Theme.radiusPill; color: playLikedBtn.enabled ? Theme.accent : Theme.bgElevated }
-                    contentItem: Label { text: playLikedBtn.text; color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
-                }
+                    Button {
+                        id: shuffleLikedBtn
+                        objectName: "libraryLikedShuffleButton"
+                        enabled: likedSongsModel.count > 0
+                        text: qsTr("⇄ Shuffle")
+                        onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, true)
+                        background: Rectangle { radius: Theme.radiusPill; color: shuffleLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: shuffleLikedBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
 
-                Button {
-                    id: shuffleLikedBtn
-                    objectName: "libraryLikedShuffleButton"
-                    enabled: likedSongsModel.count > 0
-                    text: qsTr("⇄ Shuffle")
-                    onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, true)
-                    background: Rectangle { radius: Theme.radiusPill; color: shuffleLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
-                    contentItem: Label { text: shuffleLikedBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
-                }
-
-                Button {
-                    id: offlineLikedBtn
-                    objectName: "libraryLikedOfflineButton"
-                    readonly property bool pinned: libraryView.scopeTracksComplete("liked", "liked", likedSongsModel)
-                    readonly property var progress: libraryView.scopeProgress("liked", "liked")
-                    enabled: likedSongsModel.count > 0 && !libraryView.scopeActive("liked", "liked")
-                    text: progress && progress.progress_text ? progress.progress_text
-                        : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Download for Offline"))
-                    Accessible.name: pinned
-                        ? qsTr("Remove the offline copy of these liked songs")
-                        : qsTr("Download these liked songs for offline use")
-                    Accessible.description: pinned
-                        ? qsTr("Deletes the PeerPolis-managed offline files for liked songs")
-                        : ""
-                    HoverToolTip {
-                        text: offlineLikedBtn.pinned
+                    Button {
+                        id: offlineLikedBtn
+                        objectName: "libraryLikedOfflineButton"
+                        readonly property bool pinned: libraryView.scopeTracksComplete("liked", "liked", likedSongsModel)
+                        readonly property var progress: libraryView.scopeProgress("liked", "liked")
+                        enabled: likedSongsModel.count > 0 && !libraryView.scopeActive("liked", "liked")
+                        text: progress && progress.progress_text ? progress.progress_text
+                            : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Download for Offline"))
+                        Accessible.name: pinned
                             ? qsTr("Remove the offline copy of these liked songs")
                             : qsTr("Download these liked songs for offline use")
-                    }
-                    onClicked: {
-                        if (pinned) {
-                            libraryView.unpinOfflineRequested("liked", "liked", "")
-                        } else {
-                            libraryView.pinOfflineRequested("liked", "liked", libraryView.modelToTrackList(likedSongsModel))
+                        Accessible.description: pinned
+                            ? qsTr("Deletes the PeerPolis-managed offline files for liked songs")
+                            : ""
+                        HoverToolTip {
+                            text: offlineLikedBtn.pinned
+                                ? qsTr("Remove the offline copy of these liked songs")
+                                : qsTr("Download these liked songs for offline use")
                         }
-                    }
-                    background: Rectangle {
-                        radius: Theme.radiusPill
-                        color: offlineLikedBtn.pinned ? Theme.tintColor(Theme.accent, 0.22) : (offlineLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated)
-                        border.color: offlineLikedBtn.pinned ? Theme.accent : Theme.borderSubtle
-                    }
-                    contentItem: Label {
-                        text: offlineLikedBtn.text
-                        color: offlineLikedBtn.pinned ? Theme.accent : Theme.textPrimary
-                        font.pixelSize: Theme.fontXs
-                        font.bold: offlineLikedBtn.pinned
-                        leftPadding: Theme.spaceMd
-                        rightPadding: Theme.spaceMd
-                    }
-                }
-            }
-
-            KeyboardList {
-                id: libraryLikedList
-                Layout.fillWidth: true
-                listId: "libraryLiked"
-                region: "content"
-                accessibleTitle: qsTr("Liked Songs")
-                flickable: libraryView.contentItem
-                count: likedSongsModel.count
-                itemAt: function(i) { return likedSongsModel.get(i) }
-                payloadAt: function(i) {
-                    var it = likedSongsModel.get(i)
-                    if (!it) return null
-                    return {
-                        kind: "track",
-                        track: it,
-                        trackKey: libraryView.canonicalTrackKey(it),
-                        title: it.title ? String(it.title) : "",
-                        artist: it.artist_name ? String(it.artist_name) : ""
-                    }
-                }
-                onActivated: function(i, it) {
-                    libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), i, false)
-                }
-                onMenuRequested: function(i, it, rowItem) {
-                    if (rowItem && typeof rowItem.openTrackMenu === "function") {
-                        rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
-                    }
-                }
-
-                Repeater {
-                    model: likedSongsModel
-                    delegate: RowLayout {
-                        id: likedTrackWrapper
-                        required property int index
-                        required property var item
-                        required property var title
-                        required property var artistName
-                        required property var artistMbid
-                        required property var albumTitle
-                        required property var coverUrl
-                        required property var durationMs
-                        required property var durationText
-                        required property var availabilityTier
-
-                        function openTrackMenu(x, y) {
-                            likedTrackRow.openTrackMenu(x, y)
-                        }
-
-                        visible: libraryView.rowVisible(item)
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSm
-
-                        TrackRow {
-                            id: likedTrackRow
-                            objectName: "libraryLikedTrackRow"
-                            Accessible.name: likedTrackWrapper.artistName && likedTrackWrapper.artistName.length > 0
-                                ? qsTr("Liked track %1 by %2, play track").arg(likedTrackWrapper.title).arg(likedTrackWrapper.artistName)
-                                : qsTr("Liked track %1, play track").arg(likedTrackWrapper.title)
-                            Layout.fillWidth: true
-                            rowIndex: likedTrackWrapper.index
-                            trackNumber: likedTrackWrapper.index + 1
-                            showCover: true
-                            showAlbum: true
-                            keyboardFocused: libraryLikedList.keyboardActive && libraryLikedList.currentIndex === likedTrackWrapper.index
-                            selected: libraryLikedList.currentIndex === likedTrackWrapper.index
-                            isLiked: true
-                            isPinned: libraryView.isTrackPinned(likedTrackWrapper.item)
-                            localState: libraryView.localStateFor(likedTrackWrapper.item)
-                            recordingMbid: likedTrackWrapper.item && likedTrackWrapper.item.recording_mbid
-                                ? String(likedTrackWrapper.item.recording_mbid) : ""
-                            trackKey: libraryView.canonicalTrackKey(likedTrackWrapper.item)
-                            onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), likedTrackWrapper.index, false)
-                            onClicked: {
-                                libraryLikedList.focusIndex(likedTrackWrapper.index)
-                                libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), likedTrackWrapper.index, false)
-                            }
-                            onArtistClicked: if (likedTrackWrapper.artistMbid.length > 0) libraryView.openArtist(likedTrackWrapper.artistMbid, null)
-                            onLikeToggled: libraryView.toggleLikeTrack(likedTrackWrapper.item)
-                            onPlayNextRequested: libraryView.playNextTrack(likedTrackWrapper.item)
-                            onAddToQueueRequested: libraryView.addToQueueTrack(likedTrackWrapper.item)
-                            onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(likedTrackWrapper.item)
-                            onAddToPlaylistRequested: libraryView.addToPlaylistRequested(likedTrackWrapper.item)
-                            onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(likedTrackWrapper.item), [likedTrackWrapper.item])
-                            onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(likedTrackWrapper.item), libraryView.canonicalTrackKey(likedTrackWrapper.item))
-                            onStartRadioRequested: libraryView.startRadioFromTrack(likedTrackWrapper.item)
-                            onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
-                            onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
-                        }
-
-                        // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
-                        Rectangle {
-                            id: likedPinKindBadge
-                            objectName: "libraryPinKindBadge"
-                            property bool hintStateBearing: true
-                            readonly property string pinKindName: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item))
-                            readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
-                            readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
-                            visible: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item)).length > 0
-                            Layout.alignment: Qt.AlignVCenter
-                            implicitHeight: 20
-                            implicitWidth: likedPinKindLbl.implicitWidth + 12
-                            radius: Theme.radiusPill
-                            color: Theme.tintColor(Theme.accent, 0.18)
-                            border.color: Theme.accent
-                            border.width: 1
-                            Accessible.role: Accessible.StaticText
-                            Accessible.name: likedPinKindBadge.stateName
-                            Accessible.description: likedPinKindBadge.stateHint
-                            Label {
-                                id: likedPinKindLbl
-                                anchors.centerIn: parent
-                                text: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item))
-                                color: Theme.accent
-                                font.pixelSize: 9
-                                font.bold: true
-                                Accessible.ignored: true
-                            }
-                            HoverToolTip {
-                                text: likedPinKindBadge.stateHint
-                                tooltipEnabled: likedPinKindBadge.visible
+                        onClicked: {
+                            if (pinned) {
+                                libraryView.unpinOfflineRequested("liked", "liked", "")
+                            } else {
+                                libraryView.pinOfflineRequested("liked", "liked", libraryView.modelToTrackList(likedSongsModel))
                             }
                         }
-                    }
-                }
-            }
-
-            Label {
-                visible: likedSongsModel.count === 0
-                text: qsTr("No liked songs yet. Click the heart icon on any track to save it here.")
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSm
-            }
-        }
-
-        // TAB 2: Custom Playlists
-        ColumnLayout {
-            visible: libraryView.activeTab === "playlists"
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceLg
-            Layout.rightMargin: Theme.spaceLg
-            spacing: Theme.spaceMd
-
-            Flow {
-                Layout.fillWidth: true
-                spacing: Theme.spaceSm
-
-                Repeater {
-                    model: playlistsModel
-                    delegate: Button {
-                        id: plPill
-                        objectName: "libraryPlaylistPillButton"
-                        Accessible.name: qsTr("Playlist %1, %2 tracks, open playlist")
-                            .arg(title)
-                            .arg(item && item.track_count ? item.track_count : 0)
-                        required property var item
-                        required property string title
-                        readonly property bool selected: item && item.id === libraryView.selectedPlaylistId
-
-                        text: title + " (" + (item && item.track_count ? item.track_count : 0) + ")"
-                        Accessible.checkable: true
-                        Accessible.checked: plPill.selected
-                        onClicked: if (item && item.id) libraryView.loadPlaylistTracks(item.id)
                         background: Rectangle {
-                            radius: Theme.radiusSm
-                            color: plPill.selected ? Theme.bgHover : Theme.bgElevated
-                            border.color: plPill.selected ? Theme.accent : Theme.borderSubtle
+                            radius: Theme.radiusPill
+                            color: offlineLikedBtn.pinned ? Theme.tintColor(Theme.accent, 0.22) : (offlineLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                            border.color: offlineLikedBtn.pinned ? Theme.accent : Theme.borderSubtle
                         }
                         contentItem: Label {
-                            text: plPill.text
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontSm
-                            font.bold: plPill.selected
+                            text: offlineLikedBtn.text
+                            color: offlineLikedBtn.pinned ? Theme.accent : Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: offlineLikedBtn.pinned
                             leftPadding: Theme.spaceMd
                             rightPadding: Theme.spaceMd
                         }
                     }
                 }
+
+                KeyboardList {
+                    id: libraryLikedList
+                    visible: likedSongsModel.count > 0 && !likedSectionCard.filteredEmpty
+                    Layout.fillWidth: true
+                    listId: "libraryLiked"
+                    region: "content"
+                    accessibleTitle: qsTr("Liked Songs")
+                    flickable: libraryView.contentItem
+                    count: likedSongsModel.count
+                    itemAt: function(i) { return likedSongsModel.get(i) }
+                    payloadAt: function(i) {
+                        var it = likedSongsModel.get(i)
+                        if (!it) return null
+                        return {
+                            kind: "track",
+                            track: it,
+                            trackKey: libraryView.canonicalTrackKey(it),
+                            title: it.title ? String(it.title) : "",
+                            artist: it.artist_name ? String(it.artist_name) : ""
+                        }
+                    }
+                    onActivated: function(i, it) {
+                        libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), i, false)
+                    }
+                    onMenuRequested: function(i, it, rowItem) {
+                        if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                            rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                        }
+                    }
+
+                    Repeater {
+                        model: likedSongsModel
+                        delegate: RowLayout {
+                            id: likedTrackWrapper
+                            required property int index
+                            required property var item
+                            required property var title
+                            required property var artistName
+                            required property var artistMbid
+                            required property var albumTitle
+                            required property var coverUrl
+                            required property var durationMs
+                            required property var durationText
+                            required property var availabilityTier
+
+                            function openTrackMenu(x, y) {
+                                likedTrackRow.openTrackMenu(x, y)
+                            }
+
+                            visible: libraryView.rowVisible(item)
+                                && (libraryView.activeTab !== "all"
+                                    || libraryView.offlineOnlyFilter
+                                    || libraryView.pinKindFilter !== "all"
+                                    || index < libraryView.allPreviewLimit)
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+
+                            TrackRow {
+                                id: likedTrackRow
+                                objectName: "libraryLikedTrackRow"
+                                Layout.fillWidth: true
+                                rowIndex: likedTrackWrapper.index
+                                trackNumber: likedTrackWrapper.index + 1
+                                title: likedTrackWrapper.title || (likedTrackWrapper.item && likedTrackWrapper.item.title ? String(likedTrackWrapper.item.title) : "")
+                                artistName: likedTrackWrapper.artistName || (likedTrackWrapper.item && likedTrackWrapper.item.artist_name ? String(likedTrackWrapper.item.artist_name) : "")
+                                albumTitle: likedTrackWrapper.albumTitle || (likedTrackWrapper.item && likedTrackWrapper.item.album_title ? String(likedTrackWrapper.item.album_title) : "")
+                                albumMbid: likedTrackWrapper.item && likedTrackWrapper.item.album_mbid ? String(likedTrackWrapper.item.album_mbid) : ""
+                                artistMbid: likedTrackWrapper.artistMbid || (likedTrackWrapper.item && likedTrackWrapper.item.artist_mbid ? String(likedTrackWrapper.item.artist_mbid) : "")
+                                coverUrl: likedTrackWrapper.coverUrl ? likedTrackWrapper.coverUrl : ""
+                                durationMs: Number(likedTrackWrapper.durationMs || (likedTrackWrapper.item && likedTrackWrapper.item.duration_ms ? likedTrackWrapper.item.duration_ms : 0))
+                                durationText: likedTrackWrapper.durationText ? String(likedTrackWrapper.durationText) : ""
+                                availabilityTier: likedTrackWrapper.availabilityTier ? String(likedTrackWrapper.availabilityTier) : "unknown"
+                                showCover: true
+                                showAlbum: true
+                                keyboardFocused: libraryLikedList.keyboardActive && libraryLikedList.currentIndex === likedTrackWrapper.index
+                                selected: libraryLikedList.currentIndex === likedTrackWrapper.index
+                                isLiked: true
+                                isPinned: libraryView.isTrackPinned(likedTrackWrapper.item)
+                                localState: libraryView.localStateFor(likedTrackWrapper.item)
+                                recordingMbid: likedTrackWrapper.item && likedTrackWrapper.item.recording_mbid
+                                    ? String(likedTrackWrapper.item.recording_mbid) : ""
+                                trackKey: libraryView.canonicalTrackKey(likedTrackWrapper.item)
+                                onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), likedTrackWrapper.index, false)
+                                onClicked: {
+                                    libraryLikedList.focusIndex(likedTrackWrapper.index)
+                                    libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), likedTrackWrapper.index, false)
+                                }
+                                onArtistClicked: if (likedTrackRow.artistMbid.length > 0) libraryView.openArtist(likedTrackRow.artistMbid, null)
+                                onLikeToggled: libraryView.toggleLikeTrack(likedTrackWrapper.item)
+                                onPlayNextRequested: libraryView.playNextTrack(likedTrackWrapper.item)
+                                onAddToQueueRequested: libraryView.addToQueueTrack(likedTrackWrapper.item)
+                                onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(likedTrackWrapper.item)
+                                onAddToPlaylistRequested: libraryView.addToPlaylistRequested(likedTrackWrapper.item)
+                                onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(likedTrackWrapper.item), [likedTrackWrapper.item])
+                                onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(likedTrackWrapper.item))
+                                onStartRadioRequested: libraryView.startRadioFromTrack(likedTrackWrapper.item)
+                                onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
+                                onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+                            }
+
+                            // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
+                            Rectangle {
+                                id: likedPinKindBadge
+                                objectName: "libraryPinKindBadge"
+                                property bool hintStateBearing: true
+                                readonly property string pinKindName: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item))
+                                readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
+                                readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
+                                visible: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item)).length > 0
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitHeight: 20
+                                implicitWidth: likedPinKindLbl.implicitWidth + 12
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(Theme.accent, 0.18)
+                                border.color: Theme.accent
+                                border.width: 1
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: likedPinKindBadge.stateName
+                                Accessible.description: likedPinKindBadge.stateHint
+                                Label {
+                                    id: likedPinKindLbl
+                                    anchors.centerIn: parent
+                                    text: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item))
+                                    color: Theme.accent
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    Accessible.ignored: true
+                                }
+                                HoverToolTip {
+                                    text: likedPinKindBadge.stateHint
+                                    tooltipEnabled: likedPinKindBadge.visible
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            Rectangle {
-                visible: libraryView.selectedPlaylistId.length > 0
-                Layout.fillWidth: true
-                implicitHeight: plHeaderRow.implicitHeight + Theme.spaceMd * 2
-                radius: Theme.radiusMd
-                color: Theme.bgElevated
-                border.color: Theme.borderSubtle
+            // SECTION 2: Custom Playlists
+            LibrarySectionCard {
+                id: playlistsSectionCard
+                visible: libraryView.activeTab === "all" || libraryView.activeTab === "playlists"
+                sectionKey: "playlists"
+                title: qsTr("Playlists")
+                itemCount: playlistsModel.count
+                previewLimit: libraryView.allPreviewLimit
+                emptyText: qsTr("Create your first playlist using '+ New Playlist' above.")
+                collapsed: libraryView.isSectionCollapsed("playlists")
+                collapsible: libraryView.activeTab === "all"
+                showViewAll: libraryView.activeTab === "all"
+                onToggleCollapsed: libraryView.toggleSectionCollapsed("playlists")
+                onViewAllClicked: libraryView.activeTab = "playlists"
 
-                RowLayout {
-                    id: plHeaderRow
-                    anchors.fill: parent
-                    anchors.margins: Theme.spaceMd
+                Flow {
+                    visible: playlistsModel.count > 0
+                    Layout.fillWidth: true
                     spacing: Theme.spaceSm
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
+                    Repeater {
+                        model: playlistsModel
+                        delegate: Button {
+                            id: plPill
+                            objectName: "libraryPlaylistPillButton"
+                            Accessible.name: qsTr("Playlist %1, %2 tracks, open playlist")
+                                .arg(title)
+                                .arg(item && item.track_count ? item.track_count : 0)
+                            required property int index
+                            required property var item
+                            required property string title
+                            readonly property bool selected: item && item.id === libraryView.selectedPlaylistId
 
-                        Label {
-                            text: libraryView.selectedPlaylistName
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontLg
-                            font.bold: true
-                        }
-
-                        Label {
-                            visible: libraryView.selectedPlaylistDesc.length > 0
-                            text: libraryView.selectedPlaylistDesc
-                            color: Theme.textSecondary
-                            font.pixelSize: Theme.fontXs
+                            visible: libraryView.activeTab !== "all" || index < libraryView.allPreviewLimit
+                            text: title + " (" + (item && item.track_count ? item.track_count : 0) + ")"
+                            Accessible.checkable: true
+                            Accessible.checked: plPill.selected
+                            onClicked: if (item && item.id) libraryView.loadPlaylistTracks(item.id)
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: plPill.selected ? Theme.bgHover : Theme.bgElevated
+                                border.color: plPill.selected ? Theme.accent : Theme.borderSubtle
+                            }
+                            contentItem: Label {
+                                text: plPill.text
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSm
+                                font.bold: plPill.selected
+                                leftPadding: Theme.spaceMd
+                                rightPadding: Theme.spaceMd
+                            }
                         }
                     }
+                }
 
-                    Button {
-                        objectName: "libraryPlaylistPlayButton"
-                        text: qsTr("▶ Play")
-                        enabled: playlistTracksModel.count > 0
-                        onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), 0, false)
-                        background: Rectangle { radius: Theme.radiusPill; color: parent.enabled ? Theme.accent : Theme.bgSurface }
-                        contentItem: Label { text: parent.text; color: parent.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
-                    }
+                Rectangle {
+                    visible: libraryView.selectedPlaylistId.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: plHeaderRow.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.bgElevated
+                    border.color: Theme.borderSubtle
 
-                    Button {
-                        id: offlinePlaylistBtn
-                        objectName: "libraryPlaylistOfflineButton"
-                        readonly property bool pinned: libraryView.scopeTracksComplete("playlist", libraryView.selectedPlaylistId, playlistTracksModel)
-                        readonly property var progress: libraryView.scopeProgress("playlist", libraryView.selectedPlaylistId)
-                        enabled: playlistTracksModel.count > 0 && libraryView.selectedPlaylistId.length > 0
-                            && !libraryView.scopeActive("playlist", libraryView.selectedPlaylistId)
-                        text: progress && progress.progress_text ? progress.progress_text
-                            : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Offline"))
-                        Accessible.name: pinned
-                            ? qsTr("Remove this playlist's offline copy")
-                            : qsTr("Download this playlist for offline use")
-                        Accessible.description: pinned
-                            ? qsTr("Deletes the PeerPolis-managed offline files for this playlist")
-                            : ""
-                        HoverToolTip {
-                            text: offlinePlaylistBtn.pinned
+                    RowLayout {
+                        id: plHeaderRow
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Label {
+                                text: libraryView.selectedPlaylistName
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontLg
+                                font.bold: true
+                            }
+
+                            Label {
+                                visible: libraryView.selectedPlaylistDesc.length > 0
+                                text: libraryView.selectedPlaylistDesc
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                            }
+                        }
+
+                        Button {
+                            objectName: "libraryPlaylistPlayButton"
+                            text: qsTr("▶ Play")
+                            enabled: playlistTracksModel.count > 0
+                            onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), 0, false)
+                            background: Rectangle { radius: Theme.radiusPill; color: parent.enabled ? Theme.accent : Theme.bgSurface }
+                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                        }
+
+                        Button {
+                            id: offlinePlaylistBtn
+                            objectName: "libraryPlaylistOfflineButton"
+                            readonly property bool pinned: libraryView.scopeTracksComplete("playlist", libraryView.selectedPlaylistId, playlistTracksModel)
+                            readonly property var progress: libraryView.scopeProgress("playlist", libraryView.selectedPlaylistId)
+                            enabled: playlistTracksModel.count > 0 && libraryView.selectedPlaylistId.length > 0
+                                && !libraryView.scopeActive("playlist", libraryView.selectedPlaylistId)
+                            text: progress && progress.progress_text ? progress.progress_text
+                                : (pinned ? qsTr("↓ Offline ✓") : qsTr("↓ Offline"))
+                            Accessible.name: pinned
                                 ? qsTr("Remove this playlist's offline copy")
                                 : qsTr("Download this playlist for offline use")
-                        }
-                        onClicked: {
-                            if (pinned) {
-                                libraryView.unpinOfflineRequested("playlist", libraryView.selectedPlaylistId, "")
-                            } else {
-                                libraryView.pinOfflineRequested("playlist", libraryView.selectedPlaylistId, libraryView.modelToTrackList(playlistTracksModel))
-                            }
-                        }
-                        background: Rectangle {
-                            radius: Theme.radiusPill
-                            color: offlinePlaylistBtn.pinned ? Theme.tintColor(Theme.accent, 0.22) : Theme.bgSurface
-                            border.color: offlinePlaylistBtn.pinned ? Theme.accent : Theme.borderSubtle
-                        }
-                        contentItem: Label {
-                            text: offlinePlaylistBtn.text
-                            color: offlinePlaylistBtn.pinned ? Theme.accent : Theme.textPrimary
-                            font.bold: offlinePlaylistBtn.pinned
-                            font.pixelSize: Theme.fontXs
-                            leftPadding: 10
-                            rightPadding: 10
-                        }
-                    }
-
-                    Button {
-                        objectName: "libraryPlaylistRenameButton"
-                        text: qsTr("Rename")
-                        onClicked: {
-                            renamePlNameField.text = libraryView.selectedPlaylistName
-                            renamePlDescField.text = libraryView.selectedPlaylistDesc
-                            renamePlaylistDialog.open()
-                        }
-                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
-                    }
-
-                    Button {
-                        objectName: "libraryPlaylistShareButton"
-                        text: qsTr("Share to Group...")
-                        enabled: libraryView.hasBridge && coreBridge.daemonConnected
-                        Accessible.name: qsTr("Share this playlist")
-                        Accessible.description: qsTr("Publishes the playlist to the selected PeerPolis group or push channel with its swarm visibility")
-                        HoverToolTip { text: qsTr("Share this playlist to a group or push channel") }
-                        onClicked: libraryView.openSharePlaylistDialog()
-                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
-                    }
-
-                    Button {
-                        objectName: "libraryPlaylistExportM3uButton"
-                        text: qsTr("M3U")
-                        Accessible.name: qsTr("Export the playlist as M3U")
-                        HoverToolTip { text: qsTr("Export the playlist as an M3U file") }
-                        onClicked: if (libraryView.hasBridge) libraryView.reqExportId = coreBridge.callAsyncParams("library.playlists.export", { playlist_id: libraryView.selectedPlaylistId, format: "m3u" })
-                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
-                    }
-
-                    Button {
-                        objectName: "libraryPlaylistExportJsonButton"
-                        text: qsTr("JSON")
-                        Accessible.name: qsTr("Export the playlist as JSON")
-                        HoverToolTip { text: qsTr("Export the playlist as a JSON file") }
-                        onClicked: if (libraryView.hasBridge) libraryView.reqExportId = coreBridge.callAsyncParams("library.playlists.export", { playlist_id: libraryView.selectedPlaylistId, format: "json" })
-                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
-                    }
-
-                    Button {
-                        objectName: "libraryPlaylistDeleteButton"
-                        text: qsTr("Delete")
-                        Accessible.name: qsTr("Delete this playlist")
-                        Accessible.description: qsTr("Deletes the playlist permanently; files on disk are not touched")
-                        HoverToolTip { text: qsTr("Delete this playlist permanently") }
-                        onClicked: {
-                            if (libraryView.hasBridge && libraryView.selectedPlaylistId.length > 0) {
-                                coreBridge.callAsyncParams("library.playlists.delete", { playlist_id: libraryView.selectedPlaylistId })
-                                libraryView.selectedPlaylistId = ""
-                            }
-                        }
-                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusError }
-                        contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
-                    }
-                }
-            }
-
-            KeyboardList {
-                id: libraryPlaylistList
-                Layout.fillWidth: true
-                listId: "libraryPlaylist"
-                region: "content"
-                accessibleTitle: libraryView.selectedPlaylistName.length > 0 ? libraryView.selectedPlaylistName : qsTr("Playlist Tracks")
-                flickable: libraryView.contentItem
-                count: playlistTracksModel.count
-                itemAt: function(i) { return playlistTracksModel.get(i) }
-                payloadAt: function(i) {
-                    var it = playlistTracksModel.get(i)
-                    if (!it) return null
-                    return {
-                        kind: "track",
-                        track: it,
-                        trackKey: libraryView.canonicalTrackKey(it),
-                        title: it.title ? String(it.title) : "",
-                        artist: it.artist_name ? String(it.artist_name) : ""
-                    }
-                }
-                onActivated: function(i, it) {
-                    libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), i, false)
-                }
-                onMenuRequested: function(i, it, rowItem) {
-                    if (rowItem && typeof rowItem.openTrackMenu === "function") {
-                        rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
-                    }
-                }
-
-                Repeater {
-                    model: playlistTracksModel
-                    delegate: RowLayout {
-                        id: plTrackRow
-                        required property int index
-                        required property var item
-                        required property string title
-                        required property string artistName
-                        required property string artistMbid
-                        required property string albumTitle
-                        required property url coverUrl
-                        required property string durationText
-                        required property string availabilityTier
-
-                        function openTrackMenu(x, y) {
-                            plTrackRowItem.openTrackMenu(x, y)
-                        }
-
-                        visible: libraryView.rowVisible(plTrackRow.item)
-                        Layout.fillWidth: true
-                        spacing: 4
-
-                        TrackRow {
-                            id: plTrackRowItem
-                            objectName: "libraryPlaylistTrackRow"
-                            Accessible.name: plTrackRow.artistName.length > 0
-                                ? qsTr("Playlist track %1 by %2, play track").arg(plTrackRow.title).arg(plTrackRow.artistName)
-                                : qsTr("Playlist track %1, play track").arg(plTrackRow.title)
-                            Layout.fillWidth: true
-                            rowIndex: plTrackRow.index
-                            trackNumber: plTrackRow.index + 1
-                            title: plTrackRow.title
-                            artistName: plTrackRow.artistName
-                            albumTitle: plTrackRow.albumTitle
-                            coverUrl: plTrackRow.coverUrl
-                            durationMs: plTrackRow.item && plTrackRow.item.duration_ms ? Number(plTrackRow.item.duration_ms) : 0
-                            durationText: plTrackRow.durationText
-                            availabilityTier: plTrackRow.availabilityTier
-                            keyboardFocused: libraryPlaylistList.keyboardActive && libraryPlaylistList.currentIndex === plTrackRow.index
-                            selected: libraryPlaylistList.currentIndex === plTrackRow.index
-                            isLiked: libraryView.isTrackLiked(plTrackRow.item)
-                            isPinned: libraryView.isTrackPinned(plTrackRow.item)
-                            localState: libraryView.localStateFor(plTrackRow.item)
-                            recordingMbid: plTrackRow.item && plTrackRow.item.recording_mbid ? String(plTrackRow.item.recording_mbid) : ""
-                            trackKey: libraryView.canonicalTrackKey(plTrackRow.item)
-                            onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
-                            onClicked: {
-                                libraryPlaylistList.focusIndex(plTrackRow.index)
-                                libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
-                            }
-                            onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid, null)
-                            onLikeToggled: libraryView.toggleLikeTrack(plTrackRow.item)
-                            onPlayNextRequested: libraryView.playNextTrack(plTrackRow.item)
-                            onAddToQueueRequested: libraryView.addToQueueTrack(plTrackRow.item)
-                            onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(plTrackRow.item)
-                            onAddToPlaylistRequested: libraryView.addToPlaylistRequested(plTrackRow.item)
-                            onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), [plTrackRow.item])
-                            onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(plTrackRow.item), libraryView.canonicalTrackKey(plTrackRow.item))
-                            onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
-                            onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
-                            onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
-                        }
-
-                        // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
-                        Rectangle {
-                            id: playlistPinKindBadge
-                            objectName: "libraryPlaylistPinKindBadge"
-                            property bool hintStateBearing: true
-                            readonly property string pinKindName: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item))
-                            readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
-                            readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
-                            visible: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item)).length > 0
-                            Layout.alignment: Qt.AlignVCenter
-                            implicitHeight: 20
-                            implicitWidth: playlistPinKindLbl.implicitWidth + 12
-                            radius: Theme.radiusPill
-                            color: Theme.tintColor(Theme.accent, 0.18)
-                            border.color: Theme.accent
-                            border.width: 1
-                            Accessible.role: Accessible.StaticText
-                            Accessible.name: playlistPinKindBadge.stateName
-                            Accessible.description: playlistPinKindBadge.stateHint
-                            Label {
-                                id: playlistPinKindLbl
-                                anchors.centerIn: parent
-                                text: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item))
-                                color: Theme.accent
-                                font.pixelSize: 9
-                                font.bold: true
-                                Accessible.ignored: true
-                            }
+                            Accessible.description: pinned
+                                ? qsTr("Deletes the PeerPolis-managed offline files for this playlist")
+                                : ""
                             HoverToolTip {
-                                text: playlistPinKindBadge.stateHint
-                                tooltipEnabled: playlistPinKindBadge.visible
+                                text: offlinePlaylistBtn.pinned
+                                    ? qsTr("Remove this playlist's offline copy")
+                                    : qsTr("Download this playlist for offline use")
+                            }
+                            onClicked: {
+                                if (pinned) {
+                                    libraryView.unpinOfflineRequested("playlist", libraryView.selectedPlaylistId, "")
+                                } else {
+                                    libraryView.pinOfflineRequested("playlist", libraryView.selectedPlaylistId, libraryView.modelToTrackList(playlistTracksModel))
+                                }
+                            }
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: offlinePlaylistBtn.pinned ? Theme.tintColor(Theme.accent, 0.22) : Theme.bgSurface
+                                border.color: offlinePlaylistBtn.pinned ? Theme.accent : Theme.borderSubtle
+                            }
+                            contentItem: Label {
+                                text: offlinePlaylistBtn.text
+                                color: offlinePlaylistBtn.pinned ? Theme.accent : Theme.textPrimary
+                                font.bold: offlinePlaylistBtn.pinned
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: 10
+                                rightPadding: 10
                             }
                         }
 
-                        ToolButton {
-                            objectName: "libraryPlaylistMoveUpButton"
-                            implicitWidth: 26
-                            implicitHeight: 26
-                            text: "↑"
-                            Accessible.name: qsTr("Move track up")
-                            enabled: plTrackRow.index > 0
-                            HoverToolTip { text: qsTr("Move this track up") }
-                            onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
-                                playlist_id: libraryView.selectedPlaylistId,
-                                from_index: plTrackRow.index,
-                                to_index: plTrackRow.index - 1
-                            })
-                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                        Button {
+                            objectName: "libraryPlaylistRenameButton"
+                            text: qsTr("Rename")
+                            onClicked: {
+                                renamePlNameField.text = libraryView.selectedPlaylistName
+                                renamePlDescField.text = libraryView.selectedPlaylistDesc
+                                renamePlaylistDialog.open()
+                            }
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                         }
 
-                        ToolButton {
-                            objectName: "libraryPlaylistMoveDownButton"
-                            implicitWidth: 26
-                            implicitHeight: 26
-                            text: "↓"
-                            Accessible.name: qsTr("Move track down")
-                            enabled: plTrackRow.index + 1 < playlistTracksModel.count
-                            HoverToolTip { text: qsTr("Move this track down") }
-                            onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
-                                playlist_id: libraryView.selectedPlaylistId,
-                                from_index: plTrackRow.index,
-                                to_index: plTrackRow.index + 1
-                            })
-                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                        Button {
+                            objectName: "libraryPlaylistShareButton"
+                            text: qsTr("Share to Group...")
+                            enabled: libraryView.hasBridge && coreBridge.daemonConnected
+                            Accessible.name: qsTr("Share this playlist")
+                            Accessible.description: qsTr("Publishes the playlist to the selected PeerPolis group or push channel with its swarm visibility")
+                            HoverToolTip { text: qsTr("Share this playlist to a group or push channel") }
+                            onClicked: libraryView.openSharePlaylistDialog()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                         }
 
-                        ToolButton {
-                            objectName: "libraryPlaylistRemoveTrackButton"
-                            implicitWidth: 26
-                            implicitHeight: 26
-                            text: "×"
-                            Accessible.name: qsTr("Remove track from playlist")
-                            Accessible.description: qsTr("Removes this entry from the playlist; the file on disk is kept")
-                            HoverToolTip { text: qsTr("Remove this track from the playlist") }
-                            onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.removeTrack", {
-                                playlist_id: libraryView.selectedPlaylistId,
-                                entry_id: plTrackRow.item && plTrackRow.item.entry_id ? plTrackRow.item.entry_id : 0,
-                                position: plTrackRow.index
-                            })
-                            contentItem: Label { text: parent.text; color: Theme.statusError; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                        Button {
+                            objectName: "libraryPlaylistExportM3uButton"
+                            text: qsTr("M3U")
+                            Accessible.name: qsTr("Export the playlist as M3U")
+                            HoverToolTip { text: qsTr("Export the playlist as an M3U file") }
+                            onClicked: if (libraryView.hasBridge) libraryView.reqExportId = coreBridge.callAsyncParams("library.playlists.export", { playlist_id: libraryView.selectedPlaylistId, format: "m3u" })
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+
+                        Button {
+                            objectName: "libraryPlaylistExportJsonButton"
+                            text: qsTr("JSON")
+                            Accessible.name: qsTr("Export the playlist as JSON")
+                            HoverToolTip { text: qsTr("Export the playlist as a JSON file") }
+                            onClicked: if (libraryView.hasBridge) libraryView.reqExportId = coreBridge.callAsyncParams("library.playlists.export", { playlist_id: libraryView.selectedPlaylistId, format: "json" })
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+
+                        Button {
+                            objectName: "libraryPlaylistDeleteButton"
+                            text: qsTr("Delete")
+                            Accessible.name: qsTr("Delete this playlist")
+                            Accessible.description: qsTr("Deletes the playlist permanently; files on disk are not touched")
+                            HoverToolTip { text: qsTr("Delete this playlist permanently") }
+                            onClicked: {
+                                if (libraryView.hasBridge && libraryView.selectedPlaylistId.length > 0) {
+                                    coreBridge.callAsyncParams("library.playlists.delete", { playlist_id: libraryView.selectedPlaylistId })
+                                    libraryView.selectedPlaylistId = ""
+                                }
+                            }
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusError }
+                            contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+                    }
+                }
+
+                KeyboardList {
+                    id: libraryPlaylistList
+                    visible: libraryView.selectedPlaylistId.length > 0 && playlistTracksModel.count > 0
+                    Layout.fillWidth: true
+                    listId: "libraryPlaylist"
+                    region: "content"
+                    accessibleTitle: libraryView.selectedPlaylistName.length > 0 ? libraryView.selectedPlaylistName : qsTr("Playlist Tracks")
+                    flickable: libraryView.contentItem
+                    count: playlistTracksModel.count
+                    itemAt: function(i) { return playlistTracksModel.get(i) }
+                    payloadAt: function(i) {
+                        var it = playlistTracksModel.get(i)
+                        if (!it) return null
+                        return {
+                            kind: "track",
+                            track: it,
+                            trackKey: libraryView.canonicalTrackKey(it),
+                            title: it.title ? String(it.title) : "",
+                            artist: it.artist_name ? String(it.artist_name) : ""
+                        }
+                    }
+                    onActivated: function(i, it) {
+                        libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), i, false)
+                    }
+                    onMenuRequested: function(i, it, rowItem) {
+                        if (rowItem && typeof rowItem.openTrackMenu === "function") {
+                            rowItem.openTrackMenu(rowItem.width / 2, rowItem.height / 2)
+                        }
+                    }
+
+                    Repeater {
+                        model: playlistTracksModel
+                        delegate: RowLayout {
+                            id: plTrackRow
+                            required property int index
+                            required property var item
+                            required property string title
+                            required property string artistName
+                            required property string artistMbid
+                            required property string albumTitle
+                            required property url coverUrl
+                            required property string durationText
+                            required property string availabilityTier
+
+                            function openTrackMenu(x, y) {
+                                plTrackRowItem.openTrackMenu(x, y)
+                            }
+
+                            visible: libraryView.rowVisible(plTrackRow.item)
+                                && (libraryView.activeTab !== "all"
+                                    || libraryView.offlineOnlyFilter
+                                    || libraryView.pinKindFilter !== "all"
+                                    || plTrackRow.index < libraryView.allPreviewLimit)
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            TrackRow {
+                                id: plTrackRowItem
+                                objectName: "libraryPlaylistTrackRow"
+                                Accessible.name: plTrackRow.artistName.length > 0
+                                    ? qsTr("Playlist track %1 by %2, play track").arg(plTrackRow.title).arg(plTrackRow.artistName)
+                                    : qsTr("Playlist track %1, play track").arg(plTrackRow.title)
+                                Layout.fillWidth: true
+                                rowIndex: plTrackRow.index
+                                trackNumber: plTrackRow.index + 1
+                                title: plTrackRow.title
+                                artistName: plTrackRow.artistName
+                                albumTitle: plTrackRow.albumTitle
+                                coverUrl: plTrackRow.coverUrl
+                                durationMs: plTrackRow.item && plTrackRow.item.duration_ms ? Number(plTrackRow.item.duration_ms) : 0
+                                durationText: plTrackRow.durationText
+                                availabilityTier: plTrackRow.availabilityTier
+                                keyboardFocused: libraryPlaylistList.keyboardActive && libraryPlaylistList.currentIndex === plTrackRow.index
+                                selected: libraryPlaylistList.currentIndex === plTrackRow.index
+                                isLiked: libraryView.isTrackLiked(plTrackRow.item)
+                                isPinned: libraryView.isTrackPinned(plTrackRow.item)
+                                localState: libraryView.localStateFor(plTrackRow.item)
+                                recordingMbid: plTrackRow.item && plTrackRow.item.recording_mbid ? String(plTrackRow.item.recording_mbid) : ""
+                                trackKey: libraryView.canonicalTrackKey(plTrackRow.item)
+                                onPlayRequested: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
+                                onClicked: {
+                                    libraryPlaylistList.focusIndex(plTrackRow.index)
+                                    libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), plTrackRow.index, false)
+                                }
+                                onArtistClicked: if (plTrackRow.artistMbid.length > 0) libraryView.openArtist(plTrackRow.artistMbid, null)
+                                onLikeToggled: libraryView.toggleLikeTrack(plTrackRow.item)
+                                onPlayNextRequested: libraryView.playNextTrack(plTrackRow.item)
+                                onAddToQueueRequested: libraryView.addToQueueTrack(plTrackRow.item)
+                                onChooseStreamSourceRequested: libraryView.chooseStreamSourceRequested(plTrackRow.item)
+                                onAddToPlaylistRequested: libraryView.addToPlaylistRequested(plTrackRow.item)
+                                onPinOfflineRequested: libraryView.pinOfflineRequested("track", libraryView.canonicalTrackKey(plTrackRow.item), [plTrackRow.item])
+                                onUnpinOfflineRequested: libraryView.unpinOfflineRequested("", "", libraryView.canonicalTrackKey(plTrackRow.item))
+                                onStartRadioRequested: libraryView.startRadioFromTrack(plTrackRow.item)
+                                onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openAlbum(mbid, hint) }
+                                onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) libraryView.openArtist(mbid, hint) }
+                            }
+
+                            // Pin-kind badge (UI Milestone 27): Downloaded / Auto-cache / Prefetch.
+                            Rectangle {
+                                id: playlistPinKindBadge
+                                objectName: "libraryPlaylistPinKindBadge"
+                                property bool hintStateBearing: true
+                                readonly property string pinKindName: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item))
+                                readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
+                                readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
+                                visible: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item)).length > 0
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitHeight: 20
+                                implicitWidth: playlistPinKindLbl.implicitWidth + 12
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(Theme.accent, 0.18)
+                                border.color: Theme.accent
+                                border.width: 1
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: playlistPinKindBadge.stateName
+                                Accessible.description: playlistPinKindBadge.stateHint
+                                Label {
+                                    id: playlistPinKindLbl
+                                    anchors.centerIn: parent
+                                    text: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item))
+                                    color: Theme.accent
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    Accessible.ignored: true
+                                }
+                                HoverToolTip {
+                                    text: playlistPinKindBadge.stateHint
+                                    tooltipEnabled: playlistPinKindBadge.visible
+                                }
+                            }
+
+                            ToolButton {
+                                objectName: "libraryPlaylistMoveUpButton"
+                                implicitWidth: 26
+                                implicitHeight: 26
+                                text: "↑"
+                                Accessible.name: qsTr("Move track up")
+                                enabled: plTrackRow.index > 0
+                                HoverToolTip { text: qsTr("Move this track up") }
+                                onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
+                                    playlist_id: libraryView.selectedPlaylistId,
+                                    from_index: plTrackRow.index,
+                                    to_index: plTrackRow.index - 1
+                                })
+                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            }
+
+                            ToolButton {
+                                objectName: "libraryPlaylistMoveDownButton"
+                                implicitWidth: 26
+                                implicitHeight: 26
+                                text: "↓"
+                                Accessible.name: qsTr("Move track down")
+                                enabled: plTrackRow.index + 1 < playlistTracksModel.count
+                                HoverToolTip { text: qsTr("Move this track down") }
+                                onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.reorder", {
+                                    playlist_id: libraryView.selectedPlaylistId,
+                                    from_index: plTrackRow.index,
+                                    to_index: plTrackRow.index + 1
+                                })
+                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            }
+
+                            ToolButton {
+                                objectName: "libraryPlaylistRemoveTrackButton"
+                                implicitWidth: 26
+                                implicitHeight: 26
+                                text: "×"
+                                Accessible.name: qsTr("Remove track from playlist")
+                                Accessible.description: qsTr("Removes this entry from the playlist; the file on disk is kept")
+                                HoverToolTip { text: qsTr("Remove this track from the playlist") }
+                                onClicked: if (libraryView.hasBridge) coreBridge.callAsyncParams("library.playlists.removeTrack", {
+                                    playlist_id: libraryView.selectedPlaylistId,
+                                    entry_id: plTrackRow.item && plTrackRow.item.entry_id ? plTrackRow.item.entry_id : 0,
+                                    position: plTrackRow.index
+                                })
+                                contentItem: Label { text: parent.text; color: Theme.statusError; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            }
                         }
                     }
                 }
             }
 
-            Label {
-                visible: playlistsModel.count === 0
-                text: qsTr("Create your first playlist using '+ New Playlist' above.")
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSm
-            }
-        }
+            // SECTION 3: Saved Albums
+            LibrarySectionCard {
+                id: albumsSectionCard
+                visible: libraryView.activeTab === "all" || libraryView.activeTab === "albums"
+                sectionKey: "albums"
+                title: qsTr("Saved Albums")
+                itemCount: savedAlbumsModel.count
+                previewLimit: libraryView.allPreviewLimit
+                emptyText: qsTr("No saved albums yet. Click 'Save Album' on any Album page.")
+                filteredEmpty: savedAlbumsModel.count > 0 && libraryView.visibleAlbumCount() === 0
+                collapsed: libraryView.isSectionCollapsed("albums")
+                collapsible: libraryView.activeTab === "all"
+                showViewAll: libraryView.activeTab === "all"
+                onToggleCollapsed: libraryView.toggleSectionCollapsed("albums")
+                onViewAllClicked: libraryView.activeTab = "albums"
 
-        // TAB 3: Saved Albums
-        ColumnLayout {
-            visible: libraryView.activeTab === "albums"
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceLg
-            Layout.rightMargin: Theme.spaceLg
-            spacing: Theme.spaceMd
+                Flow {
+                    objectName: "librarySavedAlbumsGrid"
+                    visible: savedAlbumsModel.count > 0 && !albumsSectionCard.filteredEmpty
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
 
-            Flow {
-                objectName: "librarySavedAlbumsGrid"
-                Layout.fillWidth: true
-                spacing: Theme.spaceMd
+                    Repeater {
+                        model: savedAlbumsModel
+                        delegate: MediaCard {
+                            objectName: "librarySavedAlbumCard"
+                            Accessible.name: artistName.length > 0
+                                ? qsTr("Saved album %1 by %2, open album").arg(title).arg(artistName)
+                                : qsTr("Saved album %1, open album").arg(title)
+                            required property int index
+                            required property string itemId
+                            required title
+                            required property string artistName
+                            required property string releaseDate
+                            required property string releaseType
+                            required property url coverUrl
+                            required accentHex
 
-                Repeater {
-                    model: savedAlbumsModel
-                    delegate: MediaCard {
-                        objectName: "librarySavedAlbumCard"
-                        Accessible.name: artistName.length > 0
-                            ? qsTr("Saved album %1 by %2, open album").arg(title).arg(artistName)
-                            : qsTr("Saved album %1, open album").arg(title)
-                        required property string itemId
-                        required title
-                        required property string artistName
-                        required property string releaseDate
-                        required property string releaseType
-                        required property url coverUrl
-                        required accentHex
-
-                        visible: !libraryView.offlineOnlyFilter || libraryView.hasScopeTracks("album", itemId)
-                        subtitle: releaseDate.length >= 4 && artistName.length > 0
-                            ? releaseDate.slice(0, 4) + " • " + artistName
-                            : artistName
-                        imageSource: coverUrl
-                        badgeText: libraryView.hasScopeTracks("album", itemId) ? qsTr("Offline") : releaseType
-                        onClicked: libraryView.openAlbum(itemId, null)
+                            visible: (!libraryView.offlineOnlyFilter || libraryView.hasScopeTracks("album", itemId))
+                                && (libraryView.activeTab !== "all" || libraryView.offlineOnlyFilter || index < libraryView.allPreviewLimit)
+                            subtitle: releaseDate.length >= 4 && artistName.length > 0
+                                ? releaseDate.slice(0, 4) + " • " + artistName
+                                : artistName
+                            imageSource: coverUrl
+                            badgeText: libraryView.hasScopeTracks("album", itemId) ? qsTr("Offline") : releaseType
+                            onClicked: libraryView.openAlbum(itemId, null)
+                        }
                     }
                 }
             }
 
-            Label {
-                visible: savedAlbumsModel.count === 0
-                text: qsTr("No saved albums yet. Click 'Save Album' on any Album page.")
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSm
-            }
-        }
+            // SECTION 4: Followed Artists
+            LibrarySectionCard {
+                id: artistsSectionCard
+                visible: libraryView.activeTab === "all" || libraryView.activeTab === "artists"
+                sectionKey: "artists"
+                title: qsTr("Followed Artists")
+                itemCount: followedArtistsModel.count
+                previewLimit: libraryView.allPreviewLimit
+                emptyText: qsTr("No followed artists yet. Click 'Follow' on any Artist page.")
+                collapsed: libraryView.isSectionCollapsed("artists")
+                collapsible: libraryView.activeTab === "all"
+                showViewAll: libraryView.activeTab === "all"
+                onToggleCollapsed: libraryView.toggleSectionCollapsed("artists")
+                onViewAllClicked: libraryView.activeTab = "artists"
 
-        // TAB 4: Followed Artists
-        ColumnLayout {
-            visible: libraryView.activeTab === "artists"
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceLg
-            Layout.rightMargin: Theme.spaceLg
-            spacing: Theme.spaceMd
+                Flow {
+                    objectName: "libraryFollowedArtistsGrid"
+                    visible: followedArtistsModel.count > 0
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
 
-            Flow {
-                objectName: "libraryFollowedArtistsGrid"
-                Layout.fillWidth: true
-                spacing: Theme.spaceMd
+                    Repeater {
+                        model: followedArtistsModel
+                        delegate: MediaCard {
+                            objectName: "libraryFollowedArtistCard"
+                            Accessible.name: qsTr("Followed artist %1, open artist").arg(title)
+                            required property int index
+                            required property string itemId
+                            required title
+                            required property url coverUrl
+                            required accentHex
 
-                Repeater {
-                    model: followedArtistsModel
-                    delegate: MediaCard {
-                        objectName: "libraryFollowedArtistCard"
-                        Accessible.name: qsTr("Followed artist %1, open artist").arg(title)
-                        required property string itemId
-                        required title
-                        required property url coverUrl
-                        required accentHex
-
-                        subtitle: qsTr("Artist")
-                        imageSource: coverUrl
-                        circular: true
-                        onClicked: libraryView.openArtist(itemId, null)
+                            visible: libraryView.activeTab !== "all" || index < libraryView.allPreviewLimit
+                            subtitle: qsTr("Artist")
+                            imageSource: coverUrl
+                            circular: true
+                            onClicked: libraryView.openArtist(itemId, null)
+                        }
                     }
                 }
-            }
-
-            Label {
-                visible: followedArtistsModel.count === 0
-                text: qsTr("No followed artists yet. Click 'Follow' on any Artist page.")
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSm
             }
         }
 
