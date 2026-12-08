@@ -254,6 +254,16 @@ ScrollView {
     readonly property var daemonCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool externalStreamsProbed: !!daemonCaps.probed
     readonly property bool externalStreamsSupported: !!(daemonCaps.external_streams && daemonCaps.external_streams.supported)
+    readonly property bool youtubeSupported: !!(daemonCaps.probed && daemonCaps.youtube && daemonCaps.youtube.supported)
+    readonly property bool hasYouTubeCandidate: {
+        for (var i = 0; i < candidatesList.length; ++i) {
+            var c = candidatesList[i]
+            if (c && (c.delivery === "youtube_music" || c.provider_kind === "youtube_music")) {
+                return true
+            }
+        }
+        return false
+    }
     readonly property string externalStreamsMessage: {
         if (!hasBridge) return ""
         var msgs = coreBridge.daemonCapabilityMessages
@@ -884,7 +894,38 @@ ScrollView {
             }
         }
 
-        // UI M38: YouTube Music capability notice (missing/outdated yt-dlp)
+        // UI M38: Explicit YouTube Music fallback button when YouTube is supported
+        // on peerpolisd, Stage B was skipped or yielded no results yet, and yt-dlp is usable.
+        Button {
+            id: searchYouTubeBtn
+            objectName: "sourcesSearchYouTubeButton"
+            visible: sourcesPanel.hasTargetTrack && sourcesPanel.hasCtrl
+                && sourcesPanel.youtubeSupported
+                && !sourcesPanel.hasYouTubeCandidate
+                && audioController.youtubeCapabilityState !== "missing"
+                && audioController.youtubeCapabilityState !== "disabled"
+            enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
+            Layout.fillWidth: true
+            text: qsTr("Search YouTube Music")
+            Accessible.name: text
+            onClicked: if (sourcesPanel.hasCtrl) audioController.searchYouTubeSource()
+            background: Rectangle {
+                radius: Theme.radiusPill
+                color: searchYouTubeBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                border.color: Theme.borderSubtle
+                border.width: 1
+            }
+            contentItem: Label {
+                text: searchYouTubeBtn.text
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        // UI M38: YouTube Music capability notice (missing/outdated/disabled yt-dlp)
         Label {
             visible: sourcesPanel.hasCtrl && audioController.youtubeCapabilityHint.length > 0
             Layout.fillWidth: true

@@ -905,11 +905,15 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 			res.YouTubeQueried = true
 			ytCands, ytErrs := r.queryExternalProvidersBatch(traceCtx, []ExternalResolver{ytProvider}, track, opts, quality, false)
 			if len(ytErrs) > 0 {
-				res.ProviderErrors = append(res.ProviderErrors, ytErrs...)
 				for _, pe := range ytErrs {
-					if state, hint := extractYouTubeCapabilityFromError(traceCtx, ytProvider, pe.Error); state != "" {
+					state, hint := extractYouTubeCapabilityFromError(traceCtx, ytProvider, pe.Error)
+					if state != "" {
 						res.YouTubeCapabilityState = state
 						res.YouTubeCapabilityHint = hint
+					}
+					// Disabled state populates capability hint without emitting a noisy ProviderError.
+					if state != "disabled" {
+						res.ProviderErrors = append(res.ProviderErrors, pe)
 					}
 				}
 			}
@@ -1952,12 +1956,16 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 		go func(idx int, p ExternalResolver) {
 			defer wg.Done()
 			providerStart := time.Now()
-			provCtx, cancel := context.WithTimeout(ctx, timeout)
+			provTimeout := timeout
+			if p.Kind() == ProviderKindYouTubeMusic && provTimeout >= 5*time.Second && provTimeout < 18*time.Second {
+				provTimeout = 18 * time.Second
+			}
+			provCtx, cancel := context.WithTimeout(ctx, provTimeout)
 			defer cancel()
 
 			cands, err := safeInvokeExternalResolver(provCtx, p, track, ResolveOptions{
 				QualityProfile:  quality,
-				ProviderTimeout: timeout,
+				ProviderTimeout: provTimeout,
 			})
 			if err != nil {
 				status := 0
@@ -1965,6 +1973,8 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 				if errors.As(err, &httpErr) && httpErr != nil {
 					status = httpErr.Status
 				}
+				var ytCapErr *YouTubeCapabilityError
+				isDisabledYT := errors.As(err, &ytCapErr) && ytCapErr != nil && ytCapErr.State == "disabled"
 				batches[idx].err = &ProviderError{
 					ProviderID:   p.ID(),
 					ProviderKind: p.Kind(),
@@ -1974,7 +1984,9 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 				}
 				if opts.Progress != nil {
 					state, code := "error", "failed"
-					if errors.Is(provCtx.Err(), context.DeadlineExceeded) {
+					if isDisabledYT {
+						state, code = "skipped", "disabled"
+					} else if errors.Is(provCtx.Err(), context.DeadlineExceeded) {
 						state, code = "timeout", "timeout"
 					}
 					opts.Progress(ResolveProgress{

@@ -155,15 +155,15 @@ void TestM38Ui::addonsViewYouTubeCardStates()
     QVERIFY(!cfgReq.isEmpty());
 
     QVariantMap missingProbe;
-    QVariantMap missingCap;
-    missingCap.insert(QStringLiteral("binary_state"), QStringLiteral("missing"));
-    missingProbe.insert(QStringLiteral("capability"), missingCap);
+    missingProbe.insert(QStringLiteral("supported"), true);
+    missingProbe.insert(QStringLiteral("enabled"), false);
+    missingProbe.insert(QStringLiteral("state"), QStringLiteral("missing"));
+    missingProbe.insert(QStringLiteral("message"), QStringLiteral("yt-dlp missing"));
     bridge.reply(probeReq, QStringLiteral("youtube.probe"), missingProbe);
 
     QVariantMap cfgPayload;
-    QVariantMap ytCfg;
-    ytCfg.insert(QStringLiteral("enabled"), false);
-    cfgPayload.insert(QStringLiteral("config"), ytCfg);
+    cfgPayload.insert(QStringLiteral("enabled"), false);
+    cfgPayload.insert(QStringLiteral("preferred_format"), QStringLiteral("opus"));
     bridge.reply(cfgReq, QStringLiteral("youtube.config.get"), cfgPayload);
     QTest::qWait(30);
 
@@ -179,11 +179,13 @@ void TestM38Ui::addonsViewYouTubeCardStates()
 
     const QString installReq = bridge.lastRequestIdFor(QStringLiteral("youtube.install"));
     QVERIFY(!installReq.isEmpty());
+    const StubCoreBridge::Call* installCall = bridge.lastCallFor(QStringLiteral("youtube.install"));
+    QVERIFY(installCall != nullptr);
+    QVERIFY(installCall->params.value(QStringLiteral("upgrade")).toBool());
     QVariantMap installReply;
-    QVariantMap readyCap;
-    readyCap.insert(QStringLiteral("binary_state"), QStringLiteral("ready"));
-    readyCap.insert(QStringLiteral("binary_version"), QStringLiteral("2026.01.01"));
-    installReply.insert(QStringLiteral("capability"), readyCap);
+    installReply.insert(QStringLiteral("state"), QStringLiteral("ready"));
+    installReply.insert(QStringLiteral("yt_dlp_version"), QStringLiteral("2026.01.01"));
+    installReply.insert(QStringLiteral("yt_dlp_source"), QStringLiteral("managed"));
     bridge.reply(installReq, QStringLiteral("youtube.install"), installReply);
     QTest::qWait(20);
 
@@ -195,7 +197,18 @@ void TestM38Ui::addonsViewYouTubeCardStates()
     enableSwitch->setProperty("checked", true);
     QVERIFY(QMetaObject::invokeMethod(enableSwitch, "clicked"));
     QTest::qWait(20);
-    QVERIFY(!bridge.lastRequestIdFor(QStringLiteral("youtube.config.set")).isEmpty());
+    const QString setReq = bridge.lastRequestIdFor(QStringLiteral("youtube.config.set"));
+    QVERIFY(!setReq.isEmpty());
+    const StubCoreBridge::Call* setCall = bridge.lastCallFor(QStringLiteral("youtube.config.set"));
+    QVERIFY(setCall != nullptr);
+    QCOMPARE(setCall->params.value(QStringLiteral("enabled")).toBool(), true);
+    QVERIFY(!setCall->params.contains(QStringLiteral("config")));
+
+    QVariantMap setReply;
+    setReply.insert(QStringLiteral("enabled"), true);
+    bridge.reply(setReq, QStringLiteral("youtube.config.set"), setReply);
+    QTest::qWait(20);
+    QVERIFY(enableSwitch->property("checked").toBool());
 
     m16::verifyNoWarnings(harness.warnings);
 }
@@ -269,6 +282,20 @@ void TestM38Ui::sourcesPanelWeakFallbackAndYouTubeCandidate()
     QVERIFY(containsLabelText(view.get(), QStringLiteral("Weak swarm")));
     QVERIFY(containsLabelText(view.get(), QStringLiteral("YouTube Music")));
     QVERIFY(containsLabelText(view.get(), QStringLiteral("enable YouTube Music in Addons")));
+
+    // Verify explicit "Search YouTube Music" button appears when YouTube is supported
+    // and no YouTube candidate is present yet, and calls searchYouTubeSource().
+    bridge.setCapabilities(true, QVariantMap{{QStringLiteral("youtube"), true}}, QVariantMap{});
+    controller.youtubeCapabilityState.clear();
+    controller.youtubeCapabilityHint.clear();
+    controller.resolvedCandidates = QVariantList{weakCand};
+    emit controller.propertyChanged();
+    QTest::qWait(20);
+    QQuickItem* ytSearchBtn = findVisualByName(view.get(), QStringLiteral("sourcesSearchYouTubeButton"));
+    QVERIFY(ytSearchBtn != nullptr);
+    QVERIFY(ytSearchBtn->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(ytSearchBtn, "clicked"));
+    QCOMPARE(controller.searchYouTubeCalls, 1);
 
     m16::verifyNoWarnings(harness.warnings);
 }

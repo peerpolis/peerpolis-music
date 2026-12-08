@@ -89,7 +89,7 @@ func (y *YouTubeResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 		// disabled (silent skip) from missing/outdated binary or rate-limit/bot-check.
 		if stCode := status.Code(err); stCode == codes.FailedPrecondition {
 			if state, hint := y.ProbeState(ctx); state == "disabled" {
-				return nil, nil
+				return nil, &YouTubeCapabilityError{State: "disabled", Code: "disabled", Msg: SanitizeYouTubeErrorText(firstNonEmpty(hint, "YouTube Music is disabled — enable it in Addons."))}
 			} else if state != "ready" && state != "" {
 				return nil, &YouTubeCapabilityError{State: state, Code: state, Msg: SanitizeYouTubeErrorText(firstNonEmpty(hint, err.Error()))}
 			}

@@ -131,6 +131,7 @@ class AudioController : public QObject {
     Q_PROPERTY(bool weakFallbackOnly READ weakFallbackOnly NOTIFY sourcesChanged)
     Q_PROPERTY(QString youtubeCapabilityState READ youtubeCapabilityState NOTIFY sourcesChanged)
     Q_PROPERTY(QString youtubeCapabilityHint READ youtubeCapabilityHint NOTIFY sourcesChanged)
+    Q_PROPERTY(bool youtubeQueried READ youtubeQueried NOTIFY sourcesChanged)
 
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatModeChanged)
@@ -266,6 +267,7 @@ public:
     bool weakFallbackOnly() const { return m_weakFallbackOnly; }
     QString youtubeCapabilityState() const { return m_youtubeCapabilityState; }
     QString youtubeCapabilityHint() const { return m_youtubeCapabilityHint; }
+    bool youtubeQueried() const { return m_youtubeQueried; }
 
     bool shuffle() const { return m_shuffle; }
     QString repeatMode() const { return m_repeatMode; }
@@ -367,7 +369,7 @@ public:
     Q_INVOKABLE void applyResolveError(const QString& errorMessage);
     Q_INVOKABLE void applyResolveResult(const QVariantMap& resolveResult, bool autoPlayBest = false);
     Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress);
-    Q_INVOKABLE void resolveSourcesForTrack(const QVariantMap& track, bool includeExternal = false);
+    Q_INVOKABLE void resolveSourcesForTrack(const QVariantMap& track, bool includeExternal = false, bool forceYouTube = false);
     Q_INVOKABLE void searchExternalSources();
     Q_INVOKABLE void playWeakAnyway();
     Q_INVOKABLE void searchYouTubeSource();
@@ -674,6 +676,7 @@ private:
     bool m_weakFallbackOnly{false};
     QString m_youtubeCapabilityState;
     QString m_youtubeCapabilityHint;
+    bool m_youtubeQueried{false};
     bool m_sourcesExternalPhaseActive{false};
     bool m_sourcesLocalRefresh{false};
     bool m_sourcesTokenFinal{false};

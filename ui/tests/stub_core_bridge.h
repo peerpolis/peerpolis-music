@@ -424,6 +424,7 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool weakFallbackOnly MEMBER weakFallbackOnly NOTIFY propertyChanged)
     Q_PROPERTY(QString youtubeCapabilityState MEMBER youtubeCapabilityState NOTIFY propertyChanged)
     Q_PROPERTY(QString youtubeCapabilityHint MEMBER youtubeCapabilityHint NOTIFY propertyChanged)
+    Q_PROPERTY(bool youtubeQueried MEMBER youtubeQueried NOTIFY propertyChanged)
     Q_PROPERTY(int streamActivePeers MEMBER streamActivePeers NOTIFY propertyChanged)
     Q_PROPERTY(int streamBitrateKbps MEMBER streamBitrateKbps NOTIFY propertyChanged)
     Q_PROPERTY(QString streamCodec MEMBER streamCodec NOTIFY propertyChanged)
@@ -535,7 +536,7 @@ public:
         emit propertyChanged();
     }
 
-    Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
+    Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
     Q_INVOKABLE void searchExternalSources() { ++searchExternalCalls; }
     Q_INVOKABLE void playWeakAnyway() { ++playWeakAnywayCalls; emit propertyChanged(); }
     Q_INVOKABLE void searchYouTubeSource() { ++searchYouTubeCalls; emit propertyChanged(); }
@@ -725,6 +726,7 @@ public:
     bool weakFallbackOnly = false;
     QString youtubeCapabilityState;
     QString youtubeCapabilityHint;
+    bool youtubeQueried = false;
     int streamActivePeers = 0;
     int streamBitrateKbps = 0;
     QString streamCodec;

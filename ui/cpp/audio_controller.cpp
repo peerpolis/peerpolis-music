@@ -1556,6 +1556,7 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
         m_weakFallbackOnly = resMap.value(QStringLiteral("weak_fallback_only")).toBool();
         m_youtubeCapabilityState = resMap.value(QStringLiteral("youtube_capability_state")).toString().trimmed();
         m_youtubeCapabilityHint = resMap.value(QStringLiteral("youtube_capability_hint")).toString().trimmed();
+        m_youtubeQueried = resMap.value(QStringLiteral("youtube_queried")).toBool();
     }
 
     if (sourcesResponse) {
@@ -1694,10 +1695,13 @@ qint64 AudioController::sourcesCachedAgeMs() const {
     return qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - m_sourcesCachedAtMs);
 }
 
-void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool includeExternal) {
+void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool includeExternal, bool forceYouTube) {
     const QVariantMap cleanTrack = sanitizeTrackMap(track);
     if (cleanTrack.isEmpty()) {
         return;
+    }
+    if (forceYouTube) {
+        includeExternal = true;
     }
 
     const QString trackKey = sourcesIdentityKey(cleanTrack);
@@ -1733,6 +1737,7 @@ void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool incl
         m_weakFallbackOnly = false;
         m_youtubeCapabilityState.clear();
         m_youtubeCapabilityHint.clear();
+        m_youtubeQueried = false;
         m_sourcesCached = false;
         m_sourcesCachedAtMs = 0;
     }
@@ -1769,6 +1774,9 @@ void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool incl
             params.insert(QStringLiteral("include_external"), false);
         } else if (includeExternal) {
             params.insert(QStringLiteral("include_external"), true);
+        }
+        if (forceYouTube) {
+            params.insert(QStringLiteral("force_youtube"), true);
         }
         params.insert(QStringLiteral("resolve_token"), QString::number(m_sourcesToken));
         m_pendingSourcesReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
@@ -1929,7 +1937,7 @@ void AudioController::searchYouTubeSource() {
     if (target.isEmpty()) {
         return;
     }
-    resolveSourcesForTrack(target, true);
+    resolveSourcesForTrack(target, true, true);
 }
 
 void AudioController::playWeakAnyway() {
@@ -2178,6 +2186,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_weakFallbackOnly = false;
     m_youtubeCapabilityState.clear();
     m_youtubeCapabilityHint.clear();
+    m_youtubeQueried = false;
     m_providerErrors.clear();
     m_sourcesWarning.clear();
     m_externalFallbackNeeded = false;

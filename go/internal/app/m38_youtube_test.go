@@ -45,9 +45,9 @@ func newM38FakeCoreServer(tempDir string) *m38FakeCoreServer {
 			Message:             "Ready",
 		},
 		cfg: &pbv1.YouTubeConfig{
-			Enabled:          true,
-			PreferredFormat:  "opus",
-			AutoCacheEnabled: true,
+			Enabled:            true,
+			PreferredFormat:    "opus",
+			AutoCacheEnabled:   true,
 			RateLimitPerMinute: 30,
 		},
 		jobs:    make(map[string]*pbv1.YouTubeJob),
@@ -371,6 +371,15 @@ func TestM38CapabilityConfigAndDiagnostics(t *testing.T) {
 	if updated["preferred_format"] != "m4a" {
 		t.Fatalf("unexpected youtube.config.set: %+v", updated)
 	}
+	// Wrapped { config: ... } payloads are also accepted cleanly for UI compatibility.
+	wrapped := callM38(t, r, "youtube.config.set", map[string]any{"config": map[string]any{"enabled": false, "preferred_format": "opus"}})
+	if wrapped["enabled"] != false || wrapped["preferred_format"] != "opus" {
+		t.Fatalf("unexpected wrapped youtube.config.set: %+v", wrapped)
+	}
+	instCompat := callM38(t, r, "youtube.install", map[string]any{"allow_upgrade": true})
+	if instCompat["state"] != "ready" {
+		t.Fatalf("unexpected allow_upgrade youtube.install: %+v", instCompat)
+	}
 
 	diag := callM38(t, r, "diagnostics.get", map[string]any{})
 	ytDiag, _ := diag["youtube"].(map[string]any)
@@ -501,5 +510,65 @@ func TestM38PrefetchUsesYouTubeLoopbackWithoutAutoCache(t *testing.T) {
 	}
 	if srv.openCalls.Load() != 1 || srv.startCalls.Load() != 0 {
 		t.Fatalf("expected openCalls=1 startCalls=0, got open=%d start=%d", srv.openCalls.Load(), srv.startCalls.Load())
+	}
+}
+
+type m38UsableEarlierProvider struct{}
+
+func (p *m38UsableEarlierProvider) ID() string    { return "m38-early-http" }
+func (p *m38UsableEarlierProvider) Kind() string  { return resolvers.ProviderKindHTTPAddon }
+func (p *m38UsableEarlierProvider) Name() string  { return "Early HTTP" }
+func (p *m38UsableEarlierProvider) Priority() int { return 1 }
+func (p *m38UsableEarlierProvider) Resolve(_ context.Context, _ metadata.TrackMeta, _ resolvers.ResolveOptions) ([]resolvers.StreamCandidate, error) {
+	return []resolvers.StreamCandidate{{
+		CandidateID:  "early-1",
+		ProviderID:   "m38-early-http",
+		ProviderKind: resolvers.ProviderKindHTTPAddon,
+		ProviderName: "Early HTTP",
+		ReleaseTitle: "Track One",
+		FileName:     "Track One.flac",
+		Delivery:     resolvers.DeliverySwarm,
+		MagnetURI:    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+		InfoHash:     "0123456789abcdef0123456789abcdef01234567",
+		Seeders:      12,
+		Codec:        "flac",
+		BitrateKbps:  900,
+	}}, nil
+}
+
+func TestM38StreamResolveForceYouTubeAndSanitizedError(t *testing.T) {
+	r, srv, clean := startM38Router(t)
+	defer clean()
+	r.daemonConnectedFn = func() bool { return true }
+	r.resolver.RegisterExternalResolver(&m38UsableEarlierProvider{})
+
+	// 1. Regular include_external skips Stage B YouTube when an earlier usable candidate exists.
+	beforeCalls := srv.searchCalls.Load()
+	resSkip := callM38(t, r, "stream.resolve", map[string]any{
+		"track":            map[string]any{"recording_mbid": "rec-fy-1", "title": "Track One", "artist_name": "Test Artist"},
+		"include_external": true,
+	})
+	if queried, _ := resSkip["youtube_queried"].(bool); queried || srv.searchCalls.Load() != beforeCalls {
+		t.Fatalf("expected Stage B YouTube skipped without force_youtube, got %+v", resSkip)
+	}
+
+	// 2. force_youtube=true queries Stage B YouTube even with an earlier usable candidate.
+	resForce := callM38(t, r, "stream.resolve", map[string]any{
+		"track":            map[string]any{"recording_mbid": "rec-fy-1", "title": "Track One", "artist_name": "Test Artist"},
+		"include_external": true,
+		"force_youtube":    true,
+	})
+	if queried, _ := resForce["youtube_queried"].(bool); !queried || srv.searchCalls.Load() == beforeCalls {
+		t.Fatalf("expected force_youtube to query Stage B YouTube, got %+v", resForce)
+	}
+	cands, _ := resForce["candidates"].([]any)
+	foundYT := false
+	for _, raw := range cands {
+		if m, ok := raw.(map[string]any); ok && m["delivery"] == resolvers.DeliveryYouTubeMusic {
+			foundYT = true
+		}
+	}
+	if !foundYT {
+		t.Fatalf("expected YouTube candidate in force_youtube results, got %+v", cands)
 	}
 }

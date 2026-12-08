@@ -425,6 +425,9 @@ func TestM38OpenYouTubeLoopbackAndCapabilityErrors(t *testing.T) {
 	if len(resDisabled.ProviderErrors) != 0 {
 		t.Fatalf("disabled YouTube must not emit ProviderErrors: %+v", resDisabled.ProviderErrors)
 	}
+	if resDisabled.YouTubeCapabilityState != "disabled" || resDisabled.YouTubeCapabilityHint == "" {
+		t.Fatalf("disabled YouTube should surface capability state/hint cleanly, got state=%q hint=%q", resDisabled.YouTubeCapabilityState, resDisabled.YouTubeCapabilityHint)
+	}
 
 	ce := MapYouTubeGRPCError(errors.New("upstream https://rr3---sn.googlevideo.com/videoplayback?sig=SECRET failed"))
 	if strings.Contains(ce.Msg, "googlevideo.com") || strings.Contains(ce.Msg, "SECRET") {

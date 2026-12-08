@@ -10,6 +10,18 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Build and verification performance across worktrees and landing hooks: `make verify` routes through `scripts/verify-smart.sh` (classifying `docs`, `version`, `scripts`, `ui-only`, `go-only` with `go list` reverse-closure + selective `embedded_node`/`bridge_smoke`, or `full` via `VERIFY_FULL=1` / `make verify-full`), removes hardcoded `-count=1` from local `test-go`/`test-go-embedded`, enables cross-worktree `ccache` (`CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true`) and parallel `ctest --parallel $(CTEST_JOBS)`, preserves `build/lib/libmusiccore.h` timestamps when C-ABI exports do not change, narrows `validate-packaging`/`version-surfaces` to `build-app`, and updates `scripts/post-commit-build.sh` to skip unaffected `core-lib` builds and build only `--target peerpolis-music` on `main`.
 
+## [0.43.1] - 2026-12-08
+
+### Fixed
+
+- Addons ↔ Go YouTube wire schema (`ui/qml/views/AddonsView.qml`, `go/internal/app/youtube.go`, `ui/tests/test_m38_ui.cpp`): align `youtube.probe`, `youtube.install`, `youtube.config.get`, and `youtube.config.set` to the canonical Go fields (`state`, `yt_dlp_version`, `yt_dlp_source`, `upgrade`, flat config) with Go compatibility handling for nested `config` and `allow_upgrade`, so toggling YouTube Music Enabled in Addons persists to `peerpolisd`.
+- Interactive resolve timeout & YouTube Stage-B budget (`go/internal/app/router.go`, `go/internal/resolvers/resolver.go`): raise `interactiveResolveTimeout` to `24s` and grant Stage B YouTube Music an `18s` provider budget when interactive searches run (preserving `interactiveExternalBudget` for fast Stage A providers), while preserving sanitized YouTube error messages instead of replacing them with `"Provider request failed."`.
+- Disabled YouTube capability feedback & Sources fallback (`go/internal/resolvers/youtube.go`, `resolver.go`, `ui/cpp/audio_controller.*`, `ui/qml/components/SourcesPanel.qml`, `HintRegistry.qml`): populate `youtube_capability_state = "disabled"` and hint without emitting `ProviderErrors`, wire `force_youtube: true` through `AudioController::resolveSourcesForTrack` / `searchYouTubeSource()`, and add an explicit **"Search YouTube Music"** action in `SourcesPanel.qml` whenever YouTube Music is supported on `peerpolisd` and Stage B was skipped or returned no candidates.
+
+### Verification
+
+- `make version-check`, Go test suites, offscreen Qt tests (`m38_ui` and full `ctest`), and `make verify` pass.
+
 ## [0.43.0] - 2026-12-08
 
 ### Milestone

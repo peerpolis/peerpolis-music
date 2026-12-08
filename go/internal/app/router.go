@@ -2589,9 +2589,9 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 const (
 	interactiveExternalBudget = 6 * time.Second
 	// interactiveResolveTimeout bounds the whole interactive stream.resolve handler,
-	// not just each provider call (UI M35). A provider that ignores its per-call
-	// context can no longer hold the response past this deadline.
-	interactiveResolveTimeout = 12 * time.Second
+	// not just each provider call (UI M35). Raised slightly for Core M20.3 so
+	// Stage B YouTube Music fallback is not starved by Stage A providers.
+	interactiveResolveTimeout = 24 * time.Second
 )
 
 func (r *Router) registerTrackResolve(token string, cancel context.CancelFunc) {
@@ -2695,6 +2695,13 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 		res.Warning = "Some sources could not be queried."
 	}
 	for i := range res.ProviderErrors {
+		if res.ProviderErrors[i].ProviderKind == resolvers.ProviderKindYouTubeMusic {
+			sanitized := resolvers.SanitizeYouTubeErrorText(res.ProviderErrors[i].Error)
+			if sanitized != "" {
+				res.ProviderErrors[i].Error = sanitized
+				continue
+			}
+		}
 		res.ProviderErrors[i].Error = "Provider request failed."
 	}
 	if r.availability != nil && req.IncludeExternal == nil && res.Best != nil && res.Best.Tier > 0 && res.Best.Tier < resolvers.TierExternal {

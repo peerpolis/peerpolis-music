@@ -223,14 +223,14 @@ ScrollView {
         if (!hasBridge || !coreBridge.coreConnected) return
         var cfg = youtubeConfig ? JSON.parse(JSON.stringify(youtubeConfig)) : ({})
         cfg.enabled = !!enabled
-        reqYouTubeSetId = coreBridge.callAsyncParams("youtube.config.set", { config: cfg })
+        reqYouTubeSetId = coreBridge.callAsyncParams("youtube.config.set", cfg)
     }
 
     function installYouTubeBinary() {
         if (!hasBridge || !coreBridge.coreConnected || youtubeInstalling) return
         youtubeInstalling = true
         youtubeStatusMessage = qsTr("Installing or updating yt-dlp via peerpolisd...")
-        reqYouTubeInstallId = coreBridge.callAsyncParams("youtube.install", { allow_upgrade: true })
+        reqYouTubeInstallId = coreBridge.callAsyncParams("youtube.install", { upgrade: true, include_ffmpeg: true })
     }
 
     function youtubeBinarySummary() {
@@ -842,10 +842,13 @@ ScrollView {
                 addonsView.reqYouTubeProbeId = ""
                 if (ok && data) {
                     var cap = data.capability ? data.capability : data
-                    addonsView.youtubeBinaryState = String(cap.binary_state || "")
-                    addonsView.youtubeBinaryVersion = String(cap.binary_version || "")
-                    addonsView.youtubeBinarySource = String(cap.binary_source || "")
+                    addonsView.youtubeBinaryState = String(cap.state || cap.binary_state || "")
+                    addonsView.youtubeBinaryVersion = String(cap.yt_dlp_version || cap.binary_version || "")
+                    addonsView.youtubeBinarySource = String(cap.yt_dlp_source || cap.binary_source || "")
                     addonsView.youtubeStatusMessage = cap.message ? String(cap.message) : ""
+                    if (cap.enabled !== undefined && addonsView.reqYouTubeConfigId.length === 0 && Object.keys(addonsView.youtubeConfig || {}).length === 0) {
+                        addonsView.youtubeEnabled = !!cap.enabled
+                    }
                 } else {
                     addonsView.youtubeStatusMessage = error
                 }
@@ -853,18 +856,20 @@ ScrollView {
             }
             if (requestId === addonsView.reqYouTubeConfigId) {
                 addonsView.reqYouTubeConfigId = ""
-                if (ok && data && data.config) {
-                    addonsView.youtubeConfig = data.config
-                    addonsView.youtubeEnabled = !!data.config.enabled
+                if (ok && data) {
+                    var ytCfg = data.config ? data.config : data
+                    addonsView.youtubeConfig = ytCfg
+                    addonsView.youtubeEnabled = !!ytCfg.enabled
                 }
                 return
             }
             if (requestId === addonsView.reqYouTubeSetId) {
                 addonsView.reqYouTubeSetId = ""
-                if (ok && data && data.config) {
-                    addonsView.youtubeConfig = data.config
-                    addonsView.youtubeEnabled = !!data.config.enabled
-                    addonsView.youtubeStatusMessage = data.config.enabled ? qsTr("YouTube Music enabled.") : qsTr("YouTube Music disabled.")
+                if (ok && data) {
+                    var setCfg = data.config ? data.config : data
+                    addonsView.youtubeConfig = setCfg
+                    addonsView.youtubeEnabled = !!setCfg.enabled
+                    addonsView.youtubeStatusMessage = setCfg.enabled ? qsTr("YouTube Music enabled.") : qsTr("YouTube Music disabled.")
                 } else {
                     addonsView.youtubeStatusMessage = error
                 }
@@ -875,9 +880,9 @@ ScrollView {
                 addonsView.youtubeInstalling = false
                 if (ok && data) {
                     var instCap = data.capability ? data.capability : data
-                    addonsView.youtubeBinaryState = String(instCap.binary_state || "")
-                    addonsView.youtubeBinaryVersion = String(instCap.binary_version || "")
-                    addonsView.youtubeBinarySource = String(instCap.binary_source || "")
+                    addonsView.youtubeBinaryState = String(instCap.state || instCap.binary_state || "")
+                    addonsView.youtubeBinaryVersion = String(instCap.yt_dlp_version || instCap.binary_version || "")
+                    addonsView.youtubeBinarySource = String(instCap.yt_dlp_source || instCap.binary_source || "")
                     addonsView.youtubeStatusMessage = data.message ? String(data.message) : qsTr("yt-dlp ready.")
                 } else {
                     addonsView.youtubeStatusMessage = error

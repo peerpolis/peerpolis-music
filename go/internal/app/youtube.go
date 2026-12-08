@@ -161,6 +161,7 @@ func (r *Router) handleYouTubeInstall(ctx context.Context, daemonClient *daemon.
 	}
 	var req struct {
 		Upgrade       bool `json:"upgrade,omitempty"`
+		AllowUpgrade  bool `json:"allow_upgrade,omitempty"`
 		IncludeFFmpeg bool `json:"include_ffmpeg,omitempty"`
 	}
 	if len(reqJSON) > 0 {
@@ -168,8 +169,9 @@ func (r *Router) handleYouTubeInstall(ctx context.Context, daemonClient *daemon.
 			return EncodeError(err)
 		}
 	}
+	upgrade := req.Upgrade || req.AllowUpgrade
 	resp, err := daemonClient.InstallYouTubeBinary(ctx, &pbv1.InstallYouTubeBinaryRequest{
-		Upgrade:       req.Upgrade,
+		Upgrade:       upgrade,
 		IncludeFfmpeg: req.IncludeFFmpeg,
 	})
 	if err != nil {
@@ -182,10 +184,15 @@ func (r *Router) handleYouTubeInstall(ctx context.Context, daemonClient *daemon.
 		r.sourceSessions.Clear()
 	}
 	r.invalidateSearchCache()
+	source := ""
+	if strings.TrimSpace(resp.GetBinaryPath()) != "" {
+		source = "managed"
+	}
 	payload := map[string]any{
 		"supported":        true,
 		"state":            resolvers.YouTubeCapabilityStateString(resp.GetState()),
 		"yt_dlp_version":   resp.GetYtDlpVersion(),
+		"yt_dlp_source":    source,
 		"binary_path":      resp.GetBinaryPath(),
 		"ffmpeg_available": resp.GetFfmpegAvailable(),
 		"message":          resolvers.SanitizeYouTubeErrorText(resp.GetMessage()),
@@ -232,6 +239,13 @@ func (r *Router) handleYouTubeConfigSet(ctx context.Context, daemonClient *daemo
 	var patch map[string]any
 	if err := json.Unmarshal(reqJSON, &patch); err != nil {
 		return EncodeError(err)
+	}
+	if nested, ok := patch["config"].(map[string]any); ok {
+		for k, v := range nested {
+			if _, exists := patch[k]; !exists {
+				patch[k] = v
+			}
+		}
 	}
 	if v, ok := patch["enabled"].(bool); ok {
 		cfg.Enabled = v
@@ -280,21 +294,21 @@ func (r *Router) handleYouTubeConfigSet(ctx context.Context, daemonClient *daemo
 }
 
 type youtubeDownloadStartRequest struct {
-	VideoID       string                   `json:"video_id,omitempty"`
-	AlbumID       string                   `json:"album_id,omitempty"`
-	TrackVideoIDs []string                 `json:"track_video_ids,omitempty"`
-	FormatPref    string                   `json:"format_pref,omitempty"`
-	PinKind       string                   `json:"pin_kind,omitempty"`
-	Seed          bool                     `json:"seed,omitempty"`
-	MaxBytes      uint64                   `json:"max_bytes,omitempty"`
-	Title         string                   `json:"title,omitempty"`
-	ArtistName    string                   `json:"artist_name,omitempty"`
-	AlbumTitle    string                   `json:"album_title,omitempty"`
-	AlbumMBID     string                   `json:"album_mbid,omitempty"`
-	ScopeType     string                   `json:"scope_type,omitempty"`
-	ScopeID       string                   `json:"scope_id,omitempty"`
-	TrackKey      string                   `json:"track_key,omitempty"`
-	MetadataHints []map[string]any         `json:"metadata_hints,omitempty"`
+	VideoID       string           `json:"video_id,omitempty"`
+	AlbumID       string           `json:"album_id,omitempty"`
+	TrackVideoIDs []string         `json:"track_video_ids,omitempty"`
+	FormatPref    string           `json:"format_pref,omitempty"`
+	PinKind       string           `json:"pin_kind,omitempty"`
+	Seed          bool             `json:"seed,omitempty"`
+	MaxBytes      uint64           `json:"max_bytes,omitempty"`
+	Title         string           `json:"title,omitempty"`
+	ArtistName    string           `json:"artist_name,omitempty"`
+	AlbumTitle    string           `json:"album_title,omitempty"`
+	AlbumMBID     string           `json:"album_mbid,omitempty"`
+	ScopeType     string           `json:"scope_type,omitempty"`
+	ScopeID       string           `json:"scope_id,omitempty"`
+	TrackKey      string           `json:"track_key,omitempty"`
+	MetadataHints []map[string]any `json:"metadata_hints,omitempty"`
 }
 
 func (r *Router) handleYouTubeDownloadStart(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
