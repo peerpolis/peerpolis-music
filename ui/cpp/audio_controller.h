@@ -96,6 +96,7 @@ class AudioController : public QObject {
     Q_PROPERTY(int streamTier READ streamTier NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamSourceLabel READ streamSourceLabel NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamProviderName READ streamProviderName NOTIFY currentStreamChanged)
+    Q_PROPERTY(QString streamDelivery READ streamDelivery NOTIFY currentStreamChanged)
     Q_PROPERTY(QString activeCandidateId READ activeCandidateId NOTIFY currentStreamChanged)
 
     Q_PROPERTY(bool openingCandidate READ openingCandidate NOTIFY openingCandidateChanged)
@@ -127,6 +128,9 @@ class AudioController : public QObject {
     Q_PROPERTY(QString sourcesPhaseDetail READ sourcesPhaseDetail NOTIFY sourcesChanged)
     Q_PROPERTY(QString sourcesToken READ sourcesToken NOTIFY sourcesChanged)
     Q_PROPERTY(QString sourcesOrderingSummary READ sourcesOrderingSummary NOTIFY sourcesChanged)
+    Q_PROPERTY(bool weakFallbackOnly READ weakFallbackOnly NOTIFY sourcesChanged)
+    Q_PROPERTY(QString youtubeCapabilityState READ youtubeCapabilityState NOTIFY sourcesChanged)
+    Q_PROPERTY(QString youtubeCapabilityHint READ youtubeCapabilityHint NOTIFY sourcesChanged)
 
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatModeChanged)
@@ -231,6 +235,7 @@ public:
     int streamTier() const { return m_streamTier; }
     QString streamSourceLabel() const { return m_streamSourceLabel; }
     QString streamProviderName() const { return m_streamProviderName; }
+    QString streamDelivery() const { return m_streamDelivery; }
     QString activeCandidateId() const { return m_activeCandidateId; }
 
     bool openingCandidate() const { return m_openingCandidate; }
@@ -258,6 +263,9 @@ public:
     QString sourcesPhaseDetail() const { return m_sourcesPhaseDetail; }
     QString sourcesToken() const { return QString::number(m_sourcesToken); }
     QString sourcesOrderingSummary() const { return m_sourcesOrderingSummary; }
+    bool weakFallbackOnly() const { return m_weakFallbackOnly; }
+    QString youtubeCapabilityState() const { return m_youtubeCapabilityState; }
+    QString youtubeCapabilityHint() const { return m_youtubeCapabilityHint; }
 
     bool shuffle() const { return m_shuffle; }
     QString repeatMode() const { return m_repeatMode; }
@@ -361,6 +369,8 @@ public:
     Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress);
     Q_INVOKABLE void resolveSourcesForTrack(const QVariantMap& track, bool includeExternal = false);
     Q_INVOKABLE void searchExternalSources();
+    Q_INVOKABLE void playWeakAnyway();
+    Q_INVOKABLE void searchYouTubeSource();
     Q_INVOKABLE void cancelSourceResolve();
     Q_INVOKABLE void selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack = QVariantMap());
 
@@ -613,6 +623,7 @@ private:
     int m_streamTier{0};
     QString m_streamSourceLabel;
     QString m_streamProviderName;
+    QString m_streamDelivery;
     QString m_activeCandidateId;
 
     bool m_mediaBuffering{false};
@@ -660,6 +671,9 @@ private:
     bool m_sourcesPartial{false};
     QString m_sourcesPhaseDetail;
     QString m_sourcesOrderingSummary;
+    bool m_weakFallbackOnly{false};
+    QString m_youtubeCapabilityState;
+    QString m_youtubeCapabilityHint;
     bool m_sourcesExternalPhaseActive{false};
     bool m_sourcesLocalRefresh{false};
     bool m_sourcesTokenFinal{false};

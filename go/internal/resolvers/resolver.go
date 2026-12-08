@@ -179,6 +179,7 @@ type StreamResolver struct {
 	daemon         DaemonClient
 	externalBridge ExternalTorrentBridge
 	archiveBridge  ArchiveBridge
+	youtubeBridge  YouTubeBridge
 	matcher        *TrackMatcher
 
 	mu                    sync.RWMutex
@@ -189,6 +190,7 @@ type StreamResolver struct {
 	defaultQuality        string
 	preferPeerPolisGroups bool
 	sourceOrder           []string
+	minTorrentSeeders     int
 	externalFallbackMode  string
 	providerLoader        ExternalProviderLoader
 	externalResolvers     []ExternalResolver
@@ -217,18 +219,23 @@ func NewStreamResolver(daemonClient DaemonClient, defaultQuality string) *Stream
 		defaultQuality:        normalizeQuality(defaultQuality),
 		preferPeerPolisGroups: true,
 		sourceOrder:           DefaultSourceOrder(),
+		minTorrentSeeders:     config.DefaultWeakTorrentMinSeeders,
 		externalFallbackMode:  FallbackAuto,
 	}
 	if bridge, ok := daemonClient.(ExternalTorrentBridge); ok {
 		r.externalBridge = bridge
 	}
-	// Register the archive resolver whenever the daemon type supports the RPCs.
-	// Capability probing finishes asynchronously after NewStreamResolver, so the
-	// probe result must not decide registration at construction time; the
-	// resolver re-checks SupportsArchive on every call.
+	// Register the archive and YouTube resolvers whenever the daemon type
+	// exposes the RPCs. Capability probing finishes asynchronously after
+	// NewStreamResolver, so the resolver re-checks SupportsArchive/SupportsYouTube
+	// on every call.
 	if bridge, ok := daemonClient.(ArchiveBridge); ok {
 		r.archiveBridge = bridge
 		r.externalResolvers = append(r.externalResolvers, NewArchiveResolver(bridge))
+	}
+	if bridge, ok := daemonClient.(YouTubeBridge); ok {
+		r.youtubeBridge = bridge
+		r.externalResolvers = append(r.externalResolvers, NewYouTubeResolver(bridge))
 	}
 	return r
 }
@@ -512,6 +519,35 @@ func (r *StreamResolver) SetSourceOrder(order []string) {
 	r.mu.Unlock()
 }
 
+// SetMinTorrentSeeders updates the minimum seeder threshold below which an
+// uncached torrent is treated as weak (triggering configured fallback).
+func (r *StreamResolver) SetMinTorrentSeeders(minSeeders int) {
+	r.mu.Lock()
+	r.minTorrentSeeders = NormalizeMinTorrentSeeders(minSeeders)
+	r.mu.Unlock()
+}
+
+// SetYouTubeBridge sets/replaces the Core M20.3 YouTubeBridge and ensures a
+// YouTubeResolver is registered when bridge is non-nil.
+func (r *StreamResolver) SetYouTubeBridge(bridge YouTubeBridge) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.youtubeBridge = bridge
+	for i, p := range r.externalResolvers {
+		if p != nil && p.Kind() == ProviderKindYouTubeMusic {
+			if bridge == nil {
+				r.externalResolvers = append(r.externalResolvers[:i], r.externalResolvers[i+1:]...)
+			} else {
+				r.externalResolvers[i] = NewYouTubeResolver(bridge)
+			}
+			return
+		}
+	}
+	if bridge != nil {
+		r.externalResolvers = append(r.externalResolvers, NewYouTubeResolver(bridge))
+	}
+}
+
 // RankingPolicy returns the effective SourceRankingPolicy for optional resolve overrides.
 func (r *StreamResolver) RankingPolicy(opts ResolveOptions) SourceRankingPolicy {
 	r.mu.RLock()
@@ -604,6 +640,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	effectiveOffline, quality := r.effectiveNetworkPolicyLocked()
 	preferPeerPolis := r.preferPeerPolisGroups
 	sourceOrder := append([]string(nil), r.sourceOrder...)
+	minSeeders := r.minTorrentSeeders
 	fallbackMode := r.externalFallbackMode
 	bridge := r.externalBridge
 	offlinePins := r.offlinePins
@@ -619,6 +656,10 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		sourceOrder = opts.SourceOrder
 	}
 	sourceOrder = NormalizeSourceOrder(sourceOrder)
+	if opts.MinTorrentSeeders > 0 {
+		minSeeders = opts.MinTorrentSeeders
+	}
+	minSeeders = NormalizeMinTorrentSeeders(minSeeders)
 	if strings.TrimSpace(opts.ExternalFallbackMode) != "" {
 		fallbackMode = normalizeFallbackMode(opts.ExternalFallbackMode)
 	}
@@ -636,6 +677,12 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		QualityProfile:        quality,
 		PreferPeerPolisGroups: preferPeerPolis,
 		PreferDebridOverSwarm: preferDebrid,
+		AllowWeakTorrents:     opts.AllowWeakTorrents,
+	}
+	usabilityPolicy := UsabilityPolicy{
+		SourceOrder:       sourceOrder,
+		MinTorrentSeeders: minSeeders,
+		AllowWeakTorrents: opts.AllowWeakTorrents,
 	}
 
 	res := ResolveResult{
@@ -712,7 +759,13 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 			Error:        loadErr.Error(),
 		})
 	}
-	res.ExternalAvailable = len(providers) > 0
+	availCount := 0
+	for _, p := range providers {
+		if r.providerAvailable(p) {
+			availCount++
+		}
+	}
+	res.ExternalAvailable = availCount > 0
 
 	if daemonConnected {
 		ppCandidates, err := r.resolvePeerPolisTiers(ctx, track, opts, quality)
@@ -753,12 +806,12 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		}
 	}
 
-	// UI Milestone 29 (D3): "usable" means a Tier 1-3 candidate that can start
-	// now, not merely one that exists. A stale remote group hit with no connected
-	// seeder must no longer suppress the automatic external fan-out.
+	// UI Milestone 29 (D3) & UI M38 (D2): "usable" means a Tier 1-3 candidate
+	// that can start now with sufficient seeders, not merely one that exists.
+	// A weak group hit (0-1 seeders) does not suppress fallback resolution.
 	localPlayable := false
 	for _, candidate := range candidates {
-		if candidateLocalPlayable(candidate) {
+		if usable, _ := IsCandidateUsable(candidate, minSeeders); usable {
 			localPlayable = true
 			break
 		}
@@ -770,6 +823,9 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	externalDecision := "unavailable"
 	if res.ExternalAvailable {
 		switch {
+		case opts.ForceYouTube:
+			shouldQueryExternal = true
+			externalDecision = "forced_youtube"
 		case opts.IncludeExternal != nil:
 			shouldQueryExternal = *opts.IncludeExternal
 			externalDecision = "explicit"
@@ -795,7 +851,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		}
 	}
 	res.ExternalAutoDecision = externalDecision
-	if warmFirst != nil {
+	if warmFirst != nil && !opts.ForceYouTube {
 		shouldQueryExternal = false
 		res.ExternalFallbackNeeded = false
 	}
@@ -812,7 +868,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 			ExternalPhase:     externalPhase,
 			ExternalAvailable: res.ExternalAvailable,
 			LocalPlayable:     localPlayable,
-			ProvidersTotal:    len(providers),
+			ProvidersTotal:    availCount,
 			ElapsedMS:         localElapsedMS,
 		})
 	}
@@ -822,19 +878,88 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 
 	peerPolisCount := len(candidates)
 	externalCount := 0
+	var providersElapsedMS, debridElapsedMS int64
 	if shouldQueryExternal {
 		res.ExternalQueried = true
-		extCandidates, provErrors := r.queryExternalProviders(traceCtx, providers, track, opts, quality)
-		res.ProviderErrors = append(res.ProviderErrors, provErrors...)
-		externalCount = len(extCandidates)
-		candidates = append(candidates, extCandidates...)
-	}
-	providersElapsedMS := time.Since(startedAt).Milliseconds()
+		earlyProviders, ytProvider, lateProviders := PartitionProvidersAroundYouTube(providers, sourceOrder)
 
-	if r.debrid != nil && res.ExternalQueried {
-		candidates = r.debrid.Enrich(ctx, candidates)
+		if len(earlyProviders) > 0 {
+			earlyCands, earlyErrs := r.queryExternalProvidersBatch(traceCtx, earlyProviders, track, opts, quality, false)
+			res.ProviderErrors = append(res.ProviderErrors, earlyErrs...)
+			externalCount += len(earlyCands)
+			candidates = append(candidates, earlyCands...)
+		}
+		providersElapsedMS = time.Since(startedAt).Milliseconds()
+
+		if r.debrid != nil {
+			candidates = r.debrid.Enrich(ctx, candidates)
+		}
+		debridElapsedMS = time.Since(startedAt).Milliseconds()
+
+		// Stage B: conditional YouTube Music fallback.
+		// Never queried if an earlier source kind (or Local) already yielded
+		// a usable candidate, unless ForceYouTube is requested.
+		ytQueriedNow := false
+		if ytProvider != nil && r.providerAvailable(ytProvider) && (opts.ForceYouTube || !HasUsableCandidateBeforeYouTube(candidates, usabilityPolicy)) {
+			ytQueriedNow = true
+			res.YouTubeQueried = true
+			ytCands, ytErrs := r.queryExternalProvidersBatch(traceCtx, []ExternalResolver{ytProvider}, track, opts, quality, false)
+			if len(ytErrs) > 0 {
+				res.ProviderErrors = append(res.ProviderErrors, ytErrs...)
+				for _, pe := range ytErrs {
+					if state, hint := extractYouTubeCapabilityFromError(traceCtx, ytProvider, pe.Error); state != "" {
+						res.YouTubeCapabilityState = state
+						res.YouTubeCapabilityHint = hint
+					}
+				}
+			}
+			externalCount += len(ytCands)
+			candidates = append(candidates, ytCands...)
+		} else if ytProvider != nil && progress != nil {
+			progress(ResolveProgress{
+				Phase: ResolvePhaseProvider,
+				Provider: &ProviderProgress{
+					ID: ytProvider.ID(), Kind: ytProvider.Kind(), Name: ytProvider.Name(),
+					Priority: ytProvider.Priority(), State: "skipped",
+				},
+				ExternalPhase:   "running",
+				ExternalQueried: true,
+				ProvidersTotal:  availCount,
+			})
+		}
+
+		// Stage C: source kinds ordered after youtube_music run only if earlier
+		// stages and YouTube produced no usable candidate yet.
+		if len(lateProviders) > 0 {
+			anyUsableBeforeLate, _ := AnnotateCandidateUsability(candidates, minSeeders)
+			if !anyUsableBeforeLate || opts.AllowWeakTorrents {
+				lateCands, lateErrs := r.queryExternalProvidersBatch(traceCtx, lateProviders, track, opts, quality, false)
+				res.ProviderErrors = append(res.ProviderErrors, lateErrs...)
+				externalCount += len(lateCands)
+				candidates = append(candidates, lateCands...)
+				if r.debrid != nil && len(lateCands) > 0 {
+					candidates = r.debrid.Enrich(ctx, candidates)
+				}
+			}
+		}
+
+		if ytQueriedNow && res.YouTubeCapabilityState == "" {
+			res.YouTubeCapabilityState = "ready"
+		}
+		if progress != nil {
+			progress(ResolveProgress{
+				Phase:           ResolvePhaseExternalDone,
+				ExternalPhase:   "done",
+				ExternalQueried: true,
+				ProvidersTotal:  availCount,
+				ProvidersDone:   availCount,
+				ProvidersFailed: len(res.ProviderErrors),
+			})
+		}
+	} else {
+		providersElapsedMS = time.Since(startedAt).Milliseconds()
+		debridElapsedMS = providersElapsedMS
 	}
-	debridElapsedMS := time.Since(startedAt).Milliseconds()
 
 	// Record every TierExternal candidate's source trackers (origin magnet)
 	// before the candidate list is truncated. Group/pool candidates are never
@@ -851,6 +976,10 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		recordTrackers(recorderCtx, trackerOriginMagnet, infoHash, cand.Trackers)
 	}
 
+	candidates = deduplicateExternalCandidatesKeepLocal(candidates)
+	anyUsable, weakOnly := AnnotateCandidateUsability(candidates, minSeeders)
+	res.WeakFallbackOnly = weakOnly && !anyUsable && !opts.AllowWeakTorrents
+
 	RankCandidatesWithPolicy(candidates, policy)
 	if len(candidates) > maxCandidates {
 		candidates = candidates[:maxCandidates]
@@ -862,14 +991,13 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		best := candidates[0]
 		res.Best = &best
 	}
-	// UI Milestone 29: when the local phase has no candidate that can start now
-	// and external was just queried, do not hand a stale/unplayable local hit to
-	// the player as "best" — prefer the first candidate that is genuinely usable
-	// (a playable Tier 1-3 candidate or the external result).
+	// UI Milestone 29 & 38: when the local phase has no candidate that can start now
+	// and external was just queried, prefer the first usable candidate (or fallback
+	// external result if only weak candidates remain).
 	if !localPlayable && res.ExternalQueried {
 		for i := range res.Candidates {
 			candidate := res.Candidates[i]
-			if candidate.Tier == TierExternal || candidateLocalPlayable(candidate) {
+			if candidate.Usable || (candidate.Tier == TierExternal && !res.WeakFallbackOnly) || candidateLocalPlayable(candidate) {
 				best := candidate
 				res.Best = &best
 				break
@@ -1266,6 +1394,69 @@ func (r *StreamResolver) openSingleCandidate(
 		}
 		candidate.FileName = resp.GetFileName()
 		candidate.ArchiveSeedable = resp.GetSeedable()
+		candidate.Tier = TierExternal
+		trace.StreamURL = urlStr
+		trace.OK = true
+		return OpenCandidateResult{Candidate: candidate}, trace, nil
+	}
+
+	// Core M20.3 YouTube Music playback: open the daemon loopback Range proxy.
+	// Upstream YouTube/CDN URLs never cross the gRPC boundary.
+	if candidate.Delivery == DeliveryYouTubeMusic {
+		r.mu.RLock()
+		yt := r.youtubeBridge
+		effectiveOffline, _ := r.effectiveNetworkPolicyLocked()
+		r.mu.RUnlock()
+		if effectiveOffline {
+			err := errors.New("offline mode active: YouTube Music stream playback is disabled")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		if yt == nil || !yt.SupportsYouTube() {
+			err := &daemon.FeatureUnsupportedError{Feature: daemon.FeatureYouTube}
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		if strings.TrimSpace(candidate.YouTubeVideoID) == "" {
+			err := errors.New("youtube candidate is missing video_id")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		resp, yterr := yt.OpenYouTubeStream(ctx, &pbv1.OpenYouTubeStreamRequest{
+			VideoId: candidate.YouTubeVideoID,
+			MetadataHint: &pbv1.YouTubeTrackHint{
+				VideoId:     candidate.YouTubeVideoID,
+				Title:       firstNonEmpty(candidate.YouTubeTitle, track.Title),
+				Artist:      track.ArtistName,
+				AlbumArtist: track.ArtistName,
+				Album:       track.AlbumTitle,
+				TrackNo:     uint32(max(track.TrackNumber, 0)),
+				DiscNo:      uint32(max(track.DiscNumber, 0)),
+				DurationMs:  uint64(maxInt64(firstNonZeroInt64(candidate.YouTubeDurationMS, track.DurationMS), 0)),
+			},
+			TriggerAutoCache: false,
+		})
+		if yterr != nil {
+			mapped := MapYouTubeGRPCError(yterr)
+			trace.Error = mapped.Error()
+			return OpenCandidateResult{}, trace, mapped
+		}
+		urlStr := strings.TrimSpace(resp.GetStreamUrl())
+		if !isLoopbackHTTPURL(urlStr) {
+			err := errors.New("youtube stream URL is not a loopback HTTP URL")
+			trace.Error = err.Error()
+			return OpenCandidateResult{}, trace, err
+		}
+		candidate.StreamURL = urlStr
+		candidate.SizeBytes = resp.GetSizeBytes()
+		if resp.GetMimeType() != "" {
+			candidate.MimeType = resp.GetMimeType()
+		}
+		candidate.YouTubeExpiresAtUnixMS = resp.GetExpiresAtMs()
+		if resp.GetServedFromLibrary() {
+			candidate.SourceLabel = "YouTube Music (Library)"
+			candidate.Complete = true
+		}
 		candidate.Tier = TierExternal
 		trace.StreamURL = urlStr
 		trace.OK = true
@@ -1699,6 +1890,12 @@ func (r *StreamResolver) providerAvailable(p ExternalResolver) bool {
 		r.mu.RUnlock()
 		return bridge != nil && bridge.SupportsArchive()
 	}
+	if p.Kind() == ProviderKindYouTubeMusic {
+		r.mu.RLock()
+		bridge := r.youtubeBridge
+		r.mu.RUnlock()
+		return bridge != nil && bridge.SupportsYouTube()
+	}
 	return true
 }
 
@@ -1708,6 +1905,17 @@ func (r *StreamResolver) queryExternalProviders(
 	track metadata.TrackMeta,
 	opts ResolveOptions,
 	quality string,
+) ([]StreamCandidate, []ProviderError) {
+	return r.queryExternalProvidersBatch(ctx, providers, track, opts, quality, true)
+}
+
+func (r *StreamResolver) queryExternalProvidersBatch(
+	ctx context.Context,
+	providers []ExternalResolver,
+	track metadata.TrackMeta,
+	opts ResolveOptions,
+	quality string,
+	emitDone bool,
 ) ([]StreamCandidate, []ProviderError) {
 	timeout := opts.ProviderTimeout
 	if timeout <= 0 {
@@ -1844,7 +2052,7 @@ func (r *StreamResolver) queryExternalProviders(
 		}
 		rawAll = append(rawAll, b.candidates...)
 	}
-	if opts.Progress != nil {
+	if opts.Progress != nil && emitDone {
 		done, failed := 0, 0
 		for _, b := range batches {
 			done++
@@ -1874,6 +2082,43 @@ func safeInvokeExternalResolver(ctx context.Context, p ExternalResolver, track m
 	return p.Resolve(ctx, track, opts)
 }
 
+func extractYouTubeCapabilityFromError(ctx context.Context, ytProvider ExternalResolver, errText string) (string, string) {
+	if ytr, ok := ytProvider.(*YouTubeResolver); ok && ytr != nil {
+		state, hint := ytr.ProbeState(ctx)
+		if state != "" {
+			return state, firstNonEmpty(hint, SanitizeYouTubeErrorText(errText))
+		}
+	}
+	ce := MapYouTubeGRPCError(errors.New(errText))
+	if ce != nil {
+		return ce.State, ce.Msg
+	}
+	return "", ""
+}
+
+func deduplicateExternalCandidatesKeepLocal(in []StreamCandidate) []StreamCandidate {
+	if len(in) <= 1 {
+		return in
+	}
+	locals := make([]StreamCandidate, 0, len(in))
+	exts := make([]StreamCandidate, 0, len(in))
+	for _, c := range in {
+		if c.Tier < TierExternal {
+			locals = append(locals, c)
+		} else {
+			exts = append(exts, c)
+		}
+	}
+	return append(locals, deduplicateExternalCandidates(exts)...)
+}
+
+func firstNonZeroInt64(a, b int64) int64 {
+	if a != 0 {
+		return a
+	}
+	return b
+}
+
 func deduplicateExternalCandidates(in []StreamCandidate) []StreamCandidate {
 	if len(in) <= 1 {
 		return in
@@ -1883,11 +2128,20 @@ func deduplicateExternalCandidates(in []StreamCandidate) []StreamCandidate {
 
 	for _, c := range in {
 		dedupHash := normalizeInfoHash(c.InfoHash)
+		if dedupHash == "" && strings.TrimSpace(c.ArchiveIdentifier) != "" {
+			dedupHash = "archive:" + strings.TrimSpace(c.ArchiveIdentifier) + ":" + strings.TrimSpace(c.ArchiveFileName)
+		}
+		if dedupHash == "" && strings.TrimSpace(c.YouTubeVideoID) != "" {
+			dedupHash = "youtube:" + strings.TrimSpace(c.YouTubeVideoID)
+		}
 		if dedupHash == "" {
 			dedupHash = strings.TrimSpace(c.MagnetURI)
 		}
 		if dedupHash == "" {
 			dedupHash = strings.TrimSpace(c.DownloadURL)
+		}
+		if dedupHash == "" && strings.TrimSpace(c.CandidateID) != "" {
+			dedupHash = "cid:" + strings.TrimSpace(c.CandidateID)
 		}
 		fileIdx := int32(-1)
 		if c.FileIndex != nil {

@@ -80,10 +80,12 @@ type AlbumCacheJob struct {
 	SourcePiecesRoot string `json:"-"`
 	SourceGroupID    string `json:"-"`
 
-	SourceVisibility string `json:"source_visibility"`
-	SourceTier       int    `json:"source_tier"`
-	SourceRelease    string `json:"source_release"`
-	SourceMixed      bool   `json:"source_mixed"`
+	SourceVisibility   string `json:"source_visibility"`
+	SourceTier         int    `json:"source_tier"`
+	SourceRelease      string `json:"source_release"`
+	SourceMixed        bool   `json:"source_mixed"`
+	SourceProviderKind string `json:"source_provider_kind,omitempty"`
+	SourceExternalID   string `json:"source_external_id,omitempty"`
 }
 
 // SourceHint returns the persisted playback source hint for this job.
@@ -96,6 +98,8 @@ func (j AlbumCacheJob) SourceHint() AlbumSourceHint {
 		Visibility:   j.SourceVisibility,
 		Tier:         j.SourceTier,
 		ReleaseTitle: j.SourceRelease,
+		ProviderKind: j.SourceProviderKind,
+		ExternalID:   j.SourceExternalID,
 	})
 }
 
@@ -149,7 +153,8 @@ func (s *AlbumCacheStore) Enqueue(ctx context.Context, job AlbumCacheJob, tracks
 			    updated_at = ?, expires_at = ?, last_error = '',
 			    origin = ?, source_info_hash = '', source_info_hash_v2 = '',
 			    source_pieces_root = '', source_group_id = '', source_visibility = '',
-			    source_tier = 0, source_release = '', source_mixed = 0
+			    source_tier = 0, source_release = '', source_mixed = 0,
+			    source_provider_kind = '', source_external_id = ''
 			WHERE album_key = ?`,
 			AlbumCacheStateQueued, job.AlbumMBID, job.AlbumMBID, job.ArtistName, job.ArtistName,
 			job.AlbumTitle, job.AlbumTitle, now, now+7*86400, AlbumCacheOriginManual, job.AlbumKey); err != nil {
@@ -228,13 +233,13 @@ func (s *AlbumCacheStore) enqueueAutoOnce(ctx context.Context, job AlbumCacheJob
 		INSERT INTO album_cache_jobs
 			(album_key, album_mbid, artist_name, album_title, state, enqueued_at, updated_at, expires_at,
 			 origin, source_info_hash, source_info_hash_v2, source_pieces_root, source_group_id,
-			 source_visibility, source_tier, source_release, source_mixed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 source_visibility, source_tier, source_release, source_mixed, source_provider_kind, source_external_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(album_key) DO NOTHING`,
 		job.AlbumKey, strings.TrimSpace(job.AlbumMBID), strings.TrimSpace(job.ArtistName),
 		strings.TrimSpace(job.AlbumTitle), AlbumCacheStateQueued, now, now, now+7*86400,
 		AlbumCacheOriginAuto, hint.InfoHash, hint.InfoHashV2, hint.PiecesRoot, hint.GroupID,
-		hint.Visibility, hint.Tier, hint.ReleaseTitle, 0)
+		hint.Visibility, hint.Tier, hint.ReleaseTitle, 0, hint.ProviderKind, hint.ExternalID)
 	if err != nil {
 		return false, false, fmt.Errorf("insert album auto-cache job: %w", err)
 	}
@@ -254,10 +259,12 @@ func (s *AlbumCacheStore) enqueueAutoOnce(ctx context.Context, job AlbumCacheJob
 	)
 	if err := tx.QueryRowContext(ctx, `
 		SELECT state, origin, updated_at, last_error, source_info_hash, source_info_hash_v2,
-		       source_pieces_root, source_group_id, source_visibility, source_tier, source_release
+		       source_pieces_root, source_group_id, source_visibility, source_tier, source_release,
+		       source_provider_kind, source_external_id
 		FROM album_cache_jobs WHERE album_key = ?`, job.AlbumKey).
 		Scan(&state, &origin, &updated, &lastErr, &stored.InfoHash, &stored.InfoHashV2,
-			&stored.PiecesRoot, &stored.GroupID, &stored.Visibility, &stored.Tier, &stored.ReleaseTitle); err != nil {
+			&stored.PiecesRoot, &stored.GroupID, &stored.Visibility, &stored.Tier, &stored.ReleaseTitle,
+			&stored.ProviderKind, &stored.ExternalID); err != nil {
 		return false, false, fmt.Errorf("load album auto-cache job: %w", err)
 	}
 	stored = NormalizeAlbumSourceHint(stored)
@@ -273,10 +280,11 @@ func (s *AlbumCacheStore) enqueueAutoOnce(ctx context.Context, job AlbumCacheJob
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE album_cache_jobs
 				SET source_info_hash = ?, source_info_hash_v2 = ?, source_pieces_root = ?,
-				    source_group_id = ?, source_visibility = ?, source_tier = ?, source_release = ?
+				    source_group_id = ?, source_visibility = ?, source_tier = ?, source_release = ?,
+				    source_provider_kind = ?, source_external_id = ?
 				WHERE album_key = ?`,
 				hint.InfoHash, hint.InfoHashV2, hint.PiecesRoot, hint.GroupID, hint.Visibility,
-				hint.Tier, hint.ReleaseTitle, job.AlbumKey); err != nil {
+				hint.Tier, hint.ReleaseTitle, hint.ProviderKind, hint.ExternalID, job.AlbumKey); err != nil {
 				return false, false, fmt.Errorf("fill album auto-cache hint: %w", err)
 			}
 		}
@@ -297,11 +305,13 @@ func (s *AlbumCacheStore) enqueueAutoOnce(ctx context.Context, job AlbumCacheJob
 			SET state = ?, origin = ?, source_info_hash = ?, source_info_hash_v2 = ?,
 			    source_pieces_root = ?, source_group_id = ?, source_visibility = ?,
 			    source_tier = ?, source_release = ?, source_mixed = 0,
+			    source_provider_kind = ?, source_external_id = ?,
 			    last_error = '', enqueued_at = ?, updated_at = ?
 			WHERE album_key = ?`,
 			AlbumCacheStateQueued, origin, hintToWrite.InfoHash, hintToWrite.InfoHashV2,
 			hintToWrite.PiecesRoot, hintToWrite.GroupID, hintToWrite.Visibility,
-			hintToWrite.Tier, hintToWrite.ReleaseTitle, now, now, job.AlbumKey); err != nil {
+			hintToWrite.Tier, hintToWrite.ReleaseTitle, hintToWrite.ProviderKind, hintToWrite.ExternalID,
+			now, now, job.AlbumKey); err != nil {
 			return false, false, fmt.Errorf("requeue album auto-cache job: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -424,7 +434,7 @@ func (s *AlbumCacheStore) ListJobs(ctx context.Context, albumKey string) ([]Albu
 const albumCacheJobColumns = `album_key, album_mbid, artist_name, album_title, state, total_tracks,
 	completed_tracks, failed_tracks, bytes_done, bytes_total, enqueued_at, updated_at, expires_at, last_error,
 	origin, source_info_hash, source_info_hash_v2, source_pieces_root, source_group_id,
-	source_visibility, source_tier, source_release, source_mixed`
+	source_visibility, source_tier, source_release, source_mixed, source_provider_kind, source_external_id`
 
 // albumCacheJobScanner is satisfied by both *sql.Row and *sql.Rows.
 type albumCacheJobScanner interface {
@@ -438,7 +448,8 @@ func scanAlbumCacheJob(scanner albumCacheJobScanner) (AlbumCacheJob, error) {
 		&job.TotalTracks, &job.CompletedTracks, &job.FailedTracks, &job.BytesDone, &job.BytesTotal,
 		&job.EnqueuedAt, &job.UpdatedAt, &job.ExpiresAt, &job.LastError,
 		&job.Origin, &job.SourceInfoHash, &job.SourceInfoHashV2, &job.SourcePiecesRoot, &job.SourceGroupID,
-		&job.SourceVisibility, &job.SourceTier, &job.SourceRelease, &mixed)
+		&job.SourceVisibility, &job.SourceTier, &job.SourceRelease, &mixed,
+		&job.SourceProviderKind, &job.SourceExternalID)
 	job.SourceMixed = mixed != 0
 	return job, err
 }

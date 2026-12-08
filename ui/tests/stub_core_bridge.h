@@ -287,6 +287,7 @@ private:
             QStringLiteral("network_diagnostics"),
             QStringLiteral("library"),
             QStringLiteral("debrid_source"),
+            QStringLiteral("youtube"),
         };
     }
 
@@ -420,6 +421,9 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString sourcesPhaseDetail MEMBER sourcesPhaseDetail NOTIFY propertyChanged)
     Q_PROPERTY(QString sourcesToken MEMBER sourcesToken NOTIFY propertyChanged)
     Q_PROPERTY(QString sourcesOrderingSummary MEMBER sourcesOrderingSummary NOTIFY propertyChanged)
+    Q_PROPERTY(bool weakFallbackOnly MEMBER weakFallbackOnly NOTIFY propertyChanged)
+    Q_PROPERTY(QString youtubeCapabilityState MEMBER youtubeCapabilityState NOTIFY propertyChanged)
+    Q_PROPERTY(QString youtubeCapabilityHint MEMBER youtubeCapabilityHint NOTIFY propertyChanged)
     Q_PROPERTY(int streamActivePeers MEMBER streamActivePeers NOTIFY propertyChanged)
     Q_PROPERTY(int streamBitrateKbps MEMBER streamBitrateKbps NOTIFY propertyChanged)
     Q_PROPERTY(QString streamCodec MEMBER streamCodec NOTIFY propertyChanged)
@@ -428,6 +432,7 @@ class StubAudioController : public QObject {
     Q_PROPERTY(int streamSeeders MEMBER streamSeeders NOTIFY propertyChanged)
     Q_PROPERTY(QString streamSourceLabel MEMBER streamSourceLabel NOTIFY propertyChanged)
     Q_PROPERTY(int streamTier MEMBER streamTier NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamDelivery MEMBER streamDelivery NOTIFY propertyChanged)
     Q_PROPERTY(QString streamVisibility MEMBER streamVisibility NOTIFY propertyChanged)
     Q_PROPERTY(bool supportsEqualizer MEMBER supportsEqualizer NOTIFY propertyChanged)
     Q_PROPERTY(bool isBuffering MEMBER isBuffering NOTIFY propertyChanged)
@@ -532,6 +537,8 @@ public:
 
     Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
     Q_INVOKABLE void searchExternalSources() { ++searchExternalCalls; }
+    Q_INVOKABLE void playWeakAnyway() { ++playWeakAnywayCalls; emit propertyChanged(); }
+    Q_INVOKABLE void searchYouTubeSource() { ++searchYouTubeCalls; emit propertyChanged(); }
     Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress) {
         sourcesPhase = progress.value(QStringLiteral("phase")).toString();
         sourcesLoading = sourcesPhase != QStringLiteral("done")
@@ -715,6 +722,9 @@ public:
     QString sourcesPhaseDetail;
     QString sourcesToken = QStringLiteral("0");
     QString sourcesOrderingSummary;
+    bool weakFallbackOnly = false;
+    QString youtubeCapabilityState;
+    QString youtubeCapabilityHint;
     int streamActivePeers = 0;
     int streamBitrateKbps = 0;
     QString streamCodec;
@@ -723,6 +733,7 @@ public:
     int streamSeeders = 0;
     QString streamSourceLabel;
     int streamTier = 0;
+    QString streamDelivery;
     QString streamVisibility;
     bool supportsEqualizer = false;
     bool isBuffering = false;
@@ -769,6 +780,8 @@ public:
 
     int resolveCalls = 0;
     int searchExternalCalls = 0;
+    int playWeakAnywayCalls = 0;
+    int searchYouTubeCalls = 0;
     int selectCandidateCalls = 0;
     QVariantMap selectedCandidate;
     int playTrackCalls = 0;

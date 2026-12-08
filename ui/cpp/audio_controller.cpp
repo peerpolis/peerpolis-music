@@ -1416,6 +1416,7 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
     m_streamTier = candidate.value(QStringLiteral("tier")).toInt();
     m_streamSourceLabel = candidate.value(QStringLiteral("source_label")).toString();
     m_streamProviderName = candidate.value(QStringLiteral("provider_name")).toString();
+    m_streamDelivery = candidate.value(QStringLiteral("delivery")).toString();
     if (m_streamProviderName.isEmpty()) {
         m_streamProviderName = !m_streamGroupName.isEmpty() ? m_streamGroupName : m_streamSourceLabel;
     }
@@ -1552,6 +1553,9 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
         if (!summary.isEmpty()) {
             m_sourcesOrderingSummary = summary;
         }
+        m_weakFallbackOnly = resMap.value(QStringLiteral("weak_fallback_only")).toBool();
+        m_youtubeCapabilityState = resMap.value(QStringLiteral("youtube_capability_state")).toString().trimmed();
+        m_youtubeCapabilityHint = resMap.value(QStringLiteral("youtube_capability_hint")).toString().trimmed();
     }
 
     if (sourcesResponse) {
@@ -1726,6 +1730,9 @@ void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool incl
         // Never show another track's candidates while the new resolve runs.
         m_resolvedCandidates.clear();
         m_sourcesOrderingSummary.clear();
+        m_weakFallbackOnly = false;
+        m_youtubeCapabilityState.clear();
+        m_youtubeCapabilityHint.clear();
         m_sourcesCached = false;
         m_sourcesCachedAtMs = 0;
     }
@@ -1915,6 +1922,40 @@ void AudioController::searchExternalSources() {
         return;
     }
     resolveSourcesForTrack(target, true);
+}
+
+void AudioController::searchYouTubeSource() {
+    const QVariantMap target = !m_inspectedTrack.isEmpty() ? m_inspectedTrack : m_currentTrack;
+    if (target.isEmpty()) {
+        return;
+    }
+    resolveSourcesForTrack(target, true);
+}
+
+void AudioController::playWeakAnyway() {
+    const QVariantMap target = sanitizeTrackMap(!m_inspectedTrack.isEmpty() ? m_inspectedTrack : m_currentTrack);
+    if (target.isEmpty()) {
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        applyResolveError(QStringLiteral("Go core is not connected."));
+        return;
+    }
+    if (!tracksMatch(target, m_currentTrack)) {
+        m_currentTrack = target;
+        emitCurrentTrackChanged();
+        setNowPlayingActive(true);
+    }
+    m_inspectedTrack = target;
+    m_weakFallbackOnly = false;
+    m_sourcesLoading = true;
+    emit sourcesChanged();
+    setResolving(true);
+    QVariantMap params;
+    params.insert(QStringLiteral("track"), target);
+    params.insert(QStringLiteral("include_external"), true);
+    params.insert(QStringLiteral("allow_weak_torrents"), true);
+    m_pendingResolveReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
 }
 
 // UI Milestone 29 (D3): exactly one automatic external attempt per activation when
@@ -2125,6 +2166,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamTier = 0;
     m_streamSourceLabel.clear();
     m_streamProviderName.clear();
+    m_streamDelivery.clear();
     m_activeCandidateId.clear();
     m_currentTrackReplayGain.clear();
     m_pendingOpenCandidateReqId.clear();
@@ -2133,6 +2175,9 @@ void AudioController::activateTrack(const QVariantMap& track) {
 
     m_resolvedCandidates.clear();
     m_sourcesOrderingSummary.clear();
+    m_weakFallbackOnly = false;
+    m_youtubeCapabilityState.clear();
+    m_youtubeCapabilityHint.clear();
     m_providerErrors.clear();
     m_sourcesWarning.clear();
     m_externalFallbackNeeded = false;
@@ -3462,7 +3507,7 @@ void AudioController::onCoreEvent(const QString& eventType, const QString& paylo
         return;
     }
 
-    if (eventType == QStringLiteral("daemon.status")) {
+    if (eventType == QStringLiteral("daemon.status") || eventType == QStringLiteral("youtube.capability.updated")) {
         m_sourcesMemo.clear();
         return;
     }

@@ -19,6 +19,19 @@ ScrollView {
     property string reqArchiveConfigId: ""
     property string reqArchiveSetId: ""
 
+    readonly property bool youtubeSupported: !!(archiveCaps.probed && archiveCaps.youtube && archiveCaps.youtube.supported)
+    property bool youtubeEnabled: false
+    property string youtubeBinaryState: ""
+    property string youtubeBinaryVersion: ""
+    property string youtubeBinarySource: ""
+    property string youtubeStatusMessage: ""
+    property bool youtubeInstalling: false
+    property var youtubeConfig: ({})
+    property string reqYouTubeProbeId: ""
+    property string reqYouTubeConfigId: ""
+    property string reqYouTubeSetId: ""
+    property string reqYouTubeInstallId: ""
+
     property var httpAddons: []
     property var torznabIndexers: []
     property var subprocessPlugins: []
@@ -197,6 +210,48 @@ ScrollView {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqListId = coreBridge.callAsyncParams("addons.list", {})
         refreshArchive()
+        refreshYouTube()
+    }
+
+    function refreshYouTube() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (reqYouTubeProbeId.length === 0) reqYouTubeProbeId = coreBridge.callAsyncParams("youtube.probe", {})
+        if (reqYouTubeConfigId.length === 0) reqYouTubeConfigId = coreBridge.callAsyncParams("youtube.config.get", {})
+    }
+
+    function setYouTubeEnabled(enabled) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var cfg = youtubeConfig ? JSON.parse(JSON.stringify(youtubeConfig)) : ({})
+        cfg.enabled = !!enabled
+        reqYouTubeSetId = coreBridge.callAsyncParams("youtube.config.set", { config: cfg })
+    }
+
+    function installYouTubeBinary() {
+        if (!hasBridge || !coreBridge.coreConnected || youtubeInstalling) return
+        youtubeInstalling = true
+        youtubeStatusMessage = qsTr("Installing or updating yt-dlp via peerpolisd...")
+        reqYouTubeInstallId = coreBridge.callAsyncParams("youtube.install", { allow_upgrade: true })
+    }
+
+    function youtubeBinarySummary() {
+        if (!hasBridge) return qsTr("Connect to peerpolisd to use YouTube Music.")
+        if (!youtubeSupported) return qsTr("Requires peerpolisd 0.35.0 or newer (Core M20.3).")
+        if (youtubeInstalling) return qsTr("Installing yt-dlp via peerpolisd...")
+        var st = String(youtubeBinaryState || "").toLowerCase()
+        if (st === "ready" || st === "BINARY_READY") {
+            return youtubeBinaryVersion.length > 0
+                ? qsTr("yt-dlp ready (v%1)").arg(youtubeBinaryVersion)
+                : qsTr("yt-dlp ready")
+        }
+        if (st === "outdated" || st === "BINARY_OUTDATED") {
+            return youtubeBinaryVersion.length > 0
+                ? qsTr("yt-dlp outdated (v%1) — upgrade recommended").arg(youtubeBinaryVersion)
+                : qsTr("yt-dlp outdated — upgrade recommended")
+        }
+        if (st === "missing" || st === "BINARY_MISSING") {
+            return qsTr("yt-dlp missing — install via peerpolisd")
+        }
+        return youtubeStatusMessage.length > 0 ? youtubeStatusMessage : qsTr("Checking yt-dlp capability...")
     }
 
     function refreshArchive() {
@@ -747,6 +802,8 @@ ScrollView {
                 addonsView.refreshDebridSource()
                 if (addonsView.sourceGroupDiscoveryAvailable)
                     addonsView.refreshSourceGroupOptions()
+            } else if (eventType === "youtube.capability.updated") {
+                addonsView.refreshYouTube()
             }
         }
 
@@ -778,6 +835,52 @@ ScrollView {
                     addonsView.archiveStatusMessage = data.config.enabled ? qsTr("Internet Archive enabled.") : qsTr("Internet Archive disabled.")
                 } else {
                     addonsView.archiveStatusMessage = error
+                }
+                return
+            }
+            if (requestId === addonsView.reqYouTubeProbeId) {
+                addonsView.reqYouTubeProbeId = ""
+                if (ok && data) {
+                    var cap = data.capability ? data.capability : data
+                    addonsView.youtubeBinaryState = String(cap.binary_state || "")
+                    addonsView.youtubeBinaryVersion = String(cap.binary_version || "")
+                    addonsView.youtubeBinarySource = String(cap.binary_source || "")
+                    addonsView.youtubeStatusMessage = cap.message ? String(cap.message) : ""
+                } else {
+                    addonsView.youtubeStatusMessage = error
+                }
+                return
+            }
+            if (requestId === addonsView.reqYouTubeConfigId) {
+                addonsView.reqYouTubeConfigId = ""
+                if (ok && data && data.config) {
+                    addonsView.youtubeConfig = data.config
+                    addonsView.youtubeEnabled = !!data.config.enabled
+                }
+                return
+            }
+            if (requestId === addonsView.reqYouTubeSetId) {
+                addonsView.reqYouTubeSetId = ""
+                if (ok && data && data.config) {
+                    addonsView.youtubeConfig = data.config
+                    addonsView.youtubeEnabled = !!data.config.enabled
+                    addonsView.youtubeStatusMessage = data.config.enabled ? qsTr("YouTube Music enabled.") : qsTr("YouTube Music disabled.")
+                } else {
+                    addonsView.youtubeStatusMessage = error
+                }
+                return
+            }
+            if (requestId === addonsView.reqYouTubeInstallId) {
+                addonsView.reqYouTubeInstallId = ""
+                addonsView.youtubeInstalling = false
+                if (ok && data) {
+                    var instCap = data.capability ? data.capability : data
+                    addonsView.youtubeBinaryState = String(instCap.binary_state || "")
+                    addonsView.youtubeBinaryVersion = String(instCap.binary_version || "")
+                    addonsView.youtubeBinarySource = String(instCap.binary_source || "")
+                    addonsView.youtubeStatusMessage = data.message ? String(data.message) : qsTr("yt-dlp ready.")
+                } else {
+                    addonsView.youtubeStatusMessage = error
                 }
                 return
             }
@@ -1150,6 +1253,82 @@ ScrollView {
                         visible: !addonsView.hasBridge || !addonsView.archiveSupported
                         text: !addonsView.hasBridge ? qsTr("Connect to peerpolisd to use Internet Archive.")
                             : qsTr("Requires peerpolisd 0.24.0 or newer (Core M20/M20.1).")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+        }
+
+        // YouTube Music (Core M20.3) card
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: ytCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: ytCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("YouTube Music")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Audio fallback via peerpolisd when earlier sources in your Source Priority Order yield no usable candidate or only low-seeder torrents. Cached streams, downloads, and offline pins work like every other source.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    id: addonsYouTubeStatusBadge
+                    objectName: "addonsYouTubeStatusBadge"
+                    property bool hintStateBearing: true
+                    readonly property string stateName: addonsView.youtubeBinarySummary()
+                    readonly property string stateHint: qsTr("Daemon yt-dlp binary capability and status")
+                    Layout.fillWidth: true
+                    text: addonsView.youtubeBinarySummary()
+                    color: (addonsView.youtubeBinaryState === "ready" || addonsView.youtubeBinaryState === "BINARY_READY")
+                        ? Theme.accent : Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                    HoverToolTip { text: addonsYouTubeStatusBadge.stateHint }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: addonsYouTubeStatusBadge.stateName
+                    Accessible.description: addonsYouTubeStatusBadge.stateHint
+                }
+                RowLayout {
+                    Switch {
+                        objectName: "addonsYouTubeEnabledSwitch"
+                        text: qsTr("Enabled")
+                        checked: addonsView.youtubeEnabled
+                        enabled: addonsView.youtubeSupported
+                        onClicked: addonsView.setYouTubeEnabled(checked)
+                    }
+                    Button {
+                        objectName: "addonsYouTubeInstallButton"
+                        text: (addonsView.youtubeBinaryState === "missing" || addonsView.youtubeBinaryState === "BINARY_MISSING")
+                            ? qsTr("Install yt-dlp")
+                            : qsTr("Check / Upgrade yt-dlp")
+                        enabled: addonsView.hasBridge && addonsView.youtubeSupported && !addonsView.youtubeInstalling
+                        onClicked: addonsView.installYouTubeBinary()
+                    }
+                    Label {
+                        visible: !addonsView.hasBridge || !addonsView.youtubeSupported
+                        text: !addonsView.hasBridge ? qsTr("Connect to peerpolisd to use YouTube Music.")
+                            : qsTr("Requires peerpolisd 0.35.0 or newer (Core M20.3).")
                         color: Theme.textMuted
                         font.pixelSize: Theme.fontXs
                         wrapMode: Text.Wrap

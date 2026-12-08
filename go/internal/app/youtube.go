@@ -1,0 +1,1117 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+)
+
+type parentDownloadSessionCtxKey struct{}
+
+func withParentDownloadSession(ctx context.Context, sessionID string) context.Context {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, parentDownloadSessionCtxKey{}, sessionID)
+}
+
+func parentDownloadSessionFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(parentDownloadSessionCtxKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+func youtubeCapabilitiesUnsupportedMessage(daemonClient *daemon.Client) string {
+	if daemonClient == nil {
+		return "Daemon is not connected."
+	}
+	caps := daemonClient.Capabilities()
+	return daemon.FeatureMessageForVersion(daemon.FeatureYouTube, caps.DaemonVersion)
+}
+
+func youtubeJobStateString(s pbv1.YouTubeJobState) string {
+	raw := strings.ToLower(strings.TrimSpace(s.String()))
+	raw = strings.TrimPrefix(raw, "youtube_job_state_")
+	if raw == "" || raw == "unspecified" {
+		return "unknown"
+	}
+	return raw
+}
+
+func youtubeCapabilityMap(resp *pbv1.ProbeYouTubeResponse) map[string]any {
+	if resp == nil {
+		return map[string]any{
+			"supported": false,
+			"enabled":   false,
+			"state":     "unavailable",
+		}
+	}
+	state := resolvers.YouTubeCapabilityStateString(resp.GetState())
+	return map[string]any{
+		"supported":             true,
+		"enabled":               resp.GetEnabled(),
+		"state":                 state,
+		"yt_dlp_version":        resp.GetYtDlpVersion(),
+		"yt_dlp_source":         resp.GetYtDlpSource(),
+		"ffmpeg_available":      resp.GetFfmpegAvailable(),
+		"ffmpeg_version":        resp.GetFfmpegVersion(),
+		"min_supported_version": resp.GetMinSupportedVersion(),
+		"upgrade_recommended":   resp.GetUpgradeRecommended(),
+		"message":               resolvers.SanitizeYouTubeErrorText(resp.GetMessage()),
+	}
+}
+
+func youtubeJobMap(j *pbv1.YouTubeJob) map[string]any {
+	if j == nil {
+		return map[string]any{}
+	}
+	return map[string]any{
+		"job_id":          j.GetJobId(),
+		"download_id":     "youtube:" + j.GetJobId(),
+		"target_kind":     j.GetTargetKind(),
+		"target_id":       j.GetTargetId(),
+		"format_pref":     j.GetFormatPref(),
+		"pin_kind":        j.GetPinKind(),
+		"state":           youtubeJobStateString(j.GetState()),
+		"phase":           j.GetPhase(),
+		"total_bytes":     j.GetTotalBytes(),
+		"bytes_done":      j.GetBytesDone(),
+		"file_count":      j.GetFileCount(),
+		"completed_count": j.GetCompletedCount(),
+		"failed_count":    j.GetFailedCount(),
+		"seed_state":      j.GetSeedState(),
+		"error_code":      j.GetErrorCode(),
+		"error_text":      resolvers.SanitizeYouTubeErrorText(j.GetErrorText()),
+		"created_at_ms":   j.GetCreatedAtMs(),
+		"updated_at_ms":   j.GetUpdatedAtMs(),
+		"finished_at_ms":  j.GetFinishedAtMs(),
+	}
+}
+
+func youtubeConfigMap(cfg *pbv1.YouTubeConfig, cfgPath string, warnings []string) map[string]any {
+	if cfg == nil {
+		cfg = &pbv1.YouTubeConfig{}
+	}
+	return map[string]any{
+		"enabled":                      cfg.GetEnabled(),
+		"binary_path":                  cfg.GetBinaryPath(),
+		"ffmpeg_path":                  cfg.GetFfmpegPath(),
+		"allow_system_path":            cfg.GetAllowSystemPath(),
+		"auto_install":                 cfg.GetAutoInstall(),
+		"preferred_format":             cfg.GetPreferredFormat(),
+		"allow_remux":                  cfg.GetAllowRemux(),
+		"max_concurrent_jobs":          cfg.GetMaxConcurrentJobs(),
+		"max_concurrent_searches":      cfg.GetMaxConcurrentSearches(),
+		"search_limit":                 cfg.GetSearchLimit(),
+		"search_timeout_seconds":       cfg.GetSearchTimeoutSeconds(),
+		"download_timeout_seconds":     cfg.GetDownloadTimeoutSeconds(),
+		"max_file_bytes":               cfg.GetMaxFileBytes(),
+		"max_album_bytes":              cfg.GetMaxAlbumBytes(),
+		"auto_cache_enabled":           cfg.GetAutoCacheEnabled(),
+		"auto_cache_max_album_bytes":   cfg.GetAutoCacheMaxAlbumBytes(),
+		"auto_cache_prompt_over_bytes": cfg.GetAutoCachePromptOverBytes(),
+		"auto_cache_max_total_bytes":   cfg.GetAutoCacheMaxTotalBytes(),
+		"stream_proxy_enabled":         cfg.GetStreamProxyEnabled(),
+		"stream_url_ttl_seconds":       cfg.GetStreamUrlTtlSeconds(),
+		"rate_limit_per_minute":        cfg.GetRateLimitPerMinute(),
+		"user_agent":                   cfg.GetUserAgent(),
+		"config_path":                  cfgPath,
+		"warnings":                     warnings,
+	}
+}
+
+func (r *Router) handleYouTubeProbe(ctx context.Context, daemonClient *daemon.Client, _ []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	if !daemonClient.SupportsYouTube() {
+		return EncodeOK(map[string]any{
+			"supported": false,
+			"enabled":   false,
+			"state":     "unavailable",
+			"message":   youtubeCapabilitiesUnsupportedMessage(daemonClient),
+		})
+	}
+	resp, err := daemonClient.ProbeYouTube(ctx, &pbv1.ProbeYouTubeRequest{})
+	if err != nil {
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return EncodeErrorCode(ce.Code, errors.New(ce.Msg))
+		}
+		return EncodeError(err)
+	}
+	return EncodeOK(youtubeCapabilityMap(resp))
+}
+
+func (r *Router) handleYouTubeInstall(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	if !daemonClient.SupportsYouTube() {
+		return EncodeErrorCode("unsupported", errors.New(youtubeCapabilitiesUnsupportedMessage(daemonClient)))
+	}
+	var req struct {
+		Upgrade       bool `json:"upgrade,omitempty"`
+		IncludeFFmpeg bool `json:"include_ffmpeg,omitempty"`
+	}
+	if len(reqJSON) > 0 {
+		if err := json.Unmarshal(reqJSON, &req); err != nil {
+			return EncodeError(err)
+		}
+	}
+	resp, err := daemonClient.InstallYouTubeBinary(ctx, &pbv1.InstallYouTubeBinaryRequest{
+		Upgrade:       req.Upgrade,
+		IncludeFfmpeg: req.IncludeFFmpeg,
+	})
+	if err != nil {
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return EncodeErrorCode(ce.Code, errors.New(ce.Msg))
+		}
+		return EncodeError(err)
+	}
+	if r.sourceSessions != nil {
+		r.sourceSessions.Clear()
+	}
+	r.invalidateSearchCache()
+	payload := map[string]any{
+		"supported":        true,
+		"state":            resolvers.YouTubeCapabilityStateString(resp.GetState()),
+		"yt_dlp_version":   resp.GetYtDlpVersion(),
+		"binary_path":      resp.GetBinaryPath(),
+		"ffmpeg_available": resp.GetFfmpegAvailable(),
+		"message":          resolvers.SanitizeYouTubeErrorText(resp.GetMessage()),
+	}
+	_ = r.Emit("youtube.capability.updated", payload)
+	return EncodeOK(payload)
+}
+
+func (r *Router) handleYouTubeConfigGet(ctx context.Context, daemonClient *daemon.Client, _ []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	if !daemonClient.SupportsYouTube() {
+		return EncodeErrorCode("unsupported", errors.New(youtubeCapabilitiesUnsupportedMessage(daemonClient)))
+	}
+	resp, err := daemonClient.GetYouTubeConfig(ctx)
+	if err != nil {
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return EncodeErrorCode(ce.Code, errors.New(ce.Msg))
+		}
+		return EncodeError(err)
+	}
+	return EncodeOK(youtubeConfigMap(resp.GetConfig(), resp.GetConfigPath(), resp.GetWarnings()))
+}
+
+func (r *Router) handleYouTubeConfigSet(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	if !daemonClient.SupportsYouTube() {
+		return EncodeErrorCode("unsupported", errors.New(youtubeCapabilitiesUnsupportedMessage(daemonClient)))
+	}
+	curResp, err := daemonClient.GetYouTubeConfig(ctx)
+	if err != nil {
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return EncodeErrorCode(ce.Code, errors.New(ce.Msg))
+		}
+		return EncodeError(err)
+	}
+	cfg := curResp.GetConfig()
+	if cfg == nil {
+		cfg = &pbv1.YouTubeConfig{}
+	}
+	var patch map[string]any
+	if err := json.Unmarshal(reqJSON, &patch); err != nil {
+		return EncodeError(err)
+	}
+	if v, ok := patch["enabled"].(bool); ok {
+		cfg.Enabled = v
+	}
+	if v, ok := patch["binary_path"].(string); ok {
+		cfg.BinaryPath = strings.TrimSpace(v)
+	}
+	if v, ok := patch["ffmpeg_path"].(string); ok {
+		cfg.FfmpegPath = strings.TrimSpace(v)
+	}
+	if v, ok := patch["allow_system_path"].(bool); ok {
+		cfg.AllowSystemPath = v
+	}
+	if v, ok := patch["auto_install"].(bool); ok {
+		cfg.AutoInstall = v
+	}
+	if v, ok := patch["preferred_format"].(string); ok && strings.TrimSpace(v) != "" {
+		cfg.PreferredFormat = strings.TrimSpace(v)
+	}
+	if v, ok := patch["allow_remux"].(bool); ok {
+		cfg.AllowRemux = v
+	}
+	if v, ok := patch["auto_cache_enabled"].(bool); ok {
+		cfg.AutoCacheEnabled = v
+	}
+	if v, ok := patch["auto_cache_max_album_bytes"].(float64); ok && v >= 0 {
+		cfg.AutoCacheMaxAlbumBytes = uint64(v)
+	}
+	if v, ok := patch["rate_limit_per_minute"].(float64); ok && v >= 0 {
+		cfg.RateLimitPerMinute = uint32(v)
+	}
+	setResp, err := daemonClient.SetYouTubeConfig(ctx, cfg)
+	if err != nil {
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return EncodeErrorCode(ce.Code, errors.New(ce.Msg))
+		}
+		return EncodeError(err)
+	}
+	if r.sourceSessions != nil {
+		r.sourceSessions.Clear()
+	}
+	r.invalidateSearchCache()
+	out := youtubeConfigMap(setResp.GetConfig(), curResp.GetConfigPath(), setResp.GetWarnings())
+	_ = r.Emit("youtube.capability.updated", out)
+	return EncodeOK(out)
+}
+
+type youtubeDownloadStartRequest struct {
+	VideoID       string                   `json:"video_id,omitempty"`
+	AlbumID       string                   `json:"album_id,omitempty"`
+	TrackVideoIDs []string                 `json:"track_video_ids,omitempty"`
+	FormatPref    string                   `json:"format_pref,omitempty"`
+	PinKind       string                   `json:"pin_kind,omitempty"`
+	Seed          bool                     `json:"seed,omitempty"`
+	MaxBytes      uint64                   `json:"max_bytes,omitempty"`
+	Title         string                   `json:"title,omitempty"`
+	ArtistName    string                   `json:"artist_name,omitempty"`
+	AlbumTitle    string                   `json:"album_title,omitempty"`
+	AlbumMBID     string                   `json:"album_mbid,omitempty"`
+	ScopeType     string                   `json:"scope_type,omitempty"`
+	ScopeID       string                   `json:"scope_id,omitempty"`
+	TrackKey      string                   `json:"track_key,omitempty"`
+	MetadataHints []map[string]any         `json:"metadata_hints,omitempty"`
+}
+
+func (r *Router) handleYouTubeDownloadStart(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	if !daemonClient.SupportsYouTube() {
+		return EncodeErrorCode("unsupported", errors.New(youtubeCapabilitiesUnsupportedMessage(daemonClient)))
+	}
+	var req youtubeDownloadStartRequest
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		return EncodeError(err)
+	}
+	hints := make([]*pbv1.YouTubeTrackHint, 0, len(req.MetadataHints))
+	for _, m := range req.MetadataHints {
+		hints = append(hints, &pbv1.YouTubeTrackHint{
+			VideoId:     stringValue(m["video_id"]),
+			Title:       stringValue(m["title"]),
+			Artist:      stringValue(m["artist"]),
+			AlbumArtist: stringValue(m["album_artist"]),
+			Album:       stringValue(m["album"]),
+			TrackNo:     uint32(max(intValue(m["track_no"]), 0)),
+			DiscNo:      uint32(max(intValue(m["disc_no"]), 0)),
+		})
+	}
+	pinKind := library.NormalizePinKind(req.PinKind)
+	resp, err := daemonClient.StartYouTubeDownload(ctx, &pbv1.StartYouTubeDownloadRequest{
+		VideoId:       strings.TrimSpace(req.VideoID),
+		AlbumId:       strings.TrimSpace(req.AlbumID),
+		TrackVideoIds: req.TrackVideoIDs,
+		FormatPref:    firstNonEmpty(strings.TrimSpace(req.FormatPref), "opus"),
+		PinKind:       pinKind,
+		Seed:          req.Seed,
+		MaxBytes:      req.MaxBytes,
+		MetadataHints: hints,
+	})
+	if err != nil {
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return EncodeErrorCode(ce.Code, errors.New(ce.Msg))
+		}
+		return EncodeError(err)
+	}
+	if r.ytMetaStore != nil && resp.GetJobId() != "" {
+		targetKind := "track"
+		if strings.TrimSpace(req.AlbumID) != "" || len(req.TrackVideoIDs) > 1 {
+			targetKind = "album"
+		}
+		_ = r.ytMetaStore.Upsert(ctx, library.YouTubeJobMeta{
+			JobID:           resp.GetJobId(),
+			TargetKind:      targetKind,
+			VideoID:         strings.TrimSpace(req.VideoID),
+			AlbumID:         strings.TrimSpace(req.AlbumID),
+			ParentAlbumMBID: strings.TrimSpace(req.AlbumMBID),
+			PinKind:         pinKind,
+			Title:           firstNonEmpty(strings.TrimSpace(req.Title), strings.TrimSpace(req.AlbumTitle)),
+			ArtistName:      strings.TrimSpace(req.ArtistName),
+			AlbumTitle:      strings.TrimSpace(req.AlbumTitle),
+			ScopeType:       strings.TrimSpace(req.ScopeType),
+			ScopeID:         strings.TrimSpace(req.ScopeID),
+			TrackKey:        strings.TrimSpace(req.TrackKey),
+		})
+	}
+	_ = r.Emit("downloads.updated", map[string]any{"download_id": "youtube:" + resp.GetJobId(), "action": "start"})
+	return EncodeOK(map[string]any{
+		"job_id":       resp.GetJobId(),
+		"download_id":  "youtube:" + resp.GetJobId(),
+		"job":          youtubeJobMap(resp.GetJob()),
+		"deduplicated": resp.GetDeduplicated(),
+	})
+}
+
+func (r *Router) handleYouTubeJobs(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	if !daemonClient.SupportsYouTube() {
+		return EncodeOK(map[string]any{"jobs": []map[string]any{}, "total": 0})
+	}
+	var req struct {
+		State  string `json:"state,omitempty"`
+		Limit  uint32 `json:"limit,omitempty"`
+		Offset uint32 `json:"offset,omitempty"`
+	}
+	if len(reqJSON) > 0 {
+		_ = json.Unmarshal(reqJSON, &req)
+	}
+	resp, err := daemonClient.ListYouTubeJobs(ctx, &pbv1.ListYouTubeJobsRequest{
+		State: req.State, Limit: req.Limit, Offset: req.Offset,
+	})
+	if err != nil {
+		return EncodeError(err)
+	}
+	out := make([]map[string]any, 0, len(resp.GetJobs()))
+	for _, j := range resp.GetJobs() {
+		out = append(out, youtubeJobMap(j))
+	}
+	return EncodeOK(map[string]any{"jobs": out, "total": resp.GetTotal()})
+}
+
+func (r *Router) handleYouTubeJob(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	var req struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(reqJSON, &req); err != nil || strings.TrimSpace(req.JobID) == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("job_id is required"))
+	}
+	resp, err := daemonClient.GetYouTubeJob(ctx, strings.TrimSpace(req.JobID))
+	if err != nil {
+		return EncodeError(err)
+	}
+	files := make([]map[string]any, 0, len(resp.GetFiles()))
+	for _, f := range resp.GetFiles() {
+		files = append(files, map[string]any{
+			"video_id":   f.GetVideoId(),
+			"title":      f.GetTitle(),
+			"state":      f.GetState(),
+			"format":     f.GetFormat(),
+			"mime_type":  f.GetMimeType(),
+			"size_bytes": f.GetSizeBytes(),
+			"bytes_done": f.GetBytesDone(),
+			"content_id": f.GetContentId(),
+			"rel_path":   f.GetRelPath(),
+			"abs_path":   f.GetAbsPath(),
+			"pin_id":     f.GetPinId(),
+			"seed_state": f.GetSeedState(),
+			"error_code": f.GetErrorCode(),
+			"error_text": resolvers.SanitizeYouTubeErrorText(f.GetErrorText()),
+		})
+	}
+	return EncodeOK(map[string]any{"job": youtubeJobMap(resp.GetJob()), "files": files})
+}
+
+func (r *Router) handleYouTubeJobCancel(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	var req struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(reqJSON, &req); err != nil || strings.TrimSpace(req.JobID) == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("job_id is required"))
+	}
+	jobID := strings.TrimPrefix(strings.TrimSpace(req.JobID), "youtube:")
+	resp, err := daemonClient.CancelYouTubeJob(ctx, jobID)
+	if err != nil {
+		return EncodeError(err)
+	}
+	_ = r.Emit("downloads.updated", map[string]any{"download_id": "youtube:" + jobID, "action": "cancel"})
+	return EncodeOK(map[string]any{"canceled": resp.GetCanceled(), "job_id": jobID})
+}
+
+func (r *Router) handleYouTubeJobRetry(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	var req struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(reqJSON, &req); err != nil || strings.TrimSpace(req.JobID) == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("job_id is required"))
+	}
+	jobID := strings.TrimPrefix(strings.TrimSpace(req.JobID), "youtube:")
+	resp, err := daemonClient.RetryYouTubeJob(ctx, jobID)
+	if err != nil {
+		return EncodeError(err)
+	}
+	_ = r.Emit("downloads.updated", map[string]any{"download_id": "youtube:" + resp.GetJobId(), "action": "retry"})
+	return EncodeOK(map[string]any{
+		"job_id":      resp.GetJobId(),
+		"download_id": "youtube:" + resp.GetJobId(),
+		"job":         youtubeJobMap(resp.GetJob()),
+	})
+}
+
+func (r *Router) handleYouTubeDownloadRemove(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	var req struct {
+		JobID      string   `json:"job_id"`
+		PinIDs     []string `json:"pin_ids,omitempty"`
+		ContentIDs []string `json:"content_ids,omitempty"`
+	}
+	if err := json.Unmarshal(reqJSON, &req); err != nil || strings.TrimSpace(req.JobID) == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("job_id is required"))
+	}
+	jobID := strings.TrimPrefix(strings.TrimSpace(req.JobID), "youtube:")
+	resp, err := r.removeYouTubeDownloadAndPins(ctx, daemonClient, jobID, req.PinIDs, req.ContentIDs)
+	if err != nil {
+		return EncodeError(err)
+	}
+	return EncodeOK(map[string]any{
+		"removed_pins":  resp.GetRemovedPins(),
+		"removed_files": resp.GetRemovedFiles(),
+	})
+}
+
+func (r *Router) removeYouTubeDownloadAndPins(
+	ctx context.Context,
+	daemonClient *daemon.Client,
+	jobID string,
+	pinIDs, contentIDs []string,
+) (*pbv1.RemoveYouTubeDownloadResponse, error) {
+	if daemonClient == nil || !daemonClient.IsConnected() {
+		return nil, daemon.ErrNotConnected
+	}
+	// Collect pin IDs / content IDs from the job if available so mirror + offline_pins clean up cleanly.
+	var jobFiles []*pbv1.YouTubeJobFile
+	if jr, err := daemonClient.GetYouTubeJob(ctx, jobID); err == nil && jr != nil {
+		jobFiles = jr.GetFiles()
+	}
+	resp, err := daemonClient.RemoveYouTubeDownload(ctx, &pbv1.RemoveYouTubeDownloadRequest{
+		JobId:      jobID,
+		PinIds:     pinIDs,
+		ContentIds: contentIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if r.offlineStore != nil {
+		for _, f := range jobFiles {
+			if f == nil {
+				continue
+			}
+			if cid := strings.TrimSpace(f.GetContentId()); cid != "" {
+				if pins, perr := r.offlineStore.ListPins(ctx, "", "", ""); perr == nil {
+					for _, p := range pins {
+						if p.ContentID == cid || (f.GetPinId() != "" && p.DaemonPinID == f.GetPinId()) {
+							_, _, _ = r.offlineStore.DeletePins(ctx, p.PinID, "", "", "")
+							if r.mirrorStore != nil && cid != "" {
+								_ = r.mirrorStore.DeleteItem(ctx, cid)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if r.ytMetaStore != nil {
+		_ = r.ytMetaStore.Delete(ctx, jobID)
+	}
+	_ = r.Emit("downloads.updated", map[string]any{"download_id": "youtube:" + jobID, "action": "remove", "state": "removed"})
+	if r.availability != nil {
+		r.availability.emitUpdated(nil, []string{"youtube:" + jobID}, "youtube_remove", r.availability.Revision())
+	}
+	return resp, nil
+}
+
+// startAndWaitYouTubeTrackPin downloads a single YouTube Music track via Core
+// M20.3 and waits until its job finishes or ctx is canceled.
+func startAndWaitYouTubeTrackPin(
+	ctx context.Context,
+	client *daemon.Client,
+	metaStore *library.YouTubeMetaStore,
+	spec library.OfflineTrackSpec,
+	videoID, formatPref, pinKind, scopeType, scopeID, parentSessionID string,
+) (*library.OfflineLibraryItem, error) {
+	if client == nil || !client.IsConnected() || !client.SupportsYouTube() {
+		return nil, library.ErrOfflineLibraryUnavailable
+	}
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return nil, errors.New("youtube video_id is required")
+	}
+	pinKind = library.NormalizePinKind(pinKind)
+	localDaemon := client.LocalDaemon()
+
+	startResp, err := client.StartYouTubeDownload(ctx, &pbv1.StartYouTubeDownloadRequest{
+		VideoId:    videoID,
+		FormatPref: firstNonEmpty(strings.TrimSpace(formatPref), "opus"),
+		PinKind:    pinKind,
+		Seed:       false,
+		MetadataHints: []*pbv1.YouTubeTrackHint{{
+			VideoId:     videoID,
+			Title:       spec.Title,
+			Artist:      spec.ArtistName,
+			AlbumArtist: spec.ArtistName,
+			Album:       spec.AlbumTitle,
+			DurationMs:  uint64(maxInt64Value(spec.DurationMS, 0)),
+		}},
+	})
+	if err != nil {
+		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
+			return nil, library.ErrOfflineLibraryUnavailable
+		}
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return nil, errors.New(ce.Msg)
+		}
+		return nil, err
+	}
+	jobID := strings.TrimSpace(startResp.GetJobId())
+	if jobID == "" {
+		return nil, errors.New("youtube download returned empty job_id")
+	}
+	if metaStore != nil {
+		_ = metaStore.Upsert(ctx, library.YouTubeJobMeta{
+			JobID:           jobID,
+			TargetKind:      "track",
+			VideoID:         videoID,
+			PinKind:         pinKind,
+			Title:           spec.Title,
+			ArtistName:      spec.ArtistName,
+			AlbumTitle:      spec.AlbumTitle,
+			ScopeType:       scopeType,
+			ScopeID:         scopeID,
+			TrackKey:        library.CanonicalTrackKey(spec.RecordingMBID, spec.ArtistName, spec.Title),
+			ParentSessionID: parentSessionID,
+		})
+	}
+
+	pollInterval := 250 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		jr, gerr := client.GetYouTubeJob(ctx, jobID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		job := jr.GetJob()
+		for _, f := range jr.GetFiles() {
+			if f == nil || f.GetVideoId() != videoID {
+				continue
+			}
+			if strings.EqualFold(f.GetState(), "imported") || (job != nil && job.GetState() == pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_READY && f.GetContentId() != "") {
+				absPath := strings.TrimSpace(f.GetAbsPath())
+				if !localDaemon {
+					absPath = ""
+				}
+				return &library.OfflineLibraryItem{
+					PinID:        strings.TrimSpace(f.GetPinId()),
+					ContentID:    strings.TrimSpace(f.GetContentId()),
+					AbsPath:      absPath,
+					RelPath:      strings.TrimSpace(f.GetRelPath()),
+					State:        "present",
+					SizeBytes:    int64(f.GetSizeBytes()),
+					Artist:       spec.ArtistName,
+					Album:        spec.AlbumTitle,
+					Title:        spec.Title,
+					RemoteDaemon: !localDaemon,
+				}, nil
+			}
+			if strings.EqualFold(f.GetState(), "error") || strings.EqualFold(f.GetState(), "canceled") {
+				return nil, errors.New(resolvers.SanitizeYouTubeErrorText(firstNonEmpty(f.GetErrorText(), "YouTube track download failed")))
+			}
+		}
+		if job != nil {
+			switch job.GetState() {
+			case pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_ERROR, pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_CANCELED, pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_INTERRUPTED:
+				return nil, errors.New(resolvers.SanitizeYouTubeErrorText(firstNonEmpty(job.GetErrorText(), "YouTube download "+youtubeJobStateString(job.GetState()))))
+			case pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_READY, pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_PARTIAL:
+				if len(jr.GetFiles()) > 0 && jr.GetFiles()[0].GetContentId() != "" {
+					f := jr.GetFiles()[0]
+					absPath := strings.TrimSpace(f.GetAbsPath())
+					if !localDaemon {
+						absPath = ""
+					}
+					return &library.OfflineLibraryItem{
+						PinID:        strings.TrimSpace(f.GetPinId()),
+						ContentID:    strings.TrimSpace(f.GetContentId()),
+						AbsPath:      absPath,
+						RelPath:      strings.TrimSpace(f.GetRelPath()),
+						State:        "present",
+						SizeBytes:    int64(f.GetSizeBytes()),
+						Artist:       spec.ArtistName,
+						Album:        spec.AlbumTitle,
+						Title:        spec.Title,
+						RemoteDaemon: !localDaemon,
+					}, nil
+				}
+				return nil, errors.New("YouTube download finished without an imported library item")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+func (r *Router) pinYouTubeAlbumCacheTrack(
+	ctx context.Context,
+	candidate resolvers.StreamCandidate,
+	spec library.OfflineTrackSpec,
+	scopeType, scopeID string,
+) (*library.OfflineLibraryItem, error) {
+	item, err := startAndWaitYouTubeTrackPin(
+		ctx, r.daemonClient, r.ytMetaStore, spec, candidate.YouTubeVideoID,
+		"opus", library.PinKindAutoCache, scopeType, scopeID, "auto:"+scopeID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	tk := canonicalSpecKey(spec)
+	if r.isRemoteMirrorMode() && r.mirrorMgr != nil {
+		// Remote-daemon mode: open loopback Range stream and materialize locally into mirror.
+		openResp, oerr := r.daemonClient.OpenYouTubeStream(ctx, &pbv1.OpenYouTubeStreamRequest{
+			VideoId: candidate.YouTubeVideoID,
+			MetadataHint: &pbv1.YouTubeTrackHint{
+				VideoId: candidate.YouTubeVideoID, Title: spec.Title, Artist: spec.ArtistName,
+				AlbumArtist: spec.ArtistName, Album: spec.AlbumTitle,
+			},
+			TriggerAutoCache: false,
+		})
+		if oerr != nil {
+			return nil, oerr
+		}
+		full := library.OfflineResolvedSource{
+			Tier:           candidate.Tier,
+			StreamURL:      openResp.GetStreamUrl(),
+			FileName:       candidate.FileName,
+			SizeBytes:      openResp.GetSizeBytes(),
+			YouTubeVideoID: candidate.YouTubeVideoID,
+		}
+		return r.materializeAlbumCacheMirrorTrack(ctx, spec, full, item, scopeType, scopeID)
+	}
+	if r.offlineStore != nil && item != nil {
+		pin, _ := r.offlineStore.UpsertPin(ctx, library.OfflinePin{
+			ScopeType:     scopeType,
+			ScopeID:       scopeID,
+			TrackKey:      tk,
+			RecordingMBID: spec.RecordingMBID,
+			Title:         firstNonEmpty(item.Title, spec.Title),
+			Artist:        firstNonEmpty(item.Artist, spec.ArtistName),
+			Album:         firstNonEmpty(item.Album, spec.AlbumTitle),
+			LocalPath:     item.AbsPath,
+			SizeBytes:     item.SizeBytes,
+			Status:        library.OfflineStatusPinned,
+			PinKind:       library.PinKindAutoCache,
+			DaemonPinID:   item.PinID,
+			ContentID:     item.ContentID,
+			RelPath:       item.RelPath,
+			LibraryState:  "present",
+		})
+		if r.availability != nil && pin.TrackKey != "" {
+			if st, ok := availabilityStateForPinKind(pin.PinKind); ok {
+				r.availability.emitUpdated([]localAvailabilityEntry{availabilityEntryFromPin(pin, st, availabilityReasonLibraryPin)}, nil, "youtube_auto_cache", r.availability.Revision())
+			}
+		}
+	}
+	return item, nil
+}
+
+func (r *Router) startYouTubeAlbumOfflineDownload(
+	ctx context.Context,
+	req OfflinePinRequest,
+	plan *offlinePinPlan,
+	specs []library.OfflineTrackSpec,
+	libStore *library.LibraryStore,
+) []byte {
+	if r.daemonClient == nil || !r.daemonClient.IsConnected() || !r.daemonClient.SupportsYouTube() {
+		return EncodeErrorCode("unsupported", errors.New(youtubeCapabilitiesUnsupportedMessage(r.daemonClient)))
+	}
+	videoIDs := make([]string, 0, len(specs))
+	hints := make([]*pbv1.YouTubeTrackHint, 0, len(specs))
+	seen := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		tk := canonicalSpecKey(spec)
+		cand, ok := plan.YouTubeCandidates[tk]
+		if !ok || strings.TrimSpace(cand.YouTubeVideoID) == "" {
+			continue
+		}
+		vid := strings.TrimSpace(cand.YouTubeVideoID)
+		if !seen[vid] {
+			seen[vid] = true
+			videoIDs = append(videoIDs, vid)
+		}
+		hints = append(hints, &pbv1.YouTubeTrackHint{
+			VideoId:     vid,
+			Title:       spec.Title,
+			Artist:      spec.ArtistName,
+			AlbumArtist: spec.ArtistName,
+			Album:       spec.AlbumTitle,
+			DurationMs:  uint64(maxInt64Value(spec.DurationMS, 0)),
+		})
+	}
+	if len(videoIDs) == 0 {
+		return EncodeErrorCode("source_not_found", errors.New("No YouTube Music tracks available in this source."))
+	}
+	resp, err := r.daemonClient.StartYouTubeDownload(ctx, &pbv1.StartYouTubeDownloadRequest{
+		AlbumId:       strings.TrimSpace(plan.Source.YouTubeAlbumID),
+		TrackVideoIds: videoIDs,
+		FormatPref:    "opus",
+		PinKind:       library.PinKindDeliberate,
+		Seed:          false,
+		MetadataHints: hints,
+	})
+	if err != nil {
+		if ce := resolvers.MapYouTubeGRPCError(err); ce != nil {
+			return EncodeErrorCode(ce.Code, errors.New(ce.Msg))
+		}
+		return EncodeErrorCode("internal", err)
+	}
+	title, subtitle := downloadSessionTitle(ctx, libStore, library.OfflineScopeAlbum, req.ScopeID, specs)
+	if title == "" {
+		title = firstNonEmpty(plan.Source.ReleaseTitle, req.ScopeID)
+	}
+	artistName := subtitle
+	if artistName == "" && len(specs) > 0 {
+		artistName = specs[0].ArtistName
+	}
+	albumTitle := firstAlbumTitle(specs)
+	if albumTitle == "" {
+		albumTitle = title
+	}
+	if r.ytMetaStore != nil && resp.GetJobId() != "" {
+		_ = r.ytMetaStore.Upsert(ctx, library.YouTubeJobMeta{
+			JobID:           resp.GetJobId(),
+			TargetKind:      "album",
+			AlbumID:         strings.TrimSpace(plan.Source.YouTubeAlbumID),
+			ParentAlbumMBID: strings.TrimSpace(req.ScopeID),
+			PinKind:         library.PinKindDeliberate,
+			Title:           title,
+			ArtistName:      artistName,
+			AlbumTitle:      albumTitle,
+			ScopeType:       library.OfflineScopeAlbum,
+			ScopeID:         strings.TrimSpace(req.ScopeID),
+		})
+	}
+	downloadID := "youtube:" + resp.GetJobId()
+	_ = r.Emit("downloads.updated", map[string]any{"download_id": downloadID, "action": "start"})
+	_ = r.Emit("offline.updated", map[string]any{
+		"action":      "pin",
+		"scope_key":   library.OfflineScopeKey(library.OfflineScopeAlbum, req.ScopeID, ""),
+		"scope_type":  library.OfflineScopeAlbum,
+		"scope_id":    req.ScopeID,
+		"download_id": downloadID,
+		"message":     "Started YouTube Music album download.",
+	})
+	return EncodeOK(OfflinePinResponse{
+		PinResult: library.PinResult{
+			ScopeType:   library.OfflineScopeAlbum,
+			ScopeID:     req.ScopeID,
+			ScopeKey:    library.OfflineScopeKey(library.OfflineScopeAlbum, req.ScopeID, ""),
+			PinnedCount: len(videoIDs),
+			Message:     "Downloading album via YouTube Music.",
+		},
+		DownloadID:      downloadID,
+		Partial:         len(plan.Unmatched) > 0,
+		MatchedTracks:   len(videoIDs),
+		TotalTracks:     plan.Total,
+		UnmatchedTracks: plan.Unmatched,
+	})
+}
+
+func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
+	if r == nil || ev == nil {
+		return
+	}
+	job := ev.GetJob()
+	jobID := firstNonEmpty(ev.GetJobId(), job.GetJobId())
+	if jobID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var meta library.YouTubeJobMeta
+	if r.ytMetaStore != nil {
+		meta, _, _ = r.ytMetaStore.Get(ctx, jobID)
+	}
+	pinKind := library.NormalizePinKind(firstNonEmpty(meta.PinKind, job.GetPinKind()))
+	scopeType := firstNonEmpty(meta.ScopeType, func() string {
+		if meta.ParentAlbumMBID != "" || job.GetTargetKind() == "album" {
+			return library.OfflineScopeAlbum
+		}
+		return library.OfflineScopeTrack
+	}())
+	scopeID := firstNonEmpty(meta.ScopeID, meta.ParentAlbumMBID, job.GetTargetId())
+
+	upserts := make([]localAvailabilityEntry, 0, len(ev.GetFiles()))
+	for _, f := range ev.GetFiles() {
+		if f == nil || !strings.EqualFold(f.GetState(), "imported") || strings.TrimSpace(f.GetContentId()) == "" {
+			continue
+		}
+		artist := meta.ArtistName
+		album := meta.AlbumTitle
+		title := firstNonEmpty(f.GetTitle(), meta.Title)
+		tk := meta.TrackKey
+		if tk == "" || job.GetTargetKind() == "album" {
+			tk = library.CanonicalTrackKey("", artist, title)
+		}
+		localPath := strings.TrimSpace(f.GetAbsPath())
+		if r.isRemoteMirrorMode() && r.mirrorMgr != nil && r.daemonClient != nil && r.daemonClient.IsConnected() {
+			localPath = ""
+			if mItem, mFound, _ := r.mirrorStore.GetItem(ctx, f.GetContentId()); mFound && mItem != nil && mItem.State == library.MirrorStatePresent && mItem.LocalPath != "" {
+				localPath = mItem.LocalPath
+			} else if openResp, oerr := r.daemonClient.OpenYouTubeStream(ctx, &pbv1.OpenYouTubeStreamRequest{
+				VideoId:          f.GetVideoId(),
+				TriggerAutoCache: false,
+			}); oerr == nil && strings.TrimSpace(openResp.GetStreamUrl()) != "" {
+				if matItem, _, matErr := r.mirrorMgr.Materialize(ctx, library.MirrorMaterializeRequest{
+					ContentID:     f.GetContentId(),
+					RelPath:       f.GetRelPath(),
+					StreamURL:     openResp.GetStreamUrl(),
+					ExpectedBytes: int64(f.GetSizeBytes()),
+					PinKind:       pinKind,
+					ScopeType:     scopeType,
+					ScopeID:       scopeID,
+					TrackKey:      tk,
+					DaemonPinID:   f.GetPinId(),
+					Artist:        artist,
+					Album:         album,
+					Title:         title,
+					Ext:           inferAlbumCacheAudioExt(f.GetRelPath(), "."+firstNonEmpty(f.GetFormat(), "opus")),
+				}); matErr == nil && matItem != nil {
+					localPath = matItem.LocalPath
+				}
+			}
+		}
+		if r.offlineStore != nil {
+			pin, perr := r.offlineStore.UpsertPin(ctx, library.OfflinePin{
+				ScopeType:    scopeType,
+				ScopeID:      scopeID,
+				TrackKey:     tk,
+				Title:        title,
+				Artist:       artist,
+				Album:        album,
+				LocalPath:    localPath,
+				SizeBytes:    int64(f.GetSizeBytes()),
+				Status:       library.OfflineStatusPinned,
+				PinKind:      pinKind,
+				DaemonPinID:  f.GetPinId(),
+				ContentID:    f.GetContentId(),
+				RelPath:      f.GetRelPath(),
+				LibraryState: "present",
+			})
+			if perr == nil {
+				if st, ok := availabilityStateForPinKind(pin.PinKind); ok {
+					upserts = append(upserts, availabilityEntryFromPin(pin, st, availabilityReasonLibraryPin))
+				}
+			}
+		}
+	}
+
+	if len(upserts) > 0 && r.availability != nil {
+		r.availability.emitUpdated(upserts, nil, "youtube_sync", r.availability.Revision())
+	}
+	if meta.ParentSessionID == "" {
+		_ = r.Emit("downloads.updated", map[string]any{
+			"download_id": "youtube:" + jobID,
+			"state":       youtubeJobStateString(job.GetState()),
+			"action":      "progress",
+		})
+	}
+}
+
+func maxInt64Value(v, floor int64) int64 {
+	if v > floor {
+		return v
+	}
+	return floor
+}
+
+func (r *Router) verifyYouTubeDownload(ctx context.Context, jobID string) []byte {
+	if r.daemonClient == nil || !r.daemonClient.IsConnected() {
+		return EncodeError(daemon.ErrNotConnected)
+	}
+	if !r.daemonClient.SupportsYouTube() {
+		return EncodeErrorCode("unsupported", errors.New(youtubeCapabilitiesUnsupportedMessage(r.daemonClient)))
+	}
+	resp, err := r.daemonClient.GetYouTubeJob(ctx, jobID)
+	if err != nil {
+		return EncodeError(err)
+	}
+	missing := make([]map[string]any, 0)
+	unverified := 0
+	daemonChecked := false
+	mirrorSet := r.mirrorContentSet(ctx)
+	mirrorDir := r.effectiveMirrorDir()
+
+	for _, f := range resp.GetFiles() {
+		if f == nil || strings.TrimSpace(f.GetContentId()) == "" {
+			continue
+		}
+		cid := strings.TrimSpace(f.GetContentId())
+		if r.isRemoteMirrorMode() || mirrorSet[cid] {
+			localPath := ""
+			expectedSize := int64(f.GetSizeBytes())
+			if r.mirrorStore != nil {
+				if mItem, mFound, _ := r.mirrorStore.GetItem(ctx, cid); mFound && mItem != nil {
+					localPath = mItem.LocalPath
+					if mItem.SizeBytes > 0 {
+						expectedSize = mItem.SizeBytes
+					}
+				}
+			}
+			if localPath == "" || (mirrorDir != "" && !library.PathWithinDir(mirrorDir, localPath)) {
+				missing = append(missing, map[string]any{"video_id": f.GetVideoId(), "title": f.GetTitle(), "reason": "missing_in_mirror"})
+				continue
+			}
+			_, diskState := verifyMirrorFileOnDisk(ctx, localPath, cid, expectedSize)
+			if diskState != library.MirrorStatePresent {
+				missing = append(missing, map[string]any{"video_id": f.GetVideoId(), "title": f.GetTitle(), "reason": "mirror_" + diskState})
+			}
+			continue
+		}
+		if !r.daemonClient.SupportsLibrary() {
+			unverified++
+			continue
+		}
+		daemonChecked = true
+		lResp, lErr := r.daemonClient.ResolveLibraryPath(ctx, &pbv1.LibraryKey{ContentId: cid})
+		if lErr != nil {
+			unverified++
+			continue
+		}
+		if lResp == nil || !lResp.GetFound() {
+			missing = append(missing, map[string]any{"video_id": f.GetVideoId(), "title": f.GetTitle(), "reason": "missing_in_library"})
+		}
+	}
+	state := "verified"
+	if len(missing) > 0 {
+		state = "missing"
+	} else if unverified > 0 {
+		state = "unverified"
+	}
+	return EncodeOK(map[string]any{
+		"download_id":        "youtube:" + jobID,
+		"verification_state": state,
+		"missing_count":      len(missing),
+		"missing":            missing,
+		"checked_at":         nowUnix(),
+		"daemon_checked":     daemonChecked,
+	})
+}
+
+// youtubeDownloadRows projects Core M20.3 YouTube Music download jobs into the
+// downloads.list multi-source row shape, enriching titles/artists/scope from
+// client youtube_job_meta and suppressing child per-track jobs created under a
+// mixed DownloadSession.
+func (r *Router) youtubeDownloadRows(ctx context.Context) []map[string]any {
+	if r.daemonClient == nil || !r.daemonClient.IsConnected() || !r.daemonClient.SupportsYouTube() {
+		return nil
+	}
+	resp, err := r.daemonClient.ListYouTubeJobs(ctx, &pbv1.ListYouTubeJobsRequest{Limit: 100})
+	if err != nil {
+		return nil
+	}
+	metaMap := map[string]library.YouTubeJobMeta{}
+	if r.ytMetaStore != nil {
+		if m, merr := r.ytMetaStore.MapAll(ctx); merr == nil {
+			metaMap = m
+		}
+	}
+	out := make([]map[string]any, 0, len(resp.GetJobs()))
+	for _, job := range resp.GetJobs() {
+		if job == nil || strings.TrimSpace(job.GetJobId()) == "" {
+			continue
+		}
+		meta := metaMap[job.GetJobId()]
+		if strings.TrimSpace(meta.ParentSessionID) != "" {
+			// Child single-track job tracked inside a unified DownloadSession or AlbumCacheJob.
+			continue
+		}
+		state := youtubeJobStateString(job.GetState())
+		progress := 0.0
+		if job.GetTotalBytes() > 0 {
+			progress = float64(job.GetBytesDone()) / float64(job.GetTotalBytes())
+		} else if job.GetFileCount() > 0 {
+			progress = float64(job.GetCompletedCount()) / float64(job.GetFileCount())
+		}
+		title := firstNonEmpty(meta.Title, meta.AlbumTitle, job.GetTargetId())
+		if title == "" {
+			title = "YouTube Music Download"
+		}
+		subtitle := firstNonEmpty(meta.ArtistName, job.GetFormatPref())
+		scopeType := firstNonEmpty(meta.ScopeType, func() string {
+			if job.GetTargetKind() == "album" {
+				return library.OfflineScopeAlbum
+			}
+			return library.OfflineScopeTrack
+		}())
+		scopeID := firstNonEmpty(meta.ScopeID, meta.ParentAlbumMBID, job.GetTargetId())
+		actions := map[string]any{
+			"cancel": state == "queued" || state == "running",
+			"retry":  state == "error" || state == "canceled" || state == "interrupted" || state == "partial",
+			"remove": state != "queued" && state != "running",
+			"verify": state == "ready" || state == "partial",
+		}
+		out = append(out, map[string]any{
+			"download_id":          "youtube:" + job.GetJobId(),
+			"scope_type":           scopeType,
+			"scope_id":             scopeID,
+			"scope_key":            "youtube:" + job.GetJobId(),
+			"kind":                 "youtube",
+			"title":                title,
+			"subtitle":             subtitle,
+			"album_mbid":           meta.ParentAlbumMBID,
+			"artist_name":          meta.ArtistName,
+			"state":                state,
+			"source_kind":          "youtube_music",
+			"source_label":         "YouTube Music",
+			"source_tier":          4,
+			"source_provider_name": "YouTube Music",
+			"target_kind":          job.GetTargetKind(),
+			"target_id":            job.GetTargetId(),
+			"total_tracks":         job.GetFileCount(),
+			"completed_tracks":     job.GetCompletedCount(),
+			"failed_tracks":        job.GetFailedCount(),
+			"bytes_done":           job.GetBytesDone(),
+			"bytes_total":          job.GetTotalBytes(),
+			"progress_percent":     progress * 100,
+			"seed_state":           job.GetSeedState(),
+			"pin_kind":             firstNonEmpty(meta.PinKind, job.GetPinKind()),
+			"error_code":           job.GetErrorCode(),
+			"error_text":           resolvers.SanitizeYouTubeErrorText(job.GetErrorText()),
+			"items":                []map[string]any{},
+			"created_at":           job.GetCreatedAtMs() / 1000,
+			"updated_at":           job.GetUpdatedAtMs() / 1000,
+			"finished_at":          job.GetFinishedAtMs() / 1000,
+			"actions":              actions,
+		})
+	}
+	return out
+}

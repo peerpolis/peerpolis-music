@@ -55,6 +55,7 @@ var (
 	minVersionDebridSource       = SemVer{Major: 0, Minor: 18, Patch: 0}
 	minVersionLibrary            = SemVer{Major: 0, Minor: 19, Patch: 0}
 	minVersionArchive            = SemVer{Major: 0, Minor: 24, Patch: 0}
+	minVersionYouTube            = SemVer{Major: 0, Minor: 35, Patch: 0}
 	// minVersionGroupDiscovery is Core M18.4 (group-scoped signed source-peer
 	// discovery). It is a version gate only because an M18.3 daemon answers the
 	// discovery RPC with no group fields, which is indistinguishable on the wire
@@ -245,6 +246,8 @@ func FeatureMinimumVersion(f Feature) (SemVer, bool) {
 		return minVersionLibrary, true
 	case FeatureArchive:
 		return minVersionArchive, true
+	case FeatureYouTube:
+		return minVersionYouTube, true
 	default:
 		return SemVer{}, false
 	}

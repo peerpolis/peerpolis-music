@@ -29,13 +29,17 @@ type historyRecordRequest struct {
 // playbackSourceHintPayload is the C++-provided identity object. Tier is decoded
 // leniently (number or numeric string) and all fields are validated/normalized before use.
 type playbackSourceHintPayload struct {
-	InfoHash     string          `json:"info_hash,omitempty"`
-	InfoHashV2   string          `json:"info_hash_v2,omitempty"`
-	PiecesRoot   string          `json:"pieces_root,omitempty"`
-	GroupID      string          `json:"group_id,omitempty"`
-	Visibility   string          `json:"visibility,omitempty"`
-	Tier         json.RawMessage `json:"tier,omitempty"`
-	ReleaseTitle string          `json:"release_title,omitempty"`
+	InfoHash       string          `json:"info_hash,omitempty"`
+	InfoHashV2     string          `json:"info_hash_v2,omitempty"`
+	PiecesRoot     string          `json:"pieces_root,omitempty"`
+	GroupID        string          `json:"group_id,omitempty"`
+	Visibility     string          `json:"visibility,omitempty"`
+	Tier           json.RawMessage `json:"tier,omitempty"`
+	ReleaseTitle   string          `json:"release_title,omitempty"`
+	ProviderKind   string          `json:"provider_kind,omitempty"`
+	ExternalID     string          `json:"external_id,omitempty"`
+	YouTubeAlbumID string          `json:"youtube_album_id,omitempty"`
+	YouTubeVideoID string          `json:"youtube_video_id,omitempty"`
 }
 
 // parsePlaybackSourceHint decodes and normalizes the additive playback source object.
@@ -48,6 +52,14 @@ func parsePlaybackSourceHint(raw json.RawMessage) (library.AlbumSourceHint, bool
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return library.AlbumSourceHint{}, false
 	}
+	providerKind := payload.ProviderKind
+	externalID := payload.ExternalID
+	if externalID == "" {
+		externalID = firstNonEmpty(payload.YouTubeAlbumID, payload.YouTubeVideoID)
+	}
+	if providerKind == "" && externalID != "" {
+		providerKind = resolvers.ProviderKindYouTubeMusic
+	}
 	hint := library.NormalizeAlbumSourceHint(library.AlbumSourceHint{
 		InfoHash:     payload.InfoHash,
 		InfoHashV2:   payload.InfoHashV2,
@@ -56,6 +68,8 @@ func parsePlaybackSourceHint(raw json.RawMessage) (library.AlbumSourceHint, bool
 		Visibility:   payload.Visibility,
 		Tier:         parsePlaybackSourceTier(payload.Tier),
 		ReleaseTitle: payload.ReleaseTitle,
+		ProviderKind: providerKind,
+		ExternalID:   externalID,
 	})
 	if !hint.HasIdentity() {
 		return library.AlbumSourceHint{}, false
@@ -231,6 +245,8 @@ type logicalAlbumSource struct {
 	tier         int
 	visibility   string
 	groupID      string
+	providerKind string
+	externalID   string
 	release      string
 	seeders      int
 	infoHash     string
@@ -251,6 +267,8 @@ func buildLogicalAlbumSources(result resolvers.AlbumSourcesResult, hint library.
 			tier:         src.Tier,
 			visibility:   strings.ToUpper(strings.TrimSpace(src.Visibility)),
 			groupID:      strings.TrimSpace(src.GroupID),
+			providerKind: strings.TrimSpace(src.ProviderKind),
+			externalID:   firstNonEmpty(src.YouTubeAlbumID, src.YouTubeVideoID, src.ArchiveIdentifier),
 			release:      firstNonEmpty(src.ReleaseTitle, src.GroupName),
 			seeders:      src.Seeders,
 			hashes:       map[string]struct{}{},
@@ -461,6 +479,9 @@ func albumSourceHintScore(source *logicalAlbumSource, hint library.AlbumSourceHi
 	if albumSourceMatchesHintHash(source, hint) {
 		score += 100
 	}
+	if hint.ExternalID != "" && source.externalID != "" && strings.EqualFold(strings.TrimSpace(hint.ExternalID), strings.TrimSpace(source.externalID)) {
+		score += 100
+	}
 	if hint.GroupID != "" && strings.EqualFold(strings.TrimSpace(hint.GroupID), source.groupID) {
 		score += 20
 	}
@@ -550,7 +571,9 @@ func albumCandidateOpenable(cand resolvers.StreamCandidate) bool {
 		strings.TrimSpace(cand.InfoHash) != "" ||
 		strings.TrimSpace(cand.InfoHashV2Hex) != "" ||
 		strings.TrimSpace(cand.MagnetURI) != "" ||
-		strings.TrimSpace(cand.HTTPSURL) != ""
+		strings.TrimSpace(cand.HTTPSURL) != "" ||
+		strings.TrimSpace(cand.YouTubeVideoID) != "" ||
+		strings.TrimSpace(cand.ArchiveIdentifier) != ""
 }
 
 func albumCandidatePrimaryHash(cand resolvers.StreamCandidate) string {
@@ -684,6 +707,9 @@ func (r *Router) albumCacheIncludeExternal() bool {
 func (r *Router) newAlbumCacheSourcePlanner(albumResolver *resolvers.AlbumSourceResolver, sessions *sourceSessionStore, streamResolver *resolvers.StreamResolver) *albumCacheSourcePlanner {
 	return newAlbumCacheSourcePlanner(albumCacheSourcePlannerDeps{
 		pin: func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec, scopeType, scopeID string) (*library.OfflineLibraryItem, error) {
+			if candidate.Delivery == resolvers.DeliveryYouTubeMusic && strings.TrimSpace(candidate.YouTubeVideoID) != "" {
+				return r.pinYouTubeAlbumCacheTrack(ctx, candidate, spec, scopeType, scopeID)
+			}
 			full, err := r.openerForCandidate(streamResolver, candidate, spec)(ctx, spec)
 			if err != nil || full == nil {
 				return nil, library.ErrOfflineLibraryUnavailable

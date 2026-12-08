@@ -10,6 +10,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Build and verification performance across worktrees and landing hooks: `make verify` routes through `scripts/verify-smart.sh` (classifying `docs`, `version`, `scripts`, `ui-only`, `go-only` with `go list` reverse-closure + selective `embedded_node`/`bridge_smoke`, or `full` via `VERIFY_FULL=1` / `make verify-full`), removes hardcoded `-count=1` from local `test-go`/`test-go-embedded`, enables cross-worktree `ccache` (`CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true`) and parallel `ctest --parallel $(CTEST_JOBS)`, preserves `build/lib/libmusiccore.h` timestamps when C-ABI exports do not change, narrows `validate-packaging`/`version-surfaces` to `build-app`, and updates `scripts/post-commit-build.sh` to skip unaffected `core-lib` builds and build only `--target peerpolis-music` on `main`.
 
+## [0.43.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 38 — YouTube Music as a Configurable Content Source
+([SPEC.md §8 UI M38](SPEC.md#ui-milestone-38-youtube-music-as-a-configurable-source)).
+
+### Added
+
+- `youtube_music` (`YouTube Music`) as the fifth configurable kind in `config.PlaybackSettings.SourceOrder` (default last) alongside `WeakTorrentMinSeeders` (`1..10`, default `2`) and `NormalizeSourceOrder` / `DefaultSourceOrder` updates.
+- Daemon Core M20.3 (`peerpolisd >= 0.35.0`) YouTube RPC bridge (`go/internal/daemon/youtube.go`, `youtube_watcher.go`) and `FeatureYouTube` capability gating (`compat.go`, `capabilities.go`, `ui/cpp/core_bridge.cpp`) — extraction/downloading remains exclusively in `peerpolisd`.
+- 3-stage conditional stream & album resolver evaluation around `youtube_music` (`go/internal/resolvers/usability.go`, `youtube.go`, `youtube_album.go`): consults YouTube Music only when earlier sources yield no usable candidate (nothing found or only uncached torrents below `weak_torrent_min_seeders` seeders), with `"Play anyway"` (`allow_weak_torrents`) override and lossless-preservation for weak torrents; fixed external candidate dedupe key hashing (`sha256` on normalized archive/YouTube IDs).
+- SQLite migration `018_youtube_source.sql` (`youtube_job_meta` + `album_cache_jobs` source metadata columns) and `library.YouTubeMetaStore` enabling stream cache, prefetch, album auto-cache, co-located and remote-mirror offline pinning (`offline.pin`, `LibraryPinInfo`), and `availability` inference (`downloaded` vs `cached`).
+- App command handlers (`youtube.probe`, `youtube.install`, `youtube.config.get`, `youtube.config.set`, `youtube.search`, `youtube.download.start`, `youtube.jobs`, `youtube.job`, `youtube.job.cancel`, `youtube.job.retry`, `youtube.download.remove`), Downloads classifier/list/items/verify/retry/remove parity (`youtube:<job_id>` rows and `parent_session_id` dedupe), and `debuglog` privacy redaction (`youtube.*`, `googlevideo_url`, `yt_dlp_url`, `binary_path`, `ffmpeg_path`, `user_agent`).
+- C++ `AudioController` properties/invokables (`streamDelivery`, `weakFallbackOnly`, `youtubeCapabilityState`, `youtubeCapabilityHint`, `playWeakAnyway`, `searchYouTubeSource`) and QML surfaces across `SettingsView.qml`, `AddonsView.qml`, `SourcesPanel.qml`, `AlbumSourcesDialog.qml`, `DownloadsView.qml`, `SettingsHelp.qml`, and `HintRegistry.qml` (plus `m38_ui`, `m34_ui`, and Go test coverage).
+
 ## [0.42.0] - 2026-12-08
 
 ### Milestone

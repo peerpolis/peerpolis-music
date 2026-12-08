@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -158,6 +159,41 @@ func (s *sourceSessionStore) Get(id string) (*sourceSession, error) {
 	}
 	sess.LastUsedAt = s.now()
 	return sess, nil
+}
+
+// AppendSources adds late-resolved sources (such as post-Debrid YouTube album
+// rows) to a live source session while avoiding duplicate source keys.
+func (s *sourceSessionStore) AppendSources(id string, extra []resolvers.AlbumSource) []resolvers.AlbumSource {
+	if s == nil || strings.TrimSpace(id) == "" || len(extra) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok || sess == nil {
+		return nil
+	}
+	existing := make(map[string]bool, len(sess.Result.Sources))
+	for _, src := range sess.Result.Sources {
+		if src.SourceKey != "" {
+			existing[src.SourceKey] = true
+		}
+	}
+	added := make([]resolvers.AlbumSource, 0, len(extra))
+	for _, src := range extra {
+		if src.SourceKey != "" && existing[src.SourceKey] {
+			continue
+		}
+		if src.SourceID == "" {
+			src.SourceID = fmt.Sprintf("src_%d", len(sess.Result.Sources)+1)
+		}
+		if src.SourceKey != "" {
+			existing[src.SourceKey] = true
+		}
+		sess.Result.Sources = append(sess.Result.Sources, src)
+		added = append(added, src)
+	}
+	return added
 }
 
 func (s *sourceSessionStore) InvalidateAlbum(albumKey string) {

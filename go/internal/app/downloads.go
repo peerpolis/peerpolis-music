@@ -8,7 +8,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
@@ -271,6 +273,7 @@ func (r *Router) archiveDownloadRows(ctx context.Context) []map[string]any {
 	return out
 }
 
+
 func (r *Router) autoCacheRows(ctx context.Context) []map[string]any {
 	if r.albumCache == nil {
 		return nil
@@ -296,6 +299,7 @@ func (r *Router) autoCacheRows(ctx context.Context) []map[string]any {
 	}
 	return out
 }
+
 
 func (r *Router) standaloneTransferRows(seenTransfers, activeHandoffHashes map[string]bool) []map[string]any {
 	if r.telemetry == nil {
@@ -324,6 +328,7 @@ func (r *Router) standaloneTransferRows(seenTransfers, activeHandoffHashes map[s
 	}
 	return out
 }
+
 
 func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, error) {
 	scopes, err := r.downloadsStore.ScopesWithPinsWithoutFinishedSession(ctx)
@@ -454,6 +459,73 @@ func (r *Router) handleDownloadsItems(ctx context.Context, reqJSON []byte) []byt
 }
 
 func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit int, state string) ([]map[string]any, int, bool, string, error) {
+	if strings.HasPrefix(id, "youtube:") {
+		if r.daemonClient == nil || !r.daemonClient.IsConnected() {
+			return nil, 0, false, "", daemon.ErrNotConnected
+		}
+		if !r.daemonClient.SupportsYouTube() {
+			return nil, 0, false, "", errors.New("youtube source unsupported")
+		}
+		jobID := strings.TrimSpace(strings.TrimPrefix(id, "youtube:"))
+		resp, err := r.daemonClient.GetYouTubeJob(ctx, jobID)
+		if err != nil {
+			return nil, 0, false, "", err
+		}
+		var meta library.YouTubeJobMeta
+		if r.ytMetaStore != nil {
+			meta, _, _ = r.ytMetaStore.Get(ctx, jobID)
+		}
+		mirrorSet := r.mirrorContentSet(ctx)
+		allItems := make([]map[string]any, 0, len(resp.GetFiles()))
+		for _, f := range resp.GetFiles() {
+			if f == nil {
+				continue
+			}
+			fState := strings.ToLower(strings.TrimSpace(f.GetState()))
+			if state != "" && fState != state {
+				continue
+			}
+			pct := 0.0
+			if f.GetSizeBytes() > 0 {
+				pct = float64(f.GetBytesDone()) * 100.0 / float64(f.GetSizeBytes())
+			} else if fState == "imported" {
+				pct = 100
+			}
+			prov := ""
+			localPath := strings.TrimSpace(f.GetAbsPath())
+			libState := ""
+			if f.GetContentId() != "" {
+				if mirrorSet[f.GetContentId()] {
+					prov = provenanceMirror
+				} else {
+					prov = provenanceDaemonLibrary
+				}
+				libState = "present"
+			}
+			tk := library.CanonicalTrackKey("", meta.ArtistName, firstNonEmpty(f.GetTitle(), meta.Title))
+			allItems = append(allItems, map[string]any{
+				"track_key":          tk,
+				"video_id":           f.GetVideoId(),
+				"title":              firstNonEmpty(f.GetTitle(), f.GetVideoId()),
+				"artist_name":        meta.ArtistName,
+				"state":              fState,
+				"percent":            pct,
+				"bytes_done":         f.GetBytesDone(),
+				"bytes_total":        f.GetSizeBytes(),
+				"error_code":         f.GetErrorCode(),
+				"error_text":         resolvers.SanitizeYouTubeErrorText(f.GetErrorText()),
+				"local_path":         localPath,
+				"canonical_path":     localPath,
+				"library_state":      libState,
+				"library_rel_path":   f.GetRelPath(),
+				"pin_kind":           firstNonEmpty(meta.PinKind, resp.GetJob().GetPinKind()),
+				"source_tier":        4,
+				"source_label":       "YouTube Music",
+				"storage_provenance": prov,
+			})
+		}
+		return paginateMaps(allItems, offset, limit), len(allItems), false, "", nil
+	}
 	if strings.HasPrefix(id, "cloud:") || strings.HasPrefix(id, "debrid:") {
 		if r.debridCloud == nil {
 			return nil, 0, false, "", errors.New("debrid cloud not initialized")
@@ -595,6 +667,9 @@ func (r *Router) handleDownloadsVerify(ctx context.Context, reqJSON []byte) []by
 	}
 	if strings.HasPrefix(req.DownloadID, "legacy:") {
 		return EncodeErrorCode("not_supported", errors.New("Legacy downloads are verified through their pins."))
+	}
+	if strings.HasPrefix(req.DownloadID, "youtube:") {
+		return r.verifyYouTubeDownload(ctx, strings.TrimSpace(strings.TrimPrefix(req.DownloadID, "youtube:")))
 	}
 	sess, ok, _ := r.downloadsStore.Get(ctx, req.DownloadID)
 	if !ok {
@@ -801,6 +876,22 @@ func (r *Router) handleDownloadRetry(ctx context.Context, reqJSON []byte) []byte
 	if strings.HasPrefix(req.DownloadID, "legacy:") {
 		return EncodeErrorCode("not_supported", errors.New("Open the album and download again."))
 	}
+	if strings.HasPrefix(req.DownloadID, "youtube:") {
+		if r.daemonClient == nil || !r.daemonClient.IsConnected() {
+			return EncodeError(daemon.ErrNotConnected)
+		}
+		jobID := strings.TrimSpace(strings.TrimPrefix(req.DownloadID, "youtube:"))
+		resp, err := r.daemonClient.RetryYouTubeJob(ctx, jobID)
+		if err != nil {
+			return EncodeError(err)
+		}
+		_ = r.Emit("downloads.updated", map[string]any{"download_id": "youtube:" + resp.GetJobId(), "action": "retry"})
+		return EncodeOK(map[string]any{
+			"started":     true,
+			"download_id": "youtube:" + resp.GetJobId(),
+			"job_id":      resp.GetJobId(),
+		})
+	}
 	sess, ok, _ := r.downloadsStore.Get(ctx, req.DownloadID)
 	if !ok {
 		return EncodeErrorCode("not_found", errors.New("Download not found."))
@@ -930,6 +1021,21 @@ func (r *Router) handleDownloadRemoveOffline(ctx context.Context, reqJSON []byte
 	if !req.Confirm {
 		return EncodeErrorCode("confirm_required", errors.New("Confirm removing the offline copy."))
 	}
+	if strings.HasPrefix(req.DownloadID, "youtube:") {
+		if r.daemonClient == nil || !r.daemonClient.IsConnected() {
+			return EncodeError(daemon.ErrNotConnected)
+		}
+		jobID := strings.TrimSpace(strings.TrimPrefix(req.DownloadID, "youtube:"))
+		resp, err := r.removeYouTubeDownloadAndPins(ctx, r.daemonClient, jobID, nil, nil)
+		if err != nil {
+			return EncodeError(err)
+		}
+		return EncodeOK(map[string]any{
+			"removed_pins":    resp.GetRemovedPins(),
+			"removed_files":   resp.GetRemovedFiles(),
+			"reclaimed_bytes": 0,
+		})
+	}
 	if strings.HasPrefix(req.DownloadID, "cloud:") {
 		if r.debridCloud == nil {
 			return EncodeErrorCode("cloud_disabled", errors.New("Debrid cloud caching is not available."))
@@ -1055,6 +1161,21 @@ func (r *Router) handleDownloadsBulk(ctx context.Context, reqJSON []byte) []byte
 				}
 			}
 		}
+		if r.daemonClient != nil && r.daemonClient.IsConnected() && r.daemonClient.SupportsYouTube() {
+			if yResp, yerr := r.daemonClient.ListYouTubeJobs(ctx, &pbv1.ListYouTubeJobsRequest{Limit: 100}); yerr == nil && yResp != nil {
+				for _, job := range yResp.GetJobs() {
+					if job == nil {
+						continue
+					}
+					st := youtubeJobStateString(job.GetState())
+					if st == "queued" || st == "running" {
+						if cResp, cerr := r.daemonClient.CancelYouTubeJob(ctx, job.GetJobId()); cerr == nil && cResp.GetCanceled() {
+							started = append(started, "youtube:"+job.GetJobId())
+						}
+					}
+				}
+			}
+		}
 		return EncodeOK(map[string]any{"started": started})
 	case "retry_all_failed":
 		failed, _, _ := r.downloadsStore.List(ctx, library.DownloadSessionFilter{Tab: "failed", Limit: 50})
@@ -1076,6 +1197,21 @@ func (r *Router) handleDownloadsBulk(ctx context.Context, reqJSON []byte) []byte
 				started = append(started, env.Data.DownloadID)
 			} else {
 				deferred = append(deferred, s.SessionID)
+			}
+		}
+		if r.daemonClient != nil && r.daemonClient.IsConnected() && r.daemonClient.SupportsYouTube() {
+			if yResp, yerr := r.daemonClient.ListYouTubeJobs(ctx, &pbv1.ListYouTubeJobsRequest{Limit: 100}); yerr == nil && yResp != nil {
+				for _, job := range yResp.GetJobs() {
+					if job == nil {
+						continue
+					}
+					st := youtubeJobStateString(job.GetState())
+					if st == "error" || st == "canceled" || st == "interrupted" || st == "partial" {
+						if rResp, rerr := r.daemonClient.RetryYouTubeJob(ctx, job.GetJobId()); rerr == nil && rResp.GetJobId() != "" {
+							started = append(started, "youtube:"+rResp.GetJobId())
+						}
+					}
+				}
 			}
 		}
 		return EncodeOK(map[string]any{"started": started, "deferred": deferred})

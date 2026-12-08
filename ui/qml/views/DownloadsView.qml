@@ -121,6 +121,8 @@ Item {
         if (!row) return
         if (String(row.download_id || "").indexOf("archive:") === 0) {
             coreBridge.callAsyncParams("archive.cancel", { job_id: String(row.download_id || "").substring(8) })
+        } else if (String(row.download_id || "").indexOf("youtube:") === 0) {
+            coreBridge.callAsyncParams("youtube.job.cancel", { job_id: String(row.download_id || "").substring(8) })
         } else if (String(row.download_id || "").indexOf("cloud:") === 0) {
             coreBridge.callAsyncParams("debrid.cloud.cancel", { job_id: String(row.cloud_job_id || "") })
         } else if (String(row.download_id || "").indexOf("transfer:") === 0) {
@@ -150,6 +152,10 @@ Item {
         if (!row) return
         if (String(row.download_id || "").indexOf("archive:") === 0) {
             coreBridge.callAsyncParams("archive.retry", { job_id: String(row.download_id || "").substring(8) })
+            return
+        }
+        if (String(row.download_id || "").indexOf("youtube:") === 0) {
+            coreBridge.callAsyncParams("youtube.job.retry", { job_id: String(row.download_id || "").substring(8) })
             return
         }
         coreBridge.callAsyncParams("downloads.retry", {
@@ -195,6 +201,8 @@ Item {
         if (removeArmedId.length === 0) return
         if (removeArmedId.indexOf("archive:") === 0) {
             coreBridge.callAsyncParams("archive.remove", { job_id: removeArmedId.substring(8) })
+        } else if (removeArmedId.indexOf("youtube:") === 0) {
+            coreBridge.callAsyncParams("youtube.download.remove", { job_id: removeArmedId.substring(8) })
         } else {
             coreBridge.callAsyncParams("downloads.removeOffline", { download_id: removeArmedId, confirm: true })
         }
@@ -743,6 +751,12 @@ Item {
                                     font.pixelSize: Theme.fontSm
                                     font.bold: true
                                     elide: Text.ElideRight
+                                }
+                                Label {
+                                    visible: !!modelData.source_label && String(modelData.source_label).length > 0
+                                    text: String(modelData.source_label || "")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 10
                                 }
                                 Label {
                                     text: downloadsView.rowStateLabel(modelData)

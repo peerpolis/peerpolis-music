@@ -157,6 +157,9 @@ type StreamResolveRequest struct {
 	IncludeExternal       *bool                    `json:"include_external,omitempty"`
 	PreferPeerPolisGroups *bool                    `json:"prefer_peerpolis_groups,omitempty"`
 	SourceOrder           []string                 `json:"source_order,omitempty"`
+	MinTorrentSeeders     int                      `json:"min_torrent_seeders,omitempty"`
+	AllowWeakTorrents     bool                     `json:"allow_weak_torrents,omitempty"`
+	ForceYouTube          bool                     `json:"force_youtube,omitempty"`
 	ExternalFallbackMode  string                   `json:"external_fallback_mode,omitempty"`
 	// UI Milestone 35: client-correlated progressive resolve. ResolveToken is
 	// opaque and echoed in every progress event; CancelToken is the control form
@@ -213,6 +216,15 @@ func (r StreamResolveRequest) resolvedOptions() resolvers.ResolveOptions {
 	}
 	if len(opts.SourceOrder) == 0 && len(r.SourceOrder) > 0 {
 		opts.SourceOrder = append([]string(nil), r.SourceOrder...)
+	}
+	if opts.MinTorrentSeeders <= 0 && r.MinTorrentSeeders > 0 {
+		opts.MinTorrentSeeders = r.MinTorrentSeeders
+	}
+	if !opts.AllowWeakTorrents && r.AllowWeakTorrents {
+		opts.AllowWeakTorrents = true
+	}
+	if !opts.ForceYouTube && r.ForceYouTube {
+		opts.ForceYouTube = true
 	}
 	if opts.ExternalFallbackMode == "" && r.ExternalFallbackMode != "" {
 		opts.ExternalFallbackMode = r.ExternalFallbackMode
@@ -462,6 +474,7 @@ type Router struct {
 	albumSources       *resolvers.AlbumSourceResolver
 	sourceSessions     *sourceSessionStore
 	downloadsStore     *library.DownloadSessionStore
+	ytMetaStore        *library.YouTubeMetaStore
 	libraryMigration   *library.LibraryMigrationStore
 	availability       *availabilityTracker
 
@@ -709,6 +722,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		curSettings.Playback.ExternalFallbackMode,
 	)
 	streamResolver.SetSourceOrder(curSettings.Playback.SourceOrder)
+	streamResolver.SetMinTorrentSeeders(curSettings.Playback.WeakTorrentMinSeeders)
 	streamResolver.SetOfflinePinLookup(offlineStore)
 	streamResolver.SetExternalProviderLoader(providerLoader)
 	streamResolver.SetMetaInfoCache(metainfoCache)
@@ -823,6 +837,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.mirrorStore = mirrorStore
 	r.mirrorMgr = mirrorMgr
 
+	ytMetaStore := library.NewYouTubeMetaStore(db)
+	r.ytMetaStore = ytMetaStore
 	offlineMgr := library.NewOfflinePinManager(
 		offlineStore,
 		effectiveOfflineDir,
@@ -832,7 +848,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			_ = r.Emit(eventType, payload)
 		},
 	).
-		WithLibraryPinner(newDaemonLibraryPinner(daemonClient)).
+		WithLibraryPinner(newDaemonLibraryPinner(daemonClient).WithYouTubeMetaStore(ytMetaStore)).
 		WithMirror(mirrorMgr).
 		WithTrustedOrigins(r.trustedStreamOrigins).
 		WithTransferCloser(func(ctx context.Context, transferID string) error {
@@ -970,6 +986,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.availability = newAvailabilityTracker(func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
 	})
+	go daemonClient.PumpYouTubeJobEvents(rootCtx, 250, r.onYouTubeJobEvent)
 	transferWatcher.WithObserver(func(kind string, st *pbv1.TransferStatus) {
 		prefetchMgr.OnTransferStatus(kind, st)
 		telemetryHub.OnTransfer(kind, st)
@@ -1472,6 +1489,26 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleArchiveGetConfig(callCtx, daemonClient, reqJSON)
 		case "archive.config.set":
 			return r.handleArchiveSetConfig(callCtx, daemonClient, reqJSON)
+		case "youtube.probe":
+			return r.handleYouTubeProbe(callCtx, daemonClient, reqJSON)
+		case "youtube.install":
+			return r.handleYouTubeInstall(callCtx, daemonClient, reqJSON)
+		case "youtube.config.get":
+			return r.handleYouTubeConfigGet(callCtx, daemonClient, reqJSON)
+		case "youtube.config.set":
+			return r.handleYouTubeConfigSet(callCtx, daemonClient, reqJSON)
+		case "youtube.download.start":
+			return r.handleYouTubeDownloadStart(callCtx, daemonClient, reqJSON)
+		case "youtube.jobs":
+			return r.handleYouTubeJobs(callCtx, daemonClient, reqJSON)
+		case "youtube.job":
+			return r.handleYouTubeJob(callCtx, daemonClient, reqJSON)
+		case "youtube.job.cancel":
+			return r.handleYouTubeJobCancel(callCtx, daemonClient, reqJSON)
+		case "youtube.job.retry":
+			return r.handleYouTubeJobRetry(callCtx, daemonClient, reqJSON)
+		case "youtube.download.remove":
+			return r.handleYouTubeDownloadRemove(callCtx, daemonClient, reqJSON)
 		case "library.playlists.shareToGroup":
 			return r.handleLibraryPlaylistsShareToGroup(callCtx, libStore, daemonClient, store, netTracker, paths, reqJSON)
 		case "groups.list":
@@ -2300,6 +2337,7 @@ func (r *Router) handleSettingsUpdate(
 			updated.Playback.ExternalFallbackMode,
 		)
 		resolver.SetSourceOrder(updated.Playback.SourceOrder)
+		resolver.SetMinTorrentSeeders(updated.Playback.WeakTorrentMinSeeders)
 		if reg, regErr := buildDebridRegistry(updated, metadata.DefaultUserAgent(version.Release()), r.debridMetrics); regErr == nil {
 			resolver.SetDebridRegistry(reg)
 			if r.debridCloud != nil {

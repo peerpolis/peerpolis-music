@@ -198,7 +198,7 @@ ScrollView {
         if (hasCtrl && audioController.sourcesOrderingSummary && String(audioController.sourcesOrderingSummary).length > 0) {
             return String(audioController.sourcesOrderingSummary)
         }
-        return qsTr("Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm")
+        return qsTr("Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm → YouTube Music")
     }
     readonly property var providerErrorsList: hasCtrl && audioController.providerErrors ? audioController.providerErrors : []
     // UI Milestone 35: progressive phase copy. These helpers tolerate the test
@@ -668,9 +668,11 @@ ScrollView {
                 }
 
                 Label {
-                    visible: sourcesPanel.hasCtrl && (audioController.streamTier === 3 || audioController.streamTier === 4 || audioController.streamVisibility === "PUBLIC_OPEN")
+                    visible: sourcesPanel.hasCtrl && (audioController.streamDelivery === "youtube_music" || audioController.streamTier === 3 || audioController.streamTier === 4 || audioController.streamVisibility === "PUBLIC_OPEN")
                     Layout.fillWidth: true
-                    text: qsTr("Reciprocal public seeding active via peerpolisd.")
+                    text: (sourcesPanel.hasCtrl && audioController.streamDelivery === "youtube_music")
+                        ? qsTr("Streamed via peerpolisd loopback proxy.")
+                        : qsTr("Reciprocal public seeding active via peerpolisd.")
                     color: Theme.textMuted
                     font.pixelSize: 10
                     wrapMode: Text.Wrap
@@ -829,6 +831,65 @@ ScrollView {
             Layout.fillWidth: true
             text: sourcesPanel.hasCtrl ? audioController.sourcesWarning : ""
             color: Theme.statusWarning
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        // UI M38: Weak-torrent notice with explicit "Play anyway" override
+        Rectangle {
+            objectName: "sourcesWeakFallbackBanner"
+            visible: sourcesPanel.hasCtrl && audioController.weakFallbackOnly
+            Layout.fillWidth: true
+            implicitHeight: weakBannerCol.implicitHeight + Theme.spaceSm * 2
+            radius: Theme.radiusSm
+            color: Theme.tintColor(Theme.statusWarning, 0.14)
+            border.color: Theme.statusWarning
+            border.width: 1
+
+            ColumnLayout {
+                id: weakBannerCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceSm
+                spacing: Theme.spaceXs
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Only low-seeder torrents (no Debrid cache) matched earlier sources.")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Button {
+                    id: playWeakAnywayBtn
+                    objectName: "sourcesPlayWeakAnywayButton"
+                    Layout.fillWidth: true
+                    text: qsTr("Play anyway")
+                    onClicked: if (sourcesPanel.hasCtrl) audioController.playWeakAnyway()
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: playWeakAnywayBtn.hovered ? Theme.bgHover : Theme.bgElevated
+                        border.color: Theme.borderSubtle
+                        border.width: 1
+                    }
+                    contentItem: Label {
+                        text: playWeakAnywayBtn.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+
+        // UI M38: YouTube Music capability notice (missing/outdated yt-dlp)
+        Label {
+            visible: sourcesPanel.hasCtrl && audioController.youtubeCapabilityHint.length > 0
+            Layout.fillWidth: true
+            text: sourcesPanel.hasCtrl ? audioController.youtubeCapabilityHint : ""
+            color: Theme.textMuted
             font.pixelSize: Theme.fontXs
             wrapMode: Text.Wrap
         }
@@ -1036,6 +1097,46 @@ ScrollView {
                                     anchors.centerIn: parent
                                     text: qsTr("Not cached")
                                     color: Theme.textMuted
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Rectangle {
+                                objectName: "sourcesWeakChip"
+                                visible: !!(candCard.modelData && candCard.modelData.usability_state === "weak")
+                                implicitHeight: 18
+                                implicitWidth: weakChipLbl.implicitWidth + 10
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(Theme.statusWarning, 0.18)
+                                border.color: Theme.statusWarning
+                                border.width: 1
+
+                                Label {
+                                    id: weakChipLbl
+                                    anchors.centerIn: parent
+                                    text: qsTr("Weak swarm")
+                                    color: Theme.statusWarning
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Rectangle {
+                                objectName: "sourcesYouTubeChip"
+                                visible: !!(candCard.modelData && candCard.modelData.delivery === "youtube_music")
+                                implicitHeight: 18
+                                implicitWidth: ytChipLbl.implicitWidth + 10
+                                radius: Theme.radiusPill
+                                color: Theme.tintColor(Theme.accent, 0.18)
+                                border.color: Theme.accent
+                                border.width: 1
+
+                                Label {
+                                    id: ytChipLbl
+                                    anchors.centerIn: parent
+                                    text: qsTr("YouTube Music")
+                                    color: Theme.accent
                                     font.pixelSize: 9
                                     font.bold: true
                                 }

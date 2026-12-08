@@ -42,7 +42,8 @@ func IsSensitiveKey(key string) bool {
 		"api_token", "x-amz-signature", "x-amz-credential", "x-amz-security-token",
 		"key-pair-id", "https_url", "http_headers", "stream_url", "download_url",
 		"magnet_uri", "trackers", "tracker_url", "tracker_urls",
-		"candidate_id", "local_path", "file_path":
+		"candidate_id", "local_path", "file_path", "user_agent", "binary_path", "ffmpeg_path",
+		"yt_dlp_url", "googlevideo_url":
 		return true
 	}
 	for _, needle := range []string{
@@ -69,6 +70,9 @@ func IsSensitiveCommand(cmd string) bool {
 	case c == "settings.get" || c == "settings.update":
 		return true
 	case strings.HasPrefix(c, "addons."):
+		return true
+	case strings.HasPrefix(c, "youtube."):
+		// UI M38: YouTube Music searches, binary paths, config, and stream metadata are sensitive.
 		return true
 	case strings.HasPrefix(c, "debrid."):
 		return true

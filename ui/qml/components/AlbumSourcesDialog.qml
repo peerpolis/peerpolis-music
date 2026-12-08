@@ -781,10 +781,18 @@ OverlayPanel {
         if (keys.length === 0 && ranked.length === 0) return
         var next = root.sources.slice(0)
         var changed = false
+        var appliedKeys = ({})
         for (var i = 0; i < next.length; ++i) {
             var key = String(next[i].source_key || "")
             if (key.length === 0 || !updates[key]) continue
             next[i] = updates[key]
+            appliedKeys[key] = true
+            changed = true
+        }
+        for (var kIdx = 0; kIdx < keys.length; ++kIdx) {
+            var addKey = keys[kIdx]
+            if (appliedKeys[addKey] || !updates[addKey]) continue
+            next.push(updates[addKey])
             changed = true
         }
         if (ranked.length > 0) {
@@ -1115,8 +1123,10 @@ OverlayPanel {
     function isDebridCandidate(source) {
         if (!source) return false
         if (Number(source.tier || 0) < 4) return false
-        if (String(source.delivery || "") === "archive") return false
+        var deliv = String(source.delivery || "")
+        if (deliv === "archive" || deliv === "youtube_music") return false
         if (String(source.archive_identifier || "").length > 0) return false
+        if (String(source.youtube_album_id || source.youtube_video_id || "").length > 0) return false
         return true
     }
 

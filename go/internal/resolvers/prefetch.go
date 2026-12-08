@@ -359,6 +359,7 @@ func (m *PrefetchManager) finishCandidate(ctx context.Context, entry *prefetchEn
 	entry.muSetCandidate(&best, "resolved")
 	entry.muSetState("warming")
 
+	ttl := 10 * time.Minute
 	if best.Delivery == DeliveryArchive {
 		// Archive playback opens a core loopback stream; background prefetch is
 		// intentionally opt-in and remains off by default.
@@ -383,6 +384,15 @@ func (m *PrefetchManager) finishCandidate(ctx context.Context, entry *prefetchEn
 			return
 		}
 		openedCandidate := opened.Candidate
+		if openedCandidate.YouTubeExpiresAtUnixMS > 0 {
+			untilExpiry := time.Until(time.UnixMilli(openedCandidate.YouTubeExpiresAtUnixMS)) - 15*time.Second
+			if untilExpiry < 30*time.Second {
+				untilExpiry = 30 * time.Second
+			}
+			if untilExpiry < ttl {
+				ttl = untilExpiry
+			}
+		}
 		entry.muSetCandidate(&openedCandidate, "ready")
 		entry.muSetReady(true, "ready")
 	} else if best.Tier >= TierExternal && albumKey != "" {
@@ -394,10 +404,10 @@ func (m *PrefetchManager) finishCandidate(ctx context.Context, entry *prefetchEn
 		return
 	}
 
-	entry.setExpiry(10 * time.Minute)
+	entry.setExpiry(ttl)
 	m.emitUpdate(entry, true)
 	token := entry.token
-	time.AfterFunc(10*time.Minute, func() { m.Cancel(token) })
+	time.AfterFunc(ttl, func() { m.Cancel(token) })
 }
 
 func (m *PrefetchManager) fail(entry *prefetchEntry, state string) {

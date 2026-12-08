@@ -54,6 +54,9 @@ const (
 	SourceKindDebridCached   = "debrid_cached"
 	SourceKindPeerPolisGroup = "peerpolis_groups"
 	SourceKindPublicSwarm    = "public_swarm"
+	SourceKindYouTubeMusic   = "youtube_music"
+	DefaultWeakTorrentMinSeeders = 2
+	MaxWeakTorrentMinSeeders     = 10
 )
 
 // DefaultSourceOrder returns the default remote source priority order.
@@ -64,6 +67,7 @@ func DefaultSourceOrder() []string {
 		SourceKindDebridCached,
 		SourceKindPeerPolisGroup,
 		SourceKindPublicSwarm,
+		SourceKindYouTubeMusic,
 	}
 }
 
@@ -85,6 +89,8 @@ func NormalizeSourceOrder(order []string) []string {
 			canonical = SourceKindPeerPolisGroup
 		case SourceKindPublicSwarm, "swarm", "public-swarm":
 			canonical = SourceKindPublicSwarm
+		case SourceKindYouTubeMusic, "youtube", "yt", "ytm", "youtube-music":
+			canonical = SourceKindYouTubeMusic
 		default:
 			continue
 		}
@@ -124,7 +130,8 @@ type PlaybackSettings struct {
 	WarmOnAlbumView           bool     `json:"warm_on_album_view"`          // default false
 	AlbumAutoCache            bool     `json:"album_auto_cache"`            // default false
 	PreferDebridOverSwarm     bool     `json:"prefer_debrid_over_swarm"`    // default true
-	SourceOrder               []string `json:"source_order"`                // ordered permutation of ["archive", "debrid_cached", "peerpolis_groups", "public_swarm"]
+	SourceOrder               []string `json:"source_order"`                // ordered permutation of ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
+	WeakTorrentMinSeeders     int      `json:"weak_torrent_min_seeders"`    // 1..10; default 2 (0-1 seeders without Debrid cache treated as unusable)
 }
 
 // NetworkSettings configures Wi-Fi vs. metered quality profiles, sync/seeding constraints,
@@ -504,6 +511,7 @@ func DefaultSettings() Settings {
 			AlbumAutoCache:            false,
 			PreferDebridOverSwarm:     true,
 			SourceOrder:               DefaultSourceOrder(),
+			WeakTorrentMinSeeders:     DefaultWeakTorrentMinSeeders,
 		},
 		Network: NetworkSettings{
 			WiFiQualityProfile:       "lossless",
@@ -633,6 +641,11 @@ func normalizeSettings(s Settings) Settings {
 		s.Playback.EQActivePresetID = "flat"
 	}
 	s.Playback.SourceOrder = NormalizeSourceOrder(s.Playback.SourceOrder)
+	if s.Playback.WeakTorrentMinSeeders <= 0 {
+		s.Playback.WeakTorrentMinSeeders = DefaultWeakTorrentMinSeeders
+	} else if s.Playback.WeakTorrentMinSeeders > MaxWeakTorrentMinSeeders {
+		s.Playback.WeakTorrentMinSeeders = MaxWeakTorrentMinSeeders
+	}
 
 	s.Network.WiFiQualityProfile = normalizeQualityProfile(s.Network.WiFiQualityProfile, "lossless")
 	s.Network.MeteredQualityProfile = normalizeQualityProfile(s.Network.MeteredQualityProfile, "balanced")

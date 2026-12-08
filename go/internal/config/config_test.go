@@ -321,14 +321,30 @@ func TestM7SettingsRedactionAndNetworkPolicy(t *testing.T) {
 func TestM34SourceOrderDefaultsNormalizationAndPersistence(t *testing.T) {
 	t.Parallel()
 
-	wantDefault := []string{SourceKindArchive, SourceKindDebridCached, SourceKindPeerPolisGroup, SourceKindPublicSwarm}
-	if got := DefaultSourceOrder(); len(got) != 4 || got[0] != wantDefault[0] || got[1] != wantDefault[1] || got[2] != wantDefault[2] || got[3] != wantDefault[3] {
+	wantDefault := []string{
+		SourceKindArchive,
+		SourceKindDebridCached,
+		SourceKindPeerPolisGroup,
+		SourceKindPublicSwarm,
+		SourceKindYouTubeMusic,
+	}
+	if got := DefaultSourceOrder(); len(got) != len(wantDefault) ||
+		got[0] != wantDefault[0] ||
+		got[1] != wantDefault[1] ||
+		got[2] != wantDefault[2] ||
+		got[3] != wantDefault[3] ||
+		got[4] != wantDefault[4] {
 		t.Fatalf("DefaultSourceOrder() = %v, want %v", got, wantDefault)
 	}
 
-	normalized := NormalizeSourceOrder([]string{"  SWARM ", "Internet_Archive", "unknown_kind", "debrid", "swarm"})
-	wantNorm := []string{SourceKindPublicSwarm, SourceKindArchive, SourceKindDebridCached, SourceKindPeerPolisGroup}
-	if len(normalized) != 4 || normalized[0] != wantNorm[0] || normalized[1] != wantNorm[1] || normalized[2] != wantNorm[2] || normalized[3] != wantNorm[3] {
+	normalized := NormalizeSourceOrder([]string{"  SWARM ", "Internet_Archive", "unknown_kind", "debrid", "swarm", "ytm"})
+	wantNorm := []string{SourceKindPublicSwarm, SourceKindArchive, SourceKindDebridCached, SourceKindYouTubeMusic, SourceKindPeerPolisGroup}
+	if len(normalized) != len(wantNorm) ||
+		normalized[0] != wantNorm[0] ||
+		normalized[1] != wantNorm[1] ||
+		normalized[2] != wantNorm[2] ||
+		normalized[3] != wantNorm[3] ||
+		normalized[4] != wantNorm[4] {
 		t.Fatalf("NormalizeSourceOrder() = %v, want %v", normalized, wantNorm)
 	}
 
@@ -338,21 +354,31 @@ func TestM34SourceOrderDefaultsNormalizationAndPersistence(t *testing.T) {
 		t.Fatalf("NewSettingsStore failed: %v", err)
 	}
 	def := store.Get()
-	if len(def.Playback.SourceOrder) != 4 || def.Playback.SourceOrder[0] != SourceKindArchive || def.Playback.SourceOrder[1] != SourceKindDebridCached {
+	if len(def.Playback.SourceOrder) != 5 || def.Playback.SourceOrder[0] != SourceKindArchive || def.Playback.SourceOrder[4] != SourceKindYouTubeMusic {
 		t.Fatalf("unexpected default SourceOrder: %v", def.Playback.SourceOrder)
+	}
+	if def.Playback.WeakTorrentMinSeeders != DefaultWeakTorrentMinSeeders {
+		t.Fatalf("WeakTorrentMinSeeders = %d, want %d", def.Playback.WeakTorrentMinSeeders, DefaultWeakTorrentMinSeeders)
 	}
 
 	next := def
 	next.Playback.SourceOrder = []string{"groups", "debrid_cached", "bogus", "groups"}
+	next.Playback.WeakTorrentMinSeeders = 4
 	updated, err := store.Update(next)
 	if err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
-	wantPersisted := []string{SourceKindPeerPolisGroup, SourceKindDebridCached, SourceKindArchive, SourceKindPublicSwarm}
+	wantPersisted := []string{SourceKindPeerPolisGroup, SourceKindDebridCached, SourceKindArchive, SourceKindPublicSwarm, SourceKindYouTubeMusic}
+	if len(updated.Playback.SourceOrder) != len(wantPersisted) {
+		t.Fatalf("updated SourceOrder = %v, want %v", updated.Playback.SourceOrder, wantPersisted)
+	}
 	for i := range wantPersisted {
 		if updated.Playback.SourceOrder[i] != wantPersisted[i] {
 			t.Fatalf("updated SourceOrder = %v, want %v", updated.Playback.SourceOrder, wantPersisted)
 		}
+	}
+	if updated.Playback.WeakTorrentMinSeeders != 4 {
+		t.Fatalf("updated WeakTorrentMinSeeders = %d, want 4", updated.Playback.WeakTorrentMinSeeders)
 	}
 
 	reloadedStore, err := NewSettingsStore(settingsPath)
@@ -364,6 +390,26 @@ func TestM34SourceOrderDefaultsNormalizationAndPersistence(t *testing.T) {
 		if reloaded.Playback.SourceOrder[i] != wantPersisted[i] {
 			t.Fatalf("reloaded SourceOrder = %v, want %v", reloaded.Playback.SourceOrder, wantPersisted)
 		}
+	}
+	if reloaded.Playback.WeakTorrentMinSeeders != 4 {
+		t.Fatalf("reloaded WeakTorrentMinSeeders = %d, want 4", reloaded.Playback.WeakTorrentMinSeeders)
+	}
+
+	// Legacy JSON without WeakTorrentMinSeeders or youtube_music normalizes cleanly.
+	legacyPath := filepath.Join(t.TempDir(), "settings-legacy-m38.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"playback":{"source_order":["public_swarm","archive","debrid_cached","peerpolis_groups"]}}`), 0o600); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	legacyStore, err := NewSettingsStore(legacyPath)
+	if err != nil {
+		t.Fatalf("load legacy store: %v", err)
+	}
+	legacy := legacyStore.Get()
+	if legacy.Playback.WeakTorrentMinSeeders != DefaultWeakTorrentMinSeeders {
+		t.Fatalf("legacy WeakTorrentMinSeeders = %d, want %d", legacy.Playback.WeakTorrentMinSeeders, DefaultWeakTorrentMinSeeders)
+	}
+	if len(legacy.Playback.SourceOrder) != 5 || legacy.Playback.SourceOrder[4] != SourceKindYouTubeMusic {
+		t.Fatalf("legacy SourceOrder = %v, want youtube_music appended last", legacy.Playback.SourceOrder)
 	}
 }
 

@@ -59,7 +59,8 @@ ScrollView {
     property bool playbackPrefetchTier4: true
     property bool playbackWarmOnAlbumView: false
     property bool playbackPreferDebrid: true
-    property var sourceOrder: ["archive", "debrid_cached", "peerpolis_groups", "public_swarm"]
+    property var sourceOrder: ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
+    property int weakTorrentMinSeeders: 2
     property bool playbackAlbumAutoCache: false
     property bool networkWifiOnlyAlbumCache: true
     property bool networkPrefetchOnMetered: false
@@ -1022,7 +1023,7 @@ ScrollView {
     }
 
     function defaultSourceOrder() {
-        return ["archive", "debrid_cached", "peerpolis_groups", "public_swarm"]
+        return ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
     }
 
     function normalizeSourceOrder(order) {
@@ -1064,6 +1065,11 @@ ScrollView {
             return {
                 title: qsTr("Public Swarm"),
                 subtitle: qsTr("Uncached external torrents and public P2P swarms")
+            }
+        case "youtube_music":
+            return {
+                title: qsTr("YouTube Music"),
+                subtitle: qsTr("Audio fallback extracted and cached by peerpolisd via yt-dlp")
             }
         default:
             return { title: String(kind || ""), subtitle: "" }
@@ -1135,6 +1141,7 @@ ScrollView {
                 warm_on_album_view: playbackWarmOnAlbumView,
                 prefer_debrid_over_swarm: playbackPreferDebrid,
                 source_order: normalizeSourceOrder(sourceOrder),
+                weak_torrent_min_seeders: weakTorrentMinSeeders,
                 album_auto_cache: playbackAlbumAutoCache
             },
             network: {
@@ -1221,6 +1228,9 @@ ScrollView {
             playbackWarmOnAlbumView = data.playback.warm_on_album_view !== undefined ? !!data.playback.warm_on_album_view : false
             playbackPreferDebrid = data.playback.prefer_debrid_over_swarm !== undefined ? !!data.playback.prefer_debrid_over_swarm : true
             sourceOrder = normalizeSourceOrder(data.playback.source_order)
+            weakTorrentMinSeeders = data.playback.weak_torrent_min_seeders !== undefined
+                ? Math.max(1, Math.min(10, Number(data.playback.weak_torrent_min_seeders)))
+                : 2
             playbackAlbumAutoCache = data.playback.album_auto_cache !== undefined ? !!data.playback.album_auto_cache : false
         }
         if (data.network) {
@@ -2744,6 +2754,40 @@ ScrollView {
                         }
                         HoverToolTip { text: qsTr("Restore the default source priority order") }
                     }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: weakTorrentMinSeedersLbl
+                        Layout.fillWidth: true
+                        text: qsTr("Minimum Swarm Seeders")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+
+                    SpinBox {
+                        id: weakTorrentMinSeedersSpin
+                        objectName: "settingsWeakTorrentMinSeedersSpin"
+                        property string helpKey: "playback.weak_torrent_min_seeders"
+                        Accessible.labelledBy: weakTorrentMinSeedersLbl
+                        Accessible.name: qsTr("Minimum Swarm Seeders")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        from: 1
+                        to: 10
+                        value: settingsView.weakTorrentMinSeeders
+                        onValueModified: {
+                            settingsView.weakTorrentMinSeeders = value
+                            settingsView.saveSettings()
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "playback.weak_torrent_min_seeders"
                 }
 
                 Label {

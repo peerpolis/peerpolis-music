@@ -22,6 +22,8 @@ type AlbumSourceHint struct {
 	Visibility   string
 	Tier         int
 	ReleaseTitle string
+	ProviderKind string
+	ExternalID   string
 }
 
 // NormalizeAlbumSourceHint trims the hint, lowercases/validates hex identities, clamps the
@@ -35,6 +37,8 @@ func NormalizeAlbumSourceHint(hint AlbumSourceHint) AlbumSourceHint {
 		GroupID:      sanitizeAlbumHintText(hint.GroupID, 256),
 		Visibility:   strings.ToUpper(sanitizeAlbumHintText(hint.Visibility, 64)),
 		ReleaseTitle: sanitizeAlbumHintText(hint.ReleaseTitle, 512),
+		ProviderKind: sanitizeAlbumHintText(hint.ProviderKind, 64),
+		ExternalID:   sanitizeAlbumHintText(hint.ExternalID, 128),
 	}
 	if hint.Tier > 0 {
 		out.Tier = hint.Tier
@@ -54,7 +58,8 @@ func (h AlbumSourceHint) HasIdentity() bool {
 	return strings.TrimSpace(h.InfoHash) != "" ||
 		strings.TrimSpace(h.InfoHashV2) != "" ||
 		strings.TrimSpace(h.PiecesRoot) != "" ||
-		strings.TrimSpace(h.GroupID) != ""
+		strings.TrimSpace(h.GroupID) != "" ||
+		(strings.TrimSpace(h.ProviderKind) != "" && strings.TrimSpace(h.ExternalID) != "")
 }
 
 // IsEmpty reports whether no identity field is present.

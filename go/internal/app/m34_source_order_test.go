@@ -25,11 +25,11 @@ func TestM34SettingsRoundTripAndStreamResolveOrdering(t *testing.T) {
 	}
 	pb, _ := gotSettings["playback"].(map[string]any)
 	rawOrder, _ := pb["source_order"].([]any)
-	if len(rawOrder) != 4 || rawOrder[0] != config.SourceKindArchive || rawOrder[1] != config.SourceKindDebridCached {
+	if len(rawOrder) != 5 || rawOrder[0] != config.SourceKindArchive || rawOrder[1] != config.SourceKindDebridCached || rawOrder[4] != config.SourceKindYouTubeMusic {
 		t.Fatalf("default playback.source_order = %v", rawOrder)
 	}
 
-	// Update source_order via settings.update.
+	// Update source_order via settings.update (youtube_music appended last when omitted).
 	updated, code := h.call(t, "settings.update", map[string]any{
 		"playback": map[string]any{
 			"source_order": []string{"public_swarm", "peerpolis_groups", "debrid_cached", "archive"},
@@ -40,7 +40,7 @@ func TestM34SettingsRoundTripAndStreamResolveOrdering(t *testing.T) {
 	}
 	upPB, _ := updated["playback"].(map[string]any)
 	upOrder, _ := upPB["source_order"].([]any)
-	if len(upOrder) != 4 || upOrder[0] != config.SourceKindPublicSwarm || upOrder[3] != config.SourceKindArchive {
+	if len(upOrder) != 5 || upOrder[0] != config.SourceKindPublicSwarm || upOrder[3] != config.SourceKindArchive || upOrder[4] != config.SourceKindYouTubeMusic {
 		t.Fatalf("updated playback.source_order = %v", upOrder)
 	}
 
@@ -55,7 +55,7 @@ func TestM34SettingsRoundTripAndStreamResolveOrdering(t *testing.T) {
 		t.Fatalf("stream.resolve: %s", code)
 	}
 	applied, _ := res["source_order_applied"].([]any)
-	if len(applied) != 4 || applied[0] != config.SourceKindPublicSwarm {
+	if len(applied) != 5 || applied[0] != config.SourceKindPublicSwarm || applied[4] != config.SourceKindYouTubeMusic {
 		t.Fatalf("stream.resolve source_order_applied = %v", applied)
 	}
 	summary, _ := res["ordering_summary"].(string)

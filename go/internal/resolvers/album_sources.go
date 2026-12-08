@@ -32,7 +32,9 @@ type AlbumSourcesOptions struct {
 	ArtistName      string
 	IncludeExternal bool
 	Quality         string
-	SourceOrder     []string
+	SourceOrder       []string
+	MinTorrentSeeders int
+	ForceYouTube      bool
 	// UI Milestone 35: interactive budgets and additive progress. Zero values
 	// keep the historical background defaults (45 s total, 20 s per phase).
 	TotalTimeout    time.Duration
@@ -82,6 +84,9 @@ type AlbumSource struct {
 	InfoHash          string                     `json:"info_hash,omitempty"`
 	InfoHashV2        string                     `json:"info_hash_v2,omitempty"`
 	ArchiveIdentifier string                     `json:"archive_identifier,omitempty"`
+	YouTubeAlbumID    string                     `json:"youtube_album_id,omitempty"`
+	YouTubeVideoID    string                     `json:"youtube_video_id,omitempty"`
+	YouTubeTrackCount int                        `json:"youtube_track_count,omitempty"`
 	Delivery          string                     `json:"delivery,omitempty"`
 	Codec             string                     `json:"codec,omitempty"`
 	Quality           string                     `json:"quality,omitempty"`
@@ -117,6 +122,9 @@ type AlbumSourcesResult struct {
 	OrderingSummary       string
 	Complete              bool
 	TimingsMS             map[string]int64
+	YouTubeQueried        bool
+	YouTubeCapabilityState string
+	YouTubeCapabilityHint string
 }
 
 type inspectCacheEntry struct {
@@ -309,22 +317,42 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 
 	// Tier 4: representative tracks only, bounded calls. Each provider emits a
 	// delta as soon as it settles; the client upserts by SourceKey.
+	availableProviders := make([]ExternalResolver, 0, len(providers))
+	for _, p := range providers {
+		if a.resolver.providerAvailable(p) {
+			availableProviders = append(availableProviders, p)
+		}
+	}
+	policy := a.resolver.RankingPolicy(ResolveOptions{
+		QualityProfile: quality,
+		SourceOrder:    opts.SourceOrder,
+	})
+	minSeeders := NormalizeMinTorrentSeeders(opts.MinTorrentSeeders)
+	if minSeeders <= 0 {
+		a.resolver.mu.RLock()
+		minSeeders = NormalizeMinTorrentSeeders(a.resolver.minTorrentSeeders)
+		a.resolver.mu.RUnlock()
+	}
+	earlyProviders, ytProvider, lateProviders := PartitionProvidersAroundYouTube(availableProviders, policy.SourceOrder)
+
 	providersDone := 0
 	providersFailed := 0
-	if opts.IncludeExternal && a.resolver.externalBridge != nil && a.resolver.externalBridge.SupportsExternalStreams() {
-		out.ExternalQueried = true
+	runExternalProviders := func(batch []ExternalResolver) {
+		if len(batch) == 0 {
+			return
+		}
 		reps := representativeTracks(tracks)
 		calls := 0
-		for _, p := range providers {
+		for _, p := range batch {
+			if p.Kind() == ProviderKindYouTubeMusic {
+				continue
+			}
 			if calls >= albumSourceMaxProviderCalls {
 				break
 			}
 			providerStart := time.Now()
 			n := 1
 			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin || p.Kind() == ProviderKindArchive {
-				// Archive items are discovered per-track; checking every
-				// representative track improves album coverage and filters
-				// same-named false positives through the strict matcher.
 				n = len(reps)
 			}
 			if calls+n > albumSourceMaxProviderCalls {
@@ -370,7 +398,7 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				Sources:         changedExternalRows(),
 				ExternalQueried: true,
 				ProvidersDone:   providersDone,
-				ProvidersTotal:  len(providers),
+				ProvidersTotal:  len(availableProviders),
 				ProvidersFailed: providersFailed,
 				Provider: &ProviderProgress{
 					ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
@@ -379,13 +407,13 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				},
 			})
 		}
-		emit(AlbumSourcesProgress{
-			Phase:           "external_done",
-			ExternalQueried: true,
-			ProvidersDone:   providersDone,
-			ProvidersTotal:  len(providers),
-			ProvidersFailed: providersFailed,
-		})
+	}
+
+	if opts.IncludeExternal && (len(earlyProviders) > 0 || (a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube()) || len(lateProviders) > 0) {
+		out.ExternalQueried = true
+		runExternalProviders(earlyProviders)
+	} else if opts.ForceYouTube && a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube() {
+		out.ExternalQueried = true
 	}
 	providersElapsedMS := time.Since(startedAt).Milliseconds()
 
@@ -456,23 +484,122 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	inspectElapsedMS := time.Since(startedAt).Milliseconds()
 
-	// Debrid availability is deliberately NOT resolved here (UI M33): the provider calls run
-	// after the rows render, driven by the app layer, so the response is never delayed by a
-	// per-release availability check. The registry count stays for the empty-state copy.
+	sources := make([]AlbumSource, 0, len(groups)+2)
+	for _, g := range groups {
+		src := g.toSource(tracks)
+		sources = append(sources, src)
+	}
+
+	// Stage B: Conditional YouTube Music album resolution.
+	// Never queried if Local or any earlier source kind in SourceOrder already
+	// yielded a usable release, UNLESS opts.ForceYouTube is set.
+	// When Debrid is active and weak torrents exist before youtube_music that
+	// might become cached in the post-render Debrid check, YouTube is deferred
+	// to app/album_sources_debrid.go rather than queried eagerly.
 	if a.resolver.debrid != nil {
 		out.DebridProviderCount = len(a.resolver.debrid.RegistryProviders())
 	}
-
-	sources := make([]AlbumSource, 0, len(groups))
-	for _, g := range groups {
-		src := g.toSource(tracks)
-		out.TierMix[fmt.Sprintf("%d", src.Tier)]++
-		sources = append(sources, src)
-	}
-	policy := a.resolver.RankingPolicy(ResolveOptions{
-		QualityProfile: quality,
-		SourceOrder:    opts.SourceOrder,
+	ytSupported := a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube() && (opts.IncludeExternal || opts.ForceYouTube)
+	hasUsableEarly := HasUsableAlbumSourceBeforeYouTube(sources, UsabilityPolicy{
+		SourceOrder:       policy.SourceOrder,
+		MinTorrentSeeders: minSeeders,
 	})
+	hasDebridCheckableWeak := false
+	if out.DebridProviderCount > 0 && !hasUsableEarly {
+		ytPos := YouTubeOrderIndex(policy.SourceOrder)
+		swarmPos := -1
+		debridPos := -1
+		for i, k := range policy.SourceOrder {
+			if k == SourceKindPublicSwarm {
+				swarmPos = i
+			} else if k == SourceKindDebridCached {
+				debridPos = i
+			}
+		}
+		if (debridPos >= 0 && debridPos < ytPos) || (swarmPos >= 0 && swarmPos < ytPos) {
+			for _, src := range sources {
+				if src.Tier >= TierExternal && src.Delivery != DeliveryArchive && len(src.InfoHash) == 40 {
+					hasDebridCheckableWeak = true
+					break
+				}
+			}
+		}
+	}
+	if ytSupported && (opts.ForceYouTube || (!hasUsableEarly && !hasDebridCheckableWeak)) {
+		ytStart := time.Now()
+		ytSources, ce, ytErr := ResolveYouTubeAlbumSources(ctx, a.resolver.youtubeBridge, opts.ArtistName, opts.AlbumTitle, tracks)
+		out.YouTubeQueried = true
+		providersDone++
+		ytState, ytErrCode := "ok", ""
+		if ce != nil {
+			out.YouTubeCapabilityState = ce.State
+			out.YouTubeCapabilityHint = ce.Msg
+		} else if ytErr == nil {
+			out.YouTubeCapabilityState = "ready"
+		}
+		if ytErr != nil && (ce == nil || ce.State != "disabled") {
+			ytState, ytErrCode = "error", "failed"
+			if ce != nil && ce.Code != "" {
+				ytErrCode = ce.Code
+			}
+			providersFailed++
+			out.ProviderErrors = append(out.ProviderErrors, ProviderError{
+				ProviderID:   "youtube_music",
+				ProviderKind: ProviderKindYouTubeMusic,
+				ProviderName: "YouTube Music",
+				Error:        firstNonEmpty(ce.Error(), "YouTube Music search failed."),
+			})
+		} else {
+			sources = append(sources, ytSources...)
+		}
+		emit(AlbumSourcesProgress{
+			Phase:           "provider",
+			Sources:         ytSources,
+			ExternalQueried: true,
+			ProvidersDone:   providersDone,
+			ProvidersTotal:  len(availableProviders),
+			ProvidersFailed: providersFailed,
+			Provider: &ProviderProgress{
+				ID: "youtube_music", Kind: ProviderKindYouTubeMusic, Name: "YouTube Music",
+				Priority: 90, State: ytState, ErrorCode: ytErrCode,
+				ElapsedMS: time.Since(ytStart).Milliseconds(),
+			},
+		})
+	} else if ytProvider != nil {
+		_ = ytProvider
+	}
+
+	// Stage C: Late providers ordered after youtube_music run if no usable source found yet.
+	if opts.IncludeExternal && len(lateProviders) > 0 && !hasUsableEarly {
+		anyUsableNow := false
+		for _, src := range sources {
+			if ok, _ := IsAlbumSourceUsable(src, minSeeders); ok {
+				anyUsableNow = true
+				break
+			}
+		}
+		if !anyUsableNow {
+			runExternalProviders(lateProviders)
+			sources = sources[:0]
+			for _, g := range groups {
+				sources = append(sources, g.toSource(tracks))
+			}
+		}
+	}
+
+	if out.ExternalQueried {
+		emit(AlbumSourcesProgress{
+			Phase:           "external_done",
+			ExternalQueried: true,
+			ProvidersDone:   providersDone,
+			ProvidersTotal:  len(availableProviders),
+			ProvidersFailed: providersFailed,
+		})
+	}
+
+	for _, src := range sources {
+		out.TierMix[fmt.Sprintf("%d", src.Tier)]++
+	}
 	SortAlbumSourcesWithPolicy(sources, policy)
 	if len(sources) > albumSourceMaxSources {
 		sources = sources[:albumSourceMaxSources]
@@ -547,6 +674,15 @@ func albumPlane(c StreamCandidate) string {
 
 func albumReleaseKey(c StreamCandidate) string {
 	if albumPlane(c) == "external" {
+		if strings.TrimSpace(c.YouTubeAlbumID) != "" {
+			return "external:yt:" + strings.TrimSpace(c.YouTubeAlbumID)
+		}
+		if strings.TrimSpace(c.YouTubeVideoID) != "" {
+			return "external:ytv:" + strings.TrimSpace(c.YouTubeVideoID)
+		}
+		if strings.TrimSpace(c.ArchiveIdentifier) != "" {
+			return "external:archive:" + strings.TrimSpace(c.ArchiveIdentifier)
+		}
 		hash := canonicalAlbumHash(c)
 		if hash != "" {
 			return "external:hash:" + hash
@@ -702,7 +838,10 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		DebridProvider:    debr.providerName,
 		TrackCandidates:   g.trackCands,
 	}
-	src.Downloadable = src.Tier < TierExternal || canonicalAlbumHash(g.primary) != "" || g.primary.ArchiveIdentifier != ""
+	src.Downloadable = src.Tier < TierExternal ||
+		canonicalAlbumHash(g.primary) != "" ||
+		g.primary.ArchiveIdentifier != "" ||
+		(g.primary.Delivery == DeliveryYouTubeMusic && matched > 0)
 	if src.Tier >= TierExternal && src.DebridStatus == DebridStatusNotCached {
 		src.Downloadable = false
 		src.RequiresDebrid = true

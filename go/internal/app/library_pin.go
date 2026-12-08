@@ -17,7 +17,8 @@ import (
 // manager. It never copies bytes: the daemon owns staging, promotion and the
 // canonical library path.
 type daemonLibraryPinner struct {
-	client *daemon.Client
+	client    *daemon.Client
+	metaStore *library.YouTubeMetaStore
 }
 
 func newDaemonLibraryPinner(client *daemon.Client) *daemonLibraryPinner {
@@ -25,6 +26,13 @@ func newDaemonLibraryPinner(client *daemon.Client) *daemonLibraryPinner {
 		return nil
 	}
 	return &daemonLibraryPinner{client: client}
+}
+
+func (p *daemonLibraryPinner) WithYouTubeMetaStore(meta *library.YouTubeMetaStore) *daemonLibraryPinner {
+	if p != nil {
+		p.metaStore = meta
+	}
+	return p
 }
 
 // PinOfflineTrack pins one resolved source in the daemon library.
@@ -36,6 +44,12 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 ) (*library.OfflineLibraryItem, error) {
 	if p == nil || p.client == nil {
 		return nil, library.ErrOfflineLibraryUnavailable
+	}
+	if strings.TrimSpace(src.YouTubeVideoID) != "" {
+		return startAndWaitYouTubeTrackPin(
+			ctx, p.client, p.metaStore, spec, src.YouTubeVideoID,
+			"opus", kind, scopeType, scopeID, parentDownloadSessionFromContext(ctx),
+		)
 	}
 	if !p.client.IsConnected() || !p.client.SupportsLibrary() {
 		return nil, library.ErrOfflineLibraryUnavailable

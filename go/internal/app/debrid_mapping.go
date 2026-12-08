@@ -27,7 +27,7 @@ func recordPlanContent(plan *offlinePinPlan, spec library.OfflineTrackSpec, cand
 	if !strings.EqualFold(strings.TrimSpace(cand.Visibility), "PUBLIC_OPEN") {
 		return
 	}
-	if cand.Delivery == resolvers.DeliveryArchive {
+	if cand.Delivery == resolvers.DeliveryArchive || cand.Delivery == resolvers.DeliveryYouTubeMusic {
 		return
 	}
 	idx := int32(-1)

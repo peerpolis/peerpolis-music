@@ -316,6 +316,7 @@ func (t *availabilityTracker) Snapshot(daemonPins []*pbv1.LibraryPinInfo, pins [
 
 	clientByDaemonPinID := make(map[string]library.OfflinePin)
 	clientByContentID := make(map[string]library.OfflinePin)
+	clientByTrackKey := make(map[string]library.OfflinePin)
 	for _, pin := range pins {
 		if pin.Status != library.OfflineStatusPinned {
 			continue
@@ -338,6 +339,9 @@ func (t *availabilityTracker) Snapshot(daemonPins []*pbv1.LibraryPinInfo, pins [
 		if id := strings.TrimSpace(pin.ContentID); id != "" {
 			clientByContentID[id] = pin
 		}
+		if tk := strings.TrimSpace(pin.TrackKey); tk != "" {
+			clientByTrackKey[tk] = pin
+		}
 	}
 
 	for _, daemonPin := range daemonPins {
@@ -354,6 +358,26 @@ func (t *availabilityTracker) Snapshot(daemonPins []*pbv1.LibraryPinInfo, pins [
 		clientPin, matched := clientByDaemonPinID[strings.TrimSpace(daemonPin.GetPinId())]
 		if !matched {
 			clientPin, matched = clientByContentID[strings.TrimSpace(daemonPin.GetContentId())]
+		}
+		if !matched && strings.EqualFold(strings.TrimSpace(daemonPin.GetItem().GetOrigin()), "youtube_music") {
+			item := daemonPin.GetItem()
+			canonicalKey := library.CanonicalTrackKey("", item.GetArtist(), item.GetTitle())
+			if existing, ok := clientByTrackKey[canonicalKey]; ok {
+				clientPin = existing
+				matched = true
+			} else if canonicalKey != "" && strings.TrimSpace(item.GetTitle()) != "" {
+				clientPin = library.OfflinePin{
+					TrackKey:     canonicalKey,
+					Title:        strings.TrimSpace(item.GetTitle()),
+					Artist:       strings.TrimSpace(item.GetArtist()),
+					Album:        strings.TrimSpace(item.GetAlbum()),
+					PinKind:      strings.TrimSpace(daemonPin.GetPinKind()),
+					ContentID:    strings.TrimSpace(daemonPin.GetContentId()),
+					DaemonPinID:  strings.TrimSpace(daemonPin.GetPinId()),
+					LibraryState: "present",
+				}
+				matched = true
+			}
 		}
 		if !matched {
 			// No client identity join: the row cannot be attributed truthfully.

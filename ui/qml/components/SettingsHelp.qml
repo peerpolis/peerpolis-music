@@ -60,8 +60,12 @@ QtObject {
             text: qsTr("Try local and group sources before external addons.")
         },
         "playback.source_order": {
-            text: qsTr("Set the priority order for Internet Archive, Debrid-cached, PeerPolis group, and public swarm sources."),
+            text: qsTr("Set the priority order for Internet Archive, Debrid-cached, PeerPolis group, public swarm, and YouTube Music sources."),
             note: qsTr("Local on-disk files always play first.")
+        },
+        "playback.weak_torrent_min_seeders": {
+            text: qsTr("Minimum number of seeders required before an uncached torrent counts as usable instead of falling back to lower-priority sources like YouTube Music."),
+            note: qsTr("Default is 2 seeders (torrents with 0 or 1 seeder are treated as weak).")
         },
         "playback.quality_profile": {
             text: qsTr("Preferred audio quality when several sources exist."),

@@ -214,6 +214,10 @@ type OfflineResolvedSource struct {
 	// unknown. It lets a library pin request the daemon download by
 	// info_hash+file_index instead of only resolving an existing pieces_root.
 	FileIndex int
+	// YouTube Music metadata (UI M38): when non-empty, PinOfflineTrack pins via
+	// Core M20.3 StartYouTubeDownload rather than BitTorrent pieces_root/info_hash.
+	YouTubeVideoID string
+	YouTubeAlbumID string
 }
 
 // OfflineSourceResolver abstracts Tier 1-3 stream resolution to avoid circular imports with resolvers/.

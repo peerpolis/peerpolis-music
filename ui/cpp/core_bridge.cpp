@@ -38,6 +38,7 @@ const QStringList& capabilityFeatureNames() {
         QStringLiteral("debrid_source"),
         QStringLiteral("library"),
         QStringLiteral("archive"),
+        QStringLiteral("youtube"),
     };
     return names;
 }

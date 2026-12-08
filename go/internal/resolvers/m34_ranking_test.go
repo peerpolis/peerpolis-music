@@ -14,6 +14,7 @@ func TestM34DefaultSourceOrderTrackAndAlbum(t *testing.T) {
 	policy := DefaultSourceRankingPolicy()
 
 	tracks := []StreamCandidate{
+		{CandidateID: "youtube", Tier: TierExternal, Delivery: DeliveryYouTubeMusic, ProviderKind: ProviderKindYouTubeMusic, YouTubeVideoID: "dQw4w9WgXcQ", RelevanceTier: 2, Codec: "OPUS", Score: 96},
 		{CandidateID: "swarm", Tier: TierExternal, Delivery: DeliverySwarm, RelevanceTier: 2, Codec: "FLAC", Seeders: 100, Score: 95},
 		{CandidateID: "group", Tier: TierPublicGroup, Delivery: DeliveryPeerPolis, Codec: "FLAC", Seeders: 20, Score: 90},
 		{CandidateID: "debrid", Tier: TierExternal, Delivery: DeliveryDebrid, DebridStatus: DebridStatusCached, RelevanceTier: 2, Codec: "FLAC", Seeders: 10, Score: 85},
@@ -21,8 +22,8 @@ func TestM34DefaultSourceOrderTrackAndAlbum(t *testing.T) {
 		{CandidateID: "local", Tier: TierLocal, IsLocal: true, Codec: "MP3", Score: 60},
 	}
 	RankCandidatesWithPolicy(tracks, policy)
-	gotTrackOrder := []string{tracks[0].CandidateID, tracks[1].CandidateID, tracks[2].CandidateID, tracks[3].CandidateID, tracks[4].CandidateID}
-	wantTrackOrder := []string{"local", "archive", "debrid", "group", "swarm"}
+	gotTrackOrder := []string{tracks[0].CandidateID, tracks[1].CandidateID, tracks[2].CandidateID, tracks[3].CandidateID, tracks[4].CandidateID, tracks[5].CandidateID}
+	wantTrackOrder := []string{"local", "archive", "debrid", "group", "swarm", "youtube"}
 	for i := range wantTrackOrder {
 		if gotTrackOrder[i] != wantTrackOrder[i] {
 			t.Fatalf("track order = %v, want %v", gotTrackOrder, wantTrackOrder)
@@ -30,15 +31,16 @@ func TestM34DefaultSourceOrderTrackAndAlbum(t *testing.T) {
 	}
 
 	albums := []AlbumSource{
-		{SourceID: "s1", SourceKey: "ext:swarm", Tier: TierExternal, Delivery: DeliverySwarm, Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 100, ReleaseTitle: "Swarm"},
-		{SourceID: "s2", SourceKey: "grp:pub", Tier: TierPublicGroup, Delivery: DeliveryPeerPolis, Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 20, ReleaseTitle: "Group"},
-		{SourceID: "s3", SourceKey: "ext:deb", Tier: TierExternal, Delivery: DeliveryDebrid, DebridStatus: DebridStatusCached, Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 10, ReleaseTitle: "Debrid"},
-		{SourceID: "s4", SourceKey: "ext:arc", Tier: TierExternal, Delivery: DeliveryArchive, ProviderKind: ProviderKindArchive, ArchiveIdentifier: "ia-1", Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 0, ReleaseTitle: "Archive"},
-		{SourceID: "s5", SourceKey: "loc:1", Tier: TierLocal, Percent: 100, Downloadable: true, Quality: "lossy", Codec: "MP3", ReleaseTitle: "Local"},
+		{SourceID: "s1", SourceKey: "ext:ytm", Tier: TierExternal, Delivery: DeliveryYouTubeMusic, ProviderKind: ProviderKindYouTubeMusic, YouTubeAlbumID: "MPREb_1", Percent: 100, Downloadable: true, Quality: "lossy", Codec: "OPUS", ReleaseTitle: "YouTube"},
+		{SourceID: "s2", SourceKey: "ext:swarm", Tier: TierExternal, Delivery: DeliverySwarm, Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 100, ReleaseTitle: "Swarm"},
+		{SourceID: "s3", SourceKey: "grp:pub", Tier: TierPublicGroup, Delivery: DeliveryPeerPolis, Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 20, ReleaseTitle: "Group"},
+		{SourceID: "s4", SourceKey: "ext:deb", Tier: TierExternal, Delivery: DeliveryDebrid, DebridStatus: DebridStatusCached, Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 10, ReleaseTitle: "Debrid"},
+		{SourceID: "s5", SourceKey: "ext:arc", Tier: TierExternal, Delivery: DeliveryArchive, ProviderKind: ProviderKindArchive, ArchiveIdentifier: "ia-1", Percent: 100, Downloadable: true, Quality: "lossless", Codec: "FLAC", Seeders: 0, ReleaseTitle: "Archive"},
+		{SourceID: "s6", SourceKey: "loc:1", Tier: TierLocal, Percent: 100, Downloadable: true, Quality: "lossy", Codec: "MP3", ReleaseTitle: "Local"},
 	}
 	SortAlbumSourcesWithPolicy(albums, policy)
-	gotAlbumKeys := []string{albums[0].SourceKey, albums[1].SourceKey, albums[2].SourceKey, albums[3].SourceKey, albums[4].SourceKey}
-	wantAlbumKeys := []string{"loc:1", "ext:arc", "ext:deb", "grp:pub", "ext:swarm"}
+	gotAlbumKeys := []string{albums[0].SourceKey, albums[1].SourceKey, albums[2].SourceKey, albums[3].SourceKey, albums[4].SourceKey, albums[5].SourceKey}
+	wantAlbumKeys := []string{"loc:1", "ext:arc", "ext:deb", "grp:pub", "ext:swarm", "ext:ytm"}
 	for i := range wantAlbumKeys {
 		if gotAlbumKeys[i] != wantAlbumKeys[i] {
 			t.Fatalf("album order = %v, want %v", gotAlbumKeys, wantAlbumKeys)
@@ -161,7 +163,7 @@ func TestM34DescribeSourceOrderAndResolveMetadata(t *testing.T) {
 		PreferDebridOverSwarm: true,
 	}
 	summary := DescribeSourceOrder(policy)
-	for _, want := range []string{"Local", "Debrid Cached", "Internet Archive", "PeerPolis Groups", "Public Swarm", "Fastest Start"} {
+	for _, want := range []string{"Local", "Debrid Cached", "Internet Archive", "PeerPolis Groups", "Public Swarm", "YouTube Music", "Fastest Start"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("DescribeSourceOrder(%q) missing %q", summary, want)
 		}
@@ -173,7 +175,7 @@ func TestM34DescribeSourceOrderAndResolveMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve failed: %v", err)
 	}
-	if len(res.SourceOrderApplied) != 4 || res.SourceOrderApplied[0] != SourceKindPublicSwarm || res.SourceOrderApplied[1] != SourceKindArchive {
+	if len(res.SourceOrderApplied) != 5 || res.SourceOrderApplied[0] != SourceKindPublicSwarm || res.SourceOrderApplied[1] != SourceKindArchive || res.SourceOrderApplied[4] != SourceKindYouTubeMusic {
 		t.Fatalf("SourceOrderApplied = %v", res.SourceOrderApplied)
 	}
 	if !strings.Contains(res.OrderingSummary, "Public Swarm → Internet Archive") {

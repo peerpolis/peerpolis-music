@@ -421,10 +421,21 @@ func (r *Router) handleOfflinePin(
 			TotalTracks: plan.Total, UnmatchedTracks: plan.Unmatched, MixedSources: plan.Mixed,
 		})
 	}
+	if scopeType == library.OfflineScopeAlbum &&
+		plan.Source.Delivery == resolvers.DeliveryYouTubeMusic &&
+		!plan.Mixed &&
+		len(plan.YouTubeCandidates) > 0 &&
+		r.daemonClient != nil && r.daemonClient.SupportsYouTube() {
+		return r.startYouTubeAlbumOfflineDownload(ctx, req, plan, specs, libStore)
+	}
 	title, subtitle := downloadSessionTitle(ctx, libStore, scopeType, req.ScopeID, specs)
 	sess, existing := r.createDownloadSession(ctx, req, plan, title, subtitle)
 	r.telemetry.ClearOfflineDismissed(library.OfflineScopeKey(scopeType, req.ScopeID, ""))
-	res, err := mgr.PinItemsWithOptions(ctx, scopeType, req.ScopeID, plan.Items, library.OfflinePinOptions{
+	pinCtx := ctx
+	if sess != nil {
+		pinCtx = withParentDownloadSession(ctx, sess.SessionID)
+	}
+	res, err := mgr.PinItemsWithOptions(pinCtx, scopeType, req.ScopeID, plan.Items, library.OfflinePinOptions{
 		ExpectedTotalTracks: plan.Total, CompletedBaseline: plan.Baseline,
 		UnmatchedTracks: len(plan.Unmatched),
 	})

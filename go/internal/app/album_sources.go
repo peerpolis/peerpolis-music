@@ -67,6 +67,9 @@ type AlbumSourceDTO struct {
 	InfoHash               string                     `json:"info_hash,omitempty"`
 	InfoHashV2             string                     `json:"info_hash_v2,omitempty"`
 	ArchiveIdentifier      string                     `json:"archive_identifier,omitempty"`
+	YouTubeAlbumID         string                     `json:"youtube_album_id,omitempty"`
+	YouTubeVideoID         string                     `json:"youtube_video_id,omitempty"`
+	YouTubeTrackCount      int                        `json:"youtube_track_count,omitempty"`
 	Delivery               string                     `json:"delivery,omitempty"`
 	Codec                  string                     `json:"codec,omitempty"`
 	Quality                string                     `json:"quality,omitempty"`
@@ -133,6 +136,9 @@ type AlbumSourcesResolveResponse struct {
 	EmptyExplanation           string                    `json:"empty_explanation,omitempty"`
 	Complete                   bool                      `json:"complete"`
 	TimingsMS                  map[string]int64          `json:"timings_ms,omitempty"`
+	YouTubeQueried             bool                      `json:"youtube_queried,omitempty"`
+	YouTubeCapabilityState     string                    `json:"youtube_capability_state,omitempty"`
+	YouTubeCapabilityHint      string                    `json:"youtube_capability_hint,omitempty"`
 }
 
 type albumSourcesInflight struct {
@@ -253,11 +259,23 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		OrderingSummary:            resolvers.DescribeSourceOrder(policy),
 		Complete:                   res.Complete,
 		TimingsMS:                  res.TimingsMS,
+		YouTubeQueried:             res.YouTubeQueried,
+		YouTubeCapabilityState:     res.YouTubeCapabilityState,
+		YouTubeCapabilityHint:      res.YouTubeCapabilityHint,
 	}
 	applyAlbumDebridFinalStates(out.Sources, cap, req.ForceRefresh)
 	SortAlbumSourcesDTOs(out.Sources, policy)
 	plan := r.planAlbumDebridCheck(albumKey, req.ClientToken, req.ForceRefresh, out.Sources, mappingRefs, cap, policy, progressEmitter)
 	if plan != nil {
+		plan.sessionID = sess.ID
+		plan.artistName = artistName
+		plan.albumTitle = albumTitle
+		plan.tracks = append([]metadata.TrackMeta(nil), tracks...)
+		plan.includeExternal = include
+		plan.alreadyQueriedYouTube = res.YouTubeQueried
+		if r.settingsStore != nil {
+			plan.minSeeders = r.settingsStore.Get().Playback.WeakTorrentMinSeeders
+		}
 		out.DebridCheck = plan.summary()
 	}
 	out.State = albumSourcesState(out.Sources)
@@ -394,7 +412,9 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			Tier: src.Tier, AvailabilityTier: src.AvailabilityTier, Visibility: src.Visibility,
 			GroupID: src.GroupID, GroupName: src.GroupName,
 			ProviderID: src.ProviderID, ProviderKind: src.ProviderKind, ProviderName: src.ProviderName,
-			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2, ArchiveIdentifier: src.ArchiveIdentifier, Delivery: src.Delivery,
+			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2, ArchiveIdentifier: src.ArchiveIdentifier,
+			YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID, YouTubeTrackCount: src.YouTubeTrackCount,
+			Delivery: src.Delivery,
 			Codec: src.Codec, Quality: src.Quality, SizeBytes: src.SizeBytes, Seeders: src.Seeders,
 			Coverage: AlbumSourceCoverage{
 				MatchedTracks: src.MatchedTracks, TotalTracks: src.TotalTracks,

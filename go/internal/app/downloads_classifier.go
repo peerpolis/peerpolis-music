@@ -27,6 +27,7 @@ const (
 	downloadSourceLiveScope downloadRowSource = "live_scope"
 	downloadSourceCloudJob  downloadRowSource = "cloud_job"
 	downloadSourceArchive   downloadRowSource = "archive_job"
+	downloadSourceYouTube   downloadRowSource = "youtube_job"
 	downloadSourceAutoCache downloadRowSource = "auto_cache"
 	downloadSourceTransfer  downloadRowSource = "transfer"
 	downloadSourceLegacyPin downloadRowSource = "legacy_pin"
@@ -91,6 +92,18 @@ func classifyDownloadRow(source downloadRowSource, state string, completedTracks
 		case "completed", "partial", "seeding":
 			return downloadTabCompleted
 		case "failed", "canceled", "interrupted":
+			return downloadTabFailed
+		default:
+			return downloadTabExclude
+		}
+	case downloadSourceYouTube:
+		norm = strings.TrimPrefix(norm, "youtube_job_state_")
+		switch norm {
+		case "queued", "running":
+			return downloadTabActive
+		case "ready", "partial":
+			return downloadTabCompleted
+		case "error", "canceled", "interrupted":
 			return downloadTabFailed
 		default:
 			return downloadTabExclude
@@ -313,6 +326,18 @@ func (r *Router) projectDownloads(ctx context.Context) (projectedDownloads, erro
 	for _, row := range r.archiveDownloadRows(ctx) {
 		state := stringValue(row["state"])
 		switch classifyDownloadRow(downloadSourceArchive, state, intValue(row["completed_tracks"]), "", "") {
+		case downloadTabActive:
+			out.Active = append(out.Active, row)
+		case downloadTabCompleted:
+			out.Completed = append(out.Completed, row)
+		case downloadTabFailed:
+			out.Failed = append(out.Failed, row)
+		}
+	}
+
+	for _, row := range r.youtubeDownloadRows(ctx) {
+		state := stringValue(row["state"])
+		switch classifyDownloadRow(downloadSourceYouTube, state, intValue(row["completed_tracks"]), "", "") {
 		case downloadTabActive:
 			out.Active = append(out.Active, row)
 		case downloadTabCompleted:

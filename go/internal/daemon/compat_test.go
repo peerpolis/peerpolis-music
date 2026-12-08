@@ -109,6 +109,7 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureDebridSource:       true,
 			FeatureLibrary:            true,
 			FeatureArchive:            true,
+			FeatureYouTube:            true,
 		},
 	}
 	missingTwo := Capabilities{
@@ -122,6 +123,8 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureNetworkDiagnostics: true,
 			FeatureDebridSource:       true,
 			FeatureLibrary:            true,
+			FeatureArchive:            true,
+			FeatureYouTube:            true,
 		},
 	}
 
@@ -139,10 +142,10 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 	}
 
 	lim := EvaluateCompatibility(true, "0.11.0", missingTwo)
-	if lim.State != CompatStateLimited || len(lim.MissingFeatures) != 3 {
+	if lim.State != CompatStateLimited || len(lim.MissingFeatures) != 2 {
 		t.Fatalf("unexpected limited compat: %+v", lim)
 	}
-	if lim.Message != "Limited: 3 feature(s) unavailable on peerpolisd 0.11.0." {
+	if lim.Message != "Limited: 2 feature(s) unavailable on peerpolisd 0.11.0." {
 		t.Fatalf("unexpected limited message: %q", lim.Message)
 	}
 

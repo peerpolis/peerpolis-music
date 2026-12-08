@@ -15,6 +15,7 @@ const (
 	SourceKindDebridCached   = config.SourceKindDebridCached
 	SourceKindPeerPolisGroup = config.SourceKindPeerPolisGroup
 	SourceKindPublicSwarm    = config.SourceKindPublicSwarm
+	SourceKindYouTubeMusic   = config.SourceKindYouTubeMusic
 )
 
 // SourceRankingPolicy controls deterministic ranking across both track
@@ -24,6 +25,7 @@ type SourceRankingPolicy struct {
 	QualityProfile        string   `json:"quality_profile"` // "lossless" | "balanced" | "fastest"
 	PreferPeerPolisGroups bool     `json:"prefer_peerpolis_groups"`
 	PreferDebridOverSwarm bool     `json:"prefer_debrid_over_swarm"`
+	AllowWeakTorrents     bool     `json:"allow_weak_torrents,omitempty"`
 }
 
 // DefaultSourceOrder returns the default remote source priority order.
@@ -53,13 +55,17 @@ func normalizeRankingPolicy(policy SourceRankingPolicy) SourceRankingPolicy {
 }
 
 // ClassifySourceFields maps raw source fields to one of the canonical source
-// kinds: local, archive, debrid_cached, peerpolis_groups, or public_swarm.
+// kinds: local, archive, debrid_cached, peerpolis_groups, public_swarm, or youtube_music.
 func ClassifySourceFields(tier int, isLocal bool, delivery, providerKind, archiveID, debridStatus, debridCloudStatus string) string {
 	if tier == TierLocal || isLocal {
 		return SourceKindLocal
 	}
 	if tier == TierPrivateGroup || tier == TierPublicGroup {
 		return SourceKindPeerPolisGroup
+	}
+	if strings.EqualFold(strings.TrimSpace(delivery), DeliveryYouTubeMusic) ||
+		strings.EqualFold(strings.TrimSpace(providerKind), ProviderKindYouTubeMusic) {
+		return SourceKindYouTubeMusic
 	}
 	if strings.EqualFold(strings.TrimSpace(delivery), DeliveryArchive) ||
 		strings.EqualFold(strings.TrimSpace(providerKind), ProviderKindArchive) ||
@@ -76,6 +82,9 @@ func ClassifySourceFields(tier int, isLocal bool, delivery, providerKind, archiv
 
 // ClassifyCandidateSourceKind classifies a track StreamCandidate into its canonical source kind.
 func ClassifyCandidateSourceKind(c StreamCandidate) string {
+	if strings.TrimSpace(c.YouTubeVideoID) != "" && c.Tier != TierLocal && !c.IsLocal {
+		return SourceKindYouTubeMusic
+	}
 	return ClassifySourceFields(
 		c.Tier,
 		c.IsLocal,
@@ -89,6 +98,9 @@ func ClassifyCandidateSourceKind(c StreamCandidate) string {
 
 // ClassifyAlbumSourceKind classifies an AlbumSource into its canonical source kind.
 func ClassifyAlbumSourceKind(s AlbumSource) string {
+	if (strings.TrimSpace(s.YouTubeAlbumID) != "" || strings.TrimSpace(s.YouTubeVideoID) != "") && s.Tier != TierLocal {
+		return SourceKindYouTubeMusic
+	}
 	return ClassifySourceFields(
 		s.Tier,
 		false,
@@ -112,6 +124,8 @@ func sourceKindDisplayName(kind string) string {
 		return "PeerPolis Groups"
 	case SourceKindPublicSwarm:
 		return "Public Swarm"
+	case SourceKindYouTubeMusic:
+		return "YouTube Music"
 	default:
 		return kind
 	}
@@ -166,7 +180,7 @@ func sourceKindRank(ranks map[string]int, kind string) int {
 
 func isFastCandidateDelivery(c StreamCandidate) bool {
 	kind := ClassifyCandidateSourceKind(c)
-	return kind == SourceKindLocal || kind == SourceKindArchive || kind == SourceKindDebridCached
+	return kind == SourceKindLocal || kind == SourceKindArchive || kind == SourceKindDebridCached || kind == SourceKindYouTubeMusic
 }
 
 func compareQualityTier(profile string, aLossless, bLossless bool, aScore, bScore float64, aSeeds, bSeeds int, aFast, bFast bool) (less bool, decided bool) {
@@ -222,6 +236,16 @@ func RankCandidatesWithPolicy(candidates []StreamCandidate, policy SourceRanking
 		bLocal := ClassifyCandidateSourceKind(b) == SourceKindLocal
 		if aLocal != bLocal {
 			return aLocal
+		}
+
+		// 1b. Usable candidates rank ahead of weak (0-1 seeder uncached) torrents
+		// unless the user explicitly requested "play anyway".
+		if !policy.AllowWeakTorrents {
+			aWeak := a.UsabilityState == UsabilityStateWeak
+			bWeak := b.UsabilityState == UsabilityStateWeak
+			if aWeak != bWeak {
+				return !aWeak
+			}
 		}
 
 		// 2. Among external sources, higher relevance tier always wins.
@@ -319,8 +343,8 @@ func CompareAlbumSourceFields(
 	// 5. QualityProfile tie-breaker.
 	aLossless := isAlbumSourceLossless(aQuality, aCodec)
 	bLossless := isAlbumSourceLossless(bQuality, bCodec)
-	aFast := aKind == SourceKindLocal || aKind == SourceKindArchive || aKind == SourceKindDebridCached
-	bFast := bKind == SourceKindLocal || bKind == SourceKindArchive || bKind == SourceKindDebridCached
+	aFast := aKind == SourceKindLocal || aKind == SourceKindArchive || aKind == SourceKindDebridCached || aKind == SourceKindYouTubeMusic
+	bFast := bKind == SourceKindLocal || bKind == SourceKindArchive || bKind == SourceKindDebridCached || bKind == SourceKindYouTubeMusic
 	if less, ok := compareQualityTier(
 		policy.QualityProfile,
 		aLossless, bLossless,

@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=ab057a11e0e409274109f38bb7fe5bd503cc2c85
-core_commit_subject=feat(m19-4): add promotion counters, diagnostics, and Prometheus metrics
-api_proto_sha256=24dacd785203980376b1a199ab08b710ebab3d60c9afdaf139597d3b647415ed
+core_commit=98cfd79e9fd804f0dd495868f6ea4d3f6233e332
+core_commit_subject=feat(m20-3): implement YouTube Music source engine
+api_proto_sha256=bb609c7623b10f76e2af39af44396c93fdc1f497c26cab14c51690ad1d9cf49b
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=106
+rpc_count=120

@@ -376,6 +376,24 @@ type DiagnosticsDTO struct {
 	Debrid                          *DebridDiagnosticsDTO         `json:"debrid,omitempty"`
 	LibraryPromotionSupported       bool                          `json:"library_promotion_supported"`
 	LibraryPromotion                *LibraryPromotionTelemetryDTO `json:"library_promotion,omitempty"`
+	YouTube                         *YouTubeDiagnosticsDTO        `json:"youtube,omitempty"`
+}
+
+// YouTubeDiagnosticsDTO projects Core M20.3 YouTubeTelemetry for Diagnostics.
+type YouTubeDiagnosticsDTO struct {
+	Enabled             bool   `json:"enabled"`
+	CapabilityState     string `json:"capability_state"`
+	YtDlpVersion        string `json:"yt_dlp_version,omitempty"`
+	FFmpegAvailable     bool   `json:"ffmpeg_available"`
+	ActiveJobs          uint64 `json:"active_jobs"`
+	QueuedJobs          uint64 `json:"queued_jobs"`
+	SearchesTotal       uint64 `json:"searches_total"`
+	SearchFailuresTotal uint64 `json:"search_failures_total"`
+	DownloadsReadyTotal uint64 `json:"downloads_ready_total"`
+	DownloadsErrorTotal uint64 `json:"downloads_error_total"`
+	BytesDownloaded     uint64 `json:"bytes_downloaded"`
+	RateLimitedTotal    uint64 `json:"rate_limited_total"`
+	StreamRefreshesTotal uint64 `json:"stream_refreshes_total"`
 }
 
 // ReasonCountDTO projects one bounded skip or failure reason counter from Core M19.4.
@@ -935,6 +953,24 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		networkState = "ok"
 	}
 	libPromotion := toLibraryPromotionDTO(resp.GetLibraryPromotion())
+	var ytDiag *YouTubeDiagnosticsDTO
+	if yt := resp.GetYoutube(); yt != nil {
+		ytDiag = &YouTubeDiagnosticsDTO{
+			Enabled:              yt.GetEnabled(),
+			CapabilityState:      yt.GetCapabilityState(),
+			YtDlpVersion:         yt.GetYtDlpVersion(),
+			FFmpegAvailable:      yt.GetFfmpegAvailable(),
+			ActiveJobs:           yt.GetActiveJobs(),
+			QueuedJobs:           yt.GetQueuedJobs(),
+			SearchesTotal:        yt.GetSearchesTotal(),
+			SearchFailuresTotal:  yt.GetSearchFailuresTotal(),
+			DownloadsReadyTotal:  yt.GetDownloadsReadyTotal(),
+			DownloadsErrorTotal:  yt.GetDownloadsErrorTotal(),
+			BytesDownloaded:      yt.GetBytesDownloaded(),
+			RateLimitedTotal:     yt.GetRateLimitedTotal(),
+			StreamRefreshesTotal: yt.GetStreamRefreshesTotal(),
+		}
+	}
 	return EncodeOK(DiagnosticsDTO{
 		DaemonConnected:                 true,
 		NATReachability:                 daemon.FormatNATReachability(resp.GetNatReachability()),
@@ -976,6 +1012,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		Debrid:                          &debridSection,
 		LibraryPromotionSupported:       libPromotion != nil,
 		LibraryPromotion:                libPromotion,
+		YouTube:                         ytDiag,
 	})
 }
 

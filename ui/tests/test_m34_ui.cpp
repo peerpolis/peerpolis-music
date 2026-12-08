@@ -132,9 +132,10 @@ void TestM34Ui::settingsSourceOrderMoveAndReset()
     QCOMPARE(updateCall.method, QStringLiteral("settings.update"));
     const QVariantList savedOrder = updateCall.params.value(QStringLiteral("playback")).toMap()
                                         .value(QStringLiteral("source_order")).toList();
-    QCOMPARE(savedOrder.size(), 4);
+    QCOMPARE(savedOrder.size(), 5);
     QCOMPARE(savedOrder.at(0).toString(), QStringLiteral("debrid_cached"));
     QCOMPARE(savedOrder.at(1).toString(), QStringLiteral("archive"));
+    QCOMPARE(savedOrder.at(4).toString(), QStringLiteral("youtube_music"));
     QVERIFY(summary->property("text").toString().contains(QStringLiteral("Debrid Cached → Internet Archive")));
 
     QQuickItem* resetBtn = findVisualByName(view.get(), QStringLiteral("settingsSourceOrderResetButton"));
@@ -146,8 +147,10 @@ void TestM34Ui::settingsSourceOrderMoveAndReset()
     QCOMPARE(resetCall.method, QStringLiteral("settings.update"));
     const QVariantList resetOrder = resetCall.params.value(QStringLiteral("playback")).toMap()
                                         .value(QStringLiteral("source_order")).toList();
+    QCOMPARE(resetOrder.size(), 5);
     QCOMPARE(resetOrder.at(0).toString(), QStringLiteral("archive"));
     QCOMPARE(resetOrder.at(1).toString(), QStringLiteral("debrid_cached"));
+    QCOMPARE(resetOrder.at(4).toString(), QStringLiteral("youtube_music"));
 
     m16::verifyNoWarnings(harness.warnings);
 }

@@ -24,6 +24,8 @@ type offlinePinSourceInfo struct {
 	DebridStatus     string
 	DebridProviderID string
 	Delivery         string
+	YouTubeAlbumID   string
+	YouTubeVideoID   string
 }
 
 // offlinePinContent is the non-secret content identity captured while the source
@@ -46,19 +48,24 @@ type offlinePinContent struct {
 }
 
 type offlinePinPlan struct {
-	Items        []library.OfflinePinItem
-	Specs        []library.OfflineTrackSpec
-	Unmatched    []library.OfflineTrackSpec
-	MatchedCount int
-	Total        int
-	Baseline     int
-	Mixed        bool
-	Source       offlinePinSourceInfo
-	Content      map[string]offlinePinContent
+	Items             []library.OfflinePinItem
+	Specs             []library.OfflineTrackSpec
+	Unmatched         []library.OfflineTrackSpec
+	MatchedCount      int
+	Total             int
+	Baseline          int
+	Mixed             bool
+	Source            offlinePinSourceInfo
+	Content           map[string]offlinePinContent
+	YouTubeCandidates map[string]resolvers.StreamCandidate
 }
 
 func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest, specs []library.OfflineTrackSpec, resolver *resolvers.StreamResolver, mgr *library.OfflinePinManager, candidateIDs map[string]string) (*offlinePinPlan, string, error) {
-	plan := &offlinePinPlan{Total: len(specs), Content: map[string]offlinePinContent{}}
+	plan := &offlinePinPlan{
+		Total:             len(specs),
+		Content:           map[string]offlinePinContent{},
+		YouTubeCandidates: map[string]resolvers.StreamCandidate{},
+	}
 	fill := req.FillUnmatched
 	scopeType := strings.ToLower(strings.TrimSpace(req.ScopeType))
 	scopeID := strings.TrimSpace(req.ScopeID)
@@ -99,7 +106,7 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			Visibility: src.Visibility, Tier: src.Tier, Provider: src.ProviderName,
 			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2,
 			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
-			Delivery: src.Delivery,
+			Delivery: src.Delivery, YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID,
 		}
 	}
 
@@ -154,6 +161,9 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 		}
 		plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: r.openerForCandidate(resolver, cand, spec)})
 		recordPlanContent(plan, spec, cand)
+		if cand.Delivery == resolvers.DeliveryYouTubeMusic && strings.TrimSpace(cand.YouTubeVideoID) != "" {
+			plan.YouTubeCandidates[key] = cand
+		}
 	}
 	plan.Specs = specs
 	plan.MatchedCount = len(plan.Items)
@@ -203,7 +213,9 @@ func (r *Router) openerForCandidate(resolver *resolvers.StreamResolver, cand res
 			Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
 			PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
 			SizeBytes: oc.SizeBytes, TransferID: transferIDForOpenedCandidate(oc),
-			FileIndex: fileIndex,
+			FileIndex:      fileIndex,
+			YouTubeVideoID: oc.YouTubeVideoID,
+			YouTubeAlbumID: oc.YouTubeAlbumID,
 		}, nil
 	}
 }

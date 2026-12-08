@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 )
 
@@ -133,7 +134,7 @@ func (c *debridStateCache) get(albumKey, hash string) (albumDebridState, bool) {
 // applyAlbumDebridCapabilityState sets the state a progress row may carry before the check
 // runs. Cloud jobs and fresh mappings are filled by applyAlbumDebridFinalStates instead.
 func applyAlbumDebridCapabilityState(dto *AlbumSourceDTO, cap albumDebridCapability) {
-	if dto == nil || dto.Tier < 4 || dto.Delivery == resolvers.DeliveryArchive {
+	if dto == nil || dto.Tier < 4 || dto.Delivery == resolvers.DeliveryArchive || dto.Delivery == resolvers.DeliveryYouTubeMusic {
 		return
 	}
 	// A pre-populated answer (for example the M32 synthetic mapping source) wins.
@@ -175,7 +176,7 @@ func albumDebridInitialState(dto *AlbumSourceDTO, cap albumDebridCapability) (st
 func applyAlbumDebridFinalStates(dtos []AlbumSourceDTO, cap albumDebridCapability, force bool) {
 	for i := range dtos {
 		dto := &dtos[i]
-		if dto.Tier < 4 || dto.Delivery == resolvers.DeliveryArchive {
+		if dto.Tier < 4 || dto.Delivery == resolvers.DeliveryArchive || dto.Delivery == resolvers.DeliveryYouTubeMusic {
 			continue
 		}
 		switch dto.DebridCloudStatus {
@@ -218,17 +219,24 @@ type albumDebridCheckItem struct {
 }
 
 type albumDebridPlan struct {
-	albumKey string
-	token    string
-	force    bool
-	cap      albumDebridCapability
-	policy   resolvers.SourceRankingPolicy
-	items    []albumDebridCheckItem
-	hashes   []string
-	mappings map[string]debridMappingRef
-	dtos     []AlbumSourceDTO
-	emitter  *albumSourcesProgressEmitter
-	key      string
+	albumKey              string
+	token                 string
+	force                 bool
+	cap                   albumDebridCapability
+	policy                resolvers.SourceRankingPolicy
+	items                 []albumDebridCheckItem
+	hashes                []string
+	mappings              map[string]debridMappingRef
+	dtos                  []AlbumSourceDTO
+	emitter               *albumSourcesProgressEmitter
+	key                   string
+	sessionID             string
+	artistName            string
+	albumTitle            string
+	tracks                []metadata.TrackMeta
+	includeExternal       bool
+	minSeeders            int
+	alreadyQueriedYouTube bool
 }
 
 func (r *Router) currentSourceRankingPolicy() resolvers.SourceRankingPolicy {
@@ -478,7 +486,71 @@ func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan,
 	}
 	SortAlbumSourcesDTOs(plan.dtos, plan.policy)
 	rows := collectRowsForHashes(plan.dtos, terminalHashes)
+	ytRows := r.maybeRunPostDebridYouTube(ctx, plan)
+	if len(ytRows) > 0 {
+		SortAlbumSourcesDTOs(plan.dtos, plan.policy)
+		rows = append(rows, ytRows...)
+	}
 	plan.emitter.emitDebrid(rows, dtoSourceKeys(plan.dtos), providersDone, len(providers), true)
+}
+
+func (r *Router) shouldTriggerPostDebridYouTube(plan *albumDebridPlan) bool {
+	if r == nil || plan == nil || plan.alreadyQueriedYouTube || !plan.includeExternal {
+		return false
+	}
+	if r.daemonClient == nil || !r.daemonClient.SupportsYouTube() {
+		return false
+	}
+	ytPos := resolvers.YouTubeOrderIndex(plan.policy.SourceOrder)
+	rankMap := make(map[string]int, len(plan.policy.SourceOrder))
+	for i, k := range plan.policy.SourceOrder {
+		rankMap[k] = i
+	}
+	minSeeders := resolvers.NormalizeMinTorrentSeeders(plan.minSeeders)
+	for _, dto := range plan.dtos {
+		kind := resolvers.ClassifySourceFields(dto.Tier, false, dto.Delivery, dto.ProviderKind, dto.ArchiveIdentifier, dto.DebridStatus, dto.DebridCloudStatus)
+		if kind == resolvers.SourceKindYouTubeMusic {
+			return false
+		}
+		if kind != resolvers.SourceKindLocal {
+			rk, ok := rankMap[kind]
+			if !ok || rk >= ytPos {
+				continue
+			}
+		}
+		usable := false
+		switch kind {
+		case resolvers.SourceKindLocal, resolvers.SourceKindArchive, resolvers.SourceKindDebridCached:
+			usable = dto.Downloadable
+		case resolvers.SourceKindPeerPolisGroup, resolvers.SourceKindPublicSwarm:
+			usable = dto.Downloadable && (dto.Seeders >= minSeeders || strings.EqualFold(dto.DebridStatus, resolvers.DebridStatusCached) || strings.EqualFold(dto.DebridCloudStatus, library.DebridCloudReady))
+		}
+		if usable {
+			return false
+		}
+	}
+	return len(plan.tracks) > 0
+}
+
+func (r *Router) maybeRunPostDebridYouTube(ctx context.Context, plan *albumDebridPlan) []AlbumSourceDTO {
+	if !r.shouldTriggerPostDebridYouTube(plan) {
+		return nil
+	}
+	ytSources, ce, err := resolvers.ResolveYouTubeAlbumSources(ctx, r.daemonClient, plan.artistName, plan.albumTitle, plan.tracks)
+	if err != nil || len(ytSources) == 0 {
+		_ = ce
+		return nil
+	}
+	var addedSources []resolvers.AlbumSource
+	if r.sourceSessions != nil && plan.sessionID != "" {
+		addedSources = r.sourceSessions.AppendSources(plan.sessionID, ytSources)
+	}
+	if len(addedSources) == 0 {
+		addedSources = ytSources
+	}
+	dtos := mapAlbumSources(r, addedSources, false, nil, albumDebridCapability{})
+	plan.dtos = append(plan.dtos, dtos...)
+	return dtos
 }
 
 // albumDebridFinalStatus applies the complete-negative rule.

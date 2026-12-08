@@ -33,6 +33,7 @@ const (
 	ProviderKindTorznab          = "torznab"
 	ProviderKindSubprocessPlugin = "subprocess_plugin"
 	ProviderKindArchive          = "archive_org"
+	ProviderKindYouTubeMusic     = "youtube_music"
 )
 
 const (
@@ -45,6 +46,14 @@ const (
 	// DeliveryArchive marks a Tier 4 candidate delivered by Core M20's archive
 	// provider; playback opens Core's loopback proxy, never a direct archive URL.
 	DeliveryArchive = "archive"
+	// DeliveryYouTubeMusic marks a Tier 4 candidate delivered by Core M20.3's
+	// YouTube Music provider; playback opens Core's loopback proxy.
+	DeliveryYouTubeMusic = "youtube_music"
+)
+
+const (
+	UsabilityStateUsable = "usable"
+	UsabilityStateWeak   = "weak"
 )
 
 const (
@@ -126,6 +135,16 @@ type StreamCandidate struct {
 	ArchiveFileName   string `json:"archive_file_name,omitempty"`
 	ArchiveTransport  string `json:"archive_transport,omitempty"`
 	ArchiveSeedable   bool   `json:"archive_seedable,omitempty"`
+	// YouTube Music metadata (Client UI M38). The upstream CDN URL never leaves
+	// core; playback opens Core's loopback HTTP stream via OpenYouTubeStream.
+	YouTubeVideoID         string `json:"youtube_video_id,omitempty"`
+	YouTubeAlbumID         string `json:"youtube_album_id,omitempty"`
+	YouTubeTitle           string `json:"youtube_title,omitempty"`
+	YouTubeDurationMS      int64  `json:"youtube_duration_ms,omitempty"`
+	YouTubeExpiresAtUnixMS int64  `json:"youtube_expires_at_unix_ms,omitempty"`
+	Usable                 bool   `json:"usable,omitempty"`
+	UsabilityState         string `json:"usability_state,omitempty"`
+	UsabilityReason        string `json:"usability_reason,omitempty"`
 
 	// HTTPSURL and HTTPHeaders are secrets: never serialized, logged or persisted.
 	HTTPSURL    string            `json:"-"`
@@ -184,6 +203,9 @@ type ResolveOptions struct {
 	IncludeExternal       *bool         `json:"include_external,omitempty"`
 	PreferPeerPolisGroups *bool         `json:"prefer_peerpolis_groups,omitempty"`
 	SourceOrder           []string      `json:"source_order,omitempty"`
+	MinTorrentSeeders     int           `json:"min_torrent_seeders,omitempty"`
+	AllowWeakTorrents     bool          `json:"allow_weak_torrents,omitempty"`
+	ForceYouTube          bool          `json:"force_youtube,omitempty"`
 	ExternalFallbackMode  string        `json:"external_fallback_mode,omitempty"` // "auto" or "ask"
 	ProviderTimeout       time.Duration `json:"-"`
 	// WarmFirst consumes a live prefetched candidate before the Tier 4 fan-out.
@@ -257,9 +279,13 @@ type ResolveResult struct {
 	Warning                  string          `json:"warning,omitempty"`
 	Prefetch                 *PrefetchWarm   `json:"prefetch,omitempty"`
 	// UI Milestone 35: progressive resolve correlation and completion state.
-	ResolveToken string           `json:"resolve_token,omitempty"`
-	Complete     bool             `json:"complete"`
-	TimingsMS    map[string]int64 `json:"timings_ms,omitempty"`
+	ResolveToken           string           `json:"resolve_token,omitempty"`
+	Complete               bool             `json:"complete"`
+	TimingsMS              map[string]int64 `json:"timings_ms,omitempty"`
+	YouTubeQueried         bool             `json:"youtube_queried,omitempty"`
+	YouTubeCapabilityState string           `json:"youtube_capability_state,omitempty"`
+	YouTubeCapabilityHint  string           `json:"youtube_capability_hint,omitempty"`
+	WeakFallbackOnly       bool             `json:"weak_fallback_only,omitempty"`
 }
 
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.
@@ -306,6 +332,17 @@ type ArchiveBridge interface {
 	SearchArchive(ctx context.Context, req *pbv1.SearchArchiveRequest) (*pbv1.SearchArchiveResponse, error)
 	GetArchiveItem(ctx context.Context, identifier string) (*pbv1.GetArchiveItemResponse, error)
 	OpenArchiveStream(ctx context.Context, req *pbv1.OpenArchiveStreamRequest) (*pbv1.OpenArchiveStreamResponse, error)
+}
+
+// YouTubeBridge is implemented by daemon.Client for Core M20.3 YouTube Music
+// search, album lookup, and loopback stream opening. Optional so existing
+// mocks keep compiling.
+type YouTubeBridge interface {
+	SupportsYouTube() bool
+	ProbeYouTube(ctx context.Context, req *pbv1.ProbeYouTubeRequest) (*pbv1.ProbeYouTubeResponse, error)
+	SearchYouTube(ctx context.Context, req *pbv1.SearchYouTubeRequest) (*pbv1.SearchYouTubeResponse, error)
+	GetYouTubeAlbum(ctx context.Context, req *pbv1.GetYouTubeAlbumRequest) (*pbv1.GetYouTubeAlbumResponse, error)
+	OpenYouTubeStream(ctx context.Context, req *pbv1.OpenYouTubeStreamRequest) (*pbv1.OpenYouTubeStreamResponse, error)
 }
 
 // DebridStreamBridge is implemented by daemon.Client for Debrid-to-swarm handoff.

@@ -16,7 +16,7 @@
     "external_mode": "auto",
     "external_providers_available": 2,
     "external_requested": true,
-    "ordering_summary": "Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm (Lossless First)",
+    "ordering_summary": "Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm → YouTube Music (Lossless First)",
     "provider_errors": [
       {
         "error": "Provider request failed.",
@@ -37,7 +37,8 @@
       "archive",
       "debrid_cached",
       "peerpolis_groups",
-      "public_swarm"
+      "public_swarm",
+      "youtube_music"
     ],
     "sources": [],
     "state": "empty",

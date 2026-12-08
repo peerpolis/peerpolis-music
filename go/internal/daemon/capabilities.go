@@ -38,6 +38,9 @@ const (
 	// FeatureArchive gates Core M20/M20.1 archive.org provider RPCs. Appended
 	// last so existing feature ordering stays stable.
 	FeatureArchive Feature = "archive"
+	// FeatureYouTube gates Core M20.3 YouTube Music search, streaming, and
+	// download RPCs. Appended last so existing feature ordering stays stable.
+	FeatureYouTube Feature = "youtube"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -51,6 +54,7 @@ var AllFeatures = []Feature{
 	FeatureDebridSource,
 	FeatureLibrary,
 	FeatureArchive,
+	FeatureYouTube,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -135,6 +139,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "The unified content library requires peerpolisd 0.19.0 or newer. This daemon stores offline downloads client-side; upgrade peerpolisd to pin content in the daemon library."
 	case FeatureArchive:
 		return "Internet Archive search and downloads require peerpolisd 0.24.0 or newer (Core M20/M20.1). Upgrade peerpolisd to browse and download archive.org items."
+	case FeatureYouTube:
+		return "YouTube Music fallback search and downloads require peerpolisd 0.35.0 or newer (Core M20.3). Upgrade peerpolisd to enable YouTube Music sources."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -260,6 +266,10 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 		}},
 		{FeatureArchive, func(ctx context.Context) error {
 			_, err := svc.GetArchiveConfig(ctx, &pbv1.GetArchiveConfigRequest{})
+			return err
+		}},
+		{FeatureYouTube, func(ctx context.Context) error {
+			_, err := svc.ProbeYouTube(ctx, &pbv1.ProbeYouTubeRequest{})
 			return err
 		}},
 		{FeatureGlobalShares, func(ctx context.Context) error {
