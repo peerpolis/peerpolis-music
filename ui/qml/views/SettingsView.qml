@@ -195,6 +195,31 @@ ScrollView {
     property bool libraryPromotionSupported: false
     property var libraryPromotionTelemetry: ({})
 
+    // UI Milestone 27.2: Remote-daemon library mirror state & controls.
+    property var libraryMirrorStatus: ({})
+    property bool libraryMirrorLoaded: false
+    property bool libraryMirrorLoading: false
+    property bool libraryMirrorBusy: false
+    property bool libraryMirrorLocalDaemon: true
+    property bool libraryMirrorDaemonConnected: false
+    property bool libraryMirrorEnabled: false
+    property bool libraryMirrorActive: false
+    property string libraryMirrorDir: ""
+    property string libraryMirrorDefaultDir: ""
+    property string libraryMirrorDirOverride: ""
+    property string libraryMirrorDirInput: ""
+    property double libraryMirrorMaxBytes: 0
+    property double libraryMirrorMinMaxBytes: 268435456
+    property int libraryMirrorMaxMibInput: 256
+    property var libraryMirrorStats: ({})
+    property string libraryMirrorMaintenanceStatus: ""
+    property bool libraryMirrorMaintenanceIsError: false
+    property string reqLibraryMirrorStatusId: ""
+    property string reqLibraryMirrorSetConfigId: ""
+    property string reqLibraryMirrorReconcileId: ""
+    property string reqLibraryMirrorEvictId: ""
+    property bool _syncingMirrorControls: false
+
     readonly property bool libraryPolicyDirty: libraryPolicySupported && (
         libraryDraftAutoPromote !== !!(libraryLoadedPolicy && libraryLoadedPolicy.autoPromote)
         || libraryDraftOriginDebrid !== !!(libraryLoadedPolicy && libraryLoadedPolicy.originDebrid)
@@ -459,7 +484,47 @@ ScrollView {
             connections_limit: 1,
             trackers_limit: 1
         })
+        loadLibraryMirrorStatus()
         if (reqLibraryConfigId.length === 0) libraryLoading = false
+    }
+
+    function loadLibraryMirrorStatus() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        libraryMirrorLoading = true
+        reqLibraryMirrorStatusId = coreBridge.callAsyncParams("library.mirror.status", {})
+        if (reqLibraryMirrorStatusId.length === 0) libraryMirrorLoading = false
+    }
+
+    function applyLibraryMirrorStatus(data) {
+        var st = data || ({})
+        libraryMirrorStatus = st
+        libraryMirrorLoaded = true
+        libraryMirrorLoading = false
+        libraryMirrorLocalDaemon = st.local_daemon !== undefined ? !!st.local_daemon : true
+        libraryMirrorDaemonConnected = !!st.daemon_connected
+        var nextEnabled = !!st.enabled
+        libraryMirrorActive = st.mirror_active !== undefined ? !!st.mirror_active : (!libraryMirrorLocalDaemon && nextEnabled)
+        var previousDir = libraryMirrorDir
+        var previousOverride = libraryMirrorDirOverride
+        libraryMirrorDir = st.dir ? String(st.dir) : ""
+        libraryMirrorDefaultDir = st.default_dir ? String(st.default_dir) : ""
+        libraryMirrorDirOverride = st.dir_override ? String(st.dir_override) : ""
+        var minBytes = Number(st.min_max_bytes || 268435456)
+        libraryMirrorMinMaxBytes = (isFinite(minBytes) && minBytes >= 268435456) ? minBytes : 268435456
+        var maxBytes = Number(st.max_bytes || 0)
+        libraryMirrorMaxBytes = (isFinite(maxBytes) && maxBytes > 0) ? maxBytes : 0
+        var statsObj = st.stats ? st.stats : ({})
+        libraryMirrorStats = statsObj
+        var minMib = Math.max(256, Math.round(libraryMirrorMinMaxBytes / 1048576))
+        var effectiveMaxBytes = libraryMirrorMaxBytes > 0 ? libraryMirrorMaxBytes : Number(statsObj.max_bytes || 0)
+        var maxMib = effectiveMaxBytes > 0 ? Math.max(minMib, Math.round(effectiveMaxBytes / 1048576)) : minMib
+        _syncingMirrorControls = true
+        libraryMirrorEnabled = nextEnabled
+        if (libraryMirrorDirInput.length === 0 || libraryMirrorDirInput === previousDir || libraryMirrorDirInput === previousOverride) {
+            libraryMirrorDirInput = libraryMirrorDirOverride.length > 0 ? libraryMirrorDirOverride : libraryMirrorDir
+        }
+        libraryMirrorMaxMibInput = maxMib
+        _syncingMirrorControls = false
     }
 
     function applyLibraryConfig(data) {
@@ -491,6 +556,12 @@ ScrollView {
             ? String(data.auto_cache_budget_authority) : ""
         libraryLoadedPolicy = normalizeLibraryPolicy(data)
         syncLibraryPolicyControls()
+        if (data && data.mirror) {
+            applyLibraryMirrorStatus(data.mirror)
+        } else if (data && data.local_daemon !== undefined) {
+            libraryMirrorLocalDaemon = !!data.local_daemon
+            libraryMirrorActive = !libraryMirrorLocalDaemon && libraryMirrorEnabled
+        }
         libraryLoading = false
     }
 
@@ -615,6 +686,59 @@ ScrollView {
 
     function libraryFmtBytes(value) {
         return storageFmtBytes(value)
+    }
+
+    function setMirrorEnabled(enabled) {
+        if (!hasBridge || !coreBridge.coreConnected || libraryMirrorBusy) return
+        libraryMirrorBusy = true
+        reqLibraryMirrorSetConfigId = coreBridge.callAsyncParams("library.mirror.setConfig", { enabled: !!enabled })
+        if (reqLibraryMirrorSetConfigId.length === 0) libraryMirrorBusy = false
+    }
+
+    function applyMirrorDir() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryMirrorBusy) return
+        var target = libraryMirrorDirInput.trim()
+        if (target.length === 0) return
+        libraryMirrorBusy = true
+        reqLibraryMirrorSetConfigId = coreBridge.callAsyncParams("library.mirror.setConfig", { dir: target })
+        if (reqLibraryMirrorSetConfigId.length === 0) libraryMirrorBusy = false
+    }
+
+    function resetMirrorDir() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryMirrorBusy) return
+        libraryMirrorBusy = true
+        reqLibraryMirrorSetConfigId = coreBridge.callAsyncParams("library.mirror.setConfig", { dir: "" })
+        if (reqLibraryMirrorSetConfigId.length === 0) libraryMirrorBusy = false
+    }
+
+    function applyMirrorMaxBytes() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryMirrorBusy) return
+        var minMib = Math.max(256, Math.round(libraryMirrorMinMaxBytes / 1048576))
+        var mib = Math.max(minMib, Number(libraryMirrorMaxMibInput || minMib))
+        libraryMirrorBusy = true
+        reqLibraryMirrorSetConfigId = coreBridge.callAsyncParams("library.mirror.setConfig", {
+            max_bytes: mib * 1048576
+        })
+        if (reqLibraryMirrorSetConfigId.length === 0) libraryMirrorBusy = false
+    }
+
+    function reconcileLibraryMirror() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryMirrorBusy) return
+        libraryMirrorBusy = true
+        reqLibraryMirrorReconcileId = coreBridge.callAsyncParams("library.mirror.reconcile", {
+            dry_run: false,
+            verify_hashes: true
+        })
+        if (reqLibraryMirrorReconcileId.length === 0) libraryMirrorBusy = false
+    }
+
+    function evictLibraryMirror() {
+        if (!hasBridge || !coreBridge.coreConnected || libraryMirrorBusy) return
+        libraryMirrorBusy = true
+        reqLibraryMirrorEvictId = coreBridge.callAsyncParams("library.mirror.evict", {
+            evict_all_cache: true
+        })
+        if (reqLibraryMirrorEvictId.length === 0) libraryMirrorBusy = false
     }
 
     function loadStorageConfig() {
@@ -1171,6 +1295,8 @@ ScrollView {
             // so no JSON is parsed in QML.
             if (eventType === "cache.album.updated") {
                 settingsView.refreshAlbumCacheStatus()
+            } else if (eventType === "library.mirror.updated") {
+                settingsView.loadLibraryMirrorStatus()
             }
         }
         function onCallCompleted(requestId, method, ok, data, error) {
@@ -1391,6 +1517,66 @@ ScrollView {
                     settingsView.statusIsError = true
                 }
                 settingsView.loadLibraryConfig()
+            } else if (requestId === settingsView.reqLibraryMirrorStatusId && method === "library.mirror.status") {
+                settingsView.reqLibraryMirrorStatusId = ""
+                settingsView.libraryMirrorLoading = false
+                if (ok && data) {
+                    settingsView.applyLibraryMirrorStatus(data)
+                } else {
+                    settingsView.libraryMirrorLoaded = true
+                }
+            } else if (requestId === settingsView.reqLibraryMirrorSetConfigId && method === "library.mirror.setConfig") {
+                settingsView.reqLibraryMirrorSetConfigId = ""
+                settingsView.libraryMirrorBusy = false
+                if (ok && data) {
+                    settingsView.applyLibraryMirrorStatus(data)
+                    settingsView.libraryMirrorMaintenanceStatus = qsTr("Mirror settings saved.")
+                    settingsView.libraryMirrorMaintenanceIsError = false
+                    settingsView.statusMessage = qsTr("Remote-daemon library mirror settings saved.")
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.libraryMirrorMaintenanceStatus = error || qsTr("Could not save mirror settings.")
+                    settingsView.libraryMirrorMaintenanceIsError = true
+                    settingsView.statusMessage = settingsView.libraryMirrorMaintenanceStatus
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.reqLibraryMirrorReconcileId && method === "library.mirror.reconcile") {
+                settingsView.reqLibraryMirrorReconcileId = ""
+                settingsView.libraryMirrorBusy = false
+                if (ok && data) {
+                    if (data.stats) {
+                        settingsView.libraryMirrorStats = data.stats
+                        settingsView.libraryMirrorStatus = Object.assign({}, settingsView.libraryMirrorStatus, { stats: data.stats })
+                    }
+                    settingsView.libraryMirrorMaintenanceStatus = qsTr("Reconcile complete: %1 scanned, %2 present, %3 reattached, %4 missing, %5 corrupt, %6 orphan(s).")
+                        .arg(Number(data.scanned || 0))
+                        .arg(Number(data.present || 0))
+                        .arg(Number(data.reattached || 0))
+                        .arg(Number(data.missing || 0))
+                        .arg(Number(data.corrupt || 0))
+                        .arg(Number(data.orphans || 0))
+                    settingsView.libraryMirrorMaintenanceIsError = false
+                } else {
+                    settingsView.libraryMirrorMaintenanceStatus = error || qsTr("Mirror reconcile failed.")
+                    settingsView.libraryMirrorMaintenanceIsError = true
+                }
+            } else if (requestId === settingsView.reqLibraryMirrorEvictId && method === "library.mirror.evict") {
+                settingsView.reqLibraryMirrorEvictId = ""
+                settingsView.libraryMirrorBusy = false
+                if (ok && data) {
+                    if (data.stats) {
+                        settingsView.libraryMirrorStats = data.stats
+                        settingsView.libraryMirrorStatus = Object.assign({}, settingsView.libraryMirrorStatus, { stats: data.stats })
+                    }
+                    settingsView.libraryMirrorMaintenanceStatus = qsTr("Evicted %1 item(s) (%2 reclaimed). %3 deliberate item(s) protected.")
+                        .arg(Number(data.evicted_items || 0))
+                        .arg(settingsView.libraryFmtBytes(Number(data.reclaimed_bytes || 0)))
+                        .arg(Number(data.protected_deliberate || 0))
+                    settingsView.libraryMirrorMaintenanceIsError = false
+                } else {
+                    settingsView.libraryMirrorMaintenanceStatus = error || qsTr("Mirror eviction failed.")
+                    settingsView.libraryMirrorMaintenanceIsError = true
+                }
             } else if (requestId === settingsView.reqStorageValidateId && method === "storage.validate") {
                 settingsView.reqStorageValidateId = ""
                 settingsView.storageBusy = false
@@ -4330,6 +4516,404 @@ ScrollView {
                     // qmllint disable unqualified
                     if (typeof coreBridge !== "undefined" && coreBridge !== null) {
                         settingsView.libraryFolderInput = coreBridge.toLocalPath(selectedFolder)
+                    }
+                    // qmllint enable unqualified
+                }
+            }
+        }
+
+        // Remote-Daemon Library Mirror Card (UI Milestone 27.2)
+        Rectangle {
+            objectName: "libraryMirrorCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: libraryMirrorCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: libraryMirrorCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Remote-Daemon Library Mirror")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    Label {
+                        visible: settingsView.libraryMirrorLoading
+                        text: qsTr("Loading…")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                    }
+
+                    Rectangle {
+                        id: mirrorModeBadge
+                        objectName: "mirrorModeBadge"
+                        property bool hintStateBearing: true
+                        readonly property string stateName: settingsView.libraryMirrorLocalDaemon
+                            ? qsTr("Dormant (co-located)")
+                            : (settingsView.libraryMirrorEnabled ? qsTr("Active (remote daemon)") : qsTr("Disabled"))
+                        readonly property string stateHint: settingsView.libraryMirrorLocalDaemon
+                            ? qsTr("peerpolisd is co-located on this machine, so the mirror stays dormant and never duplicates files.")
+                            : (settingsView.libraryMirrorEnabled
+                                ? qsTr("Connected to a remote daemon; mirrored tracks are stored locally in the mirror folder.")
+                                : qsTr("Remote-daemon mirroring is turned off; tracks stream from the daemon without a local mirror copy."))
+                        implicitHeight: 22
+                        implicitWidth: mirrorModeBadgeLabel.implicitWidth + 14
+                        radius: Theme.radiusPill
+                        color: !settingsView.libraryMirrorLocalDaemon && settingsView.libraryMirrorEnabled
+                            ? Theme.tintColor(Theme.accent, 0.18)
+                            : Theme.bgSurface
+                        border.color: !settingsView.libraryMirrorLocalDaemon && settingsView.libraryMirrorEnabled
+                            ? Theme.accent
+                            : Theme.borderSubtle
+                        border.width: 1
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: mirrorModeBadge.stateName
+                        Accessible.description: mirrorModeBadge.stateHint
+
+                        Label {
+                            id: mirrorModeBadgeLabel
+                            anchors.centerIn: parent
+                            text: mirrorModeBadge.stateName
+                            color: !settingsView.libraryMirrorLocalDaemon && settingsView.libraryMirrorEnabled
+                                ? Theme.accent
+                                : Theme.textSecondary
+                            font.pixelSize: 10
+                            font.bold: true
+                            Accessible.ignored: true
+                        }
+
+                        HoverToolTip {
+                            text: mirrorModeBadge.stateHint
+                            tooltipEnabled: true
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: settingsView.libraryMirrorLocalDaemon
+                    text: qsTr("Co-located daemon detected: the local mirror stays dormant so files are stored only once in the peerpolisd content library above.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "mirrorActivePathLabel"
+                    Layout.fillWidth: true
+                    text: qsTr("Mirror folder: %1").arg(settingsView.libraryMirrorDir.length > 0
+                        ? settingsView.libraryMirrorDir : qsTr("(not configured)"))
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideMiddle
+                }
+
+                Label {
+                    objectName: "mirrorStatsSummary"
+                    Layout.fillWidth: true
+                    readonly property double usedBytes: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.total_bytes) || 0)
+                    readonly property double maxBytes: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.max_bytes) || settingsView.libraryMirrorMaxBytes || 0)
+                    readonly property double freeBytes: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.free_bytes) || 0)
+                    readonly property bool spaceOk: !!(settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.space_supported)
+                    text: qsTr("Mirror usage: %1 / %2 • Present: %3 of %4 item(s) • Free space: %5")
+                        .arg(settingsView.libraryFmtBytes(usedBytes))
+                        .arg(settingsView.libraryFmtBytes(maxBytes))
+                        .arg(Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.present_items) || 0))
+                        .arg(Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.total_items) || 0))
+                        .arg(spaceOk ? settingsView.libraryFmtBytes(freeBytes) : qsTr("unknown"))
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "mirrorDedupeSummary"
+                    Layout.fillWidth: true
+                    readonly property int delibItems: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.deliberate_items) || 0)
+                    readonly property double delibBytes: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.deliberate_bytes) || 0)
+                    readonly property int evictItems: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.evictable_items) || 0)
+                    readonly property double evictBytes: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.evictable_bytes) || 0)
+                    readonly property int missingCount: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.missing_items) || 0)
+                    readonly property int corruptCount: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.corrupt_items) || 0)
+                    readonly property int dedupeHits: Number((settingsView.libraryMirrorStats && settingsView.libraryMirrorStats.dedupe_hits) || 0)
+                    text: qsTr("Deliberate: %1 (%2) • Evictable cache: %3 (%4) • Dedupe hits: %5 • Missing: %6 • Corrupt: %7")
+                        .arg(delibItems)
+                        .arg(settingsView.libraryFmtBytes(delibBytes))
+                        .arg(evictItems)
+                        .arg(settingsView.libraryFmtBytes(evictBytes))
+                        .arg(dedupeHits)
+                        .arg(missingCount)
+                        .arg(corruptCount)
+                    color: (missingCount > 0 || corruptCount > 0) ? Theme.statusWarning : Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Switch {
+                    id: mirrorEnabledSwitch
+                    objectName: "mirrorEnabledSwitch"
+                    property string helpKey: "library.mirror_enabled"
+                    Accessible.name: qsTr("Enable remote-daemon library mirror")
+                    Accessible.description: SettingsHelp.describe(helpKey)
+                    enabled: !settingsView.libraryMirrorBusy
+                    checked: settingsView.libraryMirrorEnabled
+                    text: checked
+                        ? qsTr("Remote-daemon library mirror enabled")
+                        : qsTr("Remote-daemon library mirror disabled")
+                    onToggled: if (!settingsView._syncingMirrorControls) settingsView.setMirrorEnabled(checked)
+                    onCheckedChanged: if (!settingsView._syncingMirrorControls && checked !== settingsView.libraryMirrorEnabled) settingsView.setMirrorEnabled(checked)
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "library.mirror_enabled"
+                }
+
+                Label {
+                    id: mirrorDirLabel
+                    Layout.fillWidth: true
+                    text: qsTr("Mirror folder:")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    TextField {
+                        id: mirrorDirField
+                        objectName: "mirrorDirField"
+                        property string helpKey: "library.mirror_dir"
+                        Accessible.labelledBy: mirrorDirLabel
+                        Accessible.name: qsTr("Remote-daemon mirror folder")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        Layout.fillWidth: true
+                        text: settingsView.libraryMirrorDirInput
+                        selectByMouse: true
+                        placeholderText: settingsView.libraryMirrorDefaultDir.length > 0 ? settingsView.libraryMirrorDefaultDir : qsTr("/path/to/mirror")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        onTextEdited: settingsView.libraryMirrorDirInput = text
+                        onTextChanged: if (!settingsView._syncingMirrorControls) settingsView.libraryMirrorDirInput = text
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Button {
+                        id: mirrorDirBrowseBtn
+                        objectName: "mirrorDirBrowseButton"
+                        property string helpKey: "library.mirror_actions"
+                        Accessible.name: qsTr("Browse for mirror folder")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: !settingsView.libraryMirrorBusy
+                        text: qsTr("Browse...")
+                        onClicked: mirrorDirFolderDialog.open()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label {
+                            text: mirrorDirBrowseBtn.text
+                            color: mirrorDirBrowseBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 10
+                            rightPadding: 10
+                        }
+                    }
+
+                    Button {
+                        id: mirrorDirApplyBtn
+                        objectName: "mirrorDirApplyButton"
+                        property string helpKey: "library.mirror_actions"
+                        Accessible.name: qsTr("Apply mirror folder")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: !settingsView.libraryMirrorBusy
+                            && settingsView.libraryMirrorDirInput.trim().length > 0
+                            && settingsView.libraryMirrorDirInput.trim() !== settingsView.libraryMirrorDir
+                        text: qsTr("Apply")
+                        onClicked: settingsView.applyMirrorDir()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: mirrorDirApplyBtn.enabled ? Theme.accent : Theme.bgElevated
+                            border.color: mirrorDirApplyBtn.enabled ? Theme.accent : Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: mirrorDirApplyBtn.text
+                            color: mirrorDirApplyBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                            font.bold: true
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+
+                    Button {
+                        id: mirrorDirResetBtn
+                        objectName: "mirrorDirResetButton"
+                        property string helpKey: "library.mirror_actions"
+                        Accessible.name: qsTr("Reset mirror folder to default")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: !settingsView.libraryMirrorBusy
+                            && (settingsView.libraryMirrorDirOverride.length > 0
+                                || (settingsView.libraryMirrorDefaultDir.length > 0 && settingsView.libraryMirrorDir !== settingsView.libraryMirrorDefaultDir))
+                        text: qsTr("Reset to default")
+                        onClicked: settingsView.resetMirrorDir()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label {
+                            text: mirrorDirResetBtn.text
+                            color: mirrorDirResetBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "library.mirror_dir"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "library.mirror_actions"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: mirrorMaxSizeMibLabel
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 190
+                        text: qsTr("Max cache size (MiB):")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    SpinBox {
+                        id: mirrorMaxSizeMibSpin
+                        objectName: "mirrorMaxSizeMibSpin"
+                        property string helpKey: "library.mirror_max_bytes"
+                        Accessible.labelledBy: mirrorMaxSizeMibLabel
+                        Accessible.name: qsTr("Maximum mirror cache size in MiB")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        Layout.fillWidth: true
+                        from: Math.max(256, Math.round(settingsView.libraryMirrorMinMaxBytes / 1048576))
+                        to: 1048576
+                        editable: true
+                        value: settingsView.libraryMirrorMaxMibInput
+                        onValueModified: if (!settingsView._syncingMirrorControls) settingsView.libraryMirrorMaxMibInput = value
+                        onValueChanged: if (!settingsView._syncingMirrorControls) settingsView.libraryMirrorMaxMibInput = value
+                    }
+
+                    Button {
+                        id: mirrorMaxSizeApplyBtn
+                        objectName: "mirrorMaxSizeApplyButton"
+                        property string helpKey: "library.mirror_max_bytes"
+                        Accessible.name: qsTr("Apply mirror cache limit")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: !settingsView.libraryMirrorBusy
+                            && settingsView.libraryMirrorMaxMibInput >= Math.max(256, Math.round(settingsView.libraryMirrorMinMaxBytes / 1048576))
+                        text: qsTr("Apply limit")
+                        onClicked: settingsView.applyMirrorMaxBytes()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: mirrorMaxSizeApplyBtn.enabled ? Theme.accent : Theme.bgElevated
+                            border.color: mirrorMaxSizeApplyBtn.enabled ? Theme.accent : Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: mirrorMaxSizeApplyBtn.text
+                            color: mirrorMaxSizeApplyBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                            font.bold: true
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "library.mirror_max_bytes"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        id: mirrorReconcileBtn
+                        objectName: "mirrorReconcileButton"
+                        property string helpKey: "library.mirror_maintenance"
+                        Accessible.name: qsTr("Reconcile remote-daemon library mirror")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: !settingsView.libraryMirrorBusy
+                        text: settingsView.libraryMirrorBusy ? qsTr("Working…") : qsTr("Reconcile mirror")
+                        onClicked: settingsView.reconcileLibraryMirror()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                        contentItem: Label {
+                            text: mirrorReconcileBtn.text
+                            color: mirrorReconcileBtn.enabled ? Theme.accent : Theme.textMuted
+                            font.bold: true
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+
+                    Button {
+                        id: mirrorEvictBtn
+                        objectName: "mirrorEvictButton"
+                        property string helpKey: "library.mirror_maintenance"
+                        Accessible.name: qsTr("Evict evictable mirror cache")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: !settingsView.libraryMirrorBusy
+                        text: qsTr("Evict cache")
+                        onClicked: settingsView.evictLibraryMirror()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label {
+                            text: mirrorEvictBtn.text
+                            color: mirrorEvictBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "library.mirror_maintenance"
+                }
+
+                Label {
+                    objectName: "mirrorMaintenanceStatusLabel"
+                    Layout.fillWidth: true
+                    visible: settingsView.libraryMirrorMaintenanceStatus.length > 0
+                    text: settingsView.libraryMirrorMaintenanceStatus
+                    color: settingsView.libraryMirrorMaintenanceIsError ? Theme.statusError : Theme.accent
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            FolderDialog {
+                id: mirrorDirFolderDialog
+                title: qsTr("Select remote-daemon mirror folder")
+                onAccepted: {
+                    // qmllint disable unqualified
+                    if (typeof coreBridge !== "undefined" && coreBridge !== null) {
+                        settingsView.libraryMirrorDirInput = coreBridge.toLocalPath(selectedFolder)
                     }
                     // qmllint enable unqualified
                 }

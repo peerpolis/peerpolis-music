@@ -1,6 +1,8 @@
 package app
 
 import (
+	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,10 +18,15 @@ type playbackTransfer struct {
 }
 
 // recordPlaybackTransfer tracks the last few stream.openCandidate results so
-// offline cancellation never closes a transfer the audio controller is using.
+// offline cancellation never closes a transfer the audio controller is using,
+// and updates active local-mirror playback tracking + LRU touch.
 func (r *Router) recordPlaybackTransfer(res resolvers.OpenCandidateResult, track metadata.TrackMeta) {
+	if r == nil {
+		return
+	}
+	r.recordActiveMirrorPlayback(res.Candidate)
 	id := transferIDForOpenedCandidate(res.Candidate)
-	if id == "" || r == nil {
+	if id == "" {
 		return
 	}
 	key := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
@@ -57,4 +64,56 @@ func (r *Router) isPlaybackTransfer(id string) bool {
 		}
 	}
 	return false
+}
+
+func (r *Router) recordActiveMirrorPlayback(cand resolvers.StreamCandidate) {
+	if r == nil {
+		return
+	}
+	streamURL := strings.TrimSpace(cand.StreamURL)
+	if !strings.HasPrefix(strings.ToLower(streamURL), "file://") {
+		r.setActiveMirrorPlayback("", "")
+		return
+	}
+	parsed, err := url.Parse(streamURL)
+	if err != nil || strings.TrimSpace(parsed.Path) == "" {
+		r.setActiveMirrorPlayback("", "")
+		return
+	}
+	localPath := filepath.Clean(filepath.FromSlash(parsed.Path))
+	if r.mirrorStore == nil {
+		r.setActiveMirrorPlayback("", "")
+		return
+	}
+	ctx := r.ctxOrBackground()
+	item, found, err := r.mirrorStore.GetItemByPath(ctx, localPath)
+	if err != nil || !found || item == nil {
+		r.setActiveMirrorPlayback("", "")
+		return
+	}
+	_ = r.mirrorStore.TouchByPath(ctx, localPath)
+	r.setActiveMirrorPlayback(item.ContentID, localPath)
+}
+
+func (r *Router) setActiveMirrorPlayback(contentID, localPath string) {
+	if r == nil {
+		return
+	}
+	r.playbackMu.Lock()
+	r.activeMirrorContentID = strings.ToLower(strings.TrimSpace(contentID))
+	r.activeMirrorPath = strings.TrimSpace(localPath)
+	r.playbackMu.Unlock()
+}
+
+func (r *Router) activeMirrorContentIDs() map[string]bool {
+	if r == nil {
+		return nil
+	}
+	r.playbackMu.Lock()
+	cid := r.activeMirrorContentID
+	r.playbackMu.Unlock()
+	if cid == "" {
+		return nil
+	}
+	return map[string]bool{cid: true}
 }

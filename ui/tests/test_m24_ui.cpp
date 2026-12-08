@@ -305,7 +305,7 @@ void TestM24Ui::settingsCatalogHasNoOrphans() {
     QTest::qWait(80);
 
     const QStringList catalog = settingsHelpKeys(harness);
-    QCOMPARE(catalog.size(), 95);
+    QCOMPARE(catalog.size(), 100);
     const QStringList captions = captionKeys(view);
     for (const QString& key : catalog) {
         QVERIFY2(captions.contains(key), qPrintable(QStringLiteral("HelpText missing for %1").arg(key)));

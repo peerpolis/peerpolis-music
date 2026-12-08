@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ type ClientOptions struct {
 	GRPCAddr              string
 	StreamBaseURLOverride string
 	Discoverer            func() []string
+	ContextDialer         func(context.Context, string) (net.Conn, error)
 	InitialBackoff        time.Duration
 	MaxBackoff            time.Duration
 	DialCheckTimeout      time.Duration

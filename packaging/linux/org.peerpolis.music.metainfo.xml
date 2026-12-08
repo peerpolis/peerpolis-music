@@ -34,6 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.42.0" date="2026-12-08">
+      <description>
+        <p>
+          Adds a local remote-daemon library mirror that preserves the daemon's
+          canonical Artist/Album/Track relative layout, deduplicates physical
+          files by content ID across overlapping offline scopes, verifies
+          downloaded streams with SHA-256 before atomic promotion, reconciles
+          moved/renamed files offline and online, enforces bounded LRU cache
+          eviction while protecting deliberate downloads and active playback, and
+          enables offline playback and truthful storage provenance badges across
+          Settings, Downloads, and Library while keeping co-located zero-copy
+          daemons unchanged.
+        </p>
+      </description>
+    </release>
     <release version="0.41.0" date="2026-12-07">
       <description>
         <p>

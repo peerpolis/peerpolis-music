@@ -358,6 +358,31 @@ QtObject {
         },
         "library.policy_actions": {
             text: qsTr("Apply persists policy edits to peerpolisd; Reset restores the active configuration.")
+        },
+        "library.mirror_enabled": {
+            text: qsTr("Keep a local mirror of your peerpolisd content library on this device when connected to a remote daemon."),
+            note: qsTr("Dormant when peerpolisd runs on this same machine, so no second local copy is ever written."),
+            noteLevel: "info"
+        },
+        "library.mirror_dir": {
+            text: qsTr("Folder on this device used for the remote-daemon library mirror."),
+            note: qsTr("Uses the same Artist/Album/Track relative layout as the daemon library."),
+            noteLevel: "info"
+        },
+        "library.mirror_actions": {
+            text: qsTr("Browse, apply a custom mirror folder, or reset to the default app data folder."),
+            note: qsTr("Existing files are not moved automatically; run Reconcile mirror after changing the folder."),
+            noteLevel: "warning"
+        },
+        "library.mirror_max_bytes": {
+            text: qsTr("Maximum disk space (MiB, minimum 256 MiB) allowed for evictable mirror cache items."),
+            note: qsTr("Deliberate offline downloads stay protected from automatic eviction."),
+            noteLevel: "info"
+        },
+        "library.mirror_maintenance": {
+            text: qsTr("Reconcile checks mirror files against content hashes and the daemon; Evict cache frees evictable cache space."),
+            note: qsTr("Deliberate downloads and currently playing tracks are never evicted."),
+            noteLevel: "info"
         }
     })
 

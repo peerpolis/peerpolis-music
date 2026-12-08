@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -36,6 +37,7 @@ type Client struct {
 	lastAutoAddr          string
 	streamBaseURLOverride string
 	discoverer            func() []string
+	contextDialer         func(context.Context, string) (net.Conn, error)
 	initialBackoff        time.Duration
 	maxBackoff            time.Duration
 	dialCheckTimeout      time.Duration
@@ -97,6 +99,7 @@ func NewClient(opts ClientOptions) *Client {
 		configuredAddr:        configuredAddr,
 		streamBaseURLOverride: override,
 		discoverer:            discoverer,
+		contextDialer:         opts.ContextDialer,
 		initialBackoff:        initBackoff,
 		maxBackoff:            maxBackoff,
 		dialCheckTimeout:      dialTimeout,
@@ -270,7 +273,109 @@ func (c *Client) IsConnected() bool {
 	return c.status.Connected && c.svc != nil
 }
 
-// BuildStreamURL returns a playable loopback HTTP Range URL for a SearchHit.
+// TrustedStreamOrigins returns deduplicated normalized HTTP/HTTPS origins from
+// StreamBaseURLOverride and (when connected or override is set) Status.StreamBaseURL.
+func (c *Client) TrustedStreamOrigins() []string {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	override := strings.TrimSpace(c.streamBaseURLOverride)
+	connected := c.status.Connected
+	discovered := strings.TrimSpace(c.status.StreamBaseURL)
+	c.mu.RUnlock()
+
+	var (
+		out  []string
+		seen = make(map[string]struct{}, 2)
+	)
+	add := func(raw string) {
+		norm := normalizeStreamOrigin(raw)
+		if norm == "" {
+			return
+		}
+		if _, exists := seen[norm]; exists {
+			return
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	if override != "" {
+		add(override)
+	}
+	if (connected || override != "") && discovered != "" {
+		add(discovered)
+	}
+	return out
+}
+
+// IsTrustedStreamURL reports whether rawURL is a loopback/file stream URL or matches
+// one of the daemon's trusted stream origins (without importing library to avoid cycles).
+func (c *Client) IsTrustedStreamURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "file":
+		return true
+	case "http", "https":
+		host := strings.ToLower(u.Hostname())
+		if host == "127.0.0.1" || host == "::1" || host == "localhost" || strings.HasPrefix(host, "127.") {
+			return true
+		}
+		if u.Host == "" {
+			return false
+		}
+		uHost := canonicalStreamOriginHost(scheme, u.Host)
+		for _, origin := range c.TrustedStreamOrigins() {
+			ou, oErr := url.Parse(origin)
+			if oErr != nil || ou.Host == "" {
+				continue
+			}
+			oScheme := strings.ToLower(ou.Scheme)
+			if oScheme != scheme {
+				continue
+			}
+			if strings.EqualFold(uHost, canonicalStreamOriginHost(oScheme, ou.Host)) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func normalizeStreamOrigin(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return scheme + "://" + canonicalStreamOriginHost(scheme, u.Host)
+}
+
+func canonicalStreamOriginHost(scheme, hostPort string) string {
+	h := strings.ToLower(strings.TrimSpace(hostPort))
+	if scheme == "http" && strings.HasSuffix(h, ":80") {
+		return strings.TrimSuffix(h, ":80")
+	}
+	if scheme == "https" && strings.HasSuffix(h, ":443") {
+		return strings.TrimSuffix(h, ":443")
+	}
+	return h
+}
+
+// BuildStreamURL returns a playable HTTP Range URL for a SearchHit.
 // If hitStreamURL is provided by peerpolisd and no override is set, it is returned directly;
 // if StreamBaseURLOverride is configured, its scheme/host/base replaces the origin.
 func (c *Client) BuildStreamURL(hitStreamURL, groupID, piecesRootHex string) string {
@@ -710,7 +815,11 @@ func (c *Client) dialAndCheck(
 	timeout time.Duration,
 ) (*grpc.ClientConn, pbv1.DaemonServiceClient, *pbv1.GetNodeStatusResponse, *pbv1.PingResponse, error) {
 	target := normalizeGRPCTarget(rawAddr)
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	if c.contextDialer != nil {
+		dialOpts = append(dialOpts, grpc.WithContextDialer(c.contextDialer))
+	}
+	conn, err := grpc.NewClient(target, dialOpts...)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("dial %s: %w", rawAddr, err)
 	}

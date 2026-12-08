@@ -31,9 +31,10 @@ type cloudTransferCloser interface {
 }
 
 type cloudHandoffSink struct {
-	opener cloudTrackOpener
-	pinner cloudAlbumPinner
-	closer cloudTransferCloser
+	opener         cloudTrackOpener
+	pinner         cloudAlbumPinner
+	closer         cloudTransferCloser
+	trustedOrigins func() []string
 }
 
 // newCloudHandoffSink wires the concrete resolver, offline manager and daemon client.
@@ -41,6 +42,7 @@ func newCloudHandoffSink(resolver *resolvers.StreamResolver, pinner *library.Off
 	sink := &cloudHandoffSink{opener: resolver, pinner: pinner}
 	if client != nil {
 		sink.closer = client
+		sink.trustedOrigins = client.TrustedStreamOrigins
 	}
 	return sink
 }
@@ -112,7 +114,11 @@ func (s *cloudHandoffSink) HandoffReady(ctx context.Context, req resolvers.Cloud
 			closeOpened()
 			return resolvers.CloudHandoffResult{TransferIDs: opened}, &resolvers.CloudHandoffError{Code: "handoff_open_failed", Err: err}
 		}
-		if !library.IsLoopbackStreamURL(res.Candidate.StreamURL) {
+		var origins []string
+		if s.trustedOrigins != nil {
+			origins = s.trustedOrigins()
+		}
+		if !library.IsTrustedStreamURL(res.Candidate.StreamURL, origins) {
 			closeOpened()
 			return resolvers.CloudHandoffResult{TransferIDs: opened}, &resolvers.CloudHandoffError{Code: "handoff_unsafe_url"}
 		}

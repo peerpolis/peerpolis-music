@@ -126,7 +126,7 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 					}
 					return nil, code, err
 				}
-				plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, cand, spec)})
+				plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: r.openerForCandidate(resolver, cand, spec)})
 				recordPlanContent(plan, spec, cand)
 			} else {
 				plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec})
@@ -138,7 +138,7 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			if fill {
 				if _, fb, found := sess.FallbackForTrack(source.SourceID, key); found {
 					plan.Mixed = true
-					plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, fb, spec)})
+					plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: r.openerForCandidate(resolver, fb, spec)})
 					recordPlanContent(plan, spec, fb)
 					continue
 				}
@@ -152,7 +152,7 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			cand.DebridProviderName = source.DebridProvider
 			cand.Delivery = resolvers.DeliveryDebrid
 		}
-		plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: openerForCandidate(resolver, cand, spec)})
+		plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: r.openerForCandidate(resolver, cand, spec)})
 		recordPlanContent(plan, spec, cand)
 	}
 	plan.Specs = specs
@@ -177,7 +177,7 @@ func canonicalSpecKey(spec library.OfflineTrackSpec) string {
 	return library.CanonicalTrackKey(spec.RecordingMBID, spec.ArtistName, spec.Title)
 }
 
-func openerForCandidate(resolver *resolvers.StreamResolver, cand resolvers.StreamCandidate, base library.OfflineTrackSpec) library.OfflineSourceOpener {
+func (r *Router) openerForCandidate(resolver *resolvers.StreamResolver, cand resolvers.StreamCandidate, base library.OfflineTrackSpec) library.OfflineSourceOpener {
 	return func(ctx context.Context, spec library.OfflineTrackSpec) (*library.OfflineResolvedSource, error) {
 		if resolver == nil {
 			return nil, library.ErrOfflineNoSource
@@ -192,7 +192,7 @@ func openerForCandidate(resolver *resolvers.StreamResolver, cand resolvers.Strea
 			return nil, errors.New(msg)
 		}
 		oc := opened.Candidate
-		if strings.TrimSpace(oc.StreamURL) != "" && !library.IsLoopbackStreamURL(oc.StreamURL) {
+		if strings.TrimSpace(oc.StreamURL) != "" && !r.isTrustedStreamURL(oc.StreamURL) {
 			return nil, library.ErrOfflineUnsafeURL
 		}
 		fileIndex := -1

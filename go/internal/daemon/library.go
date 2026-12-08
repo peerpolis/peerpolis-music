@@ -12,10 +12,11 @@ import (
 
 // Core M19 unified content library transport wrappers. The daemon owns the
 // library root, content identity, pins and scanning; this file is a thin typed
-// facade over the local RPCs and performs no naming or file I/O.
+// facade over the RPCs and performs no naming or file I/O.
 //
-// A co-located daemon is required for canonical-path playback; remote roots are
-// an explicit follow-up. Callers gate on SupportsLibrary and LocalDaemon.
+// When LocalDaemon() is true, callers use the daemon's canonical abs_path directly
+// with zero client copy. When LocalDaemon() is false, callers materialize a local
+// mirror using the daemon's rel_path, content_id, and trusted HTTP stream origin.
 
 func unsupportedLibraryError(c *Client) error {
 	st := c.Status()

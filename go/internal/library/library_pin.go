@@ -13,22 +13,23 @@ var ErrOfflineLibraryUnavailable = errors.New("daemon unified library unavailabl
 
 // OfflineLibraryItem is the daemon's canonical item returned by a library pin.
 type OfflineLibraryItem struct {
-	PinID     string
-	ItemID    string
-	ContentID string
-	AbsPath   string
-	RelPath   string
-	State     string
-	Action    string
-	SizeBytes int64
-	Artist    string
-	Album     string
-	Title     string
-	TrackNo   int
-	DiscNo    int
-	Year      int
-	MIMEType  string
-	Shared    bool
+	PinID        string
+	ItemID       string
+	ContentID    string
+	AbsPath      string
+	RelPath      string
+	State        string
+	Action       string
+	SizeBytes    int64
+	Artist       string
+	Album        string
+	Title        string
+	TrackNo      int
+	DiscNo       int
+	Year         int
+	MIMEType     string
+	Shared       bool
+	RemoteDaemon bool
 }
 
 // OfflineLibraryPinner abstracts the Core M19 library RPC surface used by the
@@ -49,6 +50,25 @@ type OfflineLibraryPinner interface {
 func (m *OfflinePinManager) WithLibraryPinner(pinner OfflineLibraryPinner) *OfflinePinManager {
 	if m != nil {
 		m.library = pinner
+	}
+	return m
+}
+
+// WithMirror attaches the local library mirror manager used when connected to a remote daemon.
+func (m *OfflinePinManager) WithMirror(mirror *MirrorManager) *OfflinePinManager {
+	if m != nil {
+		m.mirror = mirror
+		if mirror != nil && mirror.offlineStore == nil && m.store != nil {
+			mirror.WithOfflineStore(m.store)
+		}
+	}
+	return m
+}
+
+// WithTrustedOrigins installs a callback returning trusted remote daemon HTTP stream origins.
+func (m *OfflinePinManager) WithTrustedOrigins(fn func() []string) *OfflinePinManager {
+	if m != nil {
+		m.trustedOrigins = fn
 	}
 	return m
 }
@@ -92,6 +112,58 @@ func (s *OfflinePinStore) SetPinLibraryHealth(ctx context.Context, pinID, state 
 	_, err := s.db.SQL().ExecContext(ctx,
 		`UPDATE offline_pins SET library_state = ? WHERE pin_id = ?`,
 		strings.TrimSpace(state), strings.TrimSpace(pinID))
+	return err
+}
+
+// MarkMirrorContentMissing marks all offline_pins referencing contentID as missing
+// (and optionally clears local_path when the mirror file was evicted).
+func (s *OfflinePinStore) MarkMirrorContentMissing(ctx context.Context, contentID string, clearLocalPath bool) error {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return errors.New("offline pin store is not initialized")
+	}
+	cid := normalizeContentID(contentID)
+	if cid == "" {
+		return nil
+	}
+	if clearLocalPath {
+		_, err := s.db.SQL().ExecContext(ctx,
+			`UPDATE offline_pins SET library_state = 'missing', local_path = '' WHERE content_id = ?`,
+			cid,
+		)
+		return err
+	}
+	_, err := s.db.SQL().ExecContext(ctx,
+		`UPDATE offline_pins SET library_state = 'missing' WHERE content_id = ?`,
+		cid,
+	)
+	return err
+}
+
+// SyncMirrorContentLocation updates local_path, rel_path, root_path, and library_state
+// on all offline_pins matching contentID.
+func (s *OfflinePinStore) SyncMirrorContentLocation(ctx context.Context, contentID, relPath, rootPath, localPath, libraryState string) error {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return errors.New("offline pin store is not initialized")
+	}
+	cid := normalizeContentID(contentID)
+	if cid == "" {
+		return nil
+	}
+	_, err := s.db.SQL().ExecContext(ctx,
+		`UPDATE offline_pins
+		 SET local_path    = CASE WHEN ? != '' THEN ? ELSE local_path END,
+		     rel_path      = CASE WHEN ? != '' THEN ? ELSE rel_path END,
+		     root_path     = CASE WHEN ? != '' THEN ? ELSE root_path END,
+		     library_state = CASE WHEN ? != '' THEN ? ELSE library_state END
+		 WHERE content_id = ?`,
+		strings.TrimSpace(localPath), strings.TrimSpace(localPath),
+		strings.TrimSpace(relPath), strings.TrimSpace(relPath),
+		strings.TrimSpace(rootPath), strings.TrimSpace(rootPath),
+		strings.TrimSpace(libraryState), strings.TrimSpace(libraryState),
+		cid,
+	)
 	return err
 }
 

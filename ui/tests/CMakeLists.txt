@@ -1017,3 +1017,26 @@ set_target_properties(test_m37_ui PROPERTIES
 )
 
 add_test(NAME m37_ui COMMAND test_m37_ui)
+
+# UI Milestone 27.2: Remote-Daemon Library Mirror UI, provenance, and maintenance.
+qt_add_executable(test_m27_2_ui
+    test_m27_2_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m27_2_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m27_2_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m27_2_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m27_2_ui COMMAND test_m27_2_ui)

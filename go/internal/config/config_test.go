@@ -44,6 +44,10 @@ func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 	if paths.OfflineDir != wantOfflineDir {
 		t.Fatalf("OfflineDir = %q, want %q", paths.OfflineDir, wantOfflineDir)
 	}
+	wantMirrorDir := filepath.Join(wantDataDir, "library-mirror")
+	if paths.MirrorDir != wantMirrorDir {
+		t.Fatalf("MirrorDir = %q, want %q", paths.MirrorDir, wantMirrorDir)
+	}
 
 	if err := paths.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs failed: %v", err)
@@ -57,6 +61,10 @@ func TestResolvePathsUsesXDGEnvAndOverrides(t *testing.T) {
 	// UI M27.1: the legacy offline root is created lazily, never at startup.
 	if _, statErr := os.Stat(paths.OfflineDir); !os.IsNotExist(statErr) {
 		t.Fatalf("legacy offline dir %q must not be pre-created by EnsureDirs", paths.OfflineDir)
+	}
+	// UI M27.2: the remote-daemon mirror root is created lazily, never at startup.
+	if _, statErr := os.Stat(paths.MirrorDir); !os.IsNotExist(statErr) {
+		t.Fatalf("mirror dir %q must not be pre-created by EnsureDirs", paths.MirrorDir)
 	}
 
 	overrideCfg := filepath.Join(t.TempDir(), "custom-cfg")
@@ -356,5 +364,75 @@ func TestM34SourceOrderDefaultsNormalizationAndPersistence(t *testing.T) {
 		if reloaded.Playback.SourceOrder[i] != wantPersisted[i] {
 			t.Fatalf("reloaded SourceOrder = %v, want %v", reloaded.Playback.SourceOrder, wantPersisted)
 		}
+	}
+}
+
+func TestM27_2MirrorSettingsDefaultsNormalizationAndEffectiveDir(t *testing.T) {
+	t.Parallel()
+
+	settingsPath := filepath.Join(t.TempDir(), "settings-m27-2.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"playback":{"quality_profile":"balanced"}}`), 0o600); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	store, err := NewSettingsStore(settingsPath)
+	if err != nil {
+		t.Fatalf("NewSettingsStore failed: %v", err)
+	}
+
+	def := store.Get()
+	if !def.Mirror.Enabled || def.Mirror.Dir != "" || def.Mirror.MaxBytes != DefaultMirrorMaxBytes {
+		t.Fatalf("unexpected default MirrorSettings: %+v", def.Mirror)
+	}
+	defaultMirrorDir := filepath.Join(t.TempDir(), "library-mirror")
+	if got := def.EffectiveMirrorDir(defaultMirrorDir); got != defaultMirrorDir {
+		t.Fatalf("EffectiveMirrorDir(default) = %q, want %q", got, defaultMirrorDir)
+	}
+	if got := def.EffectiveMirrorDir(""); got != "" {
+		t.Fatalf("EffectiveMirrorDir(empty) = %q, want empty", got)
+	}
+
+	customDir := filepath.Join(t.TempDir(), "custom-mirror")
+	next := def
+	next.Mirror.Enabled = false
+	next.Mirror.Dir = "  " + customDir + "/  "
+	next.Mirror.MaxBytes = 1024 // below MinMirrorMaxBytes -> clamped
+	updated, err := store.Update(next)
+	if err != nil {
+		t.Fatalf("Update below-min failed: %v", err)
+	}
+	if updated.Mirror.Enabled || updated.Mirror.Dir != customDir+"/" || updated.Mirror.MaxBytes != MinMirrorMaxBytes {
+		t.Fatalf("unexpected clamped MirrorSettings: %+v", updated.Mirror)
+	}
+	if got := updated.EffectiveMirrorDir(defaultMirrorDir); got != customDir {
+		t.Fatalf("EffectiveMirrorDir(override) = %q, want %q", got, customDir)
+	}
+
+	// Zero max_bytes falls back to DefaultMirrorMaxBytes.
+	zeroBudget := updated
+	zeroBudget.Mirror.MaxBytes = 0
+	zeroBudget.Mirror.Dir = "   "
+	updatedZero, err := store.Update(zeroBudget)
+	if err != nil {
+		t.Fatalf("Update zero failed: %v", err)
+	}
+	if updatedZero.Mirror.Dir != "" || updatedZero.Mirror.MaxBytes != DefaultMirrorMaxBytes {
+		t.Fatalf("unexpected zero-normalized MirrorSettings: %+v", updatedZero.Mirror)
+	}
+
+	// Custom valid budget persists across reload.
+	customBudget := updatedZero
+	customBudget.Mirror.Enabled = true
+	customBudget.Mirror.Dir = "  " + customDir + "  "
+	customBudget.Mirror.MaxBytes = 2 << 30
+	if _, err := store.Update(customBudget); err != nil {
+		t.Fatalf("Update custom failed: %v", err)
+	}
+	reloaded, err := NewSettingsStore(settingsPath)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	gotReloaded := reloaded.Get().Mirror
+	if !gotReloaded.Enabled || gotReloaded.Dir != customDir || gotReloaded.MaxBytes != 2<<30 {
+		t.Fatalf("reloaded MirrorSettings mismatch: %+v", gotReloaded)
 	}
 }

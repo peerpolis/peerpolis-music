@@ -823,6 +823,8 @@ type OfflinePinManager struct {
 	legacyDir      string // default root captured at construction, used for pre-M13 pins
 	resolver       OfflineSourceResolver
 	library        OfflineLibraryPinner
+	mirror         *MirrorManager
+	trustedOrigins func() []string
 	daemon         OfflineDaemonDownloader
 	httpClient     *http.Client
 	transferCloser func(ctx context.Context, transferID string) error
@@ -887,6 +889,23 @@ func (m *OfflinePinManager) rootDir() string {
 	m.dirMu.RLock()
 	defer m.dirMu.RUnlock()
 	return m.offlineDir
+}
+
+func (m *OfflinePinManager) isRemoteMirrorMode() bool {
+	return m != nil && m.mirror != nil && m.mirror.IsRemoteMode()
+}
+
+func (m *OfflinePinManager) effectiveTrustedOrigins() []string {
+	if m == nil {
+		return nil
+	}
+	if m.trustedOrigins != nil {
+		return m.trustedOrigins()
+	}
+	if m.mirror != nil && m.mirror.trustedOrigins != nil {
+		return m.mirror.trustedOrigins()
+	}
+	return nil
 }
 
 // SetOfflineDir hot-swaps the root used by pinning jobs started from now on.
@@ -1129,7 +1148,8 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 	// Remove daemon pins first, while the rows still identify them. A daemon
 	// failure must not block the client-side bookkeeping; the daemon GC is the
 	// authority for canonical files and never depends on this client.
-	if m.library != nil {
+	var matchedPins []OfflinePin
+	if m.library != nil || m.mirror != nil {
 		var (
 			daemonPinIDs  []string
 			daemonContent []string
@@ -1152,6 +1172,7 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 					p.RecordingMBID != wantTrack {
 					continue
 				}
+				matchedPins = append(matchedPins, p)
 				if p.DaemonPinID != "" {
 					daemonPinIDs = append(daemonPinIDs, p.DaemonPinID)
 				} else if p.ContentID != "" {
@@ -1159,7 +1180,7 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 				}
 			}
 		}
-		if len(daemonPinIDs) > 0 || len(daemonContent) > 0 {
+		if m.library != nil && (len(daemonPinIDs) > 0 || len(daemonContent) > 0) {
 			_ = m.library.UnpinOfflineTracks(ctx, daemonPinIDs, daemonContent)
 		}
 	}
@@ -1171,6 +1192,21 @@ func (m *OfflinePinManager) Unpin(ctx context.Context, pinID, scopeType, scopeID
 
 	removedFiles := 0
 	var reclaimed int64
+	if m.mirror != nil {
+		if len(matchedPins) > 0 {
+			for _, p := range matchedPins {
+				if mf, mb, mErr := m.mirror.UnpinMirrorRefs(ctx, "", p.ScopeType, p.ScopeID, p.TrackKey); mErr == nil {
+					removedFiles += mf
+					reclaimed += mb
+				}
+			}
+		} else {
+			if mf, mb, mErr := m.mirror.UnpinMirrorRefs(ctx, pinID, scopeType, scopeID, trackKey); mErr == nil {
+				removedFiles += mf
+				reclaimed += mb
+			}
+		}
+	}
 	for _, ref := range pinRefs {
 		if strings.TrimSpace(ref.Path) == "" {
 			continue
@@ -1287,12 +1323,86 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 	groupID = src.GroupID
 	piecesRoot = src.PiecesRoot
 
+	// UI Milestone 27.2: Remote-Daemon Library Mirror. When connected to a remote
+	// peerpolisd, pin on the remote daemon if supported, then materialize into the
+	// local Artist/Album/Track mirror using StreamURL + daemon metadata. Never fall
+	// back to the legacy flat offline/<track_key> folder.
+	if m.isRemoteMirrorMode() {
+		var (
+			daemonPinID string
+			contentID   string
+			relPath     string
+			expectedSz  int64  = int64(src.SizeBytes)
+			artist      string = spec.ArtistName
+			album       string = spec.AlbumTitle
+			title       string = spec.Title
+			trackNo     int
+		)
+		if m.library != nil {
+			item, pinErr := m.library.PinOfflineTrack(ctx, spec, *src, NormalizePinKind(pin.PinKind), pin.ScopeType, pin.ScopeID)
+			if pinErr == nil && item != nil {
+				daemonPinID = item.PinID
+				contentID = item.ContentID
+				relPath = item.RelPath
+				if item.SizeBytes > 0 {
+					expectedSz = item.SizeBytes
+				}
+				if strings.TrimSpace(item.Artist) != "" {
+					artist = item.Artist
+				}
+				if strings.TrimSpace(item.Album) != "" {
+					album = item.Album
+				}
+				if strings.TrimSpace(item.Title) != "" {
+					title = item.Title
+				}
+				if item.TrackNo > 0 {
+					trackNo = item.TrackNo
+				}
+			} else if pinErr != nil && !errors.Is(pinErr, ErrOfflineLibraryUnavailable) {
+				return "", 0, groupID, piecesRoot, fmt.Errorf("library pin: %w", pinErr)
+			}
+		}
+
+		ext := inferAudioExt(src.FileName, src.StreamURL)
+		matItem, _, matErr := m.mirror.Materialize(ctx, MirrorMaterializeRequest{
+			ContentID:     contentID,
+			RelPath:       relPath,
+			StreamURL:     src.StreamURL,
+			ExpectedBytes: expectedSz,
+			PinKind:       NormalizePinKind(pin.PinKind),
+			ScopeType:     pin.ScopeType,
+			ScopeID:       pin.ScopeID,
+			TrackKey:      pin.TrackKey,
+			PinID:         pin.PinID,
+			DaemonPinID:   daemonPinID,
+			PiecesRoot:    src.PiecesRoot,
+			Artist:        artist,
+			Album:         album,
+			Title:         title,
+			TrackNo:       trackNo,
+			Ext:           ext,
+			OnProgress:    onProgress,
+		})
+		if matErr != nil {
+			return "", 0, groupID, piecesRoot, matErr
+		}
+		_ = m.store.SetPinLibrary(ctx, pin.PinID, daemonPinID, matItem.ContentID, matItem.RelPath, matItem.LocalPath, matItem.SizeBytes)
+		if job != nil {
+			if src.TransferID != "" {
+				job.addTransfer(src.TransferID)
+			}
+			job.addDestKey(matItem.LocalPath, pin.TrackKey)
+		}
+		return matItem.LocalPath, matItem.SizeBytes, groupID, piecesRoot, nil
+	}
+
 	// Milestone 27: pin through the daemon's unified library first. A successful
 	// pin returns the canonical daemon path and writes no client-side copy. Only
 	// an unavailable daemon/key falls back to the legacy local-copy path.
 	if m.library != nil {
 		item, pinErr := m.library.PinOfflineTrack(ctx, spec, *src, NormalizePinKind(pin.PinKind), pin.ScopeType, pin.ScopeID)
-		if pinErr == nil && item != nil && strings.TrimSpace(item.AbsPath) != "" && item.State != "missing" {
+		if pinErr == nil && item != nil && !item.RemoteDaemon && strings.TrimSpace(item.AbsPath) != "" && item.State != "missing" {
 			size := item.SizeBytes
 			if size <= 0 {
 				size = int64(src.SizeBytes)
@@ -1317,7 +1427,7 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 	destPath := filepath.Join(root, offlineSafeFilename(pin.TrackKey)+ext)
 
 	streamURL := strings.TrimSpace(src.StreamURL)
-	if (strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://")) && !IsLoopbackStreamURL(streamURL) {
+	if (strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://")) && !IsTrustedStreamURL(streamURL, m.effectiveTrustedOrigins()) {
 		return "", 0, groupID, piecesRoot, ErrOfflineUnsafeURL
 	}
 	if strings.HasPrefix(strings.ToLower(streamURL), "file://") {

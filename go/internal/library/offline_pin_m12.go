@@ -289,9 +289,20 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 	if m == nil || m.store == nil {
 		return PinResult{}, errors.New("offline pin manager is not initialized")
 	}
+	remoteMirror := m.isRemoteMirrorMode()
 	root := m.rootDir()
-	if root == "" || root == "." {
-		return PinResult{}, errors.New("offline directory is not configured")
+	if remoteMirror {
+		if !m.mirror.Enabled() {
+			return PinResult{}, ErrMirrorDisabled
+		}
+		root = m.mirror.MirrorDir()
+		if root == "" || root == "." {
+			return PinResult{}, errors.New("mirror directory is not configured")
+		}
+	} else {
+		if root == "" || root == "." {
+			return PinResult{}, errors.New("offline directory is not configured")
+		}
 	}
 	normScope, err := normalizeOfflineScopeType(scopeType)
 	if err != nil {
@@ -300,8 +311,10 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 	if len(items) == 0 {
 		return PinResult{}, errors.New("offline.pin requires at least one track")
 	}
-	if err := osMkdirAll(root, 0o700); err != nil {
-		return PinResult{}, fmt.Errorf("create offline dir: %w", err)
+	if !remoteMirror {
+		if err := osMkdirAll(root, 0o700); err != nil {
+			return PinResult{}, fmt.Errorf("create offline dir: %w", err)
+		}
 	}
 
 	sid := strings.TrimSpace(scopeID)
@@ -557,13 +570,18 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		}
 
 		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusPinned, localPath, root, sizeBytes, groupID, piecesRoot, "")
-		pin.Status = OfflineStatusPinned
-		pin.LocalPath = localPath
-		pin.SizeBytes = sizeBytes
-		pin.GroupID = groupID
-		pin.PiecesRoot = piecesRoot
-		pin.LastError = ""
-		pin.PinnedAt = m.now().UTC().Unix()
+		if refreshed, ok, gErr := m.store.GetPin(jobCtx, pin.ScopeType, pin.ScopeID, pin.TrackKey); gErr == nil && ok {
+			pin = refreshed
+		} else {
+			pin.Status = OfflineStatusPinned
+			pin.LocalPath = localPath
+			pin.RootPath = root
+			pin.SizeBytes = sizeBytes
+			pin.GroupID = groupID
+			pin.PiecesRoot = piecesRoot
+			pin.LastError = ""
+			pin.PinnedAt = m.now().UTC().Unix()
+		}
 		state.tracks[i].Phase = "pinned"
 		state.tracks[i].Status = OfflineStatusPinned
 		state.tracks[i].Percent = 100

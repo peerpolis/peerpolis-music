@@ -48,6 +48,7 @@ type Paths struct {
 	DataDir            string
 	PluginsDir         string
 	OfflineDir         string
+	MirrorDir          string
 	Tier0SyncDir       string
 	SharedPlaylistsDir string
 	LogsDir            string
@@ -117,6 +118,7 @@ func ResolvePathsWithOverrides(configDirOverride, cacheDirOverride, dataDirOverr
 		DataDir:            dataDir,
 		PluginsDir:         pluginsDir,
 		OfflineDir:         filepath.Join(dataDir, "offline"),
+		MirrorDir:          filepath.Join(dataDir, "library-mirror"),
 		Tier0SyncDir:       filepath.Join(dataDir, "tier0-sync"),
 		SharedPlaylistsDir: filepath.Join(dataDir, "shared-playlists"),
 		LogsDir:            logsDir,

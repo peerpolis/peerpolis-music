@@ -18,7 +18,16 @@ import (
 // resolverOfflineAdapter bridges resolvers.StreamResolver to library.OfflineSourceResolver
 // without creating an import cycle between library/ and resolvers/.
 type resolverOfflineAdapter struct {
-	resolver *resolvers.StreamResolver
+	resolver       *resolvers.StreamResolver
+	trustedOrigins func() []string
+}
+
+func (a *resolverOfflineAdapter) isTrustedStreamURL(raw string) bool {
+	var origins []string
+	if a != nil && a.trustedOrigins != nil {
+		origins = a.trustedOrigins()
+	}
+	return library.IsTrustedStreamURL(raw, origins)
 }
 
 func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track library.OfflineTrackSpec) (*library.OfflineResolvedSource, error) {
@@ -47,7 +56,7 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 		if c.FileIndex != nil && *c.FileIndex >= 0 {
 			fileIndex = int(*c.FileIndex)
 		}
-		if c.Tier <= resolvers.TierPublicGroup && library.IsLoopbackStreamURL(c.StreamURL) {
+		if c.Tier <= resolvers.TierPublicGroup && a.isTrustedStreamURL(c.StreamURL) {
 			return &library.OfflineResolvedSource{
 				Tier:          c.Tier,
 				GroupID:       c.GroupID,
@@ -84,7 +93,7 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 				return nil, openErr
 			}
 			oc := opened.Candidate
-			if !library.IsLoopbackStreamURL(oc.StreamURL) {
+			if !a.isTrustedStreamURL(oc.StreamURL) {
 				return nil, library.ErrOfflineUnsafeURL
 			}
 			ocIndex := -1
@@ -490,6 +499,11 @@ func (r *Router) handleOfflineUnpin(ctx context.Context, mgr *library.OfflinePin
 	return EncodeOK(res)
 }
 
+type offlinePinProjection struct {
+	library.OfflinePin
+	StorageProvenance string `json:"storage_provenance"`
+}
+
 func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePinStore, reqJSON []byte) []byte {
 	if store == nil {
 		return EncodeError(errors.New("offline pin store is not initialized"))
@@ -506,12 +520,18 @@ func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePi
 	}
 	pinnedTracks, pinnedScopes, _ := store.PinnedLookupMaps(ctx)
 	pinnedScopeTracks, _ := store.PinnedScopeTracks(ctx)
+	mirrorSet := r.mirrorContentSet(ctx)
+	projectedPins := make([]offlinePinProjection, 0, len(pins))
 	for i := range pins {
 		pins[i].LastError = library.SanitizeStoredOfflineError(pins[i].LastError)
+		projectedPins = append(projectedPins, offlinePinProjection{
+			OfflinePin:        pins[i],
+			StorageProvenance: r.pinStorageProvenance(ctx, pins[i], mirrorSet),
+		})
 	}
 	stats, _ := store.Stats(ctx)
 	return EncodeOK(map[string]any{
-		"pins":                pins,
+		"pins":                projectedPins,
 		"pinned_track_keys":   pinnedTracks,
 		"pinned_scopes":       pinnedScopes,
 		"pinned_scope_tracks": pinnedScopeTracks,

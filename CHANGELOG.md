@@ -10,6 +10,66 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Build and verification performance across worktrees and landing hooks: `make verify` routes through `scripts/verify-smart.sh` (classifying `docs`, `version`, `scripts`, `ui-only`, `go-only` with `go list` reverse-closure + selective `embedded_node`/`bridge_smoke`, or `full` via `VERIFY_FULL=1` / `make verify-full`), removes hardcoded `-count=1` from local `test-go`/`test-go-embedded`, enables cross-worktree `ccache` (`CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true`) and parallel `ctest --parallel $(CTEST_JOBS)`, preserves `build/lib/libmusiccore.h` timestamps when C-ABI exports do not change, narrows `validate-packaging`/`version-surfaces` to `build-app`, and updates `scripts/post-commit-build.sh` to skip unaffected `core-lib` builds and build only `--target peerpolis-music` on `main`.
 
+## [0.42.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 27.2 — Remote-Daemon Library Mirror
+([SPEC.md §8 UI M27.2](SPEC.md#ui-milestone-272-remote-daemon-library-mirror)).
+
+### Added
+
+- Configurable local mirror settings (`config.MirrorSettings`: `enabled`,
+  `dir`, `max_bytes` with 10 GiB default and 256 MiB floor) and lazy
+  `Paths.MirrorDir` (`library-mirror`, never pre-created by `EnsureDirs()`).
+- SQLite migration `017_library_mirror.sql` (`library_mirror_items` +
+  reference-counted `library_mirror_refs` across overlapping scopes) and
+  pure-Go `MirrorStore`, `MirrorManager`, and `MirrorReconcile` in
+  `go/internal/library/mirror*.go`:
+  - Path-traversal-safe `Artist/Album/Track` relative layout (`SanitizeMirrorRelPath`
+    plus symlink-escape guards and deterministic collision disambiguation).
+  - Single physical copy per `content_id` per machine across album, playlist,
+    liked, and track scopes.
+  - Trusted daemon HTTP Range stream download (`daemon.Client.TrustedStreamOrigins` /
+    `IsTrustedStreamURL`), SHA-256 + byte-size staging verification, and
+    atomic promotion into `MirrorDir`.
+  - Offline SHA-256 reconciliation (re-attaching locally moved mirror files,
+    updating `offline_pins`, and reporting missing/corrupt/orphan items
+    truthfully without silent deletions) and online daemon `rel_path` rename sync.
+  - Bounded LRU eviction (`max_bytes`) over `auto_cache`/`prefetch`/unreferenced
+    items while protecting active deliberate pins and actively playing tracks.
+- Router commands `library.mirror.status`, `library.mirror.setConfig`,
+  `library.mirror.reconcile`, `library.mirror.evict`, and `library.mirror.items`,
+  plus active playback tracking and offline playback directly from the mirror.
+- Storage provenance badges (`storage_provenance`: `mirror` vs `daemon_library`
+  vs `legacy_offline`), `SettingsView.qml` mirror settings/maintenance card,
+  `DownloadsView.qml` `"Locate in mirror"` reconciliation action, `LibraryView.qml`
+  mirror status & provenance pills, `SettingsHelp.qml`, and `HintRegistry.qml`
+  entries.
+
+### Changed
+
+- Updated `daemonLibraryPinner`, `offline_pin_service.go`, `album_cache_source.go`,
+  `discovery.go`, `downloads.go`, and `availability.go` to materialize remote-daemon
+  pins and auto-cache items through `MirrorManager` (leaving the legacy flat
+  `offline/` directory deprecated and preserving zero-copy canonical `abs_path`
+  behavior untouched whenever `LocalDaemon() == true`).
+- `downloads.verify` now verifies mirror-backed files directly on disk even
+  while offline.
+- Updated `ui/tests/test_m24_ui.cpp` `SettingsHelp` catalog count expectation
+  from `95` to `100`.
+
+### Verification
+
+- Pure-Go unit and integration tests (`go/internal/config/config_test.go`,
+  `go/internal/library/mirror_test.go`, `go/internal/daemon/m27_2_trusted_test.go`,
+  `go/internal/app/m27_2_mirror_test.go`) under `CGO_ENABLED=0` and `-race`,
+  plus `go vet`.
+- Offscreen Qt6/QML tests (`m27_2_ui`, `m27_ui`, `m27_1_ui`, `m31_ui`, `m37_ui`,
+  `m24_ui`, `m24_1_ui`, 45/45 `ctest` suite), `make proto-check`,
+  `make version-check`, `make release-check`, `make version-surfaces`, and
+  `make verify`.
+
 ## [0.41.0] - 2026-12-07
 
 ### Milestone

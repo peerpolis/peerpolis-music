@@ -95,6 +95,7 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 	storage := map[string]any{
 		"offline_dir": dir, "used_bytes": stats.TotalBytes, "free_bytes": free,
 		"total_bytes": total, "space_supported": ok, "pins_outside_dir": 0,
+		"mirror": r.mirrorStatusPayload(ctx),
 	}
 	if outside, bytesOut, err := r.offlineStore.StatsForDir(ctx, dir); err == nil {
 		storage["pins_outside_dir"] = outside
@@ -107,21 +108,51 @@ func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte
 	})
 }
 
+func mergeStorageProvenance(cur, next string) string {
+	rank := func(p string) int {
+		switch p {
+		case provenanceMirror:
+			return 3
+		case provenanceDaemonLibrary:
+			return 2
+		case provenanceLegacyOffline:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if rank(next) > rank(cur) {
+		return next
+	}
+	return cur
+}
+
 func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, items []library.DownloadSessionTrack, legacy bool, pins map[string]library.OfflinePin) map[string]any {
 	itemsOut := make([]map[string]any, 0, len(items))
+	mirrorSet := r.mirrorContentSet(ctx)
+	mirrorDir := r.effectiveMirrorDir()
 	rowKind := ""
 	rowCanonical := ""
 	rowState := ""
+	rowProvenance := ""
 	for _, tr := range items {
-		pinKind, canonical, libState, relPath := "", "", "", ""
+		pinKind, canonical, libState, relPath, prov := "", "", "", "", ""
 		if p, ok := pins[tr.TrackKey]; ok {
 			pinKind = p.PinKind
+			prov = r.pinStorageProvenance(ctx, p, mirrorSet)
 			if p.ContentID != "" {
-				canonical = tr.LocalPath
+				canonical = firstNonEmpty(tr.LocalPath, p.LocalPath)
 				libState = p.LibraryState
 				relPath = p.RelPath
 			}
+		} else if strings.TrimSpace(tr.LocalPath) != "" {
+			if mirrorDir != "" && library.PathWithinDir(mirrorDir, tr.LocalPath) {
+				prov = provenanceMirror
+			} else {
+				prov = provenanceLegacyOffline
+			}
 		}
+		rowProvenance = mergeStorageProvenance(rowProvenance, prov)
 		if rowKind == "" && pinKind != "" {
 			rowKind = pinKind
 		}
@@ -136,8 +167,11 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 			"local_path": tr.LocalPath, "verification_state": tr.VerificationState,
 			"source_tier": tr.SourceTier, "source_label": tr.SourceLabel,
 			"pin_kind": pinKind, "canonical_path": canonical, "library_state": libState,
-			"library_rel_path": relPath,
+			"library_rel_path": relPath, "storage_provenance": prov,
 		})
+	}
+	if rowProvenance == "" && strings.TrimSpace(s.OfflineDir) != "" && mirrorDir != "" && samePath(s.OfflineDir, mirrorDir) {
+		rowProvenance = provenanceMirror
 	}
 	debridMapID, debridMapState, debridMapCheckedAt := "", "", int64(0)
 	cacheOnDebrid := false
@@ -170,7 +204,8 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 		"started_at": s.StartedAt, "finished_at": s.FinishedAt, "updated_at": s.UpdatedAt,
 		"legacy": legacy, "items": itemsOut,
 		"pin_kind": rowKind, "canonical_path": rowCanonical, "library_state": rowState,
-		"debrid_map_id": debridMapID, "debrid_map_state": debridMapState,
+		"storage_provenance": rowProvenance,
+		"debrid_map_id":      debridMapID, "debrid_map_state": debridMapState,
 		"debrid_map_checked_at": debridMapCheckedAt,
 		"actions": map[string]any{
 			"cancel":          s.State == "active" || s.State == "paused",
@@ -318,11 +353,15 @@ func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, e
 			state = "failed"
 		}
 		title, artist := legacyTitle(pins, sid)
+		mirrorSet := r.mirrorContentSet(ctx)
 		items := make([]map[string]any, 0, len(pins))
 		rowKind := ""
 		rowCanonical := ""
 		rowState := ""
+		rowProvenance := ""
 		for _, p := range pins {
+			prov := r.pinStorageProvenance(ctx, p, mirrorSet)
+			rowProvenance = mergeStorageProvenance(rowProvenance, prov)
 			if rowKind == "" && p.PinKind != "" {
 				rowKind = p.PinKind
 			}
@@ -337,6 +376,7 @@ func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, e
 				"verification_state": "unverified",
 				"pin_kind":           p.PinKind, "canonical_path": p.LocalPath,
 				"library_state": p.LibraryState, "library_rel_path": p.RelPath,
+				"storage_provenance": prov,
 			})
 		}
 		albumMBID := ""
@@ -351,8 +391,9 @@ func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, e
 			"completed_tracks": completed, "bytes_total": legacyBytes(pins),
 			"updated_at": updatedAt, "finished_at": updatedAt,
 			"pin_kind": rowKind, "canonical_path": rowCanonical, "library_state": rowState,
-			"actions": map[string]any{"verify": true, "remove": true, "retry": false, "open_album": albumMBID != ""},
-			"items":   items,
+			"storage_provenance": rowProvenance,
+			"actions":            map[string]any{"verify": true, "remove": true, "retry": false, "open_album": albumMBID != ""},
+			"items":              items,
 		})
 	}
 	return out, nil
@@ -445,15 +486,20 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 		if err != nil {
 			return nil, 0, true, "", err
 		}
+		mirrorSet := r.mirrorContentSet(ctx)
 		out := make([]map[string]any, 0, len(pins))
 		for _, p := range pins {
 			if state != "" && p.Status != state {
 				continue
 			}
+			prov := r.pinStorageProvenance(ctx, p, mirrorSet)
 			out = append(out, map[string]any{
 				"track_key": p.TrackKey, "title": p.Title, "artist_name": p.Artist,
 				"state": p.Status, "percent": 100, "local_path": p.LocalPath,
 				"bytes_done": p.SizeBytes, "bytes_total": p.SizeBytes,
+				"pin_kind": p.PinKind, "canonical_path": p.LocalPath,
+				"library_state": p.LibraryState, "library_rel_path": p.RelPath,
+				"storage_provenance": prov,
 			})
 		}
 		return paginateMaps(out, offset, limit), len(out), true, "", nil
@@ -463,10 +509,38 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 		return nil, 0, false, "", err
 	}
 	all, _ := r.downloadsStore.ListItems(ctx, id, 0, 10000)
+	pinByTrack := map[string]library.OfflinePin{}
+	if r.offlineStore != nil {
+		if sess, ok, _ := r.downloadsStore.Get(ctx, id); ok {
+			if pins, perr := r.offlineStore.ListPins(ctx, sess.ScopeType, sess.ScopeID, ""); perr == nil {
+				for _, p := range pins {
+					pinByTrack[p.TrackKey] = p
+				}
+			}
+		}
+	}
+	mirrorSet := r.mirrorContentSet(ctx)
+	mirrorDir := r.effectiveMirrorDir()
 	out := make([]map[string]any, 0, len(tracks))
 	for _, tr := range tracks {
 		if state != "" && tr.State != state {
 			continue
+		}
+		pinKind, canonical, libState, relPath, prov := "", "", "", "", ""
+		if p, ok := pinByTrack[tr.TrackKey]; ok {
+			pinKind = p.PinKind
+			prov = r.pinStorageProvenance(ctx, p, mirrorSet)
+			if p.ContentID != "" {
+				canonical = firstNonEmpty(tr.LocalPath, p.LocalPath)
+				libState = p.LibraryState
+				relPath = p.RelPath
+			}
+		} else if strings.TrimSpace(tr.LocalPath) != "" {
+			if mirrorDir != "" && library.PathWithinDir(mirrorDir, tr.LocalPath) {
+				prov = provenanceMirror
+			} else {
+				prov = provenanceLegacyOffline
+			}
 		}
 		out = append(out, map[string]any{
 			"track_key": tr.TrackKey, "title": tr.Title, "artist_name": tr.ArtistName,
@@ -474,6 +548,8 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 			"bytes_total": tr.BytesTotal, "error_code": tr.ErrorCode, "error_text": tr.ErrorText,
 			"local_path": tr.LocalPath, "verification_state": tr.VerificationState,
 			"source_tier": tr.SourceTier, "source_label": tr.SourceLabel,
+			"pin_kind": pinKind, "canonical_path": canonical, "library_state": libState,
+			"library_rel_path": relPath, "storage_provenance": prov,
 		})
 	}
 	return out, len(all), false, "", nil
@@ -506,6 +582,7 @@ func (r *Router) handleDownloadsStats(ctx context.Context) []byte {
 		"storage": map[string]any{
 			"offline_dir": dir, "used_bytes": stats.TotalBytes, "free_bytes": free,
 			"total_bytes": total, "space_supported": ok,
+			"mirror": r.mirrorStatusPayload(ctx),
 		},
 		"bandwidth": map[string]any{"download_bps": r.aggregateBPS()},
 	})
@@ -538,11 +615,86 @@ func (r *Router) handleDownloadsVerify(ctx context.Context, reqJSON []byte) []by
 	unverified := 0
 	daemonChecked := false
 	healthUpdated := false
+	mirrorUpdated := false
+	mirrorSet := r.mirrorContentSet(ctx)
+	mirrorDir := r.effectiveMirrorDir()
 	for i := range tracks {
 		tr := &tracks[i]
-		// Milestone 27: canonical daemon items are verified through the daemon,
-		// not by checking the legacy offline directory.
 		if p, ok := pinByTrack[tr.TrackKey]; ok && p.ContentID != "" {
+			prov := r.pinStorageProvenance(ctx, p, mirrorSet)
+			isMirror := prov == provenanceMirror || (mirrorDir != "" && library.PathWithinDir(mirrorDir, firstNonEmpty(p.LocalPath, tr.LocalPath)))
+			if isMirror {
+				localPath := firstNonEmpty(p.LocalPath, tr.LocalPath)
+				expectedSize := p.SizeBytes
+				if r.mirrorStore != nil {
+					if mItem, mFound, _ := r.mirrorStore.GetItem(ctx, p.ContentID); mFound && mItem != nil {
+						if localPath == "" {
+							localPath = mItem.LocalPath
+						}
+						if mItem.SizeBytes > 0 {
+							expectedSize = mItem.SizeBytes
+						}
+					}
+				}
+				if localPath == "" || (mirrorDir != "" && !library.PathWithinDir(mirrorDir, localPath)) {
+					_ = r.offlineStore.SetPinLibraryHealth(ctx, p.PinID, "missing")
+					if r.mirrorStore != nil {
+						_ = r.mirrorStore.SetItemState(ctx, p.ContentID, library.MirrorStateMissing)
+					}
+					tr.VerificationState = "missing"
+					tr.ErrorCode = "missing_in_mirror"
+					missing = append(missing, map[string]any{"track_key": tr.TrackKey, "title": tr.Title, "reason": "missing_in_mirror"})
+					healthUpdated = true
+					mirrorUpdated = true
+					continue
+				}
+				actualSize, diskState := verifyMirrorFileOnDisk(ctx, localPath, p.ContentID, expectedSize)
+				if diskState == library.MirrorStatePresent {
+					if info, sErr := os.Lstat(localPath); sErr == nil {
+						tr.FileMTime = info.ModTime().Unix()
+					}
+					tr.FileSize = actualSize
+					tr.LocalPath = localPath
+					tr.VerificationState = "verified"
+					tr.ErrorCode = ""
+					_ = r.offlineStore.SetPinLibraryHealth(ctx, p.PinID, "present")
+					if r.mirrorStore != nil {
+						_ = r.mirrorStore.SetItemState(ctx, p.ContentID, library.MirrorStatePresent)
+					}
+					healthUpdated = true
+					mirrorUpdated = true
+				} else if diskState == library.MirrorStateCorrupt {
+					tr.FileSize = actualSize
+					tr.LocalPath = localPath
+					if expectedSize > 0 && actualSize != expectedSize {
+						tr.VerificationState = "size_mismatch"
+					} else {
+						tr.VerificationState = "unreadable"
+					}
+					tr.ErrorCode = "mirror_verify_failed"
+					missing = append(missing, map[string]any{"track_key": tr.TrackKey, "title": tr.Title, "reason": "mirror_corrupt"})
+					_ = r.offlineStore.SetPinLibraryHealth(ctx, p.PinID, "missing")
+					if r.mirrorStore != nil {
+						_ = r.mirrorStore.SetItemState(ctx, p.ContentID, library.MirrorStateCorrupt)
+					}
+					healthUpdated = true
+					mirrorUpdated = true
+				} else {
+					tr.VerificationState = "missing"
+					tr.ErrorCode = "missing_in_mirror"
+					missing = append(missing, map[string]any{"track_key": tr.TrackKey, "title": tr.Title, "reason": "missing_in_mirror"})
+					_ = r.offlineStore.SetPinLibraryHealth(ctx, p.PinID, "missing")
+					if r.mirrorStore != nil {
+						_ = r.mirrorStore.SetItemState(ctx, p.ContentID, library.MirrorStateMissing)
+					}
+					healthUpdated = true
+					mirrorUpdated = true
+				}
+				continue
+			}
+
+			// Milestone 27: canonical daemon items are verified through the daemon,
+			// not by checking the legacy offline directory.
 			// UI M27.1: never write "missing" when the daemon could not answer
 			// (disconnected, unsupported, or an RPC error). An unverified result
 			// keeps the last observation instead of fabricating data loss.
@@ -627,6 +779,11 @@ func (r *Router) handleDownloadsVerify(ctx context.Context, reqJSON []byte) []by
 		// album missing banner follows the same observation.
 		_ = r.Emit("offline.updated", map[string]any{
 			"action": "verify", "scope_key": sess.ScopeKey, "state": state, "missing_count": len(missing),
+		})
+	}
+	if mirrorUpdated {
+		_ = r.Emit("library.mirror.updated", map[string]any{
+			"action": "verify", "download_id": sess.SessionID, "state": state, "missing_count": len(missing),
 		})
 	}
 	return EncodeOK(map[string]any{

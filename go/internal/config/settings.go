@@ -147,6 +147,20 @@ type OfflineSettings struct {
 	Dir string `json:"dir"`
 }
 
+const (
+	// DefaultMirrorMaxBytes is the default 10 GiB storage budget for the remote-daemon library mirror.
+	DefaultMirrorMaxBytes uint64 = 10 << 30
+	// MinMirrorMaxBytes is the minimum 256 MiB storage budget for the remote-daemon library mirror.
+	MinMirrorMaxBytes uint64 = 256 << 20
+)
+
+// MirrorSettings configures the client-local library mirror used when connected to a remote peerpolisd.
+type MirrorSettings struct {
+	Enabled  bool   `json:"enabled"`
+	Dir      string `json:"dir"`
+	MaxBytes uint64 `json:"max_bytes"`
+}
+
 // DebridProviderSettings configures one neutral Debrid provider account.
 // Token is a secret: it is never logged, never returned to QML, and only used in
 // Authorization headers to the provider's configured base URL.
@@ -367,6 +381,7 @@ type Settings struct {
 	Playback PlaybackSettings `json:"playback"`
 	Network  NetworkSettings  `json:"network"`
 	Offline  OfflineSettings  `json:"offline"`
+	Mirror   MirrorSettings   `json:"mirror"`
 	AcoustID AcoustIDSettings `json:"acoustid"`
 	Scrobble ScrobbleSettings `json:"scrobble"`
 	Debug    DebugSettings    `json:"debug"`
@@ -422,6 +437,18 @@ func (s Settings) EffectiveOfflineDir(defaultDir string) string {
 		return filepath.Clean(override)
 	}
 	return filepath.Clean(strings.TrimSpace(defaultDir))
+}
+
+// EffectiveMirrorDir resolves the remote-daemon library mirror directory:
+// the validated override when present, otherwise defaultDir.
+func (s Settings) EffectiveMirrorDir(defaultDir string) string {
+	if override := strings.TrimSpace(s.Mirror.Dir); override != "" {
+		return filepath.Clean(override)
+	}
+	if trimmed := strings.TrimSpace(defaultDir); trimmed != "" {
+		return filepath.Clean(trimmed)
+	}
+	return ""
 }
 
 // NormalizeProviderKind maps a user/provider string to a supported kind.
@@ -490,6 +517,11 @@ func DefaultSettings() Settings {
 		},
 		Offline: OfflineSettings{
 			Dir: "",
+		},
+		Mirror: MirrorSettings{
+			Enabled:  true,
+			Dir:      "",
+			MaxBytes: DefaultMirrorMaxBytes,
 		},
 		AcoustID: AcoustIDSettings{
 			APIKey:     "",
@@ -606,6 +638,13 @@ func normalizeSettings(s Settings) Settings {
 	s.Network.MeteredQualityProfile = normalizeQualityProfile(s.Network.MeteredQualityProfile, "balanced")
 
 	s.Offline.Dir = strings.TrimSpace(s.Offline.Dir)
+
+	s.Mirror.Dir = strings.TrimSpace(s.Mirror.Dir)
+	if s.Mirror.MaxBytes == 0 {
+		s.Mirror.MaxBytes = DefaultMirrorMaxBytes
+	} else if s.Mirror.MaxBytes < MinMirrorMaxBytes {
+		s.Mirror.MaxBytes = MinMirrorMaxBytes
+	}
 
 	s.AcoustID.APIKey = strings.TrimSpace(s.AcoustID.APIKey)
 	s.AcoustID.FpcalcPath = strings.TrimSpace(s.AcoustID.FpcalcPath)

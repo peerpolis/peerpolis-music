@@ -37,9 +37,10 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 	if p == nil || p.client == nil {
 		return nil, library.ErrOfflineLibraryUnavailable
 	}
-	if !p.client.IsConnected() || !p.client.LocalDaemon() || !p.client.SupportsLibrary() {
+	if !p.client.IsConnected() || !p.client.SupportsLibrary() {
 		return nil, library.ErrOfflineLibraryUnavailable
 	}
+	localDaemon := p.client.LocalDaemon()
 	key, ok := libraryKeyForSource(src)
 	if !ok {
 		return nil, library.ErrOfflineLibraryUnavailable
@@ -69,16 +70,22 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 		return nil, errors.New(msg)
 	}
 	item := res.GetItem()
-	if strings.TrimSpace(res.GetAbsPath()) == "" {
-		return nil, errors.New("daemon library pin returned no canonical path")
+	absPath := strings.TrimSpace(res.GetAbsPath())
+	if localDaemon {
+		if absPath == "" {
+			return nil, errors.New("daemon library pin returned no canonical path")
+		}
+	} else {
+		absPath = ""
 	}
 	return &library.OfflineLibraryItem{
 		PinID: string(res.GetPinId()), ItemID: item.GetItemId(), ContentID: item.GetContentId(),
-		AbsPath: res.GetAbsPath(), RelPath: item.GetRelPath(), State: item.GetState(),
+		AbsPath: absPath, RelPath: item.GetRelPath(), State: item.GetState(),
 		Action: res.GetAction(), SizeBytes: int64(item.GetSizeBytes()),
 		Artist: item.GetArtist(), Album: item.GetAlbum(), Title: item.GetTitle(),
 		TrackNo: int(item.GetTrackNo()), DiscNo: int(item.GetDiscNo()), Year: int(item.GetYear()),
 		MIMEType: item.GetMimeType(), Shared: item.GetShared(),
+		RemoteDaemon: !localDaemon,
 	}, nil
 }
 
@@ -113,16 +120,22 @@ func (p *daemonLibraryPinner) ResolveOfflineLibraryItem(ctx context.Context, con
 		}
 		return nil, err
 	}
+	localDaemon := p.client.LocalDaemon()
 	if !resp.GetFound() || resp.GetItem() == nil {
-		return &library.OfflineLibraryItem{ContentID: contentID, State: "missing"}, nil
+		return &library.OfflineLibraryItem{ContentID: contentID, State: "missing", RemoteDaemon: !localDaemon}, nil
 	}
 	item := resp.GetItem()
+	absPath := resp.GetAbsPath()
+	if !localDaemon {
+		absPath = ""
+	}
 	return &library.OfflineLibraryItem{
-		ItemID: item.GetItemId(), ContentID: item.GetContentId(), AbsPath: resp.GetAbsPath(),
+		ItemID: item.GetItemId(), ContentID: item.GetContentId(), AbsPath: absPath,
 		RelPath: item.GetRelPath(), State: item.GetState(), SizeBytes: int64(item.GetSizeBytes()),
 		Artist: item.GetArtist(), Album: item.GetAlbum(), Title: item.GetTitle(),
 		TrackNo: int(item.GetTrackNo()), DiscNo: int(item.GetDiscNo()), Year: int(item.GetYear()),
 		MIMEType: item.GetMimeType(), Shared: item.GetShared(),
+		RemoteDaemon: !localDaemon,
 	}, nil
 }
 

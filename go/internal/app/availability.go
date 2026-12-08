@@ -55,17 +55,18 @@ const (
 // localAvailabilityEntry is one row of the library.availability projection. Keys
 // are duplicated so QML can match whichever identity a row carries.
 type localAvailabilityEntry struct {
-	State         string `json:"state"`
-	Reason        string `json:"reason"`
-	TrackKey      string `json:"track_key"`
-	RecordingMBID string `json:"recording_mbid,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Artist        string `json:"artist,omitempty"`
-	PinKind       string `json:"pin_kind,omitempty"`
-	PiecesRoot    string `json:"pieces_root,omitempty"`
-	ContentID     string `json:"content_id,omitempty"`
-	LibraryState  string `json:"library_state,omitempty"`
-	UpdatedAtMS   int64  `json:"updated_at_ms"`
+	State             string `json:"state"`
+	Reason            string `json:"reason"`
+	TrackKey          string `json:"track_key"`
+	RecordingMBID     string `json:"recording_mbid,omitempty"`
+	Title             string `json:"title,omitempty"`
+	Artist            string `json:"artist,omitempty"`
+	PinKind           string `json:"pin_kind,omitempty"`
+	PiecesRoot        string `json:"pieces_root,omitempty"`
+	ContentID         string `json:"content_id,omitempty"`
+	LibraryState      string `json:"library_state,omitempty"`
+	StorageProvenance string `json:"storage_provenance,omitempty"`
+	UpdatedAtMS       int64  `json:"updated_at_ms"`
 }
 
 // availabilityBufferSource identifies the playback source a buffer observation
@@ -484,12 +485,63 @@ func (r *Router) handleLibraryAvailability(ctx context.Context) []byte {
 		}
 	}
 	entries := r.availability.Snapshot(daemonPins, pins)
+	r.annotateAvailabilityProvenance(ctx, entries, pins)
 	return EncodeOK(map[string]any{
 		"entries":               entries,
 		"daemon_pins_available": daemonPinsAvailable,
 		"revision":              r.availability.Revision(),
 		"generated_at_ms":       time.Now().UTC().UnixMilli(),
 	})
+}
+
+func (r *Router) annotateAvailabilityProvenance(ctx context.Context, entries []localAvailabilityEntry, pins []library.OfflinePin) {
+	if len(entries) == 0 {
+		return
+	}
+	mirrorSet := r.mirrorContentSet(ctx)
+	pinByTrack := make(map[string]library.OfflinePin, len(pins))
+	pinByContent := make(map[string]library.OfflinePin, len(pins))
+	for _, p := range pins {
+		if p.Status != library.OfflineStatusPinned || !availabilityPinFilePresent(p) {
+			continue
+		}
+		if tk := strings.TrimSpace(p.TrackKey); tk != "" {
+			prev, exists := pinByTrack[tk]
+			if !exists || (library.NormalizePinKind(prev.PinKind) != library.PinKindDeliberate && library.NormalizePinKind(p.PinKind) == library.PinKindDeliberate) {
+				pinByTrack[tk] = p
+			}
+		}
+		if cid := strings.ToLower(strings.TrimSpace(p.ContentID)); cid != "" {
+			prev, exists := pinByContent[cid]
+			if !exists || (library.NormalizePinKind(prev.PinKind) != library.PinKindDeliberate && library.NormalizePinKind(p.PinKind) == library.PinKindDeliberate) {
+				pinByContent[cid] = p
+			}
+		}
+	}
+	for i := range entries {
+		e := &entries[i]
+		if e.Reason == availabilityReasonBufferFull || e.Reason == availabilityReasonTransferDone {
+			continue
+		}
+		cid := strings.ToLower(strings.TrimSpace(e.ContentID))
+		if cid != "" && mirrorSet[cid] {
+			e.StorageProvenance = provenanceMirror
+			continue
+		}
+		if cid != "" {
+			if p, ok := pinByContent[cid]; ok {
+				e.StorageProvenance = r.pinStorageProvenance(ctx, p, mirrorSet)
+				continue
+			}
+		}
+		if p, ok := pinByTrack[strings.TrimSpace(e.TrackKey)]; ok {
+			e.StorageProvenance = r.pinStorageProvenance(ctx, p, mirrorSet)
+			continue
+		}
+		if cid != "" {
+			e.StorageProvenance = provenanceDaemonLibrary
+		}
+	}
 }
 
 // availabilityBufferRequest is the C++ -> Go whole-track-buffered report.

@@ -16,6 +16,8 @@ ScrollView {
     // shell; `offlinePinKinds` is refreshed from offline.list pins (which now carry pin_kind).
     property var pinnedTrackKinds: ({})
     property var offlinePinKinds: ({})
+    property var offlinePinProvenances: ({})
+    property var mirrorStatus: null
     property var pinnedScopes: ({})
     property var pinnedScopeTracks: ({})
     property var offlineScopes: ({})
@@ -57,6 +59,7 @@ ScrollView {
     property string reqShareChannelsId: ""
     property string reqSharePlaylistId: ""
     property string reqOfflinePinsId: ""
+    property string reqMirrorStatusId: ""
 
     readonly property var selectedShareTarget: {
         var list = shareTargetType === "channel" ? shareTargetChannels : shareTargetGroups
@@ -148,6 +151,7 @@ ScrollView {
         reqArtistsId = coreBridge.callAsyncParams("library.followedArtists.list", {})
         reqSyncStatusId = coreBridge.callAsyncParams("library.sync.status", {})
         reqOfflinePinsId = coreBridge.callAsyncParams("offline.list", {})
+        reqMirrorStatusId = coreBridge.callAsyncParams("library.mirror.status", {})
         if (selectedPlaylistId.length > 0) {
             loadPlaylistTracks(selectedPlaylistId)
         }
@@ -321,6 +325,54 @@ ScrollView {
         offlinePinKinds = kinds
     }
 
+    function applyOfflinePinProvenances(data) {
+        var provs = {}
+        var pins = data && data.pins ? data.pins : []
+        for (var i = 0; i < pins.length; ++i) {
+            var p = pins[i]
+            if (!p || String(p.status || "") !== "pinned") continue
+            var prov = p.storage_provenance ? String(p.storage_provenance) : ""
+            if (prov.length === 0) continue
+            var key = p.track_key ? String(p.track_key) : ""
+            if (key.length === 0 && p.recording_mbid) key = String(p.recording_mbid)
+            if (key.length > 0) provs[key] = prov
+            if (p.recording_mbid) provs[String(p.recording_mbid)] = prov
+        }
+        offlinePinProvenances = provs
+    }
+
+    function pinProvenanceOf(item) {
+        if (!item) return ""
+        var key = canonicalTrackKey(item)
+        if (key.length > 0 && offlinePinProvenances && typeof offlinePinProvenances[key] === "string") {
+            return offlinePinProvenances[key]
+        }
+        if (item.recording_mbid && offlinePinProvenances
+                && typeof offlinePinProvenances[String(item.recording_mbid)] === "string") {
+            return offlinePinProvenances[String(item.recording_mbid)]
+        }
+        if (item.storage_provenance) return String(item.storage_provenance)
+        return ""
+    }
+
+    function pinProvenanceLabel(prov) {
+        switch (String(prov || "")) {
+        case "mirror": return qsTr("Mirrored locally")
+        case "daemon_library": return qsTr("Daemon library")
+        case "legacy_offline": return qsTr("Legacy folder")
+        default: return ""
+        }
+    }
+
+    function pinProvenanceHint(prov) {
+        switch (String(prov || "")) {
+        case "mirror": return qsTr("Saved in the local remote-daemon library mirror on this device.")
+        case "daemon_library": return qsTr("Stored in the co-located peerpolisd content library.")
+        case "legacy_offline": return qsTr("Stored in the deprecated per-device offline folder.")
+        default: return ""
+        }
+    }
+
     function isScopePinned(scopeType, scopeId) {
         if (!pinnedScopes) return false
         return pinnedScopes[scopeType + ":" + scopeId] === true
@@ -384,7 +436,15 @@ ScrollView {
         function onCallCompleted(requestId, method, ok, data, error) {
             if (requestId === libraryView.reqOfflinePinsId && method === "offline.list") {
                 libraryView.reqOfflinePinsId = ""
-                if (ok) libraryView.applyOfflinePinKinds(data)
+                if (ok) {
+                    libraryView.applyOfflinePinKinds(data)
+                    libraryView.applyOfflinePinProvenances(data)
+                }
+                return
+            }
+            if (requestId === libraryView.reqMirrorStatusId && method === "library.mirror.status") {
+                libraryView.reqMirrorStatusId = ""
+                if (ok && data) libraryView.mirrorStatus = data
                 return
             }
             if (!ok) {
@@ -467,6 +527,10 @@ ScrollView {
             } else if (eventType === "offline.updated") {
                 if (libraryView.hasBridge && coreBridge.coreConnected) {
                     libraryView.reqOfflinePinsId = coreBridge.callAsyncParams("offline.list", {})
+                }
+            } else if (eventType === "library.mirror.updated") {
+                if (libraryView.hasBridge && coreBridge.coreConnected) {
+                    libraryView.reqMirrorStatusId = coreBridge.callAsyncParams("library.mirror.status", {})
                 }
             }
         }
@@ -838,6 +902,54 @@ ScrollView {
                         color: Theme.accent
                         font.pixelSize: Theme.fontXs
                         font.bold: true
+                    }
+                }
+
+                // Remote-Daemon Mirror Status Pill (UI Milestone 27.2)
+                Rectangle {
+                    id: libraryMirrorStatusBadge
+                    objectName: "libraryMirrorStatusBadge"
+                    property bool hintStateBearing: true
+                    readonly property bool active: !!(libraryView.mirrorStatus
+                        && libraryView.mirrorStatus.local_daemon === false
+                        && libraryView.mirrorStatus.mirror_active === true)
+                    readonly property int mirrorItemCount: libraryView.mirrorStatus && libraryView.mirrorStatus.stats
+                        ? Number(libraryView.mirrorStatus.stats.present_items || libraryView.mirrorStatus.stats.total_items || 0)
+                        : 0
+                    readonly property double mirrorBytes: libraryView.mirrorStatus && libraryView.mirrorStatus.stats
+                        ? Number(libraryView.mirrorStatus.stats.total_bytes || 0)
+                        : 0
+                    readonly property string stateName: active
+                        ? qsTr("Mirror: %1 items • %2").arg(mirrorItemCount).arg(libraryView.formatBytes(mirrorBytes))
+                        : qsTr("Mirror dormant")
+                    readonly property string stateHint: active
+                        ? qsTr("Remote-daemon library mirror is active with %1 item(s) (%2) stored locally on this device.")
+                            .arg(mirrorItemCount).arg(libraryView.formatBytes(mirrorBytes))
+                        : qsTr("Remote-daemon library mirror is dormant because peerpolisd runs on this machine or mirroring is disabled.")
+                    visible: active
+                    implicitHeight: 30
+                    implicitWidth: mirrorStatusLbl.implicitWidth + 16
+                    radius: Theme.radiusPill
+                    color: Theme.bgElevated
+                    border.color: Theme.accent
+                    border.width: 1
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: libraryMirrorStatusBadge.stateName
+                    Accessible.description: libraryMirrorStatusBadge.stateHint
+
+                    Label {
+                        id: mirrorStatusLbl
+                        anchors.centerIn: parent
+                        text: libraryMirrorStatusBadge.stateName
+                        color: Theme.accent
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                        Accessible.ignored: true
+                    }
+
+                    HoverToolTip {
+                        text: libraryMirrorStatusBadge.stateHint
+                        tooltipEnabled: libraryMirrorStatusBadge.visible
                     }
                 }
 
@@ -1307,6 +1419,40 @@ ScrollView {
                                     tooltipEnabled: likedPinKindBadge.visible
                                 }
                             }
+
+                            // Storage provenance badge (UI Milestone 27.2): visible when mirrored locally.
+                            Rectangle {
+                                id: likedProvenanceBadge
+                                objectName: "libraryTrackProvenanceBadge"
+                                property bool hintStateBearing: true
+                                readonly property string provKey: libraryView.pinProvenanceOf(likedTrackWrapper.item)
+                                readonly property string stateName: libraryView.pinProvenanceLabel(provKey)
+                                readonly property string stateHint: libraryView.pinProvenanceHint(provKey)
+                                visible: provKey === "mirror"
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitHeight: 20
+                                implicitWidth: likedProvLbl.implicitWidth + 12
+                                radius: Theme.radiusPill
+                                color: Theme.bgElevated
+                                border.color: Theme.borderSubtle
+                                border.width: 1
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: likedProvenanceBadge.stateName
+                                Accessible.description: likedProvenanceBadge.stateHint
+                                Label {
+                                    id: likedProvLbl
+                                    anchors.centerIn: parent
+                                    text: likedProvenanceBadge.stateName
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    Accessible.ignored: true
+                                }
+                                HoverToolTip {
+                                    text: likedProvenanceBadge.stateHint
+                                    tooltipEnabled: likedProvenanceBadge.visible
+                                }
+                            }
                         }
                     }
                 }
@@ -1641,6 +1787,40 @@ ScrollView {
                                 HoverToolTip {
                                     text: playlistPinKindBadge.stateHint
                                     tooltipEnabled: playlistPinKindBadge.visible
+                                }
+                            }
+
+                            // Storage provenance badge (UI Milestone 27.2): visible when mirrored locally.
+                            Rectangle {
+                                id: playlistProvenanceBadge
+                                objectName: "libraryPlaylistProvenanceBadge"
+                                property bool hintStateBearing: true
+                                readonly property string provKey: libraryView.pinProvenanceOf(plTrackRow.item)
+                                readonly property string stateName: libraryView.pinProvenanceLabel(provKey)
+                                readonly property string stateHint: libraryView.pinProvenanceHint(provKey)
+                                visible: provKey === "mirror"
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitHeight: 20
+                                implicitWidth: playlistProvLbl.implicitWidth + 12
+                                radius: Theme.radiusPill
+                                color: Theme.bgElevated
+                                border.color: Theme.borderSubtle
+                                border.width: 1
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: playlistProvenanceBadge.stateName
+                                Accessible.description: playlistProvenanceBadge.stateHint
+                                Label {
+                                    id: playlistProvLbl
+                                    anchors.centerIn: parent
+                                    text: playlistProvenanceBadge.stateName
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    Accessible.ignored: true
+                                }
+                                HoverToolTip {
+                                    text: playlistProvenanceBadge.stateHint
+                                    tooltipEnabled: playlistProvenanceBadge.visible
                                 }
                             }
 

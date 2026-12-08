@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -425,6 +426,8 @@ type Router struct {
 	audioPrefsStore    *library.AudioPrefsStore
 	offlineStore       *library.OfflinePinStore
 	offlineMgr         *library.OfflinePinManager
+	mirrorStore        *library.MirrorStore
+	mirrorMgr          *library.MirrorManager
 	debridAvailability *library.DebridAvailabilityStore
 	debridCloudStore   *library.DebridCloudJobStore
 	debridContentStore *library.DebridContentStore
@@ -476,8 +479,12 @@ type Router struct {
 	resolveInflightMu sync.Mutex
 	resolveInflight   map[string]context.CancelFunc
 
-	playbackMu        sync.Mutex
-	playbackTransfers []playbackTransfer
+	playbackMu            sync.Mutex
+	playbackTransfers     []playbackTransfer
+	activeMirrorContentID string
+	activeMirrorPath      string
+
+	daemonDialer func(context.Context, string) (net.Conn, error)
 
 	// searchMu guards the catalog.search result cache, its LRU list, the
 	// in-flight single-flight set, the cache generation counter, and searchNow.
@@ -655,6 +662,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	daemonClient := daemon.NewClient(daemon.ClientOptions{
 		GRPCAddr:              grpcAddr,
 		StreamBaseURLOverride: streamBaseOverride,
+		ContextDialer:         r.daemonDialer,
 		Logger:                r.logger,
 		OnEvent: func(eventType string, payload any) {
 			// daemon.status carries the G6 guard signal and the probe epoch; gate
@@ -796,21 +804,44 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		r.logger.Warn("offline directory override is invalid; using the default", "error", vErr)
 		effectiveOfflineDir = paths.OfflineDir
 	}
+	mirrorStore := library.NewMirrorStore(db)
+	effectiveMirrorDir := curSettings.EffectiveMirrorDir(paths.MirrorDir)
+	if vErr := library.ValidateMirrorDirPath(effectiveMirrorDir); vErr != nil {
+		r.logger.Warn("mirror directory override is invalid; using the default", "error", vErr)
+		effectiveMirrorDir = paths.MirrorDir
+	}
+	mirrorMgr := library.NewMirrorManager(
+		mirrorStore,
+		effectiveMirrorDir,
+		curSettings.Mirror.Enabled,
+		curSettings.Mirror.MaxBytes,
+	).
+		WithOfflineStore(offlineStore).
+		WithRemoteMode(r.isRemoteMirrorMode).
+		WithTrustedOrigins(r.trustedStreamOrigins).
+		WithActiveContentIDs(r.activeMirrorContentIDs)
+	r.mirrorStore = mirrorStore
+	r.mirrorMgr = mirrorMgr
+
 	offlineMgr := library.NewOfflinePinManager(
 		offlineStore,
 		effectiveOfflineDir,
-		&resolverOfflineAdapter{resolver: streamResolver},
+		&resolverOfflineAdapter{resolver: streamResolver, trustedOrigins: r.trustedStreamOrigins},
 		daemonClient,
 		func(eventType string, payload any) {
 			_ = r.Emit(eventType, payload)
 		},
-	).WithLibraryPinner(newDaemonLibraryPinner(daemonClient)).WithTransferCloser(func(ctx context.Context, transferID string) error {
-		if r.isPlaybackTransfer(transferID) || daemonClient == nil || !daemonClient.IsConnected() {
-			return nil
-		}
-		_, err := daemonClient.CloseTransfer(ctx, &pbv1.CloseTransferRequest{TransferId: transferID, DropCache: false})
-		return err
-	})
+	).
+		WithLibraryPinner(newDaemonLibraryPinner(daemonClient)).
+		WithMirror(mirrorMgr).
+		WithTrustedOrigins(r.trustedStreamOrigins).
+		WithTransferCloser(func(ctx context.Context, transferID string) error {
+			if r.isPlaybackTransfer(transferID) || daemonClient == nil || !daemonClient.IsConnected() {
+				return nil
+			}
+			_, err := daemonClient.CloseTransfer(ctx, &pbv1.CloseTransferRequest{TransferId: transferID, DropCache: false})
+			return err
+		})
 
 	tier0Sync := library.NewTier0SyncManager(
 		libStore,
@@ -1136,6 +1167,8 @@ func (r *Router) Stop() {
 	r.audioPrefsStore = nil
 	r.offlineStore = nil
 	r.offlineMgr = nil
+	r.mirrorStore = nil
+	r.mirrorMgr = nil
 	r.scrobbleStore = nil
 	r.tier0Sync = nil
 	r.addonsStore = nil
@@ -1160,6 +1193,8 @@ func (r *Router) Stop() {
 	r.downloadsStore = nil
 	r.playbackMu.Lock()
 	r.playbackTransfers = nil
+	r.activeMirrorContentID = ""
+	r.activeMirrorPath = ""
 	r.playbackMu.Unlock()
 	r.netTracker = nil
 	r.settingsStore = nil
@@ -1599,6 +1634,16 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleRemoveLegacyRoot(callCtx, reqJSON)
 		case "library.migrationStatus":
 			return r.handleLibraryMigrationStatus(callCtx)
+		case "library.mirror.status":
+			return r.handleLibraryMirrorStatus(callCtx, reqJSON)
+		case "library.mirror.setConfig":
+			return r.handleLibraryMirrorSetConfig(callCtx, reqJSON)
+		case "library.mirror.reconcile":
+			return r.handleLibraryMirrorReconcile(callCtx, reqJSON)
+		case "library.mirror.evict":
+			return r.handleLibraryMirrorEvict(callCtx, reqJSON)
+		case "library.mirror.items":
+			return r.handleLibraryMirrorItems(callCtx, reqJSON)
 		case "channels.list":
 			return r.handleChannelsList(callCtx, daemonClient, reqJSON)
 		case "channels.create":
@@ -2333,6 +2378,16 @@ func (r *Router) handleSettingsUpdate(
 			effectiveGRPCAddr = config.EnvDaemonGRPCAddr()
 		}
 		daemonClient.UpdateConfig(effectiveGRPCAddr, effectiveOverride)
+	}
+	if r.mirrorMgr != nil {
+		effectiveMirrorDir := updated.EffectiveMirrorDir(r.paths.MirrorDir)
+		if vErr := library.ValidateMirrorDirPath(effectiveMirrorDir); vErr != nil {
+			effectiveMirrorDir = r.paths.MirrorDir
+		}
+		r.mirrorMgr.SetConfig(effectiveMirrorDir, updated.Mirror.Enabled, updated.Mirror.MaxBytes)
+		if before.Mirror != updated.Mirror {
+			_ = r.Emit("library.mirror.updated", r.mirrorStatusPayload(r.ctxOrBackground()))
+		}
 	}
 	redacted := updated.RedactedForLog()
 	r.logger.Debug("settings updated",

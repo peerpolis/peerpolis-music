@@ -295,11 +295,13 @@ func (r *Router) handleLibraryConfig(ctx context.Context) []byte {
 	supported := connected && r.daemonClient.SupportsLibrary()
 	out := map[string]any{
 		"connected": connected, "supported": supported,
-		"library_dir": "", "active_library_dir": "", "free_bytes": 0,
+		"local_daemon": r.isLocalDaemon(),
+		"library_dir":  "", "active_library_dir": "", "free_bytes": 0,
 		"restart_required": false, "marker_state": "",
 		"stats":       emptyLibraryStats(),
 		"migration":   migrationPayload(migration),
 		"legacy_root": legacyRootStatusPayload(r.legacyRootStatus()),
+		"mirror":      r.mirrorStatusPayload(ctx),
 	}
 	applyLibraryPolicyProjection(out, nil, "", false)
 	if !supported {

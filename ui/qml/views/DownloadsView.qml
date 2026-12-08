@@ -29,6 +29,7 @@ Item {
     property string reqItemsId: ""
     property string reqPlayId: ""
     property string reqScanId: ""
+    property string reqMirrorReconcileId: ""
     property string reqCacheId: ""
     property bool cacheBusy: false
     property bool dirty: false
@@ -331,6 +332,28 @@ Item {
         }
     }
 
+    function provenanceLabel(prov) {
+        switch (String(prov || "")) {
+        case "mirror": return qsTr("Mirrored locally")
+        case "daemon_library": return qsTr("Daemon library")
+        case "legacy_offline": return qsTr("Legacy folder")
+        default: return ""
+        }
+    }
+
+    function provenanceHint(prov) {
+        switch (String(prov || "")) {
+        case "mirror": return qsTr("Saved in the local remote-daemon library mirror on this device")
+        case "daemon_library": return qsTr("Stored directly in the co-located peerpolisd content library with zero client copy")
+        case "legacy_offline": return qsTr("Stored in the deprecated per-device offline folder")
+        default: return ""
+        }
+    }
+
+    function isMirrorProvenance(row) {
+        return !!row && String(row.storage_provenance || "") === "mirror"
+    }
+
     function rowMatchesPinKind(row) {
         if (pinKindFilter === "all") return true
         return pinKindOf(row) === pinKindFilter
@@ -341,6 +364,18 @@ Item {
         scanBusy = true
         reqScanId = coreBridge.callAsyncParams("library.scan", { dry_run: false })
         if (reqScanId.length === 0) scanBusy = false
+    }
+
+    function locateItem(row) {
+        if (!hasBridge || !coreBridge.coreConnected || scanBusy) return
+        scanBusy = true
+        if (isMirrorProvenance(row)) {
+            reqMirrorReconcileId = coreBridge.callAsyncParams("library.mirror.reconcile", { dry_run: false })
+            if (reqMirrorReconcileId.length === 0) scanBusy = false
+        } else {
+            reqScanId = coreBridge.callAsyncParams("library.scan", { dry_run: false })
+            if (reqScanId.length === 0) scanBusy = false
+        }
     }
 
     // Explicit user action only: a missing canonical copy is never re-downloaded silently.
@@ -423,6 +458,21 @@ Item {
                 downloadsView.refresh()
                 return
             }
+            if (method === "library.mirror.reconcile" && requestId === downloadsView.reqMirrorReconcileId) {
+                downloadsView.reqMirrorReconcileId = ""
+                downloadsView.scanBusy = false
+                if (ok && data) {
+                    var mirrorReattached = Number(data.reattached || 0)
+                    var mirrorMissing = Number(data.missing || 0)
+                    ToastService.show(mirrorReattached > 0
+                        ? qsTr("Mirror reconcile reattached %1 item(s). %2 still missing.").arg(mirrorReattached).arg(mirrorMissing)
+                        : qsTr("Mirror reconcile finished; %1 item(s) still missing.").arg(mirrorMissing), "info")
+                } else if (!ok) {
+                    ToastService.show(error || qsTr("Mirror reconcile failed."), "error")
+                }
+                downloadsView.refresh()
+                return
+            }
             if (method === "debrid.cloud.submit" && requestId === downloadsView.reqCacheId) {
                 downloadsView.reqCacheId = ""
                 downloadsView.cacheBusy = false
@@ -448,7 +498,8 @@ Item {
 
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "offline.updated" || eventType === "downloads.updated" ||
-                eventType === "debrid.cloud.updated" || eventType === "transfers.updated") {
+                eventType === "debrid.cloud.updated" || eventType === "transfers.updated" ||
+                eventType === "library.mirror.updated") {
                 downloadsView.dirty = true
                 refreshDebounce.restart()
             }
@@ -734,6 +785,36 @@ Item {
                                     Accessible.description: downloadPinKindBadge.stateHint
                                 }
                                 Rectangle {
+                                    id: downloadProvenanceBadge
+                                    objectName: "downloadProvenanceBadge_" + String(modelData.download_id || "")
+                                    property bool hintStateBearing: true
+                                    readonly property string stateName: downloadsView.provenanceLabel(modelData.storage_provenance)
+                                    readonly property string stateHint: downloadsView.provenanceHint(modelData.storage_provenance)
+                                    visible: stateName.length > 0
+                                    implicitHeight: 20
+                                    implicitWidth: provenanceBadgeLbl.implicitWidth + 12
+                                    radius: Theme.radiusPill
+                                    color: Theme.bgElevated
+                                    border.color: String(modelData.storage_provenance || "") === "legacy_offline" ? Theme.statusWarning : Theme.borderSubtle
+                                    border.width: 1
+                                    Label {
+                                        id: provenanceBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: downloadProvenanceBadge.stateName
+                                        color: String(modelData.storage_provenance || "") === "legacy_offline" ? Theme.statusWarning : Theme.textSecondary
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                        Accessible.ignored: true
+                                    }
+                                    HoverToolTip {
+                                        text: downloadProvenanceBadge.stateHint
+                                        tooltipEnabled: downloadProvenanceBadge.visible
+                                    }
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: downloadProvenanceBadge.stateName
+                                    Accessible.description: downloadProvenanceBadge.stateHint
+                                }
+                                Rectangle {
                                     id: downloadMissingBadge
                                     objectName: "downloadMissingBadge_" + String(modelData.download_id || "")
                                     property bool hintStateBearing: true
@@ -896,12 +977,12 @@ Item {
                                     objectName: "downloadLocate_" + String(modelData.download_id || "")
                                     visible: String(modelData.library_state || "") === "missing"
                                     enabled: !downloadsView.scanBusy
-                                    text: downloadsView.scanBusy ? qsTr("Locating…") : qsTr("Locate in library")
+                                    text: downloadsView.scanBusy ? qsTr("Locating…") : (downloadsView.isMirrorProvenance(modelData) ? qsTr("Locate in mirror") : qsTr("Locate in library"))
                                     implicitHeight: 24
-                                    Accessible.name: qsTr("Locate this item inside the content library")
-                                    Accessible.description: qsTr("Scan the content library and reattach files that were moved or renamed")
-                                    HoverToolTip { text: qsTr("Scan the library and reattach moved files") }
-                                    onClicked: downloadsView.locateInLibrary()
+                                    Accessible.name: downloadsView.isMirrorProvenance(modelData) ? qsTr("Locate this item inside the local mirror") : qsTr("Locate this item inside the content library")
+                                    Accessible.description: downloadsView.isMirrorProvenance(modelData) ? qsTr("Reconcile the local remote-daemon mirror and reattach files that were moved or renamed") : qsTr("Scan the content library and reattach files that were moved or renamed")
+                                    HoverToolTip { text: downloadsView.isMirrorProvenance(modelData) ? qsTr("Reconcile the local mirror and reattach moved files") : qsTr("Scan the library and reattach moved files") }
+                                    onClicked: downloadsView.locateItem(modelData)
                                 }
                                 Button {
                                     objectName: "downloadAgain_" + String(modelData.download_id || "")

@@ -101,6 +101,56 @@ func IsLoopbackStreamURL(raw string) bool {
 	}
 }
 
+// IsTrustedStreamURL reports whether raw is a loopback/file stream URL or matches one
+// of the configured trusted daemon stream origins.
+func IsTrustedStreamURL(raw string, trustedOrigins []string) bool {
+	if IsLoopbackStreamURL(raw) {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return false
+	}
+	uHost := canonicalOriginHost(scheme, u.Host)
+	for _, origin := range trustedOrigins {
+		o := strings.TrimSpace(origin)
+		if o == "" {
+			continue
+		}
+		if strings.Contains(o, "://") {
+			ou, oErr := url.Parse(o)
+			if oErr != nil {
+				continue
+			}
+			oScheme := strings.ToLower(ou.Scheme)
+			if oScheme != scheme || ou.Host == "" {
+				continue
+			}
+			if strings.EqualFold(uHost, canonicalOriginHost(oScheme, ou.Host)) {
+				return true
+			}
+		} else if strings.EqualFold(u.Host, o) || strings.EqualFold(uHost, o) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalOriginHost(scheme, hostPort string) string {
+	h := strings.ToLower(strings.TrimSpace(hostPort))
+	if scheme == "http" && strings.HasSuffix(h, ":80") {
+		return strings.TrimSuffix(h, ":80")
+	}
+	if scheme == "https" && strings.HasSuffix(h, ":443") {
+		return strings.TrimSuffix(h, ":443")
+	}
+	return h
+}
+
 // OfflineErrorInfo maps a low-level error to a stable code and sanitized user copy.
 // The raw error is never returned.
 func OfflineErrorInfo(err error) (code, text string) {
@@ -117,6 +167,14 @@ func OfflineErrorInfo(err error) (code, text string) {
 		return "debrid_unavailable", "Debrid source is unavailable. Check Addons."
 	case errors.Is(err, ErrOfflineUnsafeURL):
 		return "unsafe_url", "This source is not a local peerpolisd stream."
+	case errors.Is(err, ErrMirrorDisabled):
+		return "mirror_disabled", "Local library mirror is turned off."
+	case errors.Is(err, ErrMirrorContentMismatch), errors.Is(err, ErrMirrorSizeMismatch):
+		return "mirror_verify_failed", "Downloaded mirror file failed integrity verification."
+	case errors.Is(err, ErrMirrorBudgetExceeded):
+		return "mirror_full", "Library mirror storage limit reached."
+	case errors.Is(err, ErrMirrorUnsafePath):
+		return "mirror_unsafe_path", "Daemon returned an unsafe library path."
 	case errors.Is(err, os.ErrPermission):
 		return "permission", "Cannot write to the offline music folder."
 	}
@@ -161,7 +219,8 @@ func SanitizeStoredOfflineError(raw string) string {
 		switch code {
 		case "canceled", "no_source", "tier4_unavailable", "debrid_unavailable",
 			"unsafe_url", "offline_mode", "daemon_offline", "network", "permission", "unknown",
-			"candidate_expired", "candidate_mismatch":
+			"candidate_expired", "candidate_mismatch",
+			"mirror_disabled", "mirror_verify_failed", "mirror_full", "mirror_unsafe_path":
 			return trimmed
 		}
 	}

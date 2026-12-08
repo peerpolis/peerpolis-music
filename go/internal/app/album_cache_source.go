@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,6 +88,7 @@ type albumCacheSourcePlannerDeps struct {
 	pin     func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec, scopeType, scopeID string) (*library.OfflineLibraryItem, error)
 	// includeExternal mirrors the album-warmup external policy gate (warmup.go).
 	includeExternal func() bool
+	isTrustedURL    func(string) bool
 	logger          *slog.Logger
 }
 
@@ -187,6 +190,13 @@ func (p *albumCacheSourcePlanner) buildAlbumWarmPlan(primary *logicalAlbumSource
 	return plan
 }
 
+func (p *albumCacheSourcePlanner) isTrustedStreamURL(raw string) bool {
+	if p != nil && p.resolve.isTrustedURL != nil {
+		return p.resolve.isTrustedURL(raw)
+	}
+	return library.IsLoopbackStreamURL(raw)
+}
+
 func (p *albumCacheSourcePlanner) albumWarmTarget(sourceKey, trackKey string, cand resolvers.StreamCandidate) library.AlbumWarmTarget {
 	snapshot := cloneStreamCandidate(cand)
 	return library.AlbumWarmTarget{
@@ -199,7 +209,7 @@ func (p *albumCacheSourcePlanner) albumWarmTarget(sourceKey, trackKey string, ca
 				return nil, err
 			}
 			urlStr = strings.TrimSpace(urlStr)
-			if urlStr != "" && !library.IsLoopbackStreamURL(urlStr) {
+			if urlStr != "" && !p.isTrustedStreamURL(urlStr) {
 				return nil, library.ErrOfflineUnsafeURL
 			}
 			return &library.OfflineResolvedSource{StreamURL: urlStr, FileIndex: -1}, nil
@@ -670,22 +680,29 @@ func (r *Router) albumCacheIncludeExternal() bool {
 // newAlbumCacheSourcePlanner wires the production planner used by the album cache worker.
 // Resolutions reuse the shared album-source result cache read-only (the interactive
 // handler remains the only writer) and every open goes through openerForCandidate with
-// managed trackers disabled and loopback validation.
+// managed trackers disabled and trusted-origin validation.
 func (r *Router) newAlbumCacheSourcePlanner(albumResolver *resolvers.AlbumSourceResolver, sessions *sourceSessionStore, streamResolver *resolvers.StreamResolver) *albumCacheSourcePlanner {
 	return newAlbumCacheSourcePlanner(albumCacheSourcePlannerDeps{
 		pin: func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec, scopeType, scopeID string) (*library.OfflineLibraryItem, error) {
-			full, err := openerForCandidate(streamResolver, candidate, spec)(ctx, spec)
+			full, err := r.openerForCandidate(streamResolver, candidate, spec)(ctx, spec)
 			if err != nil || full == nil {
 				return nil, library.ErrOfflineLibraryUnavailable
 			}
-			return newDaemonLibraryPinner(r.daemonClient).PinOfflineTrack(ctx, spec, *full, library.PinKindAutoCache, scopeType, scopeID)
+			item, pinErr := newDaemonLibraryPinner(r.daemonClient).PinOfflineTrack(ctx, spec, *full, library.PinKindAutoCache, scopeType, scopeID)
+			if r.isRemoteMirrorMode() && r.mirrorMgr != nil {
+				if pinErr != nil && !errors.Is(pinErr, library.ErrOfflineLibraryUnavailable) {
+					return nil, pinErr
+				}
+				return r.materializeAlbumCacheMirrorTrack(ctx, spec, *full, item, scopeType, scopeID)
+			}
+			return item, pinErr
 		},
 		resolve: func(ctx context.Context, albumKey, albumMBID, albumTitle, artistName string, tracks []metadata.TrackMeta, includeExternal bool) (resolvers.AlbumSourcesResult, error) {
 			res, _, err := resolveAlbumSourcesForCache(ctx, albumResolver, sessions, albumKey, albumTitle, artistName, tracks, includeExternal, false, false)
 			return res, err
 		},
 		open: func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec) (string, error) {
-			opened, err := openerForCandidate(streamResolver, candidate, spec)(ctx, spec)
+			opened, err := r.openerForCandidate(streamResolver, candidate, spec)(ctx, spec)
 			if err != nil {
 				return "", err
 			}
@@ -693,12 +710,143 @@ func (r *Router) newAlbumCacheSourcePlanner(albumResolver *resolvers.AlbumSource
 				return "", library.ErrOfflineNoSource
 			}
 			urlStr := strings.TrimSpace(opened.StreamURL)
-			if urlStr != "" && !library.IsLoopbackStreamURL(urlStr) {
+			if urlStr != "" && !r.isTrustedStreamURL(urlStr) {
 				return "", library.ErrOfflineUnsafeURL
 			}
 			return urlStr, nil
 		},
 		includeExternal: r.albumCacheIncludeExternal,
+		isTrustedURL:    r.isTrustedStreamURL,
 		logger:          r.logger,
 	})
+}
+
+func (r *Router) materializeAlbumCacheMirrorTrack(
+	ctx context.Context,
+	spec library.OfflineTrackSpec,
+	full library.OfflineResolvedSource,
+	daemonItem *library.OfflineLibraryItem,
+	scopeType, scopeID string,
+) (*library.OfflineLibraryItem, error) {
+	if r == nil || r.mirrorMgr == nil {
+		return nil, library.ErrOfflineLibraryUnavailable
+	}
+	if !r.mirrorMgr.Enabled() {
+		return nil, library.ErrMirrorDisabled
+	}
+
+	var (
+		daemonPinID string
+		contentID   string
+		relPath     string
+		expectedSz  = int64(full.SizeBytes)
+		artist      = spec.ArtistName
+		album       = spec.AlbumTitle
+		title       = spec.Title
+		trackNo     int
+	)
+	if daemonItem != nil {
+		daemonPinID = daemonItem.PinID
+		contentID = daemonItem.ContentID
+		relPath = daemonItem.RelPath
+		if daemonItem.SizeBytes > 0 {
+			expectedSz = daemonItem.SizeBytes
+		}
+		if strings.TrimSpace(daemonItem.Artist) != "" {
+			artist = daemonItem.Artist
+		}
+		if strings.TrimSpace(daemonItem.Album) != "" {
+			album = daemonItem.Album
+		}
+		if strings.TrimSpace(daemonItem.Title) != "" {
+			title = daemonItem.Title
+		}
+		if daemonItem.TrackNo > 0 {
+			trackNo = daemonItem.TrackNo
+		}
+	}
+
+	tk := canonicalSpecKey(spec)
+	var existingPin library.OfflinePin
+	var hasExisting bool
+	if r.offlineStore != nil {
+		existingPin, hasExisting, _ = r.offlineStore.GetPin(ctx, scopeType, scopeID, tk)
+	}
+
+	matItem, _, err := r.mirrorMgr.Materialize(ctx, library.MirrorMaterializeRequest{
+		ContentID:     contentID,
+		RelPath:       relPath,
+		StreamURL:     full.StreamURL,
+		ExpectedBytes: expectedSz,
+		PinKind:       library.PinKindAutoCache,
+		ScopeType:     scopeType,
+		ScopeID:       scopeID,
+		TrackKey:      tk,
+		PinID:         existingPin.PinID,
+		DaemonPinID:   daemonPinID,
+		PiecesRoot:    full.PiecesRoot,
+		Artist:        artist,
+		Album:         album,
+		Title:         title,
+		TrackNo:       trackNo,
+		Ext:           inferAlbumCacheAudioExt(full.FileName, full.StreamURL),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if r.offlineStore != nil {
+		if hasExisting && existingPin.Status == library.OfflineStatusPinned && existingPin.PinKind == library.PinKindDeliberate {
+			_ = r.offlineStore.SetPinLibrary(ctx, existingPin.PinID, daemonPinID, matItem.ContentID, matItem.RelPath, matItem.LocalPath, matItem.SizeBytes)
+		} else {
+			_, _ = r.offlineStore.UpsertPin(ctx, library.OfflinePin{
+				ScopeType:     scopeType,
+				ScopeID:       scopeID,
+				TrackKey:      tk,
+				RecordingMBID: spec.RecordingMBID,
+				Title:         firstNonEmpty(title, spec.Title),
+				Artist:        firstNonEmpty(artist, spec.ArtistName),
+				Album:         firstNonEmpty(album, spec.AlbumTitle),
+				GroupID:       full.GroupID,
+				PiecesRoot:    full.PiecesRoot,
+				LocalPath:     matItem.LocalPath,
+				RootPath:      matItem.MirrorRoot,
+				SizeBytes:     matItem.SizeBytes,
+				Status:        library.OfflineStatusPinned,
+				PinKind:       library.PinKindAutoCache,
+				DaemonPinID:   daemonPinID,
+				ContentID:     matItem.ContentID,
+				RelPath:       matItem.RelPath,
+				LibraryState:  "present",
+			})
+		}
+	}
+
+	return &library.OfflineLibraryItem{
+		PinID:        daemonPinID,
+		ContentID:    matItem.ContentID,
+		AbsPath:      matItem.LocalPath,
+		RelPath:      matItem.RelPath,
+		State:        "present",
+		SizeBytes:    matItem.SizeBytes,
+		Artist:       matItem.Artist,
+		Album:        matItem.Album,
+		Title:        matItem.Title,
+		RemoteDaemon: true,
+	}, nil
+}
+
+func inferAlbumCacheAudioExt(fileName, streamURL string) string {
+	for _, candidate := range []string{strings.TrimSpace(fileName), strings.TrimSpace(streamURL)} {
+		if candidate == "" {
+			continue
+		}
+		if parsed, err := url.Parse(candidate); err == nil && parsed.Path != "" {
+			candidate = parsed.Path
+		}
+		if ext := strings.ToLower(path.Ext(candidate)); ext != "" && len(ext) <= 8 {
+			return ext
+		}
+	}
+	return ".audio"
 }
