@@ -975,3 +975,11 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Structured origin metadata propagation: `OpenExternalPublicStream` defaults empty `Delivery` to `DeliverySwarm`, Torznab candidates default to `DeliverySwarm`, PeerPolis daemon hits tag `DeliveryPeerPolis`, and `AudioController` exposes `streamProviderKind` and `streamDebridProviderName`.
   * Shared `Theme.formatStreamOrigin(...)` formatter distinguishing `youtube_music`, `archive_org`, `torznab`/`swarm` (`BitTorrent`), `debrid`, named `http_addon`/`subprocess_plugin`, PeerPolis tiers/groups, and local library/cache pins, rendered across `PlayerBar`, `NowPlayingSheet`, `QueuePanel`, and `SourcesPanel`.
 * **Verification:** Go tests (`TestM44*`), C++/Qt controller (`audio_controller`), offscreen QML tests (`m35_ui::m44SpecificOriginLabelsInPlayerBarSheetQueueAndSources`), `make version-check`, and `make verify` pass with zero QML warnings.
+
+### UI Milestone 45: Remove Persistent Empty Skeleton Rows in Album Tracklist
+* **Goal:** Eliminate the 6 empty skeleton placeholder rows that stayed visible underneath every loaded album's tracklist in `AlbumView.qml`.
+* **Packages & Files:** `ui/qml/views/AlbumView.qml`, `ui/tests/test_m29_availability_ui.cpp`.
+* **Deliverables:**
+  * Gate the `albumTrackRowSkeleton` `Repeater` `model` (`(albumView.loading && !albumView.loaded) ? 6 : 0`) and move `visible: albumView.loading && !albumView.loaded` onto the delegate `Item` so zero placeholder rows exist or render once an album loads (or fails/empties).
+  * Regression test `albumTracklistHasZeroSkeletonRowsAfterLoad` confirming exact `albumTrackRow` count matches the loaded track count and zero visible `albumTrackRowSkeleton` items remain.
+* **Verification:** `m29_availability_ui`, `make version-check`, and `make verify` pass with zero QML warnings.

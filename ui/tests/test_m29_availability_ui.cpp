@@ -152,6 +152,29 @@ private slots:
 
         verifyNoWarnings(f.harness.warnings);
     }
+
+    // UI M45: empty skeleton placeholder rows must disappear completely once the
+    // album finishes loading so the tracklist has no trailing empty rows.
+    void albumTracklistHasZeroSkeletonRowsAfterLoad() {
+        MainFixture f;
+        QVERIFY(f.init());
+        QVERIFY(f.loadAlbum(QStringLiteral("alb-m45"), QStringLiteral("Discovery"), 4));
+
+        const QList<QQuickItem*> rows = findItems(f.window->contentItem(), QStringLiteral("albumTrackRow"));
+        QCOMPARE(rows.size(), 4);
+
+        const QList<QQuickItem*> skeletons = findItems(f.window->contentItem(), QStringLiteral("albumTrackRowSkeleton"));
+        int visibleSkeletons = 0;
+        for (QQuickItem* sk : skeletons) {
+            if (sk != nullptr && sk->isVisible()) {
+                ++visibleSkeletons;
+            }
+        }
+        QCOMPARE(skeletons.size(), 0);
+        QCOMPARE(visibleSkeletons, 0);
+
+        verifyNoWarnings(f.harness.warnings);
+    }
 };
 
 QTEST_MAIN(TestM29Availability)

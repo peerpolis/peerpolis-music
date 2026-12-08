@@ -1316,10 +1316,11 @@ ScrollView {
             }
 
             Repeater {
-                model: 6
+                model: (albumView.loading && !albumView.loaded) ? 6 : 0
                 delegate: Item {
                     required property int index
                     objectName: "albumTrackRowSkeleton"
+                    visible: albumView.loading && !albumView.loaded
                     Layout.fillWidth: true
                     Layout.preferredHeight: 54
                     RowLayout {
@@ -1332,7 +1333,6 @@ ScrollView {
                         Skeleton { Layout.preferredWidth: 72; Layout.preferredHeight: 14; variant: "text" }
                     }
                 }
-                visible: albumView.loading && !albumView.loaded
             }
         }
 

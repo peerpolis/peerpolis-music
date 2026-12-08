@@ -6,6 +6,21 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 45 — Remove Persistent Empty Skeleton Rows in Album Tracklist
+([SPEC.md §8 UI M45](SPEC.md#ui-milestone-45-remove-persistent-empty-skeleton-rows-in-album-tracklist)).
+
+### Fixed
+
+- Fixed `AlbumView.qml` rendering 6 permanent `albumTrackRowSkeleton` placeholder rows below loaded album tracklists because `visible: albumView.loading && !albumView.loaded` was bound on the non-visual `Repeater` instead of gating `model` count (`(albumView.loading && !albumView.loaded) ? 6 : 0`) and delegate visibility.
+
+### Verification
+
+- `m29_availability_ui` (`albumTracklistHasZeroSkeletonRowsAfterLoad`), `make version-check`, and `make verify` pass.
+
 ## [0.49.0] - 2026-12-08
 
 ### Milestone
