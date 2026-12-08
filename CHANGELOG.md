@@ -6,9 +6,29 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 41 — Failed Album Dismiss Coherence, Download Track Badge Truthfulness & Per-Track Retry
+([SPEC.md §8 UI M41](SPEC.md#ui-milestone-41-failed-album-dismiss-coherence-download-track-badge-truthfulness--per-track-retry)).
+
+### Fixed
+
+- Album "Download failed" dismiss/cancel coherence:
+  - Keep `OfflineScopeState` in `"downloading"` while `pending > 0` and keep running `offlineScopeProgress.snapshot()` updates non-terminal until `terminal` is finalized, then release `activeJobs` before emitting the terminal snapshot (`go/internal/library/offline_progress.go`, `offline_pin_m12.go`) so `offline.dismiss` never rejects a `"Download failed"` card with `not_terminal`.
+  - Avoid masking an active or paused download snapshot with an optimistic `"error"` card when `offline.pin` fails with `paused_exists`/`pin_busy` (`ui/qml/Main.qml`).
+- Downloads -> Tracks truthfulness and per-track Retry:
+  - Gate `pin_kind` ("Downloaded" / "Auto-cache" / "Prefetch") across session, YouTube, legacy, and QML Downloads rows/tracks (`go/internal/app/downloads.go`, `youtube.go`, `ui/qml/views/DownloadsView.qml`) so failed, canceled, or pending items never render a green `Downloaded` pill.
+  - Add per-track `Retry` action (`downloadTrackRetry_<track_key>` in `DownloadsView.qml`, `HintRegistry.qml`, and `downloads.trackAction` `action: "retry"` in `go/internal/app/downloads.go`) on failed tracks across offline sessions and YouTube jobs.
+
 ### Changed
 
 - Build and verification performance across worktrees and landing hooks: `make verify` routes through `scripts/verify-smart.sh` (classifying `docs`, `version`, `scripts`, `ui-only`, `go-only` with `go list` reverse-closure + selective `embedded_node`/`bridge_smoke`, or `full` via `VERIFY_FULL=1` / `make verify-full`), removes hardcoded `-count=1` from local `test-go`/`test-go-embedded`, enables cross-worktree `ccache` (`CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true`) and parallel `ctest --parallel $(CTEST_JOBS)`, preserves `build/lib/libmusiccore.h` timestamps when C-ABI exports do not change, narrows `validate-packaging`/`version-surfaces` to `build-app`, and updates `scripts/post-commit-build.sh` to skip unaffected `core-lib` builds and build only `--target peerpolis-music` on `main`.
+
+### Verification
+
+- `TestM41OfflineScopeStateKeepsDownloadingWhilePendingAndReleasesBeforeTerminalEmit`, `TestM41FailedTrackOmitsPinKindWhilePinnedKeepsIt`, `TestM41DownloadTrackActionRetryValidationAndLaunch`, offscreen Qt tests (`m36_ui`, `m27_ui`, `m24_1_ui`), `make version-check`, and `make verify` pass.
 
 ## [0.45.0] - 2026-12-08
 

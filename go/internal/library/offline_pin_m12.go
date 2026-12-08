@@ -213,7 +213,7 @@ func (p *offlineScopeProgress) counts() (completed, failed, canceled, pending in
 }
 
 func (p *offlineScopeProgress) snapshot() OfflineProgressEvent {
-	completed, failed, canceled, pending := p.counts()
+	completed, failed, canceled, _ := p.counts()
 	total := p.expectedTotal
 	if total <= 0 {
 		total = len(p.tracks)
@@ -234,7 +234,7 @@ func (p *offlineScopeProgress) snapshot() OfflineProgressEvent {
 	if percent > 100 {
 		percent = 100
 	}
-	state := OfflineScopeState(total, completed, failed, canceled, pending)
+	state := "downloading"
 	if p.terminal != "" {
 		state = p.terminal
 	}
@@ -397,12 +397,16 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		job.mu.Unlock()
 		cancel()
 	}
-	defer func() {
-		cancel()
-		m.jobMu.Lock()
-		delete(m.activeJobs, scopeKey)
-		m.jobMu.Unlock()
-	}()
+	var releaseOnce sync.Once
+	releaseActiveJob := func() {
+		releaseOnce.Do(func() {
+			cancel()
+			m.jobMu.Lock()
+			delete(m.activeJobs, scopeKey)
+			m.jobMu.Unlock()
+		})
+	}
+	defer releaseActiveJob()
 
 	state := newOfflineScopeProgress(normScope, sid, specs, opts)
 	state.scopeKey = scopeKey
@@ -646,6 +650,10 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 	result.UnmatchedCount = opts.UnmatchedTracks
 	result.Message = offlinePinMessage(final)
 	result.ScopeKey = scopeKey
+	// Release activeJobs before emitting the terminal snapshot so an immediate
+	// offline.dismiss upon receiving done/partial/error/canceled never observes
+	// ScopeActive() == true.
+	releaseActiveJob()
 	m.emitSnapshot(state, true)
 	return result, nil
 }

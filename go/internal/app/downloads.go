@@ -129,6 +129,15 @@ func mergeStorageProvenance(cur, next string) string {
 	return cur
 }
 
+func isDownloadedTrackState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "pinned", "completed", "ready", "imported":
+		return true
+	default:
+		return false
+	}
+}
+
 func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, items []library.DownloadSessionTrack, legacy bool, pins map[string]library.OfflinePin) map[string]any {
 	itemsOut := make([]map[string]any, 0, len(items))
 	mirrorSet := r.mirrorContentSet(ctx)
@@ -139,15 +148,18 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 	rowProvenance := ""
 	for _, tr := range items {
 		pinKind, canonical, libState, relPath, prov := "", "", "", "", ""
+		downloaded := isDownloadedTrackState(tr.State)
 		if p, ok := pins[tr.TrackKey]; ok {
-			pinKind = p.PinKind
 			prov = r.pinStorageProvenance(ctx, p, mirrorSet)
-			if p.ContentID != "" {
+			if downloaded {
+				pinKind = p.PinKind
+			}
+			if downloaded && p.ContentID != "" {
 				canonical = firstNonEmpty(tr.LocalPath, p.LocalPath)
 				libState = p.LibraryState
 				relPath = p.RelPath
 			}
-		} else if strings.TrimSpace(tr.LocalPath) != "" {
+		} else if downloaded && strings.TrimSpace(tr.LocalPath) != "" {
 			if mirrorDir != "" && library.PathWithinDir(mirrorDir, tr.LocalPath) {
 				prov = provenanceMirror
 			} else {
@@ -273,7 +285,6 @@ func (r *Router) archiveDownloadRows(ctx context.Context) []map[string]any {
 	return out
 }
 
-
 func (r *Router) autoCacheRows(ctx context.Context) []map[string]any {
 	if r.albumCache == nil {
 		return nil
@@ -299,7 +310,6 @@ func (r *Router) autoCacheRows(ctx context.Context) []map[string]any {
 	}
 	return out
 }
-
 
 func (r *Router) standaloneTransferRows(seenTransfers, activeHandoffHashes map[string]bool) []map[string]any {
 	if r.telemetry == nil {
@@ -328,7 +338,6 @@ func (r *Router) standaloneTransferRows(seenTransfers, activeHandoffHashes map[s
 	}
 	return out
 }
-
 
 func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, error) {
 	scopes, err := r.downloadsStore.ScopesWithPinsWithoutFinishedSession(ctx)
@@ -367,10 +376,15 @@ func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, e
 		for _, p := range pins {
 			prov := r.pinStorageProvenance(ctx, p, mirrorSet)
 			rowProvenance = mergeStorageProvenance(rowProvenance, prov)
-			if rowKind == "" && p.PinKind != "" {
-				rowKind = p.PinKind
+			downloaded := isDownloadedTrackState(p.Status)
+			trackPinKind := ""
+			if downloaded {
+				trackPinKind = p.PinKind
 			}
-			if rowCanonical == "" && p.ContentID != "" {
+			if rowKind == "" && trackPinKind != "" {
+				rowKind = trackPinKind
+			}
+			if rowCanonical == "" && downloaded && p.ContentID != "" {
 				rowCanonical = p.LocalPath
 				rowState = p.LibraryState
 			}
@@ -379,7 +393,7 @@ func (r *Router) allLegacyDownloadRows(ctx context.Context) ([]map[string]any, e
 				"state": p.Status, "percent": 100, "local_path": p.LocalPath,
 				"bytes_done": p.SizeBytes, "bytes_total": p.SizeBytes,
 				"verification_state": "unverified",
-				"pin_kind":           p.PinKind, "canonical_path": p.LocalPath,
+				"pin_kind":           trackPinKind, "canonical_path": p.LocalPath,
 				"library_state": p.LibraryState, "library_rel_path": p.RelPath,
 				"storage_provenance": prov,
 			})
@@ -502,6 +516,10 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 				}
 				libState = "present"
 			}
+			ytTrackPinKind := ""
+			if isDownloadedTrackState(fState) {
+				ytTrackPinKind = firstNonEmpty(meta.PinKind, resp.GetJob().GetPinKind())
+			}
 			tk := library.CanonicalTrackKey("", meta.ArtistName, firstNonEmpty(f.GetTitle(), meta.Title))
 			allItems = append(allItems, map[string]any{
 				"track_key":          tk,
@@ -518,7 +536,7 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 				"canonical_path":     localPath,
 				"library_state":      libState,
 				"library_rel_path":   f.GetRelPath(),
-				"pin_kind":           firstNonEmpty(meta.PinKind, resp.GetJob().GetPinKind()),
+				"pin_kind":           ytTrackPinKind,
 				"source_tier":        4,
 				"source_label":       "YouTube Music",
 				"storage_provenance": prov,
@@ -565,11 +583,15 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 				continue
 			}
 			prov := r.pinStorageProvenance(ctx, p, mirrorSet)
+			trackPinKind := ""
+			if isDownloadedTrackState(p.Status) {
+				trackPinKind = p.PinKind
+			}
 			out = append(out, map[string]any{
 				"track_key": p.TrackKey, "title": p.Title, "artist_name": p.Artist,
 				"state": p.Status, "percent": 100, "local_path": p.LocalPath,
 				"bytes_done": p.SizeBytes, "bytes_total": p.SizeBytes,
-				"pin_kind": p.PinKind, "canonical_path": p.LocalPath,
+				"pin_kind": trackPinKind, "canonical_path": p.LocalPath,
 				"library_state": p.LibraryState, "library_rel_path": p.RelPath,
 				"storage_provenance": prov,
 			})
@@ -599,15 +621,18 @@ func (r *Router) downloadItemsFor(ctx context.Context, id string, offset, limit 
 			continue
 		}
 		pinKind, canonical, libState, relPath, prov := "", "", "", "", ""
+		downloaded := isDownloadedTrackState(tr.State)
 		if p, ok := pinByTrack[tr.TrackKey]; ok {
-			pinKind = p.PinKind
 			prov = r.pinStorageProvenance(ctx, p, mirrorSet)
-			if p.ContentID != "" {
+			if downloaded {
+				pinKind = p.PinKind
+			}
+			if downloaded && p.ContentID != "" {
 				canonical = firstNonEmpty(tr.LocalPath, p.LocalPath)
 				libState = p.LibraryState
 				relPath = p.RelPath
 			}
-		} else if strings.TrimSpace(tr.LocalPath) != "" {
+		} else if downloaded && strings.TrimSpace(tr.LocalPath) != "" {
 			if mirrorDir != "" && library.PathWithinDir(mirrorDir, tr.LocalPath) {
 				prov = provenanceMirror
 			} else {
@@ -944,6 +969,10 @@ func (r *Router) handleDownloadRetry(ctx context.Context, reqJSON []byte) []byte
 			}
 		}
 	}
+	return r.launchSessionTrackRetry(ctx, sess, tracks, selected, pinned, remaining, mode)
+}
+
+func (r *Router) launchSessionTrackRetry(ctx context.Context, sess library.DownloadSession, tracks, selected []library.DownloadSessionTrack, pinned, remaining int, mode string) []byte {
 	newPlan := &offlinePinPlan{Total: sess.TotalTracks, Baseline: pinned}
 	r.telemetry.ClearOfflineDismissed(library.OfflineScopeKey(sess.ScopeType, sess.ScopeID, ""))
 	for _, tr := range tracks {
@@ -967,19 +996,25 @@ func (r *Router) handleDownloadRetry(ctx context.Context, reqJSON []byte) []byte
 	if runCtx == nil {
 		runCtx = context.Background()
 	}
+	_ = r.Emit("downloads.updated", map[string]any{
+		"download_id": newSess.SessionID, "scope_key": sess.ScopeKey, "action": "retry",
+	})
 	go func() {
 		res, err := r.offlineMgr.PinItemsWithOptions(runCtx, sess.ScopeType, sess.ScopeID, newPlan.Items, library.OfflinePinOptions{
 			ExpectedTotalTracks: sess.TotalTracks, CompletedBaseline: pinned,
 		})
 		if err != nil {
 			_ = r.downloadsStore.SetState(context.Background(), newSess.SessionID, "failed", "internal", "Retry failed.", nowUnix())
+			_ = r.Emit("downloads.updated", map[string]any{
+				"download_id": newSess.SessionID, "scope_key": sess.ScopeKey, "action": "finalize", "state": "failed",
+			})
 			return
 		}
 		r.finalizeDownloadSession(context.Background(), newSess, newPlan, res)
 	}()
 	return EncodeOK(map[string]any{
 		"started": true, "download_id": newSess.SessionID, "mode": mode,
-		"deferred": false, "remaining": remaining,
+		"deferred": false, "remaining": remaining, "retried": len(selected),
 	})
 }
 
@@ -997,8 +1032,76 @@ func (r *Router) handleDownloadTrackAction(ctx context.Context, reqJSON []byte) 
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
 		return EncodeErrorCode("invalid_argument", errors.New("Invalid download track action."))
 	}
-	if req.Action != "skip" {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action != "skip" && action != "retry" {
 		return EncodeErrorCode("invalid_argument", errors.New("Unsupported action."))
+	}
+	if action == "retry" {
+		if strings.TrimSpace(req.DownloadID) == "" || len(req.TrackKeys) == 0 {
+			return EncodeErrorCode("invalid_argument", errors.New("download_id and track_keys are required."))
+		}
+		if strings.HasPrefix(req.DownloadID, "legacy:") {
+			return EncodeErrorCode("not_supported", errors.New("Open the album and download again."))
+		}
+		if strings.HasPrefix(req.DownloadID, "youtube:") {
+			if r.daemonClient == nil || !r.daemonClient.IsConnected() {
+				return EncodeError(daemon.ErrNotConnected)
+			}
+			jobID := strings.TrimSpace(strings.TrimPrefix(req.DownloadID, "youtube:"))
+			resp, err := r.daemonClient.RetryYouTubeJob(ctx, jobID)
+			if err != nil {
+				return EncodeError(err)
+			}
+			_ = r.Emit("downloads.updated", map[string]any{"download_id": "youtube:" + resp.GetJobId(), "action": "retry"})
+			return EncodeOK(map[string]any{
+				"started": true, "download_id": "youtube:" + resp.GetJobId(), "job_id": resp.GetJobId(), "retried": len(req.TrackKeys),
+			})
+		}
+		sess, ok, _ := r.downloadsStore.Get(ctx, req.DownloadID)
+		if !ok {
+			return EncodeErrorCode("not_found", errors.New("Download not found."))
+		}
+		if sess.State == "active" || sess.State == "paused" {
+			return EncodeErrorCode("busy", errors.New("A download is already running."))
+		}
+		tracks, _ := r.downloadsStore.ListItems(ctx, sess.SessionID, 0, 10000)
+		pinByTrack := map[string]library.OfflinePin{}
+		if pins, perr := r.offlineStore.ListPins(ctx, sess.ScopeType, sess.ScopeID, ""); perr == nil {
+			for _, p := range pins {
+				pinByTrack[p.TrackKey] = p
+			}
+		}
+		want := make(map[string]bool, len(req.TrackKeys))
+		for _, k := range req.TrackKeys {
+			if trimmed := strings.TrimSpace(k); trimmed != "" {
+				want[trimmed] = true
+			}
+		}
+		selected := make([]library.DownloadSessionTrack, 0, len(want))
+		pinned := 0
+		for _, tr := range tracks {
+			pinMissing := false
+			if p, hasPin := pinByTrack[tr.TrackKey]; hasPin && pinMissingFromLibrary(p) {
+				pinMissing = true
+			}
+			if tr.State == "pinned" && !pinMissing {
+				pinned++
+				continue
+			}
+			if want[tr.TrackKey] && (tr.State == "failed" || tr.State == "canceled" || tr.State == "unmatched" || tr.VerificationState == "missing" || pinMissing) {
+				selected = append(selected, tr)
+			}
+		}
+		if len(selected) == 0 {
+			return EncodeOK(map[string]any{"started": false, "download_id": sess.SessionID, "remaining": 0, "retried": 0})
+		}
+		remaining := 0
+		for _, tr := range tracks {
+			if tr.State != "pinned" && !containsTrack(selected, tr.TrackKey) && (tr.State == "failed" || tr.State == "unmatched") {
+				remaining++
+			}
+		}
+		return r.launchSessionTrackRetry(ctx, sess, tracks, selected, pinned, remaining, "track")
 	}
 	sess, ok, _ := r.downloadsStore.Get(ctx, req.DownloadID)
 	if !ok {

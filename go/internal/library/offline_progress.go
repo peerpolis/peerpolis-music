@@ -31,16 +31,16 @@ func OfflineScopeState(total, completed, failed, canceled, pending int) string {
 	switch {
 	case total == 0:
 		return "error"
-	case canceled > 0 && completed == 0:
-		return "canceled"
 	case completed == total:
 		return "done"
+	case pending > 0:
+		return "downloading"
+	case canceled > 0 && completed == 0:
+		return "canceled"
 	case completed > 0 && failed+canceled > 0:
 		return "partial"
 	case failed+canceled > 0 && completed == 0:
 		return "error"
-	case pending > 0:
-		return "downloading"
 	default:
 		return "downloading"
 	}

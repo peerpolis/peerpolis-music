@@ -939,3 +939,13 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Optional `DaemonLibraryLookup` interface checked by `StreamResolver` to resolve local `peerpolisd` library/auto-cache pins via `ListLibraryPins` + `ResolveLibraryPath` + `os.Stat` without issuing networked P2P searches.
   * Immediate fast-path return in `StreamResolver.Resolve` when `IncludeExternal == nil && !ForceYouTube` and a verified `TierLocal` (`file://`) candidate is present, keeping `Sources` panel inspection (`IncludeExternal != nil`) unchanged so group peers remain discoverable on demand.
 * **Verification:** `TestM40PlayFastPathSkipsRemoteSearchForOfflinePinAndDaemonLibraryCache` (`0` search/external calls on Play, normal `Search` on `IncludeExternal: false`), full Go test suites, and `make verify` pass.
+
+### UI Milestone 41: Failed Album Dismiss Coherence, Download Track Badge Truthfulness & Per-Track Retry
+* **Goal:** Guarantee failed album download cards can always be dismissed (never trapped between disabled Cancel and `not_terminal` Dismiss), prevent failed or unfinished tracks/rows in Downloads from displaying misleading green `Downloaded` badges, and provide per-track `Retry` buttons inside expanded track lists.
+* **Packages:** `go/internal/library/` (`offline_progress.go`, `offline_pin_m12.go`, `offline_m20_test.go`), `go/internal/app/` (`downloads.go`, `youtube.go`, `m41_downloads_test.go`), `ui/qml/` (`Main.qml`, `views/DownloadsView.qml`, `components/HintRegistry.qml`), `ui/tests/test_m36_ui.cpp`.
+* **Deliverables:**
+  * Non-terminal `OfflineScopeState` while `pending > 0`, non-terminal `offlineScopeProgress.snapshot()` until `terminal` is set, and active-job release before emitting terminal progress snapshots so immediate `offline.dismiss` never races `ScopeActive()`.
+  * Guard `Main.qml` optimistic pin error handling so `paused_exists`/`pin_busy` never masks a live active/paused card with a broken `"error"` overlay.
+  * Gate `pin_kind` ("Downloaded"/"Auto-cache"/"Prefetch") across Downloads backend projections (`downloadRow`, `downloadItemsFor`, `legacyDownloadRows`, YouTube rows) and `DownloadsView.qml` helpers so only downloaded/pinned/ready/imported items display green pin-kind badges.
+  * Support `downloads.trackAction` (`action: "retry"`) via shared session retry launch + YouTube job retry, wired to `downloadTrackRetry_<track_key>` in `DownloadsView.qml` and registered in `HintRegistry.qml`.
+* **Verification:** Go tests (`library`, `app`), offscreen Qt tests (`m36_ui`, `m27_ui`, `m24_1_ui`), `make version-check`, and `make verify` pass with zero QML warnings.

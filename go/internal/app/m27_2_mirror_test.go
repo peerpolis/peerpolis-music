@@ -857,7 +857,18 @@ func TestM27_2OnlineMirrorReconcileRenameAndAlbumCache(t *testing.T) {
 	// Corrupt track 1 on disk -> downloads.verify reports corrupt even while offline!
 	_ = r.daemonClient.Close()
 	dlList := m27_2CallOK(t, r, "downloads.list", map[string]any{"tab": "completed"})
-	dlID := dlList["rows"].([]any)[0].(map[string]any)["download_id"].(string)
+	var dlID string
+	for _, rawRow := range dlList["rows"].([]any) {
+		rowMap, _ := rawRow.(map[string]any)
+		id, _ := rowMap["download_id"].(string)
+		if rowMap["legacy"] != true && !strings.HasPrefix(id, "legacy:") {
+			dlID = id
+			break
+		}
+	}
+	if dlID == "" {
+		t.Fatalf("missing session download row in %+v", dlList["rows"])
+	}
 
 	badBytes := append([]byte(nil), track1Bytes...)
 	badBytes[0] ^= 0xff

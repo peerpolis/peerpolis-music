@@ -1093,6 +1093,10 @@ func (r *Router) youtubeDownloadRows(ctx context.Context) []map[string]any {
 			"remove": state != "queued" && state != "running",
 			"verify": state == "ready" || state == "partial",
 		}
+		ytPinKind := ""
+		if job.GetCompletedCount() > 0 || state == "ready" || state == "completed" || state == "partial" {
+			ytPinKind = firstNonEmpty(meta.PinKind, job.GetPinKind())
+		}
 		out = append(out, map[string]any{
 			"download_id":          "youtube:" + job.GetJobId(),
 			"scope_type":           scopeType,
@@ -1117,7 +1121,7 @@ func (r *Router) youtubeDownloadRows(ctx context.Context) []map[string]any {
 			"bytes_total":          job.GetTotalBytes(),
 			"progress_percent":     progress * 100,
 			"seed_state":           job.GetSeedState(),
-			"pin_kind":             firstNonEmpty(meta.PinKind, job.GetPinKind()),
+			"pin_kind":             ytPinKind,
 			"error_code":           job.GetErrorCode(),
 			"error_text":           resolvers.SanitizeYouTubeErrorText(job.GetErrorText()),
 			"items":                []map[string]any{},

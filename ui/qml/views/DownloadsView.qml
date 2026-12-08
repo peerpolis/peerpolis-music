@@ -68,6 +68,11 @@ Item {
             tab: activeTab, query: query, sort: sort, limit: 50
         })
         reqStatsId = coreBridge.callAsyncParams("downloads.stats", {})
+        if (expandedId.length > 0) {
+            reqItemsId = coreBridge.callAsyncParams("downloads.items", {
+                download_id: expandedId, offset: 0, limit: 100
+            })
+        }
     }
 
     function refreshStats() {
@@ -318,8 +323,28 @@ Item {
         }
     }
 
+    function isDownloadedTrackState(state) {
+        var st = String(state || "").toLowerCase()
+        return st === "pinned" || st === "completed" || st === "ready" || st === "imported"
+    }
+
+    function trackPinKind(item) {
+        if (!item || !isDownloadedTrackState(item.state)) return ""
+        return String(item.pin_kind || "")
+    }
+
+    function rowPinKind(row) {
+        if (!row) return ""
+        var st = String(row.state || "").toLowerCase()
+        if (st === "completed" || st === "partial" || st === "ready" || st === "imported"
+                || Number(row.completed_tracks || 0) > 0) {
+            return String(row.pin_kind || "")
+        }
+        return ""
+    }
+
     function pinKindOf(row) {
-        return row && row.pin_kind ? String(row.pin_kind) : ""
+        return rowPinKind(row)
     }
 
     function pinKindLabel(kind) {
@@ -492,13 +517,16 @@ Item {
                 downloadsView.refresh()
                 return
             }
-            if (method === "downloads.retry" || method === "downloads.verify" ||
-                method === "downloads.removeOffline" || method === "downloads.clearHistory" ||
-                method === "downloads.bulk" || method === "offline.cancel" ||
-                method === "offline.pause" || method === "offline.resume" ||
-                method === "debrid.cloud.cancel" || method === "debrid.cloud.delete") {
-                if (method === "downloads.retry" && ok && data && data.started === false) {
+            if (method === "downloads.retry" || method === "downloads.trackAction" ||
+                method === "downloads.verify" || method === "downloads.removeOffline" ||
+                method === "downloads.clearHistory" || method === "downloads.bulk" ||
+                method === "offline.cancel" || method === "offline.pause" ||
+                method === "offline.resume" || method === "debrid.cloud.cancel" ||
+                method === "debrid.cloud.delete") {
+                if ((method === "downloads.retry" || method === "downloads.trackAction") && ok && data && data.started === false) {
                     ToastService.show(data.message || qsTr("Nothing to retry."), "info")
+                } else if (method === "downloads.trackAction" && !ok) {
+                    ToastService.show(error || qsTr("Track action failed."), "error")
                 }
                 downloadsView.refresh()
             }
@@ -726,8 +754,8 @@ Item {
                         Accessible.name: qsTr("%1, %2, %3")
                             .arg(String(modelData.title || qsTr("Untitled")))
                             .arg(downloadsView.rowStateLabel(modelData))
-                            .arg(downloadsView.pinKindLabel(modelData.pin_kind).length > 0
-                                ? downloadsView.pinKindLabel(modelData.pin_kind)
+                            .arg(downloadsView.pinKindLabel(downloadsView.rowPinKind(modelData)).length > 0
+                                ? downloadsView.pinKindLabel(downloadsView.rowPinKind(modelData))
                                 : (modelData.kind === "cloud_cache" ? qsTr("Debrid cache") : qsTr("offline copy")))
                         Layout.fillWidth: true
                         implicitHeight: rowCol.implicitHeight + 16
@@ -773,9 +801,9 @@ Item {
                                     id: downloadPinKindBadge
                                     objectName: "downloadPinKindBadge_" + String(modelData.download_id || "")
                                     property bool hintStateBearing: true
-                                    readonly property string stateName: downloadsView.pinKindLabel(modelData.pin_kind)
-                                    readonly property string stateHint: downloadsView.pinKindHint(modelData.pin_kind)
-                                    visible: downloadsView.pinKindLabel(modelData.pin_kind).length > 0
+                                    readonly property string stateName: downloadsView.pinKindLabel(downloadsView.rowPinKind(modelData))
+                                    readonly property string stateHint: downloadsView.pinKindHint(downloadsView.rowPinKind(modelData))
+                                    visible: downloadsView.pinKindLabel(downloadsView.rowPinKind(modelData)).length > 0
                                     implicitHeight: 20
                                     implicitWidth: pinKindBadgeLbl.implicitWidth + 12
                                     radius: Theme.radiusPill
@@ -785,7 +813,7 @@ Item {
                                     Label {
                                         id: pinKindBadgeLbl
                                         anchors.centerIn: parent
-                                        text: downloadsView.pinKindLabel(modelData.pin_kind)
+                                        text: downloadsView.pinKindLabel(downloadsView.rowPinKind(modelData))
                                         color: Theme.accent
                                         font.pixelSize: 9
                                         font.bold: true
@@ -1096,9 +1124,9 @@ Item {
                                             id: downloadTrackPinKindBadge
                                             objectName: "downloadTrackPinKindBadge_" + String(modelData.track_key || "")
                                             property bool hintStateBearing: true
-                                            readonly property string stateName: downloadsView.pinKindLabel(modelData.pin_kind)
-                                            readonly property string stateHint: downloadsView.pinKindHint(modelData.pin_kind)
-                                            visible: downloadsView.pinKindLabel(modelData.pin_kind).length > 0
+                                            readonly property string stateName: downloadsView.pinKindLabel(downloadsView.trackPinKind(modelData))
+                                            readonly property string stateHint: downloadsView.pinKindHint(downloadsView.trackPinKind(modelData))
+                                            visible: downloadsView.pinKindLabel(downloadsView.trackPinKind(modelData)).length > 0
                                             implicitHeight: 18
                                             implicitWidth: trackPinKindLbl.implicitWidth + 10
                                             radius: Theme.radiusPill
@@ -1108,7 +1136,7 @@ Item {
                                             Label {
                                                 id: trackPinKindLbl
                                                 anchors.centerIn: parent
-                                                text: downloadsView.pinKindLabel(modelData.pin_kind)
+                                                text: downloadsView.pinKindLabel(downloadsView.trackPinKind(modelData))
                                                 color: Theme.accent
                                                 font.pixelSize: 9
                                                 font.bold: true
@@ -1120,6 +1148,24 @@ Item {
                                             Accessible.role: Accessible.StaticText
                                             Accessible.name: downloadTrackPinKindBadge.stateName
                                             Accessible.description: downloadTrackPinKindBadge.stateHint
+                                        }
+                                        Button {
+                                            objectName: "downloadTrackRetry_" + String(modelData.track_key || "")
+                                            visible: String(modelData.state || "") === "failed"
+                                                && !downloadsView.isRowActive(rowCard.modelData)
+                                                && String(rowCard.modelData.download_id || "").indexOf("legacy:") !== 0
+                                                && (!rowCard.modelData.actions || rowCard.modelData.actions.retry === true
+                                                    || String(rowCard.modelData.download_id || "").indexOf("youtube:") === 0)
+                                            text: qsTr("Retry")
+                                            implicitHeight: 22
+                                            Accessible.name: qsTr("Retry this track")
+                                            Accessible.description: qsTr("Retries downloading this failed track")
+                                            HoverToolTip { text: qsTr("Retry downloading this failed track") }
+                                            onClicked: coreBridge.callAsyncParams("downloads.trackAction", {
+                                                download_id: rowCard.modelData.download_id,
+                                                track_keys: [modelData.track_key],
+                                                action: "retry"
+                                            })
                                         }
                                         Button {
                                             objectName: "downloadTrackSkip_" + String(modelData.track_key || "")

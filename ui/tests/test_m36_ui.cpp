@@ -116,6 +116,7 @@ private slots:
     void tabsAndActiveBadgeConsistency();
     void tracksExpansionPopulatesAndHandlesUnavailable();
     void cloudRemoveConfirmationCopyIsNonDestructive();
+    void failedTracksHideDownloadedBadgeAndOfferPerTrackRetry();
 };
 
 void TestM36Ui::tabsAndActiveBadgeConsistency()
@@ -322,6 +323,105 @@ void TestM36Ui::cloudRemoveConfirmationCopyIsNonDestructive()
     QVERIFY(rmCall != nullptr);
     QCOMPARE(rmCall->params.value(QStringLiteral("download_id")).toString(), QStringLiteral("cloud:dcj_ready"));
     QCOMPARE(rmCall->params.value(QStringLiteral("confirm")).toBool(), true);
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+void TestM36Ui::failedTracksHideDownloadedBadgeAndOfferPerTrackRetry()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+    auto component = harness.comp(QStringLiteral("DownloadsView"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+    QVERIFY(view != nullptr);
+    view->setParentItem(host.window.contentItem());
+    view->setSize(QSizeF(960, 720));
+    QVERIFY(host.ready());
+    QTest::qWait(30);
+
+    QVariantMap failedItem;
+    failedItem.insert(QStringLiteral("track_key"), QStringLiteral("tk-bad"));
+    failedItem.insert(QStringLiteral("title"), QStringLiteral("Failed Track"));
+    failedItem.insert(QStringLiteral("state"), QStringLiteral("failed"));
+    failedItem.insert(QStringLiteral("pin_kind"), QStringLiteral("deliberate"));
+    failedItem.insert(QStringLiteral("error_text"), QStringLiteral("Peer timeout"));
+
+    QVariantMap pinnedItem;
+    pinnedItem.insert(QStringLiteral("track_key"), QStringLiteral("tk-good"));
+    pinnedItem.insert(QStringLiteral("title"), QStringLiteral("Good Track"));
+    pinnedItem.insert(QStringLiteral("state"), QStringLiteral("pinned"));
+    pinnedItem.insert(QStringLiteral("percent"), 100);
+    pinnedItem.insert(QStringLiteral("pin_kind"), QStringLiteral("deliberate"));
+
+    QVariantMap row;
+    row.insert(QStringLiteral("download_id"), QStringLiteral("sess-partial"));
+    row.insert(QStringLiteral("scope_type"), QStringLiteral("album"));
+    row.insert(QStringLiteral("scope_id"), QStringLiteral("alb-1"));
+    row.insert(QStringLiteral("scope_key"), QStringLiteral("album:alb-1"));
+    row.insert(QStringLiteral("kind"), QStringLiteral("album"));
+    row.insert(QStringLiteral("title"), QStringLiteral("Test Album"));
+    row.insert(QStringLiteral("subtitle"), QStringLiteral("Test Artist"));
+    row.insert(QStringLiteral("state"), QStringLiteral("failed"));
+    row.insert(QStringLiteral("pin_kind"), QStringLiteral("deliberate"));
+    row.insert(QStringLiteral("total_tracks"), 2);
+    row.insert(QStringLiteral("completed_tracks"), 0);
+    row.insert(QStringLiteral("failed_tracks"), 2);
+    row.insert(QStringLiteral("bytes_total"), 0);
+    row.insert(QStringLiteral("items"), QVariantList{pinnedItem, failedItem});
+    QVariantMap actions;
+    actions.insert(QStringLiteral("retry"), true);
+    actions.insert(QStringLiteral("remove"), true);
+    row.insert(QStringLiteral("actions"), actions);
+
+    QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, QStringLiteral("failed"))));
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
+                 QStringLiteral("downloads.list"),
+                 m36Payload(QVariantList{row}, 0, 0, 1));
+    QTest::qWait(40);
+
+    // Parent failed row with 0 completed tracks must NOT show a green "Downloaded" badge.
+    QQuickItem* rowBadge = findByName(view.get(), QStringLiteral("downloadPinKindBadge_sess-partial"));
+    QVERIFY(rowBadge == nullptr || !rowBadge->isVisible());
+
+    auto* expandBtn = findByName(view.get(), QStringLiteral("downloadExpand_sess-partial"));
+    QVERIFY(expandBtn != nullptr && expandBtn->isVisible());
+    const QPointF expandCenter = expandBtn->mapToScene(QPointF(expandBtn->width() / 2, expandBtn->height() / 2));
+    QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, expandCenter.toPoint());
+    QTest::qWait(30);
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.items")),
+                 QStringLiteral("downloads.items"),
+                 QVariantMap{
+                     {QStringLiteral("download_id"), QStringLiteral("sess-partial")},
+                     {QStringLiteral("items"), QVariantList{pinnedItem, failedItem}},
+                     {QStringLiteral("total"), 2},
+                 });
+    QTest::qWait(40);
+
+    // Pinned track shows Downloaded badge and hides Retry; failed track hides Downloaded badge and shows Retry.
+    QQuickItem* goodBadge = findByName(view.get(), QStringLiteral("downloadTrackPinKindBadge_tk-good"));
+    QVERIFY(goodBadge != nullptr && goodBadge->isVisible());
+    QQuickItem* goodRetry = findByName(view.get(), QStringLiteral("downloadTrackRetry_tk-good"));
+    QVERIFY(goodRetry == nullptr || !goodRetry->isVisible());
+
+    QQuickItem* badBadge = findByName(view.get(), QStringLiteral("downloadTrackPinKindBadge_tk-bad"));
+    QVERIFY(badBadge == nullptr || !badBadge->isVisible());
+    QQuickItem* badRetry = findByName(view.get(), QStringLiteral("downloadTrackRetry_tk-bad"));
+    QVERIFY(badRetry != nullptr && badRetry->isVisible());
+
+    const QPointF retryCenter = badRetry->mapToScene(QPointF(badRetry->width() / 2, badRetry->height() / 2));
+    QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, retryCenter.toPoint());
+    QTest::qWait(30);
+
+    const StubCoreBridge::Call* actionCall = bridge.lastCallFor(QStringLiteral("downloads.trackAction"));
+    QVERIFY(actionCall != nullptr);
+    QCOMPARE(actionCall->params.value(QStringLiteral("download_id")).toString(), QStringLiteral("sess-partial"));
+    QCOMPARE(actionCall->params.value(QStringLiteral("action")).toString(), QStringLiteral("retry"));
+    const QVariantList keys = actionCall->params.value(QStringLiteral("track_keys")).toList();
+    QCOMPARE(keys.size(), 1);
+    QCOMPARE(keys.at(0).toString(), QStringLiteral("tk-bad"));
     m16::verifyNoWarnings(harness.warnings);
 }
 

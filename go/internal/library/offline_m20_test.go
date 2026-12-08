@@ -167,3 +167,89 @@ func TestM20PauseTicket(t *testing.T) {
 		t.Fatal("pause did not finish")
 	}
 }
+
+func TestM41OfflineScopeStateKeepsDownloadingWhilePendingAndReleasesBeforeTerminalEmit(t *testing.T) {
+	// While any track is still pending, failed/canceled earlier tracks must NOT
+	// transition the aggregate scope state to terminal "error"/"partial"/"canceled".
+	if got := OfflineScopeState(4, 0, 1, 0, 3); got != "downloading" {
+		t.Fatalf("expected downloading while pending > 0 with failure, got %q", got)
+	}
+	if got := OfflineScopeState(4, 1, 1, 0, 2); got != "downloading" {
+		t.Fatalf("expected downloading while pending > 0 with partial failure, got %q", got)
+	}
+	if got := OfflineScopeState(4, 0, 0, 1, 3); got != "downloading" {
+		t.Fatalf("expected downloading while pending > 0 with cancel, got %q", got)
+	}
+	if got := OfflineScopeState(4, 0, 4, 0, 0); got != "error" {
+		t.Fatalf("expected error once all tracks fail and pending == 0, got %q", got)
+	}
+	if got := OfflineScopeState(4, 2, 2, 0, 0); got != "partial" {
+		t.Fatalf("expected partial once pending == 0 with completed+failed, got %q", got)
+	}
+
+	// Verify activeJobs is released BEFORE the terminal snapshot is emitted, so
+	// an immediate ScopeActive check inside the event listener never observes true.
+	ctx := context.Background()
+	tmp := t.TempDir()
+	db, err := Open(ctx, filepath.Join(tmp, "music.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	var mgr *OfflinePinManager
+	var mu sync.Mutex
+	var snapshots []OfflineProgressEvent
+	var activeAtTerminal bool
+
+	mgr = NewOfflinePinManager(NewOfflinePinStore(db), filepath.Join(tmp, "offline"), &mockOfflineResolver{
+		sources: map[string]*OfflineResolvedSource{
+			"rec-1": {Tier: 4, StreamURL: srv.URL + "/1"},
+			"rec-2": {Tier: 4, StreamURL: srv.URL + "/2"},
+		},
+	}, nil, func(eventType string, payload any) {
+		if eventType != "offline.progress" {
+			return
+		}
+		ev, ok := payload.(OfflineProgressEvent)
+		if !ok {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		snapshots = append(snapshots, ev)
+		if ev.ScopeState == "error" && mgr != nil {
+			activeAtTerminal = mgr.ScopeActive(OfflineScopeAlbum, "alb-fail")
+		}
+	})
+
+	_, err = mgr.PinTracks(ctx, OfflineScopeAlbum, "alb-fail", []OfflineTrackSpec{
+		{RecordingMBID: "rec-1", Title: "One"},
+		{RecordingMBID: "rec-2", Title: "Two"},
+	})
+	if err != nil {
+		t.Fatalf("PinTracks: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(snapshots) == 0 {
+		t.Fatal("expected offline.progress snapshots")
+	}
+	for i, ev := range snapshots[:len(snapshots)-1] {
+		if ev.ScopeState == "error" {
+			t.Fatalf("mid-run snapshot[%d] emitted premature error while job active: %+v", i, ev)
+		}
+	}
+	last := snapshots[len(snapshots)-1]
+	if last.ScopeState != "error" {
+		t.Fatalf("expected final scope_state=error, got %+v", last)
+	}
+	if activeAtTerminal {
+		t.Fatalf("ScopeActive was still true when terminal error snapshot was emitted")
+	}
+}

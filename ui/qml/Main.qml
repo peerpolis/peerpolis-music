@@ -1358,8 +1358,14 @@ ApplicationWindow {
                     return
                 }
                 if (!ok) {
-                    // Only a failed pin gets an optimistic error card; other actions never had one.
-                    if (req.action === "pin") {
+                    // Only a failed pin gets an optimistic error card, and never over a live
+                    // active/paused snapshot (so Cancel/Resume/Dismiss stay consistent with Go).
+                    var existingSnap = root.offlineScopes[req.scopeKey]
+                    var hasLiveSnap = !!existingSnap && (existingSnap.scope_state === "starting"
+                        || existingSnap.scope_state === "resolving"
+                        || existingSnap.scope_state === "downloading"
+                        || existingSnap.scope_state === "paused")
+                    if (req.action === "pin" && errorCode !== "paused_exists" && errorCode !== "pin_busy" && !hasLiveSnap) {
                         starting[req.scopeKey] = {
                             scope_state: "error",
                             error_code: errorCode,
