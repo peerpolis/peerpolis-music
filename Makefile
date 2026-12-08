@@ -1,4 +1,4 @@
-.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
+.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-app build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify verify-full clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -7,6 +7,19 @@ ANDROID_API ?= 26
 ANDROID_NDK_HOST ?= linux-x86_64
 ANDROID_NDK_CC ?= $(if $(ANDROID_NDK_ROOT),$(ANDROID_NDK_ROOT)/toolchains/llvm/prebuilt/$(ANDROID_NDK_HOST)/bin/aarch64-linux-android$(ANDROID_API)-clang,)
 PEERPOLIS_RELEASE_BUILD ?= 0
+TEST_COUNT ?=
+NPROC := $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+CTEST_JOBS ?= $(NPROC)
+CCACHE_BIN := $(shell command -v ccache 2>/dev/null)
+CCACHE_RESOLVED_DIR := $(if $(CCACHE_BIN),$(shell "$(CURDIR)/scripts/resolve-ccache.sh" 2>/dev/null || true),)
+CMAKE_CCACHE_FLAGS := $(if $(CCACHE_RESOLVED_DIR),-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache,)
+ifneq ($(CCACHE_RESOLVED_DIR),)
+export CCACHE_DIR := $(CCACHE_RESOLVED_DIR)
+export CCACHE_TEMPDIR := $(CCACHE_RESOLVED_DIR)/tmp
+export CCACHE_BASEDIR ?= $(abspath ..)
+export CCACHE_NOHASHDIR ?= true
+export CCACHE_SLOPPINESS ?= time_macros
+endif
 
 version:
 	go run ./go/internal/version/versiongen
@@ -17,7 +30,7 @@ version-check:
 version-check-test:
 	./scripts/version-check-test.sh
 
-version-surfaces: build-ui
+version-surfaces: build-app
 	./scripts/verify-version-surfaces.sh --binary build/ui/peerpolis-music
 
 bump-version:
@@ -47,8 +60,13 @@ proto-check:
 	./scripts/proto-gate.sh --check
 
 core-lib:
-	mkdir -p build/lib
-	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags='-extldflags=-Wl,-soname,libmusiccore.so' -o build/lib/libmusiccore.so ./go/capi
+	mkdir -p build/lib/.staging
+	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags='-extldflags=-Wl,-soname,libmusiccore.so' -o build/lib/.staging/libmusiccore.so ./go/capi
+	mv -f build/lib/.staging/libmusiccore.so build/lib/libmusiccore.so
+	@if [ ! -f build/lib/libmusiccore.h ] || ! cmp -s build/lib/.staging/libmusiccore.h build/lib/libmusiccore.h; then \
+		mv -f build/lib/.staging/libmusiccore.h build/lib/libmusiccore.h; \
+	fi
+	rm -rf build/lib/.staging
 
 core-lib-android:
 	@if [ -z "$(ANDROID_NDK_CC)" ] || [ ! -x "$(ANDROID_NDK_CC)" ]; then \
@@ -70,11 +88,19 @@ core-lib-android:
 			-o build/android/arm64-v8a/libmusiccore.so ./go/capi; \
 	fi
 
+build-app: core-lib
+	@if [ ! -f build/ui/CMakeCache.txt ] || { [ -n "$(CCACHE_RESOLVED_DIR)" ] && ! grep -q '^CMAKE_CXX_COMPILER_LAUNCHER:.*=ccache$$' build/ui/CMakeCache.txt 2>/dev/null; }; then \
+		cmake -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON $(CMAKE_CCACHE_FLAGS); \
+	fi
+	cmake --build build/ui --target peerpolis-music
+
 build-ui: core-lib
-	cmake -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+	@if [ ! -f build/ui/CMakeCache.txt ] || { [ -n "$(CCACHE_RESOLVED_DIR)" ] && ! grep -q '^CMAKE_CXX_COMPILER_LAUNCHER:.*=ccache$$' build/ui/CMakeCache.txt 2>/dev/null; }; then \
+		cmake -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON $(CMAKE_CCACHE_FLAGS); \
+	fi
 	cmake --build build/ui
 
-build: core-lib build-ui
+build: build-ui
 
 hooks-install:
 	./scripts/install-git-hooks.sh
@@ -97,6 +123,7 @@ milestone-abort:
 workflow-test:
 	./scripts/milestone-workflow-test.sh
 	./scripts/proto-gate-pin-test.sh
+	./scripts/verify-smart-test.sh
 
 build-android:
 	@if [ -z "$(ANDROID_NDK_ROOT)" ] || [ ! -d "$(ANDROID_NDK_ROOT)" ]; then \
@@ -120,20 +147,20 @@ build-android:
 
 test-go:
 	CGO_ENABLED=0 go build ./pkg/... ./go/internal/...
-	CGO_ENABLED=0 go test -count=1 ./go/internal/...
-	go test -race -count=1 ./go/internal/...
+	CGO_ENABLED=0 go test $(TEST_COUNT) ./go/internal/...
+	go test -race $(TEST_COUNT) ./go/internal/...
 	go vet ./pkg/... ./go/...
 
 test-go-embedded:
 	CGO_ENABLED=0 go build -tags embedded_node ./pkg/... ./go/internal/...
-	CGO_ENABLED=0 go test -tags embedded_node -count=1 ./go/internal/...
-	go test -race -tags embedded_node -count=1 ./go/internal/...
+	CGO_ENABLED=0 go test -tags embedded_node $(TEST_COUNT) ./go/internal/...
+	go test -race -tags embedded_node $(TEST_COUNT) ./go/internal/...
 	go vet -tags embedded_node ./pkg/... ./go/...
 
 test-ui: build-ui
-	QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --output-on-failure
+	QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --parallel $(CTEST_JOBS) --output-on-failure
 
-validate-packaging: build-ui
+validate-packaging: build-app
 	@if command -v desktop-file-validate >/dev/null 2>&1; then \
 		desktop-file-validate packaging/linux/org.peerpolis.music.desktop; \
 	fi
@@ -143,9 +170,14 @@ validate-packaging: build-ui
 	rm -rf build/stage
 	cmake --install build/ui --prefix build/stage
 
-check: version-check version-check-test proto test-go test-go-embedded core-lib build-ui test-ui validate-packaging
+check: version-check version-check-test proto test-go test-go-embedded core-lib build-ui test-ui validate-packaging version-surfaces
 
-verify: check
+verify:
+	./scripts/verify-smart.sh
+	./scripts/verify-state.sh write lib+ui
+
+verify-full:
+	VERIFY_FULL=1 TEST_COUNT=-count=1 $(MAKE) check
 	./scripts/verify-state.sh write lib+ui
 
 clean:

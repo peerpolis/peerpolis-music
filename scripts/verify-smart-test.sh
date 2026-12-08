@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Offline unit tests for scripts/verify-smart.sh diff classification in peerpolis-music.
+set -euo pipefail
+
+REPO="$(git rev-parse --show-toplevel)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "${tmp}"' EXIT
+
+DEMO="${tmp}/demo-music"
+mkdir -p \
+  "${DEMO}/scripts" \
+  "${DEMO}/docs" \
+  "${DEMO}/ui/qml/views" \
+  "${DEMO}/go/internal/alpha" \
+  "${DEMO}/go/internal/app" \
+  "${DEMO}/go/internal/library/migrations" \
+  "${DEMO}/go/internal/daemon" \
+  "${DEMO}/go/capi" \
+  "${DEMO}/pkg"
+
+git -C "${DEMO}" init -b main >/dev/null
+git -C "${DEMO}" config user.name "Verify Test"
+git -C "${DEMO}" config user.email "verify-test@example.invalid"
+
+cp "${REPO}/scripts/verify-smart.sh" "${DEMO}/scripts/"
+chmod +x "${DEMO}/scripts/verify-smart.sh"
+
+cat >"${DEMO}/go.mod" <<'EOF'
+module github.com/peerpolis/peerpolis-music
+
+go 1.23
+EOF
+cat >"${DEMO}/README.md" <<'EOF'
+# Demo
+EOF
+cat >"${DEMO}/VERSION" <<'EOF'
+0.1.0
+EOF
+cat >"${DEMO}/CHANGELOG.md" <<'EOF'
+# Changelog
+EOF
+cat >"${DEMO}/Makefile" <<'EOF'
+all:
+EOF
+cat >"${DEMO}/ui/qml/views/Main.qml" <<'EOF'
+import QtQuick
+Item {}
+EOF
+cat >"${DEMO}/go/internal/alpha/alpha.go" <<'EOF'
+package alpha
+
+func N() int { return 1 }
+EOF
+cat >"${DEMO}/go/internal/app/app.go" <<'EOF'
+package app
+
+import "github.com/peerpolis/peerpolis-music/go/internal/alpha"
+
+func M() int { return alpha.N() }
+EOF
+cat >"${DEMO}/go/internal/daemon/d.go" <<'EOF'
+package daemon
+
+func Ping() bool { return true }
+EOF
+cat >"${DEMO}/go/internal/library/lib.go" <<'EOF'
+package library
+
+func Count() int { return 0 }
+EOF
+
+git -C "${DEMO}" add -A
+git -C "${DEMO}" commit -m "chore: base" >/dev/null
+
+assert_contains() {
+  local out="$1"
+  local want="$2"
+  local label="$3"
+  if [[ "${out}" != *"${want}"* ]]; then
+    echo "verify-smart-test: FAIL [${label}]: expected '${want}', got: ${out}" >&2
+    exit 1
+  fi
+}
+
+# 1. docs-only branch
+git -C "${DEMO}" checkout -b test-docs main >/dev/null
+echo "doc" >> "${DEMO}/README.md"
+git -C "${DEMO}" commit -am "docs: update" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=docs" "docs-only"
+
+# 2. version-only branch
+git -C "${DEMO}" checkout -b test-version main >/dev/null
+echo "0.2.0" > "${DEMO}/VERSION"
+git -C "${DEMO}" commit -am "chore: version" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=version" "version-only"
+
+# 3. ui-only branch
+git -C "${DEMO}" checkout -b test-ui main >/dev/null
+echo "// edit" >> "${DEMO}/ui/qml/views/Main.qml"
+git -C "${DEMO}" commit -am "feat(ui): tweak qml" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=ui-only" "ui-only"
+
+# 4. Go-only library migration maps up to library; does not force embedded_node or bridge
+git -C "${DEMO}" checkout -b test-go-lib main >/dev/null
+echo "-- sql" > "${DEMO}/go/internal/library/migrations/001.sql"
+git -C "${DEMO}" add go/internal/library/migrations/001.sql
+git -C "${DEMO}" commit -m "feat(lib): sql" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=go-only count=1 embedded=0 bridge=0" "go-lib-mig"
+assert_contains "${out}" "pkg=github.com/peerpolis/peerpolis-music/go/internal/library" "go-lib-mig pkg"
+
+# 5. Go change in alpha triggers reverse dep app (bridge=1), keeps embedded=0
+git -C "${DEMO}" checkout -b test-go-alpha main >/dev/null
+echo "// touch" >> "${DEMO}/go/internal/alpha/alpha.go"
+git -C "${DEMO}" commit -am "feat(alpha): touch" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=go-only count=2 embedded=0 bridge=1" "go-alpha"
+
+# 6. Daemon change sets embedded=1
+git -C "${DEMO}" checkout -b test-go-daemon main >/dev/null
+echo "// touch" >> "${DEMO}/go/internal/daemon/d.go"
+git -C "${DEMO}" commit -am "feat(daemon): touch" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "embedded=1" "go-daemon"
+
+# 7. Mixed Go + UI triggers full mode
+git -C "${DEMO}" checkout -b test-mixed main >/dev/null
+echo "// go" >> "${DEMO}/go/internal/alpha/alpha.go"
+echo "// qml" >> "${DEMO}/ui/qml/views/Main.qml"
+git -C "${DEMO}" commit -am "feat: mixed" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=full" "mixed"
+
+# 8. VERIFY_FULL=1 forces full mode
+git -C "${DEMO}" checkout test-ui >/dev/null
+out="$(cd "${DEMO}" && VERIFY_FULL=1 ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=full" "verify-full"
+
+# 9. post-commit-build.sh skips unaffected targets and builds only --target peerpolis-music
+STUB_BIN="${tmp}/stub-bin"
+mkdir -p "${STUB_BIN}" "${DEMO}/build/lib" "${DEMO}/build/ui"
+: > "${DEMO}/build/lib/libmusiccore.so"
+printf '// unchanged header\n' > "${DEMO}/build/lib/libmusiccore.h"
+printf '#!/bin/sh\nexit 0\n' > "${DEMO}/build/ui/peerpolis-music"
+chmod +x "${DEMO}/build/ui/peerpolis-music"
+printf 'CMAKE_CXX_COMPILER_LAUNCHER:STRING=ccache\n' > "${DEMO}/build/ui/CMakeCache.txt"
+cp "${REPO}/scripts/post-commit-build.sh" "${DEMO}/scripts/"
+chmod +x "${DEMO}/scripts/post-commit-build.sh"
+
+export DEMO_STUB_LOG="${tmp}/music-pcb.log"
+cat >"${STUB_BIN}/make" <<'EOF'
+#!/usr/bin/env bash
+echo "make:$*" >> "${DEMO_STUB_LOG}"
+EOF
+cat >"${STUB_BIN}/cmake" <<'EOF'
+#!/usr/bin/env bash
+echo "cmake:$*" >> "${DEMO_STUB_LOG}"
+EOF
+chmod +x "${STUB_BIN}/make" "${STUB_BIN}/cmake"
+
+# 9a: ui-only merge skips core-lib and builds only --target peerpolis-music
+git -C "${DEMO}" update-ref ORIG_HEAD main
+: > "${DEMO_STUB_LOG}"
+PATH="${STUB_BIN}:${PATH}" bash -c "cd '${DEMO}' && ./scripts/post-commit-build.sh >/dev/null"
+pcb_out="$(cat "${DEMO_STUB_LOG}")"
+[[ "${pcb_out}" != *"make:core-lib"* ]] || { echo "FAIL pcb ui-only called core-lib: ${pcb_out}" >&2; exit 1; }
+[[ "${pcb_out}" == *"cmake:--build build/ui --target peerpolis-music"* ]] || { echo "FAIL pcb ui-only target: ${pcb_out}" >&2; exit 1; }
+
+# 9b: docs-only merge skips both
+git -C "${DEMO}" checkout test-docs >/dev/null
+git -C "${DEMO}" update-ref ORIG_HEAD main
+: > "${DEMO_STUB_LOG}"
+PATH="${STUB_BIN}:${PATH}" bash -c "cd '${DEMO}' && ./scripts/post-commit-build.sh >/dev/null"
+[[ ! -s "${DEMO_STUB_LOG}" ]] || { echo "FAIL pcb docs-only should build nothing: $(cat "${DEMO_STUB_LOG}")" >&2; exit 1; }
+
+echo "verify-smart-test: PASS"
