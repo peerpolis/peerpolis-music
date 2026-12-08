@@ -983,3 +983,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Gate the `albumTrackRowSkeleton` `Repeater` `model` (`(albumView.loading && !albumView.loaded) ? 6 : 0`) and move `visible: albumView.loading && !albumView.loaded` onto the delegate `Item` so zero placeholder rows exist or render once an album loads (or fails/empties).
   * Regression test `albumTracklistHasZeroSkeletonRowsAfterLoad` confirming exact `albumTrackRow` count matches the loaded track count and zero visible `albumTrackRowSkeleton` items remain.
 * **Verification:** `m29_availability_ui`, `make version-check`, and `make verify` pass with zero QML warnings.
+
+### UI Milestone 46: Album Download Progress & Stale Error State Reconciliation
+* **Goal:** Keep album download progress percentages, terminal states, and per-track badges in sync with actual downloaded tracks so already-downloaded tracks never stay stuck displaying `"Network error while downloading."` or undercount album completion.
+* **Packages & Files:** `go/internal/library/` (`offline.go`, `offline_pin_m12.go`, `m46_reconcile_test.go`), `go/internal/app/` (`offline_reconcile.go`, `offline_pin_service.go`, `downloads.go`, `discovery.go`, `offline_pause.go`, `youtube.go`, `m46_offline_reconcile_test.go`), `ui/qml/` (`components/TrackRow.qml`, `views/AlbumView.qml`), `ui/tests/test_m29_availability_ui.cpp`.
+* **Deliverables:**
+  * Cross-scope/cross-key pin healing (`FindPresentDeliberatePinByTrack`, `ReconcilePinnedMatchingRows`) and `OfflinePinOptions.PreservedTracks` so subset retries (`downloads.trackAction`, `downloads.retry`, `offline.resume`), individual track pins, and YouTube imports update existing album rows cleanly.
+  * Server-side retained scope + session reconciliation (`reconcileRetainedOfflineScopes`, `reconcileSessionTracksWithPins`) emitting updated `offline.progress` snapshots on pin completion, retry, `offline.list`, and YouTube import.
+  * QML projection reconciliation (`TrackRow.qml` stale failure badge guard + `AlbumView.qml::reconcileProgressSnapshot`) so both individual rows and the album progress bar reflect device-local truth immediately.
+* **Verification:** Go tests (`library`, `app`), offscreen QML test `m29_availability_ui::albumProgressReconcilesDownloadedTracksAndHidesStaleNetworkError`, `make version-check`, and `make verify` pass with zero QML warnings.

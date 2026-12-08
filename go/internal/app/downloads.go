@@ -925,6 +925,7 @@ func (r *Router) handleDownloadRetry(ctx context.Context, reqJSON []byte) []byte
 		return EncodeErrorCode("busy", errors.New("A download is already running."))
 	}
 	tracks, _ := r.downloadsStore.ListItems(ctx, sess.SessionID, 0, 10000)
+	tracks, _ = r.reconcileSessionTracksWithPins(ctx, &sess, tracks)
 	pinByTrack := map[string]library.OfflinePin{}
 	if pins, perr := r.offlineStore.ListPins(ctx, sess.ScopeType, sess.ScopeID, ""); perr == nil {
 		for _, p := range pins {
@@ -1000,8 +1001,11 @@ func (r *Router) launchSessionTrackRetry(ctx context.Context, sess library.Downl
 		"download_id": newSess.SessionID, "scope_key": sess.ScopeKey, "action": "retry",
 	})
 	go func() {
+		preserved := preservedProgressFromSessionTracks(tracks)
 		res, err := r.offlineMgr.PinItemsWithOptions(runCtx, sess.ScopeType, sess.ScopeID, newPlan.Items, library.OfflinePinOptions{
-			ExpectedTotalTracks: sess.TotalTracks, CompletedBaseline: pinned,
+			ExpectedTotalTracks: sess.TotalTracks,
+			CompletedBaseline:   pinned,
+			PreservedTracks:     preserved,
 		})
 		if err != nil {
 			_ = r.downloadsStore.SetState(context.Background(), newSess.SessionID, "failed", "internal", "Retry failed.", nowUnix())
@@ -1011,6 +1015,7 @@ func (r *Router) launchSessionTrackRetry(ctx context.Context, sess library.Downl
 			return
 		}
 		r.finalizeDownloadSession(context.Background(), newSess, newPlan, res)
+		r.reconcileRetainedOfflineScopes(context.Background())
 	}()
 	return EncodeOK(map[string]any{
 		"started": true, "download_id": newSess.SessionID, "mode": mode,
@@ -1065,6 +1070,7 @@ func (r *Router) handleDownloadTrackAction(ctx context.Context, reqJSON []byte) 
 			return EncodeErrorCode("busy", errors.New("A download is already running."))
 		}
 		tracks, _ := r.downloadsStore.ListItems(ctx, sess.SessionID, 0, 10000)
+		tracks, _ = r.reconcileSessionTracksWithPins(ctx, &sess, tracks)
 		pinByTrack := map[string]library.OfflinePin{}
 		if pins, perr := r.offlineStore.ListPins(ctx, sess.ScopeType, sess.ScopeID, ""); perr == nil {
 			for _, p := range pins {

@@ -345,6 +345,21 @@ func (s *DownloadSessionStore) FindActiveByScope(ctx context.Context, scopeKey s
 	return s.Get(ctx, id)
 }
 
+func (s *DownloadSessionStore) FindLatestByScope(ctx context.Context, scopeKey string) (DownloadSession, bool, error) {
+	ctx = defaultCtx(ctx)
+	var id string
+	err := s.db.SQL().QueryRowContext(ctx,
+		`SELECT session_id FROM download_sessions WHERE scope_key = ? ORDER BY updated_at DESC, started_at DESC LIMIT 1`,
+		scopeKey).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DownloadSession{}, false, nil
+	}
+	if err != nil {
+		return DownloadSession{}, false, err
+	}
+	return s.Get(ctx, id)
+}
+
 func (s *DownloadSessionStore) List(ctx context.Context, f DownloadSessionFilter) ([]DownloadSession, DownloadCounts, error) {
 	ctx = defaultCtx(ctx)
 	if f.Limit <= 0 {

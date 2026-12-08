@@ -6,6 +6,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 46 — Album Download Progress & Stale Error State Reconciliation
+([SPEC.md §8 UI M46](SPEC.md#ui-milestone-46-album-download-progress--stale-error-state-reconciliation)).
+
+### Fixed
+
+- Reconciled stale per-track `"Network error while downloading."` pin rows and retained album download progress snapshots whenever tracks are already downloaded on device (via per-track downloads, cross-key/YouTube sync, or retry): `OfflinePinStore.FindPresentDeliberatePinByTrack` & `ReconcilePinnedMatchingRows`, `OfflinePinOptions.PreservedTracks`, `Router.reconcileRetainedOfflineScopes`, and `reconcileSessionTracksWithPins` keep SQLite pins, `DownloadSession` rows, `offline.progress` percentages/counts, and `offline.list` coherent.
+- Suppressed stale terminal failure badges (`TrackRow.qml`) on tracks already verified `"downloaded"` and added reactive local-truth progress reconciliation (`AlbumView.qml::reconcileProgressSnapshot`) so the album progress bar percentage and track badges never lag behind actual downloaded tracks.
+
+### Verification
+
+- `TestM46ReconcilePinnedMatchingRowsHealsAlbumErrorPin`, `TestM46PinItemsWithOptionsPreservesScopeTracksOnSubsetRetry`, `TestM46ReconcileRetainedOfflineScopesUpdatesAlbumPercentAndClearsError`, `m29_availability_ui` (`albumProgressReconcilesDownloadedTracksAndHidesStaleNetworkError`), `make version-check`, and `make verify` pass.
+
 ## [0.50.0] - 2026-12-08
 
 ### Milestone

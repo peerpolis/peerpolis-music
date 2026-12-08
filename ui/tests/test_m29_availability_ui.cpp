@@ -175,6 +175,97 @@ private slots:
 
         verifyNoWarnings(f.harness.warnings);
     }
+
+    // UI M46: when tracks flagged with "Network error while downloading." in an
+    // album progress snapshot are already downloaded on device, the row must hide
+    // the stale orange error badge and the album progress bar must count them.
+    void albumProgressReconcilesDownloadedTracksAndHidesStaleNetworkError() {
+        MainFixture f;
+        QVERIFY(f.init());
+        QVERIFY(f.loadAlbum(QStringLiteral("alb-m46-sync"), QStringLiteral("Sync Album"), 4));
+
+        // Seed stale partial snapshot (2/4, 50%, tracks 3 & 4 failed with network error).
+        QVariantList tracks;
+        for (int i = 1; i <= 4; ++i) {
+            QVariantMap tr;
+            tr.insert(QStringLiteral("index"), i - 1);
+            tr.insert(QStringLiteral("track_key"), QStringLiteral("rec-%1").arg(i));
+            tr.insert(QStringLiteral("title"), QStringLiteral("Track %1").arg(i));
+            tr.insert(QStringLiteral("phase"), i <= 2 ? QStringLiteral("pinned") : QStringLiteral("failed"));
+            tr.insert(QStringLiteral("status"), i <= 2 ? QStringLiteral("pinned") : QStringLiteral("error"));
+            tr.insert(QStringLiteral("percent"), i <= 2 ? 100 : -1);
+            if (i > 2) {
+                tr.insert(QStringLiteral("error_code"), QStringLiteral("network"));
+                tr.insert(QStringLiteral("error_text"), QStringLiteral("Network error while downloading."));
+            }
+            tracks.append(tr);
+        }
+        QVariantMap scope;
+        scope.insert(QStringLiteral("scope_key"), QStringLiteral("album:alb-m46-sync"));
+        scope.insert(QStringLiteral("scope_type"), QStringLiteral("album"));
+        scope.insert(QStringLiteral("scope_id"), QStringLiteral("alb-m46-sync"));
+        scope.insert(QStringLiteral("scope_state"), QStringLiteral("partial"));
+        scope.insert(QStringLiteral("percent"), 50);
+        scope.insert(QStringLiteral("progress_text"), QStringLiteral("2/4 \u2022 50%"));
+        scope.insert(QStringLiteral("completed_tracks"), 2);
+        scope.insert(QStringLiteral("failed_tracks"), 2);
+        scope.insert(QStringLiteral("total_tracks"), 4);
+        scope.insert(QStringLiteral("updated_at_ms"), 1000);
+        scope.insert(QStringLiteral("tracks"), tracks);
+        f.bridge.setOfflineScope(QStringLiteral("album:alb-m46-sync"), scope);
+        QTest::qWait(30);
+
+        // Now mark rec-1..rec-4 as downloaded via library.availability + offline.list.
+        const QString availReq = f.bridge.lastRequestIdFor(QStringLiteral("library.availability"));
+        if (!availReq.isEmpty()) {
+            QVariantList entries;
+            for (int i = 1; i <= 4; ++i) {
+                QVariantMap entry;
+                entry.insert(QStringLiteral("state"), QStringLiteral("downloaded"));
+                entry.insert(QStringLiteral("track_key"), QStringLiteral("rec-%1").arg(i));
+                entry.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-%1").arg(i));
+                entries.append(entry);
+            }
+            QVariantMap availReply;
+            availReply.insert(QStringLiteral("entries"), entries);
+            f.bridge.reply(availReq, QStringLiteral("library.availability"), availReply);
+        }
+        QVariantList upserts;
+        for (int i = 1; i <= 4; ++i) {
+            QVariantMap u;
+            u.insert(QStringLiteral("state"), QStringLiteral("downloaded"));
+            u.insert(QStringLiteral("track_key"), QStringLiteral("rec-%1").arg(i));
+            u.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-%1").arg(i));
+            upserts.append(u);
+        }
+        QVariantMap delta;
+        delta.insert(QStringLiteral("upserts"), upserts);
+        delta.insert(QStringLiteral("removes"), QVariantList());
+        delta.insert(QStringLiteral("reason"), QStringLiteral("reconcile"));
+        delta.insert(QStringLiteral("revision"), 10);
+        f.bridge.emitCoreEvent(
+            QStringLiteral("library.availability.updated"),
+            QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(delta)).toJson(QJsonDocument::Compact)));
+        QTest::qWait(40);
+
+        // Every trackDownloaded row must have ZERO visible error badges.
+        const QList<QQuickItem*> dlBadges = findItems(f.window->contentItem(), QStringLiteral("trackDownloadBadge"));
+        for (QQuickItem* b : dlBadges) {
+            QVERIFY2(!b->isVisible(), "downloaded track must not show stale error badge");
+        }
+
+        // Album progress card must reconcile to done (4/4) rather than stuck at 50% / 2 failed.
+        const QList<QQuickItem*> doneSummaries = findItems(f.window->contentItem(), QStringLiteral("offlineProgressDoneSummary"));
+        bool sawDone = false;
+        for (QQuickItem* s : doneSummaries) {
+            if (s->isVisible() && s->property("text").toString().contains(QStringLiteral("4/4"))) {
+                sawDone = true;
+            }
+        }
+        QVERIFY2(sawDone, "expected reconciled album progress summary to show 4/4 done");
+
+        verifyNoWarnings(f.harness.warnings);
+    }
 };
 
 QTEST_MAIN(TestM29Availability)

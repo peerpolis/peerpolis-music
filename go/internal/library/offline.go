@@ -183,6 +183,9 @@ type OfflinePinOptions struct {
 	CompletedBaseline   int
 	UnmatchedTracks     int
 	SkipTracks          map[string]string
+	// PreservedTracks carries previously recorded per-track states for the same
+	// scope when retrying a failed subset (UI M46).
+	PreservedTracks []OfflineTrackProgress
 	// PinKind is deliberate, auto_cache, or prefetch. Empty means deliberate.
 	PinKind string
 }
@@ -701,6 +704,179 @@ func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordi
 		return nil, false, fmt.Errorf("find pinned track: %w", err)
 	}
 	return &p, true, nil
+}
+
+// FindPresentDeliberatePinByTrack looks up an intact deliberate pinned track
+// across any scope (excluding rows marked library_state = 'missing').
+func (s *OfflinePinStore) FindPresentDeliberatePinByTrack(ctx context.Context, trackKey, recordingMBID, artist, title string) (*OfflinePin, bool, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return nil, false, nil
+	}
+	tk := strings.TrimSpace(trackKey)
+	mbid := strings.TrimSpace(recordingMBID)
+	canon := CanonicalTrackKey(mbid, artist, title)
+	if tk == "" {
+		tk = canon
+	}
+	nameKey := CanonicalTrackKey("", artist, title)
+
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
+		        title, artist, album, group_id, pieces_root,
+		        local_path, root_path, size_bytes, status, last_error, pinned_at,
+		        pin_kind, daemon_pin_id, content_id, rel_path, library_state
+		 FROM offline_pins
+		 WHERE status = 'pinned'
+		   AND local_path != ''
+		   AND COALESCE(library_state, '') != 'missing'
+		   AND COALESCE(NULLIF(pin_kind, ''), 'deliberate') = 'deliberate'
+		   AND (
+		        track_key = ?
+		     OR (? != '' AND recording_mbid = ?)
+		     OR (? != '' AND track_key = ?)
+		     OR (? != 'track:|' AND track_key = ?)
+		     OR (? != 'track:|' AND ('track:' || LOWER(TRIM(artist)) || '|' || LOWER(TRIM(title))) = ?)
+		   )
+		 ORDER BY pinned_at DESC, rowid DESC`,
+		tk, mbid, mbid, mbid, mbid, nameKey, nameKey, nameKey, nameKey,
+	)
+	if err != nil {
+		return nil, false, fmt.Errorf("find present deliberate pin: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var p OfflinePin
+		if err := rows.Scan(
+			&p.PinID, &p.ScopeType, &p.ScopeID, &p.TrackKey, &p.RecordingMBID,
+			&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
+			&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
+			&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
+		); err != nil {
+			return nil, false, fmt.Errorf("scan present deliberate pin: %w", err)
+		}
+		if strings.EqualFold(strings.TrimSpace(p.LibraryState), "present") {
+			return &p, true, nil
+		}
+		if info, statErr := os.Stat(strings.TrimSpace(p.LocalPath)); statErr == nil && !info.IsDir() && info.Size() > 0 {
+			return &p, true, nil
+		}
+	}
+	return nil, false, rows.Err()
+}
+
+// ReconcilePinnedMatchingRows promotes stale pending/downloading/error sibling
+// offline_pins rows (e.g. an album error row left behind before an individual
+// download or retry succeeded) to pinned and clears last_error.
+func (s *OfflinePinStore) ReconcilePinnedMatchingRows(ctx context.Context, src OfflinePin) ([]string, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if normalizeOfflineStatus(src.Status) != OfflineStatusPinned || NormalizePinKind(src.PinKind) != PinKindDeliberate {
+		return nil, nil
+	}
+	localPath := strings.TrimSpace(src.LocalPath)
+	if localPath == "" || strings.EqualFold(strings.TrimSpace(src.LibraryState), "missing") {
+		return nil, nil
+	}
+	tk := strings.TrimSpace(src.TrackKey)
+	mbid := strings.TrimSpace(src.RecordingMBID)
+	nameKey := CanonicalTrackKey("", src.Artist, src.Title)
+	if tk == "" {
+		tk = CanonicalTrackKey(mbid, src.Artist, src.Title)
+	}
+
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT pin_id, scope_type, scope_id
+		 FROM offline_pins
+		 WHERE pin_id != ?
+		   AND status IN ('pending', 'downloading', 'error')
+		   AND (
+		        track_key = ?
+		     OR (? != '' AND recording_mbid = ?)
+		     OR (? != '' AND track_key = ?)
+		     OR (? != 'track:|' AND track_key = ?)
+		     OR (? != 'track:|' AND ('track:' || LOWER(TRIM(artist)) || '|' || LOWER(TRIM(title))) = ?)
+		   )`,
+		strings.TrimSpace(src.PinID),
+		tk, mbid, mbid, mbid, mbid, nameKey, nameKey, nameKey, nameKey,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query matching stale pins: %w", err)
+	}
+	type staleTarget struct {
+		pinID     string
+		scopeType string
+		scopeID   string
+	}
+	var targets []staleTarget
+	for rows.Next() {
+		var t staleTarget
+		if err := rows.Scan(&t.pinID, &t.scopeType, &t.scopeID); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan matching stale pin: %w", err)
+		}
+		targets = append(targets, t)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	pinnedAt := src.PinnedAt
+	if pinnedAt <= 0 {
+		pinnedAt = s.now().UTC().Unix()
+	}
+	rootPath := strings.TrimSpace(src.RootPath)
+	if rootPath != "" {
+		rootPath = filepath.Clean(rootPath)
+	}
+	scopeSet := make(map[string]struct{}, len(targets))
+	scopes := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if _, uErr := s.db.SQL().ExecContext(ctx,
+			`UPDATE offline_pins
+			 SET status = 'pinned',
+			     local_path = ?,
+			     root_path = CASE WHEN ? != '' THEN ? ELSE root_path END,
+			     size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END,
+			     group_id = CASE WHEN ? != '' THEN ? ELSE group_id END,
+			     pieces_root = CASE WHEN ? != '' THEN ? ELSE pieces_root END,
+			     daemon_pin_id = CASE WHEN ? != '' THEN ? ELSE daemon_pin_id END,
+			     content_id = CASE WHEN ? != '' THEN ? ELSE content_id END,
+			     rel_path = CASE WHEN ? != '' THEN ? ELSE rel_path END,
+			     library_state = 'present',
+			     last_error = '',
+			     pinned_at = CASE WHEN ? > 0 THEN ? ELSE pinned_at END
+			 WHERE pin_id = ?`,
+			localPath,
+			rootPath, rootPath,
+			src.SizeBytes, src.SizeBytes,
+			strings.TrimSpace(src.GroupID), strings.TrimSpace(src.GroupID),
+			strings.TrimSpace(src.PiecesRoot), strings.TrimSpace(src.PiecesRoot),
+			strings.TrimSpace(src.DaemonPinID), strings.TrimSpace(src.DaemonPinID),
+			strings.TrimSpace(src.ContentID), strings.TrimSpace(src.ContentID),
+			strings.TrimSpace(src.RelPath), strings.TrimSpace(src.RelPath),
+			pinnedAt, pinnedAt,
+			t.pinID,
+		); uErr != nil {
+			continue
+		}
+		sk := OfflineScopeKey(t.scopeType, t.scopeID, "")
+		if sk != "" {
+			if _, ok := scopeSet[sk]; !ok {
+				scopeSet[sk] = struct{}{}
+				scopes = append(scopes, sk)
+			}
+		}
+	}
+	return scopes, nil
 }
 
 // CountReferencesToLocalPath returns how many offline_pins rows still reference localPath.

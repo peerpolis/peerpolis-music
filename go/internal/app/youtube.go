@@ -884,6 +884,7 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 	scopeID := firstNonEmpty(meta.ScopeID, meta.ParentAlbumMBID, job.GetTargetId())
 
 	upserts := make([]localAvailabilityEntry, 0, len(ev.GetFiles()))
+	reconcileScopes := make([]string, 0, 4)
 	for _, f := range ev.GetFiles() {
 		if f == nil || !strings.EqualFold(f.GetState(), "imported") || strings.TrimSpace(f.GetContentId()) == "" {
 			continue
@@ -941,6 +942,9 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 				LibraryState: "present",
 			})
 			if perr == nil {
+				if affected, _ := r.offlineStore.ReconcilePinnedMatchingRows(ctx, pin); len(affected) > 0 {
+					reconcileScopes = append(reconcileScopes, affected...)
+				}
 				if st, ok := availabilityStateForPinKind(pin.PinKind); ok {
 					upserts = append(upserts, availabilityEntryFromPin(pin, st, availabilityReasonLibraryPin))
 				}
@@ -948,8 +952,14 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 		}
 	}
 
-	if len(upserts) > 0 && r.availability != nil {
-		r.availability.emitUpdated(upserts, nil, "youtube_sync", r.availability.Revision())
+	if len(upserts) > 0 {
+		if r.availability != nil {
+			r.availability.emitUpdated(upserts, nil, "youtube_sync", r.availability.Revision())
+		}
+		if scopeKey := library.OfflineScopeKey(scopeType, scopeID, ""); scopeKey != "" {
+			reconcileScopes = append(reconcileScopes, scopeKey)
+		}
+		r.reconcileRetainedOfflineScopes(ctx, reconcileScopes...)
 	}
 	if meta.ParentSessionID == "" {
 		_ = r.Emit("downloads.updated", map[string]any{

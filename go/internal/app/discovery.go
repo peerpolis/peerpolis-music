@@ -409,13 +409,15 @@ func (r *Router) handleOfflinePin(
 		return EncodeErrorCode(code, errors.New(planErr.Error()))
 	}
 	if len(plan.Items) == 0 {
+		scopeKey := library.OfflineScopeKey(scopeType, req.ScopeID, "")
+		r.reconcileRetainedOfflineScopes(ctx, scopeKey)
 		msg := "Album is already available offline."
 		if len(plan.Unmatched) > 0 {
 			msg = "This release does not include any of the missing tracks."
 		}
 		return EncodeOK(OfflinePinResponse{
 			PinResult: library.PinResult{ScopeType: scopeType, ScopeID: req.ScopeID,
-				ScopeKey:    library.OfflineScopeKey(scopeType, req.ScopeID, ""),
+				ScopeKey:    scopeKey,
 				PinnedCount: plan.Baseline, Message: msg},
 			Partial: len(plan.Unmatched) > 0, MatchedTracks: 0,
 			TotalTracks: plan.Total, UnmatchedTracks: plan.Unmatched, MixedSources: plan.Mixed,
@@ -464,6 +466,9 @@ func (r *Router) handleOfflinePin(
 	}
 	if sess != nil {
 		r.finalizeDownloadSession(ctx, sess, plan, res)
+	}
+	if len(res.Pins) > 0 || scopeType != library.OfflineScopeTrack {
+		r.reconcileRetainedOfflineScopes(ctx)
 	}
 
 	downloadID := ""
@@ -525,6 +530,7 @@ func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePi
 			return EncodeError(fmt.Errorf("invalid offline.list request: %w", err))
 		}
 	}
+	r.reconcileRetainedOfflineScopes(ctx)
 	pins, err := store.ListPins(ctx, req.ScopeType, req.ScopeID, req.Status)
 	if err != nil {
 		return EncodeError(fmt.Errorf("offline.list: %w", err))

@@ -174,21 +174,46 @@ func newOfflineScopeProgress(scopeType, scopeID string, specs []OfflineTrackSpec
 		scopeType:     scopeType,
 		scopeID:       scopeID,
 		scopeKey:      OfflineScopeKey(scopeType, scopeID, ""),
-		tracks:        make([]OfflineTrackProgress, 0, len(specs)),
+		tracks:        make([]OfflineTrackProgress, 0, len(specs)+len(opts.PreservedTracks)),
 		current:       -1,
 		baseline:      opts.CompletedBaseline,
 		expectedTotal: total,
 		unmatched:     opts.UnmatchedTracks,
 	}
+	inSpecs := make(map[string]bool, len(specs))
 	for i, spec := range specs {
+		k := canonicalSpecKey(spec)
+		inSpecs[k] = true
 		p.tracks = append(p.tracks, OfflineTrackProgress{
 			Index:    i,
-			TrackKey: canonicalSpecKey(spec),
+			TrackKey: k,
 			Title:    spec.Title,
 			Phase:    "queued",
 			Status:   OfflineStatusPending,
 			Percent:  -1,
 		})
+	}
+	// Preserve previously recorded tracks (e.g., pinned or non-retried failed rows)
+	// when retrying a subset of tracks in a multi-track scope, deducting preserved
+	// pinned items from baseline so CompletedTracks is never double-counted (UI M46).
+	if len(opts.PreservedTracks) > 0 {
+		preservedPinned := 0
+		for _, pt := range opts.PreservedTracks {
+			if inSpecs[pt.TrackKey] {
+				continue
+			}
+			pt.Index = len(p.tracks)
+			if pt.Status == OfflineStatusPinned {
+				preservedPinned++
+			}
+			p.tracks = append(p.tracks, pt)
+		}
+		if preservedPinned > 0 {
+			p.baseline -= preservedPinned
+			if p.baseline < 0 {
+				p.baseline = 0
+			}
+		}
 	}
 	return p
 }
@@ -444,9 +469,36 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 			state.tracks[i].Percent = 100
 			state.tracks[i].BytesDone = pin.SizeBytes
 			state.tracks[i].TotalBytes = pin.SizeBytes
+			state.tracks[i].ErrorCode = ""
+			state.tracks[i].ErrorText = ""
 			result.PinnedCount++
 			result.TotalBytes += pin.SizeBytes
 			result.Pins = append(result.Pins, pin)
+		} else if !m.isRemoteMirrorMode() &&
+			pin.Status == OfflineStatusError &&
+			!strings.EqualFold(strings.TrimSpace(pin.LibraryState), "missing") &&
+			pinKind == PinKindDeliberate {
+			if existing, ok, _ := m.store.FindPresentDeliberatePinByTrack(jobCtx, pin.TrackKey, pin.RecordingMBID, pin.Artist, pin.Title); ok && existing != nil {
+				_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusPinned, existing.LocalPath, existing.RootPath, existing.SizeBytes, existing.GroupID, existing.PiecesRoot, "")
+				if refreshed, rOK, _ := m.store.GetPin(jobCtx, pin.ScopeType, pin.ScopeID, pin.TrackKey); rOK {
+					pin = refreshed
+				} else {
+					pin.Status = OfflineStatusPinned
+					pin.LocalPath = existing.LocalPath
+					pin.SizeBytes = existing.SizeBytes
+					pin.LastError = ""
+				}
+				state.tracks[i].Phase = "skipped_pinned"
+				state.tracks[i].Status = OfflineStatusPinned
+				state.tracks[i].Percent = 100
+				state.tracks[i].BytesDone = pin.SizeBytes
+				state.tracks[i].TotalBytes = pin.SizeBytes
+				state.tracks[i].ErrorCode = ""
+				state.tracks[i].ErrorText = ""
+				result.PinnedCount++
+				result.TotalBytes += pin.SizeBytes
+				result.Pins = append(result.Pins, pin)
+			}
 		}
 	}
 	m.emitSnapshot(state, true)
@@ -586,6 +638,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 			pin.LastError = ""
 			pin.PinnedAt = m.now().UTC().Unix()
 		}
+		_, _ = m.store.ReconcilePinnedMatchingRows(jobCtx, pin)
 		state.tracks[i].Phase = "pinned"
 		state.tracks[i].Status = OfflineStatusPinned
 		state.tracks[i].Percent = 100

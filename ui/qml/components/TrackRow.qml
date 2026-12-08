@@ -393,7 +393,15 @@ Rectangle {
             readonly property string stateHint: (row.downloadStatus === "failed" || row.downloadStatus === "canceled")
                 ? qsTr("The offline download stopped; start it again from the track menu to retry.")
                 : qsTr("The offline copy is being written to this device; follow or cancel it in Downloads.")
-            visible: row.downloadStatus.length > 0 && row.downloadStatus !== "pinned" && row.downloadStatus !== "skipped_pinned"
+            readonly property bool staleTerminalFailure: (row.localState === "downloaded" || row.isPinned)
+                && (row.downloadStatus === "failed"
+                    || row.downloadStatus === "error"
+                    || row.downloadStatus === "canceled"
+                    || row.downloadStatus === "queued")
+            visible: row.downloadStatus.length > 0
+                && row.downloadStatus !== "pinned"
+                && row.downloadStatus !== "skipped_pinned"
+                && !downloadBadge.staleTerminalFailure
             Layout.preferredHeight: 20
             Layout.preferredWidth: badgeTxt.implicitWidth + 10
             radius: Theme.radiusPill

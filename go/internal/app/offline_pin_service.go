@@ -118,6 +118,31 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 		if pin, found, err := r.offlineStore.GetPin(ctx, scopeType, scopeID, key); err == nil && found && pin.Status == library.OfflineStatusPinned && strings.TrimSpace(pin.LocalPath) != "" && !pinMissingFromLibrary(pin) {
 			plan.Baseline++
 			continue
+		} else if found && err == nil && pin.Status == library.OfflineStatusError && !pinMissingFromLibrary(pin) && !r.isRemoteMirrorMode() {
+			if existing, ok, _ := r.offlineStore.FindPresentDeliberatePinByTrack(ctx, key, spec.RecordingMBID, spec.ArtistName, spec.Title); ok && existing != nil {
+				_, _ = r.offlineStore.UpsertPin(ctx, library.OfflinePin{
+					ScopeType:     scopeType,
+					ScopeID:       scopeID,
+					TrackKey:      key,
+					RecordingMBID: spec.RecordingMBID,
+					Title:         spec.Title,
+					Artist:        spec.ArtistName,
+					Album:         spec.AlbumTitle,
+					GroupID:       existing.GroupID,
+					PiecesRoot:    existing.PiecesRoot,
+					LocalPath:     existing.LocalPath,
+					RootPath:      existing.RootPath,
+					SizeBytes:     existing.SizeBytes,
+					Status:        library.OfflineStatusPinned,
+					PinKind:       library.PinKindDeliberate,
+					DaemonPinID:   existing.DaemonPinID,
+					ContentID:     existing.ContentID,
+					RelPath:       existing.RelPath,
+					LibraryState:  "present",
+				})
+				plan.Baseline++
+				continue
+			}
 		}
 		if sess == nil {
 			// Legacy track-level candidate cache path.

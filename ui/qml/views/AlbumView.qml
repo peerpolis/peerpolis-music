@@ -210,13 +210,106 @@ ScrollView {
     // UI Milestone 22 (§4.2 run freshness): a stored snapshot only wins once its updated_at_ms is
     // strictly newer than the optimistic entry's started_at_ms, so a stale terminal snapshot can
     // never shadow a re-download and the first new event always takes over.
+    function reconcileProgressSnapshot(snapshot) {
+        if (!snapshot) return null
+        if (snapshot.scope_state === "done" || snapshot.scope_state === "canceled") return snapshot
+
+        var rawTracks = snapshot.tracks !== undefined && snapshot.tracks !== null ? snapshot.tracks : []
+        var total = Number(snapshot.total_tracks || rawTracks.length || 0)
+        var changed = false
+        var reconciledTracks = []
+        var completed = 0
+        var failed = 0
+        var canceled = 0
+
+        for (var i = 0; i < rawTracks.length; ++i) {
+            var tr = rawTracks[i]
+            if (!tr) continue
+            var st = String(tr.status || "")
+            var ph = String(tr.phase || "")
+            var isDone = (st === "pinned" || ph === "pinned" || ph === "skipped_pinned")
+            if (!isDone) {
+                var tk = tr.track_key ? String(tr.track_key) : ""
+                var probe = {
+                    track_key: tk,
+                    recording_mbid: (tk.length > 0 && tk.indexOf("track:") !== 0) ? tk : "",
+                    title: tr.title ? String(tr.title) : "",
+                    artist_name: albumView.artistName || ""
+                }
+                if (albumView.isTrackPinned(probe) || albumView.localStateFor(probe) === "downloaded") {
+                    isDone = true
+                    changed = true
+                    var promoted = Object.assign({}, tr)
+                    promoted.status = "pinned"
+                    promoted.phase = "pinned"
+                    promoted.percent = 100
+                    promoted.error_code = ""
+                    promoted.error_text = ""
+                    reconciledTracks.push(promoted)
+                    completed += 1
+                    continue
+                }
+            }
+            if (isDone) {
+                completed += 1
+            } else if (st === "error" || ph === "failed") {
+                if (ph === "canceled") canceled += 1
+                else failed += 1
+            }
+            reconciledTracks.push(tr)
+        }
+
+        var downloadedInAlbum = 0
+        for (var j = 0; j < tracklistModel.count; ++j) {
+            var item = tracklistModel.get(j)
+            if (!item) continue
+            if (albumView.isTrackPinned(item) || albumView.localStateFor(item) === "downloaded") {
+                downloadedInAlbum += 1
+            }
+        }
+        var snapCompleted = Number(snapshot.completed_tracks || 0)
+        var bestCompleted = Math.max(snapCompleted, completed, downloadedInAlbum)
+        if (total > 0 && bestCompleted > total) bestCompleted = total
+        if (bestCompleted > snapCompleted) changed = true
+        if (!changed) return snapshot
+
+        var sum = bestCompleted * 100
+        for (var k = 0; k < reconciledTracks.length; ++k) {
+            var rtr = reconciledTracks[k]
+            if (!rtr) continue
+            var rst = String(rtr.status || "")
+            var rph = String(rtr.phase || "")
+            var rDone = (rst === "pinned" || rph === "pinned" || rph === "skipped_pinned")
+            var rPct = Number(rtr.percent !== undefined ? rtr.percent : -1)
+            if (!rDone && rPct >= 0) sum += rPct
+        }
+        var bestPercent = total > 0 ? Math.min(100, Math.max(Number(snapshot.percent || 0), Math.round(sum / total))) : 0
+        var nextState = String(snapshot.scope_state || "")
+        if (nextState !== "downloading" && nextState !== "resolving" && nextState !== "starting") {
+            if (total > 0 && bestCompleted >= total && failed === 0 && canceled === 0) {
+                nextState = "done"
+            } else if (bestCompleted > 0 && (failed > 0 || canceled > 0 || bestCompleted < total)) {
+                nextState = "partial"
+            }
+        }
+        var out = Object.assign({}, snapshot)
+        out.tracks = reconciledTracks
+        out.completed_tracks = bestCompleted
+        out.failed_tracks = failed
+        out.canceled_tracks = canceled
+        out.percent = bestPercent
+        out.scope_state = nextState
+        out.progress_text = total > 0 ? (bestCompleted + "/" + total + " • " + bestPercent + "%") : String(snapshot.progress_text || "")
+        return out
+    }
+
     property var offlineProgress: {
         if (albumScopeKey.length === 0) return null
         var optimistic = offlineStarting[albumScopeKey]
         var snapshot = offlineScopes[albumScopeKey]
         if (snapshot !== undefined && (optimistic === undefined
                 || Number(snapshot.updated_at_ms || 0) > Number(optimistic.started_at_ms || 0))) {
-            return snapshot
+            return reconcileProgressSnapshot(snapshot)
         }
         if (optimistic !== undefined) return optimistic
         return null
