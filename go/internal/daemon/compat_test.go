@@ -254,3 +254,29 @@ func TestCompatDiscoverySavePreservesPendingSourceConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestCompatAudioQualityTelemetry(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		raw       string
+		supported bool
+		known     bool
+	}{
+		{"0.35.0", false, true},
+		{"0.35.9", false, true},
+		{"0.36.0", true, true},
+		{"0.36.0+dev", true, true},
+		{"v0.37.0", true, true},
+		{"0.10.0-dev", false, true},
+		{"", false, false},
+		{"garbage", false, false},
+	}
+	for _, tc := range cases {
+		supported, known := AudioQualityTelemetryVersionSupported(tc.raw)
+		if supported != tc.supported || known != tc.known {
+			t.Fatalf("AudioQualityTelemetryVersionSupported(%q) = (%v, %v), want (%v, %v)",
+				tc.raw, supported, known, tc.supported, tc.known)
+		}
+	}
+}

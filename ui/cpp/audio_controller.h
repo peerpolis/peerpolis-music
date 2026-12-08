@@ -90,6 +90,10 @@ class AudioController : public QObject {
     Q_PROPERTY(QString streamGroupName READ streamGroupName NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamCodec READ streamCodec NOTIFY currentStreamChanged)
     Q_PROPERTY(int streamBitrateKbps READ streamBitrateKbps NOTIFY currentStreamChanged)
+    Q_PROPERTY(int streamSampleRateHz READ streamSampleRateHz NOTIFY currentStreamChanged)
+    Q_PROPERTY(int streamBitDepth READ streamBitDepth NOTIFY currentStreamChanged)
+    Q_PROPERTY(int streamChannels READ streamChannels NOTIFY currentStreamChanged)
+    Q_PROPERTY(bool streamQualityProbed READ streamQualityProbed NOTIFY currentStreamChanged)
     Q_PROPERTY(int streamSeeders READ streamSeeders NOTIFY currentStreamChanged)
     Q_PROPERTY(int streamLeechers READ streamLeechers NOTIFY currentStreamChanged)
     Q_PROPERTY(int streamActivePeers READ streamActivePeers NOTIFY currentStreamChanged)
@@ -230,6 +234,10 @@ public:
     QString streamGroupName() const { return m_streamGroupName; }
     QString streamCodec() const { return m_streamCodec; }
     int streamBitrateKbps() const { return m_streamBitrateKbps; }
+    int streamSampleRateHz() const { return m_streamSampleRateHz; }
+    int streamBitDepth() const { return m_streamBitDepth; }
+    int streamChannels() const { return m_streamChannels; }
+    bool streamQualityProbed() const { return m_streamQualityProbed; }
     int streamSeeders() const { return m_streamSeeders; }
     int streamLeechers() const { return m_streamLeechers; }
     int streamActivePeers() const { return m_streamActivePeers; }
@@ -619,6 +627,10 @@ private:
     QString m_streamGroupName;
     QString m_streamCodec;
     int m_streamBitrateKbps{0};
+    int m_streamSampleRateHz{0};
+    int m_streamBitDepth{0};
+    int m_streamChannels{0};
+    bool m_streamQualityProbed{false};
     int m_streamSeeders{0};
     int m_streamLeechers{0};
     int m_streamActivePeers{0};

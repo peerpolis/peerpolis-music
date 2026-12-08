@@ -1448,6 +1448,14 @@ func (r *StreamResolver) openSingleCandidate(
 		}
 		candidate.FileName = resp.GetFileName()
 		candidate.ArchiveSeedable = resp.GetSeedable()
+		applyAudioQuality(&candidate, AudioQualityInfo{
+			Codec:        strings.ToUpper(strings.TrimSpace(resp.GetCodec())),
+			BitrateKbps:  int(resp.GetBitrateKbps()),
+			SampleRateHz: int(resp.GetSampleRateHz()),
+			BitDepth:     int(resp.GetBitDepth()),
+			Channels:     int(resp.GetChannels()),
+			Probed:       resp.GetSampleRateHz() > 0 || resp.GetBitDepth() > 0 || resp.GetBitrateKbps() > 0 || strings.TrimSpace(resp.GetCodec()) != "",
+		})
 		candidate.Tier = TierExternal
 		trace.StreamURL = urlStr
 		trace.OK = true
@@ -1511,6 +1519,14 @@ func (r *StreamResolver) openSingleCandidate(
 			candidate.SourceLabel = "YouTube Music (Library)"
 			candidate.Complete = true
 		}
+		applyAudioQuality(&candidate, AudioQualityInfo{
+			Codec:        strings.ToUpper(strings.TrimSpace(resp.GetCodec())),
+			BitrateKbps:  int(resp.GetBitrateKbps()),
+			SampleRateHz: int(resp.GetSampleRateHz()),
+			BitDepth:     int(resp.GetBitDepth()),
+			Channels:     int(resp.GetChannels()),
+			Probed:       resp.GetSampleRateHz() > 0 || resp.GetBitDepth() > 0 || resp.GetBitrateKbps() > 0 || strings.TrimSpace(resp.GetCodec()) != "",
+		})
 		candidate.Tier = TierExternal
 		trace.StreamURL = urlStr
 		trace.OK = true
@@ -2231,24 +2247,14 @@ func deduplicateExternalCandidates(in []StreamCandidate) []StreamCandidate {
 		}
 
 		if replace {
-			if c.Codec == "" {
-				c.Codec = existing.Codec
-			}
-			if c.BitrateKbps == 0 {
-				c.BitrateKbps = existing.BitrateKbps
-			}
+			copyMissingCandidateQuality(&c, &existing)
 			if c.SizeBytes == 0 {
 				c.SizeBytes = existing.SizeBytes
 			}
 			c.Trackers = mergedTrackers
 			out[existingPos] = c
 		} else {
-			if existing.Codec == "" {
-				existing.Codec = c.Codec
-			}
-			if existing.BitrateKbps == 0 {
-				existing.BitrateKbps = c.BitrateKbps
-			}
+			copyMissingCandidateQuality(&existing, &c)
 			if existing.SizeBytes == 0 {
 				existing.SizeBytes = c.SizeBytes
 			}
@@ -2415,7 +2421,8 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 
 		tier, availTier, sourceLabel := classifyTier(isLocal, group, hit)
 		visibility := resolveVisibility(hit, group, swarm)
-		codec, bitrateKbps := inferCodecAndBitrate(hit)
+		hitQuality := inferQualityFromHit(hit)
+		codec, bitrateKbps := hitQuality.Codec, hitQuality.BitrateKbps
 
 		seeders := 0
 		activePeers := 0
@@ -2465,6 +2472,10 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 			MimeType:         hit.GetMimeType(),
 			Codec:            codec,
 			BitrateKbps:      bitrateKbps,
+			SampleRateHz:     hitQuality.SampleRateHz,
+			BitDepth:         hitQuality.BitDepth,
+			Channels:         hitQuality.Channels,
+			QualityProbed:    hitQuality.Probed,
 			SizeBytes:        hit.GetSizeBytes(),
 			Seeders:          seeders,
 			Leechers:         leechers,
@@ -2935,6 +2946,47 @@ func inferCodecAndBitrate(hit *pbv1.SearchHit) (string, int) {
 	return strings.ToUpper(codec), bitrate
 }
 
+func inferQualityFromHit(hit *pbv1.SearchHit) AudioQualityInfo {
+	codec, bitrate := inferCodecAndBitrate(hit)
+	tags := hit.GetTags()
+	info := AudioQualityInfo{
+		Codec:       codec,
+		BitrateKbps: bitrate,
+	}
+	if sr, err := strconv.Atoi(strings.TrimSpace(tags["sample_rate_hz"])); err == nil && sr > 0 {
+		info.SampleRateHz = sr
+	}
+	if bd, err := strconv.Atoi(strings.TrimSpace(tags["bit_depth"])); err == nil && bd > 0 {
+		info.BitDepth = bd
+	}
+	if ch, err := strconv.Atoi(strings.TrimSpace(tags["channels"])); err == nil && ch > 0 {
+		info.Channels = ch
+	}
+	if hit != nil {
+		if c := strings.ToUpper(strings.TrimSpace(hit.GetCodec())); c != "" {
+			info.Codec = c
+			info.Probed = true
+		}
+		if br := int(hit.GetBitrateKbps()); br > 0 {
+			info.BitrateKbps = br
+			info.Probed = true
+		}
+		if sr := int(hit.GetSampleRateHz()); sr > 0 {
+			info.SampleRateHz = sr
+			info.Probed = true
+		}
+		if bd := int(hit.GetBitDepth()); bd > 0 {
+			info.BitDepth = bd
+			info.Probed = true
+		}
+		if ch := int(hit.GetChannels()); ch > 0 {
+			info.Channels = ch
+			info.Probed = true
+		}
+	}
+	return info
+}
+
 func qualityBonus(profile, codec string, bitrateKbps, seeders int, complete bool) float64 {
 	c := strings.ToLower(codec)
 	isLossless := c == "flac" || c == "wav" || c == "alac"
@@ -3054,7 +3106,7 @@ func resolveOfflinePinnedCandidate(ctx context.Context, lookup OfflinePinLookup,
 		Path:   filepath.ToSlash(absPath),
 	}).String()
 	baseName := filepath.Base(absPath)
-	codec, bitrate := inferCodecAndBitrateFromText(baseName)
+	localQuality := ProbeLocalAudioFile(absPath)
 	return StreamCandidate{
 		CandidateID:      "offline:" + pin.PinID,
 		Tier:             TierLocal,
@@ -3068,8 +3120,12 @@ func resolveOfflinePinnedCandidate(ctx context.Context, lookup OfflinePinLookup,
 		PiecesRoot:       pin.PiecesRoot,
 		StreamURL:        fileURL,
 		FileName:         baseName,
-		Codec:            codec,
-		BitrateKbps:      bitrate,
+		Codec:            localQuality.Codec,
+		BitrateKbps:      localQuality.BitrateKbps,
+		SampleRateHz:     localQuality.SampleRateHz,
+		BitDepth:         localQuality.BitDepth,
+		Channels:         localQuality.Channels,
+		QualityProbed:    localQuality.Probed,
 		SizeBytes:        uint64(info.Size()),
 		Seeders:          1,
 		Complete:         true,
@@ -3154,9 +3210,33 @@ func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context,
 			Path:   filepath.ToSlash(absPath),
 		}).String()
 		baseName := filepath.Base(absPath)
-		codec, bitrate := inferCodecAndBitrateFromText(baseName)
-		if codec == "" && it.GetMimeType() != "" {
-			codec, bitrate = inferCodecAndBitrate(&pbv1.SearchHit{FileName: baseName, MimeType: it.GetMimeType()})
+		localQuality := ProbeLocalAudioFile(absPath)
+		if localQuality.Codec == "" && it.GetMimeType() != "" {
+			c, br := inferCodecAndBitrate(&pbv1.SearchHit{FileName: baseName, MimeType: it.GetMimeType()})
+			localQuality.Codec = c
+			if localQuality.BitrateKbps == 0 {
+				localQuality.BitrateKbps = br
+			}
+		}
+		if c := strings.ToUpper(strings.TrimSpace(it.GetCodec())); c != "" {
+			localQuality.Codec = c
+			localQuality.Probed = true
+		}
+		if br := int(it.GetBitrateKbps()); br > 0 {
+			localQuality.BitrateKbps = br
+			localQuality.Probed = true
+		}
+		if sr := int(it.GetSampleRateHz()); sr > 0 {
+			localQuality.SampleRateHz = sr
+			localQuality.Probed = true
+		}
+		if bd := int(it.GetBitDepth()); bd > 0 {
+			localQuality.BitDepth = bd
+			localQuality.Probed = true
+		}
+		if ch := int(it.GetChannels()); ch > 0 {
+			localQuality.Channels = ch
+			localQuality.Probed = true
 		}
 		label := "Local Library"
 		if pin.GetPinKind() == "auto_cache" || pin.GetPinKind() == "prefetch" {
@@ -3173,8 +3253,12 @@ func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context,
 			PiecesRoot:       hex.EncodeToString(it.GetPiecesRoot()),
 			StreamURL:        fileURL,
 			FileName:         baseName,
-			Codec:            codec,
-			BitrateKbps:      bitrate,
+			Codec:            localQuality.Codec,
+			BitrateKbps:      localQuality.BitrateKbps,
+			SampleRateHz:     localQuality.SampleRateHz,
+			BitDepth:         localQuality.BitDepth,
+			Channels:         localQuality.Channels,
+			QualityProbed:    localQuality.Probed,
 			SizeBytes:        uint64(info.Size()),
 			Seeders:          1,
 			Complete:         true,

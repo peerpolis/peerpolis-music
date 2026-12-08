@@ -133,4 +133,44 @@ QtObject {
         var c = Qt.color(src)
         return Qt.rgba(c.r, c.g, c.b, alphaValue)
     }
+
+    // UI M43: unified audio quality formatter shared by PlayerBar, NowPlayingSheet,
+    // SourcesPanel, AlbumSourcesDialog, and QueuePanel. Only non-zero fields appear.
+    function formatSampleRate(sampleRateHz) {
+        var sr = Number(sampleRateHz || 0)
+        if (sr <= 0) return ""
+        var khz = sr / 1000.0
+        var rounded = Math.round(khz * 10) / 10
+        return (Math.abs(rounded - Math.round(rounded)) < 0.05
+            ? String(Math.round(rounded))
+            : rounded.toFixed(1)) + " kHz"
+    }
+
+    function formatAudioQuality(codec, bitrateKbps, sampleRateHz, bitDepth, compact) {
+        var parts = []
+        var c = codec ? String(codec).trim().toUpperCase() : ""
+        var br = Number(bitrateKbps || 0)
+        var srText = formatSampleRate(sampleRateHz)
+        var bd = Number(bitDepth || 0)
+
+        if (compact) {
+            if (c.length > 0) parts.push(c)
+            if (bd > 0 && srText.length > 0) {
+                parts.push(String(bd) + "-bit/" + srText)
+            } else if (bd > 0) {
+                parts.push(String(bd) + "-bit")
+            } else if (srText.length > 0 && br <= 0) {
+                parts.push(srText)
+            } else if (br > 0) {
+                parts.push(String(br) + " kbps")
+            }
+            return parts.join(" • ")
+        }
+
+        if (c.length > 0) parts.push(c)
+        if (br > 0) parts.push(String(br) + " kbps")
+        if (srText.length > 0) parts.push(srText)
+        if (bd > 0) parts.push(String(bd) + "-bit")
+        return parts.join(" • ")
+    }
 }

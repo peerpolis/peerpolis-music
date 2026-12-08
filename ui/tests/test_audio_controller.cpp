@@ -83,6 +83,7 @@ private slots:
     void volumeClampAndMuteToggle();
     void syncedLyricsTrackingAndSeekToLyric();
     void multiTierSourcesFallbackAndStreamTelemetry();
+    void m43LiveAudioParamsAndHintOverride();
     void seekRelativeClampsAndEmitsSeeked();
     void prefetchTriggerAndStaleTokenInvalidation();
     void prefetchShortTrackHalfTriggerAndSeamlessCommit();
@@ -333,6 +334,10 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
     cand.insert(QStringLiteral("visibility"), QStringLiteral("PUBLIC_OPEN"));
     cand.insert(QStringLiteral("codec"), QStringLiteral("FLAC"));
     cand.insert(QStringLiteral("bitrate_kbps"), 980);
+    cand.insert(QStringLiteral("sample_rate_hz"), 44100);
+    cand.insert(QStringLiteral("bit_depth"), 16);
+    cand.insert(QStringLiteral("channels"), 2);
+    cand.insert(QStringLiteral("quality_probed"), true);
     cand.insert(QStringLiteral("seeders"), 44);
     cand.insert(QStringLiteral("leechers"), 6);
     cand.insert(QStringLiteral("active_peers"), 50);
@@ -342,6 +347,10 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
     QCOMPARE(ctrl.streamTier(), 4);
     QCOMPARE(ctrl.streamCodec(), QStringLiteral("FLAC"));
     QCOMPARE(ctrl.streamBitrateKbps(), 980);
+    QCOMPARE(ctrl.streamSampleRateHz(), 44100);
+    QCOMPARE(ctrl.streamBitDepth(), 16);
+    QCOMPARE(ctrl.streamChannels(), 2);
+    QCOMPARE(ctrl.streamQualityProbed(), true);
     QCOMPARE(ctrl.streamSeeders(), 44);
     QCOMPARE(ctrl.streamLeechers(), 6);
     QCOMPARE(ctrl.streamActivePeers(), 50);
@@ -2065,6 +2074,43 @@ void TestAudioController::m35MemoInstantRenderAndInvalidation() {
                                           QStringLiteral("Artist"), 200000), false);
     QVERIFY(!ctrl.sourcesCached());
     QCOMPARE(ctrl.resolvedCandidates().size(), 0);
+}
+
+void TestAudioController::m43LiveAudioParamsAndHintOverride() {
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.playTrack(makeTrack(QStringLiteral("t-m43"), QStringLiteral("M43 Track"), QStringLiteral("Artist"), 180000));
+
+    // Hint-only candidate (e.g., parsed from release title before playback decoder runs).
+    QVariantMap hintCand = makeCandidate(QStringLiteral("hint-1"),
+                                         QStringLiteral("http://127.0.0.1:17420/stream/external/hint-1/0"));
+    hintCand.insert(QStringLiteral("tier"), 4);
+    hintCand.insert(QStringLiteral("sample_rate_hz"), 96000);
+    hintCand.insert(QStringLiteral("bit_depth"), 24);
+    hintCand.insert(QStringLiteral("quality_probed"), false);
+
+    ctrl.applyResolvedStream(hintCand);
+    QCOMPARE(ctrl.streamCodec(), QStringLiteral("FLAC"));
+    QCOMPARE(ctrl.streamSampleRateHz(), 96000);
+    QCOMPARE(ctrl.streamBitDepth(), 24);
+    QCOMPARE(ctrl.streamQualityProbed(), false);
+
+    // Live decoder telemetry confirms real params and upgrades unprobed hints.
+    QSignalSpy streamSpy(&ctrl, &AudioController::currentStreamChanged);
+    emit mock->audioParamsChanged(1411, 44100, 16, 2);
+    QVERIFY(streamSpy.count() >= 1);
+    QCOMPARE(ctrl.streamBitrateKbps(), 1411);
+    QCOMPARE(ctrl.streamSampleRateHz(), 44100);
+    QCOMPARE(ctrl.streamBitDepth(), 16);
+    QCOMPARE(ctrl.streamChannels(), 2);
+    QCOMPARE(ctrl.streamQualityProbed(), true);
+
+    // Once probed, existing non-zero telemetry must not be overwritten by later updates.
+    emit mock->audioParamsChanged(999, 48000, 24, 2);
+    QCOMPARE(ctrl.streamBitrateKbps(), 1411);
+    QCOMPARE(ctrl.streamSampleRateHz(), 44100);
+    QCOMPARE(ctrl.streamBitDepth(), 16);
 }
 
 QTEST_MAIN(TestAudioController)

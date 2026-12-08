@@ -149,11 +149,21 @@ ScrollView {
                         }
 
                         Label {
-                            visible: queuePanel.hasCtrl && audioController.streamCodec.length > 0
-                            text: queuePanel.hasCtrl ? audioController.streamCodec : ""
+                            readonly property string qualityText: queuePanel.hasCtrl
+                                ? Theme.formatAudioQuality(
+                                      audioController.streamCodec,
+                                      audioController.streamBitrateKbps,
+                                      audioController.streamSampleRateHz,
+                                      audioController.streamBitDepth,
+                                      true)
+                                : ""
+                            Layout.fillWidth: true
+                            visible: qualityText.length > 0
+                            text: qualityText
                             color: Theme.textMuted
                             font.pixelSize: 10
                             font.bold: true
+                            elide: Text.ElideRight
                         }
                     }
                 }

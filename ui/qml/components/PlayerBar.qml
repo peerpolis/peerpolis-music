@@ -853,11 +853,19 @@ Rectangle {
             Button {
                 id: sourceCodecPill
                 objectName: "playerSourceChip"
+                readonly property string qualityLabel: playerBar.hasCtrl
+                    ? Theme.formatAudioQuality(
+                          audioController.streamCodec,
+                          audioController.streamBitrateKbps,
+                          audioController.streamSampleRateHz,
+                          audioController.streamBitDepth,
+                          true)
+                    : ""
                 readonly property string pillLabel: {
                     if (!playerBar.hasCtrl || audioController.currentStreamUrl.toString().length === 0) return ""
                     var parts = []
-                    if (audioController.streamCodec.length > 0) {
-                        parts.push(audioController.streamCodec)
+                    if (qualityLabel.length > 0) {
+                        parts.push(qualityLabel)
                     }
                     if (audioController.streamTier === 1) parts.push(qsTr("Local"))
                     else if (audioController.streamTier === 2) parts.push(qsTr("Group"))

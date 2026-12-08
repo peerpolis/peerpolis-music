@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.48.0" date="2026-12-08">
+      <description>
+        <p>
+          Displays technical audio quality telemetry (codec, bitrate, sample rate,
+          and bit depth) during playback and in track and album source listings,
+          combining daemon/local header probing, live libmpv decoder metrics,
+          and release-title hints clearly distinguished until verified.
+        </p>
+      </description>
+    </release>
     <release version="0.47.0" date="2026-12-08">
       <description>
         <p>

@@ -75,6 +75,9 @@ var (
 	// minVersionLibraryPromotionTelemetry is Core M19.4 (library promotion and
 	// deduplication telemetry in GetDiagnosticsResponse.library_promotion).
 	minVersionLibraryPromotionTelemetry = SemVer{Major: 0, Minor: 32, Patch: 0}
+	// minVersionAudioQuality is Core M21 (probed audio codec, bitrate, sample rate,
+	// bit depth, and channel count on SearchHit, LibraryItemInfo, Archive, and YouTube).
+	minVersionAudioQuality = SemVer{Major: 0, Minor: 36, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -224,6 +227,17 @@ func LibraryPromotionTelemetryVersionSupported(raw string) (supported bool, know
 		return false, false
 	}
 	return CompareCore(parsed, minVersionLibraryPromotionTelemetry) >= 0, true
+}
+
+// AudioQualityTelemetryVersionSupported reports whether the connected peerpolisd
+// version exposes Core M21 audio quality metadata (codec, bitrate_kbps,
+// sample_rate_hz, bit_depth, channels). `known` is false when unparseable.
+func AudioQualityTelemetryVersionSupported(raw string) (supported bool, known bool) {
+	parsed, ok := ParseDaemonVersion(raw)
+	if !ok {
+		return false, false
+	}
+	return CompareCore(parsed, minVersionAudioQuality) >= 0, true
 }
 
 // FeatureMinimumVersion returns the documented minimum peerpolisd version for

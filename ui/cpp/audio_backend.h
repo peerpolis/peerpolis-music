@@ -168,5 +168,6 @@ signals:
     void durationChanged(qint64 durationMs);
     void endOfMedia();
     void gaplessTransitioned(const QUrl& newUrl);
+    void audioParamsChanged(int bitrateKbps, int sampleRateHz, int bitDepth, int channels);
     void errorOccurred(const QString& errorString);
 };

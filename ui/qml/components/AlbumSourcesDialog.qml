@@ -2206,6 +2206,16 @@ OverlayPanel {
                             }
 
                             Label {
+                                readonly property string qualitySummary: Theme.formatAudioQuality(
+                                    modelData.codec,
+                                    modelData.bitrate_kbps,
+                                    modelData.sample_rate_hz,
+                                    modelData.bit_depth,
+                                    false)
+                                readonly property bool isQualityHint: !Boolean(modelData.quality_probed)
+                                    && (Number(modelData.bitrate_kbps || 0) > 0
+                                        || Number(modelData.sample_rate_hz || 0) > 0
+                                        || Number(modelData.bit_depth || 0) > 0)
                                 Layout.fillWidth: true
                                 text: modelData.inspect_state === "pending"
                                       ? qsTr("Checking coverage…")
@@ -2213,7 +2223,7 @@ OverlayPanel {
                                           ? root.downloadBlockedReason(modelData)
                                           : (root.sourceTierLabel(modelData.tier)
                                              + (modelData.provider_name ? " • " + String(modelData.provider_name) : "")
-                                             + (modelData.codec ? " • " + String(modelData.codec) : "")
+                                             + (qualitySummary.length > 0 ? " • " + qualitySummary + (isQualityHint ? " " + qsTr("(hint)") : "") : "")
                                              + (modelData.quality ? " • " + String(modelData.quality) : "")
                                              + (modelData.size_bytes ? " • " + root.formatBytesLabel(Number(modelData.size_bytes)) : "")))
                                 color: modelData.inspect_state === "pending"

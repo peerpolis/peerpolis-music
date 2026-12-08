@@ -872,6 +872,64 @@ private slots:
         f.waitSettled(20);
         m16::verifyNoWarnings(f.harness.warnings);
     }
+
+    // UI M43: album source rows show codec, bitrate, sample rate, and bit depth,
+    // distinguishing unprobed title hints from probed file/stream telemetry.
+    void albumSourcesQualityTelemetryAndHintLabel()
+    {
+        m16::MainFixture f;
+        QObject* dialog = nullptr;
+        QVERIFY(prepareDialog(f, 3, &dialog));
+
+        QVariantMap probedSource = albumSource(QStringLiteral("src_probed"));
+        probedSource.insert(QStringLiteral("tier"), 1);
+        probedSource.insert(QStringLiteral("codec"), QStringLiteral("FLAC"));
+        probedSource.insert(QStringLiteral("bitrate_kbps"), 1411);
+        probedSource.insert(QStringLiteral("sample_rate_hz"), 44100);
+        probedSource.insert(QStringLiteral("bit_depth"), 16);
+        probedSource.insert(QStringLiteral("quality_probed"), true);
+        probedSource.insert(QStringLiteral("quality"), QString());
+
+        QVariantMap hintSource = albumSource(QStringLiteral("src_hint"));
+        hintSource.insert(QStringLiteral("rank"), 2);
+        hintSource.insert(QStringLiteral("codec"), QStringLiteral("FLAC"));
+        hintSource.insert(QStringLiteral("bitrate_kbps"), 2800);
+        hintSource.insert(QStringLiteral("sample_rate_hz"), 96000);
+        hintSource.insert(QStringLiteral("bit_depth"), 24);
+        hintSource.insert(QStringLiteral("quality_probed"), false);
+        hintSource.insert(QStringLiteral("quality"), QString());
+
+        QVERIFY(openDialog(dialog, kAlbumMbid, albumTracks()));
+        f.waitSettled(30);
+        const QString request = f.bridge.lastRequestIdFor(QStringLiteral("album.sources.resolve"));
+        f.bridge.reply(request, QStringLiteral("album.sources.resolve"),
+                       readyPayload(QVariantList{ probedSource, hintSource }));
+        f.waitSettled(60);
+
+        QCOMPARE(dialogState(dialog), QStringLiteral("ready"));
+        QQuickItem* list = findVisualByName(f.window->contentItem(), QStringLiteral("albumSourcesList"));
+        QVERIFY(list != nullptr);
+
+        QStringList rendered;
+        QList<QQuickItem*> queue{list};
+        while (!queue.isEmpty()) {
+            QQuickItem* cur = queue.takeFirst();
+            const QVariant textVar = cur->property("text");
+            if (textVar.isValid() && !textVar.toString().isEmpty()) {
+                rendered.append(textVar.toString());
+            }
+            queue.append(cur->childItems());
+        }
+        const QString joined = rendered.join(QStringLiteral("\n"));
+        QVERIFY2(joined.contains(QStringLiteral("FLAC \u2022 1411 kbps \u2022 44.1 kHz \u2022 16-bit")),
+                 qPrintable(joined));
+        QVERIFY2(joined.contains(QStringLiteral("FLAC \u2022 2800 kbps \u2022 96 kHz \u2022 24-bit (hint)")),
+                 qPrintable(joined));
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        f.waitSettled(20);
+        m16::verifyNoWarnings(f.harness.warnings);
+    }
 };
 
 QTEST_MAIN(TestM22DialogUi)

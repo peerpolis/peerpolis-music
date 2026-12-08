@@ -336,12 +336,16 @@ ScrollView {
         }
     }
 
-    function formatCodecPill(codec, bitrateKbps) {
-        var c = codec ? String(codec).toUpperCase() : ""
-        if (bitrateKbps && bitrateKbps > 0) {
-            return c.length > 0 ? (c + " " + bitrateKbps + "k") : (bitrateKbps + "k")
+    function formatCodecPill(codec, bitrateKbps, sampleRateHz, bitDepth, compact, qualityProbed) {
+        var text = Theme.formatAudioQuality(codec, bitrateKbps, sampleRateHz, bitDepth, compact === true)
+        if (text.length === 0) return ""
+        var hasDetails = Number(bitrateKbps || 0) > 0
+            || Number(sampleRateHz || 0) > 0
+            || Number(bitDepth || 0) > 0
+        if (qualityProbed === false && hasDetails) {
+            return text + " " + qsTr("(hint)")
         }
-        return c
+        return text
     }
 
     function deliveryChipText(candidate) {
@@ -638,8 +642,18 @@ ScrollView {
                     }
 
                     Label {
-                        visible: sourcesPanel.hasCtrl && sourcesPanel.formatCodecPill(audioController.streamCodec, audioController.streamBitrateKbps).length > 0
-                        text: sourcesPanel.hasCtrl ? sourcesPanel.formatCodecPill(audioController.streamCodec, audioController.streamBitrateKbps) : ""
+                        objectName: "sourcesActiveQualityText"
+                        readonly property string qualityText: sourcesPanel.hasCtrl
+                            ? sourcesPanel.formatCodecPill(
+                                  audioController.streamCodec,
+                                  audioController.streamBitrateKbps,
+                                  audioController.streamSampleRateHz,
+                                  audioController.streamBitDepth,
+                                  false,
+                                  audioController.streamQualityProbed)
+                            : ""
+                        visible: qualityText.length > 0
+                        text: qualityText
                         color: Theme.textPrimary
                         font.pixelSize: 10
                         font.bold: true
@@ -1000,7 +1014,13 @@ ScrollView {
                         readonly property string candId: modelData && modelData.candidate_id ? modelData.candidate_id : (modelData && modelData.stream_url ? modelData.stream_url : "")
                         readonly property bool isActive: sourcesPanel.hasCtrl && candId.length > 0 && audioController.activeCandidateId === candId
                         readonly property color tierColor: sourcesPanel.tierBadgeColor(modelData ? modelData.tier : 0, modelData ? modelData.availability_tier : "")
-                        readonly property string codecText: sourcesPanel.formatCodecPill(modelData ? modelData.codec : "", modelData ? modelData.bitrate_kbps : 0)
+                        readonly property string codecText: sourcesPanel.formatCodecPill(
+                            modelData ? modelData.codec : "",
+                            modelData ? modelData.bitrate_kbps : 0,
+                            modelData ? modelData.sample_rate_hz : 0,
+                            modelData ? modelData.bit_depth : 0,
+                            true,
+                            modelData ? modelData.quality_probed : true)
                         readonly property bool keyboardFocused: sourcesCandidatesList.keyboardActive && sourcesCandidatesList.currentIndex === candCard.index
                         readonly property bool selected: sourcesCandidatesList.currentIndex === candCard.index
                         readonly property string accessibleName: {

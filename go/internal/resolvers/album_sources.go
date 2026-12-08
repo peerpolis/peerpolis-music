@@ -27,11 +27,11 @@ const (
 
 // AlbumSourcesOptions describes one album source scan.
 type AlbumSourcesOptions struct {
-	Tracks          []metadata.TrackMeta
-	AlbumTitle      string
-	ArtistName      string
-	IncludeExternal bool
-	Quality         string
+	Tracks            []metadata.TrackMeta
+	AlbumTitle        string
+	ArtistName        string
+	IncludeExternal   bool
+	Quality           string
 	SourceOrder       []string
 	MinTorrentSeeders int
 	ForceYouTube      bool
@@ -90,6 +90,11 @@ type AlbumSource struct {
 	Delivery          string                     `json:"delivery,omitempty"`
 	Codec             string                     `json:"codec,omitempty"`
 	Quality           string                     `json:"quality,omitempty"`
+	BitrateKbps       int                        `json:"bitrate_kbps,omitempty"`
+	SampleRateHz      int                        `json:"sample_rate_hz,omitempty"`
+	BitDepth          int                        `json:"bit_depth,omitempty"`
+	Channels          int                        `json:"channels,omitempty"`
+	QualityProbed     bool                       `json:"quality_probed,omitempty"`
 	SizeBytes         uint64                     `json:"size_bytes,omitempty"`
 	Seeders           int                        `json:"seeders"`
 	MatchedTracks     int                        `json:"matched_tracks"`
@@ -109,22 +114,22 @@ type AlbumSource struct {
 
 // AlbumSourcesResult is the complete scan output before session wrapping.
 type AlbumSourcesResult struct {
-	Sources               []AlbumSource
-	Warnings              []string
-	ProviderErrors        []ProviderError
-	TierMix               map[string]int
-	ProviderQueries       int
-	InspectCalls          int
-	ExternalQueried       bool
-	ExternalProviderCount int
-	DebridProviderCount   int
-	SourceOrderApplied    []string
-	OrderingSummary       string
-	Complete              bool
-	TimingsMS             map[string]int64
-	YouTubeQueried        bool
+	Sources                []AlbumSource
+	Warnings               []string
+	ProviderErrors         []ProviderError
+	TierMix                map[string]int
+	ProviderQueries        int
+	InspectCalls           int
+	ExternalQueried        bool
+	ExternalProviderCount  int
+	DebridProviderCount    int
+	SourceOrderApplied     []string
+	OrderingSummary        string
+	Complete               bool
+	TimingsMS              map[string]int64
+	YouTubeQueried         bool
 	YouTubeCapabilityState string
-	YouTubeCapabilityHint string
+	YouTubeCapabilityHint  string
 }
 
 type inspectCacheEntry struct {
@@ -777,6 +782,10 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		percent = matched * 100 / total
 	}
 	codec := dominantCodec(g.cands)
+	bitrateKbps, sampleRateHz, bitDepth, channels, qualityProbed := dominantAlbumQuality(g.primary, g.cands)
+	if codec == "" && g.primary.Codec != "" {
+		codec = g.primary.Codec
+	}
 	quality := "lossy"
 	if isLosslessCodec(codec) {
 		quality = "lossless"
@@ -825,6 +834,11 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		Delivery:          g.primary.Delivery,
 		Codec:             codec,
 		Quality:           quality,
+		BitrateKbps:       bitrateKbps,
+		SampleRateHz:      sampleRateHz,
+		BitDepth:          bitDepth,
+		Channels:          channels,
+		QualityProbed:     qualityProbed,
 		SizeBytes:         size,
 		Seeders:           seeders,
 		MatchedTracks:     matched,
@@ -863,6 +877,62 @@ func truncateUnmatched(in []UnmatchedTrack) []UnmatchedTrack {
 		return in[:25]
 	}
 	return in
+}
+
+func dominantAlbumQuality(primary StreamCandidate, cands []StreamCandidate) (bitrateKbps, sampleRateHz, bitDepth, channels int, probed bool) {
+	all := make([]StreamCandidate, 0, len(cands)+1)
+	if primary.CandidateID != "" || primary.ReleaseTitle != "" || primary.Codec != "" {
+		all = append(all, primary)
+	}
+	all = append(all, cands...)
+	for _, c := range all {
+		if c.QualityProbed {
+			probed = true
+			if bitrateKbps == 0 && c.BitrateKbps > 0 {
+				bitrateKbps = c.BitrateKbps
+			}
+			if sampleRateHz == 0 && c.SampleRateHz > 0 {
+				sampleRateHz = c.SampleRateHz
+			}
+			if bitDepth == 0 && c.BitDepth > 0 {
+				bitDepth = c.BitDepth
+			}
+			if channels == 0 && c.Channels > 0 {
+				channels = c.Channels
+			}
+		}
+	}
+	for _, c := range all {
+		if bitrateKbps == 0 && c.BitrateKbps > 0 {
+			bitrateKbps = c.BitrateKbps
+		}
+		if sampleRateHz == 0 && c.SampleRateHz > 0 {
+			sampleRateHz = c.SampleRateHz
+		}
+		if bitDepth == 0 && c.BitDepth > 0 {
+			bitDepth = c.BitDepth
+		}
+		if channels == 0 && c.Channels > 0 {
+			channels = c.Channels
+		}
+	}
+	if title := strings.TrimSpace(primary.ReleaseTitle); title != "" &&
+		(bitrateKbps == 0 || sampleRateHz == 0 || bitDepth == 0) {
+		hint := ParseQualityHintsFromText(title)
+		if bitrateKbps == 0 {
+			bitrateKbps = hint.BitrateKbps
+		}
+		if sampleRateHz == 0 {
+			sampleRateHz = hint.SampleRateHz
+		}
+		if bitDepth == 0 {
+			bitDepth = hint.BitDepth
+		}
+		if channels == 0 {
+			channels = hint.Channels
+		}
+	}
+	return bitrateKbps, sampleRateHz, bitDepth, channels, probed
 }
 
 type albumDebrid struct {

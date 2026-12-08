@@ -114,8 +114,13 @@ func (y *YouTubeResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 func MapYouTubeCandidateToStream(track metadata.TrackMeta, c *pbv1.YouTubeCandidate) StreamCandidate {
 	artist := firstNonEmpty(c.GetArtist(), track.ArtistName)
 	title := firstNonEmpty(c.GetTitle(), track.Title)
-	codec := bestYouTubeCodec(c.GetAvailableFormats())
+	codec := firstNonEmpty(c.GetCodec(), bestYouTubeCodec(c.GetAvailableFormats()))
 	mime := mimeForYouTubeCodec(codec)
+	bitrateKbps := int(c.GetBitrateKbps())
+	sampleRateHz := int(c.GetSampleRateHz())
+	bitDepth := int(c.GetBitDepth())
+	channels := int(c.GetChannels())
+	probed := bitrateKbps > 0 || sampleRateHz > 0 || bitDepth > 0 || strings.TrimSpace(c.GetCodec()) != ""
 	releaseTitle := strings.TrimSpace(title)
 	if artist != "" && title != "" {
 		releaseTitle = artist + " - " + title
@@ -154,6 +159,11 @@ func MapYouTubeCandidateToStream(track metadata.TrackMeta, c *pbv1.YouTubeCandid
 		ReleaseTitle:      releaseTitle,
 		FileName:          fileName,
 		Codec:             strings.ToUpper(codec),
+		BitrateKbps:       bitrateKbps,
+		SampleRateHz:      sampleRateHz,
+		BitDepth:          bitDepth,
+		Channels:          channels,
+		QualityProbed:     probed,
 		MimeType:          mime,
 		Complete:          c.GetInLibrary(),
 		Score:             score,

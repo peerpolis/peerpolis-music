@@ -930,7 +930,8 @@ func (r *TorznabResolver) parseRSSItem(item torznabItem) (parsedTorznabItem, boo
 	}
 
 	sizeBytes := parseUint64Attr(firstNonEmpty(attrs["size"], item.Size, item.Enclosure.Length))
-	codec, bitrate := inferCodecAndBitrateFromText(strings.TrimSpace(item.Title + " " + attrs["codec"] + " " + attrs["format"]))
+	hint := ParseQualityHintsFromText(strings.TrimSpace(item.Title + " " + attrs["codec"] + " " + attrs["format"]))
+	codec, bitrate := hint.Codec, hint.BitrateKbps
 	if codec == "" && (sliceContains(attrCategories, "3040") || sliceContains(item.Category, "3040")) {
 		codec = "FLAC"
 	}
@@ -952,6 +953,10 @@ func (r *TorznabResolver) parseRSSItem(item torznabItem) (parsedTorznabItem, boo
 		ReleaseTitle:     strings.TrimSpace(item.Title),
 		Codec:            codec,
 		BitrateKbps:      bitrate,
+		SampleRateHz:     hint.SampleRateHz,
+		BitDepth:         hint.BitDepth,
+		Channels:         hint.Channels,
+		QualityProbed:    false,
 		SizeBytes:        sizeBytes,
 		Seeders:          max(0, seeders),
 		Leechers:         max(0, leechers),

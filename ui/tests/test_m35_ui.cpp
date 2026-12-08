@@ -59,6 +59,7 @@ class TestM35Ui : public QObject {
 private slots:
     void sourcesRowsAndContextMenuDuringLoad();
     void albumSourcesProgressiveRowsDuringSearch();
+    void m43QualityDisplayAcrossPlayerAndSources();
 };
 
 void TestM35Ui::sourcesRowsAndContextMenuDuringLoad()
@@ -247,6 +248,92 @@ void TestM35Ui::albumSourcesProgressiveRowsDuringSearch()
     QQuickItem* finalDownload = findVisualByName(window.contentItem(), QStringLiteral("albumSourceDownload_src_1"));
     QVERIFY(finalDownload != nullptr);
     QVERIFY(finalDownload->property("enabled").toBool());
+
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+void TestM35Ui::m43QualityDisplayAcrossPlayerAndSources()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController controller;
+    harness.expose(&bridge, &controller);
+
+    QVariantMap track;
+    track.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-m43-ui"));
+    track.insert(QStringLiteral("title"), QStringLiteral("M43 Track"));
+    track.insert(QStringLiteral("artist_name"), QStringLiteral("Artist"));
+    controller.inspectedTrack = track;
+    controller.currentTrack = track;
+    controller.currentStreamUrl = QUrl(QStringLiteral("http://127.0.0.1:17420/stream/local/1"));
+    controller.streamTier = 1;
+    controller.streamCodec = QStringLiteral("FLAC");
+    controller.streamBitrateKbps = 2800;
+    controller.streamSampleRateHz = 96000;
+    controller.streamBitDepth = 24;
+    controller.streamQualityProbed = true;
+
+    QVariantMap probedCand = m35Candidate(QStringLiteral("local-probed"),
+                                          QStringLiteral("http://127.0.0.1:17420/stream/local/1"));
+    probedCand.insert(QStringLiteral("bitrate_kbps"), 1411);
+    probedCand.insert(QStringLiteral("sample_rate_hz"), 44100);
+    probedCand.insert(QStringLiteral("bit_depth"), 16);
+    probedCand.insert(QStringLiteral("quality_probed"), true);
+
+    QVariantMap hintCand = m35Candidate(QStringLiteral("ext-hint"),
+                                        QStringLiteral("http://127.0.0.1:17420/stream/external/hint/0"));
+    hintCand.insert(QStringLiteral("tier"), 4);
+    hintCand.insert(QStringLiteral("sample_rate_hz"), 96000);
+    hintCand.insert(QStringLiteral("bit_depth"), 24);
+    hintCand.insert(QStringLiteral("quality_probed"), false);
+    controller.resolvedCandidates = QVariantList{probedCand, hintCand};
+
+    QQuickWindow window;
+    window.resize(1000, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowActive(&window, 2000));
+
+    std::unique_ptr<QQmlComponent> srcComp = harness.comp(QStringLiteral("SourcesPanel"));
+    QVERIFY2(srcComp->status() == QQmlComponent::Ready, qPrintable(srcComp->errorString()));
+    std::unique_ptr<QQuickItem> srcView(qobject_cast<QQuickItem*>(srcComp->create(harness.engine.rootContext())));
+    QVERIFY(srcView != nullptr);
+    srcView->setParentItem(window.contentItem());
+    srcView->setWidth(window.width());
+    srcView->setHeight(window.height());
+    QTest::qWait(40);
+
+    QCOMPARE(itemText(&window, QStringLiteral("sourcesActiveQualityText")),
+             QStringLiteral("FLAC \u2022 2800 kbps \u2022 96 kHz \u2022 24-bit"));
+
+    QList<QQuickItem*> cards;
+    QList<QQuickItem*> queue{srcView.get()};
+    while (!queue.isEmpty()) {
+        QQuickItem* cur = queue.takeFirst();
+        if (cur->objectName() == QStringLiteral("sourcesCandidateCard")) {
+            cards.append(cur);
+        }
+        queue.append(cur->childItems());
+    }
+    QVERIFY(cards.size() >= 2);
+    QCOMPARE(cards.at(0)->property("codecText").toString(),
+             QStringLiteral("FLAC \u2022 16-bit/44.1 kHz"));
+    QCOMPARE(cards.at(1)->property("codecText").toString(),
+             QStringLiteral("FLAC \u2022 24-bit/96 kHz (hint)"));
+
+    std::unique_ptr<QQmlComponent> barComp = harness.comp(QStringLiteral("PlayerBar"));
+    QVERIFY2(barComp->status() == QQmlComponent::Ready, qPrintable(barComp->errorString()));
+    std::unique_ptr<QQuickItem> barView(qobject_cast<QQuickItem*>(barComp->create(harness.engine.rootContext())));
+    QVERIFY(barView != nullptr);
+    barView->setParentItem(window.contentItem());
+    barView->setWidth(window.width());
+    barView->setHeight(96);
+    QTest::qWait(40);
+
+    QQuickItem* chip = findVisualByName(barView.get(), QStringLiteral("playerSourceChip"));
+    QVERIFY(chip != nullptr);
+    QVERIFY(chip->isVisible());
+    QCOMPARE(chip->property("pillLabel").toString(),
+             QStringLiteral("FLAC \u2022 24-bit/96 kHz \u2022 Local"));
 
     m16::verifyNoWarnings(harness.warnings);
 }

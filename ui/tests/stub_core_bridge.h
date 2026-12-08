@@ -427,6 +427,10 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool youtubeQueried MEMBER youtubeQueried NOTIFY propertyChanged)
     Q_PROPERTY(int streamActivePeers MEMBER streamActivePeers NOTIFY propertyChanged)
     Q_PROPERTY(int streamBitrateKbps MEMBER streamBitrateKbps NOTIFY propertyChanged)
+    Q_PROPERTY(int streamSampleRateHz MEMBER streamSampleRateHz NOTIFY propertyChanged)
+    Q_PROPERTY(int streamBitDepth MEMBER streamBitDepth NOTIFY propertyChanged)
+    Q_PROPERTY(int streamChannels MEMBER streamChannels NOTIFY propertyChanged)
+    Q_PROPERTY(bool streamQualityProbed MEMBER streamQualityProbed NOTIFY propertyChanged)
     Q_PROPERTY(QString streamCodec MEMBER streamCodec NOTIFY propertyChanged)
     Q_PROPERTY(int streamLeechers MEMBER streamLeechers NOTIFY propertyChanged)
     Q_PROPERTY(QString streamProviderName MEMBER streamProviderName NOTIFY propertyChanged)
@@ -729,6 +733,10 @@ public:
     bool youtubeQueried = false;
     int streamActivePeers = 0;
     int streamBitrateKbps = 0;
+    int streamSampleRateHz = 0;
+    int streamBitDepth = 0;
+    int streamChannels = 0;
+    bool streamQualityProbed = false;
     QString streamCodec;
     int streamLeechers = 0;
     QString streamProviderName;

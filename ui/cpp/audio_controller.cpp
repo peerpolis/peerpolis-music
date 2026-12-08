@@ -290,6 +290,38 @@ void AudioController::bindBackendSignals() {
         }
     });
 
+    connect(m_backend.get(), &AudioBackend::audioParamsChanged, this,
+            [this](int bitrateKbps, int sampleRateHz, int bitDepth, int channels) {
+        if (m_currentStreamUrl.isEmpty()) {
+            return;
+        }
+        bool changed = false;
+        const bool canReplaceHint = !m_streamQualityProbed;
+        if (bitrateKbps > 0 && (canReplaceHint || m_streamBitrateKbps <= 0) && m_streamBitrateKbps != bitrateKbps) {
+            m_streamBitrateKbps = bitrateKbps;
+            changed = true;
+        }
+        if (sampleRateHz > 0 && (canReplaceHint || m_streamSampleRateHz <= 0) && m_streamSampleRateHz != sampleRateHz) {
+            m_streamSampleRateHz = sampleRateHz;
+            changed = true;
+        }
+        if (bitDepth > 0 && (canReplaceHint || m_streamBitDepth <= 0) && m_streamBitDepth != bitDepth) {
+            m_streamBitDepth = bitDepth;
+            changed = true;
+        }
+        if (channels > 0 && (canReplaceHint || m_streamChannels <= 0) && m_streamChannels != channels) {
+            m_streamChannels = channels;
+            changed = true;
+        }
+        if (canReplaceHint && (bitrateKbps > 0 || sampleRateHz > 0 || bitDepth > 0 || channels > 0)) {
+            m_streamQualityProbed = true;
+            changed = true;
+        }
+        if (changed) {
+            emit currentStreamChanged();
+        }
+    });
+
     connect(m_backend.get(), &AudioBackend::endOfMedia, this, [this]() {
         if (m_partyModeActive) {
             if (m_partyIsHost) {
@@ -1410,6 +1442,10 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
     m_streamGroupName = candidate.value(QStringLiteral("group_name")).toString();
     m_streamCodec = candidate.value(QStringLiteral("codec")).toString();
     m_streamBitrateKbps = candidate.value(QStringLiteral("bitrate_kbps")).toInt();
+    m_streamSampleRateHz = candidate.value(QStringLiteral("sample_rate_hz")).toInt();
+    m_streamBitDepth = candidate.value(QStringLiteral("bit_depth")).toInt();
+    m_streamChannels = candidate.value(QStringLiteral("channels")).toInt();
+    m_streamQualityProbed = candidate.value(QStringLiteral("quality_probed")).toBool();
     m_streamSeeders = candidate.value(QStringLiteral("seeders")).toInt();
     m_streamLeechers = candidate.value(QStringLiteral("leechers")).toInt();
     m_streamActivePeers = candidate.value(QStringLiteral("active_peers")).toInt();
@@ -2168,6 +2204,10 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamGroupName.clear();
     m_streamCodec.clear();
     m_streamBitrateKbps = 0;
+    m_streamSampleRateHz = 0;
+    m_streamBitDepth = 0;
+    m_streamChannels = 0;
+    m_streamQualityProbed = false;
     m_streamSeeders = 0;
     m_streamLeechers = 0;
     m_streamActivePeers = 0;

@@ -6,6 +6,23 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 43 — Audio Quality Telemetry (Codec, Bitrate, Sample Rate, Bit Depth)
+([SPEC.md §8 UI M43](SPEC.md#ui-milestone-43-audio-quality-telemetry-codec-bitrate-sample-rate-bit-depth)).
+
+### Added
+
+- Technical audio quality telemetry (`codec`, `bitrate_kbps`, `sample_rate_hz`, `bit_depth`, `channels`, `quality_probed`) across `StreamCandidate`, `AlbumSource`, Core M21 (`0.36.0+`) `OpenArchiveStream`/`YouTubeStreamCandidate`/`LibraryItemInfo` mappings, pure-Go local file header probing (`ProbeLocalAudioFile` for FLAC, WAV, Ogg/Opus, MP3), and Torznab release-title hint extraction (`ParseQualityHintsFromText`).
+- Live `libmpv` audio stream property observation in `MpvBackend` (`audio-bitrate`, `audio-params/samplerate`, integer `audio-params/format`, `audio-params/channel-count`) wired through `AudioController` (`streamSampleRateHz`, `streamBitDepth`, `streamChannels`, `streamQualityProbed`), upgrading unprobed release hints upon playback confirmation without reporting decoded float/s32 lossy precision as bit depth.
+- Unified quality formatting via `Theme.formatAudioQuality` across `PlayerBar`, `NowPlayingSheet`, `QueuePanel`, `SourcesPanel` (Active Stream Telemetry & candidate pills), and `AlbumSourcesDialog`, labeling unprobed title-derived metrics with `(hint)`.
+
+### Verification
+
+- `TestCompatAudioQualityTelemetry`, `TestM43ParseQualityHintsFromText`, `TestM43ProbeLocalAudioFileFLACAndWAV`, `TestM43MapYouTubeCandidateQualityFields`, `TestM43AlbumSourceDominantQualityAndDedupeCopy`, `audio_controller` (`multiTierSourcesFallbackAndStreamTelemetry`, `m43LiveAudioParamsAndHintOverride`), `m35_ui` (`m43QualityDisplayAcrossPlayerAndSources`), `m22_dialog_ui` (`albumSourcesQualityTelemetryAndHintLabel`), `make version-check`, and `make verify` pass.
+
 ## [0.47.0] - 2026-12-08
 
 ### Milestone

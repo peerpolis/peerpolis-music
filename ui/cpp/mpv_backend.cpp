@@ -26,6 +26,10 @@ enum PropertyReplyUserData : uint64_t {
     kPropPlaylistPos = 6,
     kPropCacheBufferingState = 7,
     kPropDemuxerCacheState = 8,
+    kPropAudioBitrate = 9,
+    kPropAudioSampleRate = 10,
+    kPropAudioFormat = 11,
+    kPropAudioChannels = 12,
 };
 
 } // namespace
@@ -133,6 +137,11 @@ MpvBackend::MpvBackend(QObject* parent)
     // UI Milestone 21: truthful buffered-range source. Seekable ranges describe media time that
     // can be played without a network wait; eof-cached means the whole stream is cached.
     mpv_observe_property(m_mpv, kPropDemuxerCacheState, "demuxer-cache-state", MPV_FORMAT_NODE);
+    // UI Milestone 43: live audio stream telemetry (bitrate, sample rate, sample format, channels).
+    mpv_observe_property(m_mpv, kPropAudioBitrate, "audio-bitrate", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, kPropAudioSampleRate, "audio-params/samplerate", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, kPropAudioFormat, "audio-params/format", MPV_FORMAT_STRING);
+    mpv_observe_property(m_mpv, kPropAudioChannels, "audio-params/channel-count", MPV_FORMAT_INT64);
 
     mpv_set_wakeup_callback(m_mpv, &MpvBackend::onMpvWakeup, this);
 
@@ -399,6 +408,14 @@ void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
                 m_lastDurationMs = -1;
                 m_bufferTracker.onStop();
                 emit bufferEndChanged(-1);
+                if (m_audioBitrateKbps != 0 || m_audioSampleRateHz != 0 ||
+                    m_audioBitDepth != 0 || m_audioChannels != 0) {
+                    m_audioBitrateKbps = 0;
+                    m_audioSampleRateHz = 0;
+                    m_audioBitDepth = 0;
+                    m_audioChannels = 0;
+                    emit audioParamsChanged(0, 0, 0, 0);
+                }
             }
         } else if (std::strcmp(prop->name, "paused-for-cache") == 0) {
             if (m_buffering != flagVal) {
@@ -426,6 +443,12 @@ void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
             if (ms != m_lastDurationMs) {
                 m_lastDurationMs = ms;
                 emit durationChanged(ms);
+            }
+        } else if (std::strcmp(prop->name, "audio-bitrate") == 0) {
+            const int kbps = sec > 0.0 ? static_cast<int>(std::llround(sec / 1000.0)) : 0;
+            if (kbps != m_audioBitrateKbps) {
+                m_audioBitrateKbps = kbps;
+                emit audioParamsChanged(m_audioBitrateKbps, m_audioSampleRateHz, m_audioBitDepth, m_audioChannels);
             }
         }
         break;
@@ -459,6 +482,42 @@ void MpvBackend::handlePropertyChange(const mpv_event_property* prop) {
                 const char* pruneCmd[] = {"playlist-remove", "0", nullptr};
                 mpv_command_async(m_mpv, 0, pruneCmd);
                 emit gaplessTransitioned(transitionedUrl);
+            }
+        } else if (std::strcmp(prop->name, "audio-params/samplerate") == 0) {
+            const int hz = val > 0 ? static_cast<int>(val) : 0;
+            if (hz != m_audioSampleRateHz) {
+                m_audioSampleRateHz = hz;
+                emit audioParamsChanged(m_audioBitrateKbps, m_audioSampleRateHz, m_audioBitDepth, m_audioChannels);
+            }
+        } else if (std::strcmp(prop->name, "audio-params/channel-count") == 0) {
+            const int ch = val > 0 ? static_cast<int>(val) : 0;
+            if (ch != m_audioChannels) {
+                m_audioChannels = ch;
+                emit audioParamsChanged(m_audioBitrateKbps, m_audioSampleRateHz, m_audioBitDepth, m_audioChannels);
+            }
+        }
+        break;
+    }
+
+    case MPV_FORMAT_STRING: {
+        const char* const* strPtr = static_cast<const char* const*>(prop->data);
+        const char* fmt = (strPtr != nullptr && *strPtr != nullptr) ? *strPtr : "";
+        if (std::strcmp(prop->name, "audio-params/format") == 0) {
+            // Only map integer PCM formats whose bit width matches source precision; leave
+            // float/s32 decoded output at 0 so lossy streams do not report fake 32-bit depth.
+            int depth = 0;
+            if (std::strcmp(fmt, "u8") == 0) {
+                depth = 8;
+            } else if (std::strcmp(fmt, "s16") == 0 || std::strcmp(fmt, "s16p") == 0 ||
+                       std::strcmp(fmt, "u16") == 0 || std::strcmp(fmt, "u16p") == 0) {
+                depth = 16;
+            } else if (std::strcmp(fmt, "s24") == 0 || std::strcmp(fmt, "s24p") == 0 ||
+                       std::strcmp(fmt, "s24_32") == 0 || std::strcmp(fmt, "s24_32p") == 0) {
+                depth = 24;
+            }
+            if (depth != m_audioBitDepth) {
+                m_audioBitDepth = depth;
+                emit audioParamsChanged(m_audioBitrateKbps, m_audioSampleRateHz, m_audioBitDepth, m_audioChannels);
             }
         }
         break;

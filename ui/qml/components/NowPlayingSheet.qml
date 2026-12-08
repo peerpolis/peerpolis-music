@@ -364,9 +364,17 @@ Popup {
                                 if (audioController.streamTier === 4) return qsTr("Addon")
                                 return qsTr("Unknown")
                             }
+                            readonly property string qualityText: sheet.hasCtrl
+                                ? Theme.formatAudioQuality(
+                                      audioController.streamCodec,
+                                      audioController.streamBitrateKbps,
+                                      audioController.streamSampleRateHz,
+                                      audioController.streamBitDepth,
+                                      false)
+                                : ""
                             readonly property string codecName: {
                                 if (!sheet.hasCtrl) return ""
-                                return audioController.streamCodec.length > 0 ? audioController.streamCodec : qsTr("unknown codec")
+                                return qualityText.length > 0 ? qualityText : qsTr("unknown codec")
                             }
                             readonly property string stateName: sheet.hasCtrl && tierName.length > 0
                                 ? qsTr("%1 stream, %2").arg(tierName).arg(codecName)
@@ -378,7 +386,7 @@ Popup {
                             text: {
                                 if (!sheet.hasCtrl) return ""
                                 var parts = []
-                                if (audioController.streamCodec.length > 0) parts.push(audioController.streamCodec)
+                                if (qualityText.length > 0) parts.push(qualityText)
                                 if (audioController.streamTier === 1) parts.push(qsTr("Local"))
                                 else if (audioController.streamTier === 2) parts.push(qsTr("Group"))
                                 else if (audioController.streamTier === 3) parts.push(qsTr("Public"))

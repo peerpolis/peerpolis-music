@@ -107,6 +107,10 @@ type StreamCandidate struct {
 	MimeType           string                    `json:"mime_type,omitempty"`
 	Codec              string                    `json:"codec,omitempty"`
 	BitrateKbps        int                       `json:"bitrate_kbps,omitempty"`
+	SampleRateHz       int                       `json:"sample_rate_hz,omitempty"`
+	BitDepth           int                       `json:"bit_depth,omitempty"`
+	Channels           int                       `json:"channels,omitempty"`
+	QualityProbed      bool                      `json:"quality_probed,omitempty"`
 	SizeBytes          uint64                    `json:"size_bytes,omitempty"`
 	Seeders            int                       `json:"seeders"`
 	Leechers           int                       `json:"leechers"`

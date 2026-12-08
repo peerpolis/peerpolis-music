@@ -71,6 +71,10 @@ private:
     bool m_buffering{false};
     qint64 m_lastPositionMs{-1};
     qint64 m_lastDurationMs{-1};
+    int m_audioBitrateKbps{0};
+    int m_audioSampleRateHz{0};
+    int m_audioBitDepth{0};
+    int m_audioChannels{0};
     // UI Milestone 21: emission/throttle bookkeeping for the truthful buffered-range signal.
     peerpolis::audio::BufferRangeTracker m_bufferTracker;
 

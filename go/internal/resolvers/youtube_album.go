@@ -146,6 +146,7 @@ func buildYouTubeAlbumSource(alb *pbv1.YouTubeAlbum, fallbackArtist, fallbackAlb
 	}
 
 	albumID := strings.TrimSpace(alb.GetAlbumId())
+	ytCodec, ytBitrate, ytSampleRate, ytBitDepth, ytChannels, ytProbed := dominantYouTubeTrackQuality(trackCands)
 	return AlbumSource{
 		SourceID:          "src_yt_" + albumID,
 		SourceKey:         "ext:yt:" + albumID,
@@ -161,7 +162,12 @@ func buildYouTubeAlbumSource(alb *pbv1.YouTubeAlbum, fallbackArtist, fallbackAlb
 		YouTubeVideoID:    firstVideoID,
 		YouTubeTrackCount: max(int(alb.GetTrackCount()), len(alb.GetTracks())),
 		Delivery:          DeliveryYouTubeMusic,
-		Codec:             "OPUS",
+		Codec:             ytCodec,
+		BitrateKbps:       ytBitrate,
+		SampleRateHz:      ytSampleRate,
+		BitDepth:          ytBitDepth,
+		Channels:          ytChannels,
+		QualityProbed:     ytProbed,
 		Quality:           "lossy",
 		MatchedTracks:     matched,
 		TotalTracks:       total,
@@ -179,7 +185,6 @@ func buildYouTubePerTrackAlbumSource(ctx context.Context, bridge YouTubeBridge, 
 	trackCands := make(map[string]StreamCandidate, limit)
 	unmatched := make([]UnmatchedTrack, 0)
 	var firstVideoID string
-
 	for i := 0; i < len(tracks); i++ {
 		tr := tracks[i]
 		key := albumTrackKey(tr)
@@ -224,6 +229,7 @@ func buildYouTubePerTrackAlbumSource(ctx context.Context, bridge YouTubeBridge, 
 	percent := matched * 100 / max(total, 1)
 	releaseTitle := firstNonEmpty(strings.TrimSpace(artist+" - "+album), "YouTube Music Tracks")
 	syntheticID := fmt.Sprintf("tracks:%s", normalizeAlbumText(artist+"|"+album))
+	ytCodec, ytBitrate, ytSampleRate, ytBitDepth, ytChannels, ytProbed := dominantYouTubeTrackQuality(trackCands)
 
 	return AlbumSource{
 		SourceID:          "src_yt_" + firstVideoID,
@@ -239,7 +245,12 @@ func buildYouTubePerTrackAlbumSource(ctx context.Context, bridge YouTubeBridge, 
 		YouTubeVideoID:    firstVideoID,
 		YouTubeTrackCount: matched,
 		Delivery:          DeliveryYouTubeMusic,
-		Codec:             "OPUS",
+		Codec:             ytCodec,
+		BitrateKbps:       ytBitrate,
+		SampleRateHz:      ytSampleRate,
+		BitDepth:          ytBitDepth,
+		Channels:          ytChannels,
+		QualityProbed:     ytProbed,
 		Quality:           "lossy",
 		MatchedTracks:     matched,
 		TotalTracks:       total,
@@ -308,4 +319,29 @@ func matchYouTubeAlbumTrack(target metadata.TrackMeta, pool []*pbv1.YouTubeCandi
 		return nil
 	}
 	return best
+}
+
+func dominantYouTubeTrackQuality(cands map[string]StreamCandidate) (codec string, bitrateKbps, sampleRateHz, bitDepth, channels int, probed bool) {
+	codec = "OPUS"
+	for _, c := range cands {
+		if strings.TrimSpace(c.Codec) != "" {
+			codec = strings.ToUpper(strings.TrimSpace(c.Codec))
+		}
+		if c.BitrateKbps > 0 && bitrateKbps == 0 {
+			bitrateKbps = c.BitrateKbps
+		}
+		if c.SampleRateHz > 0 && sampleRateHz == 0 {
+			sampleRateHz = c.SampleRateHz
+		}
+		if c.BitDepth > 0 && bitDepth == 0 {
+			bitDepth = c.BitDepth
+		}
+		if c.Channels > 0 && channels == 0 {
+			channels = c.Channels
+		}
+		if c.QualityProbed {
+			probed = true
+		}
+	}
+	return codec, bitrateKbps, sampleRateHz, bitDepth, channels, probed
 }
