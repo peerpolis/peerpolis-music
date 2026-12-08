@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.45.0" date="2026-12-08">
+      <description>
+        <p>
+          Eliminates online search delays when playing locally pinned or
+          auto-cached tracks by short-circuiting Play resolution to verified
+          local files across client offline pins and daemon library cache.
+        </p>
+      </description>
+    </release>
     <release version="0.44.0" date="2026-12-08">
       <description>
         <p>

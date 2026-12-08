@@ -2,6 +2,7 @@ package resolvers
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -95,6 +96,14 @@ type DaemonClient interface {
 	Search(ctx context.Context, req *pbv1.SearchRequest) ([]*pbv1.SearchHit, error)
 	GetSwarmHealth(ctx context.Context, groupID, infoHashV2Hex string) (*pbv1.SwarmStatus, error)
 	BuildStreamURL(hitStreamURL, groupID, piecesRootHex string) string
+}
+
+// DaemonLibraryLookup is an optional sub-interface implemented by daemon.Client
+// allowing fast local library pin lookup without invoking networked Search RPCs.
+type DaemonLibraryLookup interface {
+	SupportsLibrary() bool
+	ListLibraryPins(ctx context.Context, kind, cursor string, limit uint32) (*pbv1.ListLibraryPinsResponse, error)
+	ResolveLibraryPath(ctx context.Context, key *pbv1.LibraryKey) (*pbv1.ResolveLibraryPathResponse, error)
 }
 
 // StoreProviderLoader dynamically constructs active Tier 4 providers from library.AddonsStore.
@@ -702,9 +711,15 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	res.DaemonConnected = daemonConnected
 	res.ExternalSupportsLiveOpen = !effectiveOffline && daemonConnected && bridge != nil && bridge.SupportsExternalStreams()
 
+	if len(candidates) == 0 && daemonConnected && (effectiveOffline || (opts.IncludeExternal == nil && !opts.ForceYouTube)) {
+		if libCand, ok := r.resolveDaemonLocalLibraryCandidate(ctx, track); ok {
+			candidates = append(candidates, libCand)
+		}
+	}
+
 	if effectiveOffline {
 		// In offline mode, strictly resolve only local/pinned Tier 1 files and skip all remote/external queries.
-		if daemonConnected {
+		if len(candidates) == 0 && daemonConnected {
 			if ppCandidates, err := r.resolvePeerPolisTiers(ctx, track, opts, quality); err == nil {
 				for _, c := range ppCandidates {
 					if c.Tier == TierLocal && c.IsLocal {
@@ -737,6 +752,41 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 			})
 		}
 		res.Complete = true
+		res.TimingsMS = map[string]int64{
+			"local": time.Since(startedAt).Milliseconds(),
+			"total": time.Since(startedAt).Milliseconds(),
+		}
+		return res, nil
+	}
+
+	// UI M40: Instant local playback fast-path. When playing normally (IncludeExternal == nil
+	// and ForceYouTube == false) and a verified Tier 1 local file already exists on disk
+	// (offline pin, remote mirror file, or co-located daemon library pin/auto-cache),
+	// return immediately without stalling on networked daemon.Search or external addons.
+	if opts.IncludeExternal == nil && !opts.ForceYouTube && hasPlayableLocalCandidate(candidates) {
+		RankCandidatesWithPolicy(candidates, policy)
+		if len(candidates) > maxCandidates {
+			candidates = candidates[:maxCandidates]
+		}
+		res.Candidates = candidates
+		if len(candidates) > 0 {
+			best := candidates[0]
+			res.Best = &best
+		}
+		res.LocalPlayable = true
+		res.ExternalMode = fallbackMode
+		res.ExternalAutoDecision = "skipped_local_playable"
+		res.Complete = true
+		if progress != nil {
+			progress(ResolveProgress{
+				Phase:             ResolvePhaseLocal,
+				Candidates:        append([]StreamCandidate(nil), candidates...),
+				ExternalPhase:     "skipped",
+				ExternalAvailable: false,
+				LocalPlayable:     true,
+				ElapsedMS:         time.Since(startedAt).Milliseconds(),
+			})
+		}
 		res.TimingsMS = map[string]int64{
 			"local": time.Since(startedAt).Milliseconds(),
 			"total": time.Since(startedAt).Milliseconds(),
@@ -3026,4 +3076,111 @@ func resolveOfflinePinnedCandidate(ctx context.Context, lookup OfflinePinLookup,
 		IsLocal:          true,
 		Score:            1200,
 	}, true
+}
+
+func hasPlayableLocalCandidate(candidates []StreamCandidate) bool {
+	for _, c := range candidates {
+		if c.Tier == TierLocal && c.IsLocal && c.Complete && strings.HasPrefix(strings.TrimSpace(c.StreamURL), "file://") {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeFastPathToken(raw string) string {
+	t := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+	folded, _, err := transform.String(t, strings.ToLower(strings.TrimSpace(raw)))
+	if err != nil {
+		folded = strings.ToLower(strings.TrimSpace(raw))
+	}
+	return strings.Join(strings.Fields(folded), " ")
+}
+
+func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context, track metadata.TrackMeta) (StreamCandidate, bool) {
+	if r == nil || r.daemon == nil {
+		return StreamCandidate{}, false
+	}
+	libLookup, ok := r.daemon.(DaemonLibraryLookup)
+	if !ok || !libLookup.SupportsLibrary() {
+		return StreamCandidate{}, false
+	}
+	wantTitle := normalizeFastPathToken(track.Title)
+	if wantTitle == "" {
+		return StreamCandidate{}, false
+	}
+	wantArtist := normalizeFastPathToken(track.ArtistName)
+
+	pinsResp, err := libLookup.ListLibraryPins(ctx, "", "", 500)
+	if err != nil || pinsResp == nil {
+		return StreamCandidate{}, false
+	}
+	for _, pin := range pinsResp.GetPins() {
+		if pin == nil || pin.GetItem() == nil {
+			continue
+		}
+		it := pin.GetItem()
+		if !strings.EqualFold(strings.TrimSpace(it.GetState()), "present") || it.GetSizeBytes() == 0 {
+			continue
+		}
+		itTitle := normalizeFastPathToken(it.GetTitle())
+		if itTitle == "" || itTitle != wantTitle {
+			continue
+		}
+		if wantArtist != "" {
+			itArtist := normalizeFastPathToken(it.GetArtist())
+			itAlbumArtist := normalizeFastPathToken(it.GetAlbumArtist())
+			if itArtist != "" && itArtist != wantArtist && itAlbumArtist != wantArtist &&
+				!strings.Contains(itArtist, wantArtist) && !strings.Contains(wantArtist, itArtist) {
+				continue
+			}
+		}
+		pathResp, pErr := libLookup.ResolveLibraryPath(ctx, &pbv1.LibraryKey{ContentId: it.GetContentId()})
+		if pErr != nil || pathResp == nil || !pathResp.GetFound() {
+			continue
+		}
+		absPath := strings.TrimSpace(pathResp.GetAbsPath())
+		if absPath == "" {
+			continue
+		}
+		info, statErr := os.Stat(absPath)
+		if statErr != nil || info.IsDir() || info.Size() <= 0 {
+			continue
+		}
+		if cleanAbs, absErr := filepath.Abs(absPath); absErr == nil {
+			absPath = cleanAbs
+		}
+		fileURL := (&url.URL{
+			Scheme: "file",
+			Path:   filepath.ToSlash(absPath),
+		}).String()
+		baseName := filepath.Base(absPath)
+		codec, bitrate := inferCodecAndBitrateFromText(baseName)
+		if codec == "" && it.GetMimeType() != "" {
+			codec, bitrate = inferCodecAndBitrate(&pbv1.SearchHit{FileName: baseName, MimeType: it.GetMimeType()})
+		}
+		label := "Local Library"
+		if pin.GetPinKind() == "auto_cache" || pin.GetPinKind() == "prefetch" {
+			label = "Local Cache"
+		}
+		return StreamCandidate{
+			CandidateID:      "daemonlib:" + pin.GetPinId(),
+			Tier:             TierLocal,
+			AvailabilityTier: metadata.AvailabilityLocal,
+			SourceLabel:      label,
+			ProviderID:       pin.GetPinId(),
+			ProviderKind:     "daemon_library",
+			ProviderName:     "Daemon Library",
+			PiecesRoot:       hex.EncodeToString(it.GetPiecesRoot()),
+			StreamURL:        fileURL,
+			FileName:         baseName,
+			Codec:            codec,
+			BitrateKbps:      bitrate,
+			SizeBytes:        uint64(info.Size()),
+			Seeders:          1,
+			Complete:         true,
+			IsLocal:          true,
+			Score:            1180,
+		}, true
+	}
+	return StreamCandidate{}, false
 }

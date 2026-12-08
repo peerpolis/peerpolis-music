@@ -931,3 +931,11 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Update `Theme.tintColor(colorVal, alphaValue)` so QML `color` objects (`Theme.bgCanvas`, `Theme.bgElevated`, `Theme.statusError`, etc.) are tinted faithfully instead of failing `.length` checks and falling back to `#1DB954`.
   * Regression assertions in `m22d_ui` and `m31_ui` proving modal scrims and Library section cards render neutral dark channels rather than green fallback.
 * **Verification:** `m22d_ui`, `m31_ui`, `m24_1_ui`, `make version-check`, and `make verify` pass with zero QML warnings.
+
+### UI Milestone 40: Local / Cached Playback Fast-Path
+* **Goal:** Make pressing Play on tracks already present locally (client `offline_pins`, remote-daemon library mirror, or co-located `peerpolisd` library/auto-cache pins) start instantaneously without blocking on networked `daemon.Search` or external addon queries.
+* **Packages:** `go/internal/resolvers/` (`resolver.go`, `m40_fastpath_test.go`).
+* **Deliverables:**
+  * Optional `DaemonLibraryLookup` interface checked by `StreamResolver` to resolve local `peerpolisd` library/auto-cache pins via `ListLibraryPins` + `ResolveLibraryPath` + `os.Stat` without issuing networked P2P searches.
+  * Immediate fast-path return in `StreamResolver.Resolve` when `IncludeExternal == nil && !ForceYouTube` and a verified `TierLocal` (`file://`) candidate is present, keeping `Sources` panel inspection (`IncludeExternal != nil`) unchanged so group peers remain discoverable on demand.
+* **Verification:** `TestM40PlayFastPathSkipsRemoteSearchForOfflinePinAndDaemonLibraryCache` (`0` search/external calls on Play, normal `Search` on `IncludeExternal: false`), full Go test suites, and `make verify` pass.

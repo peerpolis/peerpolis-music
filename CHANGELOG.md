@@ -10,6 +10,21 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Build and verification performance across worktrees and landing hooks: `make verify` routes through `scripts/verify-smart.sh` (classifying `docs`, `version`, `scripts`, `ui-only`, `go-only` with `go list` reverse-closure + selective `embedded_node`/`bridge_smoke`, or `full` via `VERIFY_FULL=1` / `make verify-full`), removes hardcoded `-count=1` from local `test-go`/`test-go-embedded`, enables cross-worktree `ccache` (`CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true`) and parallel `ctest --parallel $(CTEST_JOBS)`, preserves `build/lib/libmusiccore.h` timestamps when C-ABI exports do not change, narrows `validate-packaging`/`version-surfaces` to `build-app`, and updates `scripts/post-commit-build.sh` to skip unaffected `core-lib` builds and build only `--target peerpolis-music` on `main`.
 
+## [0.45.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 40 — Local / Cached Playback Fast-Path
+([SPEC.md §8 UI M40](SPEC.md#ui-milestone-40-local--cached-playback-fast-path)).
+
+### Changed
+
+- Instant local playback fast-path (`go/internal/resolvers/resolver.go`): check client `offline_pins` and co-located `peerpolisd` library/auto-cache pins (`DaemonLibraryLookup` via `ListLibraryPins` + `ResolveLibraryPath`) before any P2P or external provider query, and short-circuit normal Play (`IncludeExternal == nil && !ForceYouTube`) immediately whenever a verified `file://` `TierLocal` candidate is ready on disk, avoiding `daemon.Search` network stalls and never substituting online streams for cached tracks. Explicit Sources panel lookups (`IncludeExternal != nil`) still query group peers as before.
+
+### Verification
+
+- `TestM40PlayFastPathSkipsRemoteSearchForOfflinePinAndDaemonLibraryCache`, Go test suites (`CGO_ENABLED=0`, `-race`, `-tags embedded_node`), `make version-check`, and `make verify` pass.
+
 ## [0.44.0] - 2026-12-08
 
 ### Milestone
