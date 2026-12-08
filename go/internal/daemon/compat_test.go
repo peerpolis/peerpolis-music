@@ -218,3 +218,36 @@ func TestCompatGroupChannelStateMinVersion(t *testing.T) {
 		}
 	}
 }
+
+// TestCompatDiscoverySavePreservesPendingSourceConfig covers the Core M18.4.1
+// gate used to skip the redundant [source] policy re-apply on >= 0.29.0 daemons
+// (UI M26.6.2).
+func TestCompatDiscoverySavePreservesPendingSourceConfig(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		raw       string
+		supported bool
+		known     bool
+	}{
+		{"0.23.0", false, true},
+		{"0.28.0", false, true},
+		{"0.28.9", false, true},
+		{"0.29.0", true, true},
+		{"0.29.0+dev", true, true},
+		{"v0.29.0", true, true},
+		{"0.30.0", true, true},
+		{"0.33.0", true, true},
+		{"0.10.0-dev", false, true},
+		{"", false, false},
+		{"unknown", false, false},
+		{"garbage", false, false},
+	}
+	for _, tc := range cases {
+		supported, known := DiscoverySavePreservesPendingSourceConfig(tc.raw)
+		if supported != tc.supported || known != tc.known {
+			t.Fatalf("DiscoverySavePreservesPendingSourceConfig(%q) = (%v, %v), want (%v, %v)",
+				tc.raw, supported, known, tc.supported, tc.known)
+		}
+	}
+}

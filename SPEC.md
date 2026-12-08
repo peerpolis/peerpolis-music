@@ -750,6 +750,16 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Refusals:** no new core RPC or core change, no derived topic name or group secret in DTO/log/UI, no client-invented runtime state, no polling loop, no silent removal of saved IDs, no per-group runtime displayed from cache while offline, no selector claims on daemons older than 0.30.0.
 * **Verification:** failing-first Go tests for channel projection and fallback; hermetic tests for every token, stale rows, missing channels, counts/warnings, version gates, set-response projection, cache/status; offscreen QML badge matrix, time formatting, save-refresh, refresh-preserves-staged, legacy removal, Open Groups, fallback, offline stale and accessibility; updated M24.1 hint inventory; `make verify`, `make proto-check`, `make version-check` and `make release-check` pass.
 
+### UI Milestone 26.6.2: Version-Gate Pending `[source]` Re-Apply
+* **Goal:** Avoid redundant double writes (`SetDebridSourceConfig` after `SetDebridSourceDiscoveryConfig`) on `peerpolisd >= 0.29.0` (Core M18.4.1 made `SetDebridSourceDiscoveryConfig` patch only the four discovery keys of `[source]`), while retaining the M26.6 pending-policy re-apply workaround strictly for daemons `< 0.29.0` or unknown/unparseable versions.
+* **Dependency:** Core M18.4.1 (`peerpolis` >= 0.29.0; landed at core `59a508d`); no core or proto change and no QML/C++ change.
+* **Packages:** `go/internal/daemon/compat.go`, `go/internal/daemon/compat_test.go`, `go/internal/app/debrid_source.go`, `go/internal/app/m26_6_2_reapply_gate_test.go`.
+* **Deliverables:**
+  * `daemon.DiscoverySavePreservesPendingSourceConfig(raw)` gated at `0.29.0` (returns `supported=true, known=true` for `>= 0.29.0` including `+dev`, `false, true` for `< 0.29.0`, and `false, false` for unparseable/empty versions).
+  * `handleDebridSourceDiscoverySet` calls `reapplyPendingSourceConfig` only when `!known || !preserves`; on `>= 0.29.0` daemons, only `SetDebridSourceDiscoveryConfig` is called and `pendingSourceConfig` / `config_restart_required = true` remain preserved until daemon restart.
+* **Refusals:** no changes to `../peerpolis/`, `proto/peerpolis/v1/`, `ui/qml/`, or `ui/cpp/`, and no change to `< 0.29.0` re-apply semantics.
+* **Verification:** table-driven `compat_test.go` cases and failing-first app regression tests across `< 0.29.0`, unknown, and `>= 0.29.0` daemon versions; `make verify`, `make proto-check`, `make version-check`, and `make release-check` pass.
+
 ### UI Milestone 26.7: Metainfo by Info-Hash for Fills
 * **Goal:** Resolve hash-verified metainfo for a source request or fill when the candidate carries no `download_url` and the user supplies no `.torrent`, from a client-local hash-keyed metainfo cache, the configured metadata folder, and — when the user enables it — the configured Torznab indexers, always verifying the bytes against the requested info hash. A dead torrent with no source is still declined honestly with `METAINFO_UNAVAILABLE`.
 * **Dependency:** Core M18.1 (`peerpolis` >= 0.20.0) only; **no core RPC/field change**. Local-only behaviour when the toggle is off or no Torznab indexer is configured.

@@ -1561,10 +1561,14 @@ func (r *Router) handleDebridSourceDiscoverySet(ctx context.Context, reqJSON []b
 	m.cacheAppliedDiscovery(resp)
 	warnings := append([]string(nil), resp.GetWarnings()...)
 	if pending != nil {
-		reapplyWarnings, reapplyErr := m.reapplyPendingSourceConfig(ctx, resp)
-		warnings = append(warnings, reapplyWarnings...)
-		if reapplyErr != nil {
-			m.logger.Warn("re-apply pending source config after discovery save failed", "err", reapplyErr)
+		caps := m.client.Capabilities()
+		preserves, known := daemon.DiscoverySavePreservesPendingSourceConfig(caps.DaemonVersion)
+		if !known || !preserves {
+			reapplyWarnings, reapplyErr := m.reapplyPendingSourceConfig(ctx, resp)
+			warnings = append(warnings, reapplyWarnings...)
+			if reapplyErr != nil {
+				m.logger.Warn("re-apply pending source config after discovery save failed", "err", reapplyErr)
+			}
 		}
 	}
 	response := map[string]any{
@@ -1643,9 +1647,9 @@ func (m *debridSourceManager) pendingSourceConfigSnapshot() *pbv1.DebridSourceCo
 }
 
 // reapplyPendingSourceConfig re-writes the pending [source] policy with the
-// freshly applied discovery fields. The core's discovery RPC re-renders the
-// whole [source] table from the running config, which would otherwise silently
-// revert a policy change that is waiting for restart.
+// freshly applied discovery fields. Pre-Core-M18.4.1 daemons (< 0.29.0)
+// re-render the whole [source] table from the running config on discovery save,
+// which would otherwise silently revert a policy change awaiting restart.
 func (m *debridSourceManager) reapplyPendingSourceConfig(ctx context.Context, applied *pbv1.SetDebridSourceDiscoveryConfigResponse) ([]string, error) {
 	pending := m.pendingSourceConfigSnapshot()
 	if pending == nil {

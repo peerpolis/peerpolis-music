@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.40.1" date="2026-12-07">
+      <description>
+        <p>
+          Version-gates the pending [source] policy re-apply workaround in
+          Debrid source-peer discovery saves to peerpolisd builds older than
+          0.29.0 (or unknown versions), eliminating redundant configuration
+          writes on modern daemons while keeping restart-required status
+          accurate.
+        </p>
+      </description>
+    </release>
     <release version="0.40.0" date="2026-12-07">
       <description>
         <p>

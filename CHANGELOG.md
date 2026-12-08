@@ -6,6 +6,34 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.40.1] - 2026-12-07
+
+### Milestone
+
+UI Milestone 26.6.2 — Version-Gate Pending `[source]` Re-Apply
+([SPEC.md §8 UI M26.6.2](SPEC.md#ui-milestone-2662-version-gate-pending-source-re-apply)).
+
+### Added
+
+- `daemon.DiscoverySavePreservesPendingSourceConfig(raw)` in
+  `go/internal/daemon/compat.go` gated at `peerpolisd >= 0.29.0` (Core M18.4.1).
+
+### Changed
+
+- `handleDebridSourceDiscoverySet` in `go/internal/app/debrid_source.go` now
+  skips `reapplyPendingSourceConfig` when the connected daemon is known to be
+  `>= 0.29.0`, avoiding redundant `SetDebridSourceConfig` double writes while
+  preserving `pendingSourceConfig` and `config_restart_required = true` until
+  daemon restart; `< 0.29.0` and unknown-version daemons keep the re-apply
+  workaround.
+
+### Verification
+
+- Table-driven `compat_test.go` cases and app-layer `TestM26_6_2DiscoverySetReapplyVersionGate`
+  regression tests (`CGO_ENABLED=0` and `-race`), existing `TestM26_6` /
+  `TestM26_6_1` suites, `make proto-check`, `make version-check`,
+  `make release-check`, and `make verify`.
+
 ## [0.40.0] - 2026-12-07
 
 ### Milestone

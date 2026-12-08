@@ -64,6 +64,10 @@ var (
 	// state). The additive proto fields are indistinguishable from absent on the
 	// wire, so an older daemon that ignores them must be detected by version.
 	minVersionGroupChannelState = SemVer{Major: 0, Minor: 30, Patch: 0}
+	// minVersionDiscoveryKeyScopedPatch is Core M18.4.1
+	// (SetDebridSourceDiscoveryConfig patches only the four discovery keys of
+	// [source], preserving any pending policy change awaiting restart).
+	minVersionDiscoveryKeyScopedPatch = SemVer{Major: 0, Minor: 29, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -178,6 +182,18 @@ func GroupChannelStateSupported(raw string) (supported bool, known bool) {
 		return false, false
 	}
 	return CompareCore(parsed, minVersionGroupChannelState) >= 0, true
+}
+
+// DiscoverySavePreservesPendingSourceConfig reports whether the connected
+// peerpolisd version preserves pending [source] policy changes across a
+// discovery save (Core M18.4.1, >= 0.29.0). When known is false, callers must
+// keep the conservative client re-apply workaround.
+func DiscoverySavePreservesPendingSourceConfig(raw string) (supported bool, known bool) {
+	parsed, ok := ParseDaemonVersion(raw)
+	if !ok {
+		return false, false
+	}
+	return CompareCore(parsed, minVersionDiscoveryKeyScopedPatch) >= 0, true
 }
 
 // FeatureMinimumVersion returns the documented minimum peerpolisd version for
