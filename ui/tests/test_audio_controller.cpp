@@ -331,6 +331,9 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
     cand.insert(QStringLiteral("tier"), 4);
     cand.insert(QStringLiteral("source_label"), QStringLiteral("External Addon"));
     cand.insert(QStringLiteral("provider_name"), QStringLiteral("Local Music Addon"));
+    cand.insert(QStringLiteral("provider_kind"), QStringLiteral("http_addon"));
+    cand.insert(QStringLiteral("delivery"), QStringLiteral("debrid"));
+    cand.insert(QStringLiteral("debrid_provider_name"), QStringLiteral("Real-Debrid"));
     cand.insert(QStringLiteral("visibility"), QStringLiteral("PUBLIC_OPEN"));
     cand.insert(QStringLiteral("codec"), QStringLiteral("FLAC"));
     cand.insert(QStringLiteral("bitrate_kbps"), 980);
@@ -356,6 +359,9 @@ void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {
     QCOMPARE(ctrl.streamActivePeers(), 50);
     QCOMPARE(ctrl.streamVisibility(), QStringLiteral("PUBLIC_OPEN"));
     QCOMPARE(ctrl.streamProviderName(), QStringLiteral("Local Music Addon"));
+    QCOMPARE(ctrl.streamProviderKind(), QStringLiteral("http_addon"));
+    QCOMPARE(ctrl.streamDelivery(), QStringLiteral("debrid"));
+    QCOMPARE(ctrl.streamDebridProviderName(), QStringLiteral("Real-Debrid"));
     QCOMPARE(ctrl.activeCandidateId(), QStringLiteral("ext:addon-1:abc123:2"));
 }
 

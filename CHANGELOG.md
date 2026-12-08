@@ -6,6 +6,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 44 — Specific Active Stream Origin Labels (YouTube Music, Archive.org, BitTorrent, Debrid, Addon & PeerPolis)
+([SPEC.md §8 UI M44](SPEC.md#ui-milestone-44-specific-active-stream-origin-labels-youtube-music-archiveorg-bittorrent-debrid-addon--peerpolis)).
+
+### Changed
+
+- Replaced the generic `"Addon"` origin label shown beside the active track's codec and audio quality pill with the actual stream source across `PlayerBar`, `NowPlayingSheet`, `QueuePanel`, and `SourcesPanel` via shared `Theme.formatStreamOrigin(...)`.
+- Exposed `streamProviderKind` and `streamDebridProviderName` on `AudioController` (`ui/cpp/audio_controller.h/.cpp`) and ensured `OpenExternalPublicStream`, Torznab candidates, and PeerPolis daemon hits preserve structured `delivery` (`swarm`, `peerpolis`) and `provider_kind` metadata (`YouTube Music`, `Archive.org` / `Internet Archive`, `BitTorrent` / `BitTorrent • <Indexer>`, `<Debrid>`, `<Addon Name>`, `PeerPolis (<Group>)`, `PeerPolis Public`, and local pin origins).
+
+### Verification
+
+- `TestM44OpenExternalTorrentSetsSwarmDeliveryAndPreservesOrigin`, `TestM44TorznabCandidateDefaultsToSwarmDelivery`, `audio_controller` (`multiTierSourcesFallbackAndStreamTelemetry`), `m35_ui` (`m44SpecificOriginLabelsInPlayerBarSheetQueueAndSources`), `make version-check`, and `make verify` pass.
+
 ## [0.48.0] - 2026-12-08
 
 ### Milestone

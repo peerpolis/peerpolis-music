@@ -434,10 +434,13 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString streamCodec MEMBER streamCodec NOTIFY propertyChanged)
     Q_PROPERTY(int streamLeechers MEMBER streamLeechers NOTIFY propertyChanged)
     Q_PROPERTY(QString streamProviderName MEMBER streamProviderName NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamProviderKind MEMBER streamProviderKind NOTIFY propertyChanged)
     Q_PROPERTY(int streamSeeders MEMBER streamSeeders NOTIFY propertyChanged)
     Q_PROPERTY(QString streamSourceLabel MEMBER streamSourceLabel NOTIFY propertyChanged)
     Q_PROPERTY(int streamTier MEMBER streamTier NOTIFY propertyChanged)
     Q_PROPERTY(QString streamDelivery MEMBER streamDelivery NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamGroupName MEMBER streamGroupName NOTIFY propertyChanged)
+    Q_PROPERTY(QString streamDebridProviderName MEMBER streamDebridProviderName NOTIFY propertyChanged)
     Q_PROPERTY(QString streamVisibility MEMBER streamVisibility NOTIFY propertyChanged)
     Q_PROPERTY(bool supportsEqualizer MEMBER supportsEqualizer NOTIFY propertyChanged)
     Q_PROPERTY(bool isBuffering MEMBER isBuffering NOTIFY propertyChanged)
@@ -740,10 +743,13 @@ public:
     QString streamCodec;
     int streamLeechers = 0;
     QString streamProviderName;
+    QString streamProviderKind;
     int streamSeeders = 0;
     QString streamSourceLabel;
     int streamTier = 0;
     QString streamDelivery;
+    QString streamGroupName;
+    QString streamDebridProviderName;
     QString streamVisibility;
     bool supportsEqualizer = false;
     bool isBuffering = false;

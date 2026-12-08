@@ -861,21 +861,33 @@ Rectangle {
                           audioController.streamBitDepth,
                           true)
                     : ""
+                readonly property string originLabel: playerBar.hasCtrl
+                    ? Theme.formatStreamOrigin(
+                          audioController.streamTier,
+                          audioController.streamProviderName,
+                          audioController.streamSourceLabel,
+                          audioController.streamDelivery,
+                          audioController.streamProviderKind,
+                          audioController.streamGroupName,
+                          audioController.streamDebridProviderName,
+                          true)
+                    : ""
                 readonly property string pillLabel: {
                     if (!playerBar.hasCtrl || audioController.currentStreamUrl.toString().length === 0) return ""
                     var parts = []
                     if (qualityLabel.length > 0) {
                         parts.push(qualityLabel)
                     }
-                    if (audioController.streamTier === 1) parts.push(qsTr("Local"))
-                    else if (audioController.streamTier === 2) parts.push(qsTr("Group"))
-                    else if (audioController.streamTier === 3) parts.push(qsTr("Public"))
-                    else if (audioController.streamTier === 4) parts.push(qsTr("Addon"))
+                    if (originLabel.length > 0) {
+                        parts.push(originLabel)
+                    }
                     return parts.join(" • ")
                 }
                 visible: pillLabel.length > 0
                 implicitHeight: 22
-                Accessible.name: qsTr("Inspect the active stream source")
+                Accessible.name: pillLabel.length > 0
+                    ? qsTr("Active stream: %1 — inspect source").arg(pillLabel)
+                    : qsTr("Inspect the active stream source")
                 onClicked: playerBar.toggleDrawerTab("Sources")
                 background: Rectangle {
                     radius: Theme.radiusPill

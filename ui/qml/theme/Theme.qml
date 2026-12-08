@@ -173,4 +173,112 @@ QtObject {
         if (bd > 0) parts.push(String(bd) + "-bit")
         return parts.join(" • ")
     }
+
+    // UI M44: human-readable origin label for the active stream (YouTube Music, Archive.org,
+    // BitTorrent / Torznab indexer, Debrid provider, named Addon, PeerPolis group/public, or Local)
+    // instead of a generic "Addon" tag whenever origin telemetry is available.
+    function formatStreamOrigin(tier, providerName, sourceLabel, delivery, providerKind, groupName, debridProviderName, compact) {
+        var t = Number(tier || 0)
+        var pname = providerName ? String(providerName).trim() : ""
+        var slabel = sourceLabel ? String(sourceLabel).trim() : ""
+        var deliv = delivery ? String(delivery).trim().toLowerCase() : ""
+        var kind = providerKind ? String(providerKind).trim().toLowerCase() : ""
+        var gname = groupName ? String(groupName).trim() : ""
+        var debrid = debridProviderName ? String(debridProviderName).trim() : ""
+        var isCompact = (compact === true)
+
+        var isGenericName = function(v) {
+            var low = v.toLowerCase()
+            return low === "" || low === "addon" || low === "external addon" || low === "external" || low === "source"
+        }
+        var isGenericTorznab = function(v) {
+            var low = v.toLowerCase()
+            return isGenericName(v) || low === "torznab" || low === "torznab indexer"
+        }
+        var isGenericTier = function(v) {
+            var low = v.toLowerCase()
+            return isGenericName(v) || low === "local" || low === "local / pool"
+                || low === "group" || low === "private group"
+                || low === "public" || low === "public group" || low === "public swarm"
+        }
+
+        if (deliv === "debrid" || debrid.length > 0) {
+            var debridLabel = debrid.length > 0 ? debrid : qsTr("Debrid")
+            if (!isCompact && !isGenericTorznab(pname) && pname.toLowerCase() !== debridLabel.toLowerCase()) {
+                return debridLabel + " (" + pname + ")"
+            }
+            return debridLabel
+        }
+
+        if (kind === "youtube_music" || deliv === "youtube_music") {
+            if (!isCompact && slabel.toLowerCase().indexOf("library") >= 0) {
+                return qsTr("YouTube Music (Library)")
+            }
+            return !isGenericName(pname) ? pname : qsTr("YouTube Music")
+        }
+
+        if (kind === "archive_org" || deliv === "archive") {
+            if (isCompact && (pname.length === 0 || pname.toLowerCase() === "internet archive")) {
+                return qsTr("Archive.org")
+            }
+            return !isGenericName(pname) ? pname : qsTr("Archive.org")
+        }
+
+        if (kind === "torznab" || deliv === "swarm") {
+            if (!isGenericTorznab(pname)) {
+                return isCompact
+                    ? qsTr("BitTorrent (%1)").arg(pname)
+                    : qsTr("BitTorrent • %1").arg(pname)
+            }
+            return qsTr("BitTorrent")
+        }
+
+        if (kind === "http_addon" || kind === "subprocess_plugin") {
+            if (!isGenericName(pname)) return pname
+            if (!isGenericName(slabel)) return slabel
+            return qsTr("Addon")
+        }
+
+        if (kind === "offline_pin" || slabel.toLowerCase() === "offline pinned") {
+            return qsTr("Offline Pin")
+        }
+        if (kind === "daemon_library") {
+            return slabel.length > 0 ? slabel : qsTr("Local Library")
+        }
+
+        if (kind === "peerpolis" || deliv === "peerpolis" || (t >= 1 && t <= 3)) {
+            if (t === 1) {
+                if (slabel.length > 0 && slabel.toLowerCase() !== "local" && slabel.toLowerCase() !== "local / pool") {
+                    return slabel
+                }
+                if (kind === "peerpolis" || deliv === "peerpolis") {
+                    if (!isGenericTier(gname)) {
+                        return isCompact ? qsTr("PeerPolis (%1)").arg(gname) : qsTr("PeerPolis Local • %1").arg(gname)
+                    }
+                    return isCompact ? qsTr("PeerPolis") : qsTr("PeerPolis Local")
+                }
+                if (!isGenericTier(pname)) return pname
+                return qsTr("Local")
+            }
+            if (t === 2) {
+                var grp = !isGenericTier(gname) ? gname : (!isGenericTier(pname) ? pname : "")
+                if (grp.length > 0) {
+                    return isCompact ? qsTr("PeerPolis (%1)").arg(grp) : qsTr("PeerPolis Group • %1").arg(grp)
+                }
+                return qsTr("PeerPolis Group")
+            }
+            if (t === 3) {
+                var pubGrp = !isGenericTier(gname) ? gname : (!isGenericTier(pname) ? pname : "")
+                if (pubGrp.length > 0) {
+                    return isCompact ? qsTr("PeerPolis (%1)").arg(pubGrp) : qsTr("PeerPolis Public • %1").arg(pubGrp)
+                }
+                return qsTr("PeerPolis Public")
+            }
+        }
+
+        if (!isGenericName(pname)) return pname
+        if (!isGenericName(slabel)) return slabel
+        if (t === 4) return qsTr("Addon")
+        return ""
+    }
 }

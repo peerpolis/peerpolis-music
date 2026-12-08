@@ -1789,6 +1789,9 @@ func (r *StreamResolver) openSingleCandidate(
 	updated.Tier = TierExternal
 	updated.AvailabilityTier = metadata.AvailabilityExternal
 	updated.Visibility = "PUBLIC_OPEN"
+	if strings.TrimSpace(updated.Delivery) == "" {
+		updated.Delivery = DeliverySwarm
+	}
 	updated.StreamURL = openResp.GetStreamUrl()
 	updated.FileIndex = &idxCopy
 	updated.RequiresInspect = false
@@ -2461,6 +2464,7 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 			ProviderID:       hit.GetGroupId(),
 			ProviderKind:     ProviderKindPeerPolis,
 			ProviderName:     providerName,
+			Delivery:         DeliveryPeerPolis,
 			GroupID:          hit.GetGroupId(),
 			GroupName:        groupName,
 			Visibility:       visibility,
@@ -2512,6 +2516,7 @@ func (r *StreamResolver) resolvePeerPolisTiers(ctx context.Context, track metada
 				ProviderID:       localGroupID,
 				ProviderKind:     ProviderKindPeerPolis,
 				ProviderName:     groupName,
+				Delivery:         DeliveryPeerPolis,
 				GroupID:          localGroupID,
 				GroupName:        groupName,
 				Visibility:       visibility,

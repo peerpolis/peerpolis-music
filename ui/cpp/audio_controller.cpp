@@ -1452,7 +1452,9 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
     m_streamTier = candidate.value(QStringLiteral("tier")).toInt();
     m_streamSourceLabel = candidate.value(QStringLiteral("source_label")).toString();
     m_streamProviderName = candidate.value(QStringLiteral("provider_name")).toString();
+    m_streamProviderKind = candidate.value(QStringLiteral("provider_kind")).toString();
     m_streamDelivery = candidate.value(QStringLiteral("delivery")).toString();
+    m_streamDebridProviderName = candidate.value(QStringLiteral("debrid_provider_name")).toString();
     if (m_streamProviderName.isEmpty()) {
         m_streamProviderName = !m_streamGroupName.isEmpty() ? m_streamGroupName : m_streamSourceLabel;
     }
@@ -2214,7 +2216,9 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamTier = 0;
     m_streamSourceLabel.clear();
     m_streamProviderName.clear();
+    m_streamProviderKind.clear();
     m_streamDelivery.clear();
+    m_streamDebridProviderName.clear();
     m_activeCandidateId.clear();
     m_currentTrackReplayGain.clear();
     m_pendingOpenCandidateReqId.clear();

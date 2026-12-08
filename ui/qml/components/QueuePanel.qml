@@ -149,6 +149,7 @@ ScrollView {
                         }
 
                         Label {
+                            objectName: "queueActiveQualityOriginLabel"
                             readonly property string qualityText: queuePanel.hasCtrl
                                 ? Theme.formatAudioQuality(
                                       audioController.streamCodec,
@@ -157,9 +158,26 @@ ScrollView {
                                       audioController.streamBitDepth,
                                       true)
                                 : ""
+                            readonly property string originText: queuePanel.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                                ? Theme.formatStreamOrigin(
+                                      audioController.streamTier,
+                                      audioController.streamProviderName,
+                                      audioController.streamSourceLabel,
+                                      audioController.streamDelivery,
+                                      audioController.streamProviderKind,
+                                      audioController.streamGroupName,
+                                      audioController.streamDebridProviderName,
+                                      true)
+                                : ""
+                            readonly property string summaryText: {
+                                var parts = []
+                                if (qualityText.length > 0) parts.push(qualityText)
+                                if (originText.length > 0) parts.push(originText)
+                                return parts.join(" • ")
+                            }
                             Layout.fillWidth: true
-                            visible: qualityText.length > 0
-                            text: qualityText
+                            visible: summaryText.length > 0
+                            text: summaryText
                             color: Theme.textMuted
                             font.pixelSize: 10
                             font.bold: true

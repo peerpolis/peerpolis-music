@@ -60,6 +60,7 @@ private slots:
     void sourcesRowsAndContextMenuDuringLoad();
     void albumSourcesProgressiveRowsDuringSearch();
     void m43QualityDisplayAcrossPlayerAndSources();
+    void m44SpecificOriginLabelsInPlayerBarSheetQueueAndSources();
 };
 
 void TestM35Ui::sourcesRowsAndContextMenuDuringLoad()
@@ -334,6 +335,133 @@ void TestM35Ui::m43QualityDisplayAcrossPlayerAndSources()
     QVERIFY(chip->isVisible());
     QCOMPARE(chip->property("pillLabel").toString(),
              QStringLiteral("FLAC \u2022 24-bit/96 kHz \u2022 Local"));
+
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+void TestM35Ui::m44SpecificOriginLabelsInPlayerBarSheetQueueAndSources()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController controller;
+    harness.expose(&bridge, &controller);
+
+    QVariantMap track;
+    track.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-m44-ui"));
+    track.insert(QStringLiteral("title"), QStringLiteral("M44 Track"));
+    track.insert(QStringLiteral("artist_name"), QStringLiteral("Artist"));
+    controller.hasCurrentTrack = true;
+    controller.inspectedTrack = track;
+    controller.currentTrack = track;
+    controller.currentStreamUrl = QUrl(QStringLiteral("http://127.0.0.1:17420/stream/external/1"));
+    controller.streamTier = 4;
+    controller.streamCodec = QStringLiteral("OPUS");
+    controller.streamBitrateKbps = 160;
+    controller.streamSampleRateHz = 48000;
+    controller.streamProviderKind = QStringLiteral("youtube_music");
+    controller.streamDelivery = QStringLiteral("youtube_music");
+    controller.streamProviderName = QStringLiteral("YouTube Music");
+    controller.streamSourceLabel = QStringLiteral("YouTube Music");
+
+    QQuickWindow window;
+    window.resize(1000, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowActive(&window, 2000));
+
+    std::unique_ptr<QQmlComponent> barComp = harness.comp(QStringLiteral("PlayerBar"));
+    QVERIFY2(barComp->status() == QQmlComponent::Ready, qPrintable(barComp->errorString()));
+    std::unique_ptr<QQuickItem> barView(qobject_cast<QQuickItem*>(barComp->create(harness.engine.rootContext())));
+    QVERIFY(barView != nullptr);
+    barView->setParentItem(window.contentItem());
+    barView->setWidth(window.width());
+    barView->setHeight(96);
+
+    std::unique_ptr<QQmlComponent> sheetComp = harness.comp(QStringLiteral("NowPlayingSheet"));
+    QVERIFY2(sheetComp->status() == QQmlComponent::Ready, qPrintable(sheetComp->errorString()));
+    std::unique_ptr<QObject> sheetObj(sheetComp->create(harness.engine.rootContext()));
+    QVERIFY(sheetObj != nullptr);
+    sheetObj->setProperty("parent", QVariant::fromValue(window.contentItem()));
+    sheetObj->setProperty("width", 420);
+    sheetObj->setProperty("height", 640);
+    QVERIFY(QMetaObject::invokeMethod(sheetObj.get(), "open"));
+    QTest::qWait(30);
+    QQuickItem* sheetContent = sheetObj->property("contentItem").value<QQuickItem*>();
+    QVERIFY(sheetContent != nullptr);
+
+    std::unique_ptr<QQmlComponent> queueComp = harness.comp(QStringLiteral("QueuePanel"));
+    QVERIFY2(queueComp->status() == QQmlComponent::Ready, qPrintable(queueComp->errorString()));
+    std::unique_ptr<QQuickItem> queueView(qobject_cast<QQuickItem*>(queueComp->create(harness.engine.rootContext())));
+    QVERIFY(queueView != nullptr);
+    queueView->setParentItem(window.contentItem());
+    queueView->setWidth(360);
+    queueView->setHeight(500);
+
+    std::unique_ptr<QQmlComponent> srcComp = harness.comp(QStringLiteral("SourcesPanel"));
+    QVERIFY2(srcComp->status() == QQmlComponent::Ready, qPrintable(srcComp->errorString()));
+    std::unique_ptr<QQuickItem> srcView(qobject_cast<QQuickItem*>(srcComp->create(harness.engine.rootContext())));
+    QVERIFY(srcView != nullptr);
+    srcView->setParentItem(window.contentItem());
+    srcView->setWidth(420);
+    srcView->setHeight(500);
+
+    QQuickItem* barChip = findVisualByName(barView.get(), QStringLiteral("playerSourceChip"));
+    QQuickItem* sheetChip = findVisualByName(sheetContent, QStringLiteral("sheetSourceChip"));
+    QQuickItem* queueLabel = findVisualByName(queueView.get(), QStringLiteral("queueActiveQualityOriginLabel"));
+    QQuickItem* srcOrigin = findVisualByName(srcView.get(), QStringLiteral("sourcesActiveOriginText"));
+    QVERIFY(barChip && sheetChip && queueLabel && srcOrigin);
+
+    auto settle = [&]() {
+        QMetaObject::invokeMethod(&controller, "propertyChanged");
+        QTest::qWait(30);
+    };
+
+    // 1. YouTube Music (replaces generic "Addon")
+    settle();
+    QCOMPARE(barChip->property("pillLabel").toString(), QStringLiteral("OPUS \u2022 160 kbps \u2022 YouTube Music"));
+    QCOMPARE(sheetChip->property("text").toString(), QStringLiteral("OPUS \u2022 160 kbps \u2022 48 kHz \u2022 YouTube Music"));
+    QCOMPARE(queueLabel->property("text").toString(), QStringLiteral("OPUS \u2022 160 kbps \u2022 YouTube Music"));
+    QCOMPARE(srcOrigin->property("text").toString(), QStringLiteral("YouTube Music"));
+
+    // 2. Internet Archive / Archive.org
+    controller.streamCodec = QStringLiteral("FLAC");
+    controller.streamBitrateKbps = 1411;
+    controller.streamSampleRateHz = 44100;
+    controller.streamBitDepth = 16;
+    controller.streamProviderKind = QStringLiteral("archive_org");
+    controller.streamDelivery = QStringLiteral("archive");
+    controller.streamProviderName = QStringLiteral("Internet Archive");
+    controller.streamSourceLabel = QStringLiteral("Internet Archive");
+    settle();
+    QCOMPARE(barChip->property("pillLabel").toString(), QStringLiteral("FLAC \u2022 16-bit/44.1 kHz \u2022 Archive.org"));
+    QCOMPARE(srcOrigin->property("text").toString(), QStringLiteral("Internet Archive"));
+
+    // 3. BitTorrent / Torznab swarm
+    controller.streamProviderKind = QStringLiteral("torznab");
+    controller.streamDelivery = QStringLiteral("swarm");
+    controller.streamProviderName = QStringLiteral("Jackett");
+    controller.streamSourceLabel = QStringLiteral("Torznab Indexer");
+    settle();
+    QCOMPARE(barChip->property("pillLabel").toString(), QStringLiteral("FLAC \u2022 16-bit/44.1 kHz \u2022 BitTorrent (Jackett)"));
+    QCOMPARE(srcOrigin->property("text").toString(), QStringLiteral("BitTorrent \u2022 Jackett"));
+
+    // 4. Debrid stream
+    controller.streamDelivery = QStringLiteral("debrid");
+    controller.streamDebridProviderName = QStringLiteral("Real-Debrid");
+    settle();
+    QCOMPARE(barChip->property("pillLabel").toString(), QStringLiteral("FLAC \u2022 16-bit/44.1 kHz \u2022 Real-Debrid"));
+    QCOMPARE(srcOrigin->property("text").toString(), QStringLiteral("Real-Debrid (Jackett)"));
+
+    // 5. PeerPolis private group
+    controller.streamTier = 2;
+    controller.streamProviderKind = QStringLiteral("peerpolis");
+    controller.streamDelivery = QStringLiteral("peerpolis");
+    controller.streamDebridProviderName.clear();
+    controller.streamGroupName = QStringLiteral("Jazz Club");
+    controller.streamProviderName = QStringLiteral("Jazz Club");
+    controller.streamSourceLabel = QStringLiteral("Private Group");
+    settle();
+    QCOMPARE(barChip->property("pillLabel").toString(), QStringLiteral("FLAC \u2022 16-bit/44.1 kHz \u2022 PeerPolis (Jazz Club)"));
+    QCOMPARE(srcOrigin->property("text").toString(), QStringLiteral("PeerPolis Group \u2022 Jazz Club"));
 
     m16::verifyNoWarnings(harness.warnings);
 }

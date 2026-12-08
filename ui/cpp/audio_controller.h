@@ -100,7 +100,9 @@ class AudioController : public QObject {
     Q_PROPERTY(int streamTier READ streamTier NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamSourceLabel READ streamSourceLabel NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamProviderName READ streamProviderName NOTIFY currentStreamChanged)
+    Q_PROPERTY(QString streamProviderKind READ streamProviderKind NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamDelivery READ streamDelivery NOTIFY currentStreamChanged)
+    Q_PROPERTY(QString streamDebridProviderName READ streamDebridProviderName NOTIFY currentStreamChanged)
     Q_PROPERTY(QString activeCandidateId READ activeCandidateId NOTIFY currentStreamChanged)
 
     Q_PROPERTY(bool openingCandidate READ openingCandidate NOTIFY openingCandidateChanged)
@@ -244,7 +246,9 @@ public:
     int streamTier() const { return m_streamTier; }
     QString streamSourceLabel() const { return m_streamSourceLabel; }
     QString streamProviderName() const { return m_streamProviderName; }
+    QString streamProviderKind() const { return m_streamProviderKind; }
     QString streamDelivery() const { return m_streamDelivery; }
+    QString streamDebridProviderName() const { return m_streamDebridProviderName; }
     QString activeCandidateId() const { return m_activeCandidateId; }
 
     bool openingCandidate() const { return m_openingCandidate; }
@@ -637,7 +641,9 @@ private:
     int m_streamTier{0};
     QString m_streamSourceLabel;
     QString m_streamProviderName;
+    QString m_streamProviderKind;
     QString m_streamDelivery;
+    QString m_streamDebridProviderName;
     QString m_activeCandidateId;
 
     bool m_mediaBuffering{false};

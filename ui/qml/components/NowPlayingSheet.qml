@@ -356,14 +356,17 @@ Popup {
                             id: sheetSourcePill
                             objectName: "sheetSourceChip"
                             property bool hintStateBearing: true
-                            readonly property string tierName: {
-                                if (!sheet.hasCtrl) return ""
-                                if (audioController.streamTier === 1) return qsTr("Local")
-                                if (audioController.streamTier === 2) return qsTr("Group")
-                                if (audioController.streamTier === 3) return qsTr("Public")
-                                if (audioController.streamTier === 4) return qsTr("Addon")
-                                return qsTr("Unknown")
-                            }
+                            readonly property string tierName: sheet.hasCtrl
+                                ? Theme.formatStreamOrigin(
+                                      audioController.streamTier,
+                                      audioController.streamProviderName,
+                                      audioController.streamSourceLabel,
+                                      audioController.streamDelivery,
+                                      audioController.streamProviderKind,
+                                      audioController.streamGroupName,
+                                      audioController.streamDebridProviderName,
+                                      false)
+                                : ""
                             readonly property string qualityText: sheet.hasCtrl
                                 ? Theme.formatAudioQuality(
                                       audioController.streamCodec,
@@ -387,10 +390,7 @@ Popup {
                                 if (!sheet.hasCtrl) return ""
                                 var parts = []
                                 if (qualityText.length > 0) parts.push(qualityText)
-                                if (audioController.streamTier === 1) parts.push(qsTr("Local"))
-                                else if (audioController.streamTier === 2) parts.push(qsTr("Group"))
-                                else if (audioController.streamTier === 3) parts.push(qsTr("Public"))
-                                else if (audioController.streamTier === 4) parts.push(qsTr("Addon"))
+                                if (tierName.length > 0) parts.push(tierName)
                                 return parts.join(" • ")
                             }
                             visible: text.length > 0

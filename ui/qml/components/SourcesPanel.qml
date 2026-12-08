@@ -661,10 +661,26 @@ ScrollView {
                 }
 
                 Label {
+                    objectName: "sourcesActiveOriginText"
+                    readonly property string formattedOrigin: sourcesPanel.hasCtrl
+                        ? Theme.formatStreamOrigin(
+                              audioController.streamTier,
+                              audioController.streamProviderName,
+                              audioController.streamSourceLabel,
+                              audioController.streamDelivery,
+                              audioController.streamProviderKind,
+                              audioController.streamGroupName,
+                              audioController.streamDebridProviderName,
+                              false)
+                        : ""
                     Layout.fillWidth: true
                     text: sourcesPanel.hasCtrl
-                        ? (sourcesPanel.tierDisplayLabel(audioController.streamTier, audioController.streamSourceLabel)
-                            + (audioController.streamProviderName.length > 0 ? " • " + audioController.streamProviderName : ""))
+                        ? (formattedOrigin.length > 0
+                            ? formattedOrigin
+                            : (sourcesPanel.tierDisplayLabel(audioController.streamTier, audioController.streamSourceLabel)
+                                + (audioController.streamProviderName.length > 0
+                                    && audioController.streamProviderName !== sourcesPanel.tierDisplayLabel(audioController.streamTier, audioController.streamSourceLabel)
+                                    ? " • " + audioController.streamProviderName : "")))
                         : ""
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontXs

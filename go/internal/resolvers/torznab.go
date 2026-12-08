@@ -944,6 +944,7 @@ func (r *TorznabResolver) parseRSSItem(item torznabItem) (parsedTorznabItem, boo
 		ProviderKind:     ProviderKindTorznab,
 		ProviderName:     r.record.Name,
 		ProviderPriority: r.record.PriorityOrder,
+		Delivery:         DeliverySwarm,
 		Visibility:       "PUBLIC_OPEN",
 		InfoHash:         infoHash,
 		InfoHashV2Hex:    v2Hash,
