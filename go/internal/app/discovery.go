@@ -156,17 +156,21 @@ type OfflinePinRequest struct {
 	AlbumSourceID   string                 `json:"album_source_id,omitempty"`
 	SourceSessionID string                 `json:"source_session_id,omitempty"`
 	FillUnmatched   bool                   `json:"fill_unmatched,omitempty"`
+	DownloadScope   string                 `json:"download_scope,omitempty"`
 }
 
 // OfflinePinResponse augments PinResult with album-source fields.
 type OfflinePinResponse struct {
 	library.PinResult
-	DownloadID      string                     `json:"download_id,omitempty"`
-	Partial         bool                       `json:"partial,omitempty"`
-	MatchedTracks   int                        `json:"matched_tracks"`
-	TotalTracks     int                        `json:"total_tracks"`
-	UnmatchedTracks []library.OfflineTrackSpec `json:"unmatched_tracks,omitempty"`
-	MixedSources    bool                       `json:"mixed_sources,omitempty"`
+	DownloadID              string                     `json:"download_id,omitempty"`
+	Partial                 bool                       `json:"partial,omitempty"`
+	MatchedTracks           int                        `json:"matched_tracks"`
+	TotalTracks             int                        `json:"total_tracks"`
+	UnmatchedTracks         []library.OfflineTrackSpec `json:"unmatched_tracks,omitempty"`
+	MixedSources            bool                       `json:"mixed_sources,omitempty"`
+	DiscographyBatchID      string                     `json:"discography_batch_id,omitempty"`
+	DiscographyMappedAlbums int                        `json:"discography_mapped_albums,omitempty"`
+	DiscographyMappedTracks int                        `json:"discography_mapped_tracks,omitempty"`
 }
 
 type OfflineUnpinRequest struct {
@@ -408,6 +412,21 @@ func (r *Router) handleOfflinePin(
 	if planErr != nil {
 		return EncodeErrorCode(code, errors.New(planErr.Error()))
 	}
+	discogScope := library.NormalizeDiscographyScope(req.DownloadScope)
+	var discogBatch *library.DiscographyBatch
+	var discogMapped []resolvers.DiscographyMappedAlbum
+	if scopeType == library.OfflineScopeAlbum && plan.Session != nil {
+		if discogScope == library.DiscographyScopeFullDiscography &&
+			(plan.ResolvedSource.IsDiscography || len(plan.ResolvedSource.DiscographyFiles) > 0 || strings.TrimSpace(plan.ResolvedSource.InfoHash) != "") {
+			if batch, mapped, berr := r.prepareFullDiscographyBatch(ctx, plan.Session, plan.ResolvedSource, plan.Source.AlbumKey, specs); berr == nil && batch != nil {
+				discogBatch = batch
+				discogMapped = mapped
+			}
+		} else if plan.ResolvedSource.IsDiscography && len(plan.ResolvedSource.DiscographyFiles) > 0 {
+			r.launchOpportunisticDiscographyMapping([]resolvers.AlbumSource{plan.ResolvedSource}, plan.Session.ArtistMBID, plan.Session.ArtistName)
+		}
+	}
+
 	if len(plan.Items) == 0 {
 		scopeKey := library.OfflineScopeKey(scopeType, req.ScopeID, "")
 		r.reconcileRetainedOfflineScopes(ctx, scopeKey)
@@ -415,13 +434,27 @@ func (r *Router) handleOfflinePin(
 		if len(plan.Unmatched) > 0 {
 			msg = "This release does not include any of the missing tracks."
 		}
-		return EncodeOK(OfflinePinResponse{
+		resp := OfflinePinResponse{
 			PinResult: library.PinResult{ScopeType: scopeType, ScopeID: req.ScopeID,
 				ScopeKey:    scopeKey,
 				PinnedCount: plan.Baseline, Message: msg},
 			Partial: len(plan.Unmatched) > 0, MatchedTracks: 0,
 			TotalTracks: plan.Total, UnmatchedTracks: plan.Unmatched, MixedSources: plan.Mixed,
-		})
+		}
+		if discogBatch != nil {
+			resp.DiscographyBatchID = discogBatch.BatchID
+			resp.DiscographyMappedAlbums = discogBatch.MappedAlbums
+			resp.DiscographyMappedTracks = discogBatch.MappedTracks
+			if r.discographyStore != nil && plan.Source.AlbumKey != "" {
+				curState := "completed"
+				if len(plan.Unmatched) > 0 {
+					curState = "partial"
+				}
+				_ = r.discographyStore.UpdateAlbumLinkState(ctx, discogBatch.BatchID, plan.Source.AlbumKey, "", curState)
+			}
+			r.launchFullDiscographySiblingDownloads(mgr, resolver, libStore, *discogBatch, req.ScopeID, plan.Source.AlbumKey, plan.ResolvedSource, discogMapped)
+		}
+		return EncodeOK(resp)
 	}
 	if scopeType == library.OfflineScopeAlbum &&
 		plan.Source.Delivery == resolvers.DeliveryYouTubeMusic &&
@@ -475,17 +508,33 @@ func (r *Router) handleOfflinePin(
 	if sess != nil {
 		downloadID = sess.SessionID
 	}
+	if discogBatch != nil {
+		if r.discographyStore != nil && plan.Source.AlbumKey != "" {
+			curState := "completed"
+			if res.ErrorCount > 0 || len(plan.Unmatched) > 0 {
+				curState = "partial"
+			}
+			_ = r.discographyStore.UpdateAlbumLinkState(ctx, discogBatch.BatchID, plan.Source.AlbumKey, downloadID, curState)
+		}
+		r.launchFullDiscographySiblingDownloads(mgr, resolver, libStore, *discogBatch, req.ScopeID, plan.Source.AlbumKey, plan.ResolvedSource, discogMapped)
+	}
 	_ = r.Emit("offline.updated", map[string]any{
 		"action": "pin", "scope_key": res.ScopeKey, "scope_type": res.ScopeType,
 		"scope_id": res.ScopeID, "canceled": res.Canceled, "message": res.Message,
 		"stats": res.Stats, "download_id": downloadID,
 	})
-	return EncodeOK(OfflinePinResponse{
+	resp := OfflinePinResponse{
 		PinResult: res, DownloadID: downloadID,
 		Partial:       len(plan.Unmatched) > 0 || res.Paused,
 		MatchedTracks: plan.MatchedCount, TotalTracks: plan.Total,
 		UnmatchedTracks: plan.Unmatched, MixedSources: plan.Mixed,
-	})
+	}
+	if discogBatch != nil {
+		resp.DiscographyBatchID = discogBatch.BatchID
+		resp.DiscographyMappedAlbums = discogBatch.MappedAlbums
+		resp.DiscographyMappedTracks = discogBatch.MappedTracks
+	}
+	return EncodeOK(resp)
 }
 
 func (r *Router) handleOfflineUnpin(ctx context.Context, mgr *library.OfflinePinManager, reqJSON []byte) []byte {

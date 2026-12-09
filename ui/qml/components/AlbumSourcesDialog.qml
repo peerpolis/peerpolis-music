@@ -25,6 +25,7 @@ OverlayPanel {
     property string albumMbid: ""
     property string albumTitle: ""
     property string artistName: ""
+    property string artistMbid: ""
     property var tracks: []
     property bool localAlbum: false
     property bool tracklistLoading: false
@@ -107,6 +108,7 @@ OverlayPanel {
     property int expiresInMs: 0
     property string selectedSourceId: ""
     property bool fillUnmatched: false
+    property string downloadScope: "current_album"
     property bool includeExternal: true
     // True only after the user explicitly toggled "Search external sources";
     // the first resolve always omits include_external so Go applies Auto/Ask.
@@ -126,7 +128,7 @@ OverlayPanel {
     property Item closeButtonItem: null
     property Item openDownloadsButtonItem: null
 
-    signal downloadRequested(string sessionId, string sourceId, bool fillUnmatched)
+    signal downloadRequested(string sessionId, string sourceId, bool fillUnmatched, string downloadScope)
     signal dialogClosed()
     signal openDownloadsRequested()
     // Additive: lets the caller navigate to Settings → Addons / Diagnostics for
@@ -416,6 +418,7 @@ OverlayPanel {
         root.pendingCacheSourceId = ""
         root.cacheBusy = false
         root.fillUnmatched = false
+        root.downloadScope = "current_album"
         root.listIndex = -1
         root.lastForceRefreshAt = 0
         root.retryAllowed = true
@@ -642,6 +645,7 @@ OverlayPanel {
             album_mbid: root.albumMbid,
             album_title: root.albumTitle,
             artist_name: root.artistName,
+            artist_mbid: root.artistMbid,
             album_track_count: root.tracks ? root.tracks.length : 0,
             client_token: root.clientToken,
             force_refresh: force === true,
@@ -1290,8 +1294,9 @@ OverlayPanel {
         if (root.referenceActive) return
         var source = root.selectedSource()
         if (!source || !root.canDownload(source)) return
-        root.logStage("download", { source_id: String(source.source_id || ""), fill_unmatched: root.fillUnmatched ? "true" : "false" })
-        root.downloadRequested(root.sessionId, String(source.source_id || ""), root.fillUnmatched)
+        var scope = (source.is_discography === true) ? root.downloadScope : "current_album"
+        root.logStage("download", { source_id: String(source.source_id || ""), fill_unmatched: root.fillUnmatched ? "true" : "false", download_scope: scope })
+        root.downloadRequested(root.sessionId, String(source.source_id || ""), root.fillUnmatched, scope)
         root.close()
     }
 
@@ -2247,6 +2252,16 @@ OverlayPanel {
                                     color: Theme.statusWarning
                                     font.pixelSize: 10
                                 }
+                                Label {
+                                    objectName: "albumSourceDiscogBadge_" + String(modelData.source_id || index)
+                                    visible: modelData.is_discography === true
+                                    text: qsTr("Discography · %1 audio files").arg(Number(modelData.audio_file_count || 0))
+                                          + (modelData.matched_folder ? " · " + String(modelData.matched_folder) : "")
+                                    color: Theme.accent
+                                    font.pixelSize: 10
+                                    elide: Text.ElideMiddle
+                                    Layout.maximumWidth: 260
+                                }
                                 Item { Layout.fillWidth: true }
                             }
 
@@ -2721,6 +2736,91 @@ OverlayPanel {
                 Layout.topMargin: 2
                 Layout.bottomMargin: 4
                 spacing: 2
+
+                Rectangle {
+                    id: discogScopePanel
+                    objectName: "albumSourcesDiscographyScopePanel"
+                    Layout.fillWidth: true
+                    implicitHeight: discogScopeCol.implicitHeight + 12
+                    radius: Theme.radiusSm
+                    color: Theme.bgSurface
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                    visible: {
+                        var source = root.selectedSource()
+                        return root.listStateActive && !!source && source.is_discography === true
+                    }
+
+                    ButtonGroup { id: discogScopeGroup }
+
+                    ColumnLayout {
+                        id: discogScopeCol
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        spacing: 2
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: {
+                                var source = root.selectedSource()
+                                return qsTr("Discography source detected (%1 audio files)")
+                                    .arg(Number(source ? (source.audio_file_count || 0) : 0))
+                            }
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+
+                        RadioButton {
+                            id: scopeCurrentRadio
+                            objectName: "albumSourcesScopeCurrentAlbum"
+                            ButtonGroup.group: discogScopeGroup
+                            focusPolicy: Qt.StrongFocus
+                            spacing: 6
+                            padding: 0
+                            implicitHeight: 22
+                            checked: root.downloadScope !== "full_discography"
+                            enabled: !root.referenceActive && !root.sourcesExpired
+                            text: qsTr("Download only this album's tracks (ignore other files)")
+                            Accessible.name: text
+                            onToggled: if (checked) root.downloadScope = "current_album"
+                            contentItem: Label {
+                                text: scopeCurrentRadio.text
+                                color: scopeCurrentRadio.enabled ? Theme.textSecondary : Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: scopeCurrentRadio.indicator.width + scopeCurrentRadio.spacing
+                                rightPadding: scopeCurrentRadio.rightPadding
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        RadioButton {
+                            id: scopeFullRadio
+                            objectName: "albumSourcesScopeFullDiscography"
+                            ButtonGroup.group: discogScopeGroup
+                            focusPolicy: Qt.StrongFocus
+                            spacing: 6
+                            padding: 0
+                            implicitHeight: 22
+                            checked: root.downloadScope === "full_discography"
+                            enabled: !root.referenceActive && !root.sourcesExpired
+                            text: qsTr("Download full discography & link artist albums")
+                            Accessible.name: text
+                            onToggled: if (checked) root.downloadScope = "full_discography"
+                            contentItem: Label {
+                                text: scopeFullRadio.text
+                                color: scopeFullRadio.enabled ? Theme.textSecondary : Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: scopeFullRadio.indicator.width + scopeFullRadio.spacing
+                                rightPadding: scopeFullRadio.rightPadding
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
 
                 CheckBox {
                     id: fillCheck

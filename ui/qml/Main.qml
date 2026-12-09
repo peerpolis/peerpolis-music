@@ -585,7 +585,7 @@ ApplicationWindow {
         return requestId
     }
 
-    function pinOfflineFromAlbumSource(sessionId, sourceId, fillUnmatched, tracks) {
+    function pinOfflineFromAlbumSource(sessionId, sourceId, fillUnmatched, tracks, downloadScope) {
         if (!hasBridge || !coreBridge.coreConnected) return ""
         var list = tracks || []
         var key = offlineScopeKey("album", albumView.albumMbid)
@@ -596,6 +596,7 @@ ApplicationWindow {
             album_source_id: sourceId,
             source_session_id: sessionId,
             fill_unmatched: fillUnmatched === true,
+            download_scope: downloadScope || "current_album",
             tracks: list
         })
         var starting = Object.assign({}, root.offlineStarting)
@@ -1972,7 +1973,7 @@ ApplicationWindow {
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onResumeOfflineRequested: function(st, sid) { root.resumeOffline(st, sid) }
-                            onPinAlbumFromSourceRequested: function(sessionId, sourceId, fill, tracks) { root.pinOfflineFromAlbumSource(sessionId, sourceId, fill, tracks) }
+                            onPinAlbumFromSourceRequested: function(sessionId, sourceId, fill, tracks, scope) { root.pinOfflineFromAlbumSource(sessionId, sourceId, fill, tracks, scope) }
                             onDismissOfflineProgressRequested: function(st, sid) { root.dismissOfflineProgress(st, sid, "") }
                             onOpenDownloadsRequested: root.navigateTo("Downloads", {})
                             onAlbumNoticeRequested: function(message, severity) { ToastService.show(message, severity || "info") }

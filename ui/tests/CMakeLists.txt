@@ -1088,3 +1088,27 @@ set_target_properties(test_m49_ui PROPERTIES
 )
 
 add_test(NAME m49_ui COMMAND test_m49_ui)
+
+# UI Milestone 54: Discography badge and dual-scope selector in Choose Source.
+qt_add_executable(test_m54_ui
+    test_m54_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m54_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m54_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m54_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m54_ui COMMAND test_m54_ui)

@@ -115,6 +115,7 @@ type AlbumSource struct {
 	RequiresDebrid    bool                       `json:"requires_debrid_cache"`
 	DisabledReason    string                     `json:"download_disabled_reason,omitempty"`
 	TrackCandidates   map[string]StreamCandidate `json:"-"`
+	DiscographyFiles  []*pbv1.ExternalTorrentFile `json:"-"`
 }
 
 // AlbumSourcesResult is the complete scan output before session wrapping.
@@ -462,6 +463,9 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				g.audioFileCount = int(ent.resp.GetAudioFileCount())
 			}
 			g.matchedFolder = outcome.MatchedFolder
+			if g.isDiscography {
+				g.discographyFiles = filterAudioProtoFiles(ent.resp.GetFiles())
+			}
 			for ti, match := range outcome.Matches {
 				tr := tracks[ti]
 				c := g.primary
@@ -745,10 +749,11 @@ type albumGroup struct {
 	trackCands     map[string]StreamCandidate
 	inspected      bool
 	inspectFailed  bool
-	isDiscography  bool
-	audioFileCount int
-	matchedFolder  string
-	files          []*pbv1.ExternalTorrentFile
+	isDiscography    bool
+	audioFileCount   int
+	matchedFolder    string
+	files            []*pbv1.ExternalTorrentFile
+	discographyFiles []*pbv1.ExternalTorrentFile
 }
 
 func (g *albumGroup) ensureMaps() {
@@ -873,6 +878,7 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		DebridProviderID:  debr.providerID,
 		DebridProvider:    debr.providerName,
 		TrackCandidates:   g.trackCands,
+		DiscographyFiles:  g.discographyFiles,
 	}
 	src.Downloadable = src.Tier < TierExternal ||
 		canonicalAlbumHash(g.primary) != "" ||

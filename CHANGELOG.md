@@ -6,6 +6,30 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 54 — Artist Discography Metadata Discovery, Full-Discography Mode & Choose Source Dual Options
+([SPEC.md §8 UI M54](SPEC.md#ui-milestone-54-artist-discography-metadata-discovery-full-discography-mode--choose-source-dual-options)).
+
+### Added
+
+- SQLite persistence for discography batch mappings and linked artist albums (`go/internal/library/migrations/020_discography_mappings.sql`, `go/internal/library/discography_store.go`, `DiscographyStore`, `DiscographyScopeCurrentAlbum`, `DiscographyScopeFullDiscography`).
+- Artist discography catalog mapper (`go/internal/resolvers/discography_mapper.go`, `MapDiscographyCatalog`) that queries canonical artist releases/tracklists (`GetArtist` / `GetAlbum`), ranks folders against cluster names/years, links every matching sibling album bijectively via `MatchAlbumTracks`, and batch-populates `TrackSourceCache` (`UI M50`) so switching to other albums resolves tracks instantaneously without redundant searches.
+- Full-discography orchestration (`go/internal/app/discography.go`) and `discography.status` RPC in `go/internal/app/router.go`: supports `download_scope = "current_album"` (default, selective `AllowedFileIndices` + zero-network opportunistic cached-album linking) vs `download_scope = "full_discography"` (downloads current album plus sequentially downloads discovered sibling albums with per-album `AllowedFileIndices` isolation and deduplication).
+- Dual-option `Choose Source` discography panel (`albumSourcesDiscographyScopePanel` with `albumSourcesScopeCurrentAlbum` default and `albumSourcesScopeFullDiscography` radio buttons) and row badge (`albumSourceDiscogBadge_*`) in `ui/qml/components/AlbumSourcesDialog.qml`, wired through `AlbumView.qml` and `Main.qml::pinOfflineFromAlbumSource` plus `HintRegistry.qml`.
+- Hermetic integration and offscreen Qt/QML tests (`TestDiscographyStoreSaveGetUpdateAndScopeNormalize`, `TestMapDiscographyCatalogPopulatesTrackSourceCacheAcrossArtistAlbums`, `TestM54DiscographyCurrentAlbumOnlyVsFullDiscography`, `m54_ui`).
+
+### Changed
+
+- Retained audio-only `DiscographyFiles` on `AlbumSource` (`go/internal/resolvers/album_sources.go`) and `ArtistMBID`/`ArtistName` on `sourceSession` (`go/internal/app/source_session.go`, `go/internal/app/album_sources.go`) for zero-redundant-inspect full-discography mapping.
+- Extended `OfflinePinRequest` and `OfflinePinResponse` in `go/internal/app/discovery.go` and `go/internal/app/offline_pin_service.go` with `download_scope`, `discography_batch_id`, `discography_mapped_albums`, and `discography_mapped_tracks`.
+
+### Verification
+
+- `TestDiscographyStoreSaveGetUpdateAndScopeNormalize`, `TestMapDiscographyCatalogPopulatesTrackSourceCacheAcrossArtistAlbums`, `TestM54DiscographyCurrentAlbumOnlyVsFullDiscography`, `m54_ui`, `m34_ui`, `m24_ui`, `make version-check`, `make proto-check`, and `make verify` pass.
+
 ## [0.58.0] - 2026-12-09
 
 ### Milestone

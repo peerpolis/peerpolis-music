@@ -33,6 +33,8 @@ type sourceSession struct {
 	ID          string
 	AlbumKey    string
 	AlbumMBID   string
+	ArtistMBID  string
+	ArtistName  string
 	ClientToken string
 	Tracks      []metadata.TrackMeta
 	Result      resolvers.AlbumSourcesResult

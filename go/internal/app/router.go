@@ -444,6 +444,8 @@ type Router struct {
 	debridCloudStore   *library.DebridCloudJobStore
 	debridContentStore *library.DebridContentStore
 	trackSourceCache   *library.TrackSourceCache
+	discographyStore   *library.DiscographyStore
+	discographyWG      sync.WaitGroup
 	debridStatsStore   *library.DebridStatsStore
 	debridMetrics      *resolvers.DebridMetrics
 	debridCloud        *resolvers.DebridCloudManager
@@ -1061,6 +1063,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.debridCloudStore = debridCloudStore
 	r.debridContentStore = debridContentStore
 	r.trackSourceCache = trackSourceCache
+	r.discographyStore = library.NewDiscographyStore(db)
 	r.debridWarm = warmMgr
 	r.debridStatsStore = debridStatsStore
 	r.debridMetrics = debridMetrics
@@ -1239,6 +1242,10 @@ func (r *Router) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	r.discographyWG.Wait()
+	r.mu.Lock()
+	r.discographyStore = nil
+	r.mu.Unlock()
 	// Close party session manager before daemonClient so WatchGroupSession drains and
 	// best-effort LeaveGroupSession completes while the gRPC connection is still open.
 	if partyMgr != nil {
@@ -1646,6 +1653,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleAlbumSourcesResolve(callCtx, reqJSON)
 		case "album.sources.cancel":
 			return r.handleAlbumSourcesCancel(reqJSON)
+		case "discography.status":
+			return r.handleDiscographyStatus(callCtx, reqJSON)
 		case "cache.album":
 			return r.handleCacheAlbum(r.albumCache, reqJSON)
 		case "cache.album.status":

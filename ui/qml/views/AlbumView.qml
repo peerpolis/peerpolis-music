@@ -136,7 +136,7 @@ ScrollView {
     signal playInPartyRequested(var track)
     signal cancelOfflineRequested(string scopeType, string scopeId)
     signal resumeOfflineRequested(string scopeType, string scopeId)
-    signal pinAlbumFromSourceRequested(string sessionId, string sourceId, bool fillUnmatched, var tracks)
+    signal pinAlbumFromSourceRequested(string sessionId, string sourceId, bool fillUnmatched, var tracks, string downloadScope)
     signal playNextListRequested(var tracks)
     signal addAllToQueueRequested(var tracks)
     signal startRadioFromArtistRequested(string artistMbid, string artistName)
@@ -1100,6 +1100,7 @@ ScrollView {
                     AlbumSourcesDialog {
                         id: sourcesDialog
                         objectName: "albumSourcesDialog"
+                        artistMbid: albumView.artistMbid
                         warmup: albumView.albumWarmup
                         cacheStatus: albumView.albumCacheStatus
                         daemonOnline: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -1107,8 +1108,8 @@ ScrollView {
                         tracklistLoading: albumView.loading
                         albumPinned: albumView.isAlbumPinned
                         albumDownloadActive: albumView.offlineActive || albumView.offlinePaused
-                        onDownloadRequested: function(sessionId, sourceId, fill) {
-                            albumView.pinAlbumFromSourceRequested(sessionId, sourceId, fill, albumView.tracksList())
+                        onDownloadRequested: function(sessionId, sourceId, fill, scope) {
+                            albumView.pinAlbumFromSourceRequested(sessionId, sourceId, fill, albumView.tracksList(), scope || "current_album")
                         }
                         onOpenDownloadsRequested: albumView.openDownloadsRequested()
                     }

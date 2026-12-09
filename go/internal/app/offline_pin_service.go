@@ -56,6 +56,8 @@ type offlinePinPlan struct {
 	Baseline          int
 	Mixed             bool
 	Source            offlinePinSourceInfo
+	Session           *sourceSession
+	ResolvedSource    resolvers.AlbumSource
 	Content           map[string]offlinePinContent
 	YouTubeCandidates map[string]resolvers.StreamCandidate
 }
@@ -101,6 +103,8 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			source.Downloadable = true
 			source.RequiresDebrid = false
 		}
+		plan.Session = got
+		plan.ResolvedSource = source
 		plan.Source = offlinePinSourceInfo{
 			SourceID: src.SourceID, AlbumKey: got.AlbumKey, ReleaseTitle: src.ReleaseTitle,
 			Visibility: src.Visibility, Tier: src.Tier, Provider: src.ProviderName,

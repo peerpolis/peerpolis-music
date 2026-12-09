@@ -239,6 +239,12 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 	if err != nil {
 		return EncodeErrorCode("session_error", errors.New("Could not create a source session."))
 	}
+	sess.ArtistMBID = strings.TrimSpace(req.ArtistMBID)
+	if sess.ArtistMBID == "" && len(tracks) > 0 {
+		sess.ArtistMBID = strings.TrimSpace(tracks[0].ArtistMBID)
+	}
+	sess.ArtistName = strings.TrimSpace(artistName)
+	r.launchOpportunisticDiscographyMapping(res.Sources, sess.ArtistMBID, sess.ArtistName)
 	now := time.Now().UTC()
 	out := AlbumSourcesResolveResponse{
 		SessionID: sess.ID, AlbumMBID: req.AlbumMBID, AlbumKey: albumKey,
