@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.61.0" date="2026-12-09">
+      <description>
+        <p>
+          Reopening the app now restores the playback session exactly as it was
+          left: the active queue, the manual "Play next" list, the actual shuffle
+          order, the repeat mode, the current track and the playhead position,
+          stored only on this device in SQLite. Playback resumes paused and silent
+          until you press Play, and a track whose sources are gone says so instead
+          of failing silently.
+        </p>
+      </description>
+    </release>
     <release version="0.60.0" date="2026-12-09">
       <description>
         <p>

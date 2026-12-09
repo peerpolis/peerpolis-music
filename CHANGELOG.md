@@ -6,6 +6,39 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 56 — Playback Session Persistence & Restore
+([SPEC.md §8 UI M56](SPEC.md#ui-milestone-56-playback-session-persistence--restore)).
+
+### Added
+
+- Client-local SQLite playback session (`go/internal/library/migrations/021_playback_state.sql`, `go/internal/library/playback_state.go`): `PlaybackStateStore` with a nine-key display allowlist (`track_key`, `recording_mbid`, `title`, `artist_name`, `artist_mbid`, `album_title`, `album_mbid`, `duration_ms`, `cover_path`), hard caps (2 000 context tracks, 500 manual entries, 16 KiB per item, 30-day expiry) and trimming that never removes the current track.
+- Commands `playback.state.get` / `playback.state.save` / `playback.state.clear` in `go/internal/app/playback_state.go` and `go/internal/app/router.go` (no proto, no gRPC), with scalars-only (`tracks_included:false`) saves so a position tick is one small `UPDATE`.
+- `AudioController` session capture and strictly one-shot restore (`ui/cpp/audio_controller.{h,cpp}`): queue, resolved shuffle order, cursor, manual queue, repeat mode, current track and playhead restored as a paused, source-less session; the pending resume seeks to the saved position on the first successful stream open only.
+- Player-bar restored-session chip (`playerRestoredSessionChip`) with paused / unavailable / unreadable copy, and Settings → Playback session `Remember playback session` switch plus stored-session and last-save status (`ui/qml/views/SettingsView.qml`, `SettingsHelp.qml`, `HintRegistry.qml`).
+- Offscreen QML suite `m56_ui` (`ui/tests/test_m56_ui.cpp`) and Go/C++ coverage (`TestM56PlaybackStateStoreRoundTripCapsAndSchema`, `TestM56PlaybackStateSanitizeDropsEverySensitiveKey`, `TestM56PlaybackStatePositionOnlySaveKeepsItems`, `TestM56PlaybackStateCommandSaveRestoreClear`, `TestM56PlaybackStateDisabledAndSettingsUpdateClears`, `TestM56PlaybackStatePayloadsAreFullyRedacted`, `TestM56SessionSnapshotAndRestoreNoAutoplay`, `TestM56SaveTriggerCadence`, `TestM56PendingResumeAbortPaths`).
+
+### Changed
+
+- `go/internal/config/settings.go` gains `PlaybackSessionSettings.RememberSession` (default on); the switch writes through `settings.update`, which deletes stored session rows when it turns off (mirroring `search.history`).
+- `ui/cpp/core_bridge.{h,cpp}` gains a quit-only `callBlockingParams`; `ui/cpp/main.cpp` flushes the session on `aboutToQuit` and on Android `ApplicationSuspended`.
+- `go/internal/debuglog/redact.go` and `manager.go` treat the whole `playback.state.` family as fully redacted payloads.
+- `ui/tests/stub_core_bridge.h` mirrors the three new `AudioController` properties; `ui/tests/test_m24_ui.cpp` expects 112 SettingsHelp keys.
+
+### Fixed
+
+- Opening the app no longer loses the queue, the manual "Play next" list, the actual shuffle order, the repeat mode, the current track or the playhead.
+- A restored session is never silently re-shuffled: the resolved `play_order` is stored and restored verbatim.
+- Restoring never autoplays, resolves a stream, records play history or scrobbles.
+
+### Verification
+
+- `TestM56PlaybackStateStoreRoundTripCapsAndSchema`, `TestM56PlaybackStateSanitizeDropsEverySensitiveKey`, `TestM56PlaybackStatePositionOnlySaveKeepsItems`, `TestM56PlaybackStateCommandSaveRestoreClear`, `TestM56PlaybackStateDisabledAndSettingsUpdateClears`, `TestM56PlaybackStatePayloadsAreFullyRedacted`, `TestM56SessionSnapshotAndRestoreNoAutoplay`, `TestM56SaveTriggerCadence`, `TestM56PendingResumeAbortPaths`, `m56_ui`, `m24_ui`, `m24_1_ui`, `m36_ui`, `make version-check`, `make release-check`, `make proto-check`, and `make verify` pass.
+
+
 ## [0.60.0] - 2026-12-09
 
 ### Milestone

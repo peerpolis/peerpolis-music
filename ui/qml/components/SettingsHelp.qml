@@ -125,6 +125,14 @@ QtObject {
             note: qsTr("Stream cache only — not an offline download; it can be evicted."),
             noteLevel: "warning"
         },
+        "playback.remember_session": {
+            text: qsTr("Store the active queue, shuffle order, repeat mode, current track and playback position on this device so the player reopens exactly as you left it."),
+            note: qsTr("Turning this off deletes the stored session. Nothing is ever sent to the daemon or to peers."),
+            noteLevel: "warning"
+        },
+        "playback.session_status": {
+            text: qsTr("Shows what this device has stored for the playback session and whether the last save succeeded.")
+        },
         "network.wifi_only_album_cache": {
             text: qsTr("Only auto-cache albums while on Wi-Fi.")
         },

@@ -149,6 +149,13 @@ class AudioController : public QObject {
     Q_PROPERTY(JsonListModel* manualQueueModel READ manualQueueModel CONSTANT)
     Q_PROPERTY(JsonListModel* upNextModel READ upNextModel CONSTANT)
 
+    // UI Milestone 56: restored playback session. The queue, order, cursor and playhead
+    // are loaded from SQLite before anything plays; no stream is opened until the user
+    // presses Play, so this state is always "paused and source-less".
+    Q_PROPERTY(bool sessionRestored READ sessionRestored NOTIFY sessionRestoreChanged)
+    Q_PROPERTY(qint64 restoredPositionMs READ restoredPositionMs NOTIFY sessionRestoreChanged)
+    Q_PROPERTY(QString sessionRestoreNotice READ sessionRestoreNotice NOTIFY sessionRestoreChanged)
+
     Q_PROPERTY(bool lyricsLoading READ lyricsLoading NOTIFY lyricsChanged)
     Q_PROPERTY(QVariantList syncedLines READ syncedLines NOTIFY lyricsChanged)
     Q_PROPERTY(QString plainLyrics READ plainLyrics NOTIFY lyricsChanged)
@@ -313,6 +320,10 @@ public:
     qint64 prefetchTotalBytes() const { return m_prefetchTotalBytes; }
     bool prefetchReady() const { return m_prefetchReady; }
 
+    bool sessionRestored() const { return m_sessionRestored; }
+    qint64 restoredPositionMs() const { return m_restoredPositionMs; }
+    QString sessionRestoreNotice() const { return m_sessionRestoreNotice; }
+
     Q_INVOKABLE void applyTransferTelemetry(const QVariantMap& snapshot);
     Q_INVOKABLE bool isCurrentTrack(const QString& trackKey, const QString& recordingMbid,
                                     const QString& artistName, const QString& title) const;
@@ -330,6 +341,12 @@ public:
     // without a live Go core. Production leaves this empty and calls CoreBridge.
     void setExternalFallbackRequesterForTesting(std::function<void(const QVariantMap&)> requester) {
         m_externalFallbackRequester = std::move(requester);
+    }
+    // UI Milestone 56: synchronous session flush used by the desktop quit and Android
+    // suspend hooks (and by tests). Never call it from an interactive path.
+    void flushPlaybackSessionBlocking();
+    void setSessionSaveDebounceMsForTest(int intervalMs) {
+        m_sessionSaveDebounceMs = intervalMs > 0 ? intervalMs : 0;
     }
 
     Q_INVOKABLE void play();
@@ -440,6 +457,7 @@ signals:
     void shuffleChanged();
     void repeatModeChanged();
     void queueChanged();
+    void sessionRestoreChanged();
     void lyricsChanged();
     void activeLyricIndexChanged();
 
@@ -543,6 +561,16 @@ private:
     void requestLyricsForTrack(const QVariantMap& track);
     void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track, const QVariantList& fallbackCandidates = {});
     void seekToMsInternal(qint64 positionMs);
+
+    // UI Milestone 56: playback session capture/restore (Go owns schema, caps and validation).
+    void schedulePlaybackSessionSave(bool includeTracks);
+    void persistPlaybackSession(bool includeTracks, bool blocking);
+    QVariantMap buildPlaybackSessionState(bool includeTracks) const;
+    void applyRestoredPlaybackSession(const QVariantMap& reply);
+    void applyPendingResumeSeek();
+    void clearPendingResume();
+    void setSessionRestored(bool restored);
+    void maybeScheduleSessionPositionSave(qint64 posMs);
     static bool tracksMatch(const QVariantMap& a, const QVariantMap& b);
 
     void onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
@@ -710,6 +738,25 @@ private:
     QList<QVariantMap> m_history;
     bool m_shuffle{false};
     QString m_repeatMode{QStringLiteral("off")};
+
+    // UI Milestone 56: persisted playback session state.
+    bool m_sessionRestored{false};
+    qint64 m_restoredPositionMs{0};
+    QString m_sessionRestoreNotice;
+    QString m_restoredTrackKey;
+    bool m_sessionRestoreAttempted{false};
+    bool m_pendingResumeActive{false};
+    bool m_resumeActivationInFlight{false};
+    qint64 m_pendingResumeMs{-1};
+    bool m_sessionTracksDirty{true};
+    bool m_sessionPersistSuspended{false};
+    bool m_sessionRestoring{false};
+    int m_sessionSaveFailures{0};
+    int m_sessionSaveDebounceMs{300};
+    qint64 m_lastSessionSavePositionMs{-1};
+    QString m_pendingPlaybackStateGetReqId;
+    QString m_pendingPlaybackStateSaveReqId;
+    QTimer m_sessionSaveDebounce;
 
     JsonListModel m_manualQueueModel;
     JsonListModel m_upNextModel;

@@ -233,6 +233,19 @@ int main(int argc, char* argv[]) {
         coreBridge.fetchDebugStatus();
     }
 
+    // UI Milestone 56: persist the playback session before the event loop dies. The queued
+    // C-ABI path cannot finish at quit, so this is the one intentional blocking call.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&audioController]() {
+        audioController.flushPlaybackSessionBlocking();
+    });
+    // Android may recycle the process without a clean quit; suspend is the last reliable hook.
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app,
+                     [&audioController](Qt::ApplicationState state) {
+                         if (state == Qt::ApplicationSuspended) {
+                             audioController.flushPlaybackSessionBlocking();
+                         }
+                     });
+
 #ifdef Q_OS_ANDROID
     const QJniObject androidCtx = QNativeInterface::QAndroidApplication::context();
     if (androidCtx.isValid()) {

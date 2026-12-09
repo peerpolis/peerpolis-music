@@ -125,6 +125,11 @@ private slots:
     void m35StaleTokenAndLateEventsIgnored();
     void m35CancelKeepsRowsAndClearsLoading();
     void m35MemoInstantRenderAndInvalidation();
+
+    // UI Milestone 56: playback session persistence & restore.
+    void m56SessionSnapshotAndRestoreNoAutoplay();
+    void m56SaveTriggerCadence();
+    void m56PendingResumeAbortPaths();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -2117,6 +2122,309 @@ void TestAudioController::m43LiveAudioParamsAndHintOverride() {
     QCOMPARE(ctrl.streamBitrateKbps(), 1411);
     QCOMPARE(ctrl.streamSampleRateHz(), 44100);
     QCOMPARE(ctrl.streamBitDepth(), 16);
+}
+
+
+namespace {
+
+// UI Milestone 56 helpers ---------------------------------------------------
+
+int m56CountCalls(const QSignalSpy& spy, const QString& method) {
+    int count = 0;
+    for (const QList<QVariant>& args : spy) {
+        if (args.at(1).toString() == method) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+QVariantMap m56FindResponse(const QSignalSpy& spy, const QString& method) {
+    for (const QList<QVariant>& args : spy) {
+        if (args.at(1).toString() != method) {
+            continue;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(args.at(2).toString().toUtf8());
+        return doc.isObject() ? doc.object().value(QStringLiteral("data")).toObject().toVariantMap()
+                              : QVariantMap{};
+    }
+    return {};
+}
+
+QStringList m56ModelTitles(JsonListModel* model) {
+    QStringList titles;
+    for (int i = 0; i < model->count(); ++i) {
+        titles.append(model->get(i).value(QStringLiteral("title")).toString());
+    }
+    return titles;
+}
+
+} // namespace
+
+void TestAudioController::m56SessionSnapshotAndRestoreNoAutoplay() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY2(bridge.start(makeOfflineCoreConfig(tempDir)), "offline core failed to start");
+    QSignalSpy spy(&bridge, &CoreBridge::callFinished);
+
+    QVariantList album;
+    QStringList titles;
+    for (int i = 0; i < 6; ++i) {
+        titles.append(QStringLiteral("Session %1").arg(i));
+        album.append(makeTrack(QStringLiteral("s%1").arg(i), titles.last(), QStringLiteral("Artist"), 200000));
+    }
+
+    QStringList expectedUpNext;
+    {
+        AudioController ctrl(std::make_unique<MockAudioBackend>());
+        ctrl.attachCoreBridge(&bridge);
+        ctrl.setSessionSaveDebounceMsForTest(600000); // single deterministic write below
+        ctrl.playTrackList(album, 0, false);
+        ctrl.setShuffle(true);
+        ctrl.jumpToUpNext(2);
+        ctrl.setRepeatMode(QStringLiteral("all"));
+        ctrl.addToQueue(makeTrack(QStringLiteral("m1"), QStringLiteral("Manual 1"), QStringLiteral("Artist")));
+        ctrl.addToQueue(makeTrack(QStringLiteral("m2"), QStringLiteral("Manual 2"), QStringLiteral("Artist")));
+        ctrl.setSimulatedPositionMs(151000);
+        expectedUpNext = m56ModelTitles(ctrl.upNextModel());
+        QCOMPARE(expectedUpNext.size(), 2);
+        ctrl.flushPlaybackSessionBlocking();
+        QVERIFY(ctrl.shuffle());
+        QCOMPARE(ctrl.repeatMode(), QStringLiteral("all"));
+    }
+
+    // Drain the first controller's in-flight resolves so the next spy only sees
+    // calls dispatched by the restore path.
+    QTRY_VERIFY_WITH_TIMEOUT(m56CountCalls(spy, QStringLiteral("stream.resolve")) >= 2, 5000);
+    QTest::qWait(150);
+
+    // A brand new controller on the same core must restore the exact session.
+    QSignalSpy restoreSpy(&bridge, &CoreBridge::callFinished);
+    auto restoreMock = std::make_unique<MockAudioBackend>();
+    auto* restoredMock = restoreMock.get();
+    AudioController restored(std::move(restoreMock));
+    restored.attachCoreBridge(&bridge);
+    QTRY_VERIFY_WITH_TIMEOUT(restored.sessionRestored(), 5000);
+
+    QCOMPARE(m56ModelTitles(restored.upNextModel()), expectedUpNext);
+    QCOMPARE(restored.manualQueueCount(), 2);
+    QVERIFY(restored.shuffle());
+    QCOMPARE(restored.repeatMode(), QStringLiteral("all"));
+    QCOMPARE(restored.positionMs(), qint64(151000));
+    QCOMPARE(restored.restoredPositionMs(), qint64(151000));
+    QVERIFY(restored.paused());
+    QVERIFY(!restored.playing());
+    QVERIFY(restored.hasCurrentTrack());
+
+    // Restore is silent: no resolve, no open, no history, no scrobble, no prefetch,
+    // and the backend was never touched.
+    QCOMPARE(m56CountCalls(restoreSpy, QStringLiteral("stream.resolve")), 0);
+    QCOMPARE(m56CountCalls(restoreSpy, QStringLiteral("stream.openCandidate")), 0);
+    QCOMPARE(m56CountCalls(restoreSpy, QStringLiteral("library.history.record")), 0);
+    QCOMPARE(m56CountCalls(restoreSpy, QStringLiteral("stream.prefetch")), 0);
+    for (const QList<QVariant>& args : restoreSpy) {
+        QVERIFY(!args.at(1).toString().startsWith(QStringLiteral("scrobble.")));
+    }
+    QCOMPARE(restoredMock->setSourceCalls, 0);
+    QCOMPARE(restoredMock->playCalls, 0);
+    QVERIFY(restored.currentStreamUrl().isEmpty());
+
+    // Reconnect twice: the one-shot guard must not re-read or clobber the session.
+    QSignalSpy reconnectSpy(&bridge, &CoreBridge::callFinished);
+    bridge.stop();
+    QVERIFY(bridge.start(makeOfflineCoreConfig(tempDir)));
+    QTest::qWait(100);
+    bridge.stop();
+    QVERIFY(bridge.start(makeOfflineCoreConfig(tempDir)));
+    QTest::qWait(150);
+    QCOMPARE(m56CountCalls(reconnectSpy, QStringLiteral("playback.state.get")), 0);
+    QCOMPARE(m56ModelTitles(restored.upNextModel()), expectedUpNext);
+
+    // Pristine guard: a reply that lands after the user already played is discarded.
+    {
+        QSignalSpy guardSpy(&bridge, &CoreBridge::callFinished);
+        AudioController late(std::make_unique<MockAudioBackend>());
+        late.attachCoreBridge(&bridge);
+        late.setSessionSaveDebounceMsForTest(600000);
+        late.playTrackList({makeTrack(QStringLiteral("local"), QStringLiteral("Local Track"), QStringLiteral("Artist"))}, 0, false);
+        QTest::qWait(300);
+        QVERIFY(!late.sessionRestored());
+        QCOMPARE(late.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Local Track"));
+        QCOMPARE(m56CountCalls(guardSpy, QStringLiteral("stream.resolve")), 1);
+    }
+
+    // Radio restores as a plain queue: no refill for a session id we do not have.
+    {
+        AudioController radio(std::make_unique<MockAudioBackend>());
+        radio.attachCoreBridge(&bridge);
+        radio.setSessionSaveDebounceMsForTest(600000);
+        radio.startRadioQueue(QVariantMap{{QStringLiteral("type"), QStringLiteral("track")}},
+                              QStringLiteral("Seed"), album, QStringLiteral("session-1"));
+        radio.flushPlaybackSessionBlocking();
+    }
+    {
+        QSignalSpy radioSpy(&bridge, &CoreBridge::callFinished);
+        AudioController restoredRadio(std::make_unique<MockAudioBackend>());
+        restoredRadio.attachCoreBridge(&bridge);
+        QTRY_VERIFY_WITH_TIMEOUT(restoredRadio.sessionRestored(), 5000);
+        QVERIFY(!restoredRadio.radioActive());
+        QSignalSpy refillSpy(&restoredRadio, &AudioController::radioRefillNeeded);
+        restoredRadio.setSimulatedPositionMs(150000);
+        QTest::qWait(100);
+        QCOMPARE(refillSpy.count(), 0);
+    }
+
+    // Party mode: never persisted, and entering it clears what was stored.
+    {
+        QSignalSpy partySpy(&bridge, &CoreBridge::callFinished);
+        AudioController party(std::make_unique<MockAudioBackend>());
+        party.attachCoreBridge(&bridge);
+        party.setSessionSaveDebounceMsForTest(600000);
+        party.playTrackList(album, 0, false);
+        const int before = m56CountCalls(partySpy, QStringLiteral("playback.state.save"));
+        party.setPartyMode(true, true);
+        party.addToQueue(makeTrack(QStringLiteral("x"), QStringLiteral("Party Track"), QStringLiteral("Artist")));
+        QTest::qWait(100);
+        QCOMPARE(m56CountCalls(partySpy, QStringLiteral("playback.state.clear")), 1);
+        QCOMPARE(m56CountCalls(partySpy, QStringLiteral("playback.state.save")), before);
+    }
+}
+
+void TestAudioController::m56SaveTriggerCadence() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY(bridge.start(makeOfflineCoreConfig(tempDir)));
+    QSignalSpy spy(&bridge, &CoreBridge::callFinished);
+
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    ctrl.attachCoreBridge(&bridge);
+    ctrl.setSessionSaveDebounceMsForTest(0);
+    QVariantList album;
+    for (int i = 0; i < 4; ++i) {
+        album.append(makeTrack(QStringLiteral("c%1").arg(i), QStringLiteral("Cadence %1").arg(i), QStringLiteral("Artist")));
+    }
+    ctrl.playTrackList(album, 0, false);
+    QTRY_VERIFY_WITH_TIMEOUT(m56CountCalls(spy, QStringLiteral("playback.state.save")) >= 1, 5000);
+    const int baseline = m56CountCalls(spy, QStringLiteral("playback.state.save"));
+    QVERIFY(m56FindResponse(spy, QStringLiteral("playback.state.save"))
+                .value(QStringLiteral("tracks_included"))
+                .toBool());
+
+    for (int positionMs = 1000; positionMs <= 60000; positionMs += 1000) {
+        ctrl.setSimulatedPositionMs(positionMs);
+    }
+    // 60 s at a 5 000 ms delta -> twelve writes, no matter how fast the loop runs.
+    QTRY_COMPARE_WITH_TIMEOUT(m56CountCalls(spy, QStringLiteral("playback.state.save")), baseline + 12, 5000);
+    int includedTracks = 0;
+    for (const QList<QVariant>& args : spy) {
+        if (args.at(1).toString() != QStringLiteral("playback.state.save")) {
+            continue;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(args.at(2).toString().toUtf8());
+        if (doc.object().value(QStringLiteral("data")).toObject().value(QStringLiteral("tracks_included")).toBool()) {
+            ++includedTracks;
+        }
+    }
+    QCOMPARE(includedTracks, 1);
+    QCOMPARE(m56CountCalls(spy, QStringLiteral("playback.state.save")), baseline + 12);
+}
+
+void TestAudioController::m56PendingResumeAbortPaths() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY(bridge.start(makeOfflineCoreConfig(tempDir)));
+
+    const QVariantList context{
+        makeTrack(QStringLiteral("p0"), QStringLiteral("Pending 0"), QStringLiteral("Artist"), 200000),
+        makeTrack(QStringLiteral("p1"), QStringLiteral("Pending 1"), QStringLiteral("Artist"), 200000),
+    };
+
+    // Seed the stored session once: second track, 151 s.
+    {
+        AudioController seed(std::make_unique<MockAudioBackend>());
+        seed.attachCoreBridge(&bridge);
+        seed.setSessionSaveDebounceMsForTest(600000);
+        seed.playTrackList(context, 0, false);
+        seed.jumpToUpNext(0);
+        seed.setSimulatedPositionMs(151000);
+        seed.flushPlaybackSessionBlocking();
+    }
+
+    // Happy path: the seek lands after setSource and before play().
+    {
+        auto mockOwner = std::make_unique<MockAudioBackend>();
+        auto* mock = mockOwner.get();
+        AudioController ctrl(std::move(mockOwner));
+        ctrl.attachCoreBridge(&bridge);
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.sessionRestored(), 5000);
+        QCOMPARE(ctrl.positionMs(), qint64(151000));
+        ctrl.play();
+        ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c1"), QStringLiteral("http://127.0.0.1:17420/stream/p/1")));
+        QCOMPARE(mock->events,
+                 (QStringList{QStringLiteral("source"), QStringLiteral("seek:151000"), QStringLiteral("play")}));
+        QCOMPARE(mock->lastSeekMs, qint64(151000));
+        QVERIFY(!ctrl.sessionRestored());
+        QVERIFY(ctrl.playing());
+    }
+
+    // Choosing another track before Play abandons the pending position.
+    {
+        auto mockOwner = std::make_unique<MockAudioBackend>();
+        auto* mock = mockOwner.get();
+        AudioController ctrl(std::move(mockOwner));
+        ctrl.attachCoreBridge(&bridge);
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.sessionRestored(), 5000);
+        ctrl.playTrackList({makeTrack(QStringLiteral("other"), QStringLiteral("Other"), QStringLiteral("Artist"))}, 0, false);
+        ctrl.play();
+        ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c2"), QStringLiteral("http://127.0.0.1:17420/stream/o/1")));
+        QCOMPARE(mock->seekCalls, 0);
+        QVERIFY(mock->events.contains(QStringLiteral("play")));
+    }
+
+    // An explicit seek before Play becomes the resume point.
+    {
+        auto mockOwner = std::make_unique<MockAudioBackend>();
+        auto* mock = mockOwner.get();
+        AudioController ctrl(std::move(mockOwner));
+        ctrl.attachCoreBridge(&bridge);
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.sessionRestored(), 5000);
+        ctrl.seekToMs(30000);
+        ctrl.play();
+        ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c3"), QStringLiteral("http://127.0.0.1:17420/stream/p/2")));
+        QCOMPARE(mock->lastSeekMs, qint64(30000));
+    }
+
+    // Stop clears the pending position; Play afterwards starts from zero.
+    {
+        auto mockOwner = std::make_unique<MockAudioBackend>();
+        auto* mock = mockOwner.get();
+        AudioController ctrl(std::move(mockOwner));
+        ctrl.attachCoreBridge(&bridge);
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.sessionRestored(), 5000);
+        ctrl.stop();
+        ctrl.play();
+        ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c4"), QStringLiteral("http://127.0.0.1:17420/stream/p/3")));
+        QCOMPARE(mock->seekCalls, 0);
+        QVERIFY(!ctrl.sessionRestored());
+    }
+
+    // A failed resolve keeps the pending position so a retry still resumes.
+    {
+        auto mockOwner = std::make_unique<MockAudioBackend>();
+        auto* mock = mockOwner.get();
+        AudioController ctrl(std::move(mockOwner));
+        ctrl.attachCoreBridge(&bridge);
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.sessionRestored(), 5000);
+        ctrl.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!ctrl.errorString().isEmpty(), 8000);
+        QVERIFY(!ctrl.playing());
+        ctrl.play();
+        ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c5"), QStringLiteral("http://127.0.0.1:17420/stream/p/4")));
+        QCOMPARE(mock->lastSeekMs, qint64(151000));
+    }
 }
 
 QTEST_MAIN(TestAudioController)

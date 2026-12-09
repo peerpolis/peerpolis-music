@@ -436,6 +436,8 @@ type Router struct {
 	libraryStore       *library.LibraryStore
 	searchHistoryStore *library.SearchHistoryStore
 	audioPrefsStore    *library.AudioPrefsStore
+	// playbackStateStore owns the UI M56 playback session rows (client-local SQLite).
+	playbackStateStore *library.PlaybackStateStore
 	offlineStore       *library.OfflinePinStore
 	offlineMgr         *library.OfflinePinManager
 	mirrorStore        *library.MirrorStore
@@ -606,6 +608,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	libStore := library.NewLibraryStore(db)
 	searchHistoryStore := library.NewSearchHistoryStore(db)
 	audioPrefsStore := library.NewAudioPrefsStore(db)
+	playbackStateStore := library.NewPlaybackStateStore(db)
 	offlineStore := library.NewOfflinePinStore(db)
 	scrobbleStore := library.NewScrobbleStore(db)
 	addonsStore := library.NewAddonsStore(db)
@@ -1057,6 +1060,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.libraryStore = libStore
 	r.searchHistoryStore = searchHistoryStore
 	r.audioPrefsStore = audioPrefsStore
+	r.playbackStateStore = playbackStateStore
 	r.offlineStore = offlineStore
 	r.offlineMgr = offlineMgr
 	r.debridAvailability = debridAvailability
@@ -1204,6 +1208,7 @@ func (r *Router) Stop() {
 	r.libraryStore = nil
 	r.searchHistoryStore = nil
 	r.audioPrefsStore = nil
+	r.playbackStateStore = nil
 	r.offlineStore = nil
 	r.offlineMgr = nil
 	r.mirrorStore = nil
@@ -1331,6 +1336,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	libStore := r.libraryStore
 	searchHistoryStore := r.searchHistoryStore
 	audioPrefsStore := r.audioPrefsStore
+	playbackStateStore := r.playbackStateStore
 	offlineStore := r.offlineStore
 	offlineMgr := r.offlineMgr
 	tier0Sync := r.tier0Sync
@@ -1487,6 +1493,12 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleSearchHistoryClear(callCtx, searchHistoryStore, reqJSON)
 		case "search.history.setEnabled":
 			return r.handleSearchHistorySetEnabled(callCtx, searchHistoryStore, store, reqJSON)
+		case "playback.state.get":
+			return r.handlePlaybackStateGet(callCtx, playbackStateStore, store, reqJSON)
+		case "playback.state.save":
+			return r.handlePlaybackStateSave(callCtx, playbackStateStore, store, reqJSON)
+		case "playback.state.clear":
+			return r.handlePlaybackStateClear(callCtx, playbackStateStore, reqJSON)
 		case "library.sync.status":
 			return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
 		case "library.sync.run":
@@ -2366,6 +2378,13 @@ func (r *Router) handleSettingsUpdate(
 	if before.Search.RememberHistory && !updated.Search.RememberHistory && r.searchHistoryStore != nil {
 		if _, clearErr := r.searchHistoryStore.Clear(context.Background()); clearErr != nil {
 			return EncodeError(fmt.Errorf("clear recent searches after disabling: %w", clearErr))
+		}
+	}
+	// UI M56: disabling playback session persistence must also delete the stored rows,
+	// so a later re-enable never resurrects a session the user asked us to forget.
+	if before.PlaybackSession.RememberSession && !updated.PlaybackSession.RememberSession && r.playbackStateStore != nil {
+		if _, clearErr := r.playbackStateStore.Clear(context.Background()); clearErr != nil {
+			return EncodeError(fmt.Errorf("clear playback session after disabling: %w", clearErr))
 		}
 	}
 	// Provider toggles/keys/metadata settings changed: cached search results may

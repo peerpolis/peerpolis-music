@@ -450,6 +450,63 @@ Rectangle {
                 }
             }
 
+            // UI Milestone 56: the restored session is visible but silent until Play.
+            Rectangle {
+                id: restoredSessionChip
+                objectName: "playerRestoredSessionChip"
+                readonly property bool restored: playerBar.hasCtrl && audioController.sessionRestored
+                readonly property string notice: playerBar.hasCtrl ? audioController.sessionRestoreNotice : ""
+                readonly property bool unavailable: restored && playerBar.hasCtrl && audioController.errorString.length > 0
+                readonly property string noticeText: {
+                    if (notice === "corrupt") return qsTr("Your previous session could not be restored")
+                    if (notice === "unsupported_schema") return qsTr("Saved session is from a newer version and was not restored")
+                    if (notice === "expired") return qsTr("Your previous session expired and was not restored")
+                    return ""
+                }
+                readonly property string chipText: {
+                    if (unavailable) return qsTr("Restored track is no longer available · Choose another track or a different source")
+                    if (restored) {
+                        var posMs = playerBar.hasCtrl ? audioController.restoredPositionMs : 0
+                        var posText = playerBar.hasBridge ? coreBridge.formatDurationMs(posMs) : String(posMs)
+                        return qsTr("Restored queue · Play continues at %1").arg(posText)
+                    }
+                    return noticeText
+                }
+                readonly property string accessibleDescription: {
+                    if (unavailable) return qsTr("The saved queue was restored but this track has no playable source. Choose another track or pick a different source.")
+                    if (restored) return qsTr("The queue, shuffle order and playhead were restored from this device. Playback is paused until you press Play.")
+                    return qsTr("The saved playback session was not restored.")
+                }
+                visible: chipText.length > 0
+                Layout.preferredWidth: Math.min(340, chipLabel.implicitWidth + Theme.spaceSm * 2)
+                Layout.maximumWidth: 340
+                implicitHeight: 26
+                radius: Theme.radiusPill
+                color: Theme.tintColor(Theme.accent, 0.12)
+                border.width: 1
+                border.color: Theme.tintColor(Theme.accent, 0.35)
+                Accessible.role: Accessible.StaticText
+                Accessible.name: unavailable ? qsTr("Restored track unavailable")
+                                             : (restored ? qsTr("Restored session") : qsTr("Session restore notice"))
+                Accessible.description: accessibleDescription
+
+                HoverToolTip {
+                    text: restoredSessionChip.accessibleDescription
+                }
+
+                Label {
+                    id: chipLabel
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
+                    text: restoredSessionChip.chipText
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
             ToolButton {
                 id: likeBtn
                 objectName: "playerLikeButton"

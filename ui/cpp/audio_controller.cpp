@@ -147,6 +147,11 @@ AudioController::AudioController(QObject* parent)
         m_sourcesWarning = QStringLiteral("Search timed out — showing partial results.");
         emit sourcesChanged();
     });
+    // UI Milestone 56: coalesce session writes so a burst of queue signals becomes one save.
+    m_sessionSaveDebounce.setSingleShot(true);
+    connect(&m_sessionSaveDebounce, &QTimer::timeout, this, [this]() {
+        persistPlaybackSession(m_sessionTracksDirty, false);
+    });
 
     initializeBackend(createBackendForPreference(m_audioBackendPreference));
 
@@ -175,6 +180,11 @@ AudioController::AudioController(std::unique_ptr<AudioBackend> customBackend, QO
         m_sourcesPartial = true;
         m_sourcesWarning = QStringLiteral("Search timed out — showing partial results.");
         emit sourcesChanged();
+    });
+    // UI Milestone 56: coalesce session writes so a burst of queue signals becomes one save.
+    m_sessionSaveDebounce.setSingleShot(true);
+    connect(&m_sessionSaveDebounce, &QTimer::timeout, this, [this]() {
+        persistPlaybackSession(m_sessionTracksDirty, false);
     });
 
     if (customBackend != nullptr) {
@@ -273,6 +283,7 @@ void AudioController::bindBackendSignals() {
         updateScrobbleProgress(pos);
         maybeTriggerPrefetch(pos);
         updateCrossfadeForPosition(pos);
+        maybeScheduleSessionPositionSave(pos);
     });
 
     connect(m_backend.get(), &AudioBackend::durationChanged, this, [this](qint64 dur) {
@@ -398,6 +409,12 @@ void AudioController::syncFromCore() {
     }
     m_pendingSettingsReqId = m_coreBridge->callAsyncParams(QStringLiteral("settings.get"));
     m_coreBridge->callAsyncParams(QStringLiteral("transfers.summary"), {});
+    // UI Milestone 56: restore the playback session exactly once per controller lifetime.
+    // A daemon reconnect re-enters syncFromCore, and the flag keeps the live queue intact.
+    if (!m_sessionRestoreAttempted) {
+        m_sessionRestoreAttempted = true;
+        m_pendingPlaybackStateGetReqId = m_coreBridge->callAsyncParams(QStringLiteral("playback.state.get"), {});
+    }
     resolveEqForCurrentDevice();
 }
 
@@ -526,7 +543,11 @@ void AudioController::play() {
     }
     setNowPlayingActive(true);
     if (m_currentStreamUrl.isEmpty()) {
+        const bool resume = m_pendingResumeActive;
+        m_resumeActivationInFlight = resume;
         activateTrack(m_currentTrack);
+        m_resumeActivationInFlight = false;
+        schedulePlaybackSessionSave(false);
         return;
     }
     if (m_backend) {
@@ -544,6 +565,7 @@ void AudioController::pause() {
     if (m_backend) {
         m_backend->pause();
     }
+    schedulePlaybackSessionSave(false);
 }
 
 void AudioController::togglePlayPause() {
@@ -578,6 +600,9 @@ void AudioController::stop() {
     m_positionMs = 0;
     emit positionMsChanged();
     updateActiveLyricForPosition(0);
+    clearPendingResume();
+    setSessionRestored(false);
+    schedulePlaybackSessionSave(false);
 }
 
 void AudioController::seekToMs(qint64 posMs) {
@@ -605,6 +630,10 @@ void AudioController::seekToMsInternal(qint64 posMs) {
     qint64 clamped = std::max<qint64>(0, posMs);
     if (dur > 0) {
         clamped = std::min(clamped, dur);
+    }
+    // UI Milestone 56: an explicit seek before the first Play becomes the resume point.
+    if (m_pendingResumeActive) {
+        m_pendingResumeMs = clamped;
     }
     // Re-anchor scrobble tracker so seeking forward never adds unplayed time.
     m_scrobbleLastPosMs = clamped;
@@ -968,6 +997,19 @@ void AudioController::setPartyMode(bool active, bool isHost) {
         stopRadio();
         cancelCrossfade();
         invalidatePreload();
+        // UI Milestone 56: a party queue is host-owned and replaces the local queue in
+        // memory, so persisting it would restore a session the user cannot return to.
+        clearPendingResume();
+        setSessionRestored(false);
+        m_sessionTracksDirty = true;
+        m_sessionPersistSuspended = true;
+        if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+            m_coreBridge->callAsyncParams(QStringLiteral("playback.state.clear"), {});
+        }
+    }
+    if (!active && m_partyModeActive) {
+        m_sessionPersistSuspended = false;
+        m_sessionTracksDirty = true;
     }
     const bool changed = (m_partyModeActive != active) || (m_partyIsHost != effectiveHost);
     m_partyModeActive = active;
@@ -1549,6 +1591,8 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
         qCDebug(lcPeerPolisAudio) << "loading resolved stream" << m_currentStreamUrl.toString()
                                   << "tier=" << m_streamTier << "provider=" << m_streamProviderName;
         m_backend->setSource(m_currentStreamUrl);
+        // UI Milestone 56: apply the restored playhead before the first audible frame.
+        applyPendingResumeSeek();
         m_backend->play();
     }
 
@@ -2128,6 +2172,7 @@ void AudioController::setSimulatedPositionMs(qint64 posMs) {
     updateScrobbleProgress(clamped);
     maybeTriggerPrefetch(clamped);
     updateCrossfadeForPosition(clamped);
+    maybeScheduleSessionPositionSave(clamped);
 }
 
 void AudioController::setSimulatedDurationMs(qint64 durMs) {
@@ -2170,9 +2215,16 @@ void AudioController::advanceSimulatedPlaybackMs(qint64 deltaMs) {
     updateActiveLyricForPosition(nextPos);
     maybeTriggerPrefetch(nextPos);
     updateCrossfadeForPosition(nextPos);
+    maybeScheduleSessionPositionSave(nextPos);
 }
 
 void AudioController::activateTrack(const QVariantMap& track) {
+    // UI Milestone 56: any track activation that is not the restored session's own Play
+    // abandons the pending resume position and the restored-session affordance.
+    if (!m_resumeActivationInFlight) {
+        clearPendingResume();
+        setSessionRestored(false);
+    }
     // The incoming track may be the one currently being prefetched (D5): keep its warm entry
     // alive so the ensuing stream.resolve is answered from the Go warm registry.
     const QVariantMap cleanTrack = sanitizeTrackMap(track);
@@ -2800,6 +2852,7 @@ void AudioController::advanceNext(bool autoAdvance) {
         emit seeked(0);
         updateActiveLyricForPosition(0);
         sendScrobbleNowPlaying();
+        schedulePlaybackSessionSave(false);
         return;
     }
 
@@ -2914,9 +2967,298 @@ void AudioController::syncQueueModels(bool checkRadioRefill) {
     m_upNextModel.setItems(upNextList);
     emit queueChanged();
 
+    // UI Milestone 56: every queue/cursor mutation is a restore point. Restore itself
+    // calls this function and must not write back what it just read.
+    if (!m_sessionRestoring && !(m_contextTracks.isEmpty() && m_manualQueue.isEmpty() && !hasCurrentTrack())) {
+        schedulePlaybackSessionSave(true);
+    }
+
     if (checkRadioRefill) {
         maybeRequestRadioRefill();
     }
+}
+
+QVariantMap AudioController::buildPlaybackSessionState(bool includeTracks) const {
+    QVariantMap state;
+    state.insert(QStringLiteral("schema_version"), 1);
+    QString queueKind = QStringLiteral("context");
+    if (m_queueKind == QStringLiteral("radio")) {
+        queueKind = QStringLiteral("radio");
+    }
+    state.insert(QStringLiteral("queue_kind"), queueKind);
+    state.insert(QStringLiteral("shuffle"), m_shuffle);
+    state.insert(QStringLiteral("repeat_mode"), m_repeatMode);
+    state.insert(QStringLiteral("order_cursor"), m_orderCursor);
+    QVariantList order;
+    order.reserve(m_playOrder.size());
+    for (int contextIndex : m_playOrder) {
+        order.append(contextIndex);
+    }
+    state.insert(QStringLiteral("play_order"), order);
+    int currentIndex = -1;
+    if (m_orderCursor >= 0 && m_orderCursor < m_playOrder.size()) {
+        currentIndex = m_playOrder.at(m_orderCursor);
+    }
+    state.insert(QStringLiteral("current_index"), currentIndex);
+    state.insert(QStringLiteral("position_ms"), m_positionMs);
+    if (includeTracks) {
+        QVariantList contextTracks;
+        contextTracks.reserve(m_contextTracks.size());
+        for (const QVariantMap& track : m_contextTracks) {
+            contextTracks.append(track);
+        }
+        state.insert(QStringLiteral("context_tracks"), contextTracks);
+        QVariantList manualQueue;
+        manualQueue.reserve(m_manualQueue.size());
+        for (const QVariantMap& track : m_manualQueue) {
+            manualQueue.append(track);
+        }
+        state.insert(QStringLiteral("manual_queue"), manualQueue);
+    }
+    return state;
+}
+
+// UI Milestone 56: coalesced capture. Go owns schema validation, caps and trimming;
+// this only decides when a snapshot is worth sending.
+void AudioController::schedulePlaybackSessionSave(bool includeTracks) {
+    if (m_sessionPersistSuspended) {
+        return;
+    }
+    if (includeTracks) {
+        m_sessionTracksDirty = true;
+    } else if (m_sessionSaveFailures >= 3) {
+        // Three consecutive failures: stop the position tick from retrying until the
+        // next queue mutation proves the store is writable again.
+        return;
+    }
+    if (m_sessionSaveDebounceMs <= 0) {
+        persistPlaybackSession(m_sessionTracksDirty, false);
+        return;
+    }
+    if (!m_sessionSaveDebounce.isActive()) {
+        m_sessionSaveDebounce.start(m_sessionSaveDebounceMs);
+    }
+}
+
+void AudioController::persistPlaybackSession(bool includeTracks, bool blocking) {
+    if (m_sessionPersistSuspended) {
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    if (m_contextTracks.isEmpty() && m_manualQueue.isEmpty() && !hasCurrentTrack()) {
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("state"), buildPlaybackSessionState(includeTracks));
+    params.insert(QStringLiteral("tracks_included"), includeTracks);
+    m_lastSessionSavePositionMs = m_positionMs;
+    if (blocking) {
+        m_coreBridge->callBlockingParams(QStringLiteral("playback.state.save"), params);
+        return;
+    }
+    m_pendingPlaybackStateSaveReqId = m_coreBridge->callAsyncParams(QStringLiteral("playback.state.save"), params);
+}
+
+void AudioController::flushPlaybackSessionBlocking() {
+    if (m_sessionSaveDebounce.isActive()) {
+        m_sessionSaveDebounce.stop();
+    }
+    persistPlaybackSession(m_sessionTracksDirty, true);
+}
+
+void AudioController::maybeScheduleSessionPositionSave(qint64 posMs) {
+    if (m_sessionPersistSuspended || !hasCurrentTrack()) {
+        return;
+    }
+    if (m_lastSessionSavePositionMs >= 0 && qAbs(posMs - m_lastSessionSavePositionMs) < 5000) {
+        return;
+    }
+    schedulePlaybackSessionSave(false);
+}
+
+void AudioController::clearPendingResume() {
+    m_pendingResumeActive = false;
+    m_pendingResumeMs = -1;
+    m_restoredTrackKey.clear();
+}
+
+void AudioController::setSessionRestored(bool restored) {
+    if (m_sessionRestored == restored) {
+        return;
+    }
+    m_sessionRestored = restored;
+    if (!restored) {
+        m_restoredPositionMs = 0;
+    }
+    emit sessionRestoreChanged();
+}
+
+// Applies the saved playhead exactly once, after the backend accepted the source and
+// before it starts playing, so the first audible frame is the restored position.
+void AudioController::applyPendingResumeSeek() {
+    if (!m_pendingResumeActive) {
+        return;
+    }
+    const qint64 target = std::max<qint64>(0, m_pendingResumeMs);
+    m_pendingResumeActive = false;
+    m_pendingResumeMs = -1;
+    if (target > 0) {
+        seekToMsInternal(target);
+    }
+    setSessionRestored(false);
+}
+
+void AudioController::applyRestoredPlaybackSession(const QVariantMap& reply) {
+    const auto boolValue = [](const QVariantMap& map, const QString& key, bool fallback) {
+        const QVariant value = map.value(key);
+        return value.isValid() ? value.toBool() : fallback;
+    };
+    const bool enabled = boolValue(reply, QStringLiteral("enabled"), true);
+    const bool present = boolValue(reply, QStringLiteral("present"), false);
+    const QString reason = reply.value(QStringLiteral("reason")).toString();
+    if (!enabled || !present) {
+        // "none" and "disabled" are silent; a damaged or future session explains itself.
+        const bool silent = reason.isEmpty() || reason == QStringLiteral("none") || reason == QStringLiteral("disabled");
+        m_sessionRestoreNotice = silent ? QString() : reason;
+        emit sessionRestoreChanged();
+        return;
+    }
+    // Pristine-state guard: a slow reply must never overwrite what the user already built.
+    if (!m_contextTracks.isEmpty() || !m_manualQueue.isEmpty() || hasCurrentTrack()) {
+        return;
+    }
+    const QVariantMap state = reply.value(QStringLiteral("state")).toMap();
+    QList<QVariantMap> contextTracks;
+    for (const QVariant& value : state.value(QStringLiteral("context_tracks")).toList()) {
+        if (!value.canConvert<QVariantMap>()) {
+            continue;
+        }
+        const QVariantMap track = sanitizeTrackMap(value.toMap());
+        if (!track.isEmpty()) {
+            contextTracks.append(track);
+        }
+    }
+    if (contextTracks.isEmpty()) {
+        return;
+    }
+    QList<QVariantMap> manualQueue;
+    for (const QVariant& value : state.value(QStringLiteral("manual_queue")).toList()) {
+        if (!value.canConvert<QVariantMap>()) {
+            continue;
+        }
+        const QVariantMap track = sanitizeTrackMap(value.toMap());
+        if (!track.isEmpty()) {
+            manualQueue.append(track);
+        }
+    }
+    QList<int> order;
+    for (const QVariant& value : state.value(QStringLiteral("play_order")).toList()) {
+        bool ok = false;
+        const int index = value.toInt(&ok);
+        if (ok) {
+            order.append(index);
+        }
+    }
+    const auto intValue = [](const QVariantMap& map, const QString& key, int fallback) {
+        bool ok = false;
+        const int value = map.value(key).toInt(&ok);
+        return ok ? value : fallback;
+    };
+    int currentIndex = intValue(state, QStringLiteral("current_index"), -1);
+    int cursor = intValue(state, QStringLiteral("order_cursor"), -1);
+
+    const int count = static_cast<int>(contextTracks.size());
+    const auto identityOrder = [count]() {
+        QList<int> identity;
+        identity.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            identity.append(i);
+        }
+        return identity;
+    };
+    // Defence in depth: Go rejects a corrupt order, but a repaired session is better
+    // than dropping a valid queue if a row ever reaches us damaged.
+    bool validOrder = order.size() == count;
+    if (validOrder) {
+        QSet<int> seen;
+        for (int index : order) {
+            if (index < 0 || index >= count || seen.contains(index)) {
+                validOrder = false;
+                break;
+            }
+            seen.insert(index);
+        }
+    }
+    if (!validOrder) {
+        order = identityOrder();
+        currentIndex = std::clamp(currentIndex, 0, count - 1);
+        cursor = currentIndex;
+    } else {
+        if (currentIndex < 0 || currentIndex >= count) {
+            currentIndex = order.value(0);
+        }
+        cursor = order.indexOf(currentIndex);
+        if (cursor < 0) {
+            order = identityOrder();
+            cursor = currentIndex;
+        }
+    }
+
+    m_sessionRestoring = true;
+    m_contextTracks = contextTracks;
+    m_playOrder = order;
+    m_orderCursor = cursor;
+    m_manualQueue = manualQueue;
+    m_shuffle = state.value(QStringLiteral("shuffle")).toBool();
+    const QString repeat = state.value(QStringLiteral("repeat_mode")).toString().trimmed().toLower();
+    m_repeatMode = (repeat == QStringLiteral("all") || repeat == QStringLiteral("one"))
+                       ? repeat
+                       : QStringLiteral("off");
+    m_queueKind = state.value(QStringLiteral("queue_kind")).toString() == QStringLiteral("restored_radio")
+                      ? QStringLiteral("restored_radio")
+                      : QStringLiteral("context");
+    m_radioActive = false;
+    m_currentTrack = contextTracks.at(currentIndex);
+    m_inspectedTrack = m_currentTrack;
+    m_currentStreamUrl.clear();
+    m_sourcesLoading = false;
+    setResolving(false);
+    setOpeningCandidate(false);
+    setErrorString(QString());
+    m_playerDurationMs = m_currentTrack.value(QStringLiteral("duration_ms")).toLongLong();
+    qint64 positionMs = state.value(QStringLiteral("position_ms")).toLongLong();
+    positionMs = std::max<qint64>(0, positionMs);
+    if (m_playerDurationMs > 0) {
+        positionMs = std::min(positionMs, m_playerDurationMs);
+    }
+    m_positionMs = positionMs;
+    m_pendingResumeMs = positionMs;
+    m_pendingResumeActive = true;
+    m_restoredPositionMs = positionMs;
+    m_restoredTrackKey = currentTrackKey();
+    m_lastSessionSavePositionMs = positionMs;
+    m_sessionTracksDirty = false;
+    m_sessionSaveFailures = 0;
+    m_sessionRestoreNotice.clear();
+    m_sessionRestored = true;
+    setNowPlayingActive(false);
+    m_playbackState = QStringLiteral("paused");
+
+    emit playbackStateChanged();
+    emit shuffleChanged();
+    emit repeatModeChanged();
+    emitCurrentTrackChanged();
+    emit currentStreamChanged();
+    emit sourcesChanged();
+    emit positionMsChanged();
+    emit durationMsChanged();
+    syncQueueModels(false);
+    // Clear the guard only after the models are populated: restore must never enqueue a
+    // save of the state it just read.
+    m_sessionRestoring = false;
+    emit sessionRestoreChanged();
 }
 
 void AudioController::resetScrobbleTracker() {
@@ -3404,6 +3746,39 @@ void AudioController::setNowPlayingActive(bool active) {
 }
 
 void AudioController::onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error) {
+    if (method == QStringLiteral("playback.state.get") && requestId == m_pendingPlaybackStateGetReqId) {
+        m_pendingPlaybackStateGetReqId.clear();
+        if (ok) {
+            applyRestoredPlaybackSession(data.toMap());
+        }
+        return;
+    }
+
+    if (method == QStringLiteral("playback.state.save") && requestId == m_pendingPlaybackStateSaveReqId) {
+        m_pendingPlaybackStateSaveReqId.clear();
+        if (!ok) {
+            ++m_sessionSaveFailures;
+            if (m_sessionSaveFailures == 1) {
+                qCWarning(lcPeerPolisAudio) << "playback session save failed; playback continues";
+            }
+            return;
+        }
+        const QVariantMap result = data.toMap();
+        if (!result.value(QStringLiteral("saved")).toBool()) {
+            return;
+        }
+        m_sessionSaveFailures = 0;
+        m_sessionTracksDirty = false;
+        const QVariantMap dropped = result.value(QStringLiteral("dropped")).toMap();
+        if (dropped.value(QStringLiteral("context")).toInt() > 0 ||
+            dropped.value(QStringLiteral("manual")).toInt() > 0) {
+            // Go trimmed the queues to its cap; re-send the live arrays on the next save
+            // so both sides converge on the same bounded window.
+            m_sessionTracksDirty = true;
+        }
+        return;
+    }
+
     if (method == QStringLiteral("settings.get") && requestId == m_pendingSettingsReqId) {
         m_pendingSettingsReqId.clear();
         if (ok) {

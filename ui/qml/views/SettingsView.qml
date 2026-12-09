@@ -90,6 +90,24 @@ ScrollView {
     property bool replayGainPreventClipping: true
 
     // UI Milestone 11: playback prefetch & album auto-cache
+    // UI Milestone 56: playback session persistence (the session itself lives in SQLite;
+    // this is only the policy switch and a read-only status line).
+    property bool playbackSessionRemember: true
+    property string pendingPlaybackSessionReqId: ""
+    property bool playbackSessionPresent: false
+    property int playbackSessionContextCount: 0
+    property int playbackSessionManualCount: 0
+    property string playbackSessionLastError: ""
+    readonly property string playbackSessionStatusText: {
+        if (!hasBridge || !coreBridge.coreConnected) return qsTr("Connect to the core to inspect the stored playback session.")
+        if (playbackSessionLastError.length > 0) return qsTr("Last save failed (%1). Playback continues; the next change retries.").arg(playbackSessionLastError)
+        if (!playbackSessionRemember) return qsTr("Playback sessions are not stored on this device.")
+        if (playbackSessionPresent) {
+            return qsTr("Stored session: %1 context tracks and %2 queued next. It will reopen paused at the saved position.")
+                .arg(playbackSessionContextCount).arg(playbackSessionManualCount)
+        }
+        return qsTr("No playback session is stored on this device yet.")
+    }
     property bool playbackPrefetchEnabled: true
     property bool playbackPrefetchTier4: true
     property bool playbackWarmOnAlbumView: false
@@ -341,11 +359,19 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
 
+    function refreshPlaybackSessionStatus() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            return
+        }
+        pendingPlaybackSessionReqId = coreBridge.callAsyncParams("playback.state.get", {})
+    }
+
     function loadAll() {
         if (!hasBridge || !coreBridge.coreConnected) {
             return
         }
         pendingSettingsReqId = coreBridge.callAsyncParams("settings.get", {})
+        refreshPlaybackSessionStatus()
         pendingStatsReqId = coreBridge.callAsyncParams("cache.stats", {})
         pendingTrackSourceStatsReqId = coreBridge.callAsyncParams("cache.trackSources.stats", {})
         pendingNetStateReqId = coreBridge.callAsyncParams("network.state.get", {})
@@ -1206,6 +1232,9 @@ ScrollView {
                 weak_torrent_min_seeders: weakTorrentMinSeeders,
                 album_auto_cache: playbackAlbumAutoCache
             },
+            playback_session: {
+                remember_session: playbackSessionRemember
+            },
             network: {
                 wifi_quality_profile: wifiQualityProfile,
                 metered_quality_profile: meteredQualityProfile,
@@ -1300,6 +1329,10 @@ ScrollView {
         if (data.daemon) {
             daemonGrpcAddr = data.daemon.grpc_addr ? data.daemon.grpc_addr : ""
             streamBaseUrlOverride = data.daemon.stream_base_url_override ? data.daemon.stream_base_url_override : ""
+        }
+        if (data.playback_session) {
+            playbackSessionRemember = data.playback_session.remember_session !== undefined
+                ? !!data.playback_session.remember_session : true
         }
         if (data.playback) {
             qualityProfile = data.playback.quality_profile ? data.playback.quality_profile : "lossless"
@@ -1442,6 +1475,18 @@ ScrollView {
                 } else {
                     settingsView.statusMessage = error || qsTr("Could not update YouTube Music audio format.")
                     settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingPlaybackSessionReqId && method === "playback.state.get") {
+                settingsView.pendingPlaybackSessionReqId = ""
+                if (ok && data) {
+                    settingsView.playbackSessionPresent = data.present === true
+                    settingsView.playbackSessionRemember = data.enabled !== false
+                    settingsView.playbackSessionLastError = data.last_error ? String(data.last_error) : ""
+                    var session = data.state
+                    settingsView.playbackSessionContextCount = session && session.context_tracks
+                        ? session.context_tracks.length : 0
+                    settingsView.playbackSessionManualCount = session && session.manual_queue
+                        ? session.manual_queue.length : 0
                 }
             } else if (requestId === settingsView.pendingSaveReqId && method === "settings.update") {
                 var shouldReconnect = settingsView.reconnectAfterSave
@@ -3058,6 +3103,39 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "playback.album_auto_cache"
+                }
+
+                SettingsToggle {
+                    objectName: "settingsRememberPlaybackSessionSwitch"
+                    property string helpKey: "playback.remember_session"
+                    Accessible.description: SettingsHelp.describe(helpKey)
+                    toggleText: qsTr("Remember playback session")
+                    checked: settingsView.playbackSessionRemember
+                    onToggled: {
+                        settingsView.playbackSessionRemember = checked
+                        settingsView.saveSettings()
+                        settingsView.refreshPlaybackSessionStatus()
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.remember_session"
+                }
+
+                Label {
+                    objectName: "settingsPlaybackSessionStatusLabel"
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    text: settingsView.playbackSessionStatusText
+                    color: settingsView.playbackSessionLastError.length > 0 ? Theme.statusError : Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "playback.session_status"
                 }
 
                 SettingsToggle {

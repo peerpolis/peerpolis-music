@@ -399,6 +399,8 @@ type Settings struct {
 	Trackers     TrackerSettings      `json:"trackers"`
 	// Search is the UI M30 client-local search convenience configuration.
 	Search SearchSettings `json:"search"`
+	// PlaybackSession is the UI M56 client-local playback session configuration.
+	PlaybackSession PlaybackSessionSettings `json:"playback_session"`
 	// HomeDiscover configures the optional discovery shelves shown on HomeView (UI M42).
 	HomeDiscover HomeDiscoverSettings `json:"home_discover"`
 }
@@ -445,6 +447,14 @@ type SearchSettings struct {
 	// RememberHistory persists submitted search queries on this device. Default true;
 	// turning it off deletes the stored rows through search.history.setEnabled.
 	RememberHistory bool `json:"remember_history"`
+}
+
+// PlaybackSessionSettings controls client-local playback session persistence (UI M56).
+type PlaybackSessionSettings struct {
+	// RememberSession persists the queue, shuffle order, repeat mode, current track and
+	// playhead on this device. Default true; turning it off deletes the stored rows.
+	// The session itself lives in SQLite; this flag is a policy switch, never state.
+	RememberSession bool `json:"remember_session"`
 }
 
 // RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
@@ -608,6 +618,9 @@ func DefaultSettings() Settings {
 		},
 		Search: SearchSettings{
 			RememberHistory: true,
+		},
+		PlaybackSession: PlaybackSessionSettings{
+			RememberSession: true,
 		},
 		HomeDiscover: HomeDiscoverSettings{
 			FreshReleasesEnabled:   false,

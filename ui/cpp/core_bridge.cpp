@@ -187,6 +187,16 @@ QString CoreBridge::callAsyncParams(const QString& method, const QVariantMap& pa
     return callAsync(method, QString::fromUtf8(doc.toJson(QJsonDocument::Compact)));
 }
 
+QString CoreBridge::callBlockingParams(const QString& method, const QVariantMap& params) {
+    if (!m_started.load(std::memory_order_acquire)) {
+        return QStringLiteral(R"({"ok":false,"error":"core is not started"})");
+    }
+    const QJsonDocument doc(QJsonObject::fromVariantMap(params));
+    const QByteArray methodUtf8 = method.toUtf8();
+    const QByteArray reqUtf8 = doc.toJson(QJsonDocument::Compact);
+    return takeCoreString(MusicCoreCall(methodUtf8.constData(), reqUtf8.constData()));
+}
+
 void CoreBridge::ping(bool emitEvent) {
     const QString payload = emitEvent
         ? QStringLiteral(R"({"message":"qt-shell","emit_event":true})")

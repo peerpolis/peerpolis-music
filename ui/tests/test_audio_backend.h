@@ -12,6 +12,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 #include <array>
@@ -34,9 +35,11 @@ public:
     void setSource(const QUrl& url) override {
         lastSource = url;
         ++setSourceCalls;
+        events.append(QStringLiteral("source"));
     }
     void play() override {
         ++playCalls;
+        events.append(QStringLiteral("play"));
         emit playbackStateChanged(QStringLiteral("playing"));
     }
     void pause() override {
@@ -50,6 +53,7 @@ public:
     void seekToMs(qint64 positionMs) override {
         ++seekCalls;
         lastSeekMs = positionMs;
+        events.append(QStringLiteral("seek:%1").arg(positionMs));
     }
     void setVolume(qreal volume) override {
         lastVolume = volume;
@@ -107,6 +111,8 @@ public:
     QUrl lastSource;
     QUrl nextSource;
     int setSourceCalls{0};
+    // UI Milestone 56: ordered backend call log so resume ordering is assertable.
+    QStringList events;
     int playCalls{0};
     int pauseCalls{0};
     int stopCalls{0};

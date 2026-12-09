@@ -91,6 +91,10 @@ public:
 
     Q_INVOKABLE QString callAsync(const QString& method, const QString& reqJson = QStringLiteral("{}"));
     Q_INVOKABLE QString callAsyncParams(const QString& method, const QVariantMap& params = QVariantMap());
+    // UI Milestone 56: synchronous C-ABI call used only by the playback-session flush on
+    // quit/suspend, where the queued-delivery path can no longer complete. Never call it
+    // from an interactive path: it blocks the calling thread until the Go core answers.
+    QString callBlockingParams(const QString& method, const QVariantMap& params = QVariantMap());
     Q_INVOKABLE void ping(bool emitEvent = true);
     Q_INVOKABLE void fetchVersion();
     Q_INVOKABLE void fetchDaemonStatus();

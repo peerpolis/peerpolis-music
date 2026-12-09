@@ -485,6 +485,10 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString replayGainMode MEMBER replayGainMode NOTIFY propertyChanged)
     Q_PROPERTY(bool replayGainApplied MEMBER replayGainApplied NOTIFY propertyChanged)
     Q_PROPERTY(double activeReplayGainDb MEMBER activeReplayGainDb NOTIFY propertyChanged)
+    // UI Milestone 56 restored-session contract (mirrors the real controller).
+    Q_PROPERTY(bool sessionRestored MEMBER sessionRestored NOTIFY propertyChanged)
+    Q_PROPERTY(qint64 restoredPositionMs MEMBER restoredPositionMs NOTIFY propertyChanged)
+    Q_PROPERTY(QString sessionRestoreNotice MEMBER sessionRestoreNotice NOTIFY propertyChanged)
 
 signals:
     void propertyChanged();
@@ -763,6 +767,9 @@ public:
     QString currentTrackKey;
     bool playing = false;
     bool hasCurrentTrack = false;
+    bool sessionRestored = false;
+    qint64 restoredPositionMs = 0;
+    QString sessionRestoreNotice;
     bool resolving = false;
     QString errorString;
     qint64 positionMs = 0;

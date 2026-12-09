@@ -84,6 +84,10 @@ func IsSensitiveCommand(cmd string) bool {
 		return true
 	case strings.HasPrefix(c, "search.history."):
 		return true
+	case strings.HasPrefix(c, "playback.state."):
+		// UI M56: the session payload carries queue titles/artists and a local
+		// cover_path; debug traces and exports must never retain it.
+		return true
 	case c == "catalog.search":
 		// UI M30: search text is user data; debug payloads must not retain it.
 		return true
