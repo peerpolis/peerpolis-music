@@ -89,7 +89,8 @@ func TestM19CloudSubmitIsDBOnlyAndDedupes(t *testing.T) {
 	payload := map[string]any{
 		"provider_id": providerID, "info_hash": strings.Repeat("a", 40),
 		"album_title": "Discovery", "artist_name": "Daft Punk",
-		"tracks": []map[string]any{{"title": "Track", "artist_name": "Daft Punk", "track_number": 1}},
+		"tracks":    []map[string]any{{"title": "Track", "artist_name": "Daft Punk", "track_number": 1}},
+		"cache_all": true,
 	}
 	ok, data, errText, _ := h.call(t, "debrid.cloud.submit", payload)
 	if !ok {
@@ -256,10 +257,15 @@ func TestM19MaybeAutoCacheRespectsMode(t *testing.T) {
 	defer srv.Close()
 	providerID := saveM19GenericProvider(t, h, srv)
 
+	// UI M58: auto-cache must scope the provider selection, so the candidate has to
+	// identify its torrent file (the album set is used when the source is a
+	// discography).
+	fileIndex := int32(2)
 	candidate := resolvers.StreamCandidate{
 		CandidateID: "cand-m19", Tier: resolvers.TierExternal,
 		InfoHash: strings.Repeat("e", 40), DebridProviderID: providerID,
 		DebridStatus: resolvers.DebridStatusNotCached,
+		FileIndex:    &fileIndex, FileName: "01 - Track.flac", SizeBytes: 1024,
 	}
 	track := metadata.TrackMeta{Title: "Track", ArtistName: "Artist", AlbumTitle: "Album", TrackNumber: 1}
 

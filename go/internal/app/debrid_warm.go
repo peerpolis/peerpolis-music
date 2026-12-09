@@ -341,6 +341,12 @@ func (m *debridWarmManager) runMapping(ctx context.Context, mapID string, manual
 		m.deps.logger.Info("debrid warm: no file scope, skipping", "map_id", mapping.MapID)
 		return library.DebridCloudJob{}, false, nil
 	}
+	// UI M58: a manual warm without a recorded file set cannot know which album it
+	// is caching, and silently caching the whole torrent would over-cache a
+	// discography. Fail with an actionable code instead.
+	if len(scope) == 0 {
+		return library.DebridCloudJob{}, false, errWarmNoFileScope
+	}
 	origin := library.DebridCloudOriginLocalWarm
 	if manual {
 		origin = library.DebridCloudOriginUser

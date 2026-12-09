@@ -1373,6 +1373,11 @@ OverlayPanel {
         var total = source.coverage ? Number(source.coverage.total_tracks || 0) : 0
         var text = qsTr("%1 of %2 tracks matched").arg(matched).arg(total)
         if (Number(source.size_bytes || 0) > 0) text += qsTr(" · about %1").arg(root.formatBytesLabel(Number(source.size_bytes)))
+        if (source.is_discography === true) {
+            text += (root.downloadScope === "full_discography")
+                ? qsTr(" · caches the full discography")
+                : qsTr(" · caches this album only")
+        }
         return text
     }
 
@@ -1417,7 +1422,7 @@ OverlayPanel {
         root.cacheBusy = true
         root.debridConfirmError = ""
         root.pendingCacheSourceId = String(source.source_key || "")
-        root.reqCacheId = coreBridge.callAsyncParams("debrid.cloud.submit", {
+        var params = {
             provider_id: root.debridConfirmProviderID,
             info_hash: source.info_hash,
             info_hash_v2: source.info_hash_v2 || "",
@@ -1426,7 +1431,20 @@ OverlayPanel {
             artist_name: root.artistName,
             tracks: payloadTracks,
             auto_download_after_cache: root.debridAutoDownload
-        })
+        }
+        // UI M58: the provider must be told exactly which files this cache request
+        // covers. "Current album" forwards the per-track candidate ids resolved for
+        // this source; the full discography is the only path that asks for every
+        // audio file, and it must be explicit.
+        var candidateIDs = source.track_candidate_ids ? source.track_candidate_ids : ({})
+        if (root.downloadScope === "full_discography" && source.is_discography === true) {
+            params.cache_all = true
+        } else if (candidateIDs && Object.keys(candidateIDs).length > 0) {
+            params.track_candidate_ids = candidateIDs
+        } else {
+            params.cache_all = true
+        }
+        root.reqCacheId = coreBridge.callAsyncParams("debrid.cloud.submit", params)
     }
 
     function applyDebridCloudJob(sourceKey, job) {
@@ -1462,6 +1480,14 @@ OverlayPanel {
             return qsTr("The provider asked us to slow down. Try again shortly.")
         case "cloud_unsupported":
             return qsTr("Your provider does not support server-side caching.")
+        case "scope_required":
+            return qsTr("This release holds more than one album. Choose the album's tracks or the full discography.")
+        case "scope_unresolved":
+            return qsTr("This album's files could not be resolved from the source. Refresh the sources and try again.")
+        case "scope_conflict":
+            return error && error.length > 0
+                ? String(error)
+                : qsTr("This torrent is already cached on Debrid for another album.")
         }
         return error && error.length > 0 ? String(error) : qsTr("Could not start caching. Try again.")
     }

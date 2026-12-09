@@ -20,6 +20,10 @@ var (
 	ErrDebridFileUnavailable   = errors.New("the cached job has no file for this track")
 	ErrDebridCloudFileUnmapped = errors.New("provider files cannot be mapped to the torrent")
 	ErrDebridCloudSizeUnknown  = errors.New("the provider link has no verifiable size")
+	// ErrDebridFileOutsideAlbum (UI M58) reports that the file chosen for a
+	// discography candidate is outside the album's selective file set, so opening
+	// or caching it would touch a different album.
+	ErrDebridFileOutsideAlbum = errors.New("debrid file is outside the album's file selection")
 )
 
 // DebridRejectedError reports a non-retryable provider rejection. Reason is a fixed

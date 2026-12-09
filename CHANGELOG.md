@@ -6,6 +6,71 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 58 — Album-Scoped Debrid File Selection
+([SPEC.md §8 UI M58](SPEC.md#ui-milestone-58-album-scoped-debrid-file-selection)).
+
+### Added
+
+- `debrid.cloud.submit` accepts an explicit file scope — `files: [{index, path?, size_bytes?}]` or
+  `track_candidate_ids: {track_key: candidate_id}` resolved through the source session's candidate
+  cache with an exact info-hash check — and reports the effective `scope`
+  (`files`/`candidates`/`all`) plus `scope_files_count` in its response.
+- Stable refusal codes `scope_required`, `scope_unresolved` and `scope_conflict` with actionable copy,
+  so a scope that cannot be resolved fails closed instead of widening to the whole torrent.
+- `debrid.cloud.submit` rejects an oversized scope (`MaxCloudScopeFiles = 500`) and normalizes
+  duplicate or negative indices.
+
+### Changed
+
+- `DebridCloudManager.Submit` refuses an unscoped submission and rejects reusing a `(provider,
+  info_hash)` job whose selection does not cover the requested files; an existing cache-all job still
+  covers any album subset.
+- The cloud submit scheduler double-checks scope-less rows (including rows persisted before this
+  release): selecting every audio file is only allowed when the torrent holds no more audio files than
+  the requested tracklist, otherwise the job fails with `scope_required` before any provider call.
+- `DebridService.OpenCandidate` treats a discography candidate's selective file set as authoritative:
+  a stale file hint outside it is ignored in favour of a fresh inspect, and a match outside it is
+  refused with `ErrDebridFileOutsideAlbum` instead of opening another album's file.
+- Automatic cache-on-play derives its scope from the candidate's album file set (or the single opened
+  file) and does not queue a job when the candidate carries no file identity; manual warm requires a
+  recorded file mapping instead of caching the whole torrent.
+- `Choose Source` cache confirmation states the scope ("caches this album only" / "caches the full
+  discography") and forwards the source's candidate ids for `current_album`; the `Sources` panel
+  passes the clicked candidate's `file_index`.
+- The whole `debrid.cloud.` command family is now fully redacted in the debug command log and export
+  (`go/internal/debuglog/manager.go`): cache submissions carry album titles and torrent file paths
+  under keys that are not covered by the sensitive-key list.
+- Removed the dead `minVersionDiscographySelect` gate from `go/internal/daemon/compat.go`.
+
+### Fixed
+
+- Caching an album from a discography source on Debrid no longer selects every audio file of the
+  torrent (up to 15 000) for provider-side caching.
+- A second album of an already-cached torrent no longer silently reuses the first album's file
+  selection; the conflict is reported with the cached album's title.
+- Per-track playback of a discography can no longer open, verify or promote a file outside the
+  album's selective file set.
+
+### Verification
+
+- `TestM58CloudSubmitRequiresScope`, `TestM58CloudSubmitNormalizesScope`,
+  `TestM58CloudSubmitRejectsConflictingScope`, `TestM58CloudSubmitCacheAllJobCoversAlbumScope`,
+  `TestM58CloudSubmitScopesProviderSelectionToTheAlbum`,
+  `TestM58LegacyUnscopedJobNeverSelectsTheWholeDiscography`,
+  `TestM58LegacyUnscopedJobAcceptsSingleAlbumTorrent`, `TestM58FileInAlbumSelection`,
+  `TestM58DebridCloudSubmitScopesAlbumFromCandidates`, `TestM58DebridCloudSubmitRejectsUnscoped`,
+  `TestM58DebridCloudSubmitRejectsUnresolvedCandidates`,
+  `TestM58DebridCloudSubmitRejectsCandidateFromAnotherTorrent`,
+  `TestM58DebridCloudSubmitAcceptsExplicitFiles`, `TestM58DebridCloudSubmitReportsCacheAll`,
+  `TestM58DebridCloudSubmitRejectsOversizedScope`, `TestM58DebridCloudSubmitScopeConflictCode`,
+  `TestM58MaybeAutoCacheScopesToCandidateFiles`, the offscreen Qt/QML suite `m58_ui` (plus `m24_ui`,
+  `m24_1_ui`, `m33_ui` and `m55_ui` stay green), `CGO_ENABLED=0`, `-race`, `make version-check`,
+  `make release-check`, `make proto-check`, and `make verify`.
+
 ## [0.62.0] - 2026-12-09
 
 ### Milestone

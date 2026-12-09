@@ -388,6 +388,10 @@ func (m *Manager) RecordCommand(cmd string, duration time.Duration, ok bool, err
 			strings.HasPrefix(lowerCmd, "search.history.") ||
 			strings.HasPrefix(lowerCmd, "playback.state.") ||
 			strings.HasPrefix(lowerCmd, "library.playlists.import") ||
+			// UI M58: cloud cache submissions carry album titles and torrent file
+			// paths (the scope key is "path", which is not a sensitive key name),
+			// so the whole family is redacted verbatim.
+			strings.HasPrefix(lowerCmd, "debrid.cloud.") ||
 			lowerCmd == "catalog.search" ||
 			lowerCmd == "clipboard.tracker" {
 			reqSummary = "[REDACTED PAYLOAD]"

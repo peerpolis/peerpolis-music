@@ -539,6 +539,21 @@ func (d *DebridService) CheckProviderAvailability(ctx context.Context, providerI
 	return out, err
 }
 
+// fileInAlbumSelection reports whether index belongs to the candidate's selective
+// album file set (UI M53/M27). Candidates without a set — an ordinary single-album
+// torrent — always pass.
+func fileInAlbumSelection(candidate StreamCandidate, index int) bool {
+	if len(candidate.AllowedFileIndices) == 0 {
+		return true
+	}
+	for _, allowed := range candidate.AllowedFileIndices {
+		if int(allowed) == index {
+			return true
+		}
+	}
+	return false
+}
+
 // OpenCandidate executes the Debrid handoff for a candidate: inspect, exact-file match,
 // provider link mint, and OpenDebridPublicStream.
 func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandidate, track metadata.TrackMeta, quality string) (OpenCandidateResult, error) {
@@ -634,7 +649,8 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 	var torrentName string
 	usedHint := false
 	if candidate.FileIndex != nil && *candidate.FileIndex >= 0 &&
-		strings.TrimSpace(candidate.FileName) != "" && candidate.SizeBytes > 0 {
+		strings.TrimSpace(candidate.FileName) != "" && candidate.SizeBytes > 0 &&
+		fileInAlbumSelection(candidate, int(*candidate.FileIndex)) {
 		match = TrackMatchResult{FileIndex: *candidate.FileIndex, Path: candidate.FileName, SizeBytes: candidate.SizeBytes}
 		usedHint = true
 	} else {
@@ -716,6 +732,13 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 	}
 	if err := validateDebridLinkURL(link.URL); err != nil {
 		return OpenCandidateResult{}, err
+	}
+	// UI M58: for a discography candidate the album's selective file set is
+	// authoritative. Never open, cache, or promote a file outside it, even when a
+	// stale hint or a provider fallback produced a different match.
+	if !fileInAlbumSelection(candidate, int(match.FileIndex)) {
+		d.markContentUnavailable(ctx, provider.ID(), infoHash, "album_scope_mismatch")
+		return OpenCandidateResult{}, fmt.Errorf("%w: file %d", ErrDebridFileOutsideAlbum, match.FileIndex)
 	}
 
 	debridBridge, ok := bridge.(DebridStreamBridge)

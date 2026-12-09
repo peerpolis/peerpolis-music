@@ -74,6 +74,12 @@ ScrollView {
             tracks: tracks
         }
         if (candidate.debrid_provider_id) params.provider_id = String(candidate.debrid_provider_id)
+        // UI M58: cache exactly this track. The candidate already identifies the
+        // torrent file; without it the request stays unscoped and the core refuses
+        // rather than caching every audio file of the torrent.
+        if (candidate.file_index !== undefined && candidate.file_index !== null && Number(candidate.file_index) >= 0) {
+            params.files = [{ index: Number(candidate.file_index) }]
+        }
         sourcesPanel.debridBanner = qsTr("Requesting server-side cache...")
         sourcesPanel.reqCacheDebridId = coreBridge.callAsyncParams("debrid.cloud.submit", params)
     }

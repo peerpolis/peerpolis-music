@@ -81,13 +81,14 @@ var (
 	// minVersionYouTubeOfficial is Core M24 (YouTube Music official ATV/OMV video_type,
 	// official_album signal, InnerTube WEB_REMIX search/browse, and studio/live filtering).
 	minVersionYouTubeOfficial = SemVer{Major: 0, Minor: 39, Patch: 0}
-	// minVersionDiscographySelect is Core M27 (audio_only InspectExternalTorrent and
-	// selective allowed_file_indices piece isolation for large discography torrents).
-	minVersionDiscographySelect = SemVer{Major: 0, Minor: 42, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
 	//   CloseTransfer (detected at call time via ErrCloseTransferUnsupported): 0.14.0
+	//   Discography selective inspect/isolation (Core M27, audio_only +
+	//   allowed_file_indices): 0.42.0 — never gated by version; the capability is
+	//   probed through the request fields themselves (UI M58 removed the dead
+	//   minVersionDiscographySelect constant).
 )
 
 // ParseDaemonVersion leniently extracts MAJOR.MINOR.PATCH from a peerpolisd

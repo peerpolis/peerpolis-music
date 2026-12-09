@@ -61,7 +61,7 @@ func TestM32SubmitDoesNotRecreateTerminalJobForAutomatic(t *testing.T) {
 
 	got, created, err := mgr.Submit(ctx, CloudSubmitJobRequest{
 		ProviderID: "p1", InfoHash: hash, AllowRecreate: false,
-		Origin: library.DebridCloudOriginLocalWarm,
+		Origin: library.DebridCloudOriginLocalWarm, CacheAll: true,
 	})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
@@ -72,7 +72,7 @@ func TestM32SubmitDoesNotRecreateTerminalJobForAutomatic(t *testing.T) {
 
 	got, created, err = mgr.Submit(ctx, CloudSubmitJobRequest{
 		ProviderID: "p1", InfoHash: hash, AllowRecreate: true,
-		Origin: library.DebridCloudOriginUser,
+		Origin: library.DebridCloudOriginUser, CacheAll: true,
 	})
 	if err != nil {
 		t.Fatalf("manual submit: %v", err)

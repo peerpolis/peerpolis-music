@@ -182,6 +182,10 @@ type CloudSubmitJobRequest struct {
 	MappingID     string
 	ScopeFiles    []library.DebridCloudFile
 	AllowRecreate bool
+	// CacheAll (UI M58) is the caller's explicit intent to cache every audio file
+	// in the torrent. Without it ScopeFiles must name the files to cache, so a
+	// discography can never be cached whole just because nobody supplied a scope.
+	CacheAll bool
 }
 
 // DebridCloudDeps wires the manager.
@@ -406,6 +410,13 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 	if len(infoHash) != 40 {
 		return library.DebridCloudJob{}, false, errors.New("a v1 info hash is required")
 	}
+	// UI M58: a submit must say what it is caching. Without an explicit file scope
+	// (or the explicit "cache every audio file" intent) a discography torrent would
+	// be cached whole, which is exactly the defect this milestone closes.
+	req.ScopeFiles = normalizeCloudScopeFiles(req.ScopeFiles)
+	if len(req.ScopeFiles) == 0 && !req.CacheAll {
+		return library.DebridCloudJob{}, false, errCloudScopeRequired
+	}
 	providerID := strings.TrimSpace(req.ProviderID)
 	var provider DebridProvider
 	for _, p := range providers {
@@ -468,15 +479,100 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 			return library.DebridCloudJob{}, false, err
 		}
 	}
+	// (provider_id, info_hash) is unique, so a second album of the same discography
+	// resolves to the existing job. Reuse it only when it already covers the files
+	// being requested; never silently answer with a narrower selection.
+	if !isNew && !cloudScopeCovers(created.SelectedFiles, req.ScopeFiles) {
+		return created, false, &CloudScopeConflictError{
+			JobID: created.JobID, AlbumTitle: created.AlbumTitle, AlbumMBID: created.AlbumMBID,
+		}
+	}
 	m.Kick()
 	return created, isNew, nil
 }
 
 var (
-	errCloudQueueFull  = errors.New("debrid cloud job queue is full")
-	errCloudNoProvider = errors.New("no cloud-capable debrid provider is available")
-	errCloudDisabled   = errors.New("debrid is disabled")
+	errCloudQueueFull     = errors.New("debrid cloud job queue is full")
+	errCloudNoProvider    = errors.New("no cloud-capable debrid provider is available")
+	errCloudDisabled      = errors.New("debrid is disabled")
+	errCloudScopeRequired = errors.New("a file scope is required to cache this torrent")
 )
+
+// MaxCloudScopeFiles bounds the explicit file selection a single cloud job may
+// carry. A discography album is tens of files; the cap only stops abuse.
+const MaxCloudScopeFiles = 500
+
+// normalizeCloudScopeFiles drops invalid/duplicate indices, preserving order and
+// applying MaxCloudScopeFiles.
+func normalizeCloudScopeFiles(files []library.DebridCloudFile) []library.DebridCloudFile {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]library.DebridCloudFile, 0, len(files))
+	seen := make(map[int32]bool, len(files))
+	for _, f := range files {
+		if f.Index < 0 || seen[f.Index] {
+			continue
+		}
+		seen[f.Index] = true
+		out = append(out, f)
+		if len(out) >= MaxCloudScopeFiles {
+			break
+		}
+	}
+	return out
+}
+
+// cloudScopeCovers reports whether an existing job's selection covers the
+// requested one. An empty existing selection means the job caches every audio
+// file, so it covers any subset; an empty requested selection means "cache all"
+// and is only covered by another cache-all job.
+func cloudScopeCovers(existing, requested []library.DebridCloudFile) bool {
+	if len(existing) == 0 {
+		return true
+	}
+	if len(requested) == 0 {
+		return false
+	}
+	have := make(map[int32]bool, len(existing))
+	for _, f := range existing {
+		have[f.Index] = true
+	}
+	for _, f := range requested {
+		if !have[f.Index] {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrCloudScopeRequired reports that a submit did not name the files to cache.
+func ErrCloudScopeRequired() error { return errCloudScopeRequired }
+
+// CloudScopeConflictError reports that the torrent is already cached on the same
+// provider with a selection that does not cover the requested files.
+type CloudScopeConflictError struct {
+	JobID      string
+	AlbumTitle string
+	AlbumMBID  string
+}
+
+func (e *CloudScopeConflictError) Error() string {
+	title := strings.TrimSpace(e.AlbumTitle)
+	if title == "" {
+		return "debrid cloud: torrent already cached with a different file selection"
+	}
+	return "debrid cloud: torrent already cached for " + title
+}
+
+// AsCloudScopeConflict unwraps a CloudScopeConflictError.
+func AsCloudScopeConflict(err error) (*CloudScopeConflictError, bool) {
+	var target *CloudScopeConflictError
+	if errors.As(err, &target) {
+		return target, true
+	}
+	return nil, false
+}
 
 // ErrCloudNoProvider reports that no eligible provider exists.
 func ErrCloudNoProvider() error { return errCloudNoProvider }
@@ -651,6 +747,19 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 		return
 	}
 	audio := cloudAudioFiles(inspect.Files, 15000)
+	if len(job.SelectedFiles) == 0 {
+		// UI M58: a legacy queued row (or a job created without an explicit scope)
+		// must never select a whole discography. Selecting every audio file is only
+		// equivalent to "the album" when the torrent holds no more audio files than
+		// the tracks we were asked to cache; otherwise fail closed and ask the user.
+		if len(job.Tracklist) == 0 || len(audio) > len(job.Tracklist) {
+			_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "scope_required",
+				"This torrent holds more audio files than the album. Choose the album files or cache the full discography explicitly.")
+			m.emit(job.JobID, "error")
+			m.notifyMapping(ctx, job.JobID)
+			return
+		}
+	}
 	audio = filterCloudAudioByScope(audio, job.SelectedFiles)
 	if len(audio) == 0 {
 		code, text := "no_audio_files", "The torrent contains no supported audio files."

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
@@ -13,6 +14,100 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
+
+// debridCloudScopeMessage is the user-facing copy for each selection error code.
+// scope_conflict takes the album title of the job that already owns the torrent.
+func debridCloudScopeMessage(code string) string {
+	switch code {
+	case "scope_conflict":
+		return "This torrent is already cached on Debrid for \"%s\"."
+	case "scope_unresolved":
+		return "This album's files could not be resolved from the source. Refresh the sources and try again."
+	case "scope_required":
+		return "This release holds more than one album. Choose the album's files or cache the full discography explicitly."
+	default:
+		return "The Debrid file selection is invalid."
+	}
+}
+
+// resolveDebridCloudScope turns the request's selection into the concrete torrent
+// file set to cache. It returns the files, the scope source for the response
+// ("files", "candidates" or "all"), and a stable error code ("" on success).
+//
+// An unscoped request is rejected: selecting every audio file of a discography is
+// never inferred. The mapping_id path resolves its scope from the client-local
+// content map before reaching this helper.
+func (r *Router) resolveDebridCloudScope(req DebridCloudSubmitRequest) ([]library.DebridCloudFile, string, string) {
+	if len(req.Files) > 0 {
+		if len(req.Files) > resolvers.MaxCloudScopeFiles {
+			return nil, "", "invalid_argument"
+		}
+		out := make([]library.DebridCloudFile, 0, len(req.Files))
+		for _, f := range req.Files {
+			if f.Index < 0 {
+				return nil, "", "invalid_argument"
+			}
+			out = append(out, library.DebridCloudFile{
+				Index: f.Index, Path: strings.TrimSpace(f.Path), SizeBytes: f.SizeBytes,
+			})
+		}
+		return out, "files", ""
+	}
+	if len(req.TrackCandidateIDs) > 0 {
+		if r.candidateCache == nil {
+			return nil, "", "scope_unresolved"
+		}
+		if len(req.TrackCandidateIDs) > resolvers.MaxCloudScopeFiles {
+			return nil, "", "invalid_argument"
+		}
+		wantHash := strings.ToLower(strings.TrimSpace(req.InfoHash))
+		keys := make([]string, 0, len(req.TrackCandidateIDs))
+		for key := range req.TrackCandidateIDs {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		out := make([]library.DebridCloudFile, 0, len(keys))
+		seen := make(map[int32]bool, len(keys))
+		for _, key := range keys {
+			id := strings.TrimSpace(req.TrackCandidateIDs[key])
+			if id == "" {
+				continue
+			}
+			cand, err := r.candidateCache.Get(id, key)
+			if err != nil {
+				// The DTO keys are advisory; a mismatch only means the cached entry
+				// was stored under a different canonical key. The info hash below is
+				// the authoritative check.
+				cand, err = r.candidateCache.Get(id, "")
+			}
+			if err != nil {
+				return nil, "", "scope_unresolved"
+			}
+			if cand.FileIndex == nil || *cand.FileIndex < 0 {
+				return nil, "", "scope_unresolved"
+			}
+			if wantHash != "" && cand.InfoHash != "" && !strings.EqualFold(cand.InfoHash, wantHash) {
+				return nil, "", "scope_unresolved"
+			}
+			idx := *cand.FileIndex
+			if seen[idx] {
+				continue
+			}
+			seen[idx] = true
+			out = append(out, library.DebridCloudFile{
+				Index: idx, Path: strings.TrimSpace(cand.FileName), SizeBytes: cand.SizeBytes,
+			})
+		}
+		if len(out) == 0 {
+			return nil, "", "scope_unresolved"
+		}
+		return out, "candidates", ""
+	}
+	if req.CacheAll {
+		return nil, "all", ""
+	}
+	return nil, "", "scope_required"
+}
 
 // DebridCloudSubmitRequest is the debrid.cloud.submit payload. There is deliberately
 // no magnet field: the server rebuilds it from the validated hashes.
@@ -25,10 +120,25 @@ type DebridCloudSubmitRequest struct {
 	ArtistName             string                    `json:"artist_name,omitempty"`
 	Tracks                 []DebridCloudTrackRequest `json:"tracks,omitempty"`
 	AutoDownloadAfterCache bool                      `json:"auto_download_after_cache,omitempty"`
+	// UI M58: exactly one of Files / TrackCandidateIDs scopes the provider-side
+	// selection, unless CacheAll states the explicit intent to cache every audio
+	// file in the torrent. An unscoped submit is rejected, never widened.
+	Files             []DebridCloudFileRequest `json:"files,omitempty"`
+	TrackCandidateIDs map[string]string        `json:"track_candidate_ids,omitempty"`
+	CacheAll          bool                     `json:"cache_all,omitempty"`
 	// MappingID selects the UI M32 per-download warm action. When present the
 	// server derives provider/hash/tracklist from the client-local mapping and
 	// the payload's hash/tracks are ignored.
 	MappingID string `json:"mapping_id,omitempty"`
+}
+
+// DebridCloudFileRequest is one explicitly scoped torrent file. Index is the
+// canonical torrent file_index; path/size are used only for display and for the
+// provider-side basename+size fallback match.
+type DebridCloudFileRequest struct {
+	Index     int32  `json:"index"`
+	Path      string `json:"path,omitempty"`
+	SizeBytes uint64 `json:"size_bytes,omitempty"`
 }
 
 type DebridCloudTrackRequest struct {
@@ -95,12 +205,14 @@ func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []
 				return EncodeErrorCode("cloud_disabled", errors.New("Debrid is disabled."))
 			case errors.Is(werr, errWarmNoProvider):
 				return EncodeErrorCode("no_provider", errors.New("No Debrid provider can cache this content."))
+			case errors.Is(werr, errWarmNoFileScope):
+				return EncodeErrorCode("scope_required", errors.New("This download has no recorded file mapping, so it cannot be cached selectively."))
 			case errors.Is(werr, errWarmQueueFull), errors.Is(werr, resolvers.ErrCloudQueueFull()):
 				return EncodeErrorCode("queue_full", errors.New("The Debrid queue is full. Try again later."))
 			}
 			return EncodeErrorCode(debridErrorCode(werr), errors.New("Could not cache this content on Debrid."))
 		}
-		return r.encodeCloudSubmitOK(ctx, job, created, settings)
+		return r.encodeCloudSubmitOK(ctx, job, created, settings, "mapping")
 	}
 	if len(req.Tracks) > 100 {
 		return EncodeErrorCode("invalid_argument", errors.New("Too many tracks (max 100)."))
@@ -124,18 +236,29 @@ func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []
 	if !settings.Debrid.Enabled {
 		return EncodeErrorCode("cloud_disabled", errors.New("Debrid is disabled."))
 	}
+	scope, scopeSource, scopeCode := r.resolveDebridCloudScope(req)
+	if scopeCode != "" {
+		return EncodeErrorCode(scopeCode, errors.New(debridCloudScopeMessage(scopeCode)))
+	}
 	job, created, err := r.debridCloud.Submit(ctx, resolvers.CloudSubmitJobRequest{
 		ProviderID: req.ProviderID, InfoHash: req.InfoHash, InfoHashV2: req.InfoHashV2,
 		AlbumMBID: req.AlbumMBID, AlbumTitle: req.AlbumTitle, ArtistName: req.ArtistName,
 		Tracks: tracks, AutoDownloadAfterCache: req.AutoDownloadAfterCache,
+		ScopeFiles: scope, CacheAll: req.CacheAll,
 	})
 	if err != nil {
+		if errors.Is(err, resolvers.ErrCloudScopeRequired()) {
+			return EncodeErrorCode("scope_required", errors.New(debridCloudScopeMessage("scope_required")))
+		}
+		if conflict, ok := resolvers.AsCloudScopeConflict(err); ok {
+			return EncodeErrorCode("scope_conflict", fmt.Errorf(debridCloudScopeMessage("scope_conflict"), conflict.AlbumTitle))
+		}
 		return r.debridCloudErrorEnvelope(err)
 	}
-	return r.encodeCloudSubmitOK(ctx, job, created, settings)
+	return r.encodeCloudSubmitOK(ctx, job, created, settings, scopeSource)
 }
 
-func (r *Router) encodeCloudSubmitOK(ctx context.Context, job library.DebridCloudJob, created bool, settings config.Settings) []byte {
+func (r *Router) encodeCloudSubmitOK(ctx context.Context, job library.DebridCloudJob, created bool, settings config.Settings, scope string) []byte {
 	other := make([]map[string]any, 0, 2)
 	if jobs, err := r.debridCloud.ListJobs(ctx, library.DebridCloudJobFilter{Limit: 50}); err == nil {
 		for _, j := range jobs {
@@ -149,6 +272,8 @@ func (r *Router) encodeCloudSubmitOK(ctx context.Context, job library.DebridClou
 		"deduplicated":        !created,
 		"other_provider_jobs": other,
 		"mode":                settings.Debrid.Cloud.Mode,
+		"scope":               scope,
+		"scope_files_count":   len(job.SelectedFiles),
 	})
 }
 
@@ -587,10 +712,17 @@ func (r *Router) maybeAutoCache(ctx context.Context, candidate resolvers.StreamC
 	if !settings.Debrid.Enabled || settings.Debrid.Cloud.Mode != config.DebridCloudModeAuto {
 		return "", false
 	}
+	scope, ok := candidateCloudScope(candidate)
+	if !ok {
+		// Without a resolved file there is nothing honest to scope the cache to;
+		// auto mode stays opportunistic and simply does not queue a job.
+		return "", false
+	}
 	job, created, err := r.debridCloud.Submit(ctx, resolvers.CloudSubmitJobRequest{
 		ProviderID: candidate.DebridProviderID, InfoHash: candidate.InfoHash,
 		InfoHashV2: candidate.InfoHashV2Hex,
 		AlbumMBID:  track.AlbumMBID, AlbumTitle: track.AlbumTitle, ArtistName: track.ArtistName,
+		ScopeFiles: scope,
 		Tracks: []library.DebridCloudTrack{{
 			RecordingMBID: track.RecordingMBID, Title: track.Title, ArtistName: track.ArtistName,
 			AlbumTitle: track.AlbumTitle, TrackNumber: track.TrackNumber,
@@ -603,6 +735,32 @@ func (r *Router) maybeAutoCache(ctx context.Context, candidate resolvers.StreamC
 	}
 	_ = created
 	return job.JobID, true
+}
+
+// candidateCloudScope derives the files a cache job may select from a resolved
+// candidate: the discography album's selective file set when present, plus the
+// single opened file. Path/size travel only for the single-file case; the scope
+// filter matches by file_index first.
+func candidateCloudScope(candidate resolvers.StreamCandidate) ([]library.DebridCloudFile, bool) {
+	out := make([]library.DebridCloudFile, 0, len(candidate.AllowedFileIndices)+1)
+	seen := make(map[int32]bool, len(candidate.AllowedFileIndices)+1)
+	add := func(index int32, path string, size uint64) {
+		if index < 0 || seen[index] {
+			return
+		}
+		seen[index] = true
+		out = append(out, library.DebridCloudFile{Index: index, Path: path, SizeBytes: size})
+	}
+	if candidate.FileIndex != nil {
+		add(*candidate.FileIndex, strings.TrimSpace(candidate.FileName), candidate.SizeBytes)
+	}
+	for _, index := range candidate.AllowedFileIndices {
+		add(index, "", 0)
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
 }
 
 // noCacheOrPending maps an open error to the auto/manual no-cache codes.

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.63.0" date="2026-12-09">
+      <description>
+        <p>
+          Caching an album on Debrid from a discography source now selects only
+          that album's files. The provider is told exactly which torrent files
+          the request covers, a second album of the same torrent is reported as a
+          conflict instead of silently reusing another selection, and asking for
+          the full discography remains an explicit choice.
+        </p>
+      </description>
+    </release>
     <release version="0.62.0" date="2026-12-09">
       <description>
         <p>
