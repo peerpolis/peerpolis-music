@@ -768,6 +768,7 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 	}
 	videoIDs := make([]string, 0, len(specs))
 	hints := make([]*pbv1.YouTubeTrackHint, 0, len(specs))
+	videoSpecs := make(map[string]library.OfflineTrackSpec, len(specs))
 	seen := make(map[string]bool, len(specs))
 	for _, spec := range specs {
 		tk := canonicalSpecKey(spec)
@@ -779,6 +780,7 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 		if !seen[vid] {
 			seen[vid] = true
 			videoIDs = append(videoIDs, vid)
+			videoSpecs[vid] = spec
 		}
 		hints = append(hints, &pbv1.YouTubeTrackHint{
 			VideoId:     vid,
@@ -792,8 +794,14 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 	if len(videoIDs) == 0 {
 		return EncodeErrorCode("source_not_found", errors.New("No YouTube Music tracks available in this source."))
 	}
+	albumID := strings.TrimSpace(plan.Source.YouTubeAlbumID)
+	singleVideoID := ""
+	if albumID == "" && len(videoIDs) == 1 {
+		singleVideoID = videoIDs[0]
+	}
 	resp, err := r.daemonClient.StartYouTubeDownload(ctx, &pbv1.StartYouTubeDownloadRequest{
-		AlbumId:       strings.TrimSpace(plan.Source.YouTubeAlbumID),
+		VideoId:       singleVideoID,
+		AlbumId:       albumID,
 		TrackVideoIds: videoIDs,
 		FormatPref:    "opus",
 		PinKind:       library.PinKindDeliberate,
@@ -822,7 +830,7 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 		_ = r.ytMetaStore.Upsert(ctx, library.YouTubeJobMeta{
 			JobID:           resp.GetJobId(),
 			TargetKind:      "album",
-			AlbumID:         strings.TrimSpace(plan.Source.YouTubeAlbumID),
+			AlbumID:         albumID,
 			ParentAlbumMBID: strings.TrimSpace(req.ScopeID),
 			PinKind:         library.PinKindDeliberate,
 			Title:           title,
@@ -832,11 +840,18 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 			ScopeID:         strings.TrimSpace(req.ScopeID),
 		})
 	}
+	if resp.GetJobId() != "" {
+		r.rememberYouTubeAlbumJobSpecs(resp.GetJobId(), videoSpecs)
+	}
+	scopeKey := library.OfflineScopeKey(library.OfflineScopeAlbum, req.ScopeID, "")
+	r.telemetry.ClearOfflineDismissed(scopeKey)
+	r.emitInitialYouTubeAlbumProgress(ctx, scopeKey, req.ScopeID, title, specs, plan)
+
 	downloadID := "youtube:" + resp.GetJobId()
 	_ = r.Emit("downloads.updated", map[string]any{"download_id": downloadID, "action": "start"})
 	_ = r.Emit("offline.updated", map[string]any{
 		"action":      "pin",
-		"scope_key":   library.OfflineScopeKey(library.OfflineScopeAlbum, req.ScopeID, ""),
+		"scope_key":   scopeKey,
 		"scope_type":  library.OfflineScopeAlbum,
 		"scope_id":    req.ScopeID,
 		"download_id": downloadID,
@@ -846,7 +861,7 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 		PinResult: library.PinResult{
 			ScopeType:   library.OfflineScopeAlbum,
 			ScopeID:     req.ScopeID,
-			ScopeKey:    library.OfflineScopeKey(library.OfflineScopeAlbum, req.ScopeID, ""),
+			ScopeKey:    scopeKey,
 			PinnedCount: len(videoIDs),
 			Message:     "Downloading album via YouTube Music.",
 		},
@@ -882,18 +897,24 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 		return library.OfflineScopeTrack
 	}())
 	scopeID := firstNonEmpty(meta.ScopeID, meta.ParentAlbumMBID, job.GetTargetId())
+	specMap := r.youtubeAlbumJobSpecs(jobID)
 
 	upserts := make([]localAvailabilityEntry, 0, len(ev.GetFiles()))
 	reconcileScopes := make([]string, 0, 4)
 	for _, f := range ev.GetFiles() {
-		if f == nil || !strings.EqualFold(f.GetState(), "imported") || strings.TrimSpace(f.GetContentId()) == "" {
+		if f == nil || !isYouTubeFileReadyState(f.GetState()) || strings.TrimSpace(f.GetContentId()) == "" {
 			continue
 		}
-		artist := meta.ArtistName
-		album := meta.AlbumTitle
-		title := firstNonEmpty(f.GetTitle(), meta.Title)
+		spec, hasSpec := specMap[strings.TrimSpace(f.GetVideoId())]
+		artist := firstNonEmpty(spec.ArtistName, meta.ArtistName)
+		album := firstNonEmpty(spec.AlbumTitle, meta.AlbumTitle)
+		title := firstNonEmpty(spec.Title, f.GetTitle(), meta.Title)
+		recordingMBID := ""
 		tk := meta.TrackKey
-		if tk == "" || job.GetTargetKind() == "album" {
+		if hasSpec {
+			tk = canonicalSpecKey(spec)
+			recordingMBID = strings.TrimSpace(spec.RecordingMBID)
+		} else if tk == "" || job.GetTargetKind() == "album" {
 			tk = library.CanonicalTrackKey("", artist, title)
 		}
 		localPath := strings.TrimSpace(f.GetAbsPath())
@@ -926,20 +947,21 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 		}
 		if r.offlineStore != nil {
 			pin, perr := r.offlineStore.UpsertPin(ctx, library.OfflinePin{
-				ScopeType:    scopeType,
-				ScopeID:      scopeID,
-				TrackKey:     tk,
-				Title:        title,
-				Artist:       artist,
-				Album:        album,
-				LocalPath:    localPath,
-				SizeBytes:    int64(f.GetSizeBytes()),
-				Status:       library.OfflineStatusPinned,
-				PinKind:      pinKind,
-				DaemonPinID:  f.GetPinId(),
-				ContentID:    f.GetContentId(),
-				RelPath:      f.GetRelPath(),
-				LibraryState: "present",
+				ScopeType:     scopeType,
+				ScopeID:       scopeID,
+				TrackKey:      tk,
+				RecordingMBID: recordingMBID,
+				Title:         title,
+				Artist:        artist,
+				Album:         album,
+				LocalPath:     localPath,
+				SizeBytes:     int64(f.GetSizeBytes()),
+				Status:        library.OfflineStatusPinned,
+				PinKind:       pinKind,
+				DaemonPinID:   f.GetPinId(),
+				ContentID:     f.GetContentId(),
+				RelPath:       f.GetRelPath(),
+				LibraryState:  "present",
 			})
 			if perr == nil {
 				if affected, _ := r.offlineStore.ReconcilePinnedMatchingRows(ctx, pin); len(affected) > 0 {
@@ -961,6 +983,12 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 		}
 		r.reconcileRetainedOfflineScopes(ctx, reconcileScopes...)
 	}
+	if scopeType == library.OfflineScopeAlbum && strings.TrimSpace(scopeID) != "" {
+		r.updateYouTubeAlbumOfflineProgress(job, ev.GetFiles(), meta, scopeID, specMap)
+	}
+	if isYouTubeTerminalJobState(job.GetState()) {
+		r.forgetYouTubeAlbumJobSpecs(jobID)
+	}
 	if meta.ParentSessionID == "" {
 		_ = r.Emit("downloads.updated", map[string]any{
 			"download_id": "youtube:" + jobID,
@@ -968,6 +996,373 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 			"action":      "progress",
 		})
 	}
+}
+
+func isYouTubeFileReadyState(state string) bool {
+	return strings.EqualFold(state, "imported") || strings.EqualFold(state, "duplicate")
+}
+
+func isYouTubeTerminalJobState(state pbv1.YouTubeJobState) bool {
+	switch state {
+	case pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_READY,
+		pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_PARTIAL,
+		pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_ERROR,
+		pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_CANCELED:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *Router) rememberYouTubeAlbumJobSpecs(jobID string, specs map[string]library.OfflineTrackSpec) {
+	if r == nil || strings.TrimSpace(jobID) == "" || len(specs) == 0 {
+		return
+	}
+	cp := make(map[string]library.OfflineTrackSpec, len(specs))
+	for k, v := range specs {
+		cp[k] = v
+	}
+	r.ytAlbumSpecsMu.Lock()
+	if r.ytAlbumSpecs == nil {
+		r.ytAlbumSpecs = make(map[string]map[string]library.OfflineTrackSpec)
+	}
+	r.ytAlbumSpecs[jobID] = cp
+	r.ytAlbumSpecsMu.Unlock()
+}
+
+func (r *Router) youtubeAlbumJobSpecs(jobID string) map[string]library.OfflineTrackSpec {
+	if r == nil || strings.TrimSpace(jobID) == "" {
+		return nil
+	}
+	r.ytAlbumSpecsMu.Lock()
+	defer r.ytAlbumSpecsMu.Unlock()
+	src := r.ytAlbumSpecs[jobID]
+	if len(src) == 0 {
+		return nil
+	}
+	cp := make(map[string]library.OfflineTrackSpec, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (r *Router) forgetYouTubeAlbumJobSpecs(jobID string) {
+	if r == nil || strings.TrimSpace(jobID) == "" {
+		return
+	}
+	r.ytAlbumSpecsMu.Lock()
+	delete(r.ytAlbumSpecs, jobID)
+	r.ytAlbumSpecsMu.Unlock()
+}
+
+func (r *Router) emitInitialYouTubeAlbumProgress(
+	ctx context.Context,
+	scopeKey, scopeID, title string,
+	specs []library.OfflineTrackSpec,
+	plan *offlinePinPlan,
+) {
+	if r == nil || r.telemetry == nil || scopeKey == "" || len(specs) == 0 {
+		return
+	}
+	tracks := make([]library.OfflineTrackProgress, 0, len(specs))
+	for _, spec := range specs {
+		tk := canonicalSpecKey(spec)
+		tr := library.OfflineTrackProgress{
+			TrackKey:    tk,
+			Title:       spec.Title,
+			Percent:     -1,
+			SourceTier:  resolvers.TierExternal,
+			SourceLabel: "YouTube Music",
+		}
+		if r.offlineStore != nil {
+			if pin, ok, _ := r.offlineStore.GetPin(ctx, library.OfflineScopeAlbum, scopeID, tk); ok &&
+				pin.Status == library.OfflineStatusPinned &&
+				strings.TrimSpace(pin.LocalPath) != "" &&
+				!pinMissingFromLibrary(pin) {
+				tr.Status = library.OfflineStatusPinned
+				tr.Phase = "skipped_pinned"
+				tr.Percent = 100
+				tr.BytesDone = pin.SizeBytes
+				tr.TotalBytes = pin.SizeBytes
+				tracks = append(tracks, tr)
+				continue
+			}
+		}
+		if cand, ok := plan.YouTubeCandidates[tk]; ok && strings.TrimSpace(cand.YouTubeVideoID) != "" {
+			tr.Status = library.OfflineStatusPending
+			tr.Phase = "pending"
+		} else {
+			tr.Status = library.OfflineStatusError
+			tr.Phase = "no_source"
+			tr.ErrorCode = "no_source"
+			tr.ErrorText = "No downloadable source found."
+		}
+		tracks = append(tracks, tr)
+	}
+	ev := finalizeYouTubeAlbumProgressEvent(library.OfflineProgressEvent{
+		ScopeKey:    scopeKey,
+		ScopeType:   library.OfflineScopeAlbum,
+		ScopeID:     scopeID,
+		Title:       title,
+		Tracks:      tracks,
+		TotalTracks: len(tracks),
+		UpdatedAtMS: time.Now().UTC().UnixMilli(),
+	})
+	if enriched, forward := r.telemetry.OnOffline(ev); forward {
+		_ = r.Emit("offline.progress", enriched)
+	}
+}
+
+func (r *Router) updateYouTubeAlbumOfflineProgress(
+	job *pbv1.YouTubeJob,
+	files []*pbv1.YouTubeJobFile,
+	meta library.YouTubeJobMeta,
+	scopeID string,
+	specMap map[string]library.OfflineTrackSpec,
+) {
+	if r == nil || r.telemetry == nil || strings.TrimSpace(scopeID) == "" {
+		return
+	}
+	scopeKey := library.OfflineScopeKey(library.OfflineScopeAlbum, scopeID, "")
+	r.telemetry.mu.Lock()
+	ev, ok := r.telemetry.offlineScopes[scopeKey]
+	r.telemetry.mu.Unlock()
+	if !ok {
+		if len(specMap) == 0 && len(files) == 0 {
+			return
+		}
+		tracks := make([]library.OfflineTrackProgress, 0, max(len(specMap), len(files)))
+		seen := make(map[string]bool, len(files))
+		for _, spec := range specMap {
+			tk := canonicalSpecKey(spec)
+			if seen[tk] {
+				continue
+			}
+			seen[tk] = true
+			tracks = append(tracks, library.OfflineTrackProgress{
+				TrackKey:    tk,
+				Title:       spec.Title,
+				Status:      library.OfflineStatusPending,
+				Phase:       "pending",
+				Percent:     -1,
+				SourceTier:  resolvers.TierExternal,
+				SourceLabel: "YouTube Music",
+			})
+		}
+		for _, f := range files {
+			if f == nil {
+				continue
+			}
+			tk := library.CanonicalTrackKey("", meta.ArtistName, f.GetTitle())
+			if spec, found := specMap[strings.TrimSpace(f.GetVideoId())]; found {
+				tk = canonicalSpecKey(spec)
+			}
+			if seen[tk] {
+				continue
+			}
+			seen[tk] = true
+			tracks = append(tracks, library.OfflineTrackProgress{
+				TrackKey:    tk,
+				Title:       f.GetTitle(),
+				Status:      library.OfflineStatusPending,
+				Phase:       "pending",
+				Percent:     -1,
+				SourceTier:  resolvers.TierExternal,
+				SourceLabel: "YouTube Music",
+			})
+		}
+		ev = library.OfflineProgressEvent{
+			ScopeKey:    scopeKey,
+			ScopeType:   library.OfflineScopeAlbum,
+			ScopeID:     scopeID,
+			Title:       firstNonEmpty(meta.Title, meta.AlbumTitle, scopeID),
+			Tracks:      tracks,
+			TotalTracks: len(tracks),
+		}
+	}
+
+	idxByKey := make(map[string]int, len(ev.Tracks))
+	idxByTitle := make(map[string]int, len(ev.Tracks))
+	for i, tr := range ev.Tracks {
+		idxByKey[tr.TrackKey] = i
+		if norm := strings.ToLower(strings.TrimSpace(tr.Title)); norm != "" {
+			idxByTitle[norm] = i
+		}
+	}
+
+	for _, f := range files {
+		if f == nil {
+			continue
+		}
+		idx := -1
+		if spec, found := specMap[strings.TrimSpace(f.GetVideoId())]; found {
+			if pos, ok := idxByKey[canonicalSpecKey(spec)]; ok {
+				idx = pos
+			}
+		}
+		if idx < 0 {
+			if pos, ok := idxByTitle[strings.ToLower(strings.TrimSpace(f.GetTitle()))]; ok {
+				idx = pos
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		tr := &ev.Tracks[idx]
+		st := strings.ToLower(strings.TrimSpace(f.GetState()))
+		switch {
+		case isYouTubeFileReadyState(st):
+			tr.Status = library.OfflineStatusPinned
+			tr.Phase = "pinned"
+			tr.Percent = 100
+			sz := int64(maxInt64Value(int64(f.GetSizeBytes()), int64(f.GetBytesDone())))
+			tr.BytesDone = sz
+			tr.TotalBytes = sz
+			tr.ErrorCode = ""
+			tr.ErrorText = ""
+		case st == "downloading" || st == "verifying" || st == "importing":
+			tr.Status = library.OfflineStatusDownloading
+			tr.Phase = st
+			tr.BytesDone = int64(f.GetBytesDone())
+			tr.TotalBytes = int64(f.GetSizeBytes())
+			tr.Percent = library.OfflinePercent(tr.BytesDone, tr.TotalBytes)
+			tr.ErrorCode = ""
+			tr.ErrorText = ""
+		case st == "failed":
+			tr.Status = library.OfflineStatusError
+			tr.Phase = "failed"
+			tr.Percent = -1
+			tr.ErrorCode = firstNonEmpty(strings.TrimSpace(f.GetErrorCode()), "failed")
+			tr.ErrorText = resolvers.SanitizeYouTubeErrorText(firstNonEmpty(f.GetErrorText(), job.GetErrorText()))
+		case st == "canceled":
+			tr.Status = library.OfflineStatusError
+			tr.Phase = "canceled"
+			tr.Percent = -1
+			tr.ErrorCode = "canceled"
+			tr.ErrorText = "Canceled."
+		case st == "pending":
+			if tr.Status != library.OfflineStatusPinned {
+				tr.Status = library.OfflineStatusPending
+				tr.Phase = "pending"
+				tr.Percent = -1
+			}
+		}
+	}
+
+	if job != nil && isYouTubeTerminalJobState(job.GetState()) {
+		errMsg := resolvers.SanitizeYouTubeErrorText(job.GetErrorText())
+		errCode := firstNonEmpty(strings.TrimSpace(job.GetErrorCode()), "failed")
+		for i := range ev.Tracks {
+			tr := &ev.Tracks[i]
+			if tr.Status == library.OfflineStatusPinned || tr.Status == library.OfflineStatusError {
+				continue
+			}
+			if job.GetState() == pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_CANCELED {
+				tr.Status = library.OfflineStatusError
+				tr.Phase = "canceled"
+				tr.ErrorCode = "canceled"
+				tr.ErrorText = "Canceled."
+				tr.Percent = -1
+			} else if job.GetState() == pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_ERROR {
+				tr.Status = library.OfflineStatusError
+				tr.Phase = "failed"
+				tr.ErrorCode = errCode
+				tr.ErrorText = errMsg
+				tr.Percent = -1
+			}
+		}
+		if job.GetState() == pbv1.YouTubeJobState_YOUTUBE_JOB_STATE_ERROR && ev.ErrorText == "" {
+			ev.ErrorCode = errCode
+			ev.ErrorText = errMsg
+		}
+	}
+
+	nowMS := time.Now().UTC().UnixMilli()
+	if nowMS <= ev.UpdatedAtMS {
+		nowMS = ev.UpdatedAtMS + 1
+	}
+	ev.UpdatedAtMS = nowMS
+	ev = finalizeYouTubeAlbumProgressEvent(ev)
+	if enriched, forward := r.telemetry.OnOffline(ev); forward {
+		_ = r.Emit("offline.progress", enriched)
+	}
+}
+
+func finalizeYouTubeAlbumProgressEvent(ev library.OfflineProgressEvent) library.OfflineProgressEvent {
+	var completed, failed, canceled, pending int
+	var bytesDone, totalBytes int64
+	var activeTrack library.OfflineTrackProgress
+	haveActive := false
+
+	for _, tr := range ev.Tracks {
+		bytesDone += tr.BytesDone
+		totalBytes += tr.TotalBytes
+		switch tr.Status {
+		case library.OfflineStatusPinned:
+			completed++
+		case library.OfflineStatusError:
+			if tr.Phase == "canceled" || tr.ErrorCode == "canceled" {
+				canceled++
+			} else {
+				failed++
+			}
+		default:
+			pending++
+			if !haveActive || tr.Status == library.OfflineStatusDownloading {
+				activeTrack = tr
+				haveActive = true
+			}
+		}
+	}
+
+	total := max(ev.TotalTracks, len(ev.Tracks))
+	ev.TotalTracks = total
+	ev.CompletedTracks = completed
+	ev.FailedTracks = failed
+	ev.CanceledTracks = canceled
+	ev.BytesDone = bytesDone
+	ev.TotalBytes = totalBytes
+	ev.ScopeState = library.OfflineScopeState(total, completed, failed, canceled, pending)
+	if pending > 0 && completed < total {
+		ev.Phase = "downloading"
+		ev.Status = library.OfflineStatusDownloading
+		if haveActive {
+			ev.TrackKey = activeTrack.TrackKey
+			ev.TrackPercent = activeTrack.Percent
+			ev.TrackProgressText = library.OfflineTrackProgressText(activeTrack.Percent)
+		}
+		doneSteps := completed * 100
+		if haveActive && activeTrack.Percent > 0 {
+			doneSteps += activeTrack.Percent
+		}
+		ev.Percent = library.OfflinePercent(int64(doneSteps), int64(max(total, 1)*100))
+	} else {
+		ev.TrackPercent = 100
+		ev.TrackProgressText = library.OfflineTrackProgressText(100)
+		switch ev.ScopeState {
+		case "done":
+			ev.Phase = "done"
+			ev.Status = library.OfflineStatusPinned
+			ev.Percent = 100
+			ev.ErrorCode = ""
+			ev.ErrorText = ""
+		case "partial":
+			ev.Phase = "done"
+			ev.Status = library.OfflineStatusError
+			ev.Percent = library.OfflinePercent(int64(completed), int64(total))
+		case "canceled":
+			ev.Phase = "canceled"
+			ev.Status = library.OfflineStatusError
+			ev.Percent = -1
+		default:
+			ev.Phase = "failed"
+			ev.Status = library.OfflineStatusError
+			ev.Percent = -1
+		}
+	}
+	ev.ProgressText = library.OfflineProgressText(completed, total, ev.Percent)
+	return ev
 }
 
 func maxInt64Value(v, floor int64) int64 {

@@ -221,7 +221,15 @@ func MapYouTubeGRPCError(err error) *YouTubeCapabilityError {
 	case status.Code(err) == codes.Unimplemented:
 		return &YouTubeCapabilityError{State: "unavailable", Code: "unimplemented", Msg: "YouTube Music requires peerpolisd 0.35.0 or newer."}
 	default:
-		return &YouTubeCapabilityError{State: "ready", Code: "failed", Msg: SanitizeYouTubeErrorText(err.Error())}
+		raw := err.Error()
+		if st, ok := status.FromError(err); ok && strings.TrimSpace(st.Message()) != "" {
+			raw = st.Message()
+		}
+		code := "failed"
+		if status.Code(err) == codes.InvalidArgument {
+			code = "invalid_argument"
+		}
+		return &YouTubeCapabilityError{State: "ready", Code: code, Msg: SanitizeYouTubeErrorText(raw)}
 	}
 }
 

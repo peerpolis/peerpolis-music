@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.52.0" date="2026-12-08">
+      <description>
+        <p>
+          Fixes YouTube Music album downloads from Choose Source when tracks
+          are matched without a structured playlist ID and emits live
+          per-track offline download progress for YouTube album downloads.
+        </p>
+      </description>
+    </release>
     <release version="0.51.0" date="2026-12-08">
       <description>
         <p>

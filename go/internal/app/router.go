@@ -478,6 +478,9 @@ type Router struct {
 	libraryMigration   *library.LibraryMigrationStore
 	availability       *availabilityTracker
 
+	ytAlbumSpecsMu sync.Mutex
+	ytAlbumSpecs   map[string]map[string]library.OfflineTrackSpec
+
 	albumSourcesInflightMu sync.Mutex
 	albumSourcesInflight   map[string]*albumSourcesInflight
 

@@ -992,3 +992,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Server-side retained scope + session reconciliation (`reconcileRetainedOfflineScopes`, `reconcileSessionTracksWithPins`) emitting updated `offline.progress` snapshots on pin completion, retry, `offline.list`, and YouTube import.
   * QML projection reconciliation (`TrackRow.qml` stale failure badge guard + `AlbumView.qml::reconcileProgressSnapshot`) so both individual rows and the album progress bar reflect device-local truth immediately.
 * **Verification:** Go tests (`library`, `app`), offscreen QML test `m29_availability_ui::albumProgressReconcilesDownloadedTracksAndHidesStaleNetworkError`, `make version-check`, and `make verify` pass with zero QML warnings.
+
+### UI Milestone 47: YouTube Music Per-Track Album Download & Live Progress Sync
+* **Goal:** Ensure selecting and downloading a YouTube Music album source (including per-track fallback sources without a structured `YouTubeAlbumID`, paired with Core M22 `TrackVideoIDs` support) starts cleanly without `invalid video_id` errors and streams live per-track `offline.progress` snapshots to `AlbumView`.
+* **Packages & Files:** `go/internal/app/` (`router.go`, `youtube.go`, `m47_youtube_album_progress_test.go`), `go/internal/resolvers/youtube.go`.
+* **Deliverables:**
+  * Track-to-spec mapping (`ytAlbumSpecs` per YouTube job) and `emitInitialYouTubeAlbumProgress` / `updateYouTubeAlbumOfflineProgress` in `go/internal/app/youtube.go`, handling both `"imported"` and `"duplicate"` (`isYouTubeFileReadyState`) daemon file events and upserting canonical `RecordingMBID` / `TrackKey` pins.
+  * Clean single-track fallback `VideoId` propagation when `YouTubeAlbumID == "" && len(videoIDs) == 1`, plus gRPC message unwrapping in `MapYouTubeGRPCError`.
+  * Regression coverage in `TestM47YouTubePerTrackAlbumSourcePinAndLiveProgress`.
+* **Verification:** `go test ./go/internal/app/... ./go/internal/resolvers/...`, `make version-check`, `make proto-check`, and `make verify` pass.

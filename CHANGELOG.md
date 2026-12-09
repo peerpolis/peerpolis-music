@@ -6,6 +6,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 47 — YouTube Music Per-Track Album Download & Live Progress Sync
+([SPEC.md §8 UI M47](SPEC.md#ui-milestone-47-youtube-music-per-track-album-download--live-progress-sync)).
+
+### Fixed
+
+- Fixed selecting and downloading a YouTube Music album source from Choose Source (including per-track fallback sources without a structured `YouTubeAlbumID`, paired with Core M22): tracked per-job `OfflineTrackSpec` metadata across `startYouTubeAlbumOfflineDownload` and `onYouTubeJobEvent`, accepted both `"imported"` and `"duplicate"` daemon file states, upserted canonical album track keys (`RecordingMBID`), and emitted live initial/incremental `offline.progress` snapshots for the album progress bar.
+- Unwrapped gRPC status messages in `MapYouTubeGRPCError` so sanitized errors avoid leaking raw `rpc error: code = ...` envelopes.
+
+### Verification
+
+- `TestM47YouTubePerTrackAlbumSourcePinAndLiveProgress`, `make version-check`, `make proto-check`, and `make verify` pass.
+
 ## [0.51.0] - 2026-12-08
 
 ### Milestone
