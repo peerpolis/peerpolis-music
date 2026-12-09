@@ -1808,10 +1808,11 @@ func (r *StreamResolver) openSingleCandidate(
 
 	openStart := time.Now()
 	openResp, err := bridge.OpenExternalPublicStream(ctx, &pbv1.OpenExternalPublicStreamRequest{
-		MagnetUri: magnet,
-		InfoHash:  infoHash,
-		Trackers:  requestTrackers,
-		FileIndex: selectedIndex,
+		MagnetUri:          magnet,
+		InfoHash:           infoHash,
+		Trackers:           requestTrackers,
+		FileIndex:          selectedIndex,
+		AllowedFileIndices: append([]int32(nil), candidate.AllowedFileIndices...),
 	})
 	trace.OpenMS = time.Since(openStart).Milliseconds()
 	if err != nil {

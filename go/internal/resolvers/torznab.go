@@ -413,15 +413,15 @@ func (r *TorznabResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 	// normal (indexable, multi-token or plain-word) artist names. They are
 	// skipped entirely for symbol-only and name-like classes.
 	if isNormalArtist {
-		// Step 4: Discography fallback when still empty and artist is known.
-		if len(allCandidates) == 0 && artist != "" {
+		// Step 4: Discography fallback when no seeded candidates exist and artist is known.
+		if countSeededCandidates(allCandidates) == 0 && artist != "" {
 			if err := runSearchStep("search_discography", artist+" discography", cats, true, false); err != nil {
 				return nil, err
 			}
 		}
 
 		// Step 5: Broad artist fallback (catches non-English discographies / complete collections).
-		if len(allCandidates) == 0 && artist != "" {
+		if countSeededCandidates(allCandidates) == 0 && artist != "" {
 			if err := runSearchStep("search_artist", artist, cats, true, false); err != nil {
 				return nil, err
 			}

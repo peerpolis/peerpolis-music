@@ -6,6 +6,30 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 53 — Subtree-Aware Discography TrackMatcher, Full Audio Inspect & Selective Auto-Cache
+([SPEC.md §8 UI M53](SPEC.md#ui-milestone-53-subtree-aware-discography-trackmatcher-full-audio-inspect--selective-auto-cache)).
+
+### Added
+
+- Subtree-aware two-phase discography matcher (`go/internal/resolvers/discography_matcher.go`) with `ExtractDiscographyClusters`, `DetectDiscography`, and `MatchAlbumTracks`: cluster scoring, 1-to-1 bijective track assignment (preventing duplicate `FileIndex` collisions), wrong-cluster and live/anthology decoy penalties, sequential multi-disc numbering, and in-cluster ordinal track recovery.
+- Core M27 contract compatibility gate (`minVersionDiscographySelect = 0.42.0` in `go/internal/daemon/compat.go`) and 16 MiB gRPC message size ceiling in `go/internal/daemon/client.go`.
+- Discography metadata fields (`IsDiscography`, `AudioFileCount`, `MatchedFolder`) on `AlbumSource` and `AlbumSourceDTO`, plus `AllowedFileIndices` on `StreamCandidate` passed through `OpenExternalPublicStreamRequest` for selective Core M27 piece isolation.
+- Hermetic unit tests in `go/internal/resolvers/m53_discography_matcher_test.go`.
+
+### Changed
+
+- Upgraded `go/internal/resolvers/track_matcher.go` to recognize additional lossless codecs (`.wv`, `.ape`, `.dsf`, `.dff`), apply symmetric release-noise stripping across catalog titles and candidate filenames (feature credits, remaster suffixes, Roman/Arabic numerals, `&`/`and`, plain folder ordinals), and match `DTT` (`203`) when `fileDisc == track.DiscNumber`.
+- Updated `go/internal/resolvers/album_sources.go`, `go/internal/app/album_sources.go`, and `go/internal/app/debrid_cloud.go` to request `AudioOnly: true` during torrent inspection and lift inspected audio file ceilings (`albumSourceMaxFiles = 15000`, `cloudAudioFiles(..., 15000)`).
+- Updated `go/internal/resolvers/torznab.go` to fall back to `search_discography` and `search_artist` queries when album/track queries yield zero seeded candidates (`countSeededCandidates(allCandidates) == 0`).
+
+### Verification
+
+- `TestMatchAlbumTracksDiscographySubtreeBijectionAndPast2000Files`, `TestTorznabFallsBackToDiscographyWhenSpecificHitsAreDeadZeroSeeders`, `TestAlbumSourcesRequestsAudioOnlyAndAttachesSelectiveAllowlist`, `go test ./go/internal/daemon/... ./go/internal/resolvers/... ./go/internal/app/...`, `make version-check`, `make proto-check`, and `make verify` pass.
+
 ## [0.57.0] - 2026-12-09
 
 ### Milestone

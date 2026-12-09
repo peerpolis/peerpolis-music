@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=2630963ddd480503aa8578e1b9c5f225ea8a621e
-core_commit_subject=m24: prefer official YouTube Music InnerTube sourcing and filter live/ugc
-api_proto_sha256=b40df476536f3d41ed60dba15b5a3c29db9e881508d4f5fc009e252f330c6d30
+core_commit=4ebbec2fa6202442d335ac4386284144fc79092f
+core_commit_subject=feat(m27): support audio_only discography inspect and selective swarm isolation (0.42.0)
+api_proto_sha256=afa9ec10e0a14395415c85d572a3ddc847f7c2befab526ab1e2e57a3cc651540
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=120

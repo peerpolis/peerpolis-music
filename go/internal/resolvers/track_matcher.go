@@ -37,6 +37,10 @@ var (
 		".wav":  "WAV",
 		".aiff": "AIFF",
 		".aif":  "AIFF",
+		".wv":   "WV",
+		".ape":  "APE",
+		".dsf":  "DSF",
+		".dff":  "DFF",
 	}
 
 	reDiscTrackPrefix      = regexp.MustCompile(`^(?:(?:cd|disc|disk|d)\s*)?(\d{1,2})\s*[-._]\s*(\d{1,3})(?:\s*[-._)\]]\s*|\s+)(.+)$`)
@@ -45,11 +49,14 @@ var (
 	rePureTrack            = regexp.MustCompile(`^(\d{1,3})$`)
 	reFolderDisc           = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:cd|disc|disk)\s*0*(\d{1,2})(?:$|[^a-z0-9])`)
 	reDiscFolderOnly       = regexp.MustCompile(`(?i)^(?:cd|disc|disk)\s*0*\d{1,2}$`)
-	reGenericAudioFolder   = regexp.MustCompile(`(?i)^(?:flac|mp3(?:\s*320(?:k(?:bps)?)?)?|opus|ogg|m4a|aac|wav|alac|lossless|web(?:\s+flac)?|cd|vinyl|audio|tracks|music|24\s*bit(?:\s*[-/]\s*\d+\s*khz)?|16\s*bit(?:\s*[-/]\s*\d+\s*khz)?|16[-_]44|24[-_]96|24[-_]48)$`)
+	reGenericAudioFolder   = regexp.MustCompile(`(?i)^(?:flac|mp3(?:\s*320(?:k(?:bps)?)?)?|opus|ogg|m4a|aac|wav|alac|wv|ape|lossless|web(?:\s+flac)?|cd|vinyl|audio|tracks|music|scans?|covers?|artwork|24\s*bit(?:\s*[-/]\s*\d+\s*khz)?|16\s*bit(?:\s*[-/]\s*\d+\s*khz)?|16[-_]44|24[-_]96|24[-_]48)$`)
 	reBracketedTags        = regexp.MustCompile(`\s*[\[\{][^\]\}]*[\]\}]\s*`)
 	reLeadingFolderIndexYr = regexp.MustCompile(`^(?:\d{1,2}\s*[-._]\s*)?(?:[\(\[]?\s*(?:19|20)\d{2}\s*[\)\]]?)(?:\s*[-._]\s*|\s+)`)
+	reLeadingFolderPlainNo = regexp.MustCompile(`^0*(\d{1,2})\s*(?:[-._\)]+\s*|\s+)(.+)$`)
 	reTrailingYearParen    = regexp.MustCompile(`\s*\(\s*(?:19|20)\d{2}\s*\)\s*$`)
-	reTrailingReleaseParen = regexp.MustCompile(`(?i)\s*\(\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+version)?|deluxe(?:\s+edition)?|super\s+deluxe(?:\s+edition)?|expanded(?:\s+edition)?|special(?:\s+edition)?|anniversary(?:\s+edition)?|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?|bonus\s+track(?:s)?(?:\s+edition|\s+version)?|flac|mp3|320k(?:bps)?|24\s*bit|16\s*bit|web|cd|vinyl|japan|uk|us|eu)\s*\)\s*$`)
+	reTrailingReleaseParen = regexp.MustCompile(`(?i)\s*\(\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+version)?|deluxe(?:\s+edition)?|super\s+deluxe(?:\s+edition)?|expanded(?:\s+edition)?|special(?:\s+edition)?|anniversary(?:\s+edition)?|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?|bonus\s+track(?:s)?(?:\s+edition|\s+version)?|(?:feat\.?|ft\.?|featuring|with)\s+[^\)]+|album\s+version|single\s+version|radio\s+edit|explicit|clean|mono|stereo|acoustic|demo|flac|mp3|320k(?:bps)?|24\s*bit|16\s*bit|web|cd|vinyl|japan|uk|us|eu)\s*\)\s*$`)
+	reTrailingDashNoise    = regexp.MustCompile(`(?i)\s*[-–—]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|mono|stereo|radio\s+edit|album\s+version|single\s+version|(?:feat\.?|ft\.?|featuring)\s+.+)$`)
+	reRomanToken           = regexp.MustCompile(`\b(part|pt|vol|volume|act|chapter|no)\.?\s+(i|ii|iii|iv|v|vi|vii|viii|ix|x)\b|\b(ii|iii|iv|v|vi|vii|viii|ix|x)$`)
 )
 
 // TrackMatcher selects the best matching audio file inside multi-file album or discography torrents.
@@ -188,18 +195,29 @@ func scoreTorrentAudioFile(cleanPath string, fileIndex int32, sizeBytes uint64, 
 		}
 	}
 
-	// 1. Normalized title similarity: up to +50 pts.
+	// 1. Normalized title similarity (symmetric noise stripping): up to +50 pts.
 	titleScore := scoreTitleSimilarity(track.Title, cleanedTitle, 50)
 	if altScore := scoreTitleSimilarity(track.Title, stem, 50); altScore > titleScore {
 		titleScore = altScore
 	}
-	if stripped := stripTitleReleaseNoise(cleanedTitle); stripped != "" && stripped != cleanedTitle {
-		if altScore := scoreTitleSimilarity(track.Title, stripped, 48.5); altScore > titleScore {
+	wantStripped := stripTitleReleaseNoise(track.Title)
+	candStripped := stripTitleReleaseNoise(cleanedTitle)
+	if candStripped != "" && candStripped != cleanedTitle {
+		if altScore := scoreTitleSimilarity(track.Title, candStripped, 48.5); altScore > titleScore {
+			titleScore = altScore
+		}
+	}
+	if wantStripped != "" && (wantStripped != track.Title || candStripped != cleanedTitle) {
+		targetCand := candStripped
+		if targetCand == "" {
+			targetCand = cleanedTitle
+		}
+		if altScore := scoreTitleSimilarity(wantStripped, targetCand, 48.5); altScore > titleScore {
 			titleScore = altScore
 		}
 	}
 
-	// 2. Track number prefix match (with multi-disc awareness): up to +25 pts.
+	// 2. Track number prefix match (with multi-disc & DTT awareness): up to +25 pts.
 	trackScore := 0.0
 	discPenalty := 0.0
 	if track.TrackNumber > 0 && fileTrack > 0 {
@@ -215,8 +233,8 @@ func scoreTorrentAudioFile(cleanPath string, fileIndex int32, sizeBytes uint64, 
 			} else {
 				trackScore = 25
 			}
-		} else if fileDisc == 0 && track.DiscNumber > 0 && track.TrackNumber < 100 && fileTrack == track.DiscNumber*100+track.TrackNumber {
-			// Supports 3-digit disc+track prefixes such as 203 for Disc 2 Track 3.
+		} else if track.DiscNumber > 0 && track.TrackNumber < 100 && fileTrack == track.DiscNumber*100+track.TrackNumber && (fileDisc == 0 || fileDisc == track.DiscNumber) {
+			// Supports 3-digit disc+track prefixes such as 203 (or CD2/203) for Disc 2 Track 3.
 			trackScore = 25
 		}
 	}
@@ -263,8 +281,8 @@ func scoreTorrentAudioFile(cleanPath string, fileIndex int32, sizeBytes uint64, 
 }
 
 func scoreTitleSimilarity(wantTitle, gotTitle string, maxPoints float64) float64 {
-	a := normalizeText(wantTitle)
-	b := normalizeText(gotTitle)
+	a := normalizeComparableTitle(wantTitle)
+	b := normalizeComparableTitle(gotTitle)
 	if a == "" || b == "" {
 		return 0
 	}
@@ -287,6 +305,62 @@ func scoreTitleSimilarity(wantTitle, gotTitle string, maxPoints float64) float64
 		}
 	}
 	return min(base, maxPoints)
+}
+
+func normalizeComparableTitle(raw string) string {
+	s := strings.ReplaceAll(raw, "&", " and ")
+	s = strings.ReplaceAll(s, "'n'", " and ")
+	s = normalizeText(s)
+	if s == "" {
+		return ""
+	}
+	s = reRomanToken.ReplaceAllStringFunc(s, func(tok string) string {
+		parts := strings.Fields(tok)
+		if len(parts) == 1 {
+			if n := romanToArabic(parts[0]); n != "" {
+				return n
+			}
+			return tok
+		}
+		if len(parts) == 2 {
+			prefix := parts[0]
+			if prefix == "part" || prefix == "pt" {
+				prefix = "part"
+			}
+			if n := romanToArabic(parts[1]); n != "" {
+				return prefix + " " + n
+			}
+		}
+		return tok
+	})
+	return s
+}
+
+func romanToArabic(r string) string {
+	switch strings.ToLower(strings.TrimSpace(r)) {
+	case "i":
+		return "1"
+	case "ii":
+		return "2"
+	case "iii":
+		return "3"
+	case "iv":
+		return "4"
+	case "v":
+		return "5"
+	case "vi":
+		return "6"
+	case "vii":
+		return "7"
+	case "viii":
+		return "8"
+	case "ix":
+		return "9"
+	case "x":
+		return "10"
+	default:
+		return ""
+	}
 }
 
 func parseTrackPrefix(stem string) (discNum int, trackNum int, remainder string) {
@@ -356,11 +430,14 @@ func cleanAlbumFolderName(dir, artistName string) string {
 	}
 	s = strings.TrimSpace(reBracketedTags.ReplaceAllString(s, " "))
 	s = strings.TrimSpace(reLeadingFolderIndexYr.ReplaceAllString(s, ""))
+	s = stripLeadingPlainFolderOrdinal(s)
 	s = stripLeadingArtistPrefix(s, artistName)
 	s = strings.TrimSpace(reLeadingFolderIndexYr.ReplaceAllString(s, ""))
+	s = stripLeadingPlainFolderOrdinal(s)
 	for i := 0; i < 3; i++ {
 		next := strings.TrimSpace(reTrailingReleaseParen.ReplaceAllString(s, ""))
 		next = strings.TrimSpace(reTrailingYearParen.ReplaceAllString(next, ""))
+		next = strings.TrimSpace(reTrailingDashNoise.ReplaceAllString(next, ""))
 		if next == s {
 			break
 		}
@@ -373,14 +450,25 @@ func cleanAlbumFolderName(dir, artistName string) string {
 	return s
 }
 
+func stripLeadingPlainFolderOrdinal(s string) string {
+	if m := reLeadingFolderPlainNo.FindStringSubmatch(s); len(m) == 3 {
+		rest := strings.TrimSpace(m[2])
+		if rest != "" {
+			return rest
+		}
+	}
+	return s
+}
+
 func stripTitleReleaseNoise(title string) string {
 	s := strings.TrimSpace(title)
 	if s == "" {
 		return ""
 	}
 	s = strings.TrimSpace(reBracketedTags.ReplaceAllString(s, " "))
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
 		next := strings.TrimSpace(reTrailingReleaseParen.ReplaceAllString(s, ""))
+		next = strings.TrimSpace(reTrailingDashNoise.ReplaceAllString(next, ""))
 		if next == s {
 			break
 		}

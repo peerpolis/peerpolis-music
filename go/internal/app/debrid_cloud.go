@@ -546,7 +546,7 @@ func inspectForCloud(ctx context.Context, client *daemon.Client, req resolvers.C
 		timeout = 20000
 	}
 	resp, err := client.InspectExternalTorrent(ctx, &pbv1.InspectExternalTorrentRequest{
-		MagnetUri: req.MagnetURI, InfoHash: req.InfoHash, TimeoutMs: timeout,
+		MagnetUri: req.MagnetURI, InfoHash: req.InfoHash, TimeoutMs: timeout, AudioOnly: true,
 	})
 	if err != nil {
 		return resolvers.CloudInspectResult{}, err

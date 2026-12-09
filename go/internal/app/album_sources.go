@@ -70,6 +70,9 @@ type AlbumSourceDTO struct {
 	YouTubeAlbumID         string                     `json:"youtube_album_id,omitempty"`
 	YouTubeVideoID         string                     `json:"youtube_video_id,omitempty"`
 	YouTubeTrackCount      int                        `json:"youtube_track_count,omitempty"`
+	IsDiscography          bool                       `json:"is_discography,omitempty"`
+	AudioFileCount         int                        `json:"audio_file_count,omitempty"`
+	MatchedFolder          string                     `json:"matched_folder,omitempty"`
 	Delivery               string                     `json:"delivery,omitempty"`
 	Codec                  string                     `json:"codec,omitempty"`
 	Quality                string                     `json:"quality,omitempty"`
@@ -414,6 +417,7 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			ProviderID: src.ProviderID, ProviderKind: src.ProviderKind, ProviderName: src.ProviderName,
 			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2, ArchiveIdentifier: src.ArchiveIdentifier,
 			YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID, YouTubeTrackCount: src.YouTubeTrackCount,
+			IsDiscography: src.IsDiscography, AudioFileCount: src.AudioFileCount, MatchedFolder: src.MatchedFolder,
 			Delivery: src.Delivery,
 			Codec: src.Codec, Quality: src.Quality, SizeBytes: src.SizeBytes, Seeders: src.Seeders,
 			Coverage: AlbumSourceCoverage{

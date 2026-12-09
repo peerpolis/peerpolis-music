@@ -96,7 +96,10 @@ type StreamCandidate struct {
 	PiecesRoot       string   `json:"pieces_root,omitempty"`
 	MagnetURI        string   `json:"magnet_uri,omitempty"`
 	DownloadURL      string   `json:"download_url,omitempty"`
-	Trackers         []string `json:"trackers,omitempty"`
+	Trackers           []string `json:"trackers,omitempty"`
+	// AllowedFileIndices (UI M53 / Core M27) carries the selective current-album
+	// file allowlist inside a multi-album discography torrent.
+	AllowedFileIndices []int32 `json:"allowed_file_indices,omitempty"`
 	// InjectedTrackers is the number of managed tracker URLs that survived the
 	// strict request cap for this open. Trackers itself stays source-only.
 	InjectedTrackers   int                       `json:"injected_trackers,omitempty"`

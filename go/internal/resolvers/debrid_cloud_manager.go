@@ -650,7 +650,7 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 		}
 		return
 	}
-	audio := cloudAudioFiles(inspect.Files, 200)
+	audio := cloudAudioFiles(inspect.Files, 15000)
 	audio = filterCloudAudioByScope(audio, job.SelectedFiles)
 	if len(audio) == 0 {
 		code, text := "no_audio_files", "The torrent contains no supported audio files."

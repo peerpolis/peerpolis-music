@@ -22,7 +22,7 @@ const (
 	albumSourceMaxSources       = 20
 	albumSourceInspectTimeout   = 20 * time.Second
 	albumSourceTotalTimeout     = 45 * time.Second
-	albumSourceMaxFiles         = 2000
+	albumSourceMaxFiles         = 15000
 )
 
 // AlbumSourcesOptions describes one album source scan.
@@ -89,6 +89,9 @@ type AlbumSource struct {
 	YouTubeAlbumID    string                     `json:"youtube_album_id,omitempty"`
 	YouTubeVideoID    string                     `json:"youtube_video_id,omitempty"`
 	YouTubeTrackCount int                        `json:"youtube_track_count,omitempty"`
+	IsDiscography     bool                       `json:"is_discography,omitempty"`
+	AudioFileCount    int                        `json:"audio_file_count,omitempty"`
+	MatchedFolder     string                     `json:"matched_folder,omitempty"`
 	Delivery          string                     `json:"delivery,omitempty"`
 	Codec             string                     `json:"codec,omitempty"`
 	Quality           string                     `json:"quality,omitempty"`
@@ -452,11 +455,15 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 			g.inspectFailed = true
 			out.Warnings = append(out.Warnings, "A release could not be inspected; coverage may be incomplete.")
 		} else {
-			for _, tr := range tracks {
-				match, _, mErr := a.resolver.matcher.MatchDetailed(ent.resp.GetFiles(), tr, quality, 0)
-				if mErr != nil {
-					continue
-				}
+			outcome := MatchAlbumTracks(ent.resp.GetFiles(), opts.ArtistName, opts.AlbumTitle, g.primary.ReleaseTitle, tracks, quality)
+			g.isDiscography = outcome.IsDiscography
+			g.audioFileCount = outcome.AudioFileCount
+			if int(ent.resp.GetAudioFileCount()) > g.audioFileCount {
+				g.audioFileCount = int(ent.resp.GetAudioFileCount())
+			}
+			g.matchedFolder = outcome.MatchedFolder
+			for ti, match := range outcome.Matches {
+				tr := tracks[ti]
 				c := g.primary
 				idx := match.FileIndex
 				c.FileIndex = &idx
@@ -469,7 +476,9 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				if match.Codec != "" {
 					c.Codec = match.Codec
 				}
-				c.FileIndex = &idx
+				if g.isDiscography && len(outcome.AllowedFileIndices) > 0 {
+					c.AllowedFileIndices = append([]int32(nil), outcome.AllowedFileIndices...)
+				}
 				g.trackCands[albumTrackKey(tr)] = c
 				g.covers[albumTrackKey(tr)] = true
 			}
@@ -728,15 +737,18 @@ func normalizeAlbumText(s string) string {
 }
 
 type albumGroup struct {
-	key           string
-	plane         string
-	primary       StreamCandidate
-	cands         []StreamCandidate
-	covers        map[string]bool
-	trackCands    map[string]StreamCandidate
-	inspected     bool
-	inspectFailed bool
-	files         []*pbv1.ExternalTorrentFile
+	key            string
+	plane          string
+	primary        StreamCandidate
+	cands          []StreamCandidate
+	covers         map[string]bool
+	trackCands     map[string]StreamCandidate
+	inspected      bool
+	inspectFailed  bool
+	isDiscography  bool
+	audioFileCount int
+	matchedFolder  string
+	files          []*pbv1.ExternalTorrentFile
 }
 
 func (g *albumGroup) ensureMaps() {
@@ -838,6 +850,9 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		InfoHash:          g.primary.InfoHash,
 		InfoHashV2:        g.primary.InfoHashV2Hex,
 		ArchiveIdentifier: g.primary.ArchiveIdentifier,
+		IsDiscography:     g.isDiscography,
+		AudioFileCount:    g.audioFileCount,
+		MatchedFolder:     g.matchedFolder,
 		Delivery:          g.primary.Delivery,
 		Codec:             codec,
 		Quality:           quality,
@@ -1048,7 +1063,7 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, t
 	inspectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := a.resolver.externalBridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
-		MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers, TimeoutMs: uint32(timeout / time.Millisecond),
+		MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers, TimeoutMs: uint32(timeout / time.Millisecond), AudioOnly: true,
 	})
 	if err != nil {
 		return nil, err
@@ -1057,7 +1072,10 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, t
 	if len(files) > albumSourceMaxFiles {
 		files = files[:albumSourceMaxFiles]
 	}
-	ent := inspectCacheEntry{resp: &pbv1.InspectExternalTorrentResponse{Files: files, InfoHash: resp.GetInfoHash(), TorrentName: resp.GetTorrentName()}, magnet: magnet, trackers: trackers, at: a.now()}
+	ent := inspectCacheEntry{resp: &pbv1.InspectExternalTorrentResponse{
+		Files: files, InfoHash: resp.GetInfoHash(), TorrentName: resp.GetTorrentName(),
+		TotalFileCount: resp.GetTotalFileCount(), AudioFileCount: resp.GetAudioFileCount(),
+	}, magnet: magnet, trackers: trackers, at: a.now()}
 	a.mu.Lock()
 	a.inspect[hash] = ent
 	a.mu.Unlock()

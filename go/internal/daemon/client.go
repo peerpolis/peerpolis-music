@@ -815,7 +815,13 @@ func (c *Client) dialAndCheck(
 	timeout time.Duration,
 ) (*grpc.ClientConn, pbv1.DaemonServiceClient, *pbv1.GetNodeStatusResponse, *pbv1.PingResponse, error) {
 	target := normalizeGRPCTarget(rawAddr)
-	dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	dialOpts := []grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(16<<20),
+			grpc.MaxCallSendMsgSize(16<<20),
+		),
+	}
 	if c.contextDialer != nil {
 		dialOpts = append(dialOpts, grpc.WithContextDialer(c.contextDialer))
 	}
