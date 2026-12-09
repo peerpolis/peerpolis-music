@@ -6,6 +6,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 51 — Diff-Aware Protobuf Verification Scope
+([SPEC.md §8 UI M51](SPEC.md#ui-milestone-51-diff-aware-protobuf-verification-scope)).
+
+### Changed
+
+- Updated `scripts/verify-smart.sh` so `proto/*` and `pkg/protocol/v1/*` diffs run diff-aware Go tests on affected consumers, `go test -race` only on directly edited packages, `go build -tags embedded_node`, `make build-app`, and `bridge_smoke`, skipping full 47-test QML sweeps and unedited `test-go-embedded` `-race` runs unless UI or `embedded_node`/`capi`/`daemon` files also changed.
+- Added scenario #10 in `scripts/verify-smart-test.sh` verifying smart `mode=go-only` classification with `bridge=1` and `embedded=0` for `proto/*` syncs.
+
+### Verification
+
+- `make workflow-test`, `make version-check`, `make proto-check`, and `make verify` pass.
+
 ## [0.55.0] - 2026-12-08
 
 ### Milestone

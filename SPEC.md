@@ -1035,3 +1035,11 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Core M24 compatibility constant (`minVersionYouTubeOfficial = 0.39.0`) and resolver mapping/ranking prioritizing official `atv` Art Tracks and `OfficialAlbum` (`MPREb_` / `OLAK5uy_`) releases ahead of OMV and UGC uploads.
   * Batch container caching in `ResolveAlbumSources`, opportunistic singleflight sibling-track expansion when single-track playback resolves a container (`YouTubeAlbumID`, `ArchiveIdentifier`, multi-file torrent), instant `StreamResolver.Resolve` cache fast-path (`!ForceYouTube && !BypassTrackSourceCache && IncludeExternal == nil`), and automatic eviction + live fallback in `stream.openCandidate` when a cached candidate fails to open.
 * **Verification:** `TestTrackSourceCacheUpsertLookupRedactionAndTTL`, `TestTrackSourceCacheFailureEvictionAndRecovery`, `TestYouTubeOfficialATVRankingAndSiblingAlbumContainerCaching`, `TestM50RouterCachedCandidateFailureFallsBackToLiveOpen`, `make version-check`, `make proto-check`, and `make verify` pass.
+
+### UI Milestone 51: Diff-Aware Protobuf Verification Scope
+* **Goal:** Avoid slow full `embedded_node -race` and 47-test QML CTest sweeps when `proto/*` or `pkg/protocol/v1/*` changes do not modify QML, C++ UI, or `embedded_node` code.
+* **Scripts:** `scripts/verify-smart.sh`, `scripts/verify-smart-test.sh`.
+* **Deliverables:**
+  * Classify `proto/*` and `pkg/protocol/v1/*` as Go closure + `bridge_smoke` triggers (with fast `go build -tags embedded_node` compilation verification), keeping `-race` scoped strictly to directly edited Go packages and avoiding `mode=full`.
+  * Added case #10 in `scripts/verify-smart-test.sh`.
+* **Verification:** `make workflow-test`, `make version-check`, `make proto-check`, and `make verify` pass.

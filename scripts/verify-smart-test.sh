@@ -256,4 +256,33 @@ git -C "${DEMO}" update-ref ORIG_HEAD main
 PATH="${STUB_BIN}:${PATH}" bash -c "cd '${DEMO}' && ./scripts/post-commit-build.sh >/dev/null"
 [[ ! -s "${DEMO_STUB_LOG}" ]] || { echo "FAIL pcb docs-only should build nothing: $(cat "${DEMO_STUB_LOG}")" >&2; exit 1; }
 
+# 10. proto + pkg/protocol/v1 diff runs smart go-only mode (with bridge=1, embedded=0, and direct -race excluding generated pbv1) instead of mode=full
+git -C "${DEMO}" checkout -b test-proto-base main >/dev/null
+mkdir -p "${DEMO}/proto/peerpolis/v1" "${DEMO}/pkg/protocol/v1"
+cat >"${DEMO}/proto/peerpolis/v1/api.proto" <<'EOF'
+syntax = "proto3";
+EOF
+cat >"${DEMO}/pkg/protocol/v1/api.pb.go" <<'EOF'
+package pbv1
+const Version = 1
+EOF
+cat >"${DEMO}/go/internal/alpha/proto_use.go" <<'EOF'
+package alpha
+import pbv1 "github.com/peerpolis/peerpolis-music/pkg/protocol/v1"
+func ProtoV() int { return pbv1.Version }
+EOF
+git -C "${DEMO}" add -A
+git -C "${DEMO}" commit -m "chore: proto base" >/dev/null
+git -C "${DEMO}" checkout -b test-proto test-proto-base >/dev/null
+echo "// v2" >> "${DEMO}/proto/peerpolis/v1/api.proto"
+echo "const V2 = 2" >> "${DEMO}/pkg/protocol/v1/api.pb.go"
+echo "// touch alpha" >> "${DEMO}/go/internal/alpha/proto_use.go"
+git -C "${DEMO}" commit -am "feat: proto sync" >/dev/null
+out="$(cd "${DEMO}" && VERIFY_BASE=test-proto-base ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=go-only count=4 direct=1 embedded=0 bridge=1" "proto-smart"
+assert_contains "${out}" "direct=github.com/peerpolis/peerpolis-music/go/internal/alpha" "proto-smart-direct"
+assert_contains "${out}" "pkg=github.com/peerpolis/peerpolis-music/pkg/protocol/v1" "proto-smart-pkg"
+[[ "${out}" != *"mode=full"* ]] || { echo "FAIL proto change triggered mode=full: ${out}" >&2; exit 1; }
+[[ "${out}" != *"direct=github.com/peerpolis/peerpolis-music/pkg/protocol/v1"* ]] || { echo "FAIL proto direct should exclude generated pbv1: ${out}" >&2; exit 1; }
+
 echo "verify-smart-test: PASS"

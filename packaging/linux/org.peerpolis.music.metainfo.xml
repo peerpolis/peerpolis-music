@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.56.0" date="2026-12-09">
+      <description>
+        <p>
+          Optimizes diff-aware verification for protobuf contract syncs by
+          running affected Go consumers, embedded_node build checks, direct
+          race tests, libmusiccore, and bridge_smoke without unrelated QML or
+          full embedded_node test sweeps.
+        </p>
+      </description>
+    </release>
     <release version="0.55.0" date="2026-12-08">
       <description>
         <p>

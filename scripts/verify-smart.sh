@@ -100,20 +100,38 @@ has_non_doc=0
 has_non_version=0
 has_version=0
 has_go=0
+has_proto_trigger=0
 has_embedded_trigger=0
 has_bridge_trigger=0
 has_ui=0
 has_scripts=0
 go_dirs=()
+go_closure_dirs=()
 ui_paths=()
 
 while IFS= read -r path; do
   [[ -n "${path}" ]] || continue
   case "${path}" in
-    Makefile|CMakeLists.txt|go.mod|go.sum|proto/*|scripts/verify*|scripts/proto-gate.sh|scripts/post-commit-build.sh|.github/*)
+    Makefile|CMakeLists.txt|go.mod|go.sum|scripts/verify*|scripts/proto-gate.sh|scripts/post-commit-build.sh|.github/*)
       has_full_trigger=1
       has_non_doc=1
       has_non_version=1
+      ;;
+    proto/*)
+      has_non_doc=1
+      has_non_version=1
+      has_go=1
+      has_proto_trigger=1
+      has_bridge_trigger=1
+      go_closure_dirs+=("pkg/protocol/v1")
+      ;;
+    pkg/protocol/v1/*)
+      has_non_doc=1
+      has_non_version=1
+      has_go=1
+      has_proto_trigger=1
+      has_bridge_trigger=1
+      go_closure_dirs+=("pkg/protocol/v1")
       ;;
     *.md|docs/*)
       ;;
@@ -144,12 +162,14 @@ while IFS= read -r path; do
       has_embedded_trigger=1
       has_bridge_trigger=1
       go_dirs+=("$(dirname "${path}")")
+      go_closure_dirs+=("$(dirname "${path}")")
       ;;
     go/*|pkg/*)
       has_non_doc=1
       has_non_version=1
       has_go=1
       go_dirs+=("$(dirname "${path}")")
+      go_closure_dirs+=("$(dirname "${path}")")
       case "${path}" in
         pkg/*|go/internal/daemon/*|go/internal/embedded/*)
           has_embedded_trigger=1
@@ -219,28 +239,40 @@ resolve_go_pkg_dir() {
 }
 
 DIRECT_GO_PKGS=()
+CLOSURE_BASE_GO_PKGS=()
 AFFECTED_GO_PKGS=()
 
-resolve_direct_go_pkgs() {
+resolve_go_pkg_list() {
   local mod="github.com/peerpolis/peerpolis-music"
+  local -n _in_dirs=$1
+  local -n _out_pkgs=$2
+  local fail_on_missing="${3:-1}"
   local d pkg_dir
   declare -A seen_dirs=()
-  for d in "${go_dirs[@]}"; do
+  for d in "${_in_dirs[@]}"; do
     pkg_dir="$(resolve_go_pkg_dir "${d}" || true)"
     if [[ -z "${pkg_dir}" ]]; then
-      DIRECT_GO_PKGS=()
-      return 0
+      if [[ "${fail_on_missing}" -eq 1 ]]; then
+        _out_pkgs=()
+        return 0
+      fi
+      continue
     fi
     [[ -n "${seen_dirs[${pkg_dir}]:-}" ]] && continue
     seen_dirs["${pkg_dir}"]=1
-    DIRECT_GO_PKGS+=("${mod}/${pkg_dir}")
+    _out_pkgs+=("${mod}/${pkg_dir}")
   done
+}
+
+resolve_direct_go_pkgs() {
+  resolve_go_pkg_list go_dirs DIRECT_GO_PKGS 1
+  resolve_go_pkg_list go_closure_dirs CLOSURE_BASE_GO_PKGS 0
 }
 
 compute_affected_go_pkgs() {
   local direct_raw=""
   local p
-  for p in "${DIRECT_GO_PKGS[@]}"; do
+  for p in "${CLOSURE_BASE_GO_PKGS[@]}"; do
     direct_raw+="${p}"$'\n'
   done
   [[ -n "${direct_raw}" ]] || return 0
@@ -496,6 +528,8 @@ if [[ "${has_go}" -eq 1 ]]; then
           go test -race -tags embedded_node "${GO_DIRECT_TEST_PKGS[@]}"
         fi
       fi
+    elif [[ "${has_proto_trigger}" -eq 1 ]]; then
+      CGO_ENABLED=0 go build -tags embedded_node ./pkg/... ./go/internal/...
     fi
   fi
   make core-lib
