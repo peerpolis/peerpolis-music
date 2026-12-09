@@ -1334,6 +1334,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	store := r.settingsStore
 	netTracker := r.netTracker
 	libStore := r.libraryStore
+	trackSourceCache := r.trackSourceCache
 	searchHistoryStore := r.searchHistoryStore
 	audioPrefsStore := r.audioPrefsStore
 	playbackStateStore := r.playbackStateStore
@@ -1467,6 +1468,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryPlaylistsReorder(callCtx, libStore, reqJSON)
 		case "library.playlists.export":
 			return r.handleLibraryPlaylistsExport(callCtx, libStore, reqJSON)
+		case "library.playlists.import":
+			return r.handleLibraryPlaylistsImport(callCtx, libStore, trackSourceCache, reqJSON)
 		case "library.savedAlbums.list":
 			return r.handleLibrarySavedAlbumsList(callCtx, libStore, reqJSON)
 		case "library.savedAlbums.toggle":

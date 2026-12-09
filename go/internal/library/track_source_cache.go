@@ -372,6 +372,17 @@ WHERE rowid IN (
 // LookupTrack returns unexpired, healthy cached entries matching recordingMBID or
 // normalized artist+title, and touches their last_used_at timestamp.
 func (c *TrackSourceCache) LookupTrack(ctx context.Context, recordingMBID, artist, title string) ([]TrackSourceEntry, error) {
+	return c.lookupTrack(ctx, recordingMBID, artist, title, true)
+}
+
+// LookupTrackForMatch performs the same lookup without refreshing last_used_at.
+// Matching is not a use of a source, so playlist import (including dry runs)
+// must not mutate cache LRU state.
+func (c *TrackSourceCache) LookupTrackForMatch(ctx context.Context, recordingMBID, artist, title string) ([]TrackSourceEntry, error) {
+	return c.lookupTrack(ctx, recordingMBID, artist, title, false)
+}
+
+func (c *TrackSourceCache) lookupTrack(ctx context.Context, recordingMBID, artist, title string, touch bool) ([]TrackSourceEntry, error) {
 	if err := c.ready(); err != nil {
 		return nil, err
 	}
@@ -448,7 +459,7 @@ ORDER BY fail_count ASC, score DESC, updated_at DESC`,
 		return nil, err
 	}
 
-	if len(out) > 0 {
+	if touch && len(out) > 0 {
 		_, _ = c.db.SQL().ExecContext(ctx, `
 UPDATE track_source_cache
 SET last_used_at = ?

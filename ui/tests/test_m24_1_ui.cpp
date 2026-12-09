@@ -394,7 +394,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("TopBar"), QStringLiteral("Sidebar"), QStringLiteral("QueuePanel"),
         QStringLiteral("SourcesPanel"), QStringLiteral("AlbumSourcesDialog"), QStringLiteral("ArchiveDialog"),
         QStringLiteral("DebridSourceConfigDialog"), QStringLiteral("GroupDiscoveryDialog"),
-        QStringLiteral("SourcePeerDialog"),
+        QStringLiteral("SourcePeerDialog"), QStringLiteral("PlaylistImportDialog"),
         QStringLiteral("EqualizerDialog"), QStringLiteral("KeyboardShortcutsDialog"),
         QStringLiteral("PairingWizard"), QStringLiteral("RecoveryDialog"),
         QStringLiteral("NowPlayingSheet"), QStringLiteral("TransferStatusPopover"),

@@ -53,6 +53,8 @@ ScrollView {
     property string reqAlbumsId: ""
     property string reqArtistsId: ""
     property string reqExportId: ""
+    property string reqImportId: ""
+    property bool importCommitting: false
     property string reqSyncStatusId: ""
     property string reqSyncRunId: ""
     property string reqShareGroupsId: ""
@@ -211,6 +213,54 @@ ScrollView {
     onPinKindFilterChanged: {
         libraryLikedList.reset()
         libraryPlaylistList.reset()
+    }
+
+    function playlistImportOptions() {
+        var out = []
+        for (var i = 0; i < playlistsModel.count; ++i) {
+            var item = playlistsModel.get(i)
+            if (item && item.id) out.push({ id: String(item.id), name: item.name ? String(item.name) : "" })
+        }
+        return out
+    }
+
+    function openImportDialog(playlistId) {
+        if (!libraryView.hasBridge || !coreBridge.coreConnected) return
+        playlistImportDialog.playlists = libraryView.playlistImportOptions()
+        playlistImportDialog.defaultPlaylistId = playlistId && String(playlistId).length > 0 ? String(playlistId) : libraryView.selectedPlaylistId
+        playlistImportDialog.openWith(playlistId)
+    }
+
+    function importTargetParams() {
+        var params = {}
+        var targetId = playlistImportDialog.targetPlaylistId
+        var targetName = playlistImportDialog.targetPlaylistName
+        if (targetId.length > 0) {
+            params.playlist_id = targetId
+        } else if (targetName.length > 0) {
+            params.name = targetName
+        }
+        return params
+    }
+
+    function requestImportPreview(localPath) {
+        if (!libraryView.hasBridge || !coreBridge.coreConnected) return
+        var params = libraryView.importTargetParams()
+        params.local_path = localPath
+        params.format = "auto"
+        params.dry_run = true
+        libraryView.importCommitting = false
+        libraryView.reqImportId = coreBridge.callAsyncParams("library.playlists.import", params)
+    }
+
+    function requestImportCommit() {
+        if (!libraryView.hasBridge || !coreBridge.coreConnected) return
+        var params = libraryView.importTargetParams()
+        params.local_path = playlistImportDialog.selectedPath
+        params.format = "auto"
+        params.dry_run = false
+        libraryView.importCommitting = true
+        libraryView.reqImportId = coreBridge.callAsyncParams("library.playlists.import", params)
     }
 
     function loadPlaylistTracks(playlistId) {
@@ -447,6 +497,27 @@ ScrollView {
                 if (ok && data) libraryView.mirrorStatus = data
                 return
             }
+            if (requestId === libraryView.reqImportId && method === "library.playlists.import") {
+                libraryView.reqImportId = ""
+                var committingImport = libraryView.importCommitting
+                libraryView.importCommitting = false
+                if (ok) {
+                    if (committingImport) {
+                        playlistImportDialog.applyResult(data)
+                        if (data && data.playlist_id && String(data.playlist_id).length > 0) {
+                            libraryView.selectedPlaylistId = String(data.playlist_id)
+                            libraryView.loadPlaylistTracks(libraryView.selectedPlaylistId)
+                        }
+                    } else {
+                        playlistImportDialog.applyPreview(data)
+                    }
+                } else {
+                    playlistImportDialog.applyError(error)
+                    libraryView.statusMessage = error
+                    libraryView.statusIsError = true
+                }
+                return
+            }
             if (!ok) {
                 if (requestId === libraryView.reqSyncRunId) {
                     libraryView.syncRunning = false
@@ -673,6 +744,13 @@ ScrollView {
                 background: Rectangle { color: Theme.bgSurface; radius: Theme.radiusSm }
             }
         }
+    }
+
+    PlaylistImportDialog {
+        id: playlistImportDialog
+        bridgeAvailable: libraryView.hasBridge && coreBridge.coreConnected
+        onFileSelected: function(localPath) { libraryView.requestImportPreview(localPath) }
+        onCommitRequested: libraryView.requestImportCommit()
     }
 
     // Share Playlist to Group or Channel Dialog
@@ -1013,6 +1091,17 @@ ScrollView {
                         leftPadding: Theme.spaceMd
                         rightPadding: Theme.spaceMd
                     }
+                }
+
+                Button {
+                    objectName: "libraryPlaylistsImportButton"
+                    text: qsTr("Import Playlist…")
+                    enabled: libraryView.hasBridge && coreBridge.coreConnected
+                    Accessible.name: qsTr("Import a playlist file")
+                    Accessible.description: qsTr("Choose an M3U, M3U8 or JSON playlist, preview its entries, then add them to a playlist")
+                    onClicked: libraryView.openImportDialog("")
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                 }
             }
 
@@ -1639,6 +1728,17 @@ ScrollView {
                             onClicked: if (libraryView.hasBridge) libraryView.reqExportId = coreBridge.callAsyncParams("library.playlists.export", { playlist_id: libraryView.selectedPlaylistId, format: "json" })
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+
+                        Button {
+                            objectName: "libraryPlaylistImportButton"
+                            text: qsTr("Import…")
+                            enabled: libraryView.hasBridge && coreBridge.coreConnected
+                            Accessible.name: qsTr("Import a playlist file into this playlist")
+                            Accessible.description: qsTr("Choose an M3U, M3U8 or JSON playlist and preview its entries before adding them here")
+                            onClicked: libraryView.openImportDialog(libraryView.selectedPlaylistId)
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                         }
 
                         Button {

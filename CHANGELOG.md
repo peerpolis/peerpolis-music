@@ -6,6 +6,60 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 57 — Playlist Import (M3U / M3U8 / JSON)
+([SPEC.md §8 UI M57](SPEC.md#ui-milestone-57-playlist-import-m3u--m3u8--json)).
+
+### Added
+
+- Client-local command `library.playlists.import` (no proto, no gRPC, `ABIVersion` unchanged):
+  dry-run preview and transactional commit with matched/duplicate/unmatched counts plus `would_add`
+  on preview, a 50-entry preview, up to 200 unmatched samples and stable warning codes.
+- M3U/M3U8 and JSON playlist parsers in `go/internal/library/` (BOM/CRLF handling, `#PLAYLIST:`,
+  `#EXTINF` durations, `" - "` split with alternate probing, own JSON export round-trip, generic
+  `[{artist,title}]` arrays) with 8 MiB/5 000-entry caps and explicit rejection copy.
+- Local-only four-tier matcher (explicit PeerPolis key → MBID → exact normalized metadata →
+  `TrackSourceCache`) over a one-time bounded identity index; no network, no daemon and no resolver
+  access, enforced by a source-import guard and a zero-egress test.
+- `PlaylistImportDialog` with file picker, target/name selection, preview, result summary and copyable
+  unmatched entries; import buttons beside the M3U/JSON export buttons and next to **+ New Playlist**,
+  with schema-v2 hints and accessible names.
+- Offscreen QML suite `m57_ui` and Go coverage (`TestM57*`).
+
+### Changed
+
+- `go/internal/library/track_source_cache.go` gains `LookupTrackForMatch`, a non-mutating lookup for
+  matching, so `dry_run` and import never touch `last_used_at`.
+- `go/internal/debuglog/redact.go` and `manager.go` fully redact the `library.playlists.import` family.
+
+### Fixed
+
+- Playlists exported by PeerPolis Music (and by other players) can be imported without rebuilding them
+  by hand.
+- Re-importing the same file into the same playlist changes nothing: no duplicate rows and no position
+  churn.
+- Playlist files full of URLs are never fetched, and their entries are reported as unmatched instead of
+  silently disappearing.
+- A failed import cannot leave a half-written playlist: the whole import is one transaction and rolls
+  back on any error.
+
+### Verification
+
+- `TestM57ParseOwnM3UExportRoundTrip`, `TestM57ParseExtinfDashAmbiguity`,
+  `TestM57RejectBinaryAndOversizedFiles`, `TestM57ParseJSONExportAndGenericArray`,
+  `TestM57MatchTierOrderAndNormalizationParity`, `TestM57UnmatchedNeverInventsMetadata`,
+  `TestM57MatchIndexCapAndDegradation`, `TestM57LookupTrackForMatchDoesNotTouchLastUsedAt`,
+  `TestM57ImportDedupeIdempotenceAndPositions`, `TestM57ImportNoNetworkForFileURLs`,
+  `TestM57ImporterSourceHasNoNetworkOrDaemonImports`, `TestM57ImportPartialFailureRollback`,
+  `TestM57ImportCommandRejectsUnknownAndOversizedPayloads`, `TestM57ImportCommandContract`,
+  `TestM57ImportFastPathDeadline`, `TestM57ImportErrorsDoNotLeakPaths`,
+  `TestM57ImportEmitsEventOnlyWhenChanged`, `TestM57ImportPayloadsAreRedacted`, `m57_ui`, `m24_ui`,
+  `m24_1_ui`, `m36_ui`, `m56_ui`, `make version-check`, `make release-check`, `make proto-check`, and
+  `make verify` pass.
+
 ## [0.61.0] - 2026-12-09
 
 ### Milestone

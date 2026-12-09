@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.62.0" date="2026-12-09">
+      <description>
+        <p>
+          Import playlists from M3U, M3U8 and JSON files, previewed before they
+          are committed and matched to your library through local metadata and the
+          Track Source Cache. Duplicates are removed, unmatched entries are
+          reported and can be copied, and nothing in the file is ever fetched from
+          the network.
+        </p>
+      </description>
+    </release>
     <release version="0.61.0" date="2026-12-09">
       <description>
         <p>

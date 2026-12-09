@@ -1160,3 +1160,26 @@ set_target_properties(test_m56_ui PROPERTIES
 )
 
 add_test(NAME m56_ui COMMAND test_m56_ui)
+
+# UI Milestone 57: playlist import preview, commit, unmatched copy and errors.
+qt_add_executable(test_m57_ui
+    test_m57_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m57_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m57_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m57_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m57_ui COMMAND test_m57_ui)
