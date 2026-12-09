@@ -262,9 +262,18 @@ func RankCandidatesWithPolicy(candidates []StreamCandidate, policy SourceRanking
 			return aKindRank < bKindRank
 		}
 
-		// Preserve Private Group (Tier 2) > Public Group (Tier 3) within PeerPolis Groups.
+		// Within PeerPolis Groups, Private Group (Tier 2) > Public Group (Tier 3).
 		if aKind == SourceKindPeerPolisGroup && bKind == SourceKindPeerPolisGroup && a.Tier != b.Tier {
 			return a.Tier < b.Tier
+		}
+		// Within YouTube Music, prefer official Art Tracks (atv) and official albums over OMV/UGC.
+		if aKind == SourceKindYouTubeMusic && bKind == SourceKindYouTubeMusic {
+			if avt, bvt := youtubeVideoTypeRank(a.YouTubeVideoType), youtubeVideoTypeRank(b.YouTubeVideoType); avt != bvt {
+				return avt > bvt
+			}
+			if a.YouTubeOfficialAlbum != b.YouTubeOfficialAlbum {
+				return a.YouTubeOfficialAlbum
+			}
 		}
 
 		// 4. QualityProfile tie-breaker.
@@ -394,5 +403,16 @@ func SortAlbumSourcesPreservingIDs(sources []AlbumSource, policy SourceRankingPo
 		if strings.TrimSpace(sources[i].SourceID) == "" {
 			sources[i].SourceID = fmt.Sprintf("src_%d", i+1)
 		}
+	}
+}
+
+func youtubeVideoTypeRank(vt string) int {
+	switch strings.ToLower(strings.TrimSpace(vt)) {
+	case "atv":
+		return 3
+	case "omv":
+		return 2
+	default:
+		return 1
 	}
 }

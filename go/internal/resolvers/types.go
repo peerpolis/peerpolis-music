@@ -139,13 +139,18 @@ type StreamCandidate struct {
 	ArchiveFileName   string `json:"archive_file_name,omitempty"`
 	ArchiveTransport  string `json:"archive_transport,omitempty"`
 	ArchiveSeedable   bool   `json:"archive_seedable,omitempty"`
-	// YouTube Music metadata (Client UI M38). The upstream CDN URL never leaves
+	// YouTube Music metadata (Client UI M38 / M50). The upstream CDN URL never leaves
 	// core; playback opens Core's loopback HTTP stream via OpenYouTubeStream.
 	YouTubeVideoID         string `json:"youtube_video_id,omitempty"`
 	YouTubeAlbumID         string `json:"youtube_album_id,omitempty"`
 	YouTubeTitle           string `json:"youtube_title,omitempty"`
 	YouTubeDurationMS      int64  `json:"youtube_duration_ms,omitempty"`
 	YouTubeExpiresAtUnixMS int64  `json:"youtube_expires_at_unix_ms,omitempty"`
+	YouTubeVideoType       string `json:"youtube_video_type,omitempty"`
+	YouTubeOfficialAlbum   bool   `json:"youtube_official_album,omitempty"`
+	// Unified Track Source Cache provenance (UI M50).
+	SourceCacheHit         bool   `json:"source_cache_hit,omitempty"`
+	SourceCacheKey         string `json:"source_cache_key,omitempty"`
 	Usable                 bool   `json:"usable,omitempty"`
 	UsabilityState         string `json:"usability_state,omitempty"`
 	UsabilityReason        string `json:"usability_reason,omitempty"`
@@ -210,6 +215,7 @@ type ResolveOptions struct {
 	MinTorrentSeeders     int           `json:"min_torrent_seeders,omitempty"`
 	AllowWeakTorrents     bool          `json:"allow_weak_torrents,omitempty"`
 	ForceYouTube          bool          `json:"force_youtube,omitempty"`
+	BypassTrackSourceCache bool         `json:"bypass_track_source_cache,omitempty"`
 	ExternalFallbackMode  string        `json:"external_fallback_mode,omitempty"` // "auto" or "ask"
 	ProviderTimeout       time.Duration `json:"-"`
 	// WarmFirst consumes a live prefetched candidate before the Tier 4 fan-out.
@@ -290,6 +296,7 @@ type ResolveResult struct {
 	YouTubeCapabilityState string           `json:"youtube_capability_state,omitempty"`
 	YouTubeCapabilityHint  string           `json:"youtube_capability_hint,omitempty"`
 	WeakFallbackOnly       bool             `json:"weak_fallback_only,omitempty"`
+	TrackSourceCacheHit    bool             `json:"track_source_cache_hit,omitempty"`
 }
 
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.

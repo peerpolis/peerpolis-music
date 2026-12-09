@@ -28,6 +28,8 @@ const (
 // AlbumSourcesOptions describes one album source scan.
 type AlbumSourcesOptions struct {
 	Tracks            []metadata.TrackMeta
+	AlbumMBID         string
+	AlbumKey          string
 	AlbumTitle        string
 	ArtistName        string
 	IncludeExternal   bool
@@ -612,6 +614,11 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	out.Sources = sources
 	out.SourceOrderApplied = append([]string(nil), policy.SourceOrder...)
 	out.OrderingSummary = DescribeSourceOrder(policy)
+	albumMBID := strings.TrimSpace(opts.AlbumMBID)
+	if albumMBID == "" && len(tracks) > 0 {
+		albumMBID = strings.TrimSpace(tracks[0].AlbumMBID)
+	}
+	a.resolver.RecordAlbumTrackSources(ctx, albumMBID, opts.AlbumKey, tracks, out.Sources)
 	out.Complete = ctx.Err() == nil
 	totalElapsedMS := time.Since(startedAt).Milliseconds()
 	out.TimingsMS = map[string]int64{

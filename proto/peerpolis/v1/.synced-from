@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=231489f92ace96565c27b5b0bc51121781d216e2
-core_commit_subject=feat(m21): expose codec, bitrate, sample_rate_hz, bit_depth, and channels metadata
-api_proto_sha256=e150cd1c6c772da3b2380784bfef5461505f23ae0e3ef6748d6b621537153f8a
+core_repo=../peerpolis
+core_commit=2630963ddd480503aa8578e1b9c5f225ea8a621e
+core_commit_subject=m24: prefer official YouTube Music InnerTube sourcing and filter live/ugc
+api_proto_sha256=b40df476536f3d41ed60dba15b5a3c29db9e881508d4f5fc009e252f330c6d30
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=120

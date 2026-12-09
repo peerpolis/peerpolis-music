@@ -135,6 +135,21 @@ func MapYouTubeCandidateToStream(track metadata.TrackMeta, c *pbv1.YouTubeCandid
 	if c.GetIsOfficialMusic() {
 		score += 6
 	}
+	videoType := strings.ToLower(strings.TrimSpace(c.GetVideoType()))
+	switch videoType {
+	case "atv":
+		score += 12
+	case "omv":
+		score += 4
+	case "ugc":
+		score -= 6
+	}
+	if c.GetOfficialAlbum() {
+		score += 6
+	}
+	if score > 100 {
+		score = 100
+	}
 	ext := strings.ToLower(codec)
 	if ext == "" {
 		ext = "opus"
@@ -167,10 +182,12 @@ func MapYouTubeCandidateToStream(track metadata.TrackMeta, c *pbv1.YouTubeCandid
 		MimeType:          mime,
 		Complete:          c.GetInLibrary(),
 		Score:             score,
-		YouTubeVideoID:    strings.TrimSpace(c.GetVideoId()),
-		YouTubeAlbumID:    strings.TrimSpace(c.GetAlbumId()),
-		YouTubeTitle:      strings.TrimSpace(title),
-		YouTubeDurationMS: int64(c.GetDurationMs()),
+		YouTubeVideoID:       strings.TrimSpace(c.GetVideoId()),
+		YouTubeAlbumID:       strings.TrimSpace(c.GetAlbumId()),
+		YouTubeTitle:         strings.TrimSpace(title),
+		YouTubeDurationMS:    int64(c.GetDurationMs()),
+		YouTubeVideoType:     videoType,
+		YouTubeOfficialAlbum: c.GetOfficialAlbum(),
 	}
 }
 

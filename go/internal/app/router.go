@@ -443,6 +443,7 @@ type Router struct {
 	debridAvailability *library.DebridAvailabilityStore
 	debridCloudStore   *library.DebridCloudJobStore
 	debridContentStore *library.DebridContentStore
+	trackSourceCache   *library.TrackSourceCache
 	debridStatsStore   *library.DebridStatsStore
 	debridMetrics      *resolvers.DebridMetrics
 	debridCloud        *resolvers.DebridCloudManager
@@ -1032,6 +1033,19 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	r.applyEffectiveNetworkPolicy(settingsStore, netTracker, streamResolver, aggregator)
 
+	trackSourceCache := library.NewTrackSourceCache(db)
+	streamResolver.SetTrackSourceCache(trackSourceCache)
+	streamResolver.SetAlbumTracksLookup(func(lookupCtx context.Context, albumMBID, artistName, albumTitle string) []metadata.TrackMeta {
+		if strings.TrimSpace(albumMBID) == "" || aggregator == nil {
+			return nil
+		}
+		alb, aerr := aggregator.GetAlbum(lookupCtx, albumMBID)
+		if aerr != nil || alb == nil || len(alb.Tracks) == 0 {
+			return nil
+		}
+		return alb.Tracks
+	})
+
 	r.ctx = rootCtx
 	r.cancel = cancel
 	r.paths = paths
@@ -1046,6 +1060,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.debridAvailability = debridAvailability
 	r.debridCloudStore = debridCloudStore
 	r.debridContentStore = debridContentStore
+	r.trackSourceCache = trackSourceCache
 	r.debridWarm = warmMgr
 	r.debridStatsStore = debridStatsStore
 	r.debridMetrics = debridMetrics
@@ -2756,6 +2771,9 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 		res, err := resolver.OpenBestCandidate(ctx, queue, req.Track, req.QualityProfile, maxAttempts)
 		if err != nil {
 			r.invalidateFailedPrefetched(resolver, req.Track, queue)
+			if liveRes, ok := r.retryOpenAfterCacheMiss(ctx, resolver, req, queue); ok {
+				return EncodeOK(liveRes)
+			}
 			return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 		}
 		r.recordPlaybackTransfer(res, req.Track)
@@ -2764,6 +2782,9 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
 	if err != nil {
 		r.invalidateFailedPrefetched(resolver, req.Track, []resolvers.StreamCandidate{req.Candidate})
+		if liveRes, ok := r.retryOpenAfterCacheMiss(ctx, resolver, req, []resolvers.StreamCandidate{req.Candidate}); ok {
+			return EncodeOK(liveRes)
+		}
 		if mapped := r.noCacheOrPending(ctx, req.Candidate, req.Track, err); mapped != nil {
 			return mapped
 		}
@@ -2771,6 +2792,53 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 	}
 	r.recordPlaybackTransfer(res, req.Track)
 	return EncodeOK(res)
+}
+
+func (r *Router) retryOpenAfterCacheMiss(
+	ctx context.Context,
+	resolver *resolvers.StreamResolver,
+	req StreamOpenCandidateRequest,
+	failed []resolvers.StreamCandidate,
+) (resolvers.OpenCandidateResult, bool) {
+	if resolver == nil {
+		return resolvers.OpenCandidateResult{}, false
+	}
+	hadCacheHit := false
+	failedKeys := make(map[string]bool, len(failed))
+	for _, c := range failed {
+		if c.SourceCacheHit {
+			hadCacheHit = true
+		}
+		if c.SourceCacheKey != "" {
+			failedKeys[c.SourceCacheKey] = true
+		}
+	}
+	if !hadCacheHit {
+		return resolvers.OpenCandidateResult{}, false
+	}
+	liveRes, err := resolver.Resolve(ctx, req.Track, resolvers.ResolveOptions{
+		QualityProfile:         req.QualityProfile,
+		BypassTrackSourceCache: true,
+	})
+	if err != nil || len(liveRes.Candidates) == 0 {
+		return resolvers.OpenCandidateResult{}, false
+	}
+	liveQueue := make([]resolvers.StreamCandidate, 0, len(liveRes.Candidates))
+	for _, c := range liveRes.Candidates {
+		if c.SourceCacheKey != "" && failedKeys[c.SourceCacheKey] {
+			continue
+		}
+		liveQueue = append(liveQueue, c)
+	}
+	if len(liveQueue) == 0 {
+		return resolvers.OpenCandidateResult{}, false
+	}
+	opened, err := resolver.OpenBestCandidate(ctx, liveQueue, req.Track, req.QualityProfile, 3)
+	if err != nil {
+		return resolvers.OpenCandidateResult{}, false
+	}
+	r.recordPlaybackTransfer(opened, req.Track)
+	return opened, true
 }
 
 // invalidateFailedPrefetched cancels live warm entries for a track after an open failure.

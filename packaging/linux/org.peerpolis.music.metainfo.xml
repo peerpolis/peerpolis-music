@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.55.0" date="2026-12-08">
+      <description>
+        <p>
+          Introduces the persistent Unified Track Source Cache across YouTube
+          Music official playlists, Internet Archive items, Debrid cached torrents,
+          public swarms, and PeerPolis groups with opportunistic sibling track
+          expansion and automatic stale-entry fallback, and consumes Core M24
+          official Art Track (atv) signals.
+        </p>
+      </description>
+    </release>
     <release version="0.54.0" date="2026-12-08">
       <description>
         <p>

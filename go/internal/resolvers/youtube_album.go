@@ -83,7 +83,7 @@ func ResolveYouTubeAlbumSources(
 		if aerr != nil || albResp == nil || albResp.GetAlbum() == nil {
 			continue
 		}
-		src := buildYouTubeAlbumSource(albResp.GetAlbum(), artist, album, tracks)
+		src := buildYouTubeAlbumSource(albResp.GetAlbum(), artist, album, tracks, cand.GetOfficialAlbum())
 		if src.MatchedTracks > 0 {
 			sources = append(sources, src)
 		}
@@ -103,11 +103,13 @@ func ResolveYouTubeAlbumSources(
 	return sources, nil, nil
 }
 
-func buildYouTubeAlbumSource(alb *pbv1.YouTubeAlbum, fallbackArtist, fallbackAlbum string, tracks []metadata.TrackMeta) AlbumSource {
+func buildYouTubeAlbumSource(alb *pbv1.YouTubeAlbum, fallbackArtist, fallbackAlbum string, tracks []metadata.TrackMeta, officialHint bool) AlbumSource {
 	trackCands := make(map[string]StreamCandidate, len(tracks))
 	unmatched := make([]UnmatchedTrack, 0)
 	var firstVideoID string
 	usedVideos := make(map[string]bool, len(alb.GetTracks()))
+	albumID := strings.TrimSpace(alb.GetAlbumId())
+	isOfficialAlbum := officialHint || strings.HasPrefix(albumID, "MPREb_") || strings.HasPrefix(albumID, "OLAK")
 
 	for _, tr := range tracks {
 		key := albumTrackKey(tr)
@@ -125,7 +127,13 @@ func buildYouTubeAlbumSource(alb *pbv1.YouTubeAlbum, fallbackArtist, fallbackAlb
 			firstVideoID = strings.TrimSpace(best.GetVideoId())
 		}
 		sc := MapYouTubeCandidateToStream(tr, best)
-		sc.YouTubeAlbumID = strings.TrimSpace(alb.GetAlbumId())
+		sc.YouTubeAlbumID = albumID
+		if isOfficialAlbum {
+			sc.YouTubeOfficialAlbum = true
+			if sc.YouTubeVideoType == "" {
+				sc.YouTubeVideoType = "atv"
+			}
+		}
 		trackCands[key] = sc
 	}
 
@@ -145,7 +153,7 @@ func buildYouTubeAlbumSource(alb *pbv1.YouTubeAlbum, fallbackArtist, fallbackAlb
 		releaseTitle = "YouTube Music Album"
 	}
 
-	albumID := strings.TrimSpace(alb.GetAlbumId())
+	albumID = strings.TrimSpace(alb.GetAlbumId())
 	ytCodec, ytBitrate, ytSampleRate, ytBitDepth, ytChannels, ytProbed := dominantYouTubeTrackQuality(trackCands)
 	return AlbumSource{
 		SourceID:          "src_yt_" + albumID,

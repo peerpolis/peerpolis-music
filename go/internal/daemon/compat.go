@@ -78,6 +78,9 @@ var (
 	// minVersionAudioQuality is Core M21 (probed audio codec, bitrate, sample rate,
 	// bit depth, and channel count on SearchHit, LibraryItemInfo, Archive, and YouTube).
 	minVersionAudioQuality = SemVer{Major: 0, Minor: 36, Patch: 0}
+	// minVersionYouTubeOfficial is Core M24 (YouTube Music official ATV/OMV video_type,
+	// official_album signal, InnerTube WEB_REMIX search/browse, and studio/live filtering).
+	minVersionYouTubeOfficial = SemVer{Major: 0, Minor: 39, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0

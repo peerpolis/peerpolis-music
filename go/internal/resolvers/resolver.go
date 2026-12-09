@@ -204,6 +204,12 @@ type StreamResolver struct {
 	providerLoader        ExternalProviderLoader
 	externalResolvers     []ExternalResolver
 	offlinePins           OfflinePinLookup
+	trackSourceCache      *library.TrackSourceCache
+	albumTracksLookup     func(ctx context.Context, albumMBID, artistName, albumTitle string) []metadata.TrackMeta
+	cacheMu               sync.Mutex
+	expandInFlight        map[string]bool
+	expandedAt            map[string]time.Time
+	expandWG              sync.WaitGroup
 	debrid                *DebridService
 	prefetch              *PrefetchManager
 	metaInfoCache         *MetaInfoCache
@@ -228,6 +234,8 @@ func NewStreamResolver(daemonClient DaemonClient, defaultQuality string) *Stream
 		defaultQuality:        normalizeQuality(defaultQuality),
 		preferPeerPolisGroups: true,
 		sourceOrder:           DefaultSourceOrder(),
+		expandInFlight:        make(map[string]bool),
+		expandedAt:            make(map[string]time.Time),
 		minTorrentSeeders:     config.DefaultWeakTorrentMinSeeders,
 		externalFallbackMode:  FallbackAuto,
 	}
@@ -817,6 +825,40 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	}
 	res.ExternalAvailable = availCount > 0
 
+	// UI M50: Unified Track Source Cache fast-path. When playing normally without
+	// overriding external providers or bypassing the cache, reuse previously
+	// resolved container locators (YouTube Music official albums, Archive.org
+	// items, Debrid cached torrents, BitTorrent files, PeerPolis group items)
+	// before performing network/provider fan-out.
+	if opts.IncludeExternal == nil && !opts.ForceYouTube && !opts.BypassTrackSourceCache {
+		if cachedCands, hit := r.lookupTrackSourceCache(ctx, track, policy, daemonConnected, maxCandidates); hit {
+			res.Candidates = cachedCands
+			best := cachedCands[0]
+			res.Best = &best
+			res.TrackSourceCacheHit = true
+			res.ExternalQueried = false
+			res.ExternalMode = fallbackMode
+			res.ExternalAutoDecision = "skipped_track_source_cache_hit"
+			res.Complete = true
+			if progress != nil {
+				progress(ResolveProgress{
+					Phase:             ResolvePhaseExternalDone,
+					Candidates:        append([]StreamCandidate(nil), cachedCands...),
+					ExternalPhase:     "done",
+					ExternalAvailable: res.ExternalAvailable,
+					ExternalQueried:   false,
+					ElapsedMS:         time.Since(startedAt).Milliseconds(),
+				})
+			}
+			res.TimingsMS = map[string]int64{
+				"local": time.Since(startedAt).Milliseconds(),
+				"cache": time.Since(startedAt).Milliseconds(),
+				"total": time.Since(startedAt).Milliseconds(),
+			}
+			return res, nil
+		}
+	}
+
 	if daemonConnected {
 		ppCandidates, err := r.resolvePeerPolisTiers(ctx, track, opts, quality)
 		if err != nil {
@@ -1096,6 +1138,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		res.Warning = fmt.Sprintf("No PeerPolis sources found; external addon error (%s): %s",
 			res.ProviderErrors[0].ProviderName, res.ProviderErrors[0].Error)
 	}
+	r.recordResolvedTrackSources(ctx, track, res.Candidates)
 
 	if mgr := r.debugManager(); mgr != nil {
 		topSummary := make([]string, 0, min(len(res.Candidates), 5))
@@ -1247,6 +1290,7 @@ func (r *StreamResolver) OpenBestCandidate(
 		res, attemptTrace, err := r.openSingleCandidate(ctx, cand, track, qualityOverride, attemptNum)
 		attempts = append(attempts, attemptTrace)
 		if err == nil {
+			r.markTrackSourceOutcome(track, cand, true, false)
 			res.AttemptedCount = attemptNum
 			if mgr := r.debugManager(); mgr != nil {
 				mgr.RecordTrace(debuglog.ResolverTrace{
@@ -1266,6 +1310,7 @@ func (r *StreamResolver) OpenBestCandidate(
 		}
 
 		lastErr = err
+		r.markTrackSourceOutcome(track, cand, false, len(queue) == 1 || isNonRetriableOpenError(err))
 		label := firstNonEmpty(cand.ReleaseTitle, cand.FileName, cand.ProviderName, cand.CandidateID)
 		attemptErrs = append(attemptErrs, fmt.Sprintf("[%d/%d %s] %v", attemptNum, len(queue), label, err))
 

@@ -367,7 +367,7 @@ func resolveAlbumSourcesForCache(
 		progressFn = progress[0]
 	}
 	options := resolvers.AlbumSourcesOptions{
-		Tracks: tracks, AlbumTitle: albumTitle, ArtistName: artistName,
+		Tracks: tracks, AlbumKey: albumKey, AlbumTitle: albumTitle, ArtistName: artistName,
 		IncludeExternal: includeExternal, Quality: "", Progress: progressFn,
 	}
 	if writeCache {

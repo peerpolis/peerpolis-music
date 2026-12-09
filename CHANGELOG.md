@@ -6,6 +6,24 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 50 — Unified Track Source Cache & Core M24 Official YouTube Integration
+([SPEC.md §8 UI M50](SPEC.md#ui-milestone-50-unified-track-source-cache--core-m24-official-youtube-integration)).
+
+### Added
+
+- Durable SQLite `track_source_cache` migration `019_track_source_cache.sql` and `library.TrackSourceCache` (`go/internal/library/track_source_cache.go`) storing secret-free container locators (`YouTubeVideoID`, `YouTubeAlbumID`, `ArchiveIdentifier`, `ArchiveFileName`, `InfoHash`, `FileIndex`, `GroupID`) with MBID and normalized `(artist, title)` keys, per-provider TTLs, LRU cap (`10000` rows), and two-strike/immediate failure eviction.
+- `StreamResolver` Unified Track Source Cache fast-path, `AlbumSourceResolver.Resolve` batch recording (`RecordAlbumTrackSources`), and singleflight background sibling-track expansion (`YouTubeAlbumID` / `ArchiveIdentifier` / multi-file torrents) in `go/internal/resolvers/track_source_cache.go`.
+- Core M24 `YouTubeVideoType` (`atv`/`omv`/`ugc`) and `YouTubeOfficialAlbum` candidate mapping and official-track ranking in `go/internal/resolvers/youtube.go`, `youtube_album.go`, and `ranking.go`, plus automatic stale-cache invalidation and live resolution fallback in `go/internal/app/router.go` (`retryOpenAfterCacheMiss`).
+- Hermetic unit and router tests in `go/internal/library/track_source_cache_test.go`, `go/internal/resolvers/m50_track_source_cache_test.go`, and `go/internal/app/m50_track_source_cache_test.go`.
+
+### Verification
+
+- `TestTrackSourceCacheUpsertLookupRedactionAndTTL`, `TestTrackSourceCacheFailureEvictionAndRecovery`, `TestYouTubeOfficialATVRankingAndSiblingAlbumContainerCaching`, `TestM50RouterCachedCandidateFailureFallsBackToLiveOpen`, `make proto-check`, `make version-check`, and `make verify` pass.
+
 ## [0.54.0] - 2026-12-08
 
 ### Milestone
