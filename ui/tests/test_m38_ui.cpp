@@ -53,6 +53,7 @@ private slots:
     }
 
     void settingsYouTubeOrderAndWeakThreshold();
+    void settingsViewYouTubePreferredFormat();
     void addonsViewYouTubeCardStates();
     void sourcesPanelWeakFallbackAndYouTubeCandidate();
     void albumSourcesYouTubeRowAndNoDebridCheck();
@@ -206,9 +207,29 @@ void TestM38Ui::addonsViewYouTubeCardStates()
 
     QVariantMap setReply;
     setReply.insert(QStringLiteral("enabled"), true);
+    setReply.insert(QStringLiteral("preferred_format"), QStringLiteral("opus"));
     bridge.reply(setReq, QStringLiteral("youtube.config.set"), setReply);
     QTest::qWait(20);
     QVERIFY(enableSwitch->property("checked").toBool());
+
+    QQuickItem* fmtCombo = findVisualByName(view.get(), QStringLiteral("addonsYouTubeFormatCombo"));
+    QVERIFY(fmtCombo != nullptr);
+    QCOMPARE(fmtCombo->property("currentIndex").toInt(), 0);
+    QVERIFY(fmtCombo->property("enabled").toBool());
+    QVERIFY(QMetaObject::invokeMethod(fmtCombo, "activated", Q_ARG(int, 1)));
+    QTest::qWait(20);
+    const QString fmtSetReq = bridge.lastRequestIdFor(QStringLiteral("youtube.config.set"));
+    QVERIFY(!fmtSetReq.isEmpty());
+    const StubCoreBridge::Call* fmtCall = bridge.lastCallFor(QStringLiteral("youtube.config.set"));
+    QVERIFY(fmtCall != nullptr);
+    QCOMPARE(fmtCall->params.value(QStringLiteral("preferred_format")).toString(), QStringLiteral("m4a"));
+    QCOMPARE(fmtCall->params.value(QStringLiteral("enabled")).toBool(), true);
+    QVariantMap fmtSetReply;
+    fmtSetReply.insert(QStringLiteral("enabled"), true);
+    fmtSetReply.insert(QStringLiteral("preferred_format"), QStringLiteral("m4a"));
+    bridge.reply(fmtSetReq, QStringLiteral("youtube.config.set"), fmtSetReply);
+    QTest::qWait(20);
+    QCOMPARE(fmtCombo->property("currentIndex").toInt(), 1);
 
     m16::verifyNoWarnings(harness.warnings);
 }
@@ -439,6 +460,59 @@ void TestM38Ui::downloadsViewYouTubeRowAndActions()
     QVERIFY(QMetaObject::invokeMethod(view.get(), "confirmRemove"));
     QCOMPARE(bridge.calls().last().method, QStringLiteral("youtube.download.remove"));
     QCOMPARE(bridge.calls().last().params.value(QStringLiteral("job_id")).toString(), QStringLiteral("yt-job-1"));
+
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+void TestM38Ui::settingsViewYouTubePreferredFormat()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController controller;
+    bridge.setCapabilities(true, QVariantMap{{QStringLiteral("youtube"), true}}, QVariantMap{});
+    harness.expose(&bridge, &controller);
+
+    QQuickWindow window;
+    window.resize(1024, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowActive(&window, 2000));
+
+    std::unique_ptr<QQmlComponent> component = harness.comp(QStringLiteral("SettingsView"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+    QVERIFY(view != nullptr);
+    view->setParentItem(window.contentItem());
+    view->setWidth(window.width());
+    view->setHeight(window.height());
+    QTest::qWait(40);
+
+    const QString cfgReq = bridge.lastRequestIdFor(QStringLiteral("youtube.config.get"));
+    QVERIFY(!cfgReq.isEmpty());
+    QVariantMap cfgReply;
+    cfgReply.insert(QStringLiteral("enabled"), true);
+    cfgReply.insert(QStringLiteral("preferred_format"), QStringLiteral("opus"));
+    bridge.reply(cfgReq, QStringLiteral("youtube.config.get"), cfgReply);
+    QTest::qWait(30);
+
+    QQuickItem* fmtCombo = findVisualByName(view.get(), QStringLiteral("settingsYouTubeFormatCombo"));
+    QVERIFY(fmtCombo != nullptr);
+    QVERIFY(fmtCombo->property("enabled").toBool());
+    QCOMPARE(fmtCombo->property("currentIndex").toInt(), 0);
+
+    QVERIFY(QMetaObject::invokeMethod(fmtCombo, "activated", Q_ARG(int, 1)));
+    QTest::qWait(30);
+    const QString setReq = bridge.lastRequestIdFor(QStringLiteral("youtube.config.set"));
+    QVERIFY(!setReq.isEmpty());
+    const StubCoreBridge::Call* setCall = bridge.lastCallFor(QStringLiteral("youtube.config.set"));
+    QVERIFY(setCall != nullptr);
+    QCOMPARE(setCall->params.value(QStringLiteral("preferred_format")).toString(), QStringLiteral("m4a"));
+
+    QVariantMap setReply;
+    setReply.insert(QStringLiteral("enabled"), true);
+    setReply.insert(QStringLiteral("preferred_format"), QStringLiteral("m4a"));
+    bridge.reply(setReq, QStringLiteral("youtube.config.set"), setReply);
+    QTest::qWait(20);
+    QCOMPARE(fmtCombo->property("currentIndex").toInt(), 1);
 
     m16::verifyNoWarnings(harness.warnings);
 }

@@ -94,6 +94,9 @@ ScrollView {
     property bool playbackPreferDebrid: true
     property var sourceOrder: ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
     property int weakTorrentMinSeeders: 2
+    property string youtubePreferredFormat: "opus"
+    property string pendingYouTubeConfigGetReqId: ""
+    property string pendingYouTubeConfigSetReqId: ""
     property bool playbackAlbumAutoCache: false
     property bool networkWifiOnlyAlbumCache: true
     property bool networkPrefetchOnMetered: false
@@ -105,6 +108,7 @@ ScrollView {
     readonly property var storageCaps: hasBridge && coreBridge.daemonCapabilities ? coreBridge.daemonCapabilities : ({})
     readonly property bool storageProbed: !!storageCaps.probed
     readonly property bool storageSupported: !!(storageCaps.storage_config && storageCaps.storage_config.supported)
+    readonly property bool youtubeSupported: !!(storageCaps.probed && storageCaps.youtube && storageCaps.youtube.supported)
     readonly property string storageCapabilityMessage: {
         if (!hasBridge) return ""
         const msgs = coreBridge.daemonCapabilityMessages
@@ -1134,6 +1138,24 @@ ScrollView {
         saveSettings()
     }
 
+    function loadYouTubeConfig() {
+        if (!hasBridge || !coreBridge.coreConnected || !youtubeSupported) return
+        if (pendingYouTubeConfigGetReqId.length === 0) {
+            pendingYouTubeConfigGetReqId = coreBridge.callAsyncParams("youtube.config.get", {})
+        }
+    }
+
+    function setYouTubePreferredFormat(formatPref) {
+        if (!hasBridge || !coreBridge.coreConnected || !youtubeSupported) return
+        var normalized = String(formatPref || "").toLowerCase() === "m4a" ? "m4a" : "opus"
+        youtubePreferredFormat = normalized
+        statusMessage = qsTr("Saving YouTube Music audio format...")
+        statusIsError = false
+        pendingYouTubeConfigSetReqId = coreBridge.callAsyncParams("youtube.config.set", {
+            preferred_format: normalized
+        })
+    }
+
     function saveSettings() {
         if (!hasBridge || !coreBridge.coreConnected) {
             return
@@ -1328,6 +1350,9 @@ ScrollView {
         if (storageSupported) {
             loadStorageConfig()
         }
+        if (youtubeSupported) {
+            loadYouTubeConfig()
+        }
     }
 
     Connections {
@@ -1350,6 +1375,9 @@ ScrollView {
             if (coreBridge.daemonConnected && settingsView.storageSupported && !settingsView.storageLoaded) {
                 settingsView.loadStorageConfig()
             }
+            if (coreBridge.daemonConnected && settingsView.youtubeSupported) {
+                settingsView.loadYouTubeConfig()
+            }
             // qmllint enable unqualified
         }
         function onCoreEvent(eventType, payloadJson) {
@@ -1359,6 +1387,8 @@ ScrollView {
                 settingsView.refreshAlbumCacheStatus()
             } else if (eventType === "library.mirror.updated") {
                 settingsView.loadLibraryMirrorStatus()
+            } else if (eventType === "youtube.capability.updated") {
+                settingsView.loadYouTubeConfig()
             }
         }
         function onCallCompleted(requestId, method, ok, data, error) {
@@ -1367,6 +1397,27 @@ ScrollView {
             }
             if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
+            } else if (requestId === settingsView.pendingYouTubeConfigGetReqId && method === "youtube.config.get") {
+                settingsView.pendingYouTubeConfigGetReqId = ""
+                if (ok && data) {
+                    var ytGet = data.config ? data.config : data
+                    if (ytGet.preferred_format !== undefined) {
+                        settingsView.youtubePreferredFormat = String(ytGet.preferred_format || "").toLowerCase() === "m4a" ? "m4a" : "opus"
+                    }
+                }
+            } else if (requestId === settingsView.pendingYouTubeConfigSetReqId && method === "youtube.config.set") {
+                settingsView.pendingYouTubeConfigSetReqId = ""
+                if (ok && data) {
+                    var ytSet = data.config ? data.config : data
+                    if (ytSet.preferred_format !== undefined) {
+                        settingsView.youtubePreferredFormat = String(ytSet.preferred_format || "").toLowerCase() === "m4a" ? "m4a" : "opus"
+                    }
+                    settingsView.statusMessage = qsTr("YouTube Music audio format saved.")
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.statusMessage = error || qsTr("Could not update YouTube Music audio format.")
+                    settingsView.statusIsError = true
+                }
             } else if (requestId === settingsView.pendingSaveReqId && method === "settings.update") {
                 var shouldReconnect = settingsView.reconnectAfterSave
                 settingsView.reconnectAfterSave = false
@@ -2840,6 +2891,45 @@ ScrollView {
                 HelpText {
                     Layout.fillWidth: true
                     helpKey: "playback.weak_torrent_min_seeders"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: youtubePreferredFormatLbl
+                        Layout.fillWidth: true
+                        text: qsTr("YouTube Music Audio Format")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+
+                    ComboBox {
+                        id: settingsYouTubeFormatCombo
+                        objectName: "settingsYouTubeFormatCombo"
+                        property string helpKey: "playback.youtube_preferred_format"
+                        Accessible.labelledBy: youtubePreferredFormatLbl
+                        Accessible.name: qsTr("YouTube Music Audio Format")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        enabled: settingsView.hasBridge && settingsView.youtubeSupported
+                        model: [
+                            { key: "opus", label: qsTr("Opus (Default)") },
+                            { key: "m4a", label: qsTr("M4A (AAC)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: settingsView.youtubePreferredFormat === "m4a" ? 1 : 0
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                settingsView.setYouTubePreferredFormat(model[idx].key)
+                            }
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "playback.youtube_preferred_format"
                 }
 
                 Label {

@@ -26,10 +26,11 @@ type m38FakeCoreServer struct {
 	searchCalls atomic.Int32
 	openCalls   atomic.Int32
 	startCalls  atomic.Int32
-	jobs        map[string]*pbv1.YouTubeJob
-	files       map[string][]*pbv1.YouTubeJobFile
-	pins        []*pbv1.LibraryPinInfo
-	tempDir     string
+	jobs             map[string]*pbv1.YouTubeJob
+	files            map[string][]*pbv1.YouTubeJobFile
+	pins             []*pbv1.LibraryPinInfo
+	tempDir          string
+	lastStartPref    string
 }
 
 func newM38FakeCoreServer(tempDir string) *m38FakeCoreServer {
@@ -155,6 +156,7 @@ func (m *m38FakeCoreServer) OpenYouTubeStream(_ context.Context, req *pbv1.OpenY
 }
 
 func (m *m38FakeCoreServer) StartYouTubeDownload(_ context.Context, req *pbv1.StartYouTubeDownloadRequest) (*pbv1.StartYouTubeDownloadResponse, error) {
+	m.lastStartPref = req.GetFormatPref()
 	n := m.startCalls.Add(1)
 	jobID := "ytjob-" + string(rune('0'+n))
 	targetKind := "track"
@@ -350,7 +352,7 @@ func callM38(t *testing.T, r *Router, cmd string, payload any) map[string]any {
 }
 
 func TestM38CapabilityConfigAndDiagnostics(t *testing.T) {
-	r, _, clean := startM38Router(t)
+	r, srv, clean := startM38Router(t)
 	defer clean()
 
 	probe := callM38(t, r, "youtube.probe", map[string]any{})
@@ -370,6 +372,16 @@ func TestM38CapabilityConfigAndDiagnostics(t *testing.T) {
 	updated := callM38(t, r, "youtube.config.set", map[string]any{"preferred_format": "m4a"})
 	if updated["preferred_format"] != "m4a" {
 		t.Fatalf("unexpected youtube.config.set: %+v", updated)
+	}
+	// Starting a download without explicit format_pref must propagate configured "m4a".
+	_ = callM38(t, r, "youtube.download.start", map[string]any{"video_id": "dQw4w9WgXcQ", "pin_kind": "deliberate"})
+	if srv.lastStartPref != "m4a" {
+		t.Fatalf("youtube.download.start FormatPref = %q, want m4a", srv.lastStartPref)
+	}
+	// Reject unsupported preferred_format cleanly.
+	badRaw := r.Call(context.Background(), "youtube.config.set", []byte(`{"preferred_format":"flac"}`))
+	if !strings.Contains(string(badRaw), `"ok":false`) {
+		t.Fatalf("expected error for invalid preferred_format, got %s", string(badRaw))
 	}
 	// Wrapped { config: ... } payloads are also accepted cleanly for UI compatibility.
 	wrapped := callM38(t, r, "youtube.config.set", map[string]any{"config": map[string]any{"enabled": false, "preferred_format": "opus"}})

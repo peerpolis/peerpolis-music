@@ -21,6 +21,7 @@ ScrollView {
 
     readonly property bool youtubeSupported: !!(archiveCaps.probed && archiveCaps.youtube && archiveCaps.youtube.supported)
     property bool youtubeEnabled: false
+    property string youtubePreferredFormat: "opus"
     property string youtubeBinaryState: ""
     property string youtubeBinaryVersion: ""
     property string youtubeBinarySource: ""
@@ -30,6 +31,7 @@ ScrollView {
     property string reqYouTubeProbeId: ""
     property string reqYouTubeConfigId: ""
     property string reqYouTubeSetId: ""
+    property string reqYouTubeSetMode: ""
     property string reqYouTubeInstallId: ""
 
     property var httpAddons: []
@@ -223,6 +225,18 @@ ScrollView {
         if (!hasBridge || !coreBridge.coreConnected) return
         var cfg = youtubeConfig ? JSON.parse(JSON.stringify(youtubeConfig)) : ({})
         cfg.enabled = !!enabled
+        reqYouTubeSetMode = "enabled"
+        reqYouTubeSetId = coreBridge.callAsyncParams("youtube.config.set", cfg)
+    }
+
+    function setYouTubePreferredFormat(formatPref) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var normalized = String(formatPref || "").toLowerCase() === "m4a" ? "m4a" : "opus"
+        youtubePreferredFormat = normalized
+        var cfg = youtubeConfig ? JSON.parse(JSON.stringify(youtubeConfig)) : ({})
+        cfg.enabled = !!youtubeEnabled
+        cfg.preferred_format = normalized
+        reqYouTubeSetMode = "format"
         reqYouTubeSetId = coreBridge.callAsyncParams("youtube.config.set", cfg)
     }
 
@@ -860,16 +874,30 @@ ScrollView {
                     var ytCfg = data.config ? data.config : data
                     addonsView.youtubeConfig = ytCfg
                     addonsView.youtubeEnabled = !!ytCfg.enabled
+                    if (ytCfg.preferred_format !== undefined) {
+                        addonsView.youtubePreferredFormat = String(ytCfg.preferred_format || "").toLowerCase() === "m4a" ? "m4a" : "opus"
+                    }
                 }
                 return
             }
             if (requestId === addonsView.reqYouTubeSetId) {
+                var setMode = addonsView.reqYouTubeSetMode
                 addonsView.reqYouTubeSetId = ""
+                addonsView.reqYouTubeSetMode = ""
                 if (ok && data) {
                     var setCfg = data.config ? data.config : data
                     addonsView.youtubeConfig = setCfg
                     addonsView.youtubeEnabled = !!setCfg.enabled
-                    addonsView.youtubeStatusMessage = setCfg.enabled ? qsTr("YouTube Music enabled.") : qsTr("YouTube Music disabled.")
+                    if (setCfg.preferred_format !== undefined) {
+                        addonsView.youtubePreferredFormat = String(setCfg.preferred_format || "").toLowerCase() === "m4a" ? "m4a" : "opus"
+                    }
+                    if (setMode === "format") {
+                        addonsView.youtubeStatusMessage = addonsView.youtubePreferredFormat === "m4a"
+                            ? qsTr("YouTube Music preferred audio format set to M4A.")
+                            : qsTr("YouTube Music preferred audio format set to Opus.")
+                    } else {
+                        addonsView.youtubeStatusMessage = setCfg.enabled ? qsTr("YouTube Music enabled.") : qsTr("YouTube Music disabled.")
+                    }
                 } else {
                     addonsView.youtubeStatusMessage = error
                 }
@@ -1338,6 +1366,44 @@ ScrollView {
                         font.pixelSize: Theme.fontXs
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: addonsYouTubeFormatLbl
+                        text: qsTr("Preferred Audio Format:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    ComboBox {
+                        id: addonsYouTubeFormatCombo
+                        objectName: "addonsYouTubeFormatCombo"
+                        Accessible.labelledBy: addonsYouTubeFormatLbl
+                        Accessible.name: qsTr("YouTube Music preferred audio format")
+                        enabled: addonsView.hasBridge && addonsView.youtubeSupported
+                        model: [
+                            { key: "opus", label: qsTr("Opus (Default)") },
+                            { key: "m4a", label: qsTr("M4A (AAC)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: addonsView.youtubePreferredFormat === "m4a" ? 1 : 0
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length) {
+                                addonsView.setYouTubePreferredFormat(model[idx].key)
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Always selects highest available bitrate and sample rate.")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
                     }
                 }
             }

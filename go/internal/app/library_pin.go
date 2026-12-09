@@ -48,7 +48,7 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 	if strings.TrimSpace(src.YouTubeVideoID) != "" {
 		return startAndWaitYouTubeTrackPin(
 			ctx, p.client, p.metaStore, spec, src.YouTubeVideoID,
-			"opus", kind, scopeType, scopeID, parentDownloadSessionFromContext(ctx),
+			"", kind, scopeType, scopeID, parentDownloadSessionFromContext(ctx),
 		)
 	}
 	if !p.client.IsConnected() || !p.client.SupportsLibrary() {

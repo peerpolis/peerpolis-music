@@ -1043,3 +1043,13 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Classify `proto/*` and `pkg/protocol/v1/*` as Go closure + `bridge_smoke` triggers (with fast `go build -tags embedded_node` compilation verification), keeping `-race` scoped strictly to directly edited Go packages and avoiding `mode=full`.
   * Added case #10 in `scripts/verify-smart-test.sh`.
 * **Verification:** `make workflow-test`, `make version-check`, `make proto-check`, and `make verify` pass.
+
+### UI Milestone 52: YouTube Music Preferred Audio Format (`opus` / `m4a`) & Max Quality Integration
+* **Goal:** Let users choose their preferred YouTube Music audio format (`opus` by default or `m4a`) across Addons and Settings, propagate that preference uniformly through downloads, auto-cache, and offline pins, and leverage Core M26's highest bitrate and sample rate selection.
+* **Dependency:** Core M26 (`peerpolis` `0.41.0`: `DefaultYouTubePreferredFormat = "opus"`, `yt-dlp -S abr,asr`, and `m4a`/`opus` `AudioQuality("0")` extraction). Zero Protobuf or SQLite schema changes required.
+* **Packages:** `go/internal/app/` (`youtube.go`, `library_pin.go`, `m38_youtube_test.go`), `ui/qml/views/` (`AddonsView.qml`, `SettingsView.qml`), `ui/qml/components/` (`SettingsHelp.qml`, `HintRegistry.qml`), `ui/tests/` (`test_m24_ui.cpp`, `test_m38_ui.cpp`).
+* **Deliverables:**
+  * `resolveYouTubeFormatPref` in `go/internal/app/youtube.go` replacing hardcoded `"opus"` overrides in `handleYouTubeDownloadStart`, `startAndWaitYouTubeTrackPin`, `pinYouTubeAlbumCacheTrack`, `startYouTubeAlbumOfflineDownload`, and `library_pin.go::PinOfflineTrack`.
+  * `handleYouTubeConfigSet` validation (`opus`, `m4a`, legacy `m4a_or_opus`, `bestaudio`) and automatic `trackSourceCache` invalidation when `preferred_format` changes.
+  * Synchronized `ComboBox` controls (`addonsYouTubeFormatCombo` in `AddonsView.qml` and `settingsYouTubeFormatCombo` in `SettingsView.qml`), `SettingsHelp.qml` (`playback.youtube_preferred_format`), and `HintRegistry.qml` entries.
+* **Verification:** `TestM38CapabilityConfigAndDiagnostics` (`opus` default, `m4a` propagation, invalid rejection), offscreen Qt/QML suites (`m38_ui`, `m34_ui`, `m24_1_ui`, `m24_ui`), `make version-check`, `make release-check`, `make proto-check`, and `make verify` pass.

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.57.0" date="2026-12-09">
+      <description>
+        <p>
+          Adds a YouTube Music preferred audio format setting (Opus by default
+          or M4A) in Addons and Settings, propagates the selected format across
+          streams, downloads, auto-cache, and offline pins, and pairs with Core
+          M26 to always select the highest available audio bitrate and sample
+          rate from the server.
+        </p>
+      </description>
+    </release>
     <release version="0.56.0" date="2026-12-09">
       <description>
         <p>

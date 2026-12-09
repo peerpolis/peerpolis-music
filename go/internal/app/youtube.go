@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -262,8 +263,18 @@ func (r *Router) handleYouTubeConfigSet(ctx context.Context, daemonClient *daemo
 	if v, ok := patch["auto_install"].(bool); ok {
 		cfg.AutoInstall = v
 	}
+	var prevFormat string
+	if cfg != nil {
+		prevFormat = strings.ToLower(strings.TrimSpace(cfg.GetPreferredFormat()))
+	}
 	if v, ok := patch["preferred_format"].(string); ok && strings.TrimSpace(v) != "" {
-		cfg.PreferredFormat = strings.TrimSpace(v)
+		normalized := strings.ToLower(strings.TrimSpace(v))
+		switch normalized {
+		case "opus", "m4a", "m4a_or_opus", "bestaudio":
+			cfg.PreferredFormat = normalized
+		default:
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("unsupported YouTube preferred_format %q (use opus or m4a)", v))
+		}
 	}
 	if v, ok := patch["allow_remux"].(bool); ok {
 		cfg.AllowRemux = v
@@ -287,6 +298,9 @@ func (r *Router) handleYouTubeConfigSet(ctx context.Context, daemonClient *daemo
 	if r.sourceSessions != nil {
 		r.sourceSessions.Clear()
 	}
+	if r.trackSourceCache != nil && prevFormat != strings.ToLower(strings.TrimSpace(cfg.GetPreferredFormat())) {
+		_ = r.trackSourceCache.InvalidateAll(ctx)
+	}
 	r.invalidateSearchCache()
 	out := youtubeConfigMap(setResp.GetConfig(), curResp.GetConfigPath(), setResp.GetWarnings())
 	_ = r.Emit("youtube.capability.updated", out)
@@ -309,6 +323,20 @@ type youtubeDownloadStartRequest struct {
 	ScopeID       string           `json:"scope_id,omitempty"`
 	TrackKey      string           `json:"track_key,omitempty"`
 	MetadataHints []map[string]any `json:"metadata_hints,omitempty"`
+}
+
+func resolveYouTubeFormatPref(ctx context.Context, client *daemon.Client, explicit string) string {
+	if trimmed := strings.ToLower(strings.TrimSpace(explicit)); trimmed != "" {
+		return trimmed
+	}
+	if client != nil && client.IsConnected() && client.SupportsYouTube() {
+		if resp, err := client.GetYouTubeConfig(ctx); err == nil && resp != nil && resp.GetConfig() != nil {
+			if pref := strings.ToLower(strings.TrimSpace(resp.GetConfig().GetPreferredFormat())); pref != "" {
+				return pref
+			}
+		}
+	}
+	return "opus"
 }
 
 func (r *Router) handleYouTubeDownloadStart(ctx context.Context, daemonClient *daemon.Client, reqJSON []byte) []byte {
@@ -339,7 +367,7 @@ func (r *Router) handleYouTubeDownloadStart(ctx context.Context, daemonClient *d
 		VideoId:       strings.TrimSpace(req.VideoID),
 		AlbumId:       strings.TrimSpace(req.AlbumID),
 		TrackVideoIds: req.TrackVideoIDs,
-		FormatPref:    firstNonEmpty(strings.TrimSpace(req.FormatPref), "opus"),
+		FormatPref:    resolveYouTubeFormatPref(ctx, daemonClient, req.FormatPref),
 		PinKind:       pinKind,
 		Seed:          req.Seed,
 		MaxBytes:      req.MaxBytes,
@@ -581,7 +609,7 @@ func startAndWaitYouTubeTrackPin(
 
 	startResp, err := client.StartYouTubeDownload(ctx, &pbv1.StartYouTubeDownloadRequest{
 		VideoId:    videoID,
-		FormatPref: firstNonEmpty(strings.TrimSpace(formatPref), "opus"),
+		FormatPref: resolveYouTubeFormatPref(ctx, client, formatPref),
 		PinKind:    pinKind,
 		Seed:       false,
 		MetadataHints: []*pbv1.YouTubeTrackHint{{
@@ -701,7 +729,7 @@ func (r *Router) pinYouTubeAlbumCacheTrack(
 ) (*library.OfflineLibraryItem, error) {
 	item, err := startAndWaitYouTubeTrackPin(
 		ctx, r.daemonClient, r.ytMetaStore, spec, candidate.YouTubeVideoID,
-		"opus", library.PinKindAutoCache, scopeType, scopeID, "auto:"+scopeID,
+		"", library.PinKindAutoCache, scopeType, scopeID, "auto:"+scopeID,
 	)
 	if err != nil {
 		return nil, err
@@ -803,7 +831,7 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 		VideoId:       singleVideoID,
 		AlbumId:       albumID,
 		TrackVideoIds: videoIDs,
-		FormatPref:    "opus",
+		FormatPref:    resolveYouTubeFormatPref(ctx, r.daemonClient, ""),
 		PinKind:       library.PinKindDeliberate,
 		Seed:          false,
 		MetadataHints: hints,

@@ -67,6 +67,10 @@ QtObject {
             text: qsTr("Minimum number of seeders required before an uncached torrent counts as usable instead of falling back to lower-priority sources like YouTube Music."),
             note: qsTr("Default is 2 seeders (torrents with 0 or 1 seeder are treated as weak).")
         },
+        "playback.youtube_preferred_format": {
+            text: qsTr("Preferred container and codec when streaming or downloading from YouTube Music (Opus by default, or M4A). peerpolisd always selects the highest available bitrate and sample rate."),
+            note: qsTr("Synced with peerpolisd and applied to streams, downloads, cache, and offline pins.")
+        },
         "playback.quality_profile": {
             text: qsTr("Preferred audio quality when several sources exist."),
             note: qsTr("Higher quality uses more bandwidth.")

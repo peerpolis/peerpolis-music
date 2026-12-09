@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 52 — YouTube Music Preferred Audio Format (`opus` / `m4a`) & Max Quality Integration
+([SPEC.md §8 UI M52](SPEC.md#ui-milestone-52-youtube-music-preferred-audio-format-opus--m4a--max-quality-integration)).
+
+### Added
+
+- Configurable YouTube Music preferred audio format selector (`Opus (Default)` vs `M4A (AAC)`, defaulting to `opus`) in both `AddonsView.qml` (`addonsYouTubeFormatCombo`) and `SettingsView.qml` (`settingsYouTubeFormatCombo`, synced live via `youtube.config.get` / `youtube.config.set` / `youtube.capability.updated`), with help copy (`playback.youtube_preferred_format` in `SettingsHelp.qml`) and `HintRegistry.qml` schema-2 entries.
+
+### Changed
+
+- Removed hardcoded `"opus"` download format overrides in `go/internal/app/youtube.go` (`handleYouTubeDownloadStart`, `startAndWaitYouTubeTrackPin`, `pinYouTubeAlbumCacheTrack`, `startYouTubeAlbumOfflineDownload`) and `go/internal/app/library_pin.go` (`PinOfflineTrack`) via `resolveYouTubeFormatPref`, propagating the user's configured daemon `preferred_format` (`opus` default or `m4a`) across downloads, cache, album auto-cache, and offline pins (paired with Core M26 `-S abr,asr` maximum bitrate and sample rate selection).
+- Validated `preferred_format` updates in `handleYouTubeConfigSet` and invalidated `trackSourceCache` when the format preference changes.
+
+### Verification
+
+- `TestM38CapabilityConfigAndDiagnostics`, `m24_ui`, `m24_1_ui`, `m34_ui`, `m38_ui`, `make version-check`, `make proto-check`, and `make verify` pass.
+
 ## [0.56.0] - 2026-12-09
 
 ### Milestone
