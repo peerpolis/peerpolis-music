@@ -6,6 +6,12 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+
+- Registered UI Milestone 60 in `SPEC.md` §8: measured, configurable album and track source-resolution
+  budgets, and a timeout that is reported as partial instead of as an empty source list. Documentation
+  only — no shipped behaviour changed.
+
 ## [0.63.0] - 2026-12-09
 
 ### Milestone
