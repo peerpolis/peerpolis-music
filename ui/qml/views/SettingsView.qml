@@ -17,6 +17,8 @@ ScrollView {
     property string pendingSaveReqId: ""
     property string pendingStatsReqId: ""
     property string pendingClearReqId: ""
+    property string pendingTrackSourceStatsReqId: ""
+    property string pendingTrackSourceClearReqId: ""
     property string pendingNetStateReqId: ""
     property string pendingAcoustidStatusReqId: ""
     property string pendingScrobbleStatusReqId: ""
@@ -331,6 +333,10 @@ ScrollView {
     property int artworkFiles: 0
     property double artworkBytes: 0
     property double totalCacheBytes: 0
+    // UI Milestone 55: TrackSourceCache stats & selective clear.
+    property int trackSourceCacheTotal: 0
+    property var trackSourceCacheByKind: ({})
+    property var trackSourceCacheProviders: []
 
     contentWidth: availableWidth
     clip: true
@@ -341,6 +347,7 @@ ScrollView {
         }
         pendingSettingsReqId = coreBridge.callAsyncParams("settings.get", {})
         pendingStatsReqId = coreBridge.callAsyncParams("cache.stats", {})
+        pendingTrackSourceStatsReqId = coreBridge.callAsyncParams("cache.trackSources.stats", {})
         pendingNetStateReqId = coreBridge.callAsyncParams("network.state.get", {})
         pendingAcoustidStatusReqId = coreBridge.callAsyncParams("acoustid.status", {})
         pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
@@ -1256,6 +1263,24 @@ ScrollView {
         pendingClearReqId = coreBridge.callAsyncParams("cache.clear", { target: targetMode })
     }
 
+    function applyTrackSourceStats(stats) {
+        var st = stats || ({})
+        trackSourceCacheTotal = Number(st.total_entries || 0)
+        trackSourceCacheByKind = st.by_source_kind || ({})
+        trackSourceCacheProviders = st.by_provider || []
+    }
+
+    function clearTrackSourceCache(sourceKind) {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            return
+        }
+        statusMessage = qsTr("Clearing track source cache...")
+        statusIsError = false
+        pendingTrackSourceClearReqId = coreBridge.callAsyncParams("cache.trackSources.clear", {
+            source_kind: sourceKind || ""
+        })
+    }
+
     function applySettingsData(data) {
         if (!data) return
         if (data.metadata) {
@@ -1442,6 +1467,17 @@ ScrollView {
                 }
             } else if (requestId === settingsView.pendingStatsReqId && method === "cache.stats") {
                 if (ok) settingsView.applyCacheStats(data)
+            } else if (requestId === settingsView.pendingTrackSourceStatsReqId && method === "cache.trackSources.stats") {
+                if (ok && data) settingsView.applyTrackSourceStats(data.stats)
+            } else if (requestId === settingsView.pendingTrackSourceClearReqId && method === "cache.trackSources.clear") {
+                if (ok && data) {
+                    settingsView.applyTrackSourceStats(data.stats)
+                    settingsView.statusMessage = qsTr("Cleared %1 cached track source link(s).").arg(Number(data.deleted || 0))
+                    settingsView.statusIsError = false
+                } else {
+                    settingsView.statusMessage = error || qsTr("Could not clear track source cache.")
+                    settingsView.statusIsError = true
+                }
             } else if (requestId === settingsView.pendingNetStateReqId && (method === "network.state.get" || method === "network.state.update")) {
                 if (ok && data) {
                     if (data.state) {
@@ -6412,6 +6448,105 @@ ScrollView {
                 HelpText {
                     Layout.fillWidth: true
                     helpKey: "action.clear_cache"
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.borderSubtle
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Unified Track Source Cache")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: Theme.spaceLg
+                    rowSpacing: Theme.spaceXs
+
+                    Label { text: qsTr("Cached Track Locators:"); color: Theme.textMuted; font.pixelSize: Theme.fontSm }
+                    Label {
+                        objectName: "settingsTrackSourceTotalLabel"
+                        text: String(settingsView.trackSourceCacheTotal)
+                        color: Theme.textPrimary
+                        font.bold: true
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    Label { text: qsTr("Breakdown by Source:"); color: Theme.textMuted; font.pixelSize: Theme.fontSm }
+                    Label {
+                        objectName: "settingsTrackSourceBreakdownLabel"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: qsTr("YouTube Music: %1 • Archive: %2 • Debrid: %3 • Swarm: %4 • PeerPolis: %5")
+                            .arg(Number((settingsView.trackSourceCacheByKind && settingsView.trackSourceCacheByKind.youtube_music) || 0))
+                            .arg(Number((settingsView.trackSourceCacheByKind && settingsView.trackSourceCacheByKind.archive) || 0))
+                            .arg(Number((settingsView.trackSourceCacheByKind && settingsView.trackSourceCacheByKind.debrid_cached) || 0))
+                            .arg(Number((settingsView.trackSourceCacheByKind && settingsView.trackSourceCacheByKind.public_swarm) || 0))
+                            .arg(Number((settingsView.trackSourceCacheByKind && settingsView.trackSourceCacheByKind.peerpolis_group) || 0))
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                    }
+                }
+
+                RowLayout {
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        id: clearTrackSourcesAllBtn
+                        objectName: "settingsTrackSourceClearAllButton"
+                        property string helpKey: "action.clear_track_source_cache"
+                        Accessible.name: qsTr("Clear Track Source Cache")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        text: qsTr("Clear Track Source Cache")
+                        enabled: settingsView.trackSourceCacheTotal > 0
+                        onClicked: settingsView.clearTrackSourceCache("")
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: clearTrackSourcesAllBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: clearTrackSourcesAllBtn.text
+                            color: clearTrackSourcesAllBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+
+                    Button {
+                        id: clearTrackSourcesYtBtn
+                        objectName: "settingsTrackSourceClearYouTubeButton"
+                        property string helpKey: "action.clear_track_source_cache"
+                        Accessible.name: qsTr("Clear YouTube Source Links")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        text: qsTr("Clear YouTube Links")
+                        visible: Number((settingsView.trackSourceCacheByKind && settingsView.trackSourceCacheByKind.youtube_music) || 0) > 0
+                        onClicked: settingsView.clearTrackSourceCache("youtube_music")
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: clearTrackSourcesYtBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: clearTrackSourcesYtBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.clear_track_source_cache"
                 }
                 HelpText {
                     Layout.fillWidth: true

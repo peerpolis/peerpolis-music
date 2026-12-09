@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -91,5 +92,34 @@ func TestDiscographyStoreSaveGetUpdateAndScopeNormalize(t *testing.T) {
 	byHash, err := store.ListBatchesByInfoHash(ctx, "ABCDEF0123456789ABCDEF0123456789ABCDEF01", 5)
 	if err != nil || len(byHash) != 1 {
 		t.Fatalf("ListBatchesByInfoHash err=%v len=%d", err, len(byHash))
+	}
+
+	// ListBatches and DeleteFinishedBatches preserve active 'downloading' batches while cleaning finished ones.
+	_, err = store.SaveBatch(ctx, DiscographyBatch{
+		InfoHash:      strings.Repeat("e", 40),
+		ReleaseTitle:  "Active Discography",
+		ArtistName:    "Active Artist",
+		DownloadScope: DiscographyScopeFullDiscography,
+		Status:        "downloading",
+	}, []DiscographyAlbumLink{{
+		AlbumTitle: "Active Album",
+		ArtistName: "Active Artist",
+		AlbumKey:   CanonicalAlbumKey("", "Active Artist", "Active Album"),
+		State:      "downloading",
+	}})
+	if err != nil {
+		t.Fatalf("SaveBatch active: %v", err)
+	}
+	allBatches, err := store.ListBatches(ctx, "", 20)
+	if err != nil || len(allBatches) != 2 {
+		t.Fatalf("ListBatches expected 2, err=%v got=%d", err, len(allBatches))
+	}
+	deleted, err := store.DeleteFinishedBatches(ctx)
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteFinishedBatches expected 1, got deleted=%d err=%v", deleted, err)
+	}
+	rem, err := store.ListBatches(ctx, "", 20)
+	if err != nil || len(rem) != 1 || rem[0].Status != "downloading" {
+		t.Fatalf("expected active downloading batch preserved, got=%+v err=%v", rem, err)
 	}
 }

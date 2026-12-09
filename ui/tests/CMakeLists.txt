@@ -1112,3 +1112,27 @@ set_target_properties(test_m54_ui PROPERTIES
 )
 
 add_test(NAME m54_ui COMMAND test_m54_ui)
+
+# UI Milestone 55: Discographies tab in DownloadsView & Track Source Cache management in SettingsView.
+qt_add_executable(test_m55_ui
+    test_m55_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m55_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m55_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m55_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m55_ui COMMAND test_m55_ui)

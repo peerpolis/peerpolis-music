@@ -334,6 +334,80 @@ func (s *DiscographyStore) ListBatchesByInfoHash(ctx context.Context, infoHash s
 	return out, rows.Err()
 }
 
+// ListBatches lists stored discography batches ordered newest-updated first.
+func (s *DiscographyStore) ListBatches(ctx context.Context, status string, limit int) ([]DiscographyBatch, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("discography store is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	st := strings.ToLower(strings.TrimSpace(status))
+	rows, err := s.db.SQL().QueryContext(ctx, `
+		SELECT batch_id, info_hash, info_hash_v2, source_key, release_title,
+		       artist_mbid, artist_name, download_scope, total_clusters,
+		       mapped_albums, mapped_tracks, status, created_at_unix, updated_at_unix
+		FROM discography_batches
+		WHERE (? = '' OR status = ?)
+		ORDER BY updated_at_unix DESC
+		LIMIT ?
+	`, st, st, limit)
+	if err != nil {
+		return nil, fmt.Errorf("discography list batches: %w", err)
+	}
+	defer rows.Close()
+	var out []DiscographyBatch
+	for rows.Next() {
+		var b DiscographyBatch
+		if err := rows.Scan(
+			&b.BatchID, &b.InfoHash, &b.InfoHashV2, &b.SourceKey, &b.ReleaseTitle,
+			&b.ArtistMBID, &b.ArtistName, &b.DownloadScope, &b.TotalClusters,
+			&b.MappedAlbums, &b.MappedTracks, &b.Status, &b.CreatedAtUnix, &b.UpdatedAtUnix,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// DeleteFinishedBatches removes non-active batches (completed, partial, failed, mapped)
+// and their linked album rows from local discography history.
+func (s *DiscographyStore) DeleteFinishedBatches(ctx context.Context) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("discography store is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.db.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `
+		DELETE FROM discography_album_links
+		WHERE batch_id IN (
+			SELECT batch_id FROM discography_batches WHERE status != 'downloading'
+		)
+	`)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM discography_batches WHERE status != 'downloading'`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // ListCachedReleaseGroupIDs reads locally cached MusicBrainz release-group IDs
 // from metadata_cache without performing any network calls.
 func (s *DiscographyStore) ListCachedReleaseGroupIDs(ctx context.Context, limit int) ([]string, error) {

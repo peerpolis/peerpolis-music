@@ -163,3 +163,51 @@ func TestTrackSourceCacheFailureEvictionAndRecovery(t *testing.T) {
 		t.Fatalf("expected evicted after immediate failure, got %+v err=%v", entries, err)
 	}
 }
+
+func TestTrackSourceCacheStatsAndInvalidateByFilter(t *testing.T) {
+	start := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	cache, _, cleanup := openTestTrackSourceCache(t, start)
+	defer cleanup()
+	ctx := context.Background()
+
+	if err := cache.UpsertBatch(ctx, []TrackSourceEntry{
+		{
+			TrackKey:       TrackSourceCanonicalKey("r1", "Artist", "One"),
+			NormKey:        TrackSourceNormalizedKey("Artist", "One"),
+			SourceKind:     "youtube_music",
+			SourceKey:      "yt:vid1",
+			ProviderID:     "youtube_music",
+			ProviderName:   "YouTube Music",
+			YouTubeVideoID: "vid1",
+		},
+		{
+			TrackKey:          TrackSourceCanonicalKey("r2", "Artist", "Two"),
+			NormKey:           TrackSourceNormalizedKey("Artist", "Two"),
+			SourceKind:        "archive",
+			SourceKey:         "archive:item1:two.flac",
+			ProviderID:        "archive_org",
+			ProviderName:      "Internet Archive",
+			ArchiveIdentifier: "item1",
+			ArchiveFileName:   "two.flac",
+		},
+	}); err != nil {
+		t.Fatalf("UpsertBatch: %v", err)
+	}
+
+	st, err := cache.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if st.TotalEntries != 2 || st.BySourceKind["youtube_music"] != 1 || st.BySourceKind["archive"] != 1 || len(st.ByProvider) != 2 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+
+	deleted, err := cache.InvalidateByFilter(ctx, "youtube_music", "")
+	if err != nil || deleted != 1 {
+		t.Fatalf("InvalidateByFilter youtube_music deleted=%d err=%v", deleted, err)
+	}
+	st2, err := cache.Stats(ctx)
+	if err != nil || st2.TotalEntries != 1 || st2.BySourceKind["archive"] != 1 {
+		t.Fatalf("unexpected stats after clear: %+v err=%v", st2, err)
+	}
+}

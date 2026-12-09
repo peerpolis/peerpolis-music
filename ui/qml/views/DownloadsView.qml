@@ -34,6 +34,15 @@ Item {
     property bool cacheBusy: false
     property bool dirty: false
     property int refreshGeneration: 0
+    // UI Milestone 55: discography batches & linked album status.
+    property var discographyBatches: []
+    property var discographyCounts: ({})
+    property string expandedBatchId: ""
+    property var expandedBatchLinks: []
+    property bool batchLinksLoading: false
+    property string reqDiscogListId: ""
+    property string reqDiscogStatusId: ""
+    property string reqDiscogClearId: ""
 
     signal activeCountChanged(int count)
     signal playOfflineRequested(var tracks)
@@ -72,6 +81,10 @@ Item {
             reqItemsId = coreBridge.callAsyncParams("downloads.items", {
                 download_id: expandedId, offset: 0, limit: 100
             })
+        }
+        reqDiscogListId = coreBridge.callAsyncParams("discography.list", { limit: 50 })
+        if (expandedBatchId.length > 0) {
+            reqDiscogStatusId = coreBridge.callAsyncParams("discography.status", { batch_id: expandedBatchId })
         }
     }
 
@@ -240,10 +253,32 @@ Item {
     }
 
     function countFor(tab) {
+        if (tab === "discographies") return Number((discographyCounts && discographyCounts.total) || 0)
         if (!counts) return 0
         if (tab === "active") return Number(counts.active_tab || 0)
         if (tab === "completed") return Number(counts.completed_tab || 0)
         return Number(counts.failed_tab || 0)
+    }
+
+    function toggleBatchExpand(batch) {
+        if (!batch) return
+        var id = String(batch.batch_id || "")
+        if (expandedBatchId === id) {
+            expandedBatchId = ""
+            expandedBatchLinks = []
+            batchLinksLoading = false
+            reqDiscogStatusId = ""
+            return
+        }
+        expandedBatchId = id
+        expandedBatchLinks = []
+        batchLinksLoading = true
+        reqDiscogStatusId = coreBridge.callAsyncParams("discography.status", { batch_id: id })
+    }
+
+    function clearFinishedDiscographies() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqDiscogClearId = coreBridge.callAsyncParams("discography.clearFinished", {})
     }
 
     function stateLabel(state) {
@@ -517,6 +552,30 @@ Item {
                 downloadsView.refresh()
                 return
             }
+            if (method === "discography.list" && requestId === downloadsView.reqDiscogListId) {
+                if (ok && data) {
+                    downloadsView.discographyBatches = data.batches ? data.batches : []
+                    downloadsView.discographyCounts = data.counts ? data.counts : ({})
+                }
+                return
+            }
+            if (method === "discography.status" && requestId === downloadsView.reqDiscogStatusId) {
+                downloadsView.batchLinksLoading = false
+                if (ok && data) {
+                    downloadsView.expandedBatchLinks = data.links ? data.links : []
+                }
+                return
+            }
+            if (method === "discography.clearFinished" && requestId === downloadsView.reqDiscogClearId) {
+                if (ok && data) {
+                    downloadsView.discographyBatches = data.batches ? data.batches : []
+                    downloadsView.discographyCounts = data.counts ? data.counts : ({})
+                    downloadsView.expandedBatchId = ""
+                    downloadsView.expandedBatchLinks = []
+                    ToastService.show(qsTr("Finished discography batches cleared."), "info")
+                }
+                return
+            }
             if (method === "downloads.retry" || method === "downloads.trackAction" ||
                 method === "downloads.verify" || method === "downloads.removeOffline" ||
                 method === "downloads.clearHistory" || method === "downloads.bulk" ||
@@ -535,7 +594,7 @@ Item {
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "offline.updated" || eventType === "downloads.updated" ||
                 eventType === "debrid.cloud.updated" || eventType === "transfers.updated" ||
-                eventType === "library.mirror.updated") {
+                eventType === "library.mirror.updated" || eventType === "discography.updated") {
                 downloadsView.dirty = true
                 refreshDebounce.restart()
             }
@@ -628,7 +687,8 @@ Item {
                     model: [
                         { id: "active", label: qsTr("Active") },
                         { id: "completed", label: qsTr("Completed") },
-                        { id: "failed", label: qsTr("Failed & Canceled") }
+                        { id: "failed", label: qsTr("Failed & Canceled") },
+                        { id: "discographies", label: qsTr("Discographies") }
                     ]
                     delegate: Button {
                         required property var modelData
@@ -697,11 +757,21 @@ Item {
                 }
                 Button {
                     objectName: "downloadsClearFinished"
+                    visible: downloadsView.activeTab !== "discographies"
                     text: qsTr("Clear Finished History")
                     enabled: downloadsView.activeTab !== "active"
                     Accessible.description: qsTr("Only the history list is cleared; downloaded files stay on disk")
                     HoverToolTip { text: qsTr("Remove finished and failed entries; files stay on disk") }
                     onClicked: downloadsView.bulk("clear")
+                }
+                Button {
+                    objectName: "downloadsDiscogClearFinished"
+                    visible: downloadsView.activeTab === "discographies"
+                    text: qsTr("Clear Finished Batches")
+                    enabled: downloadsView.discographyBatches.length > 0
+                    Accessible.description: qsTr("Only the finished discography batch history is cleared; downloaded files stay on disk")
+                    HoverToolTip { text: qsTr("Clear completed and failed discography batches; active batches and files stay") }
+                    onClicked: downloadsView.clearFinishedDiscographies()
                 }
                 Item { Layout.fillWidth: true }
             }
@@ -711,7 +781,7 @@ Item {
 
         Label {
             objectName: "downloadsEmpty"
-            visible: !downloadsView.loading && downloadsView.filteredRows.length === 0
+            visible: downloadsView.activeTab !== "discographies" && !downloadsView.loading && downloadsView.filteredRows.length === 0
             Layout.fillWidth: true
             Layout.margins: Theme.spaceLg
             text: downloadsView.rows.length > 0 && downloadsView.pinKindFilter !== "all"
@@ -719,6 +789,16 @@ Item {
                 : (downloadsView.activeTab === "active" ? qsTr("No active downloads. Album, track, and Debrid cache jobs will appear here.")
                     : (downloadsView.activeTab === "completed" ? qsTr("Nothing downloaded or cached yet. Use Download Offline or Choose Source… on an album.")
                                                                : qsTr("No failed or canceled downloads.")))
+            color: Theme.textMuted
+            font.pixelSize: Theme.fontSm
+            wrapMode: Text.Wrap
+        }
+        Label {
+            objectName: "downloadsDiscogEmpty"
+            visible: downloadsView.activeTab === "discographies" && downloadsView.discographyBatches.length === 0
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceLg
+            text: qsTr("No mapped discography downloads yet. Use Choose Source… on an album and pick Full Discography.")
             color: Theme.textMuted
             font.pixelSize: Theme.fontSm
             wrapMode: Text.Wrap
@@ -743,9 +823,150 @@ Item {
                 width: parent.width
                 spacing: 6
                 Repeater {
+                    id: discogBatchRepeater
+                    objectName: "downloadsDiscogRepeater"
+                    model: downloadsView.activeTab === "discographies" ? downloadsView.discographyBatches : []
+                    delegate: Rectangle {
+                        id: discogCard
+                        required property var modelData
+                        objectName: "discogBatch_" + String(modelData.batch_id || "")
+                        Layout.fillWidth: true
+                        implicitHeight: discogCol.implicitHeight + 16
+                        radius: Theme.radiusSm
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: discogCol
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 4
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: String(modelData.release_title || qsTr("Discography"))
+                                        + (modelData.artist_name ? " • " + String(modelData.artist_name) : "")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSm
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    text: downloadsView.stateLabel(modelData.status)
+                                    color: modelData.status === "completed"
+                                        ? Theme.accent
+                                        : (modelData.status === "failed" || modelData.status === "partial" ? Theme.statusWarning : Theme.textSecondary)
+                                    font.pixelSize: Theme.fontXs
+                                    font.bold: true
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSm
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("%1 linked albums · %2 matched tracks · %3 folders")
+                                        .arg(Number(modelData.mapped_albums || 0))
+                                        .arg(Number(modelData.mapped_tracks || 0))
+                                        .arg(Number(modelData.total_clusters || 0))
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
+                                }
+                                Button {
+                                    objectName: "discogExpand_" + String(modelData.batch_id || "")
+                                    text: downloadsView.expandedBatchId === String(modelData.batch_id || "")
+                                        ? qsTr("Hide Albums")
+                                        : qsTr("Albums")
+                                    Accessible.name: qsTr("Toggle linked artist albums for %1").arg(String(modelData.release_title || qsTr("discography")))
+                                    HoverToolTip {
+                                        text: downloadsView.expandedBatchId === String(modelData.batch_id || "")
+                                            ? qsTr("Hide the linked albums in this discography batch")
+                                            : qsTr("Show the linked albums in this discography batch")
+                                    }
+                                    onClicked: downloadsView.toggleBatchExpand(modelData)
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: downloadsView.expandedBatchId === String(modelData.batch_id || "")
+                                spacing: 4
+                                Repeater {
+                                    model: downloadsView.expandedBatchLinks
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        required property int index
+                                        Layout.fillWidth: true
+                                        implicitHeight: linkRow.implicitHeight + 10
+                                        radius: Theme.radiusSm
+                                        color: Theme.bgBase
+                                        border.color: Theme.borderSubtle
+                                        border.width: 1
+                                        RowLayout {
+                                            id: linkRow
+                                            anchors.fill: parent
+                                            anchors.margins: 5
+                                            spacing: Theme.spaceSm
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 1
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: String(modelData.album_title || qsTr("Album"))
+                                                        + " (" + String(modelData.matched_tracks || 0) + "/" + String(modelData.total_tracks || 0) + ")"
+                                                    color: Theme.textPrimary
+                                                    font.pixelSize: Theme.fontXs
+                                                    font.bold: true
+                                                    elide: Text.ElideRight
+                                                }
+                                                Label {
+                                                    visible: !!modelData.matched_folder && String(modelData.matched_folder).length > 0
+                                                    Layout.fillWidth: true
+                                                    text: String(modelData.matched_folder || "")
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: 10
+                                                    elide: Text.ElideMiddle
+                                                }
+                                            }
+                                            Label {
+                                                text: downloadsView.stateLabel(modelData.state)
+                                                color: modelData.state === "completed" ? Theme.accent : Theme.textSecondary
+                                                font.pixelSize: 10
+                                            }
+                                            Button {
+                                                objectName: "discogOpenAlbum_" + String(index)
+                                                visible: !!modelData.album_mbid && String(modelData.album_mbid).length > 0
+                                                text: qsTr("Open Album")
+                                                Accessible.name: qsTr("Open album %1").arg(String(modelData.album_title || ""))
+                                                onClicked: downloadsView.openAlbumRequested(String(modelData.album_mbid || ""))
+                                            }
+                                            Button {
+                                                objectName: "discogRetryAlbum_" + String(index)
+                                                visible: !!modelData.download_id && String(modelData.download_id).length > 0
+                                                    && (modelData.state === "failed" || modelData.state === "partial")
+                                                text: qsTr("Retry")
+                                                Accessible.name: qsTr("Retry failed tracks in %1").arg(String(modelData.album_title || ""))
+                                                onClicked: coreBridge.callAsyncParams("downloads.retry", {
+                                                    download_id: String(modelData.download_id || ""),
+                                                    mode: "failed"
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Repeater {
                     id: rowsRepeater
                     objectName: "downloadsRepeater"
-                    model: downloadsView.filteredRows
+                    model: downloadsView.activeTab === "discographies" ? [] : downloadsView.filteredRows
                     delegate: Rectangle {
                         id: rowCard
                         required property var modelData

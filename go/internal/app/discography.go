@@ -470,3 +470,140 @@ func (r *Router) handleDiscographyStatus(ctx context.Context, reqJSON []byte) []
 	}
 	return EncodeErrorCode("invalid_argument", errors.New("discography.status requires batch_id or info_hash."))
 }
+
+type discographyListRequest struct {
+	Status string `json:"status,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+func discographyBatchCounts(batches []library.DiscographyBatch) map[string]int {
+	counts := map[string]int{
+		"total":       len(batches),
+		"downloading": 0,
+		"completed":   0,
+		"partial":     0,
+		"failed":      0,
+		"mapped":      0,
+	}
+	for _, b := range batches {
+		switch strings.ToLower(strings.TrimSpace(b.Status)) {
+		case "downloading":
+			counts["downloading"]++
+		case "completed":
+			counts["completed"]++
+		case "partial":
+			counts["partial"]++
+		case "failed":
+			counts["failed"]++
+		default:
+			counts["mapped"]++
+		}
+	}
+	return counts
+}
+
+func (r *Router) handleDiscographyList(ctx context.Context, reqJSON []byte) []byte {
+	if r == nil || r.discographyStore == nil {
+		return EncodeErrorCode("unavailable", errors.New("Discography store is not initialized."))
+	}
+	var req discographyListRequest
+	if len(bytes.TrimSpace(reqJSON)) > 0 {
+		if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("invalid discography.list request: %w", err))
+		}
+	}
+	allBatches, err := r.discographyStore.ListBatches(ctx, "", 100)
+	if err != nil {
+		return EncodeErrorCode("internal", err)
+	}
+	if allBatches == nil {
+		allBatches = []library.DiscographyBatch{}
+	}
+	counts := discographyBatchCounts(allBatches)
+	filtered := allBatches
+	if st := strings.ToLower(strings.TrimSpace(req.Status)); st != "" {
+		filtered = make([]library.DiscographyBatch, 0, len(allBatches))
+		for _, b := range allBatches {
+			if strings.ToLower(strings.TrimSpace(b.Status)) == st {
+				filtered = append(filtered, b)
+			}
+		}
+	}
+	if req.Limit > 0 && len(filtered) > req.Limit {
+		filtered = filtered[:req.Limit]
+	}
+	return EncodeOK(map[string]any{
+		"batches": filtered,
+		"counts":  counts,
+	})
+}
+
+func (r *Router) handleDiscographyClearFinished(ctx context.Context) []byte {
+	if r == nil || r.discographyStore == nil {
+		return EncodeErrorCode("unavailable", errors.New("Discography store is not initialized."))
+	}
+	deleted, err := r.discographyStore.DeleteFinishedBatches(ctx)
+	if err != nil {
+		return EncodeErrorCode("internal", err)
+	}
+	rem, err := r.discographyStore.ListBatches(ctx, "", 100)
+	if err != nil {
+		return EncodeErrorCode("internal", err)
+	}
+	if rem == nil {
+		rem = []library.DiscographyBatch{}
+	}
+	_ = r.Emit("discography.updated", map[string]any{
+		"phase":   "cleared",
+		"deleted": deleted,
+	})
+	return EncodeOK(map[string]any{
+		"deleted": deleted,
+		"batches": rem,
+		"counts":  discographyBatchCounts(rem),
+	})
+}
+
+type trackSourceCacheClearRequest struct {
+	SourceKind string `json:"source_kind,omitempty"`
+	ProviderID string `json:"provider_id,omitempty"`
+}
+
+func (r *Router) handleTrackSourceCacheStats(ctx context.Context) []byte {
+	if r == nil || r.trackSourceCache == nil {
+		return EncodeOK(map[string]any{
+			"stats": library.TrackSourceStats{BySourceKind: map[string]int{}},
+		})
+	}
+	stats, err := r.trackSourceCache.Stats(ctx)
+	if err != nil {
+		return EncodeErrorCode("internal", err)
+	}
+	return EncodeOK(map[string]any{
+		"stats": stats,
+	})
+}
+
+func (r *Router) handleTrackSourceCacheClear(ctx context.Context, reqJSON []byte) []byte {
+	if r == nil || r.trackSourceCache == nil {
+		return EncodeErrorCode("unavailable", errors.New("Track source cache is not initialized."))
+	}
+	var req trackSourceCacheClearRequest
+	if len(bytes.TrimSpace(reqJSON)) > 0 {
+		if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("invalid cache.trackSources.clear request: %w", err))
+		}
+	}
+	deleted, err := r.trackSourceCache.InvalidateByFilter(ctx, req.SourceKind, req.ProviderID)
+	if err != nil {
+		return EncodeErrorCode("internal", err)
+	}
+	stats, err := r.trackSourceCache.Stats(ctx)
+	if err != nil {
+		return EncodeErrorCode("internal", err)
+	}
+	return EncodeOK(map[string]any{
+		"deleted": deleted,
+		"stats":   stats,
+	})
+}

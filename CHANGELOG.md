@@ -6,6 +6,29 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 55 — Discography Batch History & Unified Track Source Cache Management UI
+([SPEC.md §8 UI M55](SPEC.md#ui-milestone-55-discography-batch-history--unified-track-source-cache-management-ui)).
+
+### Added
+
+- Store query/cleanup methods in `go/internal/library/` (`DiscographyStore.ListBatches`, `DiscographyStore.DeleteFinishedBatches`, `TrackSourceCache.Stats`, `TrackSourceCache.InvalidateByFilter`) with unit tests (`TestDiscographyStoreSaveGetUpdateAndScopeNormalize`, `TestTrackSourceCacheStatsAndInvalidateByFilter`).
+- New app router RPCs (`discography.list`, `discography.clearFinished`, `cache.trackSources.stats`, `cache.trackSources.clear`) in `go/internal/app/discography.go` and `go/internal/app/router.go`, verified in `go/internal/app/m55_discography_ui_test.go`.
+- Dedicated **Discographies** tab (`downloadsTab_discographies`) in `ui/qml/views/DownloadsView.qml` listing mapped discography batches, expanding linked artist albums (`discography.status`), opening album pages (`discogOpenAlbum_*`), retrying failed/partial sibling downloads (`discogRetryAlbum_*`), and clearing finished batch history (`downloadsDiscogClearFinished`) while reacting live to `discography.updated`.
+- **Unified Track Source Cache** stats & selective invalidation controls (`settingsTrackSourceTotalLabel`, `settingsTrackSourceBreakdownLabel`, `settingsTrackSourceClearAllButton`, `settingsTrackSourceClearYouTubeButton`) in `ui/qml/views/SettingsView.qml` with `SettingsHelp.qml` (`action.clear_track_source_cache`) and `HintRegistry.qml` schema-v2 entries.
+- Offscreen Qt/QML test suite `m55_ui` (`ui/tests/test_m55_ui.cpp`) registered in `ui/tests/CMakeLists.txt`.
+
+### Changed
+
+- Updated `ui/tests/test_m24_ui.cpp` `settingsCatalogHasNoOrphans` expected catalog count from `109` to `110` for `action.clear_track_source_cache`.
+
+### Verification
+
+- `TestDiscographyStoreSaveGetUpdateAndScopeNormalize`, `TestTrackSourceCacheStatsAndInvalidateByFilter`, `TestM55DiscographyListClearAndTrackSourceCacheStatsClear`, `m55_ui`, `m24_ui`, `m24_1_ui`, `m36_ui`, `make version-check`, `make proto-check`, and `make verify` pass.
+
 ## [0.59.0] - 2026-12-09
 
 ### Milestone

@@ -1655,6 +1655,14 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleAlbumSourcesCancel(reqJSON)
 		case "discography.status":
 			return r.handleDiscographyStatus(callCtx, reqJSON)
+		case "discography.list":
+			return r.handleDiscographyList(callCtx, reqJSON)
+		case "discography.clearFinished":
+			return r.handleDiscographyClearFinished(callCtx)
+		case "cache.trackSources.stats":
+			return r.handleTrackSourceCacheStats(callCtx)
+		case "cache.trackSources.clear":
+			return r.handleTrackSourceCacheClear(callCtx, reqJSON)
 		case "cache.album":
 			return r.handleCacheAlbum(r.albumCache, reqJSON)
 		case "cache.album.status":

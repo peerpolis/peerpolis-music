@@ -336,6 +336,10 @@ QtObject {
         "action.clear_artwork": {
             text: qsTr("Delete cached artwork only.")
         },
+        "action.clear_track_source_cache": {
+            text: qsTr("Clear all or provider-filtered cached per-track source locators so tracks resolve fresh on next play."),
+            note: qsTr("Offline downloads and files are never touched.")
+        },
         "action.shortcuts": {
             text: qsTr("Open the keyboard shortcuts reference.")
         },

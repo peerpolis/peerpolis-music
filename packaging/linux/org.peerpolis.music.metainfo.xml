@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.60.0" date="2026-12-09">
+      <description>
+        <p>
+          Adds a dedicated Discographies tab in Downloads to inspect linked
+          artist albums and retry partial or failed sibling downloads, plus
+          Unified Track Source Cache statistics and selective clearing in
+          Settings.
+        </p>
+      </description>
+    </release>
     <release version="0.59.0" date="2026-12-09">
       <description>
         <p>

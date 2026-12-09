@@ -518,3 +518,70 @@ func (c *TrackSourceCache) Count(ctx context.Context) (int, error) {
 	err := c.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM track_source_cache WHERE expires_at > ? AND fail_count < 2`, c.now().Unix()).Scan(&n)
 	return n, err
 }
+
+// TrackSourceProviderStat reports active entry counts for one cached provider.
+type TrackSourceProviderStat struct {
+	SourceKind   string `json:"source_kind"`
+	ProviderID   string `json:"provider_id"`
+	ProviderName string `json:"provider_name"`
+	Count        int    `json:"count"`
+}
+
+// TrackSourceStats summarizes active TrackSourceCache rows by kind and provider.
+type TrackSourceStats struct {
+	TotalEntries int                       `json:"total_entries"`
+	BySourceKind map[string]int            `json:"by_source_kind"`
+	ByProvider   []TrackSourceProviderStat `json:"by_provider"`
+}
+
+// Stats returns active counts grouped by source_kind and provider.
+func (c *TrackSourceCache) Stats(ctx context.Context) (TrackSourceStats, error) {
+	out := TrackSourceStats{
+		BySourceKind: map[string]int{},
+	}
+	if err := c.ready(); err != nil {
+		return out, err
+	}
+	nowUnix := c.now().Unix()
+	rows, err := c.db.SQL().QueryContext(ctx, `
+		SELECT source_kind, provider_id, COALESCE(MAX(NULLIF(provider_name, '')), provider_id, source_kind), COUNT(*)
+		FROM track_source_cache
+		WHERE expires_at > ? AND fail_count < 2
+		GROUP BY source_kind, provider_id
+		ORDER BY COUNT(*) DESC, source_kind ASC, provider_id ASC
+	`, nowUnix)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st TrackSourceProviderStat
+		if err := rows.Scan(&st.SourceKind, &st.ProviderID, &st.ProviderName, &st.Count); err != nil {
+			return out, err
+		}
+		out.TotalEntries += st.Count
+		out.BySourceKind[st.SourceKind] += st.Count
+		out.ByProvider = append(out.ByProvider, st)
+	}
+	return out, rows.Err()
+}
+
+// InvalidateByFilter clears cached track-source entries filtered by optional source_kind
+// and/or provider_id, or clears all entries when both filters are empty.
+func (c *TrackSourceCache) InvalidateByFilter(ctx context.Context, sourceKind, providerID string) (int64, error) {
+	if err := c.ready(); err != nil {
+		return 0, err
+	}
+	sk := strings.ToLower(strings.TrimSpace(sourceKind))
+	pid := strings.TrimSpace(providerID)
+	res, err := c.db.SQL().ExecContext(ctx, `
+		DELETE FROM track_source_cache
+		WHERE (? = '' OR source_kind = ?)
+		  AND (? = '' OR provider_id = ?)
+	`, sk, sk, pid, pid)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
