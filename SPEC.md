@@ -1001,3 +1001,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Clean single-track fallback `VideoId` propagation when `YouTubeAlbumID == "" && len(videoIDs) == 1`, plus gRPC message unwrapping in `MapYouTubeGRPCError`.
   * Regression coverage in `TestM47YouTubePerTrackAlbumSourcePinAndLiveProgress`.
 * **Verification:** `go test ./go/internal/app/... ./go/internal/resolvers/...`, `make version-check`, `make proto-check`, and `make verify` pass.
+
+### UI Milestone 48: Diff-Aware Verification Speed & CMake Version Isolation
+* **Goal:** Eliminate redundant full-suite fallbacks on mixed Go+UI diffs, avoid transitive `TestImports` inflation and unnecessary `bridge_smoke`/`embedded_node`/`-race` sweeps, target only affected UI CTests, and prevent `VERSION` bumps from forcing QML AOT recompiles at landing.
+* **Files & Scripts:** `CMakeLists.txt`, `scripts/verify-smart.sh`, `scripts/verify-smart-test.sh`.
+* **Deliverables:**
+  * Remove `VERSION ${PEERPOLIS_VERSION}` from `project(peerpolis-music LANGUAGES CXX)` while keeping `CMAKE_CONFIGURE_DEPENDS` and `generated/peerpolis_version.h` so `VERSION` bumps only recompile version-reading translation units (`main.cpp`, `test_m17_ui.cpp`) instead of invalidating all QML targets.
+  * Separate transitive library `Imports` closure from 1-hop `TestImports` edges, scope `-race` to directly modified Go packages during local diff verification (`VERIFY_FULL_RACE=1` / `make verify-full` keeps full `-race`), gate `embedded_node` and `bridge_smoke` on actual triggers, and run smart `go+ui` diffs with targeted `compute_affected_ui_tests` CTest selection.
+  * Expanded unit coverage in `scripts/verify-smart-test.sh`.
+* **Verification:** `make workflow-test`, `make version-check`, `make proto-check`, and `make verify` pass.

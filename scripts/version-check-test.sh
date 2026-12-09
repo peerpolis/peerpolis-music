@@ -185,7 +185,7 @@ assert_fail "15_android_version_code_drift" "$d" 1 "does not match formula"
 
 # 16. CMake hardcoded project(... VERSION 0.3.0 ...) fails.
 d="$(new_case_dir 16)"
-sed -i 's/project(peerpolis-music VERSION ${PEERPOLIS_VERSION} LANGUAGES CXX)/project(peerpolis-music VERSION 0.3.0 LANGUAGES CXX)/' "$d/CMakeLists.txt"
+sed -i 's/project(peerpolis-music.*LANGUAGES CXX)/project(peerpolis-music VERSION 0.3.0 LANGUAGES CXX)/' "$d/CMakeLists.txt"
 assert_fail "16_cmake_hardcoded_version" "$d" 1 "CMakeLists.txt must read VERSION before project(...) and must not hardcode it"
 
 # 17. main.cpp missing setApplicationVersion fails.

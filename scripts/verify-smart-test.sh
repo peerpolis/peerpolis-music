@@ -11,10 +11,14 @@ mkdir -p \
   "${DEMO}/scripts" \
   "${DEMO}/docs" \
   "${DEMO}/ui/qml/views" \
+  "${DEMO}/ui/qml/components" \
+  "${DEMO}/ui/tests" \
   "${DEMO}/go/internal/alpha" \
   "${DEMO}/go/internal/app" \
   "${DEMO}/go/internal/library/migrations" \
   "${DEMO}/go/internal/daemon" \
+  "${DEMO}/go/internal/testconsumer" \
+  "${DEMO}/go/internal/downstream" \
   "${DEMO}/go/capi" \
   "${DEMO}/pkg"
 
@@ -42,9 +46,34 @@ EOF
 cat >"${DEMO}/Makefile" <<'EOF'
 all:
 EOF
-cat >"${DEMO}/ui/qml/views/Main.qml" <<'EOF'
+cat >"${DEMO}/ui/qml/Main.qml" <<'EOF'
+import QtQuick
+Item { AlbumView {} OtherView {} }
+EOF
+cat >"${DEMO}/ui/qml/views/AlbumView.qml" <<'EOF'
+import QtQuick
+Item { TrackRow {} }
+EOF
+cat >"${DEMO}/ui/qml/views/OtherView.qml" <<'EOF'
 import QtQuick
 Item {}
+EOF
+cat >"${DEMO}/ui/qml/components/TrackRow.qml" <<'EOF'
+import QtQuick
+Item {}
+EOF
+cat >"${DEMO}/ui/tests/CMakeLists.txt" <<'EOF'
+add_test(NAME album_ui COMMAND test_album_ui)
+add_test(NAME other_ui COMMAND test_other_ui)
+add_test(NAME extra1_ui COMMAND test_extra1_ui)
+add_test(NAME extra2_ui COMMAND test_extra2_ui)
+add_test(NAME extra3_ui COMMAND test_extra3_ui)
+EOF
+cat >"${DEMO}/ui/tests/test_album_ui.cpp" <<'EOF'
+// Exercises AlbumView
+EOF
+cat >"${DEMO}/ui/tests/test_other_ui.cpp" <<'EOF'
+// Exercises OtherView
 EOF
 cat >"${DEMO}/go/internal/alpha/alpha.go" <<'EOF'
 package alpha
@@ -67,6 +96,38 @@ cat >"${DEMO}/go/internal/library/lib.go" <<'EOF'
 package library
 
 func Count() int { return 0 }
+EOF
+cat >"${DEMO}/go/internal/testconsumer/tc.go" <<'EOF'
+package testconsumer
+
+func Helper() int { return 7 }
+EOF
+cat >"${DEMO}/go/internal/testconsumer/tc_test.go" <<'EOF'
+package testconsumer
+
+import (
+	"testing"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/alpha"
+)
+
+func TestUsesAlpha(t *testing.T) {
+	if alpha.N() != 1 {
+		t.Fatal("bad")
+	}
+}
+EOF
+cat >"${DEMO}/go/internal/downstream/ds.go" <<'EOF'
+package downstream
+
+import "github.com/peerpolis/peerpolis-music/go/internal/testconsumer"
+
+func Call() int { return testconsumer.Helper() }
+EOF
+cat >"${DEMO}/go/capi/capi.go" <<'EOF'
+package main
+
+func main() {}
 EOF
 
 git -C "${DEMO}" add -A
@@ -96,12 +157,21 @@ git -C "${DEMO}" commit -am "chore: version" >/dev/null
 out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
 assert_contains "${out}" "mode=version" "version-only"
 
-# 3. ui-only branch
-git -C "${DEMO}" checkout -b test-ui main >/dev/null
-echo "// edit" >> "${DEMO}/ui/qml/views/Main.qml"
-git -C "${DEMO}" commit -am "feat(ui): tweak qml" >/dev/null
+# 3. ui-only targeted leaf component (TrackRow.qml -> AlbumView -> album_ui, NOT other_ui)
+git -C "${DEMO}" checkout -b test-ui-targeted main >/dev/null
+echo "// edit" >> "${DEMO}/ui/qml/components/TrackRow.qml"
+git -C "${DEMO}" commit -am "feat(ui): tweak TrackRow" >/dev/null
 out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
-assert_contains "${out}" "mode=ui-only" "ui-only"
+assert_contains "${out}" "mode=ui-only ui_mode=targeted ui_count=1" "ui-targeted"
+assert_contains "${out}" "ui_test=album_ui" "ui-targeted test"
+[[ "${out}" != *"other_ui"* ]] || { echo "FAIL unrelated other_ui included: ${out}" >&2; exit 1; }
+
+# 3b. ui-only shared Main.qml falls back to ui_mode=full
+git -C "${DEMO}" checkout -b test-ui-full main >/dev/null
+echo "// edit" >> "${DEMO}/ui/qml/Main.qml"
+git -C "${DEMO}" commit -am "feat(ui): edit Main" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=ui-only ui_mode=full" "ui-full"
 
 # 4. Go-only library migration maps up to library; does not force embedded_node or bridge
 git -C "${DEMO}" checkout -b test-go-lib main >/dev/null
@@ -109,15 +179,17 @@ echo "-- sql" > "${DEMO}/go/internal/library/migrations/001.sql"
 git -C "${DEMO}" add go/internal/library/migrations/001.sql
 git -C "${DEMO}" commit -m "feat(lib): sql" >/dev/null
 out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
-assert_contains "${out}" "mode=go-only count=1 embedded=0 bridge=0" "go-lib-mig"
+assert_contains "${out}" "mode=go-only count=1 direct=1 embedded=0 bridge=0" "go-lib-mig"
 assert_contains "${out}" "pkg=github.com/peerpolis/peerpolis-music/go/internal/library" "go-lib-mig pkg"
 
-# 5. Go change in alpha triggers reverse dep app (bridge=1), keeps embedded=0
+# 5. Go change in alpha triggers reverse Imports (app) + 1-hop TestImports (testconsumer), NOT downstream, keeps bridge=0 & embedded=0
 git -C "${DEMO}" checkout -b test-go-alpha main >/dev/null
 echo "// touch" >> "${DEMO}/go/internal/alpha/alpha.go"
 git -C "${DEMO}" commit -am "feat(alpha): touch" >/dev/null
 out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
-assert_contains "${out}" "mode=go-only count=2 embedded=0 bridge=1" "go-alpha"
+assert_contains "${out}" "mode=go-only count=3 direct=1 embedded=0 bridge=0" "go-alpha"
+assert_contains "${out}" "pkg=github.com/peerpolis/peerpolis-music/go/internal/testconsumer" "go-alpha testconsumer"
+[[ "${out}" != *"internal/downstream"* ]] || { echo "FAIL TestImports leaked transitively to downstream: ${out}" >&2; exit 1; }
 
 # 6. Daemon change sets embedded=1
 git -C "${DEMO}" checkout -b test-go-daemon main >/dev/null
@@ -126,16 +198,23 @@ git -C "${DEMO}" commit -am "feat(daemon): touch" >/dev/null
 out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
 assert_contains "${out}" "embedded=1" "go-daemon"
 
-# 7. Mixed Go + UI triggers full mode
+# 6b. CAPI change sets bridge=1 and embedded=1 cleanly
+git -C "${DEMO}" checkout -b test-go-capi main >/dev/null
+echo "// capi" >> "${DEMO}/go/capi/capi.go"
+git -C "${DEMO}" commit -am "feat(capi): touch" >/dev/null
+out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
+assert_contains "${out}" "mode=go-only count=0 direct=0 embedded=1 bridge=1" "go-capi"
+
+# 7. Mixed Go + UI runs smart go+ui mode instead of full make check
 git -C "${DEMO}" checkout -b test-mixed main >/dev/null
 echo "// go" >> "${DEMO}/go/internal/alpha/alpha.go"
-echo "// qml" >> "${DEMO}/ui/qml/views/Main.qml"
+echo "// qml" >> "${DEMO}/ui/qml/views/AlbumView.qml"
 git -C "${DEMO}" commit -am "feat: mixed" >/dev/null
 out="$(cd "${DEMO}" && ./scripts/verify-smart.sh --explain)"
-assert_contains "${out}" "mode=full" "mixed"
+assert_contains "${out}" "mode=go+ui count=3 direct=1 embedded=0 bridge=0 ui_mode=targeted ui_count=1" "mixed"
 
 # 8. VERIFY_FULL=1 forces full mode
-git -C "${DEMO}" checkout test-ui >/dev/null
+git -C "${DEMO}" checkout test-ui-targeted >/dev/null
 out="$(cd "${DEMO}" && VERIFY_FULL=1 ./scripts/verify-smart.sh --explain)"
 assert_contains "${out}" "mode=full" "verify-full"
 
@@ -162,6 +241,7 @@ EOF
 chmod +x "${STUB_BIN}/make" "${STUB_BIN}/cmake"
 
 # 9a: ui-only merge skips core-lib and builds only --target peerpolis-music
+git -C "${DEMO}" checkout test-ui-targeted >/dev/null
 git -C "${DEMO}" update-ref ORIG_HEAD main
 : > "${DEMO_STUB_LOG}"
 PATH="${STUB_BIN}:${PATH}" bash -c "cd '${DEMO}' && ./scripts/post-commit-build.sh >/dev/null"

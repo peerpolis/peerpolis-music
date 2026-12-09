@@ -6,6 +6,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 48 — Diff-Aware Verification Speed & CMake Version Isolation
+([SPEC.md §8 UI M48](SPEC.md#ui-milestone-48-diff-aware-verification-speed--cmake-version-isolation)).
+
+### Changed
+
+- Removed `VERSION` from `CMakeLists.txt`'s `project(...)` declaration while keeping `CMAKE_CONFIGURE_DEPENDS` and `peerpolis_version.h`, preventing milestone version bumps from invalidating and recompiling all QML AOT targets during landing builds.
+- Upgraded `scripts/verify-smart.sh`: fixed `TestImports` transitive closure leak, scoped local `go test -race` to directly changed packages (`VERIFY_FULL_RACE=1` / `make verify-full` keeps full `-race`), unified mixed `go+ui` diffs instead of falling back to full `make check`, gated `bridge_smoke` and `embedded_node` strictly on relevant changes, and added `compute_affected_ui_tests` for targeted Qt/CTest runs.
+
+### Verification
+
+- `make workflow-test`, `make version-check`, `make proto-check`, and `make verify` pass.
+
 ## [0.52.0] - 2026-12-08
 
 ### Milestone

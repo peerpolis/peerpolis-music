@@ -10,7 +10,7 @@ if(NOT PEERPOLIS_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][
     message(FATAL_ERROR "VERSION must be bare MAJOR.MINOR.PATCH (got '${PEERPOLIS_VERSION}')")
 endif()
 
-project(peerpolis-music VERSION ${PEERPOLIS_VERSION} LANGUAGES CXX)
+project(peerpolis-music LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

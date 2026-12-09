@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.53.0" date="2026-12-08">
+      <description>
+        <p>
+          Streamlines milestone verification and landing rebuilds with
+          targeted CTest selection, Go+UI diff mode, Option-A race scoping,
+          and version header decoupling in CMake.
+        </p>
+      </description>
+    </release>
     <release version="0.52.0" date="2026-12-08">
       <description>
         <p>
