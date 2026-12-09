@@ -10,8 +10,10 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Registered UI Milestone 59 (YouTube Music public playlist import and loudness metadata on local
   indexing) and UI Milestone 60 (measured, configurable album and track source-resolution budgets) in
-  `SPEC.md` §8. UI M59 records that its two halves have different owners and must be split before
-  implementation. Documentation only — no shipped behaviour changed.
+  `SPEC.md` §8. Documentation only — no shipped behaviour changed.
+- Split UI Milestone 59 into 59.1 (Core M29 playlist import after the proto re-pin) and 59.2
+  (loudness metadata for local indexing, with its owner decided by its own plan). The umbrella is
+  marked superseded.
 
 ## [0.63.0] - 2026-12-09
 
