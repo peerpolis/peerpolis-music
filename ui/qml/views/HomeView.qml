@@ -15,6 +15,12 @@ ScrollView {
     property string pendingChannelReleasesReqId: ""
     property var warnings: []
     property string accentHex: "#1DB954"
+    property string menuMbid: ""
+    property string menuTitle: ""
+    property string menuArtistName: ""
+    property string menuArtistMbid: ""
+    property string menuCoverPath: ""
+    property string menuAccentHex: ""
 
     // UI M42: configurable Home Discover shelf toggles & filters
     property bool freshReleasesEnabled: false
@@ -57,6 +63,9 @@ ScrollView {
     signal openChannels()
     signal playTrack(var track)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
+    signal playAlbumRequested(string mbid, bool shuffle)
+    signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
+    signal openAlbumSearchRequested(string query)
 
     contentWidth: availableWidth
     clip: true
@@ -71,6 +80,21 @@ ScrollView {
 
     JsonListModel {
         id: channelReleasesModel
+    }
+
+    function openRecentAlbumMenu(anchor, x, y, mbid, title, artistName, artistMbid, coverPath, accentHex) {
+        homeView.menuMbid = String(mbid || "")
+        homeView.menuTitle = String(title || "")
+        homeView.menuArtistName = String(artistName || "")
+        homeView.menuArtistMbid = String(artistMbid || "")
+        homeView.menuCoverPath = String(coverPath || "")
+        homeView.menuAccentHex = String(accentHex || "")
+        homeRecentMenu.openFor(anchor, MenuActions.albumCard({
+            mbid: homeView.menuMbid,
+            title: homeView.menuTitle,
+            artistName: homeView.menuArtistName,
+            loading: false
+        }), x, y)
     }
 
     function refreshChannelReleases() {
@@ -148,7 +172,7 @@ ScrollView {
             return
         }
         refreshHomeOnly()
-        pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
+        pendingHistoryReqId = coreBridge.callAsyncParams("library.history.recentAlbums", { limit: 12 })
         pendingChannelReleasesReqId = coreBridge.callAsyncParams("channels.recentReleases", { limit: 12 })
     }
 
@@ -157,9 +181,9 @@ ScrollView {
     Connections {
         target: typeof coreBridge !== "undefined" ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
-            if (requestId === homeView.pendingHistoryReqId && method === "library.history.list") {
+            if (requestId === homeView.pendingHistoryReqId && method === "library.history.recentAlbums") {
                 if (ok) {
-                    recentHistoryModel.setItems(data && data.entries ? data.entries : [])
+                    recentHistoryModel.setItems(data && data.albums ? data.albums : [])
                 }
                 return
             }
@@ -194,7 +218,18 @@ ScrollView {
         }
         function onCoreEvent(eventType, payloadJson) {
             if (eventType === "library.updated" && typeof coreBridge !== "undefined" && coreBridge && coreBridge.coreConnected) {
-                homeView.pendingHistoryReqId = coreBridge.callAsyncParams("library.history.list", { limit: 12, deduplicate: true })
+                var shouldRefreshHistory = true
+                if (payloadJson && String(payloadJson).trim().length > 0) {
+                    try {
+                        var libPayload = JSON.parse(payloadJson)
+                        if (libPayload && libPayload.section && String(libPayload.section) !== "history") {
+                            shouldRefreshHistory = false
+                        }
+                    } catch (e) {}
+                }
+                if (shouldRefreshHistory) {
+                    homeView.pendingHistoryReqId = coreBridge.callAsyncParams("library.history.recentAlbums", { limit: 12 })
+                }
             } else if (eventType === "channels.updated") {
                 homeView.refreshChannelReleases()
             } else if (eventType === "settings.updated") {
@@ -562,27 +597,54 @@ ScrollView {
                 }
 
                 delegate: MediaCard {
+                    id: recentAlbumCard
+
                     required property int index
                     required property var item
+                    required property string itemId
                     required title
                     required property string artistName
+                    required property string artistMbid
+                    required property string albumMbid
+                    required property string coverPath
                     required property url coverUrl
+                    required accentHex
+                    required property string releaseDate
+                    required property string releaseType
 
-                    objectName: "homeRecentTrackCard"
+                    objectName: "homeRecentAlbumCard"
                     Accessible.name: artistName.length > 0
-                        ? qsTr("Track %1 by %2, play track").arg(title).arg(artistName)
-                        : qsTr("Track %1, play track").arg(title)
+                        ? qsTr("Album %1 by %2, open album").arg(title).arg(artistName)
+                        : qsTr("Album %1, open album").arg(title)
                     tabFocusable: false
                     keyboardFocused: recentCarousel.activeFocus && recentCarousel.currentIndex === index
                     selected: recentCarousel.currentIndex === index
-                    subtitle: artistName
+                    subtitle: releaseDate.length >= 4 && artistName.length > 0
+                        ? (artistName + " • " + releaseDate.slice(0, 4))
+                        : artistName
                     imageSource: coverUrl
-                    badgeText: item && item.swarm_visibility ? item.swarm_visibility : ""
-                    HoverToolTip { text: qsTr("Play this track") }
+                    badgeText: item && item.swarm_visibility ? item.swarm_visibility : (releaseType.length > 0 && releaseType !== "Album" ? releaseType : "")
+                    HoverToolTip { text: qsTr("Open album") }
                     onClicked: {
                         recentCarousel.currentIndex = index
                         recentCarousel.forceActiveFocus()
-                        homeView.playTrack(item)
+                        var mbid = albumMbid.length > 0 ? albumMbid : (itemId.indexOf("album:") !== 0 ? itemId : "")
+                        if (mbid.length > 0) {
+                            homeView.openAlbum(mbid, {
+                                title: title,
+                                artist_name: artistName,
+                                artist_mbid: artistMbid,
+                                cover_thumb_path: coverPath,
+                                accent_hex: accentHex
+                            })
+                        } else {
+                            var q = artistName.length > 0 ? (artistName + " " + title) : title
+                            homeView.openAlbumSearchRequested(q)
+                        }
+                    }
+                    onMenuRequested: function(x, y) {
+                        var mbid = albumMbid.length > 0 ? albumMbid : (itemId.indexOf("album:") !== 0 ? itemId : "")
+                        homeView.openRecentAlbumMenu(recentAlbumCard, x, y, mbid, title, artistName, artistMbid, coverPath, accentHex)
                     }
                 }
             }
@@ -777,5 +839,51 @@ ScrollView {
         }
 
         Item { implicitHeight: Theme.spaceLg }
+    }
+
+    ContextMenuHelper {
+        id: homeRecentMenu
+        objectName: "contextMenuHomeRecent"
+        onActionTriggered: function(actionId) {
+            if (actionId === "card_album_play") {
+                homeView.playAlbumRequested(homeView.menuMbid, false)
+            } else if (actionId === "card_album_shuffle") {
+                homeView.playAlbumRequested(homeView.menuMbid, true)
+            } else if (actionId === "card_album_offline") {
+                homeView.pinOfflineRequested("album", homeView.menuMbid, [])
+            } else if (actionId === "card_album_sources") {
+                if (homeView.menuMbid.length > 0) {
+                    homeView.openAlbum(homeView.menuMbid, {
+                        title: homeView.menuTitle,
+                        artist_name: homeView.menuArtistName,
+                        artist_mbid: homeView.menuArtistMbid,
+                        cover_thumb_path: homeView.menuCoverPath,
+                        accent_hex: homeView.menuAccentHex,
+                        open_sources: true
+                    })
+                }
+            } else if (actionId === "card_album_go") {
+                if (homeView.menuMbid.length > 0) {
+                    homeView.openAlbum(homeView.menuMbid, {
+                        title: homeView.menuTitle,
+                        artist_name: homeView.menuArtistName,
+                        artist_mbid: homeView.menuArtistMbid,
+                        cover_thumb_path: homeView.menuCoverPath,
+                        accent_hex: homeView.menuAccentHex
+                    })
+                }
+            } else if (actionId === "card_album_copy_title") {
+                homeRecentMenu.copyViaCore("clipboard.album", {
+                    album_mbid: homeView.menuMbid,
+                    title: homeView.menuTitle,
+                    field: "title"
+                }, qsTr("Copied album title."))
+            } else if (actionId === "card_album_copy_mbid") {
+                homeRecentMenu.copyViaCore("clipboard.album", {
+                    album_mbid: homeView.menuMbid,
+                    field: "mbid"
+                }, qsTr("Copied MusicBrainz ID."))
+            }
+        }
     }
 }

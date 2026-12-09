@@ -1883,6 +1883,9 @@ ApplicationWindow {
                             onOpenChannels: root.navigateTo("Channels", {})
                             onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
+                            onPlayAlbumRequested: function(mbid, shuf) { root.playAlbumById(mbid, shuf) }
+                            onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
+                            onOpenAlbumSearchRequested: function(q) { root.navigateTo("Search", { query: q }) }
                         }
 
                         SearchView {

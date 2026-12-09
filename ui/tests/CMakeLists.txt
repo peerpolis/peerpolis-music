@@ -1064,3 +1064,27 @@ set_target_properties(test_m38_ui PROPERTIES
 )
 
 add_test(NAME m38_ui COMMAND test_m38_ui)
+
+# UI Milestone 49: Home "Recently Played" album-level shelf, navigation, and context menu.
+qt_add_executable(test_m49_ui
+    test_m49_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m49_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m49_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m49_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m49_ui COMMAND test_m49_ui)

@@ -6,6 +6,27 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-08
+
+### Milestone
+
+UI Milestone 49 — Home "Recently Played" Album Shortcuts
+([SPEC.md §8 UI M49](SPEC.md#ui-milestone-49-home-recently-played-album-shortcuts-album-deduplication)).
+
+### Added
+
+- `LibraryStore.ListRecentAlbums` (`go/internal/library/recent_albums.go`) and `library.history.recentAlbums` (`go/internal/app/recent_albums.go`, `router.go`): bounded newest-first paginated scan over `play_history` deduplicating by `CanonicalAlbumKey` and normalized `(artist_name, album_title)` while preserving newest `played_at_unix` / `last_track_title`, coalescing missing MBID/cover/artist/swarm metadata from older plays, omitting entries without album identity, and performing offline-safe local SQLite enrichment from `saved_albums`, `metadata_cache`, and on-disk artwork (`metadata.ExtractAccentHex`) with zero network calls.
+- `HomeView.qml` album shortcut context menu (`contextMenuHomeRecent`, `MenuActions.albumCard`), `playAlbumRequested` / `pinOfflineRequested` / `openAlbumSearchRequested` signals wired in `Main.qml`, and `HintRegistry.qml` registration for `homeRecentAlbumCard` and `contextMenuHomeRecent`.
+- Hermetic Go tests (`go/internal/library/recent_albums_test.go`, `go/internal/app/m49_recent_albums_test.go`) and offscreen Qt/QML test `test_m49_ui` (`ui/tests/test_m49_ui.cpp`).
+
+### Changed
+
+- Switched `HomeView.qml`'s **Recently Played** shelf from track-level `library.history.list` (`homeRecentTrackCard`) to deduplicated album shortcuts (`library.history.recentAlbums`, `homeRecentAlbumCard`), navigating directly to `AlbumView` with instant-navigation hints (or falling back to album search when `album_mbid` is empty) while leaving `ListPlayHistory` and `library.history.list` unchanged for existing callers.
+
+### Verification
+
+- `CGO_ENABLED=0 go test -count=1 ./go/internal/library/... ./go/internal/app/...`, `go test -race -count=1 ./go/internal/library/... ./go/internal/app/...`, `m49_ui`, `m24_ui`, `m24_1_ui`, `bridge_smoke`, `make version-check`, `make proto-check`, `make workflow-test`, and `make verify` pass.
+
 ## [0.53.0] - 2026-12-08
 
 ### Milestone
