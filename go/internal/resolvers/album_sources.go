@@ -173,6 +173,14 @@ type AlbumSourceResolver struct {
 
 	mu      sync.Mutex
 	inspect map[string]inspectCacheEntry
+
+	// UI Milestone 60.1: persisted inspection cache and its counters.
+	inspectCache            *InspectCache
+	inspectCold             atomic.Uint64
+	inspectMemoryHits       atomic.Uint64
+	inspectPersistentHits   atomic.Uint64
+	inspectOverBudget       atomic.Uint64
+	inspectSkippedForBudget atomic.Uint64
 }
 
 func NewAlbumSourceResolver(r *StreamResolver) *AlbumSourceResolver {
@@ -189,6 +197,33 @@ func (a *AlbumSourceResolver) WithClock(fn func() time.Time) *AlbumSourceResolve
 		a.now = fn
 	}
 	return a
+}
+
+// WithInspectCache attaches the persisted inspection cache (UI M60.1).
+func (a *AlbumSourceResolver) WithInspectCache(cache *InspectCache) *AlbumSourceResolver {
+	if a != nil {
+		a.inspectCache = cache
+	}
+	return a
+}
+
+// InspectCacheStats projects the persisted-cache population and the
+// inspection counters for the client telemetry surface.
+func (a *AlbumSourceResolver) InspectCacheStats() InspectCacheStats {
+	if a == nil {
+		return InspectCacheStats{}
+	}
+	stats := InspectCacheStats{}
+	if a.inspectCache != nil {
+		stats = a.inspectCache.Stats()
+	}
+	stats.Enabled = a.inspectCache != nil && a.inspectCache.Enabled()
+	stats.ColdInspections = a.inspectCold.Load()
+	stats.PersistentHits = a.inspectPersistentHits.Load()
+	stats.CacheHits = a.inspectMemoryHits.Load() + a.inspectPersistentHits.Load()
+	stats.OverBudget = a.inspectOverBudget.Load()
+	stats.SkippedForBudget = a.inspectSkippedForBudget.Load()
+	return stats
 }
 
 type albumTaggedCandidate struct {
@@ -672,6 +707,9 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	inspectWG.Wait()
 	inspectCancel()
+	if inspectDone < inspectTotal {
+		a.inspectSkippedForBudget.Add(uint64(inspectTotal - inspectDone))
+	}
 	out.InspectDone = inspectDone
 	out.InspectTotal = inspectTotal
 	inspectElapsedMS := time.Since(startedAt).Milliseconds()
@@ -1240,10 +1278,34 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, t
 	a.mu.Lock()
 	if ent, ok := a.inspect[hash]; ok && a.now().Sub(ent.at) < 10*time.Minute {
 		a.mu.Unlock()
+		a.inspectMemoryHits.Add(1)
 		g.files = ent.resp.GetFiles()
 		return &ent, nil
 	}
 	a.mu.Unlock()
+
+	// UI Milestone 60.1: a persisted hit survives restarts. It repopulates the
+	// in-memory map so the 10-minute path stays a memory hit from here on.
+	if a.inspectCache != nil {
+		if cached, ok := a.inspectCache.Get(hash); ok {
+			ent := inspectCacheEntry{
+				resp: &pbv1.InspectExternalTorrentResponse{
+					Files:          inspectCacheFilesToProto(cached.Files),
+					InfoHash:       cached.InfoHash,
+					TorrentName:    cached.TorrentName,
+					TotalFileCount: uint32(cached.TotalFileCount),
+					AudioFileCount: uint32(cached.AudioFileCount),
+				},
+				at: a.now(),
+			}
+			a.mu.Lock()
+			a.inspect[hash] = ent
+			a.mu.Unlock()
+			a.inspectPersistentHits.Add(1)
+			g.files = ent.resp.GetFiles()
+			return &ent, nil
+		}
+	}
 
 	c := g.primary
 	magnet := strings.TrimSpace(c.MagnetURI)
@@ -1265,10 +1327,14 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, t
 	infoHash := c.InfoHash
 	inspectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	a.inspectCold.Add(1)
 	resp, err := a.resolver.externalBridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
 		MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers, TimeoutMs: uint32(timeout / time.Millisecond), AudioOnly: true,
 	})
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(inspectCtx.Err(), context.DeadlineExceeded) {
+			a.inspectOverBudget.Add(1)
+		}
 		return nil, err
 	}
 	files := resp.GetFiles()
@@ -1282,6 +1348,16 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, t
 	a.mu.Lock()
 	a.inspect[hash] = ent
 	a.mu.Unlock()
+	if a.inspectCache != nil {
+		_ = a.inspectCache.Put(InspectCacheEntry{
+			InfoHash:       hash,
+			TorrentName:    ent.resp.GetTorrentName(),
+			TotalFileCount: int(ent.resp.GetTotalFileCount()),
+			AudioFileCount: int(ent.resp.GetAudioFileCount()),
+			Files:          inspectCacheFilesFromProto(files),
+			InspectedAt:    ent.at,
+		})
+	}
 	g.files = files
 	return &ent, nil
 }

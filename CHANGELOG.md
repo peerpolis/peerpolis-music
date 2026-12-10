@@ -18,6 +18,47 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.67.0] - 2026-12-10
+
+### Milestone
+
+UI Milestone 60.1 — Persistent BEP 9/Metainfo Inspection Cache
+([SPEC.md §8 UI M60.1](SPEC.md#ui-milestone-601-persistent-bep-9metainfo-inspection-cache)).
+
+### Added
+
+- A bounded, versioned, crash-safe inspection cache at
+  `<CacheDir>/album_inspect/inspect-v1.json`: album file lists, torrent name and counts keyed by the
+  existing info hash, written atomically with `0600`/`0700` permissions. Magnets, tracker URLs, media
+  bytes and tokens are never stored.
+- Policy caps (256 entries, 16 MiB total, 2 MiB per entry, 15 000 files per entry, 7-day TTL),
+  oldest-first eviction, and a per-entry oversize skip that keeps the inspection usable in memory.
+- Daemon-identity binding (version plus node/user id, or `local` without a daemon) and a format
+  version, so a different daemon, a changed version or a changed format discards the file instead of
+  serving stale file lists. Corrupt or partially written files are ignored, removed and rebuilt.
+- `transfers.summary.inspect_cache` client telemetry: `entries`, `bytes`, `evicted`, `cold_inspections`,
+  `cache_hits`, `persistent_hits`, `over_budget`, `skipped_for_budget` and `skipped_oversize`.
+
+### Changed
+
+- Album inspection now reads memory first, then the persisted cache, then the daemon. A persisted hit
+  still emits the normal `inspect` progress event with real `inspect_done`/`inspect_total`, and a miss
+  still reports real progress; the M60 partial/timed-out contract is unchanged.
+- The first "Choose Source" after a restart can reuse previous inspection metadata instead of paying
+  cold BEP 9 probing again; expired/foreign entries are discarded rather than trusted.
+
+### Fixed
+
+- Restarting the client no longer throws away every inspected album's file list after the in-memory
+  10-minute window.
+
+### Verification
+
+- `TestM60_1MetainfoCachePersistsAcrossRestart`, `TestM60_1MetainfoCacheBoundedAndInvalidated`,
+  `TestM60_1ColdInspectionRateCounted`, the offscreen Qt/QML suites `m60_ui`, `m35_ui` and `m24_1_ui`
+  stay green, `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make proto-check`
+  and `make verify`.
+
 ## [0.66.0] - 2026-12-10
 
 ### Milestone

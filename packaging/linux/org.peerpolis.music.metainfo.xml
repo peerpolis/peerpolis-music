@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.67.0" date="2026-12-10">
+      <description>
+        <p>
+          Album inspection results now survive a client restart in a bounded,
+          crash-safe metadata cache, so the first source search after reopening
+          the app does not pay cold BEP 9 probing again. The cache is bound to
+          the daemon identity and format, expires old entries, and never stores
+          media bytes, magnets or tracker URLs.
+        </p>
+      </description>
+    </release>
     <release version="0.66.0" date="2026-12-10">
       <description>
         <p>

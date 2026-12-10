@@ -889,7 +889,28 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	// The router fields assigned below reuse these exact instances (no duplicate stores).
 	// Start deliberately performs no Kick: recovery jobs run on the first later kick, once
 	// every dependency below has been assigned.
-	albumSourceResolver := resolvers.NewAlbumSourceResolver(streamResolver)
+	albumSourceResolver := resolvers.NewAlbumSourceResolver(streamResolver).WithInspectCache(
+		resolvers.NewInspectCache(filepath.Join(paths.CacheDir, "album_inspect"), func() string {
+			// UI Milestone 60.1: bind the persisted inspection cache to this
+			// daemon instance. A version or node/user change starts a new
+			// generation; "local" covers embedded/offline runs.
+			if daemonClient == nil {
+				return "local"
+			}
+			st := daemonClient.Status()
+			if !st.Connected || strings.TrimSpace(st.Version) == "" {
+				return "local"
+			}
+			identity := strings.TrimSpace(st.Version)
+			if id := strings.TrimSpace(st.NodePeerID); id != "" {
+				return identity + "|" + id
+			}
+			if id := strings.TrimSpace(st.UserID); id != "" {
+				return identity + "|" + id
+			}
+			return identity
+		}),
+	)
 	sourceSessions := newSourceSessionStore()
 
 	albumCacheMgr := library.NewAlbumCacheManager(library.NewAlbumCacheStore(db), &albumWarmAdapter{resolver: streamResolver})

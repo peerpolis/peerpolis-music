@@ -54,7 +54,10 @@ type telemetrySnapshot struct {
 	BackgroundCount    int            `json:"background_count"`
 	UpdatedAtMS        int64          `json:"updated_at_ms"`
 	Warmup             warmupCounters `json:"warmup"`
-	Rows               []telemetryRow `json:"rows"`
+	// UI Milestone 60.1: persisted album inspection cache population and cold
+	// inspection counters (client-local; no proto field).
+	InspectCache *resolvers.InspectCacheStats `json:"inspect_cache,omitempty"`
+	Rows         []telemetryRow               `json:"rows"`
 }
 
 type speedSample struct {

@@ -8,23 +8,36 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
+	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 func (r *Router) handleTransfersSummary(ctx context.Context, hub *transferTelemetryHub) []byte {
+	inspectStats := func() *resolvers.InspectCacheStats {
+		r.mu.RLock()
+		albumSources := r.albumSources
+		r.mu.RUnlock()
+		if albumSources == nil {
+			return nil
+		}
+		stats := albumSources.InspectCacheStats()
+		return &stats
+	}
 	if hub == nil {
 		snap := telemetrySnapshot{Rows: []telemetryRow{}, ActiveDownloads: 0}
 		if r.albumWarmup != nil {
 			snap.Warmup = r.albumWarmup.Counters()
 		}
+		snap.InspectCache = inspectStats()
 		return EncodeOK(snap)
 	}
 	snap := hub.Snapshot(ctx)
 	if r.albumWarmup != nil {
 		snap.Warmup = r.albumWarmup.Counters()
 	}
+	snap.InspectCache = inspectStats()
 	return EncodeOK(snap)
 }
 
