@@ -18,7 +18,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
-## [0.66.0] - 2026-12-09
+## [0.66.0] - 2026-12-10
 
 ### Milestone
 

@@ -34,7 +34,7 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.66.0" date="2026-12-09">
+    <release version="0.66.0" date="2026-12-10">
       <description>
         <p>
           Local pinned and mirrored tracks now get ReplayGain metadata during a bounded client-side
