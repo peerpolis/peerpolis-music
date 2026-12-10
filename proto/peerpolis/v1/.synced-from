@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=24e9ed09d5fd4bc940f0bd23812b75f672851d69
-core_commit_subject=feat(m31-1): fetch only selected ZIP members over HTTP Range
-api_proto_sha256=4b86a024e99bd381b0da923728a2169df1e72a603d350d9bd3ec9ce9d3a4ef9d
+core_repo=../peerpolis
+core_commit=3acc1745b17095eb34aef3dde4bdd4bc42b7df07
+core_commit_subject=feat(m32): expose per-swarm peer detail for the Transfers surface
+api_proto_sha256=b39b755141941cc85c1e2b477ca5bc72aa12c54f8e006216780712bcacec3d95
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=123
+rpc_count=124

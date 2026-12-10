@@ -1801,6 +1801,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleOfflineStats(callCtx, offlineStore, offlineMgr, store, netTracker, paths, reqJSON)
 		case "offline.setMode":
 			return r.handleOfflineSetMode(store, netTracker, resolver, agg, reqJSON)
+		case "transfers.list":
+			return r.handleTransfersList(ctx, reqJSON)
+		case "transfers.peers":
+			return r.handleTransfersPeers(ctx, reqJSON)
 		case "downloads.list":
 			return r.handleDownloadsList(callCtx, reqJSON)
 		case "downloads.items":
