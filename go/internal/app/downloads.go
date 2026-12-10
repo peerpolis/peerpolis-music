@@ -160,8 +160,16 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 			}
 		}
 	}
+	allDownloaded := len(itemsOut) > 0
+	for _, tr := range items {
+		if !isDownloadedTrackState(tr.State) {
+			allDownloaded = false
+			break
+		}
+	}
 	row := map[string]any{
-		"download_id": s.SessionID, "scope_type": s.ScopeType, "scope_id": s.ScopeID,
+		"available_offline": allDownloaded,
+		"download_id":       s.SessionID, "scope_type": s.ScopeType, "scope_id": s.ScopeID,
 		"scope_key": s.ScopeKey, "kind": s.Kind, "title": s.Title, "subtitle": s.Subtitle,
 		"transfer_ids": append([]string{}, s.TransferIDs...),
 		"album_mbid":   s.AlbumMBID, "artist_name": s.ArtistName, "state": s.State,
@@ -635,7 +643,8 @@ func (r *Router) handleDownloadsStats(ctx context.Context) []byte {
 	proj, _ := r.projectDownloads(ctx)
 	uploads := r.transfersUploads(ctx)
 	counts := proj.Counts
-	counts.ActiveTab += len(uploads)
+	// UI M62: seeding belongs to its own count, never to Active downloads.
+	seeding := len(uploads)
 	_, upBPS := aggregateTransferRates(nil, uploads)
 	stats, _ := r.offlineStore.Stats(ctx)
 	dir := r.effectiveOfflineDir()
@@ -648,6 +657,7 @@ func (r *Router) handleDownloadsStats(ctx context.Context) []byte {
 			"mirror": r.mirrorStatusPayload(ctx),
 		},
 		"bandwidth": map[string]any{"download_bps": r.aggregateBPS(), "upload_bps": upBPS},
+		"seeding":   seeding,
 	})
 }
 

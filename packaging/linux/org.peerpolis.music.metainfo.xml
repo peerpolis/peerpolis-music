@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.69.0" date="2026-12-10">
+      <description>
+        <p>
+          Active now means bytes are moving: content that is already available
+          offline, including the album currently playing, moves to Completed, and
+          seeding has its own count instead of inflating Active downloads.
+        </p>
+      </description>
+    </release>
     <release version="0.68.0" date="2026-12-10">
       <description>
         <p>

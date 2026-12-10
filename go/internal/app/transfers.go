@@ -293,8 +293,49 @@ func annotateTransferRows(rows []map[string]any) []map[string]any {
 		annotated["source_labels"] = transferSourceLabels(annotated)
 		annotated["availability_label"] = transferAvailabilityLabel(annotated)
 		annotated["has_peer_detail"] = transferHasPeerDetail(annotated)
+		annotated["transfer_class"] = transferClassFor(annotated)
 		out = append(out, annotated)
 	}
+	return out
+}
+
+// transferClassFor is the single row vocabulary the Transfers view uses for
+// filters, counts and badges (UI M62). Precedence: seeding -> available offline
+// -> failed -> paused -> queued -> completed -> active. Offline-available content
+// is never "active", so a fully downloaded album that is playing does not appear
+// as a moving transfer.
+func transferClassFor(row map[string]any) string {
+	if row == nil {
+		return "unknown"
+	}
+	if direction, _ := row["direction"].(string); direction == "up" {
+		return "seeding"
+	}
+	if rowAvailableOffline(row) {
+		return "available"
+	}
+	state := strings.ToLower(strings.TrimSpace(stringValue(row["state"])))
+	switch state {
+	case "failed", "error", "canceled", "canceled_partial", "interrupted":
+		return "failed"
+	case "paused":
+		return "paused"
+	case "queued", "starting", "resolving", "pending":
+		return "queued"
+	case "completed", "complete", "ready", "imported", "partial":
+		return "completed"
+	}
+	return "active"
+}
+
+// withTransferClass returns a copy of row with its transfer_class applied; the
+// input map is never mutated.
+func withTransferClass(row map[string]any) map[string]any {
+	out := make(map[string]any, len(row)+1)
+	for k, v := range row {
+		out[k] = v
+	}
+	out["transfer_class"] = transferClassFor(row)
 	return out
 }
 

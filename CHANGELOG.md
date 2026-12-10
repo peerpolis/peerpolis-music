@@ -22,6 +22,36 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.69.0] - 2026-12-10
+
+### Milestone
+
+Milestone 62 — Active Filter Semantics
+([SPEC.md §8 UI M62](SPEC.md#ui-milestone-62-active-filter-semantics-offlineplaying-content)).
+
+### Added
+
+- `transfer_class` on every Transfers/Downloads row (`active`, `queued`, `paused`,
+  `seeding`, `available`, `completed`, `failed`) produced by one classifier, so
+  filters, tab counts and badges share a single truth.
+
+### Changed
+
+- A row whose tracks are all present locally (including the album currently playing)
+  is classified `available` and moved out of **Active** into **Completed**; an
+  explicit `available_offline` flag wins over the state.
+- Live playback scopes that finished downloading are no longer listed as active
+  transfers.
+- `downloads.stats` no longer adds seeding rows to `active_tab`; the payload exposes
+  a separate `seeding` count (active = downloads that are actually moving).
+
+### Verification
+
+- `TestM62ClassifierExcludesOfflineAndPlayingItems`,
+  `TestM62ActiveCountsAndBadgesShareClassifier`, the full `go/internal/app` and
+  `go/internal/library` suites, `-race`, `CGO_ENABLED=0`, `make version-check`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.68.0] - 2026-12-10
 
 ### Milestone

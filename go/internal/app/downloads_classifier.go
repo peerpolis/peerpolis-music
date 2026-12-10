@@ -135,6 +135,29 @@ func classifyDownloadRow(source downloadRowSource, state string, completedTracks
 	}
 }
 
+// rowAvailableOffline reports whether the row's bytes are already local, so it
+// must never be presented as an active transfer (UI M62). Explicit
+// available_offline wins; otherwise a row whose tracks are all completed is local.
+func rowAvailableOffline(row map[string]any) bool {
+	if row == nil {
+		return false
+	}
+	if explicit, ok := row["available_offline"].(bool); ok {
+		return explicit
+	}
+	total, completed := intValue(row["total_tracks"]), intValue(row["completed_tracks"])
+	return total > 0 && completed >= total
+}
+
+// effectiveDownloadTab moves an offline-available row out of Active. It is the
+// single rule lists, counts and badges must share.
+func effectiveDownloadTab(tab downloadTab, row map[string]any) downloadTab {
+	if tab == downloadTabActive && rowAvailableOffline(row) {
+		return downloadTabCompleted
+	}
+	return tab
+}
+
 func effectiveCloudScopeKey(job library.DebridCloudJob) string {
 	if sk := strings.TrimSpace(job.HandoffScopeKey); sk != "" {
 		return sk
@@ -201,7 +224,7 @@ func (r *Router) projectDownloads(ctx context.Context) (projectedDownloads, erro
 			}
 			items, _ := r.downloadsStore.ListItems(ctx, s.SessionID, 0, 20)
 			row := r.downloadRow(ctx, s, items, false, pinByTrack)
-			target := classifyDownloadRow(downloadSourceSession, s.State, s.CompletedTracks, "", "")
+			target := effectiveDownloadTab(classifyDownloadRow(downloadSourceSession, s.State, s.CompletedTracks, "", ""), row)
 			switch target {
 			case downloadTabActive:
 				activeScopes[s.ScopeKey] = true
@@ -232,11 +255,7 @@ func (r *Router) projectDownloads(ctx context.Context) (projectedDownloads, erro
 			if activeScopes[ev.ScopeKey] {
 				continue
 			}
-			if classifyDownloadRow(downloadSourceLiveScope, ev.ScopeState, ev.CompletedTracks, "", "") != downloadTabActive {
-				continue
-			}
-			activeScopes[ev.ScopeKey] = true
-			out.Active = append(out.Active, map[string]any{
+			liveRow := map[string]any{
 				"download_id": "live:" + ev.ScopeKey, "scope_type": ev.ScopeType,
 				"scope_id": ev.ScopeID, "scope_key": ev.ScopeKey, "kind": "download",
 				"title": ev.Title, "state": ev.ScopeState, "total_tracks": ev.TotalTracks,
@@ -244,7 +263,15 @@ func (r *Router) projectDownloads(ctx context.Context) (projectedDownloads, erro
 				"progress": ev, "live_percent": ev.Percent, "updated_at": ev.UpdatedAtMS / 1000,
 				"actions": map[string]any{"cancel": true, "pause": ev.ScopeType != "track", "resume": ev.ScopeState == "paused"},
 				"items":   []map[string]any{},
-			})
+			}
+			target := effectiveDownloadTab(classifyDownloadRow(downloadSourceLiveScope, ev.ScopeState, ev.CompletedTracks, "", ""), liveRow)
+			if target == downloadTabActive {
+				activeScopes[ev.ScopeKey] = true
+				out.Active = append(out.Active, liveRow)
+			} else if target == downloadTabCompleted {
+				completedScopes[ev.ScopeKey] = true
+				out.Completed = append(out.Completed, liveRow)
+			}
 		}
 	}
 
@@ -252,7 +279,7 @@ func (r *Router) projectDownloads(ctx context.Context) (projectedDownloads, erro
 		for _, row := range legacyRows {
 			sk, _ := row["scope_key"].(string)
 			completed := intValue(row["completed_tracks"])
-			switch classifyDownloadRow(downloadSourceLegacyPin, stringValue(row["state"]), completed, "", "") {
+			switch effectiveDownloadTab(classifyDownloadRow(downloadSourceLegacyPin, stringValue(row["state"]), completed, "", ""), row) {
 			case downloadTabCompleted:
 				if sk != "" {
 					completedScopes[sk] = true
