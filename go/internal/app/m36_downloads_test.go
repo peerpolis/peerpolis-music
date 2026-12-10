@@ -127,9 +127,9 @@ func TestM36ReadyCloudJobMovesFromActiveToCompleted(t *testing.T) {
 		t.Fatalf("actions = %+v", actions)
 	}
 
-	ok, statsData, errText, _ := h.call(t, "downloads.stats", nil)
+	ok, statsData, errText, _ := h.call(t, "transfers.stats", nil)
 	if !ok {
-		t.Fatalf("downloads.stats: %s", errText)
+		t.Fatalf("transfers.stats: %s", errText)
 	}
 	statsCounts, _ := statsData["counts"].(map[string]any)
 	if int(statsCounts["active_tab"].(float64)) != 0 || int(statsCounts["completed_tab"].(float64)) != 1 || int(statsCounts["cloud_cache"].(float64)) != 0 {
@@ -137,7 +137,7 @@ func TestM36ReadyCloudJobMovesFromActiveToCompleted(t *testing.T) {
 	}
 }
 
-// Failing-first test for Defect B: downloads.items for cloud:<job_id> projects M32 mapping and fallbacks.
+// Failing-first test for Defect B: transfers.items for cloud:<job_id> projects M32 mapping and fallbacks.
 func TestM36CloudDownloadItemsProjectsMappingAndFallbacks(t *testing.T) {
 	h := startM19Router(t)
 	defer h.clean()
@@ -149,9 +149,9 @@ func TestM36CloudDownloadItemsProjectsMappingAndFallbacks(t *testing.T) {
 
 	// 1. M32-mapped cloud job.
 	jobID, _ := seedM36MappingAndReadyJob(t, h, providerID, "alb-m36-items", strings.Repeat("b", 40))
-	ok, data, errText, _ := h.call(t, "downloads.items", map[string]any{"download_id": "cloud:" + jobID})
+	ok, data, errText, _ := h.call(t, "transfers.items", map[string]any{"download_id": "cloud:" + jobID})
 	if !ok {
-		t.Fatalf("downloads.items cloud: %s", errText)
+		t.Fatalf("transfers.items cloud: %s", errText)
 	}
 	if int(data["total"].(float64)) != 2 {
 		t.Fatalf("total = %v, want 2 (data=%+v)", data["total"], data)
@@ -191,7 +191,7 @@ func TestM36CloudDownloadItemsProjectsMappingAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tracklist job: %v", err)
 	}
-	ok, fbData, errText, _ := h.call(t, "downloads.items", map[string]any{"download_id": "cloud:" + tracklistJob.JobID})
+	ok, fbData, errText, _ := h.call(t, "transfers.items", map[string]any{"download_id": "cloud:" + tracklistJob.JobID})
 	if !ok || int(fbData["total"].(float64)) != 2 {
 		t.Fatalf("tracklist fallback = ok=%v err=%s data=%+v", ok, errText, fbData)
 	}
@@ -214,7 +214,7 @@ func TestM36CloudDownloadItemsProjectsMappingAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create files job: %v", err)
 	}
-	ok, filesData, errText, _ := h.call(t, "downloads.items", map[string]any{"download_id": "cloud:" + filesJob.JobID})
+	ok, filesData, errText, _ := h.call(t, "transfers.items", map[string]any{"download_id": "cloud:" + filesJob.JobID})
 	if !ok || int(filesData["total"].(float64)) != 1 {
 		t.Fatalf("files fallback = ok=%v err=%s data=%+v", ok, errText, filesData)
 	}
@@ -233,7 +233,7 @@ func TestM36CloudDownloadItemsProjectsMappingAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create empty job: %v", err)
 	}
-	ok, emptyData, errText, _ := h.call(t, "downloads.items", map[string]any{"download_id": "cloud:" + emptyJob.JobID})
+	ok, emptyData, errText, _ := h.call(t, "transfers.items", map[string]any{"download_id": "cloud:" + emptyJob.JobID})
 	if !ok {
 		t.Fatalf("empty job items failed: %s", errText)
 	}
@@ -312,7 +312,7 @@ func TestM36ClassifierMatrixAndStatsConsistency(t *testing.T) {
 		Status: library.DebridCloudReady, HandoffState: library.DebridCloudHandoffError, HandoffErrorCode: "handoff_open_failed",
 	})
 
-	ok, statsData, errText, _ := h.call(t, "downloads.stats", nil)
+	ok, statsData, errText, _ := h.call(t, "transfers.stats", nil)
 	if !ok {
 		t.Fatalf("stats: %s", errText)
 	}
@@ -454,7 +454,7 @@ func TestM36CloudRemoveDoesNotTouchLocalFiles(t *testing.T) {
 	jobID, mapID := seedM36MappingAndReadyJob(t, h, providerID, "alb-cloud-rm", strings.Repeat("8", 40))
 
 	// clear_finished must NOT delete ready cloud jobs.
-	ok, _, errText, _ := h.call(t, "downloads.bulk", map[string]any{"action": "clear_finished"})
+	ok, _, errText, _ := h.call(t, "transfers.bulk", map[string]any{"action": "clear_finished"})
 	if !ok {
 		t.Fatalf("clear_finished: %s", errText)
 	}
@@ -463,7 +463,7 @@ func TestM36CloudRemoveDoesNotTouchLocalFiles(t *testing.T) {
 	}
 
 	// Explicit remove on cloud:<job_id> deletes cloud job and marks mapping stale without removing local pins.
-	ok, rmData, errText, _ := h.call(t, "downloads.removeOffline", map[string]any{
+	ok, rmData, errText, _ := h.call(t, "transfers.removeOffline", map[string]any{
 		"download_id": "cloud:" + jobID, "confirm": true,
 	})
 	if !ok {

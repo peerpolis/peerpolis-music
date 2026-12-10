@@ -203,8 +203,8 @@ void TestM61Ui::titleTabsAndListCommandAreTransfers()
     bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
                  QStringLiteral("transfers.list"),
                  transfersPayload(QVariantList{seedRow(QStringLiteral("aaaabbbbcccc"), 0, 0)}, 1));
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.stats")),
-                 QStringLiteral("downloads.stats"), statsPayload(1));
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.stats")),
+                 QStringLiteral("transfers.stats"), statsPayload(1));
     QTest::qWait(40);
 
     QVariant activeCount;
@@ -243,8 +243,8 @@ void TestM61Ui::uploadRowsRenderDirectionRateAndZeroPeerCopy()
                      seedRow(hash, 0, 0),
                      downloadRow(QStringLiteral("dl-1")),
                  }, 1));
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.stats")),
-                 QStringLiteral("downloads.stats"), transfersPayload(QVariantList{}, 0));
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.stats")),
+                 QStringLiteral("transfers.stats"), transfersPayload(QVariantList{}, 0));
     QTest::qWait(40);
 
     auto* direction = findByName(view.get(), QStringLiteral("transferDirection_swarm:") + hash);
@@ -421,7 +421,7 @@ void TestM61Ui::surfaceLoadsAndNeverMutatesTransfers()
     const QStringList mutatingCommands = {
         QStringLiteral("offline.cancel"), QStringLiteral("offline.pause"),
         QStringLiteral("offline.resume"), QStringLiteral("offline.pin"),
-        QStringLiteral("downloads.bulk"), QStringLiteral("transfers.close"),
+        QStringLiteral("transfers.bulk"), QStringLiteral("transfers.close"),
         QStringLiteral("debrid.cloud.cancel")
     };
     for (const QString& command : mutatingCommands) {

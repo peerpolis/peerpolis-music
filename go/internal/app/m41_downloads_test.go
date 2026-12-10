@@ -70,10 +70,10 @@ func TestM41FailedTrackOmitsPinKindWhilePinnedKeepsIt(t *testing.T) {
 		{Ordinal: 0, TrackKey: "tk-fail", Title: "Dead Track", ArtistName: "Artist", State: "failed", ErrorText: "Unavailable"},
 	})
 
-	// Check downloads.items on partial session: tk-1 has pin_kind=deliberate, tk-2 has "".
-	ok, itemsData, msg := m22Call(t, r, "downloads.items", map[string]any{"download_id": sessPartial.SessionID})
+	// Check transfers.items on partial session: tk-1 has pin_kind=deliberate, tk-2 has "".
+	ok, itemsData, msg := m22Call(t, r, "transfers.items", map[string]any{"download_id": sessPartial.SessionID})
 	if !ok {
-		t.Fatalf("downloads.items(partial): %s", msg)
+		t.Fatalf("transfers.items(partial): %s", msg)
 	}
 	rawItems, _ := itemsData["items"].([]any)
 	if len(rawItems) != 2 {
@@ -126,7 +126,7 @@ func TestM41DownloadTrackActionRetryValidationAndLaunch(t *testing.T) {
 	})
 
 	// Missing track_keys -> invalid_argument.
-	ok, _, msg := m22Call(t, r, "downloads.trackAction", map[string]any{
+	ok, _, msg := m22Call(t, r, "transfers.trackAction", map[string]any{
 		"download_id": sess.SessionID, "action": "retry",
 	})
 	if ok || msg != "invalid_argument" {
@@ -134,7 +134,7 @@ func TestM41DownloadTrackActionRetryValidationAndLaunch(t *testing.T) {
 	}
 
 	// Non-failed track -> started: false.
-	ok, data, msg := m22Call(t, r, "downloads.trackAction", map[string]any{
+	ok, data, msg := m22Call(t, r, "transfers.trackAction", map[string]any{
 		"download_id": sess.SessionID, "action": "retry", "track_keys": []string{"tk-ok"},
 	})
 	if !ok {
@@ -145,11 +145,11 @@ func TestM41DownloadTrackActionRetryValidationAndLaunch(t *testing.T) {
 	}
 
 	// Failed track -> starts a targeted retry session for just 1 track.
-	ok, data, msg = m22Call(t, r, "downloads.trackAction", map[string]any{
+	ok, data, msg = m22Call(t, r, "transfers.trackAction", map[string]any{
 		"download_id": sess.SessionID, "action": "retry", "track_keys": []string{"tk-bad"},
 	})
 	if !ok {
-		t.Fatalf("downloads.trackAction(retry) failed: %s", msg)
+		t.Fatalf("transfers.trackAction(retry) failed: %s", msg)
 	}
 	if data["started"] != true {
 		t.Fatalf("expected started=true, got %+v", data)

@@ -515,7 +515,7 @@ func TestM27_2RemoteMirrorPinDedupeReconcileEvictVerifyAndOfflinePlayback(t *tes
 		t.Fatalf("expected dedupe_hits >= 2, got %+v", statsMap)
 	}
 
-	// 3. Check provenance across transfers.list, downloads.items, downloads.stats, offline.list, library.availability.
+	// 3. Check provenance across transfers.list, transfers.items, transfers.stats, offline.list, library.availability.
 	dlList := m27_2CallOK(t, r, "transfers.list", map[string]any{"tab": "completed"})
 	dlRows, _ := dlList["rows"].([]any)
 	if len(dlRows) < 3 {
@@ -535,14 +535,14 @@ func TestM27_2RemoteMirrorPinDedupeReconcileEvictVerifyAndOfflinePlayback(t *tes
 		t.Fatalf("expected liked download row in %+v", dlRows)
 	}
 	dlID, _ := firstRow["download_id"].(string)
-	dlItems := m27_2CallOK(t, r, "downloads.items", map[string]any{"download_id": dlID})
+	dlItems := m27_2CallOK(t, r, "transfers.items", map[string]any{"download_id": dlID})
 	dlItemsList, _ := dlItems["items"].([]any)
 	if len(dlItemsList) != 1 || dlItemsList[0].(map[string]any)["storage_provenance"] != "mirror" {
-		t.Fatalf("expected downloads.items storage_provenance=mirror, got %+v", dlItems)
+		t.Fatalf("expected transfers.items storage_provenance=mirror, got %+v", dlItems)
 	}
-	dlStats := m27_2CallOK(t, r, "downloads.stats", nil)
+	dlStats := m27_2CallOK(t, r, "transfers.stats", nil)
 	if dlStorage, _ := dlStats["storage"].(map[string]any); dlStorage["mirror"] == nil {
-		t.Fatalf("expected downloads.stats storage.mirror, got %+v", dlStats)
+		t.Fatalf("expected transfers.stats storage.mirror, got %+v", dlStats)
 	}
 	avail := m27_2CallOK(t, r, "library.availability", nil)
 	availEntries, _ := avail["entries"].([]any)
@@ -615,12 +615,12 @@ func TestM27_2RemoteMirrorPinDedupeReconcileEvictVerifyAndOfflinePlayback(t *tes
 		t.Fatalf("materialize track3: %v", err)
 	}
 
-	// 7. Test downloads.verify offline (disconnect daemon & force offline mode;
+	// 7. Test transfers.verify offline (disconnect daemon & force offline mode;
 	// verify reads local mirror file directly without daemon).
 	m27_2CallOK(t, r, "offline.setMode", map[string]any{"offline_mode_forced": true})
 	_ = r.daemonClient.Close()
 
-	verOK := m27_2CallOK(t, r, "downloads.verify", map[string]any{"download_id": dlID})
+	verOK := m27_2CallOK(t, r, "transfers.verify", map[string]any{"download_id": dlID})
 	if verOK["verification_state"] != "verified" || verOK["daemon_checked"] != false {
 		t.Fatalf("expected offline mirror verify=verified without daemon, got %+v", verOK)
 	}
@@ -663,7 +663,7 @@ func TestM27_2RemoteMirrorPinDedupeReconcileEvictVerifyAndOfflinePlayback(t *tes
 	_ = os.Remove(orphanPath)
 
 	// Re-verify moved file -> verified again.
-	verAfterMove := m27_2CallOK(t, r, "downloads.verify", map[string]any{"download_id": dlID})
+	verAfterMove := m27_2CallOK(t, r, "transfers.verify", map[string]any{"download_id": dlID})
 	if verAfterMove["verification_state"] != "verified" {
 		t.Fatalf("expected verified after reattach, got %+v", verAfterMove)
 	}
@@ -703,11 +703,11 @@ func TestM27_2RemoteMirrorPinDedupeReconcileEvictVerifyAndOfflinePlayback(t *tes
 		t.Fatalf("expected deliberate file protected: %v", err)
 	}
 
-	// 10. Test downloads.verify detects missing mirror file offline and marks pin/mirror missing.
+	// 10. Test transfers.verify detects missing mirror file offline and marks pin/mirror missing.
 	if err := os.Remove(movedLocal); err != nil {
 		t.Fatal(err)
 	}
-	verMissing := m27_2CallOK(t, r, "downloads.verify", map[string]any{"download_id": dlID})
+	verMissing := m27_2CallOK(t, r, "transfers.verify", map[string]any{"download_id": dlID})
 	if verMissing["verification_state"] != "missing" {
 		t.Fatalf("expected verification_state=missing after deleting mirror file, got %+v", verMissing)
 	}
@@ -854,7 +854,7 @@ func TestM27_2OnlineMirrorReconcileRenameAndAlbumCache(t *testing.T) {
 		t.Fatalf("auto_cache track missing from library.availability: %+v", entries)
 	}
 
-	// Corrupt track 1 on disk -> downloads.verify reports corrupt even while offline!
+	// Corrupt track 1 on disk -> transfers.verify reports corrupt even while offline!
 	_ = r.daemonClient.Close()
 	dlList := m27_2CallOK(t, r, "transfers.list", map[string]any{"tab": "completed"})
 	var dlID string
@@ -875,7 +875,7 @@ func TestM27_2OnlineMirrorReconcileRenameAndAlbumCache(t *testing.T) {
 	if err := os.WriteFile(renamedPath, badBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	verCorrupt := m27_2CallOK(t, r, "downloads.verify", map[string]any{"download_id": dlID})
+	verCorrupt := m27_2CallOK(t, r, "transfers.verify", map[string]any{"download_id": dlID})
 	if verCorrupt["verification_state"] != "missing" {
 		t.Fatalf("expected aggregate verification_state=missing on corrupt mirror file, got %+v", verCorrupt)
 	}
@@ -883,7 +883,7 @@ func TestM27_2OnlineMirrorReconcileRenameAndAlbumCache(t *testing.T) {
 	if len(missList) == 0 || missList[0].(map[string]any)["reason"] != "mirror_corrupt" {
 		t.Fatalf("expected missing reason=mirror_corrupt, got %+v", verCorrupt)
 	}
-	itemsAfterCorrupt := m27_2CallOK(t, r, "downloads.items", map[string]any{"download_id": dlID})
+	itemsAfterCorrupt := m27_2CallOK(t, r, "transfers.items", map[string]any{"download_id": dlID})
 	item0 := itemsAfterCorrupt["items"].([]any)[0].(map[string]any)
 	if item0["verification_state"] != "unreadable" {
 		t.Fatalf("expected item verification_state=unreadable for corrupt mirror file, got %+v", item0)

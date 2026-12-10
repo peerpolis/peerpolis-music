@@ -69,9 +69,18 @@ void TestM61_2Ui::canonicalShortcutAndRouteReachTheSurface()
     QVERIFY2(fixture.findObject(QStringLiteral("shortcut_openDownloads")) == nullptr,
              "the retired shortcut_openDownloads binding must be gone");
 
-    // A stale deep link no longer reaches the surface.
+    // A stale deep link redirects to Transfers instead of dead-ending.
     QVERIFY(fixture.navigateTo(QStringLiteral("Downloads")));
-    QTRY_VERIFY(!surface->isVisible());
+    QTRY_COMPARE(fixture.window->property("currentRoute").toMap()
+                     .value(QStringLiteral("view")).toString(),
+                 QStringLiteral("Transfers"));
+    QVERIFY2(surface->isVisible(), "an old Downloads deep link must still show the surface");
+
+    // The whole retired command namespace is unreachable from QML.
+    for (const StubCoreBridge::Call& call : fixture.bridge.calls()) {
+        QVERIFY2(!call.method.startsWith(QStringLiteral("downloads.")),
+                 qPrintable(QStringLiteral("QML still calls the retired command %1").arg(call.method)));
+    }
     m16::verifyNoWarnings(fixture.harness.warnings);
 }
 

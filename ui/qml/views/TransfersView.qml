@@ -82,9 +82,9 @@ Item {
         reqListId = coreBridge.callAsyncParams("transfers.list", {
             tab: activeTab, query: query, sort: sort, limit: 50
         })
-        reqStatsId = coreBridge.callAsyncParams("downloads.stats", {})
+        reqStatsId = coreBridge.callAsyncParams("transfers.stats", {})
         if (expandedId.length > 0) {
-            reqItemsId = coreBridge.callAsyncParams("downloads.items", {
+            reqItemsId = coreBridge.callAsyncParams("transfers.items", {
                 download_id: expandedId, offset: 0, limit: 100
             })
         }
@@ -96,7 +96,7 @@ Item {
 
     function refreshStats() {
         if (!hasBridge || !coreBridge.coreConnected) return
-        reqStatsId = coreBridge.callAsyncParams("downloads.stats", {})
+        reqStatsId = coreBridge.callAsyncParams("transfers.stats", {})
     }
 
     function leaveView() {
@@ -136,7 +136,7 @@ Item {
         expandedItems = row.items ? row.items : []
         expandedUnavailableReason = row.track_list_reason ? String(row.track_list_reason) : ""
         itemsLoading = true
-        reqItemsId = coreBridge.callAsyncParams("downloads.items", {
+        reqItemsId = coreBridge.callAsyncParams("transfers.items", {
             download_id: id, offset: 0, limit: 100
         })
     }
@@ -182,7 +182,7 @@ Item {
             coreBridge.callAsyncParams("youtube.job.retry", { job_id: String(row.download_id || "").substring(8) })
             return
         }
-        coreBridge.callAsyncParams("downloads.retry", {
+        coreBridge.callAsyncParams("transfers.retry", {
             download_id: row.download_id,
             mode: Number(row.unmatched_tracks || 0) > 0 ? "missing" : "failed"
         })
@@ -190,7 +190,7 @@ Item {
 
     function verifyRow(row) {
         if (!row) return
-        coreBridge.callAsyncParams("downloads.verify", { download_id: row.download_id })
+        coreBridge.callAsyncParams("transfers.verify", { download_id: row.download_id })
     }
 
     function cacheOnDebrid(row) {
@@ -228,7 +228,7 @@ Item {
         } else if (removeArmedId.indexOf("youtube:") === 0) {
             coreBridge.callAsyncParams("youtube.download.remove", { job_id: removeArmedId.substring(8) })
         } else {
-            coreBridge.callAsyncParams("downloads.removeOffline", { download_id: removeArmedId, confirm: true })
+            coreBridge.callAsyncParams("transfers.removeOffline", { download_id: removeArmedId, confirm: true })
         }
         removeConfirm.close()
         removeArmedId = ""
@@ -250,9 +250,9 @@ Item {
 
     function bulk(action) {
         if (action === "cancel_all") {
-            coreBridge.callAsyncParams("downloads.bulk", { action: "cancel_all" })
+            coreBridge.callAsyncParams("transfers.bulk", { action: "cancel_all" })
         } else if (action === "retry_all") {
-            coreBridge.callAsyncParams("downloads.bulk", { action: "retry_all_failed" })
+            coreBridge.callAsyncParams("transfers.bulk", { action: "retry_all_failed" })
         } else if (action === "clear") {
             clearConfirm.open()
         }
@@ -509,7 +509,7 @@ Item {
         if (!row) return
         var id = String(row.download_id || "")
         if (id.length === 0) return
-        coreBridge.callAsyncParams("downloads.retry", { download_id: id, mode: "missing" })
+        coreBridge.callAsyncParams("transfers.retry", { download_id: id, mode: "missing" })
     }
 
     Connections {
@@ -530,7 +530,7 @@ Item {
                 transfersView.activeCountChanged(active)
                 return
             }
-            if (method === "downloads.stats" && requestId === transfersView.reqStatsId) {
+            if (method === "transfers.stats" && requestId === transfersView.reqStatsId) {
                 if (ok && data) {
                     // The list payload is authoritative for rows, counts and both
                     // directions on this surface; stats only refreshes storage.
@@ -538,7 +538,7 @@ Item {
                 }
                 return
             }
-            if (method === "downloads.items" && requestId === transfersView.reqItemsId) {
+            if (method === "transfers.items" && requestId === transfersView.reqItemsId) {
                 transfersView.itemsLoading = false
                 if (ok && data) {
                     transfersView.expandedItems = data.items ? data.items : []
@@ -633,15 +633,15 @@ Item {
                 }
                 return
             }
-            if (method === "downloads.retry" || method === "downloads.trackAction" ||
-                method === "downloads.verify" || method === "downloads.removeOffline" ||
-                method === "downloads.clearHistory" || method === "downloads.bulk" ||
+            if (method === "transfers.retry" || method === "transfers.trackAction" ||
+                method === "transfers.verify" || method === "transfers.removeOffline" ||
+                method === "transfers.clearHistory" || method === "transfers.bulk" ||
                 method === "offline.cancel" || method === "offline.pause" ||
                 method === "offline.resume" || method === "debrid.cloud.cancel" ||
                 method === "debrid.cloud.delete") {
-                if ((method === "downloads.retry" || method === "downloads.trackAction") && ok && data && data.started === false) {
+                if ((method === "transfers.retry" || method === "transfers.trackAction") && ok && data && data.started === false) {
                     ToastService.show(data.message || qsTr("Nothing to retry."), "info")
-                } else if (method === "downloads.trackAction" && !ok) {
+                } else if (method === "transfers.trackAction" && !ok) {
                     ToastService.show(error || qsTr("Track action failed."), "error")
                 }
                 transfersView.refresh()
@@ -1011,7 +1011,7 @@ Item {
                                                     && (modelData.state === "failed" || modelData.state === "partial")
                                                 text: qsTr("Retry")
                                                 Accessible.name: qsTr("Retry failed tracks in %1").arg(String(modelData.album_title || ""))
-                                                onClicked: coreBridge.callAsyncParams("downloads.retry", {
+                                                onClicked: coreBridge.callAsyncParams("transfers.retry", {
                                                     download_id: String(modelData.download_id || ""),
                                                     mode: "failed"
                                                 })
@@ -1532,7 +1532,7 @@ Item {
                                             Accessible.name: qsTr("Retry this track")
                                             Accessible.description: qsTr("Retries downloading this failed track")
                                             HoverToolTip { text: qsTr("Retry downloading this failed track") }
-                                            onClicked: coreBridge.callAsyncParams("downloads.trackAction", {
+                                            onClicked: coreBridge.callAsyncParams("transfers.trackAction", {
                                                 download_id: rowCard.modelData.download_id,
                                                 track_keys: [modelData.track_key],
                                                 action: "retry"
@@ -1546,7 +1546,7 @@ Item {
                                             Accessible.name: qsTr("Skip this track")
                                             Accessible.description: qsTr("Skips this track and continues with the rest of the album download")
                                             HoverToolTip { text: qsTr("Skip this track and continue the album download") }
-                                            onClicked: coreBridge.callAsyncParams("downloads.trackAction", {
+                                            onClicked: coreBridge.callAsyncParams("transfers.trackAction", {
                                                 download_id: rowCard.modelData.download_id,
                                                 track_keys: [modelData.track_key], action: "skip"
                                             })
@@ -1659,7 +1659,7 @@ Item {
                     Accessible.description: qsTr("Clears finished and failed history entries; downloaded files stay on disk")
                     HoverToolTip { text: qsTr("Clear the history list; downloaded files stay on disk") }
                     onClicked: {
-                        coreBridge.callAsyncParams("downloads.bulk", { action: "clear_finished" })
+                        coreBridge.callAsyncParams("transfers.bulk", { action: "clear_finished" })
                         clearConfirm.close()
                     }
                 }

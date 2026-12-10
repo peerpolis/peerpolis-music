@@ -176,8 +176,8 @@ void TestM62Ui::activeCountComesFromPayloadAndSeedingIsSeparate()
 
     bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
                  QStringLiteral("transfers.list"), payloadWithCounts(1, 2));
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.stats")),
-                 QStringLiteral("downloads.stats"), payloadWithCounts(1, 2));
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.stats")),
+                 QStringLiteral("transfers.stats"), payloadWithCounts(1, 2));
     QTest::qWait(40);
 
     QVariant activeCount;

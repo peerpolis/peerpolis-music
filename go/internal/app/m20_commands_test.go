@@ -67,7 +67,7 @@ func TestM20SourcePinDownloadsListVerifyRemove(t *testing.T) {
 		t.Fatalf("list env=%s", env)
 	}
 	id := list.Data.Rows[0]["download_id"].(string)
-	env = r.Call(context.Background(), "downloads.verify", []byte(`{"download_id":"`+id+`"}`))
+	env = r.Call(context.Background(), "transfers.verify", []byte(`{"download_id":"`+id+`"}`))
 	var verify struct {
 		OK   bool           `json:"ok"`
 		Data map[string]any `json:"data"`
@@ -75,7 +75,7 @@ func TestM20SourcePinDownloadsListVerifyRemove(t *testing.T) {
 	if err := json.Unmarshal(env, &verify); err != nil || !verify.OK || verify.Data["verification_state"] != "verified" {
 		t.Fatalf("verify env=%s", env)
 	}
-	env = r.Call(context.Background(), "downloads.removeOffline", []byte(`{"download_id":"`+id+`","confirm":true}`))
+	env = r.Call(context.Background(), "transfers.removeOffline", []byte(`{"download_id":"`+id+`","confirm":true}`))
 	var remove struct {
 		OK   bool           `json:"ok"`
 		Data map[string]any `json:"data"`

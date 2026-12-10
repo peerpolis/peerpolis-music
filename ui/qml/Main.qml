@@ -214,7 +214,7 @@ ApplicationWindow {
 
     function refreshDownloadsBadge() {
         if (!hasBridge || !coreBridge.coreConnected) return
-        reqDownloadsStatsId = coreBridge.callAsyncParams("downloads.stats", {})
+        reqDownloadsStatsId = coreBridge.callAsyncParams("transfers.stats", {})
     }
 
     function refreshSharedLibraryState() {
@@ -1008,9 +1008,11 @@ ApplicationWindow {
         }
     }
 
-    // Legacy route alias: the former "Stats" view was renamed to "Taste" (UI M23).
-    // UI M61.2 retired the "Downloads" route key; the surface is "Transfers" only.
+    // Legacy route redirects: "Stats" became "Taste" (UI M23) and the Downloads
+    // surface became "Transfers" (UI M61). UI M61.2 removed the Downloads route
+    // key, but an old deep link still lands on Transfers instead of a dead end.
     function normalizeRouteView(view) {
+        if (view === "Downloads") return "Transfers"
         return view === "Stats" ? "Taste" : view
     }
 
@@ -1438,7 +1440,7 @@ ApplicationWindow {
                 root.refreshOfflineAndNetworkState()
                 return
             }
-            if (method === "downloads.stats" && requestId === root.reqDownloadsStatsId) {
+            if (method === "transfers.stats" && requestId === root.reqDownloadsStatsId) {
                 root.reqDownloadsStatsId = ""
                 if (ok && data && data.counts) {
                     root.downloadsActiveCount = Number(data.counts.active_tab || 0)

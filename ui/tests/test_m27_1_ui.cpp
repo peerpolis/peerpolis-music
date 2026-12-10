@@ -217,7 +217,7 @@ void TestM27_1Ui::albumMissingActionsAreExplicitOnly()
     // Merely showing the banner must not download or scan anything.
     QCOMPARE(f.bridge.requestCount(QStringLiteral("offline.pin")), 0);
     QCOMPARE(f.bridge.requestCount(QStringLiteral("library.scan")), 0);
-    QCOMPARE(f.bridge.requestCount(QStringLiteral("downloads.retry")), 0);
+    QCOMPARE(f.bridge.requestCount(QStringLiteral("transfers.retry")), 0);
 
     QQuickItem* again = firstItem(album, QStringLiteral("albumDownloadAgainButton"));
     QVERIFY(again != nullptr);
@@ -227,7 +227,7 @@ void TestM27_1Ui::albumMissingActionsAreExplicitOnly()
     QVERIFY(pinCall != nullptr);
     QCOMPARE(pinCall->params.value(QStringLiteral("scope_type")).toString(), QStringLiteral("album"));
     QCOMPARE(pinCall->params.value(QStringLiteral("scope_id")).toString(), QStringLiteral("rg-1"));
-    QCOMPARE(f.bridge.requestCount(QStringLiteral("downloads.retry")), 0);
+    QCOMPARE(f.bridge.requestCount(QStringLiteral("transfers.retry")), 0);
     verifyNoWarnings(f.harness.warnings);
 }
 

@@ -102,7 +102,7 @@ void TestM55Ui::downloadsDiscographiesTabAndBatchExpandRetry()
     QString retryReqId;
     QVariantMap retryParams;
     for (const auto& c : f.bridge.calls()) {
-        if (c.method == QStringLiteral("downloads.retry")) {
+        if (c.method == QStringLiteral("transfers.retry")) {
             retryReqId = c.requestId;
             retryParams = c.params;
         }

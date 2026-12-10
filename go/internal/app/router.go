@@ -1827,21 +1827,21 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleTransfersList(ctx, reqJSON)
 		case "transfers.peers":
 			return r.handleTransfersPeers(ctx, reqJSON)
-		case "downloads.items":
+		case "transfers.items":
 			return r.handleDownloadsItems(callCtx, reqJSON)
-		case "downloads.stats":
+		case "transfers.stats":
 			return r.handleDownloadsStats(callCtx)
-		case "downloads.verify":
+		case "transfers.verify":
 			return r.handleDownloadsVerify(callCtx, reqJSON)
-		case "downloads.retry":
+		case "transfers.retry":
 			return r.handleDownloadRetry(callCtx, reqJSON)
-		case "downloads.trackAction":
+		case "transfers.trackAction":
 			return r.handleDownloadTrackAction(callCtx, reqJSON)
-		case "downloads.removeOffline":
+		case "transfers.removeOffline":
 			return r.handleDownloadRemoveOffline(callCtx, reqJSON)
-		case "downloads.clearHistory":
+		case "transfers.clearHistory":
 			return r.handleDownloadClearHistory(callCtx, reqJSON)
-		case "downloads.bulk":
+		case "transfers.bulk":
 			return r.handleDownloadsBulk(callCtx, reqJSON)
 		case "offline.getDir":
 			return r.handleOfflineGetDir(offlineDirDeps{

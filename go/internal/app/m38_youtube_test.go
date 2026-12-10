@@ -455,17 +455,17 @@ func TestM38AlbumDownloadParityDownloadsAndAvailability(t *testing.T) {
 		t.Fatalf("youtube_job_meta did not enrich title/artist: %+v", row)
 	}
 
-	// 4. downloads.items lists per-track files from Core GetYouTubeJob.
-	itemsResp := callM38(t, r, "downloads.items", map[string]any{"download_id": dlID})
+	// 4. transfers.items lists per-track files from Core GetYouTubeJob.
+	itemsResp := callM38(t, r, "transfers.items", map[string]any{"download_id": dlID})
 	items, _ := itemsResp["items"].([]any)
 	if len(items) != 2 {
-		t.Fatalf("downloads.items len = %d, want 2: %+v", len(items), itemsResp)
+		t.Fatalf("transfers.items len = %d, want 2: %+v", len(items), itemsResp)
 	}
 
-	// 5. downloads.verify verifies library paths for YouTube files.
-	verResp := callM38(t, r, "downloads.verify", map[string]any{"download_id": dlID})
+	// 5. transfers.verify verifies library paths for YouTube files.
+	verResp := callM38(t, r, "transfers.verify", map[string]any{"download_id": dlID})
 	if verResp["verification_state"] != "verified" || verResp["missing_count"] != float64(0) {
-		t.Fatalf("downloads.verify unexpected: %+v", verResp)
+		t.Fatalf("transfers.verify unexpected: %+v", verResp)
 	}
 
 	// 6. library.availability attributes YouTube-origin daemon pins even before client pin upsert.
@@ -490,8 +490,8 @@ func TestM38AlbumDownloadParityDownloadsAndAvailability(t *testing.T) {
 		t.Fatalf("child job with parent_session_id must not create extra row in transfers.list: %+v", dlList2)
 	}
 
-	// 8. downloads.removeOffline removes YouTube job + metadata.
-	rmResp := callM38(t, r, "downloads.removeOffline", map[string]any{"download_id": dlID, "confirm": true})
+	// 8. transfers.removeOffline removes YouTube job + metadata.
+	rmResp := callM38(t, r, "transfers.removeOffline", map[string]any{"download_id": dlID, "confirm": true})
 	if rmResp["removed_pins"] != float64(1) {
 		t.Fatalf("removeOffline unexpected: %+v", rmResp)
 	}

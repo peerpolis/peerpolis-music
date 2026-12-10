@@ -139,8 +139,8 @@ void TestM36Ui::tabsAndActiveBadgeConsistency()
     bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
                  QStringLiteral("transfers.list"),
                  m36Payload(activeRows, 1, 1, 1));
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.stats")),
-                 QStringLiteral("downloads.stats"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.stats")),
+                 QStringLiteral("transfers.stats"),
                  m36Payload(QVariantList(), 1, 1, 1));
     QTest::qWait(40);
 
@@ -225,7 +225,7 @@ void TestM36Ui::tracksExpansionPopulatesAndHandlesUnavailable()
     QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
     QTest::qWait(30);
 
-    const StubCoreBridge::Call* itemsCall = bridge.lastCallFor(QStringLiteral("downloads.items"));
+    const StubCoreBridge::Call* itemsCall = bridge.lastCallFor(QStringLiteral("transfers.items"));
     QVERIFY(itemsCall != nullptr);
     QCOMPARE(itemsCall->params.value(QStringLiteral("download_id")).toString(), QStringLiteral("cloud:dcj_ready"));
 
@@ -233,8 +233,8 @@ void TestM36Ui::tracksExpansionPopulatesAndHandlesUnavailable()
         QVariantMap{{QStringLiteral("track_key"), QStringLiteral("rec-1")}, {QStringLiteral("title"), QStringLiteral("One More Time")}, {QStringLiteral("state"), QStringLiteral("ready")}},
         QVariantMap{{QStringLiteral("track_key"), QStringLiteral("rec-2")}, {QStringLiteral("title"), QStringLiteral("Aerodynamic")}, {QStringLiteral("state"), QStringLiteral("ready")}},
     };
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.items")),
-                 QStringLiteral("downloads.items"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.items")),
+                 QStringLiteral("transfers.items"),
                  QVariantMap{
                      {QStringLiteral("download_id"), QStringLiteral("cloud:dcj_ready")},
                      {QStringLiteral("items"), fullItems},
@@ -256,8 +256,8 @@ void TestM36Ui::tracksExpansionPopulatesAndHandlesUnavailable()
     const QPointF emptyCenter = emptyExpand->mapToScene(QPointF(emptyExpand->width() / 2, emptyExpand->height() / 2));
     QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, emptyCenter.toPoint());
     QTest::qWait(30);
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.items")),
-                 QStringLiteral("downloads.items"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.items")),
+                 QStringLiteral("transfers.items"),
                  QVariantMap{
                      {QStringLiteral("download_id"), QStringLiteral("cloud:dcj_empty")},
                      {QStringLiteral("items"), QVariantList()},
@@ -319,7 +319,7 @@ void TestM36Ui::cloudRemoveConfirmationCopyIsNonDestructive()
     QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, confirmCenter.toPoint());
     QTest::qWait(30);
 
-    const StubCoreBridge::Call* rmCall = bridge.lastCallFor(QStringLiteral("downloads.removeOffline"));
+    const StubCoreBridge::Call* rmCall = bridge.lastCallFor(QStringLiteral("transfers.removeOffline"));
     QVERIFY(rmCall != nullptr);
     QCOMPARE(rmCall->params.value(QStringLiteral("download_id")).toString(), QStringLiteral("cloud:dcj_ready"));
     QCOMPARE(rmCall->params.value(QStringLiteral("confirm")).toBool(), true);
@@ -391,8 +391,8 @@ void TestM36Ui::failedTracksHideDownloadedBadgeAndOfferPerTrackRetry()
     const QPointF expandCenter = expandBtn->mapToScene(QPointF(expandBtn->width() / 2, expandBtn->height() / 2));
     QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, expandCenter.toPoint());
     QTest::qWait(30);
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.items")),
-                 QStringLiteral("downloads.items"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.items")),
+                 QStringLiteral("transfers.items"),
                  QVariantMap{
                      {QStringLiteral("download_id"), QStringLiteral("sess-partial")},
                      {QStringLiteral("items"), QVariantList{pinnedItem, failedItem}},
@@ -415,7 +415,7 @@ void TestM36Ui::failedTracksHideDownloadedBadgeAndOfferPerTrackRetry()
     QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, retryCenter.toPoint());
     QTest::qWait(30);
 
-    const StubCoreBridge::Call* actionCall = bridge.lastCallFor(QStringLiteral("downloads.trackAction"));
+    const StubCoreBridge::Call* actionCall = bridge.lastCallFor(QStringLiteral("transfers.trackAction"));
     QVERIFY(actionCall != nullptr);
     QCOMPARE(actionCall->params.value(QStringLiteral("download_id")).toString(), QStringLiteral("sess-partial"));
     QCOMPARE(actionCall->params.value(QStringLiteral("action")).toString(), QStringLiteral("retry"));
