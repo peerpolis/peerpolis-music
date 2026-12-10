@@ -1238,3 +1238,40 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Degradations: no addons enabled, daemon offline, YouTube disabled, all providers slow — each with copy and no double search.
 * **Verification:** `TestM63FanOutStartsAllEnabledProvidersIncludingYouTube`, `TestM63YouTubeFallbackHonorsMaxSilence`, `TestM63SingleExternalSearchActionNoDuplicate`, offscreen `m63_ui` (plus `m60_ui`, `m35_ui`, `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make verify`.
 * **Contract refinement (landed):** fan-out is one window for tracks and albums (the early/YouTube/late staging is gone); `stream.resolve` adds `fallback`, `stop_reason` (`complete|skipped|deadline|canceled`), `max_silence_ms`, `first_candidate_ms`, `first_playable_ms`; `stream.openCandidate` adds `hedge_candidate`/`deadline_ms`/`resolve_token` and returns `hedge_used`/`hedge_reason`/`play_notice`; the play resolve carries a token, publishes its candidates and is single-flighted per canonical track; `stream.openCandidate` is bounded by the silence ceiling even without a client deadline; the ceiling is derived, not configured — `clamp(track_source_budget_sec + clamp(budget/2, 3, 8), 12, 40)` = 15 s at the default; the dedicated "Search YouTube Music" button and the generic addon button are replaced by one action scoped to `ui/qml/components/SourcesPanel.qml` (SPEC's `ui/qml/views/SourcesView` path never existed).
+
+
+### UI Milestone 64: Playback Comforts (Sleep Timer, Speed, Silence Skip)
+* **Goal:** Close the everyday listening gaps: a sleep timer (end of track or after N minutes, with a gentle fade), playback speed (0.5×–2×, persisted per device), and optional silence skipping, all in the player UI without touching the library.
+* **Packages & Files:** `go/internal/app/` (timer/speed state over the existing playback-state store), `go/internal/config/settings.go` (`[playback]` speed/silence defaults), `ui/cpp/` (rate + silence-skip in the audio backends), `ui/qml/components/PlayerBar.qml`, `NowPlayingSheet.qml`, `SettingsView.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** sleep timer with countdown, cancel and "end of track" mode; speed control that survives track changes and restarts at 1× unless persisted; silence skip with an explanatory toggle; all controls accessible (names/descriptions) and hinted; no audio artifacts at speed changes; timer stops playback cleanly, never the daemon.
+* **Verification:** `TestM64SleepTimerStopsAtDeadlineAndEndOfTrack`, `TestM64SpeedPersistsAndResetsOnRestart`, `TestM64SilenceSkipToggle`, offscreen `m64_ui` (plus `m21_ui`/`m43_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make verify`.
+
+### UI Milestone 65: Smart Playlists & Personal Queue Editing
+* **Goal:** Make playlists behave like users expect: rule-based smart playlists that update themselves, folders, and a personal queue that can be reordered, "play next"-ed, saved as a playlist and restored — reusing the party-queue patterns rather than a second queue engine.
+* **Packages & Files:** `go/internal/library/` (smart-playlist rules + evaluation), `go/internal/app/` (`playlists.smart.*`, `playback.queue.*` commands), `ui/qml/views/LibraryView.qml`, `ui/qml/components/QueuePanel.qml`, `PlaylistDialog.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** rules over genre/year/rating/last-played/source/availability with an explainable preview count; deterministic ordering and limits; folders; queue reorder/remove/play-next and "save queue as playlist"; no duplicate queue implementations between personal and party playback; offline-safe and empty-state copy.
+* **Verification:** `TestM65SmartPlaylistRulesAndPreview`, `TestM65SmartPlaylistUpdatesOnLibraryChange`, `TestM65QueueReorderPlayNextSave`, `TestM65QueueRestoresAfterRestart`, offscreen `m65_ui` (plus `m31_ui`/`m56_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make verify`.
+
+### UI Milestone 66: Casting & Output Devices
+* **Goal:** Play on the best speaker/TV in the room: an output-device picker for DLNA renderers (via Core M34) and, where the platform allows, Chromecast/AirPlay, handing off the current stream without duplicating downloads.
+* **Packages & Files:** `go/internal/app/` (device discovery/selection), `ui/cpp/` (platform cast integrations behind a capability interface), `ui/qml/components/CastPicker.qml`, `PlayerBar.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** discover/select/stop a renderer; hand off the current playback with position; fall back to local output on failure with a clear message; no simultaneous double playback; capability-gated UI when no backend exists; tests with a fake renderer backend.
+* **Verification:** `TestM66CastHandoffKeepsPosition`, `TestM66CastFailureFallsBackLocally`, `TestM66NoDuplicatePlayback`, offscreen `m66_ui` (plus `m21_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 67: Library Curation UI
+* **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36.
+* **Packages & Files:** `ui/qml/views/LibraryView.qml`, `AlbumView.qml`, new `TagEditDialog.qml` and `DuplicateReviewDialog.qml`, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** per-field tag editing with validation and a diff preview before write; artwork replace/remove; duplicate groups with side-by-side comparison and a conservative merge; playlist export (M3U/JSON); every destructive action confirmed and reversible where possible; capability-gated when the daemon is older.
+* **Verification:** `TestM67TagEditPreviewAndCommit`, `TestM67DuplicateReviewMerge`, `TestM67PlaylistExport`, offscreen `m67_ui` (plus `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 68: Desktop Integration & Update Safety
+* **Goal:** Make the app a good desktop citizen: tray icon/mini player, OS notifications for finished downloads and playback errors, an update check against signed packages, and a user-triggered diagnostics bundle (with opt-in crash reporting).
+* **Packages & Files:** `ui/cpp/` (tray, notifications, updater capability), `ui/qml/Main.qml`, `SettingsView.qml`, `go/internal/app/` (update check metadata, diagnostics export), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** tray with show/hide/play-pause/quit and a mini player; notifications only for actionable events (no spam); update check with version/channel/signature status and a manual "download page" action (no silent install); diagnostics bundle export (redacted) with a preview; opt-in crash report, off by default.
+* **Verification:** `TestM68TrayActionsAndMiniPlayer`, `TestM68NotificationsOnlyForActionableEvents`, `TestM68UpdateCheckNoSilentInstall`, `TestM68DiagnosticsBundleRedacted`, offscreen `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 69: Migration & Interop
+* **Goal:** Lower the switching cost: import an existing library from Spotify/YouTube Music exports (JSON/CSV/links) through the existing M57/M59 pipelines, export M3U/JSON playlists, and offer a guided "bring your library" wizard.
+* **Packages & Files:** `go/internal/library/` (import adapters), `go/internal/app/` (`library.import.*` commands), `ui/qml/components/MigrationWizard.qml`, `SettingsView.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** adapters that map external rows to the M57 matching pipeline (exact keys first, no invented metadata); preview with matched/duplicate/unmatched counts; playlist export; wizard steps with back/skip and a final report; no network calls to streaming services without explicit user action.
+* **Verification:** `TestM69SpotifyExportImportPreview`, `TestM69YouTubeMusicExportImportPreview`, `TestM69PlaylistExportRoundTrip`, offscreen `m69_ui` (plus `m57_ui`/`m59_1_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
