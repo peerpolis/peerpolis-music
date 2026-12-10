@@ -126,7 +126,7 @@ void TestM36Ui::tabsAndActiveBadgeConsistency()
     StubAudioController ctrl;
     harness.expose(&bridge, &ctrl);
     Host host;
-    auto component = harness.comp(QStringLiteral("DownloadsView"));
+    auto component = harness.comp(QStringLiteral("TransfersView"));
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
     std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
     QVERIFY(view != nullptr);
@@ -193,7 +193,7 @@ void TestM36Ui::tracksExpansionPopulatesAndHandlesUnavailable()
     StubAudioController ctrl;
     harness.expose(&bridge, &ctrl);
     Host host;
-    auto component = harness.comp(QStringLiteral("DownloadsView"));
+    auto component = harness.comp(QStringLiteral("TransfersView"));
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
     std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
     QVERIFY(view != nullptr);
@@ -280,7 +280,7 @@ void TestM36Ui::cloudRemoveConfirmationCopyIsNonDestructive()
     StubAudioController ctrl;
     harness.expose(&bridge, &ctrl);
     Host host;
-    auto component = harness.comp(QStringLiteral("DownloadsView"));
+    auto component = harness.comp(QStringLiteral("TransfersView"));
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
     std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
     QVERIFY(view != nullptr);
@@ -333,7 +333,7 @@ void TestM36Ui::failedTracksHideDownloadedBadgeAndOfferPerTrackRetry()
     StubAudioController ctrl;
     harness.expose(&bridge, &ctrl);
     Host host;
-    auto component = harness.comp(QStringLiteral("DownloadsView"));
+    auto component = harness.comp(QStringLiteral("TransfersView"));
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
     std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
     QVERIFY(view != nullptr);

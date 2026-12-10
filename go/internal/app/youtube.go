@@ -1474,7 +1474,7 @@ func (r *Router) verifyYouTubeDownload(ctx context.Context, jobID string) []byte
 }
 
 // youtubeDownloadRows projects Core M20.3 YouTube Music download jobs into the
-// downloads.list multi-source row shape, enriching titles/artists/scope from
+// transfers.list multi-source row shape, enriching titles/artists/scope from
 // client youtube_job_meta and suppressing child per-track jobs created under a
 // mixed DownloadSession.
 func (r *Router) youtubeDownloadRows(ctx context.Context) []map[string]any {

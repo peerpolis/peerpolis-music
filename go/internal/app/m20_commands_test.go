@@ -56,7 +56,7 @@ func TestM20SourcePinDownloadsListVerifyRemove(t *testing.T) {
 		t.Fatalf("pin data=%+v", pin.Data)
 	}
 
-	env = r.Call(context.Background(), "downloads.list", []byte(`{"tab":"completed"}`))
+	env = r.Call(context.Background(), "transfers.list", []byte(`{"tab":"completed"}`))
 	var list struct {
 		OK   bool `json:"ok"`
 		Data struct {

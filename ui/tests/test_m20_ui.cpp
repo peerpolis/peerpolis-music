@@ -140,7 +140,7 @@ private slots:
         StubAudioController ctrl;
         harness.expose(&bridge, &ctrl);
         DownloadsHost host;
-        auto component = harness.comp(QStringLiteral("DownloadsView"));
+        auto component = harness.comp(QStringLiteral("TransfersView"));
         QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
         std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
         QVERIFY(view != nullptr);
@@ -188,8 +188,8 @@ private slots:
         Q_UNUSED(sidebar);
         QVERIFY(f.navigateTo("Home"));
         f.press(Qt::Key_J, Qt::ControlModifier);
-        QCOMPARE(f.window->property("currentRoute").toMap().value("view").toString(), QStringLiteral("Downloads"));
-        QVERIFY(f.findObject("downloadsView") != nullptr);
+        QCOMPARE(f.window->property("currentRoute").toMap().value("view").toString(), QStringLiteral("Transfers"));
+        QVERIFY(f.findObject("transfersView") != nullptr);
         m16::verifyNoWarnings(f.harness.warnings);
     }
 };

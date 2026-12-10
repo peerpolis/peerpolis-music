@@ -441,11 +441,11 @@ func TestM38AlbumDownloadParityDownloadsAndAvailability(t *testing.T) {
 		t.Fatalf("offline.pin download_id = %q, want youtube: prefix", dlID)
 	}
 
-	// 3. downloads.list shows enriched youtube:<job_id> in completed tab with source_kind=youtube_music.
-	dlList := callM38(t, r, "downloads.list", map[string]any{"tab": "completed"})
+	// 3. transfers.list shows enriched youtube:<job_id> in completed tab with source_kind=youtube_music.
+	dlList := callM38(t, r, "transfers.list", map[string]any{"tab": "completed"})
 	rows, _ := dlList["rows"].([]any)
 	if len(rows) != 1 {
-		t.Fatalf("downloads.list completed count = %d, want 1 (no duplicates): %+v", len(rows), rows)
+		t.Fatalf("transfers.list completed count = %d, want 1 (no duplicates): %+v", len(rows), rows)
 	}
 	row := rows[0].(map[string]any)
 	if row["download_id"] != dlID || row["source_kind"] != "youtube_music" || row["source_label"] != "YouTube Music" {
@@ -475,7 +475,7 @@ func TestM38AlbumDownloadParityDownloadsAndAvailability(t *testing.T) {
 		t.Fatalf("expected >= 2 availability entries for YouTube tracks, got %+v", avail)
 	}
 
-	// 7. Mixed-session deduplication: child job with parent_session_id MUST NOT duplicate in downloads.list.
+	// 7. Mixed-session deduplication: child job with parent_session_id MUST NOT duplicate in transfers.list.
 	ctx := context.Background()
 	item, err := startAndWaitYouTubeTrackPin(
 		ctx, r.daemonClient, r.ytMetaStore,
@@ -485,9 +485,9 @@ func TestM38AlbumDownloadParityDownloadsAndAvailability(t *testing.T) {
 	if err != nil || item == nil {
 		t.Fatalf("child pin failed: %v", err)
 	}
-	dlList2 := callM38(t, r, "downloads.list", map[string]any{"tab": "completed"})
+	dlList2 := callM38(t, r, "transfers.list", map[string]any{"tab": "completed"})
 	if len(dlList2["rows"].([]any)) != 1 {
-		t.Fatalf("child job with parent_session_id must not create extra row in downloads.list: %+v", dlList2)
+		t.Fatalf("child job with parent_session_id must not create extra row in transfers.list: %+v", dlList2)
 	}
 
 	// 8. downloads.removeOffline removes YouTube job + metadata.

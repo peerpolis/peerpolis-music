@@ -1,4 +1,4 @@
-// UI Milestone 55 offscreen tests: Discographies tab in DownloadsView and
+// UI Milestone 55 offscreen tests: Discographies tab in TransfersView and
 // Unified Track Source Cache stats + selective clear in SettingsView.
 
 #include "stub_core_bridge.h"
@@ -36,7 +36,7 @@ void TestM55Ui::downloadsDiscographiesTabAndBatchExpandRetry()
 {
     m16::MainFixture f;
     QVERIFY(f.init());
-    QVERIFY(f.navigateTo(QStringLiteral("Downloads")));
+    QVERIFY(f.navigateTo(QStringLiteral("Transfers")));
     f.waitSettled(50);
 
     const QString discogReq = f.bridge.lastRequestIdFor(QStringLiteral("discography.list"));

@@ -172,7 +172,7 @@ private slots:
     void detailSheetShowsAggregatesAndPeers();
     void detailSheetGatesOnCoreCapability();
     void detailSheetExplainsMissingPeerIdentity();
-    void aliasLoadsAndNeverMutatesTransfers();
+    void surfaceLoadsAndNeverMutatesTransfers();
 };
 
 void TestM61Ui::titleTabsAndListCommandAreTransfers()
@@ -194,7 +194,7 @@ void TestM61Ui::titleTabsAndListCommandAreTransfers()
     QVERIFY2(bridge.lastCallFor(QStringLiteral("transfers.list")) != nullptr,
              "the Transfers view must request transfers.list");
     QVERIFY2(bridge.lastCallFor(QStringLiteral("downloads.list")) == nullptr,
-             "the view must not keep requesting the legacy downloads.list command");
+             "the view must not request the retired downloads.list alias");
 
     auto* title = findByName(view.get(), QStringLiteral("transfersTitle"));
     QVERIFY(title != nullptr);
@@ -388,14 +388,14 @@ void TestM61Ui::detailSheetExplainsMissingPeerIdentity()
     m16::verifyNoWarnings(harness.warnings);
 }
 
-void TestM61Ui::aliasLoadsAndNeverMutatesTransfers()
+void TestM61Ui::surfaceLoadsAndNeverMutatesTransfers()
 {
     m16::Harness harness;
     StubCoreBridge bridge;
     StubAudioController ctrl;
     harness.expose(&bridge, &ctrl);
     Host host;
-    auto component = harness.comp(QStringLiteral("DownloadsView"));
+    auto component = harness.comp(QStringLiteral("TransfersView"));
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
     std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
     QVERIFY(view != nullptr);
@@ -405,7 +405,7 @@ void TestM61Ui::aliasLoadsAndNeverMutatesTransfers()
     QTest::qWait(30);
 
     auto* title = findByName(view.get(), QStringLiteral("transfersTitle"));
-    QVERIFY2(title != nullptr, "the DownloadsView alias must still render the Transfers surface");
+    QVERIFY2(title != nullptr, "TransfersView must render the Transfers surface");
     QCOMPARE(title->property("text").toString(), QStringLiteral("Transfers"));
 
     bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),

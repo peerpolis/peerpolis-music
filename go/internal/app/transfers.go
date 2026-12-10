@@ -23,9 +23,8 @@ import (
 //
 // The former Downloads view is the P2P transfer surface: it lists client downloads,
 // daemon archive/YouTube/Debrid jobs and the uploads/seeding swarms the daemon is
-// currently serving. `downloads.list` keeps working as a one-release alias for
-// `transfers.list` (same handler, same payload), so existing deep links and tests
-// stay valid while navigation, labels and copy moved to "Transfers".
+// currently serving. `transfers.list` is the only list command; UI M61.2 retired
+// the one-release `downloads.list` alias after 0.68.0.
 //
 // Nothing in this file starts, stops or limits a transfer: rows carry read-only
 // projections plus the explicit row actions the existing download commands expose.

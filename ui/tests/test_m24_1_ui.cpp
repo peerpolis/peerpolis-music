@@ -387,7 +387,7 @@ void TestM24_1Ui::noRawToolTipOrAdHocShortcut() {
 void TestM24_1Ui::surfaceManifestIsComplete() {
     const QStringList expected = {
         QStringLiteral("HomeView"), QStringLiteral("SearchView"), QStringLiteral("ArtistView"),
-        QStringLiteral("AlbumView"), QStringLiteral("LibraryView"), QStringLiteral("DownloadsView"),
+        QStringLiteral("AlbumView"), QStringLiteral("LibraryView"),
         QStringLiteral("TransfersView"), QStringLiteral("MusicTasteView"), QStringLiteral("GroupsView"),
         QStringLiteral("PartyView"), QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"),
         QStringLiteral("DiagnosticsView"),
@@ -449,7 +449,7 @@ void TestM24_1Ui::runtimeSurfacesLoadAndResolve() {
 
     const QStringList surfaces = {
         QStringLiteral("HomeView"), QStringLiteral("SearchView"), QStringLiteral("ArtistView"),
-        QStringLiteral("AlbumView"), QStringLiteral("LibraryView"), QStringLiteral("DownloadsView"),
+        QStringLiteral("AlbumView"), QStringLiteral("LibraryView"),
         QStringLiteral("TransfersView"), QStringLiteral("MusicTasteView"), QStringLiteral("GroupsView"),
         QStringLiteral("PartyView"), QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"),
         QStringLiteral("DiagnosticsView"), QStringLiteral("DebugView"), QStringLiteral("SettingsView"),

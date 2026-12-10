@@ -3097,7 +3097,7 @@ OverlayPanel {
                         objectName: "albumSourcesOpenDownloads"
                         focusPolicy: Qt.StrongFocus
                         visible: root.openDownloadsVisible
-                        text: qsTr("Downloads")
+                        text: qsTr("Transfers")
                         Accessible.name: qsTr("Open downloads")
                         Layout.fillWidth: root.narrowFooter
                         onClicked: {
@@ -3107,7 +3107,7 @@ OverlayPanel {
                         Component.onCompleted: root.openDownloadsButtonItem = openDownloadsBtn
                         HoverToolTip {
                             text: qsTr("Open the Downloads view")
-                            shortcut: Shortcuts.label("openDownloads")
+                            shortcut: Shortcuts.label("openTransfers")
                         }
                     }
                     Item {

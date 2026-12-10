@@ -1,7 +1,7 @@
 // UI Milestone 38 offscreen tests: YouTube Music source priority (default last),
 // weak-torrent threshold & "Play anyway" override, Addons YouTube Music card,
 // SourcesPanel chips & telemetry copy, AlbumSourcesDialog post-Debrid merge,
-// and DownloadsView youtube: row actions.
+// and TransfersView youtube: row actions.
 
 #include "stub_core_bridge.h"
 #include "test_keyboard_harness.h"
@@ -57,7 +57,7 @@ private slots:
     void addonsViewYouTubeCardStates();
     void sourcesPanelWeakFallbackAndYouTubeCandidate();
     void albumSourcesYouTubeRowAndNoDebridCheck();
-    void downloadsViewYouTubeRowAndActions();
+    void transfersViewYouTubeRowAndActions();
 };
 
 void TestM38Ui::settingsYouTubeOrderAndWeakThreshold()
@@ -391,7 +391,7 @@ void TestM38Ui::albumSourcesYouTubeRowAndNoDebridCheck()
     f.waitSettled(20);
 }
 
-void TestM38Ui::downloadsViewYouTubeRowAndActions()
+void TestM38Ui::transfersViewYouTubeRowAndActions()
 {
     m16::Harness harness;
     StubCoreBridge bridge;
@@ -403,7 +403,7 @@ void TestM38Ui::downloadsViewYouTubeRowAndActions()
     window.show();
     QVERIFY(QTest::qWaitForWindowActive(&window, 2000));
 
-    std::unique_ptr<QQmlComponent> component = harness.comp(QStringLiteral("DownloadsView"));
+    std::unique_ptr<QQmlComponent> component = harness.comp(QStringLiteral("TransfersView"));
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
     std::unique_ptr<QQuickItem> view(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
     QVERIFY(view != nullptr);

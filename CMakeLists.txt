@@ -237,7 +237,6 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/views/ArtistView.qml
         ui/qml/views/AlbumView.qml
         ui/qml/views/LibraryView.qml
-        ui/qml/views/DownloadsView.qml
         ui/qml/views/TransfersView.qml
         ui/qml/views/GroupsView.qml
         ui/qml/views/PartyView.qml

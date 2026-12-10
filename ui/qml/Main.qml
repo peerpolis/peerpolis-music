@@ -1008,11 +1008,9 @@ ApplicationWindow {
         }
     }
 
-    // Legacy route aliases (UI M23 renamed "Stats" to "Taste"; UI M61 renamed the
-    // Downloads surface to "Transfers"). "Downloads" stays the internal route key
-    // for one release so deep links, shortcuts and existing routes keep working.
+    // Legacy route alias: the former "Stats" view was renamed to "Taste" (UI M23).
+    // UI M61.2 retired the "Downloads" route key; the surface is "Transfers" only.
     function normalizeRouteView(view) {
-        if (view === "Transfers") return "Downloads"
         return view === "Stats" ? "Taste" : view
     }
 
@@ -1029,7 +1027,7 @@ ApplicationWindow {
             settingsView.closeInlineOverlays()
             FocusContext.clearEscapeBlockers()
         }
-        if (prev && prev.view === "Downloads" && route.view !== "Downloads") {
+        if (prev && prev.view === "Transfers" && route.view !== "Transfers") {
             transfersView.leaveView()
         }
         currentRoute = route
@@ -1044,7 +1042,7 @@ ApplicationWindow {
             root.refreshOfflineAndNetworkState()
         } else if (route.view === "Library") {
             libraryView.refreshAll()
-        } else if (route.view === "Downloads") {
+        } else if (route.view === "Transfers") {
             transfersView.refresh()
         } else if (route.view === "Taste") {
             musicTasteView.loadStats(musicTasteView.selectedPeriod)
@@ -1331,9 +1329,9 @@ ApplicationWindow {
     }
 
     Shortcut {
-        objectName: "shortcut_openDownloads"
-        sequences: Shortcuts.sequences("openDownloads")
-        enabled: Shortcuts.isEnabled("openDownloads", root.shortcutContext)
+        objectName: "shortcut_openTransfers"
+        sequences: Shortcuts.sequences("openTransfers")
+        enabled: Shortcuts.isEnabled("openTransfers", root.shortcutContext)
         onActivated: root.navigateTo("Transfers", {})
     }
 
@@ -2063,9 +2061,9 @@ ApplicationWindow {
 
                         TransfersView {
                             id: transfersView
-                            objectName: "downloadsView"
+                            objectName: "transfersView"
                             anchors.fill: parent
-                            visible: root.currentRoute.view === "Downloads"
+                            visible: root.currentRoute.view === "Transfers"
                             onActiveCountChanged: function(n) { root.downloadsActiveCount = n }
                             onPlayOfflineRequested: function(tracks) {
                                 if (root.hasCtrl && tracks && tracks.length > 0) audioController.playTrackList(tracks, 0, false)

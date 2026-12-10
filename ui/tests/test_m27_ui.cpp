@@ -214,8 +214,8 @@ private slots:
         Host host;
         QVERIFY(host.ready());
         bool ok = false;
-        QQuickItem* view = createView(harness, host, QStringLiteral("DownloadsView"), ok);
-        QVERIFY2(ok && view != nullptr, "DownloadsView failed to instantiate");
+        QQuickItem* view = createView(harness, host, QStringLiteral("TransfersView"), ok);
+        QVERIFY2(ok && view != nullptr, "TransfersView failed to instantiate");
 
         const QString canonical = QStringLiteral("/data/library/Artist/Album [2020]/01 - Track.flac");
         view->setProperty("rows", QVariantList {

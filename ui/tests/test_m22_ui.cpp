@@ -575,7 +575,7 @@ void TestM22Ui::doneSummaryOpensDownloads()
     f.waitSettled(30);
 
     QCOMPARE(f.window->property("currentRoute").toMap().value(QStringLiteral("view")).toString(),
-             QStringLiteral("Downloads"));
+             QStringLiteral("Transfers"));
 
     m16::verifyNoWarnings(f.harness.warnings);
 }

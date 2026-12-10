@@ -89,9 +89,9 @@ func TestM41FailedTrackOmitsPinKindWhilePinnedKeepsIt(t *testing.T) {
 	}
 
 	// Check failed parent row and failed track row both omit pin_kind.
-	ok, listData, msg := m22Call(t, r, "downloads.list", map[string]any{"tab": "failed"})
+	ok, listData, msg := m22Call(t, r, "transfers.list", map[string]any{"tab": "failed"})
 	if !ok {
-		t.Fatalf("downloads.list(failed): %s", msg)
+		t.Fatalf("transfers.list(failed): %s", msg)
 	}
 	rows, _ := listData["rows"].([]any)
 	if len(rows) != 1 {

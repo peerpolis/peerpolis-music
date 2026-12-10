@@ -515,9 +515,7 @@ Item {
     Connections {
         target: hasBridge ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
-            // `downloads.list` stays a one-release alias for `transfers.list`.
-            if ((method === "transfers.list" || method === "downloads.list")
-                    && requestId === transfersView.reqListId) {
+            if (method === "transfers.list" && requestId === transfersView.reqListId) {
                 transfersView.loading = false
                 if (!ok) {
                     transfersView.errorText = error || qsTr("Could not load transfers.")

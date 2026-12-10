@@ -82,9 +82,9 @@ func TestM36ReadyCloudJobMovesFromActiveToCompleted(t *testing.T) {
 
 	jobID, mapID := seedM36MappingAndReadyJob(t, h, providerID, "alb-m36", strings.Repeat("a", 40))
 
-	ok, activeData, errText, _ := h.call(t, "downloads.list", map[string]any{"tab": "active"})
+	ok, activeData, errText, _ := h.call(t, "transfers.list", map[string]any{"tab": "active"})
 	if !ok {
-		t.Fatalf("downloads.list active: %s", errText)
+		t.Fatalf("transfers.list active: %s", errText)
 	}
 	activeRows, _ := activeData["rows"].([]any)
 	if len(activeRows) != 0 {
@@ -95,9 +95,9 @@ func TestM36ReadyCloudJobMovesFromActiveToCompleted(t *testing.T) {
 		t.Fatalf("counts.active_tab = %d, want 0", got)
 	}
 
-	ok, completedData, errText, _ := h.call(t, "downloads.list", map[string]any{"tab": "completed"})
+	ok, completedData, errText, _ := h.call(t, "transfers.list", map[string]any{"tab": "completed"})
 	if !ok {
-		t.Fatalf("downloads.list completed: %s", errText)
+		t.Fatalf("transfers.list completed: %s", errText)
 	}
 	completedRows, _ := completedData["rows"].([]any)
 	if len(completedRows) != 1 {
@@ -325,7 +325,7 @@ func TestM36ClassifierMatrixAndStatsConsistency(t *testing.T) {
 		tab  string
 		want int
 	}{{"active", 1}, {"completed", 1}, {"failed", 2}} {
-		ok, listData, errText, _ := h.call(t, "downloads.list", map[string]any{"tab": check.tab})
+		ok, listData, errText, _ := h.call(t, "transfers.list", map[string]any{"tab": check.tab})
 		if !ok {
 			t.Fatalf("list %s: %s", check.tab, errText)
 		}
@@ -409,7 +409,7 @@ func TestM36DedupePrecedenceAndBookkeeping(t *testing.T) {
 		AlbumTitle: "Warming Album", InfoHash: strings.Repeat("7", 40), Status: library.DebridCloudDownloading,
 	})
 
-	ok, compData, errText, _ := h.call(t, "downloads.list", map[string]any{"tab": "completed"})
+	ok, compData, errText, _ := h.call(t, "transfers.list", map[string]any{"tab": "completed"})
 	if !ok {
 		t.Fatalf("list completed: %s", errText)
 	}
@@ -424,7 +424,7 @@ func TestM36DedupePrecedenceAndBookkeeping(t *testing.T) {
 		}
 	}
 
-	ok, actData, errText, _ := h.call(t, "downloads.list", map[string]any{"tab": "active"})
+	ok, actData, errText, _ := h.call(t, "transfers.list", map[string]any{"tab": "active"})
 	if !ok {
 		t.Fatalf("list active: %s", errText)
 	}
@@ -504,7 +504,7 @@ func TestM36SearchSortAndPaginationAfterClassification(t *testing.T) {
 		SelectedFiles: []library.DebridCloudFile{{Index: 0, Path: "01.flac", SizeBytes: 5000}},
 	})
 
-	ok, queryData, errText, _ := h.call(t, "downloads.list", map[string]any{
+	ok, queryData, errText, _ := h.call(t, "transfers.list", map[string]any{
 		"tab": "completed", "query": "Alpha",
 	})
 	if !ok {
@@ -519,7 +519,7 @@ func TestM36SearchSortAndPaginationAfterClassification(t *testing.T) {
 		t.Fatalf("counts should ignore query filter: %+v", queryData["counts"])
 	}
 
-	ok, sortedData, errText, _ := h.call(t, "downloads.list", map[string]any{
+	ok, sortedData, errText, _ := h.call(t, "transfers.list", map[string]any{
 		"tab": "completed", "sort": "size_desc", "limit": 1, "offset": 0,
 	})
 	if !ok {
@@ -530,7 +530,7 @@ func TestM36SearchSortAndPaginationAfterClassification(t *testing.T) {
 		t.Fatalf("expected largest (Alpha Cloud 5000B) first, got %+v", sRows)
 	}
 
-	ok, page2Data, errText, _ := h.call(t, "downloads.list", map[string]any{
+	ok, page2Data, errText, _ := h.call(t, "transfers.list", map[string]any{
 		"tab": "completed", "sort": "size_desc", "limit": 1, "offset": 1,
 	})
 	if !ok {

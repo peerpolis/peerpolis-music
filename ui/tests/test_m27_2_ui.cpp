@@ -386,8 +386,8 @@ private slots:
         Host host;
         QVERIFY(host.ready());
 
-        QQuickItem* view = createView(harness, host, QStringLiteral("DownloadsView"));
-        QVERIFY2(view != nullptr, "DownloadsView failed to load");
+        QQuickItem* view = createView(harness, host, QStringLiteral("TransfersView"));
+        QVERIFY2(view != nullptr, "TransfersView failed to load");
 
         view->setProperty("rows", QVariantList{
             makeDownloadRow(QStringLiteral("m1"), QStringLiteral("mirror"), QStringLiteral("missing")),

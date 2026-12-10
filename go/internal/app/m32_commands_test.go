@@ -259,9 +259,9 @@ func TestM32DownloadRowExposesMappingAndAction(t *testing.T) {
 	mapID := m32RecordMapping(t, h, "album-row", hash)
 	_ = sess
 
-	ok, data, errText, _ := h.call(t, "downloads.list", map[string]any{"tab": "completed"})
+	ok, data, errText, _ := h.call(t, "transfers.list", map[string]any{"tab": "completed"})
 	if !ok {
-		t.Fatalf("downloads.list: %s", errText)
+		t.Fatalf("transfers.list: %s", errText)
 	}
 	rows, _ := data["rows"].([]any)
 	found := false

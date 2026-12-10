@@ -1159,7 +1159,7 @@ set_target_properties(test_m54_ui PROPERTIES
 
 add_test(NAME m54_ui COMMAND test_m54_ui)
 
-# UI Milestone 55: Discographies tab in DownloadsView & Track Source Cache management in SettingsView.
+# UI Milestone 55: Discographies tab in TransfersView & Track Source Cache management in SettingsView.
 qt_add_executable(test_m55_ui
     test_m55_ui.cpp
     stub_core_bridge.h
@@ -1301,6 +1301,7 @@ set_target_properties(test_m61_ui PROPERTIES
 )
 
 add_test(NAME m61_ui COMMAND test_m61_ui)
+# UI Milestone 62.1: offscreen regression for the Active classifier.
 qt_add_executable(test_m62_ui
     test_m62_ui.cpp
     stub_core_bridge.h
@@ -1324,3 +1325,30 @@ set_target_properties(test_m62_ui PROPERTIES
 
 add_test(NAME m62_ui COMMAND test_m62_ui)
 
+# UI Milestone 61.2: retirement of the Transfers compatibility aliases.
+qt_add_executable(test_m61_2_ui
+    test_m61_2_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m61_2_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_compile_definitions(test_m61_2_ui PRIVATE
+    M24_SOURCE_DIR="${CMAKE_SOURCE_DIR}/ui/qml"
+)
+
+target_link_libraries(test_m61_2_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m61_2_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m61_2_ui COMMAND test_m61_2_ui)

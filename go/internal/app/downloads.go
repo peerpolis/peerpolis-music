@@ -14,18 +14,6 @@ import (
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
-// DownloadsListRequest is the legacy `downloads.list` request shape. UI Milestone
-// 61 made `transfers.list` canonical and kept this command as an alias; both share
-// the same fields and handler.
-type DownloadsListRequest struct {
-	Tab    string `json:"tab,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-	Query  string `json:"query,omitempty"`
-	Sort   string `json:"sort,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
-	Offset int    `json:"offset,omitempty"`
-}
-
 type DownloadsItemsRequest struct {
 	DownloadID string `json:"download_id"`
 	Offset     int    `json:"offset,omitempty"`
@@ -60,13 +48,6 @@ type DownloadClearRequest struct {
 
 type DownloadBulkRequest struct {
 	Action string `json:"action"`
-}
-
-func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte {
-	// UI M61: `downloads.list` is the one-release alias for `transfers.list`.
-	// Both names share the merged downloads+uploads projection so a deep link or
-	// older caller keeps working without a second code path.
-	return r.handleTransfersList(ctx, reqJSON)
 }
 
 func mergeStorageProvenance(cur, next string) string {
@@ -210,7 +191,7 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 }
 
 // archiveDownloadRows projects Core M20 archive jobs into the existing
-// downloads.list multi-source row shape. The daemon is authoritative; the
+// transfers.list multi-source row shape. The daemon is authoritative; the
 // client stores no archive job state.
 func (r *Router) archiveDownloadRows(ctx context.Context) []map[string]any {
 	if r.daemonClient == nil || !r.daemonClient.IsConnected() || !r.daemonClient.SupportsArchive() {

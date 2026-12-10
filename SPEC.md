@@ -1186,9 +1186,20 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Accessibility names and schema-v2 `HintRegistry` entries for every new control/state.
 * **Verification:** `TestM61TransfersMergesDownloadsAndUploads`, `TestM61TransfersDedupeByInfoHash`, `TestM61TransfersCapabilityGateForPeerDetail`, `TestM61TransfersNeverMutatesTransfers`, offscreen `m61_ui` (plus `m36_ui`, `m24_1_ui`, `m35_ui` stay green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make verify`.
 
+### UI Milestone 61.2: Transfers Alias Retirement
+* **Goal:** Close the one-release compatibility window that UI M61 opened. Exactly one minor after `0.68.0`, the Transfers surface keeps a single identity: one QML component, one route key, one list command and one shortcut id. `0.68.0` shipped `DownloadsView.qml`, the `Downloads` route key, the `downloads.list` command and the `openDownloads` shortcut as aliases; this milestone removes them without changing any transfer behaviour, and updates every deep link, loader and test in the same landing.
+* **Schema & Packages:** No migration, no proto change and no core change. `go/internal/app/` (`router.go`, `downloads.go`, `transfers.go`), `ui/qml/Main.qml`, `ui/qml/components/` (`Sidebar.qml`, `Shortcuts.qml`, `HintRegistry.qml`, `OfflineDownloadProgress.qml`, `AlbumSourcesDialog.qml`), `CMakeLists.txt`, `ui/tests/`.
+* **Deliverables:**
+  * `ui/qml/views/DownloadsView.qml` is deleted and `TransfersView.qml` is the only surface; the `DownloadsView` type no longer resolves.
+  * The canonical route key is `Transfers`: the sidebar entry id, view visibility, `applyRoute` leave/refresh branches and the Ctrl+J shortcut all use it, and `navigateTo("Downloads")` no longer reaches the surface.
+  * `downloads.list` is removed from the router and answers `unknown method`; `transfers.list` is the only list command. The action commands that operate on downloads (`downloads.items`, `downloads.stats`, `downloads.retry`, `downloads.verify`, `downloads.removeOffline`, `downloads.trackAction`, `downloads.clearHistory`, `downloads.bulk`) are unchanged.
+  * The shortcut id and object name become `openTransfers`/`shortcut_openTransfers`, every `HintRegistry` `shortcutId` reference follows, and the two user-visible "Downloads" buttons that open the surface say "Transfers".
+  * The UI M24.1 surface manifest and every test or component that loaded `DownloadsView` or asserted the `Downloads` route are migrated in the same commit.
+* **Verification:** `TestM61_2DownloadsListAliasRetired`, offscreen `m61_2_ui` (route, shortcut and component absence) plus `m61_ui`, `m36_ui`, `m24_1_ui`, `m35_ui`, `m20_ui`, `m32_ui` and `m38_ui` green, `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make proto-check` (no mirror change) and `make verify`.
+
 ### UI Milestone 62: Active Filter Semantics (Offline/Playing Content)
 * **Goal:** Stop showing content that is already available offline (including the album currently playing) as an "Active" transfer. Define one classifier for Active/Queued/Paused/Completed/Seeding and use it in the tab counts, row badges and filters so the Active list means "bytes are moving now (or will move as soon as a slot frees)", never "this item is pinned and playing".
-* **Schema & Packages:** No migration and no proto change. `go/internal/app/downloads.go` (single classifier shared by list/stats/badges), `ui/qml/views/TransfersView.qml`/`DownloadsView.qml` filter and copy, `HintRegistry.qml`, `ui/tests/`.
+* **Schema & Packages:** No migration and no proto change. `go/internal/app/downloads.go` (single classifier shared by list/stats/badges), `ui/qml/views/TransfersView.qml` filter and copy, `HintRegistry.qml`, `ui/tests/`.
 * **Deliverables:**
   * One exported classifier with documented inputs (`pin_kind`, `state`, `available_offline`, `active_job`, rate/peer evidence) and precedence; offline-available items are `completed`/`available`, never `active`.
   * The currently playing item does not appear as an active transfer; if it is seeding, it may appear under a **Seeding/Upload** filter with upload evidence, not as a download.

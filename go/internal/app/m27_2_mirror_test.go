@@ -375,10 +375,10 @@ func TestM27_2ColocatedDaemonInvariantZeroMirrorFiles(t *testing.T) {
 		t.Fatalf("unexpected co-located pin provenance/path: %+v", p0)
 	}
 
-	dlList := m27_2CallOK(t, r, "downloads.list", map[string]any{"tab": "completed"})
+	dlList := m27_2CallOK(t, r, "transfers.list", map[string]any{"tab": "completed"})
 	rows, _ := dlList["rows"].([]any)
 	if len(rows) != 1 || rows[0].(map[string]any)["storage_provenance"] != "daemon_library" {
-		t.Fatalf("unexpected downloads.list provenance: %+v", rows)
+		t.Fatalf("unexpected transfers.list provenance: %+v", rows)
 	}
 
 	avail := m27_2CallOK(t, r, "library.availability", nil)
@@ -515,8 +515,8 @@ func TestM27_2RemoteMirrorPinDedupeReconcileEvictVerifyAndOfflinePlayback(t *tes
 		t.Fatalf("expected dedupe_hits >= 2, got %+v", statsMap)
 	}
 
-	// 3. Check provenance across downloads.list, downloads.items, downloads.stats, offline.list, library.availability.
-	dlList := m27_2CallOK(t, r, "downloads.list", map[string]any{"tab": "completed"})
+	// 3. Check provenance across transfers.list, downloads.items, downloads.stats, offline.list, library.availability.
+	dlList := m27_2CallOK(t, r, "transfers.list", map[string]any{"tab": "completed"})
 	dlRows, _ := dlList["rows"].([]any)
 	if len(dlRows) < 3 {
 		t.Fatalf("expected 3 download rows, got %d", len(dlRows))
@@ -525,7 +525,7 @@ func TestM27_2RemoteMirrorPinDedupeReconcileEvictVerifyAndOfflinePlayback(t *tes
 	for _, raw := range dlRows {
 		row := raw.(map[string]any)
 		if row["storage_provenance"] != "mirror" {
-			t.Fatalf("expected downloads.list row storage_provenance=mirror, got %+v", row)
+			t.Fatalf("expected transfers.list row storage_provenance=mirror, got %+v", row)
 		}
 		if row["scope_type"] == "liked" {
 			firstRow = row
@@ -856,7 +856,7 @@ func TestM27_2OnlineMirrorReconcileRenameAndAlbumCache(t *testing.T) {
 
 	// Corrupt track 1 on disk -> downloads.verify reports corrupt even while offline!
 	_ = r.daemonClient.Close()
-	dlList := m27_2CallOK(t, r, "downloads.list", map[string]any{"tab": "completed"})
+	dlList := m27_2CallOK(t, r, "transfers.list", map[string]any{"tab": "completed"})
 	var dlID string
 	for _, rawRow := range dlList["rows"].([]any) {
 		rowMap, _ := rawRow.(map[string]any)

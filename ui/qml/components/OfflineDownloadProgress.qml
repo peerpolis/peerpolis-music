@@ -287,7 +287,7 @@ Rectangle {
                 id: downloadsBtn
                 objectName: "offlineProgressDownloads"
                 visible: root.showDownloads
-                text: qsTr("Downloads")
+                text: qsTr("Transfers")
                 Accessible.name: qsTr("Open downloads")
                 implicitHeight: 26
                 onClicked: root.openDownloadsRequested()
@@ -295,7 +295,7 @@ Rectangle {
                 contentItem: Label { text: downloadsBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs }
                 HoverToolTip {
                     text: qsTr("Open the Downloads view")
-                    shortcut: Shortcuts.label("openDownloads")
+                    shortcut: Shortcuts.label("openTransfers")
                 }
             }
 
