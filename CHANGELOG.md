@@ -28,6 +28,30 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.70.0] - 2026-12-10
+
+### Milestone
+
+Milestone 62.1 — Offscreen Regression for the Active Classifier
+([SPEC.md §8 UI M62.1](SPEC.md#ui-milestone-621-offscreen-regression-for-the-active-classifier)).
+
+### Added
+
+- `m62_ui` offscreen regression: `isRowActive` consumes the Go `transfer_class`,
+  `available`/`completed`/`failed` rows are never active, moving/seeding classes stay
+  active, the legacy state fallback still works, and the Active count comes from the
+  payload.
+
+### Changed
+
+- `TransfersView.qml` no longer re-derives activity from raw state when the Go
+  classifier is present; the duplicated boolean logic is gone.
+
+### Verification
+
+- `m62_ui` (new), `m61_ui`, `m36_ui`, `m24_1_ui` and the full offscreen suite,
+  `CGO_ENABLED=0`, `make version-check`, `make release-check`, `make verify` pass.
+
 ## [0.69.0] - 2026-12-10
 
 ### Milestone

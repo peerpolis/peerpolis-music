@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.70.0" date="2026-12-10">
+      <description>
+        <p>
+          The Transfers view now follows the single active classifier: content that
+          is available offline or finished is never shown as an active transfer.
+        </p>
+      </description>
+    </release>
     <release version="0.69.0" date="2026-12-10">
       <description>
         <p>

@@ -330,6 +330,11 @@ Item {
 
     function isRowActive(row) {
         if (!row) return false
+        // UI M62: the Go classifier is authoritative when present. Available offline
+        // and finished content is never "active", even if a stale state says otherwise.
+        var cls = String(row.transfer_class || "")
+        if (cls === "available" || cls === "completed" || cls === "failed") return false
+        if (cls === "active" || cls === "queued" || cls === "paused" || cls === "seeding") return true
         var st = String(row.state || "")
         if (st === "active" || st === "paused" || st === "queued" || st === "downloading"
                 || st === "running" || st === "seeding") {
