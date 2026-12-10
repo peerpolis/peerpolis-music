@@ -1172,3 +1172,26 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Settings copy only if the persisted cache becomes user-visible (size to clear); otherwise no UI change.
   * Contract refinement (landed): `<CacheDir>/album_inspect/inspect-v1.json`, envelope `version` (1), `daemon_identity` (`<daemon version>|<node peer id or user id>`, or `local`) and `entries` keyed by info hash; caps 256 entries / 16 MiB / 2 MiB per entry / 15 000 files per entry / 7-day TTL; atomic overwrite, corrupt/foreign entries discarded; counters exposed additively as `transfers.summary.inspect_cache` (`cold_inspections`, `cache_hits`, `persistent_hits`, `over_budget`, `skipped_for_budget`, `skipped_oversize`, `entries`, `bytes`). Cold-inspection rate = `cold / (cold + cache_hits + persistent_hits)`; counters cover album-source inspections only (playback `OpenCandidate` inspections keep their own path). No Settings UI.
 * **Verification:** `TestM60_1MetainfoCachePersistsAcrossRestart`, `TestM60_1MetainfoCacheBoundedAndInvalidated`, `TestM60_1ColdInspectionRateCounted`, offscreen `m60_ui` (plus `m35_ui` and `m24_1_ui`) stay green, `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make verify`.
+
+
+### UI Milestone 61: Transfers Surface (P2P Download & Upload)
+* **Goal:** Make the P2P transfer nature of PeerPolis Music explicit and usable. The former Downloads view becomes a **Transfers** surface that shows what is being downloaded **and uploaded right now**, with per-transfer detail comparable to classic BitTorrent clients (qBittorrent/Tixati): direction, rates, connected peers/seeders, sources and progress, plus the existing pin/download management. The same view keeps the completed/history list.
+* **Dependency:** Core **M32** (`ListSwarmPeers`) for the per-peer table; without it the detail shows aggregates only plus an update notice. No other proto change is required: `WatchTransfers`, `GetDiagnostics` (`active_swarms`, `connections`) and the Debrid/archive job surfaces already exist.
+* **Packages & Files:** `go/internal/app/transfers.go` (merge transfers + swarm aggregates + peer detail), `go/internal/daemon/` (M32 client adapter and capability gate), `ui/qml/views/TransfersView.qml` (renamed from `DownloadsView.qml`) with `ui/qml/components/TransferDetailSheet.qml` and `TransferPeerRow.qml`, navigation labels, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:**
+  * The navigation entry and page title become **Transfers**; the previous Downloads actions (pause/cancel/retry/remove, Tracks, pin badges) remain reachable without a second trip.
+  * Active tab shows both directions: downloads (client + daemon transfers, Debrid/archive jobs) and **uploads/seeding** (swarm aggregates from `active_swarms`), each row with a direction badge, rate, peers/seeders and progress where applicable.
+  * Detail sheet per transfer: aggregate rates, sources (group/public/Debrid/YouTube/Archive), availability tier, and — when M32 is available — a peer table (address, client, progress, down/up rate, seeder/relay flag), capped and sorted deterministically.
+  * Honest empty/offline/unsupported states; uploads with zero peers say "seeding, waiting for peers" instead of looking idle; nothing in the view starts, stops or limits a transfer implicitly.
+  * Accessibility names and schema-v2 `HintRegistry` entries for every new control/state.
+* **Verification:** `TestM61TransfersMergesDownloadsAndUploads`, `TestM61TransfersDedupeByInfoHash`, `TestM61TransfersCapabilityGateForPeerDetail`, `TestM61TransfersNeverMutatesTransfers`, offscreen `m61_ui` (plus `m36_ui`, `m24_1_ui`, `m35_ui` stay green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make verify`.
+
+### UI Milestone 62: Active Filter Semantics (Offline/Playing Content)
+* **Goal:** Stop showing content that is already available offline (including the album currently playing) as an "Active" transfer. Define one classifier for Active/Queued/Paused/Completed/Seeding and use it in the tab counts, row badges and filters so the Active list means "bytes are moving now (or will move as soon as a slot frees)", never "this item is pinned and playing".
+* **Schema & Packages:** No migration and no proto change. `go/internal/app/downloads.go` (single classifier shared by list/stats/badges), `ui/qml/views/TransfersView.qml`/`DownloadsView.qml` filter and copy, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:**
+  * One exported classifier with documented inputs (`pin_kind`, `state`, `available_offline`, `active_job`, rate/peer evidence) and precedence; offline-available items are `completed`/`available`, never `active`.
+  * The currently playing item does not appear as an active transfer; if it is seeding, it may appear under a **Seeding/Upload** filter with upload evidence, not as a download.
+  * Tab counts, badges and the "Active" filter all derive from the classifier (no duplicated boolean logic in QML).
+  * Copy explains the terms ("Active", "Seeding", "Available offline") in the empty state/help.
+* **Verification:** `TestM62ClassifierExcludesOfflineAndPlayingItems`, `TestM62ActiveCountsAndBadgesShareClassifier`, offscreen `m62_ui` (plus `m36_ui`, `m61_ui`, `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make verify`.
