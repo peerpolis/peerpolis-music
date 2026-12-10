@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.72.0" date="2026-12-10">
+      <description>
+        <p>
+          The Transfers surface now has a single identity. The Downloads view
+          alias, the Downloads route key, the openDownloads shortcut id and the
+          entire downloads.* client command namespace are retired one release
+          after they were kept for compatibility; the interface, tests and deep
+          links use Transfers, and an old Downloads link redirects to it instead
+          of dead-ending. No transfer behaviour changed.
+        </p>
+      </description>
+    </release>
     <release version="0.71.0" date="2026-12-10">
       <description>
         <p>

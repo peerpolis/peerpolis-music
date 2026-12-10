@@ -28,6 +28,45 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.72.0] - 2026-12-10
+
+### Milestone
+
+UI Milestone 61.2 — Retire the Downloads Aliases
+([SPEC.md §8 UI M61.2](SPEC.md#ui-milestone-612-retire-the-downloads-aliases)).
+
+### Changed
+
+- `TransfersView.qml` is the only Transfers surface. The `DownloadsView.qml` alias shipped in
+  `0.68.0` is deleted, removed from `QML_FILES`, and dropped from the UI M24.1 surface manifest.
+- `Transfers` is the only route key: the sidebar entry, view visibility, route leave/refresh
+  branches, Ctrl+J and every test use it. A stale `navigateTo("Downloads")` deep link is redirected
+  to `Transfers`, so old links keep working without keeping the route key alive.
+- Ctrl+J keeps opening the surface under the `openTransfers` shortcut id
+  (`shortcut_openTransfers`), and every `HintRegistry` `shortcutId` and shortcut-label reference
+  follows it.
+- The buttons that open the surface from the offline progress card and Choose Source say
+  "Transfers".
+
+### Removed (breaking aliases)
+
+- The entire `downloads.*` client command namespace, one release after UI M61 first pointed the
+  Transfers surface at `transfers.*`: `downloads.list`, `downloads.items`, `downloads.stats`,
+  `downloads.verify`, `downloads.retry`, `downloads.trackAction`, `downloads.removeOffline`,
+  `downloads.clearHistory` and `downloads.bulk` now answer `unknown method`. QML and tests issue
+  `transfers.items/stats/verify/retry/trackAction/removeOffline/clearHistory/bulk` instead.
+- Event names (`downloads.updated`) are not commands and keep their names: they are emitted by the
+  Go core as refresh triggers, and merging them into the telemetry `transfers.updated` stream would
+  change event semantics rather than retire an alias.
+
+### Verification
+
+- `TestM61_2DownloadsCommandsRetired`, offscreen `m61_2_ui` (alias type and file absent, deep-link
+  redirect, shortcut id, and no `downloads.*` command issued from QML) plus the full offscreen suite
+  (including `m61_ui`, `m62_ui`, `m63_ui`, `m36_ui`, `m24_1_ui`, `m35_ui`, `m20_ui`, `m32_ui` and
+  `m38_ui`), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`,
+  `make proto-check` and `make verify`.
+
 ## [0.71.0] - 2026-12-10
 
 ### Milestone
