@@ -1195,3 +1195,34 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
   * Tab counts, badges and the "Active" filter all derive from the classifier (no duplicated boolean logic in QML).
   * Copy explains the terms ("Active", "Seeding", "Available offline") in the empty state/help.
 * **Verification:** `TestM62ClassifierExcludesOfflineAndPlayingItems`, `TestM62ActiveCountsAndBadgesShareClassifier`, offscreen `m62_ui` (plus `m36_ui`, `m61_ui`, `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make verify`.
+
+
+### UI Milestone 61.1: Upload Row Catalog Identity
+* **Goal:** Upload/seeding rows currently show only a short info hash because daemon `active_swarms` carries group + info hash. Show the seeded album/artist (or track) and an "Open album" action instead, while keeping the short hash as the honest fallback when the content cannot be identified.
+* **Dependency decision (the plan must make it):** prefer a client-side resolution from data the client already owns — `download_sessions` (`TransferIDs`), Debrid cloud jobs (`InfoHash` → album MBID/title), archive/YouTube job mappings and the library catalog — with a bounded in-memory index rebuilt from existing snapshots. Only if that cannot cover group-pool seeding should a core follow-up be registered (additive display title/MBID on `SwarmBottleneckSummary`); no per-row RPC is allowed.
+* **Packages & Files:** `go/internal/app/transfers.go` (hash → identity index and row annotation), `go/internal/daemon/` (only if a bounded diagnostics field is already available), `ui/qml/views/TransfersView.qml` + `TransferDetailSheet.qml` (title/artist, "Open album"), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** a documented precedence (session → cloud job → archive/YouTube mapping → library); unresolved rows show `Unknown album` + short hash, never a guessed title; "Open album" is enabled only when a local album/artist page can be opened; the index is bounded (no unbounded scans per refresh) and stale entries expire; no change to what is seeded or announced.
+* **Verification:** `TestM61_1UploadRowResolvesAlbumIdentity`, `TestM61_1UploadRowFallsBackToHash`, `TestM61_1UploadIdentityIndexIsBounded`, offscreen `m61_1_ui` (plus `m61_ui`, `m36_ui`, `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make verify`.
+
+### UI Milestone 61.2: Retire the Downloads Aliases
+* **Goal:** Remove the compatibility aliases kept by UI M61 one release later: `ui/qml/views/DownloadsView.qml`, the internal route key `Downloads`, the `downloads.list` command and the `openDownloads` shortcut id, updating deep links and tests in the same landing.
+* **Schema & Packages:** No migration, no proto change. QML view/route/shortcut registry, `go/internal/app/router.go` (remove `downloads.*` handlers or keep only the ones still used internally, documented), `ui/tests/`, docs/hints.
+* **Deliverables:** every user-facing and internal reference uses Transfers; old deep links map to Transfers with a one-time redirect (no dead ends); no `downloads.*` command is referenced by QML or tests; the removal is listed in the CHANGELOG as a breaking alias removal.
+* **Verification:** `grep` proof of no `downloads.list`/`openDownloads`/`DownloadsView` references; `m61_ui`, `m36_ui`, `m24_1_ui` and the full offscreen suite green; `CGO_ENABLED=0`, `make version-check`, `make verify`.
+
+### UI Milestone 62.1: Offscreen Regression for the Active Classifier
+* **Goal:** Add the `m62_ui` offscreen test promised by UI M62: an offline/currently-playing album must not appear under Active, the seeding count is separate from `active_tab`, `available` rows render under Completed, and the terms/hints are present.
+* **Packages & Files:** `ui/tests/test_m62_ui.cpp`, `ui/tests/CMakeLists.txt`, no product change.
+* **Deliverables:** deterministic fake bridge payloads for active/available/seeding rows; assertions on tab contents, counts and copy; `m36_ui`/`m61_ui`/`m24_1_ui` stay green.
+* **Verification:** `m62_ui` (new), the full offscreen suite, `make verify`.
+
+### UI Milestone 63: Source Search Policy & Unified External Search
+* **Goal:** Make waiting for sources rational and predictable: a bounded wait before falling back to YouTube Music (silence is a bad experience), a **parallel** search across every enabled addon including YouTube, and one unified external-search action instead of a dedicated "Search YouTube Music" button — priority decides which source is used, not whether a provider is searched.
+* **Dependency:** UI M60 budgets (measured, configurable) and UI M35 progressive rendering. No core change expected; if the daemon fan-out cannot be made parallel without one, that part becomes a core follow-up.
+* **Packages & Files:** `go/internal/app/router.go` (`stream.resolve`/`album.sources.resolve` fan-out and deadline), `go/internal/app/album_sources.go`, `go/internal/resolvers/` (provider scheduling), `go/internal/config/settings.go` (budget knobs, if a new one is needed), `ui/qml/views/SourcesView`/now-playing sources panel (single action), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:**
+  * Fan-out starts every enabled provider (including YouTube) within the same budget window; priority only ranks candidates after they arrive. A provider that answers late is appended while the panel is open (M60 rule preserved).
+  * A documented maximum silence before YouTube playback is attempted directly (no source found yet), with an explicit "searching / playing from YouTube" state instead of a silent wait; the value is measured, not guessed.
+  * One external-search control replaces the dedicated YouTube button; it is disabled/greyed with an explanation when the source is disabled, and it never duplicates an automatic in-flight search.
+  * Degradations: no addons enabled, daemon offline, YouTube disabled, all providers slow — each with copy and no double search.
+* **Verification:** `TestM63FanOutStartsAllEnabledProvidersIncludingYouTube`, `TestM63YouTubeFallbackHonorsMaxSilence`, `TestM63SingleExternalSearchActionNoDuplicate`, offscreen `m63_ui` (plus `m60_ui`, `m35_ui`, `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make verify`.
