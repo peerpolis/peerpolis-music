@@ -489,6 +489,10 @@ type Router struct {
 	albumSourcesInflightMu sync.Mutex
 	albumSourcesInflight   map[string]*albumSourcesInflight
 
+	// UI Milestone 60: test-only effective-budget override. Nil means "read the
+	// user's settings for every call" (production).
+	budgetOverride *sourceBudgetPlan
+
 	// UI Milestone 33: post-render Debrid checks and the terminal answers the
 	// download path consumes without mutating source sessions.
 	albumDebridInflightMu sync.Mutex
@@ -2393,6 +2397,14 @@ func (r *Router) handleSettingsUpdate(
 	// Provider toggles/keys/metadata settings changed: cached search results may
 	// no longer match the active configuration.
 	r.invalidateSearchCache()
+	// UI Milestone 60: a budget change invalidates album-result cache entries so
+	// the next search actually uses the new deadline (live apply, no restart).
+	if before.Playback.AlbumSourceBudgetSec != updated.Playback.AlbumSourceBudgetSec ||
+		before.Playback.TrackSourceBudgetSec != updated.Playback.TrackSourceBudgetSec {
+		if r.sourceSessions != nil {
+			r.sourceSessions.InvalidateCached()
+		}
+	}
 	if agg != nil {
 		agg.UpdateSettings(updated.Metadata)
 		agg.UpdateHomeDiscover(updated.HomeDiscover)
@@ -2654,11 +2666,10 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 // user-initiated resolution (UI Milestone 29). Providers run in parallel, so the
 // whole phase is capped at this value.
 const (
-	interactiveExternalBudget = 6 * time.Second
-	// interactiveResolveTimeout bounds the whole interactive stream.resolve handler,
-	// not just each provider call (UI M35). Raised slightly for Core M20.3 so
-	// Stage B YouTube Music fallback is not starved by Stage A providers.
-	interactiveResolveTimeout = 24 * time.Second
+	// interactiveExternalBudget is the settings-less fallback for the track
+	// external phase (UI M60 derives the effective value from
+	// track_source_budget_sec per call).
+	interactiveExternalBudget = 5 * time.Second
 )
 
 func (r *Router) registerTrackResolve(token string, cancel context.CancelFunc) {
@@ -2723,12 +2734,13 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	// automatic external phase (weak local candidates or a post-failure retry)
 	// can never stall the play interaction; background prefetch/album warmup call
 	// the resolver directly with their own longer budget.
+	budgets := r.sourceBudgets()
 	if resolveOpts.ProviderTimeout <= 0 {
-		resolveOpts.ProviderTimeout = interactiveExternalBudget
+		resolveOpts.ProviderTimeout = budgets.TrackExternal
 	}
 	resolveOpts.WarmFirst = resolveOpts.IncludeExternal == nil
 
-	runCtx, runCancel := context.WithTimeout(ctx, interactiveResolveTimeout)
+	runCtx, runCancel := context.WithTimeout(ctx, budgets.TrackTotal)
 	defer runCancel()
 	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
 	if strings.TrimSpace(req.ResolveToken) != "" {
@@ -2747,12 +2759,18 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 		if runCtx.Err() != nil {
 			res.Warning = "Source search timed out; showing partial results."
 			res.Complete = false
+			res.Partial = true
+			res.TimedOut = true
+			res.DeadlineMS = budgets.TrackTotal.Milliseconds()
 			res.ResolveToken = req.ResolveToken
 			return EncodeOK(res)
 		}
 		return EncodeErrorCode("stream_resolve_failed", errors.New("Stream resolution failed."))
 	}
 	res.ResolveToken = req.ResolveToken
+	res.Partial = !res.Complete
+	res.TimedOut = !res.Complete
+	res.DeadlineMS = budgets.TrackTotal.Milliseconds()
 	if r.candidateCache != nil {
 		for _, candidate := range res.Candidates {
 			r.candidateCache.Put(candidate, trackKey)

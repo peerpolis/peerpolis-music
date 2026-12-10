@@ -13,8 +13,8 @@ import PeerPolis.Music
 // one bounded body viewport (list OR text, never both, never blank), and every
 // state renders copy and at least one action.
 //
-// States: idle | loading | ready | empty | error | offline | no_album | no_tracks |
-//         local_album | reference_downloading | reference_pinned | canceled.
+// States: idle | loading | ready | empty | timed_out | error | offline | no_album |
+//         no_tracks | local_album | reference_downloading | reference_pinned | canceled.
 // Reference modes (already offline / download running) still resolve cache-first
 // and render the source list read-only with an explanatory banner.
 OverlayPanel {
@@ -61,6 +61,21 @@ OverlayPanel {
     property int inspectTotalCount: 0
     property string selectedSourceKey: ""
     property int closedGeneration: 0
+
+    // UI Milestone 60: measured budget truth and late-provider appends.
+    property bool timedOut: false
+    property bool partialResult: false
+    property int deadlineMs: 0
+    property int lateWindowMs: 0
+    property bool lateRunning: false
+    property bool lateDone: false
+    property var providersPending: []
+    property int providersAnswered: 0
+    property int inspectDoneReported: 0
+    property int inspectTotalReported: 0
+    property int debridBudgetMs: 6000
+    property bool refreshing: false
+    property var previousSnapshot: null
 
     // "" | "downloading" | "pinned" — resolves first, renders reference list.
     property string referenceMode: ""
@@ -180,9 +195,11 @@ OverlayPanel {
     readonly property bool retryVisible: root.dialogState === "error"
                                          || root.dialogState === "offline"
                                          || root.dialogState === "empty"
+                                         || root.dialogState === "timed_out"
                                          || root.dialogState === "canceled"
     readonly property bool openDownloadsVisible: root.albumPinned || root.referenceActive
     readonly property bool whyVisible: root.dialogState === "empty"
+                                       || root.dialogState === "timed_out"
                                        || root.dialogState === "error"
                                        || root.dialogState === "offline"
 
@@ -274,6 +291,22 @@ OverlayPanel {
                                                ? qsTr("The tracklist is still loading.")
                                                : qsTr("This album has no tracklist to match yet.")
 
+    // UI Milestone 60: the partial/late banner never claims "no sources".
+    readonly property string partialBannerText: {
+        if (root.dialogState === "idle") return ""
+        var seconds = Math.max(1, Math.round(root.deadlineMs / 1000))
+        if (root.lateRunning) {
+            return qsTr("Partial results — the %1 s budget ended; still listening for late results…").arg(seconds)
+        }
+        if (root.timedOut && root.sources.length > 0) {
+            return qsTr("Search finished with %1 sources.").arg(root.sources.length)
+        }
+        if (root.partialResult) {
+            return qsTr("Partial results — some providers did not answer in time.")
+        }
+        return ""
+    }
+
     readonly property var progressData: root.inspectProgress !== null
                                             ? root.inspectProgress
                                             : (root.downloadProgress !== null ? root.downloadProgress : ({}))
@@ -305,6 +338,8 @@ OverlayPanel {
             return qsTr("Album sources")
         case "empty":
             return qsTr("No sources found")
+        case "timed_out":
+            return qsTr("Source search timed out")
         case "error":
             return qsTr("Couldn't check sources")
         case "offline":
@@ -599,13 +634,27 @@ OverlayPanel {
             return
         }
         root.cancelToken()
+        // UI M60: a manual refresh recomputes without discarding visible rows.
+        var keepRows = force === true && root.sources.length > 0
+        if (keepRows) {
+            root.previousSnapshot = {
+                sources: root.sources.slice(0),
+                sessionId: root.sessionId,
+                selectedSourceKey: root.selectedSourceKey
+            }
+        } else {
+            root.previousSnapshot = null
+        }
+        root.refreshing = keepRows
         root.tokenSeq += 1
         root.clientToken = String(root.albumMbid.length > 0 ? root.albumMbid : "album") + ":" + root.tokenSeq
         root.openGeneration += 1
         root.dialogState = "loading"
-        root.sources = []
-        root.sessionId = ""
-        root.selectedSourceId = ""
+        if (!keepRows) {
+            root.sources = []
+            root.sessionId = ""
+            root.selectedSourceId = ""
+        }
         root.expiresInMs = 0
         root.errorText = ""
         root.errorCode = ""
@@ -638,6 +687,17 @@ OverlayPanel {
         root.listIndex = -1
         root.whyExpanded = false
         root.retryAllowed = true
+        root.timedOut = false
+        root.partialResult = false
+        root.deadlineMs = 0
+        root.lateWindowMs = 0
+        root.lateRunning = false
+        root.lateDone = false
+        root.providersPending = []
+        root.providersAnswered = 0
+        root.inspectDoneReported = 0
+        root.inspectTotalReported = 0
+        root.debridBudgetMs = 6000
         if (force === true) root.lastForceRefreshAt = Date.now()
         root.reqResolveGeneration = root.openGeneration
 
@@ -704,6 +764,18 @@ OverlayPanel {
             root.applyDebridEvent(payload)
             return
         }
+        if (phase === "late" || phase === "late_done") {
+            root.applyLateEvent(payload)
+            return
+        }
+        if (payload.deadline_ms !== undefined) root.deadlineMs = Number(payload.deadline_ms)
+        if (payload.late_window_ms !== undefined) root.lateWindowMs = Number(payload.late_window_ms)
+        if (payload.providers_pending !== undefined) root.providersPending = payload.providers_pending
+        if (phase === "timeout") {
+            root.timedOut = true
+            root.partialResult = true
+            if (root.lateWindowMs > 0) root.lateRunning = true
+        }
         if (phase.length > 0) root.searchPhase = phase
         root.searchProvidersTotal = Number(payload.providers_total || 0)
         root.searchProvidersDone = Math.max(root.searchProvidersDone, Number(payload.providers_done || 0))
@@ -746,6 +818,57 @@ OverlayPanel {
         root.sources = next
         root.providersReported = true
         root.logStage("progress", { phase: phase, source_count: next.length })
+    }
+
+    // UI Milestone 60: late provider rows are appended while the dialog is
+    // open. They carry a session source_id, so they are immediately selectable.
+    function applyLateEvent(payload) {
+        if (payload.deadline_ms !== undefined) root.deadlineMs = Number(payload.deadline_ms)
+        if (payload.late_window_ms !== undefined) root.lateWindowMs = Number(payload.late_window_ms)
+        if (payload.providers_pending !== undefined) root.providersPending = payload.providers_pending
+        if (String(payload.phase || "") === "late_done") {
+            root.lateRunning = false
+            root.lateDone = true
+            root.partialResult = true
+            root.logStage("late_done", { source_count: root.sources.length })
+            return
+        }
+        var rows = payload.sources && payload.sources.length !== undefined ? payload.sources : []
+        var next = root.sources.slice(0)
+        for (var i = 0; i < rows.length; ++i) {
+            var row = rows[i]
+            if (!row) continue
+            var key = String(row.source_key || "")
+            if (key.length === 0) continue
+            var found = -1
+            for (var j = 0; j < next.length; ++j) {
+                if (String(next[j].source_key || "") === key) {
+                    found = j
+                    break
+                }
+            }
+            if (found >= 0) next[found] = row
+            else next.push(row)
+        }
+        root.sources = next
+        root.partialResult = true
+        root.timedOut = true
+        root.lateRunning = true
+        if ((root.dialogState === "timed_out" || root.dialogState === "empty") && next.length > 0) {
+            root.dialogState = "ready"
+            root.emptyReason = ""
+            root.emptyExplanation = ""
+            for (var k = 0; k < next.length; ++k) {
+                var id = String(next[k].source_id || "")
+                if (id.length > 0) {
+                    root.selectedSourceId = id
+                    root.selectedSourceKey = String(next[k].source_key || "")
+                    break
+                }
+            }
+            Qt.callLater(root.focusInitialTarget)
+        }
+        root.logStage("late", { source_count: next.length })
     }
 
     // UI M33: buffer debrid rows until the final response is applied, then merge by
@@ -882,11 +1005,23 @@ OverlayPanel {
         root.externalMode = payload.external_mode ? String(payload.external_mode) : ""
         root.orderingSummary = payload.ordering_summary ? String(payload.ordering_summary) : ""
         root.debridEnabled = payload.debrid_enabled === true
+        root.timedOut = payload.timed_out === true
+        root.partialResult = payload.partial === true
+        root.deadlineMs = payload.deadline_ms !== undefined ? Number(payload.deadline_ms) : root.deadlineMs
+        root.lateWindowMs = payload.late_window_ms !== undefined ? Number(payload.late_window_ms) : 0
+        root.providersAnswered = payload.providers_answered !== undefined ? Number(payload.providers_answered) : root.providersAnswered
+        root.providersPending = payload.providers_pending !== undefined ? payload.providers_pending : []
+        root.inspectDoneReported = payload.inspect_done !== undefined ? Number(payload.inspect_done) : root.inspectDoneReported
+        root.inspectTotalReported = payload.inspect_total !== undefined ? Number(payload.inspect_total) : root.inspectTotalReported
+        root.refreshing = false
         if (payload.debrid_providers_available !== undefined) {
             root.debridProvidersAvailable = Number(payload.debrid_providers_available)
         }
         if (payload.debrid_check && payload.debrid_check.scheduled === true) {
             root.debridProvidersTotal = Number(payload.debrid_check.providers || 0)
+            if (payload.debrid_check.budget_ms !== undefined) {
+                root.debridBudgetMs = Math.max(2000, Number(payload.debrid_check.budget_ms))
+            }
         }
         if (payload.external_providers_available !== undefined) {
             root.externalProvidersAvailable = Number(payload.external_providers_available)
@@ -968,6 +1103,22 @@ OverlayPanel {
             return
         }
         if (list.length === 0) {
+            if (state === "timed_out" || root.timedOut) {
+                root.debridUpdates = ({})
+                root.sources = []
+                root.selectedSourceId = ""
+                root.dialogState = "timed_out"
+                root.partialResult = true
+                root.timedOut = true
+                root.lateRunning = root.lateWindowMs > 0
+                root.lateDone = root.lateWindowMs <= 0
+                if (root.emptyReason.length === 0) root.emptyReason = "search_timeout"
+                root.retryAllowed = true
+                root.focusPending = true
+                root.logStage("final", { dialog_state: root.dialogState })
+                Qt.callLater(root.focusInitialTarget)
+                return
+            }
             root.debridUpdates = ({})
             root.sources = []
             root.sessionId = ""
@@ -982,6 +1133,8 @@ OverlayPanel {
 
         root.sources = list
         root.mergeDebridUpdates()
+        root.lateRunning = root.timedOut && root.lateWindowMs > 0
+        root.lateDone = root.timedOut && root.lateWindowMs <= 0
         if (root.referenceMode === "downloading") root.dialogState = "reference_downloading"
         else if (root.referenceMode === "pinned") root.dialogState = "reference_pinned"
         else root.dialogState = "ready"
@@ -1017,6 +1170,21 @@ OverlayPanel {
 
     function applyResolveError(error, code) {
         var normalized = String(code || "")
+        root.refreshing = false
+        // UI M60: a failed refresh restores the rows the user was looking at.
+        if (root.previousSnapshot && root.previousSnapshot.sources
+                && root.previousSnapshot.sources.length > 0) {
+            root.sources = root.previousSnapshot.sources
+            root.sessionId = root.previousSnapshot.sessionId
+            root.selectedSourceKey = root.previousSnapshot.selectedSourceKey
+            root.resolveWarnings = [qsTr("Refresh failed; showing the previous sources.")]
+            root.dialogState = "ready"
+            root.errorCode = ""
+            root.errorText = ""
+            root.logStage("refresh_failed", { error_code: normalized })
+            Qt.callLater(root.focusInitialTarget)
+            return
+        }
         root.errorCode = normalized
         root.retryAllowed = normalized !== "not_initialized"
         if (normalized === "core is not started") {
@@ -1060,6 +1228,8 @@ OverlayPanel {
 
     function emptyPrimaryCopy() {
         switch (root.emptyReason) {
+        case "search_timeout":
+            return qsTr("The source search timed out before any provider answered.")
         case "daemon_offline":
             return qsTr("peerpolisd is offline, so local and group sources couldn't be checked.")
         case "external_disabled_ask":
@@ -1109,6 +1279,7 @@ OverlayPanel {
         if (root.referenceMode === "downloading") {
             return qsTr("Read-only: a download is in progress. Manage it in Downloads.")
         }
+        if (root.refreshing) return qsTr("Refreshing sources…")
         if (root.referenceMode === "pinned") {
             return qsTr("Read-only: this album is already offline. Remove the offline copy to change the source.")
         }
@@ -1542,6 +1713,8 @@ OverlayPanel {
         root.reqResolveGeneration = 0
         root.closedGeneration = root.openGeneration
         root.searchPhase = ""
+        root.lateRunning = false
+        root.refreshing = false
         root.resolveStartedAt = 0
         root.firstSourceDownloadItem = null
         root.focusPending = false
@@ -1569,12 +1742,26 @@ OverlayPanel {
 
     Timer {
         // UI M33: a lost debrid event must not leave a row on "checking" forever. The Go job
-        // caps at 6 s; this is a purely local guard and never contacts a provider.
+        // advertises its budget in debrid_check.budget_ms; this guard follows it
+        // (plus a small slack) and never contacts a provider.
         objectName: "albumSourcesDebridWatchdog"
-        interval: 8000
+        interval: root.debridBudgetMs + 2000
         repeat: false
         running: root.opened && root.debridFinalApplied && root.hasCheckingRows()
         onTriggered: root.debridWatchdogFired()
+    }
+
+    Timer {
+        // UI M60: a lost late_done must not leave "still listening" forever.
+        objectName: "albumSourcesLateWatchdog"
+        interval: root.lateWindowMs + 2000
+        repeat: false
+        running: root.opened && root.lateRunning
+        onTriggered: {
+            root.lateRunning = false
+            root.lateDone = true
+            root.logStage("late_timeout", {})
+        }
     }
 
     Connections {
@@ -1735,6 +1922,20 @@ OverlayPanel {
                     Accessible.name: qsTr("Close album sources")
                     HoverToolTip { text: root.loading ? qsTr("Close the dialog; an active resolve is canceled") : qsTr("Close the dialog") }
                 }
+            }
+
+            // UI Milestone 60: partial/timeout banner. A timeout is never
+            // rendered as "No sources found".
+            Label {
+                objectName: "albumSourcesPartialBanner"
+                visible: root.partialBannerText.length > 0 && (root.partialResult || root.timedOut)
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                text: root.partialBannerText
+                color: Theme.statusWarning
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
             }
 
             // ---- Controls row: explicit external opt-in + mode hint -------
@@ -2463,7 +2664,7 @@ OverlayPanel {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
-                            visible: root.dialogState === "empty"
+                            visible: root.dialogState === "empty" || root.dialogState === "timed_out"
                             Label {
                                 objectName: "albumSourcesEmpty"
                                 Layout.fillWidth: true
@@ -2672,7 +2873,7 @@ OverlayPanel {
                                     color: Theme.textSecondary
                                     font.pixelSize: Theme.fontXs
                                     wrapMode: Text.Wrap
-                                    visible: root.dialogState === "empty"
+                                    visible: root.dialogState === "empty" || root.dialogState === "timed_out"
                                 }
                                 Label {
                                     Layout.fillWidth: true
@@ -2680,7 +2881,7 @@ OverlayPanel {
                                     color: Theme.textMuted
                                     font.pixelSize: Theme.fontXs
                                     wrapMode: Text.Wrap
-                                    visible: root.dialogState === "empty"
+                                    visible: root.dialogState === "empty" || root.dialogState === "timed_out"
                                 }
                                 Label {
                                     Layout.fillWidth: true

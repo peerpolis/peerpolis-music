@@ -138,10 +138,20 @@ type AlbumSourcesResolveResponse struct {
 	EmptyReason                string                    `json:"empty_reason,omitempty"`
 	EmptyExplanation           string                    `json:"empty_explanation,omitempty"`
 	Complete                   bool                      `json:"complete"`
-	TimingsMS                  map[string]int64          `json:"timings_ms,omitempty"`
-	YouTubeQueried             bool                      `json:"youtube_queried,omitempty"`
-	YouTubeCapabilityState     string                    `json:"youtube_capability_state,omitempty"`
-	YouTubeCapabilityHint      string                    `json:"youtube_capability_hint,omitempty"`
+	// UI Milestone 60: a timeout is a distinct state, never "no sources".
+	Partial                bool             `json:"partial"`
+	TimedOut               bool             `json:"timed_out"`
+	DeadlineMS             int64            `json:"deadline_ms"`
+	LateWindowMS           int64            `json:"late_window_ms"`
+	ElapsedMS              int64            `json:"elapsed_ms"`
+	ProvidersAnswered      int              `json:"providers_answered"`
+	ProvidersPending       []string         `json:"providers_pending,omitempty"`
+	InspectDone            int              `json:"inspect_done"`
+	InspectTotal           int              `json:"inspect_total"`
+	TimingsMS              map[string]int64 `json:"timings_ms,omitempty"`
+	YouTubeQueried         bool             `json:"youtube_queried,omitempty"`
+	YouTubeCapabilityState string           `json:"youtube_capability_state,omitempty"`
+	YouTubeCapabilityHint  string           `json:"youtube_capability_hint,omitempty"`
 }
 
 type albumSourcesInflight struct {
@@ -191,20 +201,17 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 			include = false
 		}
 	}
+	budgets := r.sourceBudgets()
 
 	runCtx, cancel := context.WithCancel(ctx)
 	inflightKey := albumKey + "|" + strings.TrimSpace(req.ClientToken)
-	if r.albumSourcesInflight != nil {
-		r.albumSourcesInflightMu.Lock()
-		r.albumSourcesInflight[inflightKey] = &albumSourcesInflight{cancel: cancel}
-		r.albumSourcesInflightMu.Unlock()
-	}
+	firstPass := &albumSourcesInflight{cancel: cancel}
+	r.registerAlbumSourcesInflight(inflightKey, firstPass)
+	lateScheduled := false
 	defer func() {
 		cancel()
-		if r.albumSourcesInflight != nil {
-			r.albumSourcesInflightMu.Lock()
-			delete(r.albumSourcesInflight, inflightKey)
-			r.albumSourcesInflightMu.Unlock()
+		if !lateScheduled {
+			r.unregisterAlbumSourcesInflight(inflightKey, firstPass)
 		}
 	}()
 
@@ -218,13 +225,14 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 			}
 			return AlbumSourceDTO{SourceKey: src.SourceKey, InspectState: src.InspectState}
 		})
+		progressEmitter.deadlineMS = budgets.AlbumTotal.Milliseconds()
 	}
 	var progressArgs []func(resolvers.AlbumSourcesProgress)
 	if progressEmitter != nil {
 		progressArgs = append(progressArgs, progressEmitter.handle)
 	}
 	res, cached, err := resolveAlbumSourcesForCache(runCtx, r.albumSources, r.sourceSessions,
-		albumKey, albumTitle, artistName, tracks, include, req.ForceRefresh, true, progressArgs...)
+		albumKey, albumTitle, artistName, tracks, include, req.ForceRefresh, true, budgets, progressArgs...)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return EncodeOK(map[string]any{"state": "canceled", "canceled": true, "album_key": albumKey})
@@ -245,6 +253,14 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 	}
 	sess.ArtistName = strings.TrimSpace(artistName)
 	r.launchOpportunisticDiscographyMapping(res.Sources, sess.ArtistMBID, sess.ArtistName)
+	canceledPass := errors.Is(runCtx.Err(), context.Canceled)
+	willLate := include && strings.TrimSpace(req.ClientToken) != "" &&
+		len(res.ProvidersPending) > 0 && budgets.AlbumGrace > 0 &&
+		!res.Complete && !canceledPass && progressEmitter != nil
+	lateWindowMS := int64(0)
+	if willLate {
+		lateWindowMS = budgets.AlbumGrace.Milliseconds()
+	}
 	now := time.Now().UTC()
 	out := AlbumSourcesResolveResponse{
 		SessionID: sess.ID, AlbumMBID: req.AlbumMBID, AlbumKey: albumKey,
@@ -267,10 +283,23 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		SourceOrderApplied:         append([]string(nil), policy.SourceOrder...),
 		OrderingSummary:            resolvers.DescribeSourceOrder(policy),
 		Complete:                   res.Complete,
+		Partial:                    !res.Complete,
+		TimedOut:                   !res.Complete && !canceledPass,
+		DeadlineMS:                 budgets.AlbumTotal.Milliseconds(),
+		LateWindowMS:               lateWindowMS,
+		ProvidersAnswered:          len(res.ProvidersAnswered),
+		ProvidersPending:           append([]string(nil), res.ProvidersPending...),
+		InspectDone:                res.InspectDone,
+		InspectTotal:               res.InspectTotal,
 		TimingsMS:                  res.TimingsMS,
 		YouTubeQueried:             res.YouTubeQueried,
 		YouTubeCapabilityState:     res.YouTubeCapabilityState,
 		YouTubeCapabilityHint:      res.YouTubeCapabilityHint,
+	}
+	// Cached replies stay byte-stable for the M22b golden fixtures; live replies
+	// carry the wall-clock elapsed time.
+	if !cached {
+		out.ElapsedMS = time.Since(startedAt).Milliseconds()
 	}
 	applyAlbumDebridFinalStates(out.Sources, cap, req.ForceRefresh)
 	SortAlbumSourcesDTOs(out.Sources, policy)
@@ -287,7 +316,7 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		}
 		out.DebridCheck = plan.summary()
 	}
-	out.State = albumSourcesState(out.Sources)
+	out.State = albumSourcesState(out.Sources, out.TimedOut)
 	if len(out.Sources) == 0 {
 		out.EmptyReason, out.EmptyExplanation = explainEmptyAlbumSources(albumSourcesEmptyInput{
 			DaemonConnected:    out.DaemonConnected,
@@ -302,6 +331,7 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 			ProviderErrorCount: len(res.ProviderErrors),
 			SourceCount:        len(out.Sources),
 			TrackCount:         len(tracks),
+			TimedOut:           out.TimedOut,
 		})
 	}
 	r.logAlbumSourcesResolve(albumSourcesLogInput{
@@ -327,11 +357,151 @@ func (r *Router) handleAlbumSourcesResolve(ctx context.Context, reqJSON []byte) 
 		if base == nil {
 			base = context.Background()
 		}
-		checkCtx, checkCancel := context.WithTimeout(base, albumDebridJobBudget)
+		debridBudget := budgets.DebridJob
+		if debridBudget <= 0 {
+			debridBudget = albumDebridJobBudget
+		}
+		checkCtx, checkCancel := context.WithTimeout(base, debridBudget)
 		r.registerDebridInflight(plan.key, checkCancel)
 		go r.runAlbumDebridCheck(checkCtx, plan, checkCancel)
 	}
+	if willLate && progressEmitter != nil {
+		lateScheduled = true
+		progressEmitter.deadlineMS = budgets.AlbumTotal.Milliseconds()
+		progressEmitter.lateWindowMS = budgets.AlbumGrace.Milliseconds()
+		base := r.ctx
+		if base == nil {
+			base = context.Background()
+		}
+		lateCtx, lateCancel := context.WithTimeout(base, budgets.AlbumGrace)
+		lateJob := &albumSourcesInflight{cancel: lateCancel}
+		r.registerAlbumSourcesInflight(inflightKey, lateJob)
+		lateReq := &albumSourcesLatePass{
+			budgets:             budgets,
+			albumKey:            albumKey,
+			albumTitle:          albumTitle,
+			artistName:          artistName,
+			tracks:              append([]metadata.TrackMeta(nil), tracks...),
+			pending:             append([]string(nil), res.ProvidersPending...),
+			sourceOrder:         append([]string(nil), policy.SourceOrder...),
+			sessionID:           sess.ID,
+			includeCandidateIDs: req.IncludeCandidateIDs,
+			inflightKey:         inflightKey,
+			job:                 lateJob,
+			albumResolver:       r.albumSources,
+			sessions:            r.sourceSessions,
+			policy:              policy,
+		}
+		if r.settingsStore != nil {
+			lateReq.minSeeders = r.settingsStore.Get().Playback.WeakTorrentMinSeeders
+		}
+		go r.runLateAlbumSourcesPass(lateCtx, lateReq, progressEmitter)
+	}
 	return resp
+}
+
+// registerAlbumSourcesInflight installs a resolve/late-pass cancel entry,
+// cancelling an older pass for the same album token first.
+func (r *Router) registerAlbumSourcesInflight(key string, job *albumSourcesInflight) {
+	if r == nil || strings.TrimSpace(key) == "" || job == nil || r.albumSourcesInflight == nil {
+		return
+	}
+	r.albumSourcesInflightMu.Lock()
+	if previous := r.albumSourcesInflight[key]; previous != nil && previous.cancel != nil {
+		previous.cancel()
+	}
+	r.albumSourcesInflight[key] = job
+	r.albumSourcesInflightMu.Unlock()
+}
+
+// unregisterAlbumSourcesInflight removes the entry only when it still belongs
+// to this job, so a newer pass is never deleted by an older one.
+func (r *Router) unregisterAlbumSourcesInflight(key string, job *albumSourcesInflight) {
+	if r == nil || strings.TrimSpace(key) == "" || job == nil || r.albumSourcesInflight == nil {
+		return
+	}
+	r.albumSourcesInflightMu.Lock()
+	if current := r.albumSourcesInflight[key]; current == job {
+		delete(r.albumSourcesInflight, key)
+	}
+	r.albumSourcesInflightMu.Unlock()
+}
+
+// albumSourcesLatePass is the one bounded late pass for providers that did not
+// answer inside the visible album budget.
+type albumSourcesLatePass struct {
+	budgets             sourceBudgetPlan
+	albumKey            string
+	albumTitle          string
+	artistName          string
+	tracks              []metadata.TrackMeta
+	pending             []string
+	sourceOrder         []string
+	minSeeders          int
+	sessionID           string
+	includeCandidateIDs bool
+	inflightKey         string
+	job                 *albumSourcesInflight
+	albumResolver       *resolvers.AlbumSourceResolver
+	sessions            *sourceSessionStore
+	policy              resolvers.SourceRankingPolicy
+}
+
+// runLateAlbumSourcesPass re-queries only the pending providers inside the
+// grace window, upserts changed rows into the live session and emits
+// phase="late" upserts followed by phase="late_done". It never writes the
+// result cache (a late pass is partial by definition).
+func (r *Router) runLateAlbumSourcesPass(ctx context.Context, req *albumSourcesLatePass, emitter *albumSourcesProgressEmitter) {
+	if r == nil || req == nil || emitter == nil || req.albumResolver == nil || req.sessions == nil {
+		return
+	}
+	defer r.unregisterAlbumSourcesInflight(req.inflightKey, req.job)
+	if ctx == nil || ctx.Err() != nil {
+		emitter.emitLateDone(req.pending, "canceled")
+		return
+	}
+	forceYouTube := false
+	for _, id := range req.pending {
+		if id == resolvers.ProviderKindYouTubeMusic {
+			forceYouTube = true
+			break
+		}
+	}
+	res, err := req.albumResolver.Resolve(ctx, resolvers.AlbumSourcesOptions{
+		Tracks:               append([]metadata.TrackMeta(nil), req.tracks...),
+		AlbumKey:             req.albumKey,
+		AlbumTitle:           req.albumTitle,
+		ArtistName:           req.artistName,
+		IncludeExternal:      true,
+		SourceOrder:          req.sourceOrder,
+		MinTorrentSeeders:    req.minSeeders,
+		TotalTimeout:         req.budgets.AlbumGrace,
+		ProviderTimeout:      req.budgets.AlbumProviderCall,
+		ProviderPhaseTimeout: req.budgets.AlbumGrace,
+		InspectTimeout:       req.budgets.AlbumInspectCall,
+		InspectConcurrency:   req.budgets.AlbumInspectConcur,
+		YouTubeReserve:       minDuration(req.budgets.AlbumYouTube, req.budgets.AlbumGrace),
+		OnlyProviderIDs:      append([]string(nil), req.pending...),
+		SkipLocal:            true,
+		ForceYouTube:         forceYouTube,
+	})
+	if err != nil {
+		emitter.emitLateDone(req.pending, "failed")
+		return
+	}
+	changed := req.sessions.UpsertSources(req.sessionID, res.Sources)
+	if len(changed) > 0 {
+		dtos := mapLateAlbumSources(changed, req.includeCandidateIDs)
+		SortAlbumSourcesDTOs(dtos, req.policy)
+		emitter.emitLate(dtos, dtoSourceKeys(dtos), res.InspectDone, res.InspectTotal)
+	}
+	errCode := ""
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		errCode = "timeout"
+	} else if errors.Is(ctx.Err(), context.Canceled) {
+		errCode = "canceled"
+	}
+	emitter.emitLateDone(res.ProvidersPending, errCode)
 }
 
 // albumSourcesResultCacheKey builds the shared album-source result cache key. The
@@ -359,6 +529,7 @@ func resolveAlbumSourcesForCache(
 	albumKey, albumTitle, artistName string,
 	tracks []metadata.TrackMeta,
 	includeExternal, forceRefresh, writeCache bool,
+	plan sourceBudgetPlan,
 	progress ...func(resolvers.AlbumSourcesProgress),
 ) (resolvers.AlbumSourcesResult, bool, error) {
 	if resolver == nil || sessions == nil {
@@ -378,25 +549,31 @@ func resolveAlbumSourcesForCache(
 	options := resolvers.AlbumSourcesOptions{
 		Tracks: tracks, AlbumKey: albumKey, AlbumTitle: albumTitle, ArtistName: artistName,
 		IncludeExternal: includeExternal, Quality: "", Progress: progressFn,
-	}
-	if writeCache {
-		// Interactive dialog budgets; the background warm planner keeps 45 s.
-		options.TotalTimeout = 25 * time.Second
-		options.ProviderTimeout = 8 * time.Second
-		options.InspectTimeout = 8 * time.Second
+		TotalTimeout:         plan.AlbumTotal,
+		ProviderTimeout:      plan.AlbumProviderCall,
+		ProviderPhaseTimeout: plan.AlbumProviderPhase,
+		InspectTimeout:       plan.AlbumInspectCall,
+		InspectConcurrency:   plan.AlbumInspectConcur,
+		YouTubeReserve:       plan.AlbumYouTube,
+		LocalTimeout:         plan.AlbumLocal,
 	}
 	res, err := resolver.Resolve(ctx, options)
 	if err != nil {
 		return resolvers.AlbumSourcesResult{}, false, err
 	}
-	if writeCache {
+	// UI Milestone 60: a timeout or a truncated pass must never be cached as if
+	// it were a complete answer.
+	if writeCache && res.Complete {
 		sessions.PutCached(cacheKey, res)
 	}
 	return res, false, nil
 }
 
-func albumSourcesState(sources []AlbumSourceDTO) string {
+func albumSourcesState(sources []AlbumSourceDTO, timedOut bool) string {
 	if len(sources) == 0 {
+		if timedOut {
+			return "timed_out"
+		}
 		return "empty"
 	}
 	best := 0
@@ -425,7 +602,7 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID, YouTubeTrackCount: src.YouTubeTrackCount,
 			IsDiscography: src.IsDiscography, AudioFileCount: src.AudioFileCount, MatchedFolder: src.MatchedFolder,
 			Delivery: src.Delivery,
-			Codec: src.Codec, Quality: src.Quality, SizeBytes: src.SizeBytes, Seeders: src.Seeders,
+			Codec:    src.Codec, Quality: src.Quality, SizeBytes: src.SizeBytes, Seeders: src.Seeders,
 			Coverage: AlbumSourceCoverage{
 				MatchedTracks: src.MatchedTracks, TotalTracks: src.TotalTracks,
 				Percent: src.Percent, Complete: src.CoverageComplete,
@@ -458,6 +635,46 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			}
 		}
 		applyAlbumDebridCapabilityState(&dto, cap)
+		if includeIDs {
+			ids := make(map[string]string, len(src.TrackCandidates))
+			for k, c := range src.TrackCandidates {
+				if c.CandidateID != "" {
+					ids[k] = c.CandidateID
+				}
+			}
+			dto.TrackCandidateIDs = ids
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+// mapLateAlbumSources maps late-pass rows without touching Router state. It is
+// used by the detached late goroutine, which must not race Router.Stop.
+func mapLateAlbumSources(sources []resolvers.AlbumSource, includeIDs bool) []AlbumSourceDTO {
+	out := make([]AlbumSourceDTO, 0, len(sources))
+	for i, src := range sources {
+		dto := AlbumSourceDTO{
+			SourceID: src.SourceID, SourceKey: src.SourceKey, InspectState: src.InspectState,
+			Rank: i + 1, ReleaseTitle: src.ReleaseTitle,
+			Tier: src.Tier, AvailabilityTier: src.AvailabilityTier, Visibility: src.Visibility,
+			GroupID: src.GroupID, GroupName: src.GroupName,
+			ProviderID: src.ProviderID, ProviderKind: src.ProviderKind, ProviderName: src.ProviderName,
+			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2, ArchiveIdentifier: src.ArchiveIdentifier,
+			YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID, YouTubeTrackCount: src.YouTubeTrackCount,
+			IsDiscography: src.IsDiscography, AudioFileCount: src.AudioFileCount, MatchedFolder: src.MatchedFolder,
+			Delivery: src.Delivery,
+			Codec:    src.Codec, Quality: src.Quality, SizeBytes: src.SizeBytes, Seeders: src.Seeders,
+			Coverage: AlbumSourceCoverage{
+				MatchedTracks: src.MatchedTracks, TotalTracks: src.TotalTracks,
+				Percent: src.Percent, Complete: src.CoverageComplete,
+				Provisional: src.InspectState == "pending",
+			},
+			UnmatchedCount: src.UnmatchedCount, UnmatchedTracks: src.Unmatched,
+			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
+			DebridProviderName: src.DebridProvider, Downloadable: src.Downloadable,
+			RequiresDebridCache: src.RequiresDebrid, DownloadDisabledText: src.DisabledReason,
+		}
 		if includeIDs {
 			ids := make(map[string]string, len(src.TrackCandidates))
 			for k, c := range src.TrackCandidates {

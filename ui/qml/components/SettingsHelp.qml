@@ -67,6 +67,14 @@ QtObject {
             text: qsTr("Minimum number of seeders required before an uncached torrent counts as usable instead of falling back to lower-priority sources like YouTube Music."),
             note: qsTr("Default is 2 seeders (torrents with 0 or 1 seeder are treated as weak).")
         },
+        "playback.album_source_budget_sec": {
+            text: qsTr("How long the album source search keeps listening before it shows a partial result. Sources appear as providers answer, so a longer budget only adds late results; it never delays playback."),
+            note: qsTr("Default 45 seconds (10–120). Torznab requests are capped below this budget.")
+        },
+        "playback.track_source_budget_sec": {
+            text: qsTr("How long a track source search may take before playback starts with the best source found so far."),
+            note: qsTr("Keep this short: every extra second is silence. Default 10 seconds (3–30). The album budget never delays playback.")
+        },
         "playback.youtube_preferred_format": {
             text: qsTr("Preferred container and codec when streaming or downloading from YouTube Music (Opus by default, or M4A). peerpolisd always selects the highest available bitrate and sample rate."),
             note: qsTr("Synced with peerpolisd and applied to streams, downloads, cache, and offline pins.")

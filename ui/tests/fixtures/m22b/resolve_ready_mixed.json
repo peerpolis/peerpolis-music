@@ -6,15 +6,22 @@
     "client_token": "golden-token",
     "complete": true,
     "daemon_connected": true,
+    "deadline_ms": 45000,
     "debrid_enabled": true,
     "debrid_providers_available": 1,
+    "elapsed_ms": 0,
     "expires_at_unix_ms": 1770000000000,
     "expires_in_ms": 1800000,
     "external_included": true,
     "external_mode": "auto",
     "external_providers_available": 2,
     "external_requested": true,
+    "inspect_done": 0,
+    "inspect_total": 0,
+    "late_window_ms": 0,
     "ordering_summary": "Local → Internet Archive → Debrid Cached → PeerPolis Groups → Public Swarm → YouTube Music (Lossless First)",
+    "partial": false,
+    "providers_answered": 0,
     "query_budget": {
       "inspect_calls_limit": 8,
       "inspect_calls_used": 0,
@@ -117,6 +124,7 @@
       "2": 1,
       "4": 1
     },
+    "timed_out": false,
     "total_tracks": 3,
     "warnings": [
       "One release could not be inspected; coverage may be incomplete."

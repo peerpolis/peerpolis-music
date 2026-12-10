@@ -723,7 +723,7 @@ private slots:
 
     // T-D14: Refresh ignores the loading state, then cancels the previous token,
     // clears stale sources/session and issues exactly one forced resolve.
-    void refreshCancelsInflightAndClearsState()
+    void refreshCancelsInflightAndKeepsRows()
     {
         m16::MainFixture f;
         QObject* dialog = nullptr;
@@ -752,17 +752,21 @@ private slots:
         QCOMPARE(refreshParams.value(QStringLiteral("force_refresh")).toBool(), true);
         QVERIFY(refreshParams.value(QStringLiteral("client_token")).toString() != firstToken);
         QCOMPARE(dialogState(dialog), QStringLiteral("loading"));
-        QCOMPARE(dialog->property("sessionId").toString(), QString());
-        QCOMPARE(dialog->property("selectedSourceId").toString(), QString());
-        QVERIFY(!itemVisible(f.window, QStringLiteral("sourceRow_src_1")));
+        // UI Milestone 60: refresh recomputes without discarding visible rows.
+        QCOMPARE(dialog->property("sessionId").toString(), QStringLiteral("sess-1"));
+        QCOMPARE(dialog->property("selectedSourceId").toString(), QStringLiteral("src_1"));
+        QCOMPARE(dialog->property("refreshing").toBool(), true);
+        QVERIFY(itemVisible(f.window, QStringLiteral("sourceRow_src_1")));
 
         request = f.bridge.lastRequestIdFor(QStringLiteral("album.sources.resolve"));
         f.bridge.failWithCode(request, QStringLiteral("album.sources.resolve"),
                               QStringLiteral("Could not prepare the source list."),
                               QStringLiteral("session_error"));
         f.waitSettled(40);
-        QCOMPARE(dialogState(dialog), QStringLiteral("error"));
-        QVERIFY(dialog->property("errorText").toString().contains(QStringLiteral("Could not prepare the source list")));
+        // A failed refresh restores the previous list with a warning.
+        QCOMPARE(dialogState(dialog), QStringLiteral("ready"));
+        QCOMPARE(dialog->property("sources").toList().size(), 1);
+        QVERIFY(itemVisible(f.window, QStringLiteral("sourceRow_src_1")));
 
         QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
         f.waitSettled(20);

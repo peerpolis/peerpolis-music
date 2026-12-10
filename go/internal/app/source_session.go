@@ -131,6 +131,7 @@ func (s *sourceSessionStore) Create(albumKey, albumMBID, token string, tracks []
 		delete(s.byAlbum, albumKey)
 	}
 	id := newSourceSessionID()
+	res = normalizeAlbumSourceIDs(res)
 	sess := &sourceSession{
 		ID: id, AlbumKey: albumKey, AlbumMBID: albumMBID, ClientToken: token,
 		Tracks: append([]metadata.TrackMeta(nil), tracks...), Result: res,
@@ -140,6 +141,42 @@ func (s *sourceSessionStore) Create(albumKey, albumMBID, token string, tracks []
 	s.byAlbum[albumKey] = id
 	s.candidatePruneLocked()
 	return sess, nil
+}
+
+// normalizeAlbumSourceIDs keeps every unique source id and reassigns only the
+// duplicates produced by the legacy ordinal `toSource` ids. This preserves the
+// seeded fixtures (src_local/src_grp/src_ext) while guaranteeing that a
+// session can be addressed by source id.
+func normalizeAlbumSourceIDs(res resolvers.AlbumSourcesResult) resolvers.AlbumSourcesResult {
+	seen := make(map[string]bool, len(res.Sources))
+	next := 1
+	for i := range res.Sources {
+		id := strings.TrimSpace(res.Sources[i].SourceID)
+		if id == "" || seen[id] {
+			for {
+				candidate := fmt.Sprintf("src_%d", next)
+				next++
+				if !seen[candidate] {
+					id = candidate
+					break
+				}
+			}
+			res.Sources[i].SourceID = id
+		}
+		seen[id] = true
+	}
+	return res
+}
+
+// InvalidateCached clears only the resolved album-result cache. Live source
+// sessions survive, so an open dialog is not broken by a settings change.
+func (s *sourceSessionStore) InvalidateCached() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cached = make(map[string]cachedAlbumSources)
+	s.mu.Unlock()
 }
 
 func (s *sourceSessionStore) Get(id string) (*sourceSession, error) {
@@ -196,6 +233,61 @@ func (s *sourceSessionStore) AppendSources(id string, extra []resolvers.AlbumSou
 		added = append(added, src)
 	}
 	return added
+}
+
+// UpsertSources merges late-resolved sources into a live session. Existing
+// sources are updated in place (SourceID preserved) and new sources receive a
+// free id. It returns every changed row so the caller can emit late upserts.
+func (s *sourceSessionStore) UpsertSources(id string, extra []resolvers.AlbumSource) []resolvers.AlbumSource {
+	if s == nil || strings.TrimSpace(id) == "" || len(extra) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok || sess == nil {
+		return nil
+	}
+	indexByKey := make(map[string]int, len(sess.Result.Sources))
+	usedIDs := make(map[string]bool, len(sess.Result.Sources))
+	for i, src := range sess.Result.Sources {
+		if src.SourceKey != "" {
+			indexByKey[src.SourceKey] = i
+		}
+		if src.SourceID != "" {
+			usedIDs[src.SourceID] = true
+		}
+	}
+	freeID := func() string {
+		for i := 1; ; i++ {
+			candidate := fmt.Sprintf("src_%d", i)
+			if !usedIDs[candidate] {
+				usedIDs[candidate] = true
+				return candidate
+			}
+		}
+	}
+	changed := make([]resolvers.AlbumSource, 0, len(extra))
+	for _, src := range extra {
+		if src.SourceKey == "" {
+			continue
+		}
+		if idx, exists := indexByKey[src.SourceKey]; exists {
+			existing := sess.Result.Sources[idx]
+			src.SourceID = existing.SourceID
+			if src.SourceID == "" {
+				src.SourceID = freeID()
+			}
+			sess.Result.Sources[idx] = src
+			changed = append(changed, src)
+			continue
+		}
+		src.SourceID = freeID()
+		indexByKey[src.SourceKey] = len(sess.Result.Sources)
+		sess.Result.Sources = append(sess.Result.Sources, src)
+		changed = append(changed, src)
+	}
+	return changed
 }
 
 func (s *sourceSessionStore) InvalidateAlbum(albumKey string) {

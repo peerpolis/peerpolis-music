@@ -57,6 +57,15 @@ const (
 	SourceKindYouTubeMusic       = "youtube_music"
 	DefaultWeakTorrentMinSeeders = 2
 	MaxWeakTorrentMinSeeders     = 10
+
+	// UI Milestone 60: measured, independently configurable source-resolution
+	// budgets. They are user-facing seconds; internal phases derive from them.
+	DefaultAlbumSourceBudgetSec = 45
+	MinAlbumSourceBudgetSec     = 10
+	MaxAlbumSourceBudgetSec     = 120
+	DefaultTrackSourceBudgetSec = 10
+	MinTrackSourceBudgetSec     = 3
+	MaxTrackSourceBudgetSec     = 30
 )
 
 // DefaultSourceOrder returns the default remote source priority order.
@@ -132,6 +141,9 @@ type PlaybackSettings struct {
 	PreferDebridOverSwarm     bool     `json:"prefer_debrid_over_swarm"`    // default true
 	SourceOrder               []string `json:"source_order"`                // ordered permutation of ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
 	WeakTorrentMinSeeders     int      `json:"weak_torrent_min_seeders"`    // 1..10; default 2 (0-1 seeders without Debrid cache treated as unusable)
+	// UI Milestone 60: independent, live-applied album/track source budgets.
+	AlbumSourceBudgetSec int `json:"album_source_budget_sec"` // 10..120; default 45
+	TrackSourceBudgetSec int `json:"track_source_budget_sec"` // 3..30; default 10
 }
 
 // NetworkSettings configures Wi-Fi vs. metered quality profiles, sync/seeding constraints,
@@ -561,6 +573,8 @@ func DefaultSettings() Settings {
 			PreferDebridOverSwarm:     true,
 			SourceOrder:               DefaultSourceOrder(),
 			WeakTorrentMinSeeders:     DefaultWeakTorrentMinSeeders,
+			AlbumSourceBudgetSec:      DefaultAlbumSourceBudgetSec,
+			TrackSourceBudgetSec:      DefaultTrackSourceBudgetSec,
 		},
 		Network: NetworkSettings{
 			WiFiQualityProfile:       "lossless",
@@ -643,6 +657,22 @@ func normalizeQualityProfile(raw, fallback string) string {
 	}
 }
 
+// clampIntSetting applies the user-facing fallback for zero/negative values and
+// clamps an existing value into [min, max]. It is intentionally permissive: a
+// typed but out-of-range settings payload is normalized, never rejected.
+func clampIntSetting(value, fallback, min, max int) int {
+	if value <= 0 {
+		return fallback
+	}
+	if value < min {
+		return min
+	}
+	if value > max {
+		return max
+	}
+	return value
+}
+
 func normalizeSettings(s Settings) Settings {
 	s.Metadata.TheAudioDBAPIKey = strings.TrimSpace(s.Metadata.TheAudioDBAPIKey)
 	s.Metadata.FanartTVAPIKey = strings.TrimSpace(s.Metadata.FanartTVAPIKey)
@@ -707,6 +737,10 @@ func normalizeSettings(s Settings) Settings {
 	} else if s.Playback.WeakTorrentMinSeeders > MaxWeakTorrentMinSeeders {
 		s.Playback.WeakTorrentMinSeeders = MaxWeakTorrentMinSeeders
 	}
+	s.Playback.AlbumSourceBudgetSec = clampIntSetting(s.Playback.AlbumSourceBudgetSec,
+		DefaultAlbumSourceBudgetSec, MinAlbumSourceBudgetSec, MaxAlbumSourceBudgetSec)
+	s.Playback.TrackSourceBudgetSec = clampIntSetting(s.Playback.TrackSourceBudgetSec,
+		DefaultTrackSourceBudgetSec, MinTrackSourceBudgetSec, MaxTrackSourceBudgetSec)
 
 	s.Network.WiFiQualityProfile = normalizeQualityProfile(s.Network.WiFiQualityProfile, "lossless")
 	s.Network.MeteredQualityProfile = normalizeQualityProfile(s.Network.MeteredQualityProfile, "balanced")

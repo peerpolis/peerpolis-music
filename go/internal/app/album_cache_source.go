@@ -724,7 +724,7 @@ func (r *Router) newAlbumCacheSourcePlanner(albumResolver *resolvers.AlbumSource
 			return item, pinErr
 		},
 		resolve: func(ctx context.Context, albumKey, albumMBID, albumTitle, artistName string, tracks []metadata.TrackMeta, includeExternal bool) (resolvers.AlbumSourcesResult, error) {
-			res, _, err := resolveAlbumSourcesForCache(ctx, albumResolver, sessions, albumKey, albumTitle, artistName, tracks, includeExternal, false, false)
+			res, _, err := resolveAlbumSourcesForCache(ctx, albumResolver, sessions, albumKey, albumTitle, artistName, tracks, includeExternal, false, false, r.sourceBudgets())
 			return res, err
 		},
 		open: func(ctx context.Context, candidate resolvers.StreamCandidate, spec library.OfflineTrackSpec) (string, error) {

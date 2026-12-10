@@ -22,6 +22,8 @@ type albumSourcesEmptyInput struct {
 	ProviderErrorCount int
 	SourceCount        int
 	TrackCount         int
+	// UI Milestone 60: the pass reached its budget before any provider answered.
+	TimedOut bool
 }
 
 // Empty-result reason codes surfaced by album.sources.resolve. They are stable
@@ -33,6 +35,7 @@ const (
 	albumSourcesEmptyAllProvidersFailed   = "all_providers_failed"
 	albumSourcesEmptyQueryBudgetExhausted = "query_budget_exhausted"
 	albumSourcesEmptyExternalNotRequested = "external_not_requested"
+	albumSourcesEmptySearchTimeout        = "search_timeout"
 	albumSourcesEmptyNoSourcesFound       = "no_sources_found"
 )
 
@@ -42,6 +45,9 @@ const (
 func explainEmptyAlbumSources(in albumSourcesEmptyInput) (string, string) {
 	if in.SourceCount > 0 {
 		return "", ""
+	}
+	if in.TimedOut {
+		return albumSourcesEmptySearchTimeout, "The source search reached its time budget before any provider answered. Results still arriving are added automatically; retry, or raise the album source budget in Settings -> Sources."
 	}
 	if !in.DaemonConnected {
 		return albumSourcesEmptyDaemonOffline, "peerpolisd is offline, so local and group sources could not be checked. Reconnect the daemon and try again."

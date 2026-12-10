@@ -24,6 +24,13 @@ type albumSourcesProgressEvent struct {
 	InspectTotal    int                         `json:"inspect_total"`
 	Partial         bool                        `json:"partial"`
 	ElapsedMS       int64                       `json:"elapsed_ms"`
+	// UI Milestone 60: budget truth and late-provider upserts.
+	TimedOut         bool     `json:"timed_out,omitempty"`
+	DeadlineMS       int64    `json:"deadline_ms,omitempty"`
+	LateWindowMS     int64    `json:"late_window_ms,omitempty"`
+	LateDone         bool     `json:"late_done,omitempty"`
+	LateError        string   `json:"late_error,omitempty"`
+	ProvidersPending []string `json:"providers_pending,omitempty"`
 	// UI M33: Debrid phase counters. These are independent of the search provider
 	// counters above and must not drive the search progress bar.
 	DebridProvidersDone  int  `json:"debrid_providers_done,omitempty"`
@@ -32,12 +39,14 @@ type albumSourcesProgressEvent struct {
 }
 
 type albumSourcesProgressEmitter struct {
-	mu        sync.Mutex
-	emit      func(string, any) error
-	mapSource func(resolvers.AlbumSource) AlbumSourceDTO
-	token     string
-	started   time.Time
-	seq       int
+	mu           sync.Mutex
+	emit         func(string, any) error
+	mapSource    func(resolvers.AlbumSource) AlbumSourceDTO
+	token        string
+	started      time.Time
+	seq          int
+	deadlineMS   int64
+	lateWindowMS int64
 }
 
 func newAlbumSourcesProgressEmitter(
@@ -61,17 +70,21 @@ func (e *albumSourcesProgressEmitter) handle(p resolvers.AlbumSourcesProgress) {
 	defer e.mu.Unlock()
 	e.seq++
 	ev := albumSourcesProgressEvent{
-		ClientToken:     e.token,
-		Seq:             e.seq,
-		Phase:           p.Phase,
-		Provider:        p.Provider,
-		ProvidersTotal:  p.ProvidersTotal,
-		ProvidersDone:   p.ProvidersDone,
-		ProvidersFailed: p.ProvidersFailed,
-		InspectDone:     p.InspectDone,
-		InspectTotal:    p.InspectTotal,
-		Partial:         true,
-		ElapsedMS:       p.ElapsedMS,
+		ClientToken:      e.token,
+		Seq:              e.seq,
+		Phase:            p.Phase,
+		Provider:         p.Provider,
+		ProvidersTotal:   p.ProvidersTotal,
+		ProvidersDone:    p.ProvidersDone,
+		ProvidersFailed:  p.ProvidersFailed,
+		InspectDone:      p.InspectDone,
+		InspectTotal:     p.InspectTotal,
+		Partial:          true,
+		ElapsedMS:        p.ElapsedMS,
+		TimedOut:         p.Phase == "timeout",
+		DeadlineMS:       e.deadlineMS,
+		LateWindowMS:     e.lateWindowMS,
+		ProvidersPending: p.ProvidersPending,
 	}
 	if ev.ElapsedMS <= 0 {
 		ev.ElapsedMS = time.Since(e.started).Milliseconds()
@@ -81,6 +94,56 @@ func (e *albumSourcesProgressEmitter) handle(p resolvers.AlbumSourcesProgress) {
 			continue
 		}
 		ev.Sources = append(ev.Sources, e.mapSource(src))
+	}
+	_ = e.emit("album.sources.progress", ev)
+}
+
+// emitLate appends or updates rows discovered after the album deadline. The
+// rows are already in the live session, so their source_id is selectable.
+func (e *albumSourcesProgressEmitter) emitLate(rows []AlbumSourceDTO, rankedKeys []string, inspectDone, inspectTotal int) {
+	if e == nil || e.emit == nil || len(rows) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seq++
+	ev := albumSourcesProgressEvent{
+		ClientToken:  e.token,
+		Seq:          e.seq,
+		Phase:        "late",
+		Sources:      rows,
+		RankedKeys:   rankedKeys,
+		InspectDone:  inspectDone,
+		InspectTotal: inspectTotal,
+		Partial:      true,
+		TimedOut:     true,
+		DeadlineMS:   e.deadlineMS,
+		LateWindowMS: e.lateWindowMS,
+		ElapsedMS:    time.Since(e.started).Milliseconds(),
+	}
+	_ = e.emit("album.sources.progress", ev)
+}
+
+// emitLateDone closes the late window exactly once per job.
+func (e *albumSourcesProgressEmitter) emitLateDone(pending []string, errCode string) {
+	if e == nil || e.emit == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seq++
+	ev := albumSourcesProgressEvent{
+		ClientToken:      e.token,
+		Seq:              e.seq,
+		Phase:            "late_done",
+		Partial:          true,
+		TimedOut:         true,
+		DeadlineMS:       e.deadlineMS,
+		LateWindowMS:     e.lateWindowMS,
+		LateDone:         true,
+		LateError:        errCode,
+		ProvidersPending: pending,
+		ElapsedMS:        time.Since(e.started).Milliseconds(),
 	}
 	_ = e.emit("album.sources.progress", ev)
 }

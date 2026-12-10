@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=cc74bcb117bb5336bcf35892352a3144730db02f
-core_commit_subject=feat(m29): YouTube Music session diagnostics and public playlist resolution
-api_proto_sha256=d35d011a40efaf7d1a20f523654dd494f7e9d847d33f3606af1daac84703ef32
+core_repo=../peerpolis
+core_commit=4db5924699359380bad0c0226e4e9e8b576abbd7
+core_commit_subject=feat(m30-1): add staging and temporary-file audit
+api_proto_sha256=b6629f864ea1482d47c0a144dda629f9a88fc62f108b1b28d5d996de0d7f2af5
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=122
+rpc_count=123

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
@@ -42,24 +43,36 @@ type AlbumSourcesOptions struct {
 	TotalTimeout    time.Duration
 	ProviderTimeout time.Duration
 	InspectTimeout  time.Duration
-	Progress        func(AlbumSourcesProgress)
+	// UI Milestone 60: phase budgets and late-provider filtering. Zero values
+	// keep the historical behaviour (all providers inside TotalTimeout).
+	ProviderPhaseTimeout time.Duration
+	LocalTimeout         time.Duration
+	InspectConcurrency   int
+	YouTubeReserve       time.Duration
+	// OnlyProviderIDs restricts an album pass to the given provider ids (the
+	// late pass after a truncated search). Empty means "all providers".
+	OnlyProviderIDs []string
+	// SkipLocal omits the Tier 1-3 local/group pass (late pass only).
+	SkipLocal bool
+	Progress  func(AlbumSourcesProgress)
 }
 
 // AlbumSourcesProgress is one incremental album-source update. Sources are
 // upserts keyed by SourceKey; the client appends new keys and updates existing
 // rows in place. InspectState drives the provisional coverage copy.
 type AlbumSourcesProgress struct {
-	Phase           string
-	Sources         []AlbumSource
-	Provider        *ProviderProgress
-	ProvidersDone   int
-	ProvidersTotal  int
-	ProvidersFailed int
-	InspectDone     int
-	InspectTotal    int
-	ExternalQueried bool
-	Complete        bool
-	ElapsedMS       int64
+	Phase            string
+	Sources          []AlbumSource
+	Provider         *ProviderProgress
+	ProvidersDone    int
+	ProvidersTotal   int
+	ProvidersFailed  int
+	InspectDone      int
+	InspectTotal     int
+	ExternalQueried  bool
+	Complete         bool
+	ProvidersPending []string
+	ElapsedMS        int64
 }
 
 // UnmatchedTrack explains why a release does not cover an album track.
@@ -71,67 +84,74 @@ type UnmatchedTrack struct {
 
 // AlbumSource is one coherent release discovered for an album.
 type AlbumSource struct {
-	SourceID          string                     `json:"source_id"`
-	SourceKey         string                     `json:"source_key,omitempty"`
-	InspectState      string                     `json:"inspect_state,omitempty"`
-	ReleaseTitle      string                     `json:"release_title"`
-	Tier              int                        `json:"tier"`
-	AvailabilityTier  string                     `json:"availability_tier"`
-	Visibility        string                     `json:"visibility"`
-	GroupID           string                     `json:"group_id,omitempty"`
-	GroupName         string                     `json:"group_name,omitempty"`
-	ProviderID        string                     `json:"provider_id,omitempty"`
-	ProviderKind      string                     `json:"provider_kind,omitempty"`
-	ProviderName      string                     `json:"provider_name,omitempty"`
-	InfoHash          string                     `json:"info_hash,omitempty"`
-	InfoHashV2        string                     `json:"info_hash_v2,omitempty"`
-	ArchiveIdentifier string                     `json:"archive_identifier,omitempty"`
-	YouTubeAlbumID    string                     `json:"youtube_album_id,omitempty"`
-	YouTubeVideoID    string                     `json:"youtube_video_id,omitempty"`
-	YouTubeTrackCount int                        `json:"youtube_track_count,omitempty"`
-	IsDiscography     bool                       `json:"is_discography,omitempty"`
-	AudioFileCount    int                        `json:"audio_file_count,omitempty"`
-	MatchedFolder     string                     `json:"matched_folder,omitempty"`
-	Delivery          string                     `json:"delivery,omitempty"`
-	Codec             string                     `json:"codec,omitempty"`
-	Quality           string                     `json:"quality,omitempty"`
-	BitrateKbps       int                        `json:"bitrate_kbps,omitempty"`
-	SampleRateHz      int                        `json:"sample_rate_hz,omitempty"`
-	BitDepth          int                        `json:"bit_depth,omitempty"`
-	Channels          int                        `json:"channels,omitempty"`
-	QualityProbed     bool                       `json:"quality_probed,omitempty"`
-	SizeBytes         uint64                     `json:"size_bytes,omitempty"`
-	Seeders           int                        `json:"seeders"`
-	MatchedTracks     int                        `json:"matched_tracks"`
-	TotalTracks       int                        `json:"total_tracks"`
-	Percent           int                        `json:"coverage_percent"`
-	CoverageComplete  bool                       `json:"coverage_complete"`
-	UnmatchedCount    int                        `json:"unmatched_count"`
-	Unmatched         []UnmatchedTrack           `json:"unmatched_tracks,omitempty"`
-	DebridStatus      string                     `json:"debrid_status,omitempty"`
-	DebridProviderID  string                     `json:"debrid_provider_id,omitempty"`
-	DebridProvider    string                     `json:"debrid_provider_name,omitempty"`
-	Downloadable      bool                       `json:"downloadable"`
-	RequiresDebrid    bool                       `json:"requires_debrid_cache"`
-	DisabledReason    string                     `json:"download_disabled_reason,omitempty"`
-	TrackCandidates   map[string]StreamCandidate `json:"-"`
+	SourceID          string                      `json:"source_id"`
+	SourceKey         string                      `json:"source_key,omitempty"`
+	InspectState      string                      `json:"inspect_state,omitempty"`
+	ReleaseTitle      string                      `json:"release_title"`
+	Tier              int                         `json:"tier"`
+	AvailabilityTier  string                      `json:"availability_tier"`
+	Visibility        string                      `json:"visibility"`
+	GroupID           string                      `json:"group_id,omitempty"`
+	GroupName         string                      `json:"group_name,omitempty"`
+	ProviderID        string                      `json:"provider_id,omitempty"`
+	ProviderKind      string                      `json:"provider_kind,omitempty"`
+	ProviderName      string                      `json:"provider_name,omitempty"`
+	InfoHash          string                      `json:"info_hash,omitempty"`
+	InfoHashV2        string                      `json:"info_hash_v2,omitempty"`
+	ArchiveIdentifier string                      `json:"archive_identifier,omitempty"`
+	YouTubeAlbumID    string                      `json:"youtube_album_id,omitempty"`
+	YouTubeVideoID    string                      `json:"youtube_video_id,omitempty"`
+	YouTubeTrackCount int                         `json:"youtube_track_count,omitempty"`
+	IsDiscography     bool                        `json:"is_discography,omitempty"`
+	AudioFileCount    int                         `json:"audio_file_count,omitempty"`
+	MatchedFolder     string                      `json:"matched_folder,omitempty"`
+	Delivery          string                      `json:"delivery,omitempty"`
+	Codec             string                      `json:"codec,omitempty"`
+	Quality           string                      `json:"quality,omitempty"`
+	BitrateKbps       int                         `json:"bitrate_kbps,omitempty"`
+	SampleRateHz      int                         `json:"sample_rate_hz,omitempty"`
+	BitDepth          int                         `json:"bit_depth,omitempty"`
+	Channels          int                         `json:"channels,omitempty"`
+	QualityProbed     bool                        `json:"quality_probed,omitempty"`
+	SizeBytes         uint64                      `json:"size_bytes,omitempty"`
+	Seeders           int                         `json:"seeders"`
+	MatchedTracks     int                         `json:"matched_tracks"`
+	TotalTracks       int                         `json:"total_tracks"`
+	Percent           int                         `json:"coverage_percent"`
+	CoverageComplete  bool                        `json:"coverage_complete"`
+	UnmatchedCount    int                         `json:"unmatched_count"`
+	Unmatched         []UnmatchedTrack            `json:"unmatched_tracks,omitempty"`
+	DebridStatus      string                      `json:"debrid_status,omitempty"`
+	DebridProviderID  string                      `json:"debrid_provider_id,omitempty"`
+	DebridProvider    string                      `json:"debrid_provider_name,omitempty"`
+	Downloadable      bool                        `json:"downloadable"`
+	RequiresDebrid    bool                        `json:"requires_debrid_cache"`
+	DisabledReason    string                      `json:"download_disabled_reason,omitempty"`
+	TrackCandidates   map[string]StreamCandidate  `json:"-"`
 	DiscographyFiles  []*pbv1.ExternalTorrentFile `json:"-"`
 }
 
 // AlbumSourcesResult is the complete scan output before session wrapping.
 type AlbumSourcesResult struct {
-	Sources                []AlbumSource
-	Warnings               []string
-	ProviderErrors         []ProviderError
-	TierMix                map[string]int
-	ProviderQueries        int
-	InspectCalls           int
-	ExternalQueried        bool
-	ExternalProviderCount  int
-	DebridProviderCount    int
-	SourceOrderApplied     []string
-	OrderingSummary        string
-	Complete               bool
+	Sources               []AlbumSource
+	Warnings              []string
+	ProviderErrors        []ProviderError
+	TierMix               map[string]int
+	ProviderQueries       int
+	InspectCalls          int
+	ExternalQueried       bool
+	ExternalProviderCount int
+	DebridProviderCount   int
+	SourceOrderApplied    []string
+	OrderingSummary       string
+	Complete              bool
+	// UI Milestone 60: a truncated pass did not finish every provider and
+	// inspection inside the budget. Partial rows are still valid.
+	Truncated              bool
+	ProvidersAnswered      []string
+	ProvidersPending       []string
+	InspectDone            int
+	InspectTotal           int
 	TimingsMS              map[string]int64
 	YouTubeQueried         bool
 	YouTubeCapabilityState string
@@ -245,37 +265,45 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 
 	// Tier 1-3: daemon-local, group and pool candidates. Concurrency 2.
 	incExt := false
-	sem := make(chan struct{}, 2)
-	var wg sync.WaitGroup
 	var mu sync.Mutex
-	for _, tr := range tracks {
-		tr := tr
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-sem }()
-			pp, err := a.resolver.resolvePeerPolisTiers(ctx, tr, ResolveOptions{
-				IncludeExternal: &incExt, MaxCandidates: 8,
-			}, quality)
-			if err != nil {
-				return
-			}
-			mu.Lock()
-			for _, c := range pp {
-				if c.Tier >= TierExternal {
-					continue
+	if !opts.SkipLocal {
+		localTimeout := opts.LocalTimeout
+		if localTimeout <= 0 {
+			localTimeout = min(5*time.Second, totalTimeout/8)
+		}
+		localCtx, localCancel := context.WithTimeout(ctx, localTimeout)
+		sem := make(chan struct{}, 2)
+		var wg sync.WaitGroup
+		for _, tr := range tracks {
+			tr := tr
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-localCtx.Done():
+					return
 				}
-				taggedCands = append(taggedCands, albumTaggedCandidate{track: tr, cand: c})
-			}
-			mu.Unlock()
-		}()
+				defer func() { <-sem }()
+				pp, err := a.resolver.resolvePeerPolisTiers(localCtx, tr, ResolveOptions{
+					IncludeExternal: &incExt, MaxCandidates: 8,
+				}, quality)
+				if err != nil {
+					return
+				}
+				mu.Lock()
+				for _, c := range pp {
+					if c.Tier >= TierExternal {
+						continue
+					}
+					taggedCands = append(taggedCands, albumTaggedCandidate{track: tr, cand: c})
+				}
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+		localCancel()
 	}
-	wg.Wait()
 	localElapsedMS := time.Since(startedAt).Milliseconds()
 
 	// External provider inventory is always reported so the UI can explain an
@@ -326,13 +354,29 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		ProvidersTotal: len(providers),
 	})
 
-	// Tier 4: representative tracks only, bounded calls. Each provider emits a
-	// delta as soon as it settles; the client upserts by SourceKey.
+	// Tier 4: representative tracks only, bounded calls. Providers run in
+	// parallel so one slow endpoint can never starve the others; the whole
+	// phase is additionally bounded by ProviderPhaseTimeout.
 	availableProviders := make([]ExternalResolver, 0, len(providers))
 	for _, p := range providers {
 		if a.resolver.providerAvailable(p) {
 			availableProviders = append(availableProviders, p)
 		}
+	}
+	onlyIDs := map[string]bool{}
+	for _, id := range opts.OnlyProviderIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			onlyIDs[trimmed] = true
+		}
+	}
+	if len(onlyIDs) > 0 {
+		filtered := make([]ExternalResolver, 0, len(availableProviders))
+		for _, p := range availableProviders {
+			if onlyIDs[p.ID()] {
+				filtered = append(filtered, p)
+			}
+		}
+		availableProviders = filtered
 	}
 	policy := a.resolver.RankingPolicy(ResolveOptions{
 		QualityProfile: quality,
@@ -345,90 +389,183 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		a.resolver.mu.RUnlock()
 	}
 	earlyProviders, ytProvider, lateProviders := PartitionProvidersAroundYouTube(availableProviders, policy.SourceOrder)
+	ytQueryAllowed := (opts.IncludeExternal || opts.ForceYouTube) && a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube()
+	if ytProvider != nil && len(onlyIDs) > 0 && !onlyIDs[ytProvider.ID()] {
+		ytProvider = nil
+	}
+	ytSupported := ytProvider != nil && ytQueryAllowed
 
+	providerPhase := opts.ProviderPhaseTimeout
+	if providerPhase <= 0 {
+		providerPhase = totalTimeout
+	}
+	youtubeReserve := opts.YouTubeReserve
+	if youtubeReserve <= 0 {
+		youtubeReserve = min(10*time.Second, totalTimeout/4)
+	}
+	inspectWorkers := opts.InspectConcurrency
+	if inspectWorkers <= 0 {
+		inspectWorkers = 1
+	}
+	if inspectWorkers > 4 {
+		inspectWorkers = 4
+	}
+
+	providerSettled := map[string]bool{}
+	providerPending := map[string]bool{}
 	providersDone := 0
 	providersFailed := 0
-	runExternalProviders := func(batch []ExternalResolver) {
+	var (
+		providerMu sync.Mutex
+		callsUsed  int32
+	)
+
+	remaining := func(c context.Context) time.Duration {
+		if deadline, ok := c.Deadline(); ok {
+			if d := time.Until(deadline); d > 0 {
+				return d
+			}
+			return 0
+		}
+		return totalTimeout
+	}
+	reserveCalls := func(want int) int {
+		if want <= 0 {
+			return 0
+		}
+		for {
+			cur := atomic.LoadInt32(&callsUsed)
+			if int(cur) >= albumSourceMaxProviderCalls {
+				return 0
+			}
+			n := want
+			if int(cur)+n > albumSourceMaxProviderCalls {
+				n = albumSourceMaxProviderCalls - int(cur)
+			}
+			if atomic.CompareAndSwapInt32(&callsUsed, cur, cur+int32(n)) {
+				return n
+			}
+		}
+	}
+
+	runBatch := func(phaseCtx context.Context, batch []ExternalResolver) {
 		if len(batch) == 0 {
 			return
 		}
 		reps := representativeTracks(tracks)
-		calls := 0
+		var wg sync.WaitGroup
 		for _, p := range batch {
-			if p.Kind() == ProviderKindYouTubeMusic {
+			if p == nil || p.Kind() == ProviderKindYouTubeMusic {
 				continue
 			}
-			if calls >= albumSourceMaxProviderCalls {
-				break
-			}
-			providerStart := time.Now()
-			n := 1
+			want := 1
 			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin || p.Kind() == ProviderKindArchive {
-				n = len(reps)
+				want = len(reps)
 			}
-			if calls+n > albumSourceMaxProviderCalls {
-				n = albumSourceMaxProviderCalls - calls
+			n := reserveCalls(want)
+			if n <= 0 {
+				providerMu.Lock()
+				providerPending[p.ID()] = true
+				providerMu.Unlock()
+				continue
 			}
-			providerOK := false
-			providerTimedOut := false
-			for i := 0; i < n; i++ {
-				if ctx.Err() != nil {
-					break
-				}
-				calls++
-				out.ProviderQueries++
-				callCtx, callCancel := context.WithTimeout(ctx, providerTimeout)
-				cands, err := safeInvokeExternalResolver(callCtx, p, reps[i], ResolveOptions{QualityProfile: quality, ProviderTimeout: providerTimeout})
-				timedOut := errors.Is(callCtx.Err(), context.DeadlineExceeded)
-				callCancel()
-				if err != nil {
-					out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: p.ID(), ProviderKind: p.Kind(), ProviderName: p.Name(), Error: "Provider request failed."})
-					providerTimedOut = providerTimedOut || timedOut
-					continue
-				}
-				providerOK = true
-				for _, c := range cands {
-					if c.Tier == 0 {
-						c.Tier = TierExternal
+			wg.Add(1)
+			go func(p ExternalResolver, n int) {
+				defer wg.Done()
+				providerStart := time.Now()
+				providerOK := false
+				providerTimedOut := false
+				for i := 0; i < n; i++ {
+					if phaseCtx.Err() != nil {
+						break
 					}
-					taggedCands = append(taggedCands, albumTaggedCandidate{track: reps[i], cand: c})
+					callTimeout := providerTimeout
+					if rem := remaining(phaseCtx); rem > 0 && rem < callTimeout {
+						callTimeout = rem
+					}
+					if callTimeout <= 0 {
+						break
+					}
+					callCtx, callCancel := context.WithTimeout(phaseCtx, callTimeout)
+					cands, err := safeInvokeExternalResolver(callCtx, p, reps[i], ResolveOptions{QualityProfile: quality, ProviderTimeout: callTimeout})
+					calledOut := errors.Is(callCtx.Err(), context.DeadlineExceeded)
+					callCancel()
+					providerMu.Lock()
+					out.ProviderQueries++
+					providerMu.Unlock()
+					if err != nil {
+						providerMu.Lock()
+						out.ProviderErrors = append(out.ProviderErrors, ProviderError{ProviderID: p.ID(), ProviderKind: p.Kind(), ProviderName: p.Name(), Error: "Provider request failed."})
+						providerMu.Unlock()
+						providerTimedOut = providerTimedOut || calledOut
+						continue
+					}
+					providerOK = true
+					providerMu.Lock()
+					for _, c := range cands {
+						if c.Tier == 0 {
+							c.Tier = TierExternal
+						}
+						taggedCands = append(taggedCands, albumTaggedCandidate{track: reps[i], cand: c})
+					}
+					providerMu.Unlock()
 				}
-			}
-			providersDone++
-			state, code := "ok", ""
-			if !providerOK {
-				state, code = "error", "failed"
-				if providerTimedOut {
-					state, code = "timeout", "timeout"
+				providerMu.Lock()
+				groups = buildAlbumGroups(taggedCands)
+				rows := changedExternalRows()
+				state, code := "ok", ""
+				if !providerOK {
+					state, code = "error", "failed"
+					if providerTimedOut {
+						state, code = "timeout", "timeout"
+					}
+					providersFailed++
+					// A provider that timed out on its own call has not
+					// answered; it is a candidate for the late pass even when
+					// the enclosing phase still has time left.
+					if providerTimedOut || phaseCtx.Err() != nil {
+						providerPending[p.ID()] = true
+					}
 				}
-				providersFailed++
-			}
-			groups = buildAlbumGroups(taggedCands)
-			emit(AlbumSourcesProgress{
-				Phase:           "provider",
-				Sources:         changedExternalRows(),
-				ExternalQueried: true,
-				ProvidersDone:   providersDone,
-				ProvidersTotal:  len(availableProviders),
-				ProvidersFailed: providersFailed,
-				Provider: &ProviderProgress{
-					ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
-					State: state, ErrorCode: code,
-					ElapsedMS: time.Since(providerStart).Milliseconds(),
-				},
-			})
+				providersDone++
+				providerSettled[p.ID()] = true
+				done, failed := providersDone, providersFailed
+				providerMu.Unlock()
+				emit(AlbumSourcesProgress{
+					Phase:           "provider",
+					Sources:         rows,
+					ExternalQueried: true,
+					ProvidersDone:   done,
+					ProvidersTotal:  len(availableProviders),
+					ProvidersFailed: failed,
+					Provider: &ProviderProgress{
+						ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
+						State: state, ErrorCode: code,
+						ElapsedMS: time.Since(providerStart).Milliseconds(),
+					},
+				})
+			}(p, n)
 		}
+		wg.Wait()
 	}
 
-	if opts.IncludeExternal && (len(earlyProviders) > 0 || (a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube()) || len(lateProviders) > 0) {
+	if opts.IncludeExternal && (len(earlyProviders) > 0 || ytSupported || len(lateProviders) > 0) {
 		out.ExternalQueried = true
-		runExternalProviders(earlyProviders)
-	} else if opts.ForceYouTube && a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube() {
+		if len(earlyProviders) > 0 {
+			phaseCtx, phaseCancel := context.WithTimeout(ctx, providerPhase)
+			runBatch(phaseCtx, earlyProviders)
+			phaseCancel()
+		}
+	} else if opts.ForceYouTube && ytSupported {
 		out.ExternalQueried = true
 	}
 	providersElapsedMS := time.Since(startedAt).Milliseconds()
 
-	// Inspect the top external groups once each.
+	// Inspect the top external groups once each. A worker pool bounds the phase
+	// and the YouTube reserve keeps Stage B from being starved by inspections.
+	providerMu.Lock()
+	groups = buildAlbumGroups(taggedCands)
+	providerMu.Unlock()
 	ordered := make([]*albumGroup, 0, len(groups))
 	for _, g := range groups {
 		ordered = append(ordered, g)
@@ -445,63 +582,98 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		inspectCandidates = append(inspectCandidates, g)
 	}
 	inspectTotal := len(inspectCandidates)
-	inspectDone := 0
-	for _, g := range inspectCandidates {
-		if ctx.Err() != nil {
-			break
-		}
-		out.InspectCalls++
-		ent, err := a.inspectGroup(ctx, g, inspectTimeout)
-		if err != nil || ent == nil {
-			g.inspectFailed = true
-			out.Warnings = append(out.Warnings, "A release could not be inspected; coverage may be incomplete.")
-		} else {
-			outcome := MatchAlbumTracks(ent.resp.GetFiles(), opts.ArtistName, opts.AlbumTitle, g.primary.ReleaseTitle, tracks, quality)
-			g.isDiscography = outcome.IsDiscography
-			g.audioFileCount = outcome.AudioFileCount
-			if int(ent.resp.GetAudioFileCount()) > g.audioFileCount {
-				g.audioFileCount = int(ent.resp.GetAudioFileCount())
-			}
-			g.matchedFolder = outcome.MatchedFolder
-			if g.isDiscography {
-				g.discographyFiles = filterAudioProtoFiles(ent.resp.GetFiles())
-			}
-			for ti, match := range outcome.Matches {
-				tr := tracks[ti]
-				c := g.primary
-				idx := match.FileIndex
-				c.FileIndex = &idx
-				if match.Path != "" {
-					c.FileName = baseName(match.Path)
-				}
-				if match.SizeBytes > 0 {
-					c.SizeBytes = match.SizeBytes
-				}
-				if match.Codec != "" {
-					c.Codec = match.Codec
-				}
-				if g.isDiscography && len(outcome.AllowedFileIndices) > 0 {
-					c.AllowedFileIndices = append([]int32(nil), outcome.AllowedFileIndices...)
-				}
-				g.trackCands[albumTrackKey(tr)] = c
-				g.covers[albumTrackKey(tr)] = true
-			}
-			g.inspected = true
-		}
-		inspectDone++
-		src := g.toSource(tracks)
-		lastEmitted[src.SourceKey] = sourceSignature(src)
-		emit(AlbumSourcesProgress{
-			Phase:           "inspect",
-			Sources:         []AlbumSource{src},
-			InspectDone:     inspectDone,
-			InspectTotal:    inspectTotal,
-			ProvidersDone:   providersDone,
-			ProvidersTotal:  len(providers),
-			ProvidersFailed: providersFailed,
-			ExternalQueried: out.ExternalQueried,
-		})
+	inspectBudget := remaining(ctx)
+	if ytSupported {
+		inspectBudget = max(0, inspectBudget-youtubeReserve)
 	}
+	inspectCtx, inspectCancel := context.WithTimeout(ctx, inspectBudget)
+	inspectDone := 0
+	var inspectIndex int32
+	var inspectMu sync.Mutex
+	var inspectWG sync.WaitGroup
+	for w := 0; w < inspectWorkers; w++ {
+		inspectWG.Add(1)
+		go func() {
+			defer inspectWG.Done()
+			for {
+				i := int(atomic.AddInt32(&inspectIndex, 1)) - 1
+				if i >= len(inspectCandidates) {
+					return
+				}
+				if inspectCtx.Err() != nil {
+					return
+				}
+				g := inspectCandidates[i]
+				perInspect := inspectTimeout
+				if rem := remaining(inspectCtx); rem > 0 && rem < perInspect {
+					perInspect = rem
+				}
+				if perInspect <= 0 {
+					return
+				}
+				ent, err := a.inspectGroup(inspectCtx, g, perInspect)
+				inspectMu.Lock()
+				out.InspectCalls++
+				if err != nil || ent == nil {
+					g.inspectFailed = true
+					out.Warnings = append(out.Warnings, "A release could not be inspected; coverage may be incomplete.")
+				} else {
+					outcome := MatchAlbumTracks(ent.resp.GetFiles(), opts.ArtistName, opts.AlbumTitle, g.primary.ReleaseTitle, tracks, quality)
+					g.isDiscography = outcome.IsDiscography
+					g.audioFileCount = outcome.AudioFileCount
+					if int(ent.resp.GetAudioFileCount()) > g.audioFileCount {
+						g.audioFileCount = int(ent.resp.GetAudioFileCount())
+					}
+					g.matchedFolder = outcome.MatchedFolder
+					if g.isDiscography {
+						g.discographyFiles = filterAudioProtoFiles(ent.resp.GetFiles())
+					}
+					for ti, match := range outcome.Matches {
+						tr := tracks[ti]
+						c := g.primary
+						idx := match.FileIndex
+						c.FileIndex = &idx
+						if match.Path != "" {
+							c.FileName = baseName(match.Path)
+						}
+						if match.SizeBytes > 0 {
+							c.SizeBytes = match.SizeBytes
+						}
+						if match.Codec != "" {
+							c.Codec = match.Codec
+						}
+						if g.isDiscography && len(outcome.AllowedFileIndices) > 0 {
+							c.AllowedFileIndices = append([]int32(nil), outcome.AllowedFileIndices...)
+						}
+						g.trackCands[albumTrackKey(tr)] = c
+						g.covers[albumTrackKey(tr)] = true
+					}
+					g.inspected = true
+				}
+				inspectDone++
+				src := g.toSource(tracks)
+				lastEmitted[src.SourceKey] = sourceSignature(src)
+				done := inspectDone
+				providerDone := providersDone
+				providerFailed := providersFailed
+				inspectMu.Unlock()
+				emit(AlbumSourcesProgress{
+					Phase:           "inspect",
+					Sources:         []AlbumSource{src},
+					InspectDone:     done,
+					InspectTotal:    inspectTotal,
+					ProvidersDone:   providerDone,
+					ProvidersTotal:  len(availableProviders),
+					ProvidersFailed: providerFailed,
+					ExternalQueried: out.ExternalQueried,
+				})
+			}
+		}()
+	}
+	inspectWG.Wait()
+	inspectCancel()
+	out.InspectDone = inspectDone
+	out.InspectTotal = inspectTotal
 	inspectElapsedMS := time.Since(startedAt).Milliseconds()
 
 	sources := make([]AlbumSource, 0, len(groups)+2)
@@ -519,11 +691,11 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	if a.resolver.debrid != nil {
 		out.DebridProviderCount = len(a.resolver.debrid.RegistryProviders())
 	}
-	ytSupported := a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube() && (opts.IncludeExternal || opts.ForceYouTube)
 	hasUsableEarly := HasUsableAlbumSourceBeforeYouTube(sources, UsabilityPolicy{
 		SourceOrder:       policy.SourceOrder,
 		MinTorrentSeeders: minSeeders,
 	})
+	youtubeElapsedMS := int64(0)
 	hasDebridCheckableWeak := false
 	if out.DebridProviderCount > 0 && !hasUsableEarly {
 		ytPos := YouTubeOrderIndex(policy.SourceOrder)
@@ -547,9 +719,15 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	if ytSupported && (opts.ForceYouTube || (!hasUsableEarly && !hasDebridCheckableWeak)) {
 		ytStart := time.Now()
-		ytSources, ce, ytErr := ResolveYouTubeAlbumSources(ctx, a.resolver.youtubeBridge, opts.ArtistName, opts.AlbumTitle, tracks)
+		ytCtx, ytCancel := context.WithTimeout(ctx, min(youtubeReserve, remaining(ctx)))
+		ytSources, ce, ytErr := ResolveYouTubeAlbumSources(ytCtx, a.resolver.youtubeBridge, opts.ArtistName, opts.AlbumTitle, tracks)
+		ytDeadlineHit := errors.Is(ytCtx.Err(), context.DeadlineExceeded)
+		ytCancel()
 		out.YouTubeQueried = true
 		providersDone++
+		if ytDeadlineHit {
+			providerPending[ytProvider.ID()] = true
+		}
 		ytState, ytErrCode := "ok", ""
 		if ce != nil {
 			out.YouTubeCapabilityState = ce.State
@@ -585,6 +763,7 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				ElapsedMS: time.Since(ytStart).Milliseconds(),
 			},
 		})
+		youtubeElapsedMS = time.Since(ytStart).Milliseconds()
 	} else if ytProvider != nil {
 		_ = ytProvider
 	}
@@ -599,13 +778,29 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 			}
 		}
 		if !anyUsableNow {
-			runExternalProviders(lateProviders)
+			latePhase := min(providerPhase/2, remaining(ctx))
+			lateCtx, lateCancel := context.WithTimeout(ctx, latePhase)
+			runBatch(lateCtx, lateProviders)
+			lateCancel()
 			sources = sources[:0]
 			for _, g := range groups {
 				sources = append(sources, g.toSource(tracks))
 			}
 		}
 	}
+
+	// UI Milestone 60: report which providers answered and which are still
+	// pending so the app can run one bounded late pass for the pending set.
+	providerMu.Lock()
+	for _, p := range availableProviders {
+		if providerPending[p.ID()] {
+			out.ProvidersPending = append(out.ProvidersPending, p.ID())
+		} else {
+			out.ProvidersAnswered = append(out.ProvidersAnswered, p.ID())
+		}
+	}
+	providerMu.Unlock()
+	out.Truncated = len(out.ProvidersPending) > 0 || out.InspectDone < out.InspectTotal || ctx.Err() != nil
 
 	if out.ExternalQueried {
 		emit(AlbumSourcesProgress{
@@ -632,25 +827,27 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		albumMBID = strings.TrimSpace(tracks[0].AlbumMBID)
 	}
 	a.resolver.RecordAlbumTrackSources(ctx, albumMBID, opts.AlbumKey, tracks, out.Sources)
-	out.Complete = ctx.Err() == nil
+	out.Complete = ctx.Err() == nil && !out.Truncated
 	totalElapsedMS := time.Since(startedAt).Milliseconds()
 	out.TimingsMS = map[string]int64{
 		"local":     localElapsedMS,
 		"providers": providersElapsedMS,
 		"inspect":   inspectElapsedMS,
+		"youtube":   youtubeElapsedMS,
 		"total":     totalElapsedMS,
 	}
 	if !out.Complete {
 		out.Warnings = append(out.Warnings, "Source search timed out; showing partial results.")
 		emit(AlbumSourcesProgress{
-			Phase:           "timeout",
-			Complete:        false,
-			ProvidersDone:   providersDone,
-			ProvidersTotal:  len(providers),
-			ProvidersFailed: providersFailed,
-			InspectDone:     inspectDone,
-			InspectTotal:    inspectTotal,
-			ExternalQueried: out.ExternalQueried,
+			Phase:            "timeout",
+			Complete:         false,
+			ProvidersDone:    providersDone,
+			ProvidersTotal:   len(availableProviders),
+			ProvidersFailed:  providersFailed,
+			InspectDone:      inspectDone,
+			InspectTotal:     inspectTotal,
+			ExternalQueried:  out.ExternalQueried,
+			ProvidersPending: append([]string(nil), out.ProvidersPending...),
 		})
 	}
 	return out, nil
@@ -741,14 +938,14 @@ func normalizeAlbumText(s string) string {
 }
 
 type albumGroup struct {
-	key            string
-	plane          string
-	primary        StreamCandidate
-	cands          []StreamCandidate
-	covers         map[string]bool
-	trackCands     map[string]StreamCandidate
-	inspected      bool
-	inspectFailed  bool
+	key              string
+	plane            string
+	primary          StreamCandidate
+	cands            []StreamCandidate
+	covers           map[string]bool
+	trackCands       map[string]StreamCandidate
+	inspected        bool
+	inspectFailed    bool
 	isDiscography    bool
 	audioFileCount   int
 	matchedFolder    string

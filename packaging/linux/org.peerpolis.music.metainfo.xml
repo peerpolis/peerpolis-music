@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.64.0" date="2026-12-09">
+      <description>
+        <p>
+          Album and track source searches now use measured, independently
+          configurable budgets. Sources appear as providers answer, a timeout is
+          reported as a partial result with whatever arrived (never as "no
+          sources"), providers that answer late are appended to the open dialog,
+          and a longer album budget no longer delays playback.
+        </p>
+      </description>
+    </release>
     <release version="0.63.0" date="2026-12-09">
       <description>
         <p>

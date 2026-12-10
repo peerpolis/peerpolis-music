@@ -15,6 +15,61 @@ All notable changes to PeerPolis Music are documented here. The format follows
   (loudness metadata for local indexing, with its owner decided by its own plan). The umbrella is
   marked superseded.
 
+## [0.64.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 60 — Measured, Configurable Source-Resolution Budgets
+([SPEC.md §8 UI M60](SPEC.md#ui-milestone-60-measured-configurable-source-resolution-budgets)).
+
+### Added
+
+- Client-local `[playback]` budgets `album_source_budget_sec` (10–120 s, default 45) and
+  `track_source_budget_sec` (3–30 s, default 10), clamped in Go, exposed through `settings.get` and
+  applied live by `settings.update` with no restart.
+- `album.sources.resolve` now distinguishes `state="timed_out"`, `partial`, `timed_out`,
+  `deadline_ms`, `late_window_ms`, `providers_answered`, `providers_pending[]`, `inspect_done`,
+  `inspect_total`, `elapsed_ms` and `timings_ms` per phase; `empty_reason="search_timeout"` replaces
+  the misleading provider-failure reason when the budget ended the pass.
+- Late provider rows: a timed-out album search runs one bounded pass over the pending providers and
+  appends their rows to the live session (and to the open dialog) as `album.sources.progress`
+  `phase="late"` upserts, followed by `phase="late_done"`.
+- Settings → Sources controls for both budgets, with plain-language help, accessible names, schema-v2
+  `HintRegistry` entries and a reset action.
+
+### Changed
+
+- The interactive album search uses a measured 45 s budget with phase reservations (local, parallel
+  provider fan-out, YouTube reserve, inspection pool) instead of a fixed 25 s/8 s/8 s; the background
+  warm/cache path derives from the same setting.
+- The track search uses an independent 10 s budget with a 5 s external phase; the YouTube 18 s escape
+  from the 6 s phase is removed, so time-to-first-playable no longer waits for the slowest provider.
+- Torznab per-request timeouts are derived from and strictly bounded by the enclosing phase and the
+  caller deadline; `SearchInfoHash` follows the same clamp.
+- The post-render Debrid check derives its job/provider budgets from the album budget and advertises
+  `budget_ms`, which the dialog watchdog now follows instead of a hardcoded 8 s.
+- A manual refresh keeps the rows already on screen while recomputing; a failed refresh restores the
+  previous rows with a warning instead of blanking the dialog.
+
+### Fixed
+
+- A cold first "Choose Source" no longer renders a timeout as "No sources found"; a zero-row timeout
+  shows the budget copy and keeps listening for late results, and rows answered before the deadline
+  are never discarded.
+- Timed-out or truncated album results are no longer written to (or replayed from) the warm result
+  cache; only complete passes are cached, and a budget change invalidates the cache.
+- The album result cache no longer rewrites a partial result as complete on read.
+- Late source rows receive a live session `source_id`, so they are selectable as soon as they appear.
+
+### Verification
+
+- `TestM60SourceBudgetDefaultsAndClamp`, `TestM60FirstOpenTimeoutReportsPartialNotEmpty`,
+  `TestM60LateProviderAppendsAfterDeadline`, `TestM60TrackBudgetIndependentFromAlbumBudget`,
+  `TestM60BudgetAppliesLiveWithoutRestart`, `TestM60TorznabTimeoutBoundedByBudget`, the offscreen
+  Qt/QML suite `m60_ui` (plus `m24_ui`, `m24_1_ui`, `m34_ui`, `m35_ui` and `m58_ui` stay green),
+  `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`, `make proto-check`, and
+  `make verify`.
+
 ## [0.63.0] - 2026-12-09
 
 ### Milestone

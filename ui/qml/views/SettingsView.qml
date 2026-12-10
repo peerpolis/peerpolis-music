@@ -114,6 +114,16 @@ ScrollView {
     property bool playbackPreferDebrid: true
     property var sourceOrder: ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
     property int weakTorrentMinSeeders: 2
+    // UI Milestone 60: independent, live-applied source-resolution budgets.
+    property int albumSourceBudgetSec: 45
+    property int trackSourceBudgetSec: 10
+    readonly property string sourceBudgetSummaryText: {
+        var isDefault = albumSourceBudgetSec === 45 && trackSourceBudgetSec === 10
+        return qsTr("Album %1 s · Track %2 s%3")
+            .arg(albumSourceBudgetSec)
+            .arg(trackSourceBudgetSec)
+            .arg(isDefault ? qsTr(" (defaults)") : qsTr(" (custom)"))
+    }
     property string youtubePreferredFormat: "opus"
     property string pendingYouTubeConfigGetReqId: ""
     property string pendingYouTubeConfigSetReqId: ""
@@ -1171,6 +1181,12 @@ ScrollView {
         saveSettings()
     }
 
+    function resetSourceBudgets() {
+        albumSourceBudgetSec = 45
+        trackSourceBudgetSec = 10
+        saveSettings()
+    }
+
     function loadYouTubeConfig() {
         if (!hasBridge || !coreBridge.coreConnected || !youtubeSupported) return
         if (pendingYouTubeConfigGetReqId.length === 0) {
@@ -1230,6 +1246,8 @@ ScrollView {
                 prefer_debrid_over_swarm: playbackPreferDebrid,
                 source_order: normalizeSourceOrder(sourceOrder),
                 weak_torrent_min_seeders: weakTorrentMinSeeders,
+                album_source_budget_sec: albumSourceBudgetSec,
+                track_source_budget_sec: trackSourceBudgetSec,
                 album_auto_cache: playbackAlbumAutoCache
             },
             playback_session: {
@@ -1353,6 +1371,12 @@ ScrollView {
             weakTorrentMinSeeders = data.playback.weak_torrent_min_seeders !== undefined
                 ? Math.max(1, Math.min(10, Number(data.playback.weak_torrent_min_seeders)))
                 : 2
+            albumSourceBudgetSec = data.playback.album_source_budget_sec !== undefined
+                ? Math.max(10, Math.min(120, Number(data.playback.album_source_budget_sec)))
+                : 45
+            trackSourceBudgetSec = data.playback.track_source_budget_sec !== undefined
+                ? Math.max(3, Math.min(30, Number(data.playback.track_source_budget_sec)))
+                : 10
             playbackAlbumAutoCache = data.playback.album_auto_cache !== undefined ? !!data.playback.album_auto_cache : false
         }
         if (data.network) {
@@ -2972,6 +2996,131 @@ ScrollView {
                 HelpText {
                     Layout.fillWidth: true
                     helpKey: "playback.weak_torrent_min_seeders"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: albumSourceBudgetLbl
+                        Layout.fillWidth: true
+                        text: qsTr("Album Source Budget")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+
+                    SpinBox {
+                        id: albumSourceBudgetSpin
+                        objectName: "settingsAlbumSourceBudgetSpin"
+                        property string helpKey: "playback.album_source_budget_sec"
+                        Accessible.labelledBy: albumSourceBudgetLbl
+                        Accessible.name: qsTr("Album source search budget in seconds")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        from: 10
+                        to: 120
+                        stepSize: 5
+                        value: settingsView.albumSourceBudgetSec
+                        onValueModified: {
+                            settingsView.albumSourceBudgetSec = value
+                            settingsView.saveSettings()
+                        }
+                    }
+                    Label {
+                        text: "s"
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "playback.album_source_budget_sec"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: trackSourceBudgetLbl
+                        Layout.fillWidth: true
+                        text: qsTr("Track Source Budget")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                    }
+
+                    SpinBox {
+                        id: trackSourceBudgetSpin
+                        objectName: "settingsTrackSourceBudgetSpin"
+                        property string helpKey: "playback.track_source_budget_sec"
+                        Accessible.labelledBy: trackSourceBudgetLbl
+                        Accessible.name: qsTr("Track source search budget in seconds")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        from: 3
+                        to: 30
+                        stepSize: 1
+                        value: settingsView.trackSourceBudgetSec
+                        onValueModified: {
+                            settingsView.trackSourceBudgetSec = value
+                            settingsView.saveSettings()
+                        }
+                    }
+                    Label {
+                        text: "s"
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "playback.track_source_budget_sec"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        id: sourceBudgetSummaryLbl
+                        objectName: "settingsSourceBudgetSummary"
+                        property bool hintStateBearing: true
+                        readonly property string stateHint: qsTr("Effective album and track source search budgets")
+                        readonly property string stateName: settingsView.sourceBudgetSummaryText
+                        Layout.fillWidth: true
+                        text: settingsView.sourceBudgetSummaryText
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                        HoverToolTip { text: qsTr("Effective album and track source search budgets") }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: sourceBudgetSummaryLbl.stateName
+                        Accessible.description: sourceBudgetSummaryLbl.stateHint
+                    }
+
+                    Button {
+                        id: resetSourceBudgetsBtn
+                        objectName: "settingsSourceBudgetsResetButton"
+                        property string helpKey: "playback.album_source_budget_sec"
+                        text: qsTr("Reset Budgets")
+                        Accessible.name: qsTr("Reset source search budgets")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        onClicked: settingsView.resetSourceBudgets()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: resetSourceBudgetsBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                        }
+                        contentItem: Label {
+                            text: resetSourceBudgetsBtn.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
+                        }
+                        HoverToolTip { text: qsTr("Restore the default album and track budgets") }
+                    }
                 }
 
                 RowLayout {

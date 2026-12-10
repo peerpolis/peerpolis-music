@@ -141,6 +141,30 @@ func (r *TorznabResolver) log() *slog.Logger {
 	return slog.Default()
 }
 
+// torznabStepTimeout bounds one Torznab request by the configured per-query
+// cap, the provider timeout and the caller's remaining context deadline. The
+// small slack keeps the HTTP request strictly inside the enclosing phase, so a
+// Torznab default can never outlive an album or track budget (UI M60, D7).
+func torznabStepTimeout(ctx context.Context, providerTimeout time.Duration) time.Duration {
+	limit := perTorznabQueryTimeout
+	if providerTimeout > 0 && providerTimeout < limit {
+		limit = providerTimeout
+	}
+	if ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			if rem := time.Until(deadline); rem > 0 && rem < limit {
+				limit = rem
+			}
+		}
+	}
+	if limit > 150*time.Millisecond {
+		limit -= 100 * time.Millisecond
+	} else if limit > 0 {
+		limit /= 2
+	}
+	return limit
+}
+
 func (r *TorznabResolver) ID() string    { return r.record.ID }
 func (r *TorznabResolver) Kind() string  { return ProviderKindTorznab }
 func (r *TorznabResolver) Name() string  { return r.record.Name }
@@ -517,10 +541,7 @@ func (r *TorznabResolver) executeQuery(
 		return nil, 0, 0, "", errors.New("torznab query refused: empty q parameter")
 	}
 
-	stepTimeout := perTorznabQueryTimeout
-	if providerTimeout > 0 && providerTimeout < stepTimeout {
-		stepTimeout = providerTimeout
-	}
+	stepTimeout := torznabStepTimeout(ctx, providerTimeout)
 	reqCtx, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
 
@@ -1115,7 +1136,7 @@ func (r *TorznabResolver) searchInfoHashQuery(
 	u.RawQuery = params.Encode()
 
 	start := time.Now()
-	reqCtx, cancel := context.WithTimeout(ctx, perTorznabQueryTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, torznabStepTimeout(ctx, 0))
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u.String(), nil)
 	if err != nil {

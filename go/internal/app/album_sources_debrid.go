@@ -20,6 +20,7 @@ import (
 // with phase="debrid", and it is cancelled by album.sources.cancel. Nothing here runs on the
 // request path, and a timeout can never be reported as not_cached.
 const (
+	// Fallbacks for callers that have no Router budget plan (tests/direct use).
 	albumDebridJobBudget      = 6 * time.Second
 	albumDebridProviderBudget = 2 * time.Second
 	albumDebridMaxProviders   = 3
@@ -237,6 +238,8 @@ type albumDebridPlan struct {
 	includeExternal       bool
 	minSeeders            int
 	alreadyQueriedYouTube bool
+	budget                time.Duration
+	providerBudget        time.Duration
 }
 
 func (r *Router) currentSourceRankingPolicy() resolvers.SourceRankingPolicy {
@@ -324,9 +327,13 @@ func (p *albumDebridPlan) summary() *AlbumSourcesDebridCheck {
 	if providers > albumDebridMaxProviders {
 		providers = albumDebridMaxProviders
 	}
+	budget := p.budget
+	if budget <= 0 {
+		budget = albumDebridJobBudget
+	}
 	return &AlbumSourcesDebridCheck{
 		Scheduled: true, Rows: len(p.items), Hashes: len(p.hashes),
-		Providers: providers, BudgetMS: int(albumDebridJobBudget / time.Millisecond),
+		Providers: providers, BudgetMS: int(budget / time.Millisecond),
 	}
 }
 
@@ -336,8 +343,10 @@ func (r *Router) planAlbumDebridCheck(albumKey, token string, force bool, dtos [
 	if strings.TrimSpace(token) == "" || emitter == nil || !cap.Promise || len(cap.ProviderIDs) == 0 {
 		return nil
 	}
+	debridBudgets := r.sourceBudgets()
 	plan := &albumDebridPlan{
 		albumKey: albumKey, token: token, force: force, cap: cap, policy: policy,
+		budget: debridBudgets.DebridJob, providerBudget: debridBudgets.DebridProvider,
 		mappings: mappings, emitter: emitter, key: albumKey + "|" + token,
 	}
 	seen := make(map[string]bool)
@@ -421,7 +430,11 @@ func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan,
 			hashes = append(hashes, h)
 		}
 		sort.Strings(hashes)
-		callCtx, callCancel := context.WithTimeout(ctx, albumDebridProviderBudget)
+		providerBudget := plan.providerBudget
+		if providerBudget <= 0 {
+			providerBudget = albumDebridProviderBudget
+		}
+		callCtx, callCancel := context.WithTimeout(ctx, providerBudget)
 		answers, err := svc.CheckProviderAnswers(callCtx, providerID, hashes, plan.force)
 		callCancel()
 		providersDone++

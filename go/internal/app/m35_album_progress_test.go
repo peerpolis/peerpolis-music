@@ -227,3 +227,45 @@ func TestM35AlbumSourcesCancelUsesResolveKey(t *testing.T) {
 		t.Fatal("resolve did not return after cancel")
 	}
 }
+
+// UI Milestone 60 extension: a budget timeout keeps the rows that already
+// streamed instead of collapsing them into an empty list.
+func TestM35AlbumSourcesTimeoutKeepsProvisionalRows(t *testing.T) {
+	r, _ := startM35Router(t)
+	plan := m60TestPlan()
+	plan.AlbumTotal = 250 * time.Millisecond
+	plan.AlbumProviderPhase = 100 * time.Millisecond
+	plan.AlbumInspectCall = 80 * time.Millisecond
+	plan.AlbumGrace = 0
+	r.budgetOverride = &plan
+
+	gate := make(chan struct{})
+	r.resolver.RegisterExternalResolver(&m60Provider{
+		id: "m35-to-fast", kind: resolvers.ProviderKindTorznab, name: "M35 Fast",
+		cands: []resolvers.StreamCandidate{m60FastCandidate(strings.Repeat("f", 40))},
+	})
+	r.resolver.RegisterExternalResolver(&m60Provider{
+		id: "m35-to-slow", kind: resolvers.ProviderKindTorznab, name: "M35 Slow", gate: gate,
+	})
+	r.resolver.SetExternalBridge(&m60Bridge{})
+
+	tracks := []map[string]any{
+		{"recording_mbid": "rec-m35-to-1", "title": "M60 Track", "artist_name": "M60 Artist", "album_title": "M60 Album"},
+		{"recording_mbid": "rec-m35-to-2", "title": "M60 Track Two", "artist_name": "M60 Artist", "album_title": "M60 Album"},
+	}
+	ok, data, msg := m35MethodCall(r, "album.sources.resolve", map[string]any{
+		"album_mbid": "alb-m35-timeout", "album_title": "M60 Album", "artist_name": "M60 Artist",
+		"client_token": "alb:m35-timeout", "tracks": tracks, "include_external": true,
+	})
+	if !ok {
+		t.Fatalf("album.sources.resolve: %s", msg)
+	}
+	if data["complete"] == true || data["partial"] != true {
+		t.Fatalf("timeout contract = complete:%v partial:%v", data["complete"], data["partial"])
+	}
+	sources, _ := data["sources"].([]any)
+	if len(sources) == 0 {
+		t.Fatalf("timed-out pass discarded its provisional rows: %+v", data)
+	}
+	close(gate)
+}

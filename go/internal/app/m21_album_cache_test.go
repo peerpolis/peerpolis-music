@@ -608,7 +608,7 @@ func TestM21AlbumWarmResolverCacheIsReadOnlyForPlanner(t *testing.T) {
 	tracks := []metadata.TrackMeta{{RecordingMBID: "rec-cache", Title: "Cache", ArtistName: "Artist", AlbumTitle: "Album"}}
 	albumKey := "alb-cache"
 	if _, _, err := resolveAlbumSourcesForCache(ctx, router.albumSources, router.sourceSessions,
-		albumKey, "Album", "Artist", tracks, false, false, false); err != nil {
+		albumKey, "Album", "Artist", tracks, false, false, false, defaultSourceBudgetPlan()); err != nil {
 		t.Fatalf("planner read-only resolve: %v", err)
 	}
 	cacheKey := albumSourcesResultCacheKey(albumKey, false, len(tracks))
@@ -616,7 +616,7 @@ func TestM21AlbumWarmResolverCacheIsReadOnlyForPlanner(t *testing.T) {
 		t.Fatal("planner resolve wrote the shared album-source result cache")
 	}
 	if _, _, err := resolveAlbumSourcesForCache(ctx, router.albumSources, router.sourceSessions,
-		albumKey, "Album", "Artist", tracks, false, false, true); err != nil {
+		albumKey, "Album", "Artist", tracks, false, false, true, defaultSourceBudgetPlan()); err != nil {
 		t.Fatalf("handler resolve: %v", err)
 	}
 	if _, ok := router.sourceSessions.GetCached(cacheKey); !ok {

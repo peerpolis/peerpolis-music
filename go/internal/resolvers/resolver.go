@@ -2072,9 +2072,6 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 			defer wg.Done()
 			providerStart := time.Now()
 			provTimeout := timeout
-			if p.Kind() == ProviderKindYouTubeMusic && provTimeout >= 5*time.Second && provTimeout < 18*time.Second {
-				provTimeout = 18 * time.Second
-			}
 			provCtx, cancel := context.WithTimeout(ctx, provTimeout)
 			defer cancel()
 

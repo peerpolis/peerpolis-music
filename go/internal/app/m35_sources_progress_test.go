@@ -324,3 +324,35 @@ func TestM35StreamResolveCancelTokenStopsInflight(t *testing.T) {
 		t.Fatal("resolve did not return after cancel")
 	}
 }
+
+// UI Milestone 60 extension: the track response advertises its effective
+// deadline, and the provider wait stays inside the external phase budget.
+func TestM35StreamResolveExposesDeadline(t *testing.T) {
+	r, _ := startM35Router(t)
+	plan := m60TestPlan()
+	plan.TrackTotal = 300 * time.Millisecond
+	plan.TrackExternal = 80 * time.Millisecond
+	r.budgetOverride = &plan
+	gate := make(chan struct{})
+	provider := &m60Provider{id: "m35-deadline", kind: resolvers.ProviderKindTorznab, name: "M35 Deadline", gate: gate}
+	r.resolver.RegisterExternalResolver(provider)
+
+	start := time.Now()
+	ok, data, msg := m35MethodCall(r, "stream.resolve", map[string]any{
+		"track":            map[string]any{"recording_mbid": "rec-m35-deadline", "title": "M35 Deadline", "artist_name": "Artist"},
+		"include_external": true,
+	})
+	if !ok {
+		t.Fatalf("stream.resolve: %s", msg)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("track resolve waited %v for a provider blocked past the 80ms phase", elapsed)
+	}
+	if got := int64(data["deadline_ms"].(float64)); got != 300 {
+		t.Fatalf("deadline_ms = %d, want 300", got)
+	}
+	if provider.callCount() != 1 {
+		t.Fatalf("provider calls = %d, want 1", provider.callCount())
+	}
+	close(gate)
+}
