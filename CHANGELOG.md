@@ -14,6 +14,9 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - Split UI Milestone 59 into 59.1 (Core M29 playlist import after the proto re-pin) and 59.2
   (loudness metadata for local indexing, with its owner decided by its own plan). The umbrella is
   marked superseded.
+- Registered UI Milestone 60.1: persist the BEP 9/metainfo inspection cache across sessions and
+  count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
+  changed.
 
 ## [0.64.0] - 2026-12-09
 

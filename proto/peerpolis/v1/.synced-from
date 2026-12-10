@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=../peerpolis
-core_commit=4db5924699359380bad0c0226e4e9e8b576abbd7
-core_commit_subject=feat(m30-1): add staging and temporary-file audit
-api_proto_sha256=b6629f864ea1482d47c0a144dda629f9a88fc62f108b1b28d5d996de0d7f2af5
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=7183a092aa906ebf96320382021b6c75c308e6f1
+core_commit_subject=feat(m30-2): add bounded library reattachment and scheduled audit
+api_proto_sha256=b8586f2059e5c59093a24e9cf08f2d5cf8702ef7e076dc46862a95590fcdbdc4
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
 rpc_count=123
