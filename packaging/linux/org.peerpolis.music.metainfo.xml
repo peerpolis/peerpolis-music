@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.66.0" date="2026-12-09">
+      <description>
+        <p>
+          Local pinned and mirrored tracks now get ReplayGain metadata during a bounded client-side
+          indexing pass. Existing ReplayGain tags are read first; only tracks without a usable gain
+          are measured with EBU R128. Valid values are never recomputed, playback behaviour is
+          unchanged, and the pass degrades cleanly when the optional ffmpeg tools are absent.
+        </p>
+      </description>
+    </release>
     <release version="0.65.0" date="2026-12-09">
       <description>
         <p>

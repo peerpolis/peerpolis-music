@@ -18,6 +18,41 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.66.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 59.2 — Loudness Metadata for Local Indexing
+([SPEC.md §8 UI M59.2](SPEC.md#ui-milestone-592-loudness-metadata-for-local-indexing)).
+
+### Added
+
+- Client-local `audio.replaygain.index`: a bounded, cancellable pass over pinned and locally mirrored
+  audio files. It reads existing ReplayGain tags first and persists them as `source='tags'`; only
+  files without a usable gain are measured, with EBU R128 saved as `source='ebur128'`.
+- EBU R128-to-ReplayGain 2.0 conversion at the -18 LUFS reference, optional true-peak metadata, and
+  explicit handling for silent or unmeasurable program.
+- A debounced, fire-and-forget trigger in `Main.qml` on core connect and after local library/offline
+  updates. It reports counts only, never local paths, titles or file contents.
+
+### Changed
+
+- A candidate whose cache already has a usable track or album gain is skipped before any tag read or
+  measurement, so valid loudness values are never recomputed.
+- Tags are read through the optional system `ffprobe`; EBU R128 measurement uses the optional system
+  `ffmpeg` `ebur128` filter. When `ffmpeg` is absent the pass reports `probe_available=false` and
+  leaves the cache untouched. There is no CGo, no network access and no second metadata indexer.
+- Playback continues to use `ComputeEffectiveReplayGain` unchanged. No core/proto change and no new
+  SQLite migration.
+
+### Verification
+
+- `TestM59_2ReplayGainTagsAtIndexing`, `TestM59_2EBUR128OnlyWhenTagsMissing`,
+  `TestM59_2LoudnessNeverRecomputedWhenValid`, `TestM59_2IndexLimitsMissingAndUnavailableProbe`,
+  `TestM59_2MirrorItemsUsePiecesRootKey`, the ffprobe/ffmpeg parser tests, the
+  `audio.replaygain.index` command contract, the full offscreen Qt/QML suite, `CGO_ENABLED=0`,
+  `-race`, `make proto-check`, `make version-check`, `make release-check`, and `make verify`.
+
 ## [0.65.0] - 2026-12-09
 
 ### Milestone

@@ -436,6 +436,7 @@ type Router struct {
 	libraryStore       *library.LibraryStore
 	searchHistoryStore *library.SearchHistoryStore
 	audioPrefsStore    *library.AudioPrefsStore
+	replayGainIndexer  *library.ReplayGainIndexer
 	// playbackStateStore owns the UI M56 playback session rows (client-local SQLite).
 	playbackStateStore *library.PlaybackStateStore
 	offlineStore       *library.OfflinePinStore
@@ -1064,6 +1065,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.libraryStore = libStore
 	r.searchHistoryStore = searchHistoryStore
 	r.audioPrefsStore = audioPrefsStore
+	r.replayGainIndexer = library.NewReplayGainIndexer(audioPrefsStore, offlineStore, mirrorStore, library.NewFFmpegLoudnessProbe())
 	r.playbackStateStore = playbackStateStore
 	r.offlineStore = offlineStore
 	r.offlineMgr = offlineMgr
@@ -1212,6 +1214,7 @@ func (r *Router) Stop() {
 	r.libraryStore = nil
 	r.searchHistoryStore = nil
 	r.audioPrefsStore = nil
+	r.replayGainIndexer = nil
 	r.playbackStateStore = nil
 	r.offlineStore = nil
 	r.offlineMgr = nil
@@ -1341,6 +1344,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	trackSourceCache := r.trackSourceCache
 	searchHistoryStore := r.searchHistoryStore
 	audioPrefsStore := r.audioPrefsStore
+	replayGainIndexer := r.replayGainIndexer
 	playbackStateStore := r.playbackStateStore
 	offlineStore := r.offlineStore
 	offlineMgr := r.offlineMgr
@@ -1416,6 +1420,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleAudioReplayGainSave(callCtx, audioPrefsStore, reqJSON)
 		case "audio.replaygain.computeEffective":
 			return r.handleAudioReplayGainComputeEffective(callCtx, audioPrefsStore, store, reqJSON)
+		case "audio.replaygain.index":
+			return r.handleAudioReplayGainIndex(callCtx, replayGainIndexer, reqJSON)
 		case "addons.list":
 			return r.handleAddonsList(callCtx, addonsStore, daemonClient, paths, reqJSON)
 		case "addons.http.install":

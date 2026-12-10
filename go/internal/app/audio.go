@@ -81,6 +81,10 @@ type replayGainComputeRequest struct {
 	PreventClipping *bool                     `json:"prevent_clipping,omitempty"`
 }
 
+type replayGainIndexRequest struct {
+	Limit int `json:"limit,omitempty"`
+}
+
 func (r *Router) handleAudioEQPresetsList(ctx context.Context, audioStore *library.AudioPrefsStore, reqJSON []byte) []byte {
 	if err := validateOptionalObject(reqJSON, "audio.eq.presets.list"); err != nil {
 		return EncodeError(err)
@@ -408,4 +412,24 @@ func (r *Router) handleAudioReplayGainComputeEffective(ctx context.Context, audi
 
 	eff := library.ComputeEffectiveReplayGain(rec, mode, preampDB, preventClipping)
 	return EncodeOK(eff)
+}
+
+func (r *Router) handleAudioReplayGainIndex(ctx context.Context, indexer *library.ReplayGainIndexer, reqJSON []byte) []byte {
+	if indexer == nil {
+		return EncodeError(errors.New("replaygain indexer is not initialized"))
+	}
+	var req replayGainIndexRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeError(fmt.Errorf("invalid audio.replaygain.index request: %w", err))
+		}
+	}
+	report, err := indexer.IndexLocalFiles(ctx, req.Limit)
+	if err != nil {
+		return EncodeError(fmt.Errorf("audio.replaygain.index: %w", err))
+	}
+	if report.Tagged > 0 || report.Measured > 0 {
+		_ = r.Emit("audio.replaygain.updated", report)
+	}
+	return EncodeOK(report)
 }

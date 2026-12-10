@@ -151,6 +151,10 @@ ApplicationWindow {
     property int offlineStartingWatchdogMs: 90000
     readonly property var offlineScopes: hasBridge ? coreBridge.offlineScopes : ({})
     property string reqOfflineListId: ""
+    // UI Milestone 59.2: one bounded, debounced loudness-index request. Go owns
+    // tag parsing, EBU R128 measurement and the never-remeasure invariant.
+    property string reqReplayGainIndexId: ""
+    property bool replayGainIndexPending: false
     // UI Milestone 27.1: daemon-observed missing state for deliberate pins.
     // Aggregation lives in Go (offline.list.missing_pinned); QML only maps it.
     property var missingPinnedKeys: ({})
@@ -225,6 +229,21 @@ ApplicationWindow {
         if (reqOfflineListId.length > 0) return
         reqOfflineListId = coreBridge.callAsyncParams("offline.list", {})
         reqNetStateId = coreBridge.callAsyncParams("network.state.get", {})
+    }
+
+    function scheduleReplayGainIndex(delayMs) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        replayGainIndexTimer.interval = delayMs && delayMs > 0 ? delayMs : 1500
+        replayGainIndexTimer.restart()
+    }
+
+    function runReplayGainIndex() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (reqReplayGainIndexId.length > 0) {
+            replayGainIndexPending = true
+            return
+        }
+        reqReplayGainIndexId = coreBridge.callAsyncParams("audio.replaygain.index", { limit: 200 })
     }
 
     // UI Milestone 29: availability projection refresh (Go owns the truth).
@@ -1090,6 +1109,14 @@ ApplicationWindow {
         refreshPartyStatus()
         refreshDownloadsBadge()
         refreshLocalAvailability(true)
+        scheduleReplayGainIndex(2500)
+    }
+
+    Timer {
+        id: replayGainIndexTimer
+        interval: 1500
+        repeat: false
+        onTriggered: root.runReplayGainIndex()
     }
 
     // UI Milestone 29: bounded fallback poll only while downloads are active; live
@@ -1327,7 +1354,19 @@ ApplicationWindow {
     Connections {
         target: root.hasBridge ? coreBridge : null
 
+        function onCoreConnectedChanged() {
+            if (coreBridge.coreConnected) root.scheduleReplayGainIndex(1500)
+        }
+
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === root.reqReplayGainIndexId) {
+                root.reqReplayGainIndexId = ""
+                if (root.replayGainIndexPending) {
+                    root.replayGainIndexPending = false
+                    root.scheduleReplayGainIndex(1200)
+                }
+                return
+            }
             if (method === "offline.pin" || method === "offline.unpin" || method === "offline.cancel"
                     || method === "offline.resume" || method === "offline.pause" || method === "offline.dismiss") {
                 var req = root.offlinePinRequests[requestId]
@@ -1524,6 +1563,7 @@ ApplicationWindow {
             if (eventType === "library.updated") {
                 root.refreshSharedLibraryState()
                 root.refreshLocalAvailability(false)
+                root.scheduleReplayGainIndex(1800)
             } else if (eventType === "library.availability.updated") {
                 root.applyAvailabilityDelta(payloadJson)
             } else if (eventType === "offline.progress") {
@@ -1532,6 +1572,9 @@ ApplicationWindow {
                 root.refreshOfflineAndNetworkState()
                 root.refreshDownloadsBadge()
                 root.refreshLocalAvailability(false)
+                root.scheduleReplayGainIndex(1800)
+            } else if (eventType === "library.mirror.updated") {
+                root.scheduleReplayGainIndex(1800)
             } else if (eventType === "downloads.updated" || eventType === "debrid.cloud.updated" || eventType === "transfers.updated") {
                 root.refreshDownloadsBadge()
             } else if (eventType === "network.state.updated" || eventType === "settings.updated") {

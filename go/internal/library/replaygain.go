@@ -33,6 +33,12 @@ type ReplayGainRecord struct {
 	UpdatedAt   int64    `json:"updated_at"`
 }
 
+// HasUsableGain reports whether the record carries a gain that playback can
+// apply. Peak-only records are not sufficient and may still be measured.
+func (r ReplayGainRecord) HasUsableGain() bool {
+	return isValidGainPtr(r.TrackGainDB) || isValidGainPtr(r.AlbumGainDB)
+}
+
 // EffectiveReplayGain is the computed safe loudness offset to apply during playback.
 type EffectiveReplayGain struct {
 	TrackKey          string  `json:"track_key,omitempty"`
@@ -270,6 +276,35 @@ func parseR128Q78GainDB(raw string) (float64, bool) {
 		return 0, false
 	}
 	return float64(v)/256.0 + 5.0, true
+}
+
+// ReplayGainFromEBUR128 converts an EBU R128 integrated loudness measurement
+// to ReplayGain 2.0 metadata (reference -18 LUFS). A true peak is included
+// only when the probe provided a finite dBFS value.
+func ReplayGainFromEBUR128(m LoudnessMeasurement) (ReplayGainRecord, bool) {
+	if math.IsNaN(m.IntegratedLUFS) || math.IsInf(m.IntegratedLUFS, 0) || m.IntegratedLUFS < -70.0 {
+		return ReplayGainRecord{}, false
+	}
+	gain := -18.0 - m.IntegratedLUFS
+	if math.IsNaN(gain) || math.IsInf(gain, 0) {
+		return ReplayGainRecord{}, false
+	}
+	if gain < minSanityGainDB {
+		gain = minSanityGainDB
+	} else if gain > maxSanityGainDB {
+		gain = maxSanityGainDB
+	}
+	rec := ReplayGainRecord{
+		TrackGainDB: floatPtr(gain),
+		Source:      ReplayGainSourceEBUR128,
+	}
+	if m.HasTruePeak && !math.IsNaN(m.TruePeakDBFS) && !math.IsInf(m.TruePeakDBFS, 0) && m.TruePeakDBFS > -120.0 {
+		peak := math.Pow(10.0, m.TruePeakDBFS/20.0)
+		if peak > 0.0 && !math.IsInf(peak, 0) && !math.IsNaN(peak) {
+			rec.TrackPeak = floatPtr(peak)
+		}
+	}
+	return rec, true
 }
 
 func isValidGainPtr(p *float64) bool {
