@@ -388,8 +388,9 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
     const QStringList expected = {
         QStringLiteral("HomeView"), QStringLiteral("SearchView"), QStringLiteral("ArtistView"),
         QStringLiteral("AlbumView"), QStringLiteral("LibraryView"), QStringLiteral("DownloadsView"),
-        QStringLiteral("MusicTasteView"), QStringLiteral("GroupsView"), QStringLiteral("PartyView"),
-        QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"), QStringLiteral("DiagnosticsView"),
+        QStringLiteral("TransfersView"), QStringLiteral("MusicTasteView"), QStringLiteral("GroupsView"),
+        QStringLiteral("PartyView"), QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"),
+        QStringLiteral("DiagnosticsView"),
         QStringLiteral("DebugView"), QStringLiteral("SettingsView"), QStringLiteral("PlayerBar"),
         QStringLiteral("TopBar"), QStringLiteral("Sidebar"), QStringLiteral("QueuePanel"),
         QStringLiteral("SourcesPanel"), QStringLiteral("AlbumSourcesDialog"), QStringLiteral("ArchiveDialog"),
@@ -398,6 +399,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("EqualizerDialog"), QStringLiteral("KeyboardShortcutsDialog"),
         QStringLiteral("PairingWizard"), QStringLiteral("RecoveryDialog"),
         QStringLiteral("NowPlayingSheet"), QStringLiteral("TransferStatusPopover"),
+        QStringLiteral("TransferDetailSheet"), QStringLiteral("TransferPeerRow"),
         QStringLiteral("ToastHost"), QStringLiteral("TrackRow"), QStringLiteral("MediaCard"),
         QStringLiteral("LibrarySectionCard"),
         QStringLiteral("VisibilityBadge"), QStringLiteral("AlbumCacheBadge"),
@@ -448,9 +450,10 @@ void TestM24_1Ui::runtimeSurfacesLoadAndResolve() {
     const QStringList surfaces = {
         QStringLiteral("HomeView"), QStringLiteral("SearchView"), QStringLiteral("ArtistView"),
         QStringLiteral("AlbumView"), QStringLiteral("LibraryView"), QStringLiteral("DownloadsView"),
-        QStringLiteral("MusicTasteView"), QStringLiteral("GroupsView"), QStringLiteral("PartyView"),
-        QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"), QStringLiteral("DiagnosticsView"),
-        QStringLiteral("DebugView"), QStringLiteral("SettingsView"), QStringLiteral("PlayerBar"),
+        QStringLiteral("TransfersView"), QStringLiteral("MusicTasteView"), QStringLiteral("GroupsView"),
+        QStringLiteral("PartyView"), QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"),
+        QStringLiteral("DiagnosticsView"), QStringLiteral("DebugView"), QStringLiteral("SettingsView"),
+        QStringLiteral("PlayerBar"),
         QStringLiteral("TopBar"), QStringLiteral("Sidebar"), QStringLiteral("QueuePanel"),
         QStringLiteral("SourcesPanel")
     };

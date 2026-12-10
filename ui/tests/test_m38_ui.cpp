@@ -415,7 +415,7 @@ void TestM38Ui::downloadsViewYouTubeRowAndActions()
     view->setHeight(window.height());
     QTest::qWait(40);
 
-    const QString listReq = bridge.lastRequestIdFor(QStringLiteral("downloads.list"));
+    const QString listReq = bridge.lastRequestIdFor(QStringLiteral("transfers.list"));
     QVERIFY(!listReq.isEmpty());
 
     QVariantMap actions;
@@ -441,7 +441,7 @@ void TestM38Ui::downloadsViewYouTubeRowAndActions()
     QVariantMap listReply;
     listReply.insert(QStringLiteral("rows"), QVariantList{row});
     listReply.insert(QStringLiteral("counts"), counts);
-    bridge.reply(listReq, QStringLiteral("downloads.list"), listReply);
+    bridge.reply(listReq, QStringLiteral("transfers.list"), listReply);
     QTest::qWait(40);
 
     QQuickItem* rowItem = findVisualByName(view.get(), QStringLiteral("downloadRow_youtube:yt-job-1"));

@@ -1005,8 +1005,11 @@ ApplicationWindow {
         }
     }
 
-    // Legacy route alias: the former "Stats" view was renamed to "Taste" (UI M23).
+    // Legacy route aliases (UI M23 renamed "Stats" to "Taste"; UI M61 renamed the
+    // Downloads surface to "Transfers"). "Downloads" stays the internal route key
+    // for one release so deep links, shortcuts and existing routes keep working.
     function normalizeRouteView(view) {
+        if (view === "Transfers") return "Downloads"
         return view === "Stats" ? "Taste" : view
     }
 
@@ -1024,7 +1027,7 @@ ApplicationWindow {
             FocusContext.clearEscapeBlockers()
         }
         if (prev && prev.view === "Downloads" && route.view !== "Downloads") {
-            downloadsView.leaveView()
+            transfersView.leaveView()
         }
         currentRoute = route
         if (route.view === "Search") {
@@ -1039,7 +1042,7 @@ ApplicationWindow {
         } else if (route.view === "Library") {
             libraryView.refreshAll()
         } else if (route.view === "Downloads") {
-            downloadsView.refresh()
+            transfersView.refresh()
         } else if (route.view === "Taste") {
             musicTasteView.loadStats(musicTasteView.selectedPeriod)
         } else if (route.view === "Groups") {
@@ -1328,7 +1331,7 @@ ApplicationWindow {
         objectName: "shortcut_openDownloads"
         sequences: Shortcuts.sequences("openDownloads")
         enabled: Shortcuts.isEnabled("openDownloads", root.shortcutContext)
-        onActivated: root.navigateTo("Downloads", {})
+        onActivated: root.navigateTo("Transfers", {})
     }
 
     Shortcut {
@@ -2018,7 +2021,7 @@ ApplicationWindow {
                             onResumeOfflineRequested: function(st, sid) { root.resumeOffline(st, sid) }
                             onPinAlbumFromSourceRequested: function(sessionId, sourceId, fill, tracks, scope) { root.pinOfflineFromAlbumSource(sessionId, sourceId, fill, tracks, scope) }
                             onDismissOfflineProgressRequested: function(st, sid) { root.dismissOfflineProgress(st, sid, "") }
-                            onOpenDownloadsRequested: root.navigateTo("Downloads", {})
+                            onOpenDownloadsRequested: root.navigateTo("Transfers", {})
                             onAlbumNoticeRequested: function(message, severity) { ToastService.show(message, severity || "info") }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                             onStartRadioFromArtistRequested: function(mbid, name) { root.startRadioFromArtist(mbid, name) }
@@ -2055,8 +2058,8 @@ ApplicationWindow {
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                         }
 
-                        DownloadsView {
-                            id: downloadsView
+                        TransfersView {
+                            id: transfersView
                             objectName: "downloadsView"
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Downloads"
@@ -2315,7 +2318,7 @@ ApplicationWindow {
                 debugView.selectTab("traces")
                 root.navigateTo("Debug", {})
             }
-            onOpenDownloadsRequested: root.navigateTo("Downloads", {})
+            onOpenDownloadsRequested: root.navigateTo("Transfers", {})
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)

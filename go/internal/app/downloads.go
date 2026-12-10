@@ -14,6 +14,9 @@ import (
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
+// DownloadsListRequest is the legacy `downloads.list` request shape. UI Milestone
+// 61 made `transfers.list` canonical and kept this command as an alias; both share
+// the same fields and handler.
 type DownloadsListRequest struct {
 	Tab    string `json:"tab,omitempty"`
 	Kind   string `json:"kind,omitempty"`
@@ -60,54 +63,10 @@ type DownloadBulkRequest struct {
 }
 
 func (r *Router) handleDownloadsList(ctx context.Context, reqJSON []byte) []byte {
-	var req DownloadsListRequest
-	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
-		if err := json.Unmarshal(trimmed, &req); err != nil {
-			return EncodeErrorCode("invalid_argument", errors.New("Invalid downloads.list request."))
-		}
-	}
-	tab := strings.ToLower(strings.TrimSpace(req.Tab))
-	if tab == "" {
-		tab = "active"
-	}
-	proj, err := r.projectDownloads(ctx)
-	if err != nil {
-		return EncodeErrorCode("store_error", errors.New("Could not load downloads."))
-	}
-	var rows []map[string]any
-	switch tab {
-	case "completed":
-		rows = proj.Completed
-	case "failed":
-		rows = proj.Failed
-	default:
-		rows = proj.Active
-	}
-	rows = filterDownloadRows(rows, req.Kind, req.Query)
-	sortDownloadRows(rows, req.Sort)
-	limit := req.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	rows = paginateMaps(rows, req.Offset, limit)
-
-	stats, _ := r.offlineStore.Stats(ctx)
-	dir := r.effectiveOfflineDir()
-	free, total, ok := library.DiskSpace(dir)
-	storage := map[string]any{
-		"offline_dir": dir, "used_bytes": stats.TotalBytes, "free_bytes": free,
-		"total_bytes": total, "space_supported": ok, "pins_outside_dir": 0,
-		"mirror": r.mirrorStatusPayload(ctx),
-	}
-	if outside, bytesOut, err := r.offlineStore.StatsForDir(ctx, dir); err == nil {
-		storage["pins_outside_dir"] = outside
-		storage["pins_outside_bytes"] = bytesOut
-	}
-	return EncodeOK(map[string]any{
-		"rows": rows, "counts": proj.Counts, "storage": storage,
-		"bandwidth":               map[string]any{"download_bps": r.aggregateBPS(), "speed_text": ""},
-		"missing_check_truncated": false,
-	})
+	// UI M61: `downloads.list` is the one-release alias for `transfers.list`.
+	// Both names share the merged downloads+uploads projection so a deep link or
+	// older caller keeps working without a second code path.
+	return r.handleTransfersList(ctx, reqJSON)
 }
 
 func mergeStorageProvenance(cur, next string) string {
@@ -204,7 +163,8 @@ func (r *Router) downloadRow(ctx context.Context, s *library.DownloadSession, it
 	row := map[string]any{
 		"download_id": s.SessionID, "scope_type": s.ScopeType, "scope_id": s.ScopeID,
 		"scope_key": s.ScopeKey, "kind": s.Kind, "title": s.Title, "subtitle": s.Subtitle,
-		"album_mbid": s.AlbumMBID, "artist_name": s.ArtistName, "state": s.State,
+		"transfer_ids": append([]string{}, s.TransferIDs...),
+		"album_mbid":   s.AlbumMBID, "artist_name": s.ArtistName, "state": s.State,
 		"source_kind": s.SourceKind, "source_tier": s.SourceTier,
 		"source_visibility": s.SourceVisibility, "source_provider_name": s.SourceProvider,
 		"source_release_title": s.SourceRelease, "source_codec": s.SourceCodec,
@@ -331,7 +291,9 @@ func (r *Router) standaloneTransferRows(seenTransfers, activeHandoffHashes map[s
 			"download_id": "transfer:" + row.TransferID, "scope_key": "transfer:" + row.TransferID,
 			"kind": "transfer", "title": row.Title, "state": row.State,
 			"progress_percent": row.ProgressPercent, "transfer_id": row.TransferID,
-			"source_kind": row.SourceKind, "updated_at": row.UpdatedAtMS / 1000,
+			"transfer_ids":     []string{row.TransferID},
+			"info_hash_v2_hex": strings.ToLower(strings.TrimSpace(row.InfoHash)),
+			"source_kind":      row.SourceKind, "updated_at": row.UpdatedAtMS / 1000,
 			"actions": map[string]any{"cancel": true},
 			"items":   []map[string]any{},
 		})
@@ -671,17 +633,21 @@ func paginateMaps(in []map[string]any, offset, limit int) []map[string]any {
 
 func (r *Router) handleDownloadsStats(ctx context.Context) []byte {
 	proj, _ := r.projectDownloads(ctx)
+	uploads := r.transfersUploads(ctx)
+	counts := proj.Counts
+	counts.ActiveTab += len(uploads)
+	_, upBPS := aggregateTransferRates(nil, uploads)
 	stats, _ := r.offlineStore.Stats(ctx)
 	dir := r.effectiveOfflineDir()
 	free, total, ok := library.DiskSpace(dir)
 	return EncodeOK(map[string]any{
-		"counts": proj.Counts,
+		"counts": counts,
 		"storage": map[string]any{
 			"offline_dir": dir, "used_bytes": stats.TotalBytes, "free_bytes": free,
 			"total_bytes": total, "space_supported": ok,
 			"mirror": r.mirrorStatusPayload(ctx),
 		},
-		"bandwidth": map[string]any{"download_bps": r.aggregateBPS()},
+		"bandwidth": map[string]any{"download_bps": r.aggregateBPS(), "upload_bps": upBPS},
 	})
 }
 

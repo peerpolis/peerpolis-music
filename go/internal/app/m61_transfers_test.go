@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -70,4 +71,109 @@ func TestM61TransfersCapabilityGateForPeerDetail(t *testing.T) {
 	if !strings.Contains(string(out), `"daemon_error"`) {
 		t.Fatalf("transport error did not map to daemon_error: %s", out)
 	}
+}
+
+func m61SwarmPeer(id string, seeder bool, progress uint32) *pbv1.SwarmPeerDetail {
+	return &pbv1.SwarmPeerDetail{
+		PeerIdShort:      id,
+		Addr:             "203.0.113.9:6881",
+		Client:           "qBittorrent/5",
+		ProgressPermille: progress,
+		Seeder:           seeder,
+	}
+}
+
+// Zero-peer seeding must never look idle: the row carries an explicit waiting
+// state and a "Seeding" availability/source label.
+func TestM61TransfersZeroPeerSeedingIsHonest(t *testing.T) {
+	upload := map[string]any{
+		"download_id":      "swarm:abc",
+		"kind":             "seeding",
+		"direction":        "up",
+		"state":            "seeding",
+		"peer_state":       "waiting",
+		"client_plane":     "private",
+		"info_hash_v2_hex": strings.Repeat("a", 64),
+		"group_id":         "grp-1",
+		"peers":            0,
+		"seeders":          0,
+		"upload_bps":       int64(0),
+	}
+	rows := annotateTransferRows([]map[string]any{upload})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	row := rows[0]
+	if row["direction_label"] != "Upload" || row["availability_label"] != "Seeding" {
+		t.Fatalf("zero-peer upload lost its direction: %v/%v", row["direction_label"], row["availability_label"])
+	}
+	labels, _ := row["source_labels"].([]string)
+	if !m61HasString(labels, "Group swarm") || !m61HasString(labels, "Seeding") {
+		t.Fatalf("source labels = %v", labels)
+	}
+	if row["peer_state"] != "waiting" {
+		t.Fatalf("peer_state = %v, want waiting", row["peer_state"])
+	}
+	if !transferHasPeerDetail(row) {
+		t.Fatal("a group plus 64-character hash must offer peer detail")
+	}
+	// The projection must not mutate the caller's row.
+	if _, injected := upload["direction_label"]; injected {
+		t.Fatal("annotation mutated the input row")
+	}
+}
+
+func TestM61TransfersAnnotationsAreAdditiveOnly(t *testing.T) {
+	download := map[string]any{"download_id": "dl-1", "state": "active", "download_bps": int64(1200)}
+	rows := annotateTransferRows([]map[string]any{download})
+	if rows[0]["direction"] != "down" || rows[0]["direction_label"] != "Download" {
+		t.Fatalf("download direction = %v/%v", rows[0]["direction"], rows[0]["direction_label"])
+	}
+	if rows[0]["rate_bps"] != int64(1200) {
+		t.Fatalf("rate_bps = %v, want 1200", rows[0]["rate_bps"])
+	}
+	if _, ok := download["direction"]; ok {
+		t.Fatal("annotation mutated the input map")
+	}
+	if transferHasPeerDetail(download) {
+		t.Fatal("a row without group and hash must not claim peer detail")
+	}
+}
+
+func TestM61TransfersPeerDetailSortedAndCapped(t *testing.T) {
+	peers := []*pbv1.SwarmPeerDetail{
+		m61SwarmPeer("pebble", false, 900),
+		m61SwarmPeer("alpha", true, 1000),
+		m61SwarmPeer("gamma", false, 100),
+		nil,
+	}
+	rows, total := swarmPeerRows(peers, 2)
+	if total != 3 || len(rows) != 2 {
+		t.Fatalf("rows=%d total=%d, want 2/3", len(rows), total)
+	}
+	// Seeders first, then the most complete peer; nil peers are dropped.
+	if rows[0]["peer_id_short"] != "alpha" || rows[1]["peer_id_short"] != "pebble" {
+		t.Fatalf("unexpected order: %v, %v", rows[0]["peer_id_short"], rows[1]["peer_id_short"])
+	}
+	if rows[0]["seeder"] != true {
+		t.Fatal("seeder flag lost")
+	}
+}
+
+func TestM61TransfersPeerLimitClamped(t *testing.T) {
+	cases := map[uint32]uint32{0: 100, 50: 50, 200: 200, 201: 200, 5000: 200}
+	for in, want := range cases {
+		if got := normalizeSwarmPeerLimit(in); got != want {
+			t.Fatalf("normalizeSwarmPeerLimit(%d) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func m61HasString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }

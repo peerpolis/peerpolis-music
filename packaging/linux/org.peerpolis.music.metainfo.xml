@@ -34,6 +34,19 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.68.0" date="2026-12-10">
+      <description>
+        <p>
+          The Downloads view is now Transfers: a P2P file-transfer surface that
+          shows what is downloading and what is uploading right now, with a
+          direction badge, live rates and peers/seeders per row. A per-transfer
+          detail sheet adds aggregate rates, sources, availability, pin state and
+          the connected peer table reported by PeerPolis Core M32. Zero-peer
+          seeding says it is waiting for peers instead of looking idle, and the
+          view never starts, stops or limits a transfer on its own.
+        </p>
+      </description>
+    </release>
     <release version="0.67.0" date="2026-12-10">
       <description>
         <p>

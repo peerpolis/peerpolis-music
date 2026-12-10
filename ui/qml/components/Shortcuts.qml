@@ -143,7 +143,7 @@ QtObject {
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "focusedTrack", note: qsTr("Needs a focused track") },
         { id: "openDownloads",    section: "Library & Downloads", sequence: "Ctrl+J",       alternates: [],
-          label: qsTr("Open Downloads"),
+          label: qsTr("Open Transfers"),
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "none", note: "" },
 

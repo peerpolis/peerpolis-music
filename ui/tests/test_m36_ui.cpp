@@ -136,8 +136,8 @@ void TestM36Ui::tabsAndActiveBadgeConsistency()
     QTest::qWait(30);
 
     const QVariantList activeRows{cloudRow(QStringLiteral("dcj_q"), QStringLiteral("downloading"), 45, 2, QStringLiteral("alb-1"))};
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
-                 QStringLiteral("downloads.list"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
+                 QStringLiteral("transfers.list"),
                  m36Payload(activeRows, 1, 1, 1));
     bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.stats")),
                  QStringLiteral("downloads.stats"),
@@ -161,8 +161,8 @@ void TestM36Ui::tabsAndActiveBadgeConsistency()
     // Switch to Completed tab: ready Debrid row has no ProgressBar, Cancel hidden, Remove & Open Album visible.
     QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, QStringLiteral("completed"))));
     const QVariantList completedRows{cloudRow(QStringLiteral("dcj_ready"), QStringLiteral("ready"), 100, 2, QStringLiteral("alb-1"))};
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
-                 QStringLiteral("downloads.list"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
+                 QStringLiteral("transfers.list"),
                  m36Payload(completedRows, 1, 1, 1));
     QTest::qWait(40);
 
@@ -209,13 +209,13 @@ void TestM36Ui::tracksExpansionPopulatesAndHandlesUnavailable()
         cloudRow(QStringLiteral("dcj_ready"), QStringLiteral("ready"), 100, 2, QStringLiteral("alb-1"), preview),
         cloudRow(QStringLiteral("dcj_empty"), QStringLiteral("ready"), 100, 0, QString()),
     };
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
-                 QStringLiteral("downloads.list"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
+                 QStringLiteral("transfers.list"),
                  m36Payload(rows, 0, 2, 0));
     QTest::qWait(30);
     QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, QStringLiteral("completed"))));
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
-                 QStringLiteral("downloads.list"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
+                 QStringLiteral("transfers.list"),
                  m36Payload(rows, 0, 2, 0));
     QTest::qWait(40);
 
@@ -290,13 +290,13 @@ void TestM36Ui::cloudRemoveConfirmationCopyIsNonDestructive()
     QTest::qWait(30);
 
     const QVariantList rows{cloudRow(QStringLiteral("dcj_ready"), QStringLiteral("ready"), 100, 2, QStringLiteral("alb-1"))};
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
-                 QStringLiteral("downloads.list"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
+                 QStringLiteral("transfers.list"),
                  m36Payload(rows, 0, 1, 0));
     QTest::qWait(40);
     QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, QStringLiteral("completed"))));
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
-                 QStringLiteral("downloads.list"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
+                 QStringLiteral("transfers.list"),
                  m36Payload(rows, 0, 1, 0));
     QTest::qWait(40);
 
@@ -377,8 +377,8 @@ void TestM36Ui::failedTracksHideDownloadedBadgeAndOfferPerTrackRetry()
     row.insert(QStringLiteral("actions"), actions);
 
     QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, QStringLiteral("failed"))));
-    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("downloads.list")),
-                 QStringLiteral("downloads.list"),
+    bridge.reply(bridge.lastRequestIdFor(QStringLiteral("transfers.list")),
+                 QStringLiteral("transfers.list"),
                  m36Payload(QVariantList{row}, 0, 0, 1));
     QTest::qWait(40);
 

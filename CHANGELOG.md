@@ -22,6 +22,64 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.68.0] - 2026-12-10
+
+### Milestone
+
+UI Milestone 61 — Transfers Surface (P2P Download & Upload)
+([SPEC.md §8 UI M61](SPEC.md#ui-milestone-61-transfers-surface-p2p-download--upload)).
+
+### Added
+
+- The former Downloads view is now **Transfers**: the sidebar entry, page title, search/sort copy
+  and hints say what the surface is, and the existing pin/download management (pause, cancel,
+  retry, verify, remove, tracks, Debrid cache, open album) stays reachable in the same place.
+- The Active tab lists both directions. Upload/seeding rows come from the daemon's
+  `active_swarms` aggregates and show a direction badge, the current upload rate, connected
+  peers/seeders and byte progress; client downloads, daemon archive/YouTube jobs, Debrid cache
+  jobs and live stream transfers keep their existing rows. Zero-peer seeding says
+  "Seeding — waiting for peers" instead of looking idle, and the Active tab count includes both
+  directions.
+- `transfers.list` merges downloads with uploads by info hash (the richer download row wins a
+  duplicate) and annotates every row with its direction, active rate, source labels, availability
+  label and whether peer detail is available. `downloads.list` remains a one-release alias for the
+  same command and payload, so existing routes and callers keep working.
+- Per-transfer detail sheet (`TransferDetailSheet`) with aggregate down/up rates, peers/seeders,
+  sources, availability and pin state, plus the **Core M32** peer table (`TransferPeerRow`):
+  sanitized address, client, progress, per-direction rates and seeder/relay/encrypted flags,
+  ordered deterministically in Go and capped at 200.
+- `transfers.peers` wraps Core M32 (`ListSwarmPeers`) behind a capability gate: an older daemon's
+  `Unimplemented` becomes a stable `unsupported` notice in the sheet instead of a failure, and a
+  row without a group id and 64-character SHA-256 info hash explains why it has no peer table.
+- Schema-v2 `HintRegistry` entries, accessible names/descriptions and state hints for the
+  direction, rate, peer-count, detail-sheet and peer-refresh controls, and the new
+  `transferDetailButton`, `transferDirection`, `transferRate`, `transferPeers` and detail states.
+
+### Changed
+
+- `transfers.list` (and its `downloads.list` alias) is the single projection for the surface:
+  the view no longer reconciles a second `downloads.stats` count, and `downloads.stats` adds
+  uploads to its Active count and upload bandwidth so the sidebar badge reflects seeding too.
+- UI copy that said "downloads" on the shared surface now says "transfers"; the internal
+  `Downloads` route key, shortcut id and `downloads.*` commands stay as aliases for one release.
+- The `DownloadsView.qml` component is a thin alias for `TransfersView.qml`.
+
+### Fixed
+
+- Uploading/seeding activity is no longer invisible: the client used to expose only downloads
+  even while the daemon was serving swarms.
+- A transfer that is downloading and seeding at the same time is listed once instead of twice.
+
+### Verification
+
+- `TestM61TransfersMergesDownloadsAndUploads`, `TestM61TransfersDedupeByInfoHash`,
+  `TestM61TransfersCapabilityGateForPeerDetail`, `TestM61TransfersNeverMutatesTransfers`,
+  `TestM61TransfersZeroPeerSeedingIsHonest`, `TestM61TransfersAnnotationsAreAdditiveOnly`,
+  `TestM61TransfersPeerDetailSortedAndCapped`, `TestM61TransfersPeerLimitClamped`, the offscreen
+  Qt/QML suite `m61_ui` (plus `m36_ui`, `m24_1_ui`, `m35_ui`, `m20_ui`, `m32_ui` and `m38_ui`
+  stay green), `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check`,
+  `make proto-check` and `make verify`.
+
 ## [0.67.0] - 2026-12-10
 
 ### Milestone

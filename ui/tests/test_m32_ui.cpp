@@ -220,11 +220,11 @@ void TestM32Ui::downloadsCacheActionSendsOnlyMappingID()
     QTest::qWait(30);
 
     QVariantList rows{m32Row("dl_1", "completed", "mapped", "dcm_1")};
-    bridge.reply(bridge.lastRequestIdFor("downloads.list"), "downloads.list", m32DownloadsPayload(rows));
+    bridge.reply(bridge.lastRequestIdFor("transfers.list"), "transfers.list", m32DownloadsPayload(rows));
     QTest::qWait(40);
 
     QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, "completed")));
-    bridge.reply(bridge.lastRequestIdFor("downloads.list"), "downloads.list", m32DownloadsPayload(rows));
+    bridge.reply(bridge.lastRequestIdFor("transfers.list"), "transfers.list", m32DownloadsPayload(rows));
     QTest::qWait(40);
 
     auto* button = findByName(view.get(), "downloadCacheDebrid_dl_1");
@@ -259,10 +259,10 @@ void TestM32Ui::downloadsStatusCopyForMappingStates()
     QTest::qWait(30);
 
     QVariantList rows{m32Row("dl_2", "completed", "cached", "dcm_2")};
-    bridge.reply(bridge.lastRequestIdFor("downloads.list"), "downloads.list", m32DownloadsPayload(rows));
+    bridge.reply(bridge.lastRequestIdFor("transfers.list"), "transfers.list", m32DownloadsPayload(rows));
     QTest::qWait(40);
     QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, "completed")));
-    bridge.reply(bridge.lastRequestIdFor("downloads.list"), "downloads.list", m32DownloadsPayload(rows));
+    bridge.reply(bridge.lastRequestIdFor("transfers.list"), "transfers.list", m32DownloadsPayload(rows));
     QTest::qWait(40);
 
     auto* label = findByName(view.get(), "downloadDebridMap_dl_2");

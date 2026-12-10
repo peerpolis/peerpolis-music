@@ -149,7 +149,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&host.window));
         QTest::qWait(30);
 
-        const QString listReq = bridge.lastRequestIdFor("downloads.list");
+        const QString listReq = bridge.lastRequestIdFor("transfers.list");
         QVERIFY(!listReq.isEmpty());
         QVariantMap data;
         data.insert("rows", QVariantList{m20DownloadRow("dl_1", "active"), m20DownloadRow("dl_2", "completed")});
@@ -160,14 +160,14 @@ private slots:
         data.insert("counts", counts);
         data.insert("storage", QVariantMap{{"offline_dir", "/tmp/offline"}, {"used_bytes", 100}, {"free_bytes", 1000}});
         data.insert("bandwidth", QVariantMap{{"download_bps", 0}});
-        bridge.reply(listReq, "downloads.list", data);
+        bridge.reply(listReq, "transfers.list", data);
         QTest::qWait(40);
         QVERIFY(findVisualByName(view.get(), "downloadRow_dl_1") != nullptr);
         QVERIFY(findVisualByName(view.get(), "downloadCancel_dl_1") != nullptr);
 
         QVERIFY(QMetaObject::invokeMethod(view.get(), "switchTab", Q_ARG(QVariant, "completed")));
-        const QString list2 = bridge.lastRequestIdFor("downloads.list");
-        bridge.reply(list2, "downloads.list", data);
+        const QString list2 = bridge.lastRequestIdFor("transfers.list");
+        bridge.reply(list2, "transfers.list", data);
         QTest::qWait(30);
         QCOMPARE(view->property("activeTab").toString(), QStringLiteral("completed"));
 

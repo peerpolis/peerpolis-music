@@ -203,6 +203,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/TrackerRow.qml
         ui/qml/components/TrackerSettingsSection.qml
         ui/qml/components/TransferStatusPopover.qml
+        ui/qml/components/TransferDetailSheet.qml
+        ui/qml/components/TransferPeerRow.qml
         ui/qml/components/AlbumSourcesDialog.qml
         ui/qml/components/ArchiveDialog.qml
         ui/qml/components/ArchiveSearchSection.qml
@@ -236,6 +238,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/views/AlbumView.qml
         ui/qml/views/LibraryView.qml
         ui/qml/views/DownloadsView.qml
+        ui/qml/views/TransfersView.qml
         ui/qml/views/GroupsView.qml
         ui/qml/views/PartyView.qml
         ui/qml/views/ChannelsView.qml

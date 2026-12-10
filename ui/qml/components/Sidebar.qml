@@ -30,7 +30,7 @@ Rectangle {
             { id: "Home", shortLabel: "H", label: qsTr("Home"), ready: true },
             { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
             { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
-            { id: "Downloads", shortLabel: "⇩", label: qsTr("Downloads"), ready: true },
+            { id: "Downloads", shortLabel: "⇅", label: qsTr("Transfers"), ready: true },
             { id: "Taste", shortLabel: "T", label: qsTr("Music Taste"), ready: true },
             { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
             { id: "Party", shortLabel: "♫", label: qsTr("Party"), ready: true },

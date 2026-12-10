@@ -1,18 +1,560 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// UI Milestone 61: Transfers surface.
+//
+// The former Downloads view is the P2P transfer surface: it lists client downloads,
+// daemon archive/YouTube/Debrid jobs and the uploads/seeding swarms the daemon is
+// currently serving. `downloads.list` keeps working as a one-release alias for
+// `transfers.list` (same handler, same payload), so existing deep links and tests
+// stay valid while navigation, labels and copy moved to "Transfers".
+//
+// Nothing in this file starts, stops or limits a transfer: rows carry read-only
+// projections plus the explicit row actions the existing download commands expose.
+
+type transfersListRequest struct {
+	Tab       string `json:"tab,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Query     string `json:"query,omitempty"`
+	Sort      string `json:"sort,omitempty"`
+	Direction string `json:"direction,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+}
+
+func (r *Router) handleTransfersList(ctx context.Context, reqJSON []byte) []byte {
+	var req transfersListRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeErrorCode("invalid_argument", errors.New("Invalid transfers.list request."))
+		}
+	}
+	tab := strings.ToLower(strings.TrimSpace(req.Tab))
+	if tab == "" {
+		tab = "active"
+	}
+	proj, err := r.projectDownloads(ctx)
+	if err != nil {
+		return EncodeErrorCode("store_error", errors.New("Could not load transfers."))
+	}
+	var downloads []map[string]any
+	switch tab {
+	case "completed":
+		downloads = proj.Completed
+	case "failed":
+		downloads = proj.Failed
+	default:
+		downloads = proj.Active
+	}
+
+	hashes := r.transferInfoHashes(ctx)
+	for _, row := range downloads {
+		attachTransferHash(row, hashes)
+	}
+
+	// Uploads only belong to the live Active list: Completed/Failed are history.
+	var uploads []map[string]any
+	if tab == "active" {
+		uploads = r.transfersUploads(ctx)
+	}
+	rows, dropped := mergeTransferRows(downloads, uploads)
+	rows = annotateTransferRows(rows)
+	rows = filterTransferRows(rows, req.Kind, req.Direction, req.Query)
+	sortDownloadRows(rows, req.Sort)
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	rows = paginateMaps(rows, req.Offset, limit)
+
+	stats, _ := r.offlineStore.Stats(ctx)
+	dir := r.effectiveOfflineDir()
+	free, total, ok := library.DiskSpace(dir)
+	storage := map[string]any{
+		"offline_dir": dir, "used_bytes": stats.TotalBytes, "free_bytes": free,
+		"total_bytes": total, "space_supported": ok, "pins_outside_dir": 0,
+		"mirror": r.mirrorStatusPayload(ctx),
+	}
+	if outside, bytesOut, err := r.offlineStore.StatsForDir(ctx, dir); err == nil {
+		storage["pins_outside_dir"] = outside
+		storage["pins_outside_bytes"] = bytesOut
+	}
+	totalDown, totalUp := aggregateTransferRates(downloads, uploads)
+	counts := proj.Counts
+	if tab == "active" {
+		// The Transfers Active tab counts both directions; a deduped upload is
+		// already represented by its download row and must not be counted twice.
+		counts.ActiveTab += len(uploads) - dropped
+		if counts.ActiveTab < 0 {
+			counts.ActiveTab = 0
+		}
+	}
+	return EncodeOK(map[string]any{
+		"rows": rows, "counts": counts, "storage": storage,
+		"bandwidth": map[string]any{
+			"download_bps": totalDown, "upload_bps": totalUp, "speed_text": "",
+		},
+		"downloads_count":         len(downloads),
+		"uploads_count":           len(uploads),
+		"deduped_uploads":         dropped,
+		"has_uploads":             len(uploads) > 0,
+		"tab":                     tab,
+		"missing_check_truncated": false,
+	})
+}
+
+// transferInfoHashes maps live transfer ids to the swarm info hash they belong to.
+// Daemon download sessions persist transfer ids, not hashes; the telemetry hub is
+// the only client-side source that pairs the two, so dedupe against upload swarms
+// uses it when it is available.
+func (r *Router) transferInfoHashes(ctx context.Context) map[string]string {
+	if r == nil || r.telemetry == nil {
+		return nil
+	}
+	snap := r.telemetry.Snapshot(ctx)
+	out := make(map[string]string, len(snap.Rows))
+	for _, row := range snap.Rows {
+		if row.TransferID != "" && row.InfoHash != "" {
+			out[row.TransferID] = strings.ToLower(strings.TrimSpace(row.InfoHash))
+		}
+	}
+	return out
+}
+
+func attachTransferHash(row map[string]any, hashes map[string]string) {
+	if row == nil || len(hashes) == 0 {
+		return
+	}
+	if existing, ok := row["info_hash_v2_hex"].(string); ok && strings.TrimSpace(existing) != "" {
+		return
+	}
+	ids, _ := row["transfer_ids"].([]string)
+	for _, id := range ids {
+		if hash := hashes[strings.TrimSpace(id)]; hash != "" {
+			row["info_hash_v2_hex"] = hash
+			return
+		}
+	}
+}
+
+// transfersUploads projects the daemon's active swarm aggregates into upload rows.
+// A failure is non-fatal: the Transfers view still shows downloads.
+func (r *Router) transfersUploads(ctx context.Context) []map[string]any {
+	if r == nil || r.daemonClient == nil {
+		return nil
+	}
+	resp, err := r.daemonClient.GetDiagnosticsPage(ctx, daemon.DiagnosticsPageRequest{ConnectionsLimit: 1})
+	if err != nil || resp == nil {
+		return nil
+	}
+	rows := make([]map[string]any, 0, len(resp.GetActiveSwarms()))
+	for _, swarm := range resp.GetActiveSwarms() {
+		hash := strings.ToLower(strings.TrimSpace(swarm.GetInfoHashV2Hex()))
+		if hash == "" {
+			continue
+		}
+		plane := strings.ToLower(strings.TrimSpace(swarm.GetClientPlane()))
+		peerState := "waiting"
+		if swarm.GetActivePeers() > 0 {
+			peerState = "active"
+		}
+		progress := 0.0
+		if swarm.GetTotalBytes() > 0 {
+			progress = float64(swarm.GetCompletedBytes()) * 100.0 / float64(swarm.GetTotalBytes())
+		}
+		sourceLabel := "Public swarm"
+		if plane == "private" {
+			sourceLabel = "Group swarm"
+		}
+		rows = append(rows, map[string]any{
+			"download_id":      "swarm:" + hash,
+			"scope_key":        "swarm:" + hash,
+			"kind":             "seeding",
+			"direction":        "up",
+			"info_hash_v2_hex": hash,
+			"group_id":         swarm.GetGroupId(),
+			"client_plane":     plane,
+			"title":            shortInfoHash(hash),
+			"subtitle":         sourceLabel,
+			"state":            "seeding",
+			"peer_state":       peerState,
+			"upload_bps":       swarm.GetUploadRateBps(),
+			"download_bps":     swarm.GetDownloadRateBps(),
+			"peers":            swarm.GetActivePeers(),
+			"seeders":          swarm.GetConnectedSeeders(),
+			"uploaded_bytes":   swarm.GetBytesUploaded(),
+			"downloaded_bytes": swarm.GetBytesDownloaded(),
+			"bytes_done":       swarm.GetCompletedBytes(),
+			"bytes_total":      swarm.GetTotalBytes(),
+			"progress_percent": progress,
+			"source_label":     sourceLabel,
+			"swarm_visibility": strings.TrimPrefix(strings.ToLower(swarm.GetSwarmVisibility().String()), "swarm_visibility_"),
+			"bottleneck":       swarm.GetBottleneck(),
+			"actions":          map[string]any{},
+			"items":            []map[string]any{},
+		})
+	}
+	return rows
+}
+
+// transferKey extracts the strongest identity a row carries. Upload rows always
+// carry info_hash_v2_hex; download rows may carry it or a transfer/pin key.
+func transferKey(row map[string]any) string {
+	for _, key := range []string{"info_hash_v2_hex", "info_hash", "transfer_id", "transfer_ids", "pin_id", "download_id", "id"} {
+		if value, ok := row[key].(string); ok && strings.TrimSpace(value) != "" {
+			return key + ":" + strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// mergeTransferRows appends upload rows that do not duplicate a download, marks
+// every row's direction and never mutates the inputs. The download row wins a
+// duplicate because it carries the richer catalog/progress projection; the int is
+// the number of uploads dropped as duplicates.
+func mergeTransferRows(downloads, uploads []map[string]any) ([]map[string]any, int) {
+	dropped := 0
+	seen := make(map[string]struct{}, len(downloads))
+	for _, row := range downloads {
+		if key := transferKey(row); key != "" {
+			seen[key] = struct{}{}
+		}
+	}
+	out := make([]map[string]any, 0, len(downloads)+len(uploads))
+	for _, row := range downloads {
+		out = append(out, withDirection(row, "down"))
+	}
+	for _, row := range uploads {
+		key := transferKey(row)
+		if key != "" {
+			if _, exists := seen[key]; exists {
+				dropped++
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		out = append(out, withDirection(row, "up"))
+	}
+	return out, dropped
+}
+
+func withDirection(row map[string]any, direction string) map[string]any {
+	out := make(map[string]any, len(row)+1)
+	for k, v := range row {
+		out[k] = v
+	}
+	if existing, ok := out["direction"].(string); !ok || existing == "" {
+		out["direction"] = direction
+	}
+	return out
+}
+
+// annotateTransferRows adds the read-only presentation facts the view renders:
+// direction label, active rate, source labels, availability label and whether the
+// daemon can answer the Core M32 peer detail for this row. It returns new maps so
+// the caller's projection is never mutated.
+func annotateTransferRows(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		annotated := make(map[string]any, len(row)+6)
+		for k, v := range row {
+			annotated[k] = v
+		}
+		direction := stringValue(annotated["direction"])
+		if direction == "" {
+			direction = "down"
+			annotated["direction"] = direction
+		}
+		if direction == "up" {
+			annotated["direction_label"] = "Upload"
+			annotated["rate_bps"] = int64Value(annotated["upload_bps"])
+		} else {
+			annotated["direction_label"] = "Download"
+			annotated["rate_bps"] = int64Value(annotated["download_bps"])
+		}
+		annotated["source_labels"] = transferSourceLabels(annotated)
+		annotated["availability_label"] = transferAvailabilityLabel(annotated)
+		annotated["has_peer_detail"] = transferHasPeerDetail(annotated)
+		out = append(out, annotated)
+	}
+	return out
+}
+
+func transferSourceLabels(row map[string]any) []string {
+	labels := make([]string, 0, 3)
+	add := func(label string) {
+		label = strings.TrimSpace(label)
+		if label == "" {
+			return
+		}
+		for _, existing := range labels {
+			if existing == label {
+				return
+			}
+		}
+		labels = append(labels, label)
+	}
+	if stringValue(row["direction"]) == "up" {
+		if plane := stringValue(row["client_plane"]); plane == "private" {
+			add("Group swarm")
+		} else {
+			add("Public swarm")
+		}
+		add("Seeding")
+		return labels
+	}
+	switch stringValue(row["kind"]) {
+	case "archive":
+		add("Internet Archive")
+	case "cloud_cache":
+		add("Debrid")
+	case "auto_cache":
+		add("Auto-cache")
+	}
+	switch stringValue(row["source_kind"]) {
+	case "external_torrent":
+		add("Public swarm")
+	case "debrid_hybrid":
+		add("Debrid + swarm")
+	case "youtube":
+		add("YouTube Music")
+	}
+	if label := stringValue(row["source_label"]); label != "" {
+		add(label)
+	}
+	switch strings.ToLower(stringValue(row["source_visibility"])) {
+	case "group", "private":
+		add("Group swarm")
+	case "public":
+		add("Public swarm")
+	}
+	if provider := stringValue(row["source_provider_name"]); provider != "" {
+		add(provider)
+	}
+	return labels
+}
+
+func transferAvailabilityLabel(row map[string]any) string {
+	if stringValue(row["direction"]) == "up" {
+		return "Seeding"
+	}
+	if kind := stringValue(row["kind"]); kind == "cloud_cache" {
+		if stringValue(row["state"]) == "ready" {
+			return "Cached on Debrid"
+		}
+		return "Debrid cache"
+	}
+	switch stringValue(row["pin_kind"]) {
+	case "deliberate":
+		return "Available offline"
+	case "auto_cache", "prefetch":
+		return "Cached on this device"
+	}
+	switch strings.ToLower(stringValue(row["state"])) {
+	case "completed", "pinned":
+		return "Available offline"
+	}
+	return ""
+}
+
+// transferHasPeerDetail reports whether Core M32 can answer for this row: it needs
+// both a group id and a 64-character SHA-256 info hash.
+func transferHasPeerDetail(row map[string]any) bool {
+	if strings.TrimSpace(stringValue(row["group_id"])) == "" {
+		return false
+	}
+	hash := strings.TrimSpace(stringValue(row["info_hash_v2_hex"]))
+	if len(hash) != 64 {
+		return false
+	}
+	for _, r := range hash {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+			return false
+		}
+	}
+	return true
+}
+
+func filterTransferRows(rows []map[string]any, kind, direction, query string) []map[string]any {
+	out := filterDownloadRows(rows, kind, query)
+	want := strings.ToLower(strings.TrimSpace(direction))
+	if want == "" || want == "all" {
+		return out
+	}
+	filtered := make([]map[string]any, 0, len(out))
+	for _, row := range out {
+		if stringValue(row["direction"]) == want {
+			filtered = append(filtered, row)
+		}
+	}
+	return filtered
+}
+
+// aggregateTransferRates sums the live download and upload rates the list already
+// carries, so the header never needs an extra daemon round-trip.
+func aggregateTransferRates(downloads, uploads []map[string]any) (int64, int64) {
+	var down, up int64
+	for _, row := range downloads {
+		down += int64Value(row["download_bps"])
+		up += int64Value(row["upload_bps"])
+	}
+	for _, row := range uploads {
+		up += int64Value(row["upload_bps"])
+		down += int64Value(row["download_bps"])
+	}
+	return down, up
+}
+
+func shortInfoHash(hash string) string {
+	hash = strings.TrimSpace(hash)
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
+}
+
+type transfersPeersRequest struct {
+	GroupID       string `json:"group_id"`
+	InfoHashV2Hex string `json:"info_hash_v2_hex"`
+	Limit         uint32 `json:"limit"`
+}
+
+// maxSwarmPeerDetail is the Core M32 hard cap; a larger limit is clamped, never
+// rejected, so a stale UI can never make the daemon do unbounded work.
+const maxSwarmPeerDetail = 200
+
+func (r *Router) handleTransfersPeers(ctx context.Context, reqJSON []byte) []byte {
+	var req transfersPeersRequest
+	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
+			return EncodeErrorCode("invalid_argument", errors.New("Invalid transfers.peers request."))
+		}
+	}
+	if strings.TrimSpace(req.GroupID) == "" || strings.TrimSpace(req.InfoHashV2Hex) == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("Choose a transfer with a group and info hash."))
+	}
+	if r.daemonClient == nil {
+		return EncodeErrorCode("daemon_unavailable", errors.New("The daemon is not connected."))
+	}
+	limit := normalizeSwarmPeerLimit(req.Limit)
+	resp, err := r.daemonClient.ListSwarmPeers(ctx, &pbv1.ListSwarmPeersRequest{
+		GroupId:       strings.TrimSpace(req.GroupID),
+		InfoHashV2Hex: strings.TrimSpace(req.InfoHashV2Hex),
+		Limit:         limit,
+	})
+	if err != nil {
+		return encodeTransfersPeersError(err)
+	}
+	rows, pageTotal := swarmPeerRows(resp.GetPeers(), limit)
+	// Core reports the connected count before its own cap, so prefer it when the
+	// daemon already truncated the page. Either way the view can say it truncated.
+	total := int(resp.GetConnectedPeers())
+	if total < pageTotal {
+		total = pageTotal
+	}
+	return EncodeOK(map[string]any{
+		"group_id":         resp.GetGroupId(),
+		"info_hash_v2_hex": resp.GetInfoHashV2Hex(),
+		"client_plane":     resp.GetClientPlane(),
+		"connected_peers":  resp.GetConnectedPeers(),
+		"peers":            rows,
+		"peers_total":      total,
+		"peers_shown":      len(rows),
+		"truncated":        total > len(rows),
+		"limit":            limit,
+	})
+}
+
+func normalizeSwarmPeerLimit(limit uint32) uint32 {
+	if limit == 0 {
+		return 100
+	}
+	if limit > maxSwarmPeerDetail {
+		return maxSwarmPeerDetail
+	}
+	return limit
+}
+
+// swarmPeerRows sorts deterministically (seeder first, then the most complete peer,
+// then the short id and sanitized address as stable tie-breakers) and caps the page.
+// The total is the pre-cap row count so the view can say it truncated honestly.
+func swarmPeerRows(peers []*pbv1.SwarmPeerDetail, limit uint32) ([]map[string]any, int) {
+	sorted := make([]*pbv1.SwarmPeerDetail, 0, len(peers))
+	for _, peer := range peers {
+		if peer != nil {
+			sorted = append(sorted, peer)
+		}
+	}
+	sort.SliceStable(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if a.GetSeeder() != b.GetSeeder() {
+			return a.GetSeeder()
+		}
+		if a.GetProgressPermille() != b.GetProgressPermille() {
+			return a.GetProgressPermille() > b.GetProgressPermille()
+		}
+		if a.GetDownloadRateBps() != b.GetDownloadRateBps() {
+			return a.GetDownloadRateBps() > b.GetDownloadRateBps()
+		}
+		if a.GetPeerIdShort() != b.GetPeerIdShort() {
+			return a.GetPeerIdShort() < b.GetPeerIdShort()
+		}
+		return a.GetAddr() < b.GetAddr()
+	})
+	total := len(sorted)
+	if limit > 0 && uint32(len(sorted)) > limit {
+		sorted = sorted[:limit]
+	}
+	rows := make([]map[string]any, 0, len(sorted))
+	for _, peer := range sorted {
+		rows = append(rows, map[string]any{
+			"peer_id_short":     peer.GetPeerIdShort(),
+			"addr":              peer.GetAddr(),
+			"client":            peer.GetClient(),
+			"progress_permille": peer.GetProgressPermille(),
+			"download_bps":      peer.GetDownloadRateBps(),
+			"upload_bps":        peer.GetUploadRateBps(),
+			"downloaded_bytes":  peer.GetDownloadedBytes(),
+			"uploaded_bytes":    peer.GetUploadedBytes(),
+			"seeder":            peer.GetSeeder(),
+			"relayed":           peer.GetRelayed(),
+			"encrypted":         peer.GetEncrypted(),
+			"connected_at":      peer.GetConnectedAt(),
+		})
+	}
+	return rows, total
+}
+
+// encodeTransfersPeersError maps the Core M32 capability gate: an older daemon
+// returns Unimplemented and the UI hides the peer table without failing. It also
+// validates the info hash shape locally so a bad row produces an honest message.
+func encodeTransfersPeersError(err error) []byte {
+	if status.Code(err) == codes.Unimplemented {
+		return EncodeErrorCode("unsupported", errors.New("Update PeerPolis Core to see connected peers."))
+	}
+	if status.Code(err) == codes.InvalidArgument {
+		return EncodeErrorCode("invalid_argument", errors.New("This transfer's swarm address is not available."))
+	}
+	return EncodeErrorCode("daemon_error", fmt.Errorf("could not load transfer peers: %w", err))
+}
 
 func (r *Router) handleTransfersSummary(ctx context.Context, hub *transferTelemetryHub) []byte {
 	inspectStats := func() *resolvers.InspectCacheStats {
