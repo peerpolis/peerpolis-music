@@ -304,7 +304,25 @@ type ResolveResult struct {
 	YouTubeCapabilityHint  string           `json:"youtube_capability_hint,omitempty"`
 	WeakFallbackOnly       bool             `json:"weak_fallback_only,omitempty"`
 	TrackSourceCacheHit    bool             `json:"track_source_cache_hit,omitempty"`
+	// UI Milestone 63: one search window across every enabled provider. Fallback
+	// is the highest-ranked usable YouTube Music candidate from that window and is
+	// what the play path may hedge to; StopReason explains why the pass ended.
+	Fallback         *StreamCandidate `json:"fallback,omitempty"`
+	StopReason       string           `json:"stop_reason,omitempty"`
+	MaxSilenceMS     int64            `json:"max_silence_ms,omitempty"`
+	FirstCandidateMS int64            `json:"first_candidate_ms,omitempty"`
+	FirstPlayableMS  int64            `json:"first_playable_ms,omitempty"`
 }
+
+// UI Milestone 63 stop reasons. The client never derives playback state from
+// "complete": an early answer is not a timeout, and a skipped pass is not a
+// failure.
+const (
+	ResolveStopComplete = "complete"
+	ResolveStopSkipped  = "skipped"
+	ResolveStopDeadline = "deadline"
+	ResolveStopCanceled = "canceled"
+)
 
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.
 type OfflinePinLookup interface {
@@ -333,6 +351,9 @@ type OpenCandidateResult struct {
 	MatchedFilePath string          `json:"matched_file_path,omitempty"`
 	MatchedScore    float64         `json:"matched_score,omitempty"`
 	AttemptedCount  int             `json:"attempted_count,omitempty"`
+	// UI Milestone 63: true when the direct-playback fallback won the hedge race.
+	HedgeUsed   bool   `json:"hedge_used,omitempty"`
+	HedgeReason string `json:"hedge_reason,omitempty"`
 }
 
 // ExternalTorrentBridge abstracts peerpolisd's external public BitTorrent RPCs

@@ -34,6 +34,23 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.71.0" date="2026-12-10">
+      <description>
+        <p>
+          Source search is now one parallel window across every enabled addon,
+          YouTube Music included, and source priority only ranks the answer.
+        </p>
+        <p>
+          Playback has a measured maximum silence: a direct YouTube Music
+          fallback starts in parallel with slow inspections, and the app says why
+          it could not play instead of leaving a silent spinner.
+        </p>
+        <p>
+          A single "Search all sources" action replaces the dedicated YouTube
+          button and never duplicates a search that is already running.
+        </p>
+      </description>
+    </release>
     <release version="0.70.0" date="2026-12-10">
       <description>
         <p>

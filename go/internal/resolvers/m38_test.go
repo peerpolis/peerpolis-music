@@ -150,7 +150,9 @@ func TestM38UsabilityAndOrderingMatrix(t *testing.T) {
 		},
 	}
 
-	t.Run("healthy_swarm_suppresses_youtube", func(t *testing.T) {
+	// UI Milestone 63 (D1/D4): a healthy swarm no longer suppresses the YouTube
+	// query. Priority ranks the answer; it never decides who is consulted.
+	t.Run("healthy_swarm_still_queries_youtube_but_ranks_swarm", func(t *testing.T) {
 		t.Parallel()
 		d := newM38MockDaemon(true)
 		d.searchResp = ytResp
@@ -171,14 +173,18 @@ func TestM38UsabilityAndOrderingMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve failed: %v", err)
 		}
-		if d.searchCalls.Load() != 0 {
-			t.Fatalf("YouTube SearchYouTube called %d times, want 0 when healthy swarm exists", d.searchCalls.Load())
+		if d.searchCalls.Load() != 1 {
+			t.Fatalf("YouTube SearchYouTube calls = %d, want 1 (same search window)", d.searchCalls.Load())
 		}
-		if res.YouTubeQueried {
-			t.Fatal("YouTubeQueried = true, want false")
+		if !res.YouTubeQueried {
+			t.Fatal("YouTubeQueried = false, want true (same search window)")
 		}
 		if res.Best == nil || res.Best.Delivery != DeliverySwarm {
 			t.Fatalf("Best = %+v, want swarm", res.Best)
+		}
+		if res.Fallback == nil || res.Fallback.Delivery != DeliveryYouTubeMusic ||
+			res.Fallback.YouTubeVideoID != "MV_3Dpw-BRY" {
+			t.Fatalf("Fallback = %+v, want the YouTube Music candidate", res.Fallback)
 		}
 	})
 
@@ -229,7 +235,9 @@ func TestM38UsabilityAndOrderingMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("zero_seeder_with_debrid_cache_suppresses_youtube", func(t *testing.T) {
+	// UI Milestone 63: the zero-seeder Debrid-cached case still wins the ranking,
+	// but YouTube is consulted in the same window instead of being skipped.
+	t.Run("zero_seeder_with_debrid_cache_still_queries_youtube_but_debrid_wins", func(t *testing.T) {
 		t.Parallel()
 		d := newM38MockDaemon(true)
 		d.searchResp = ytResp
@@ -264,8 +272,8 @@ func TestM38UsabilityAndOrderingMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve failed: %v", err)
 		}
-		if d.searchCalls.Load() != 0 {
-			t.Fatalf("YouTube MUST NOT be queried when 0-seeder torrent is Debrid cached, got %d calls", d.searchCalls.Load())
+		if d.searchCalls.Load() != 1 || !res.YouTubeQueried {
+			t.Fatalf("YouTube must be queried in the same window, calls=%d queried=%v", d.searchCalls.Load(), res.YouTubeQueried)
 		}
 		if res.Best == nil || res.Best.DebridStatus != DebridStatusCached || !res.Best.Usable {
 			t.Fatalf("expected Debrid-cached usable Best, got %+v", res.Best)
@@ -294,8 +302,11 @@ func TestM38UsabilityAndOrderingMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve(min=1) failed: %v", err)
 		}
-		if d.searchCalls.Load() != 0 || res.Best == nil || res.Best.CandidateID != "one-seed" {
+		if d.searchCalls.Load() != 1 || res.Best == nil || res.Best.CandidateID != "one-seed" {
 			t.Fatalf("min=1 unexpected: searchCalls=%d best=%+v", d.searchCalls.Load(), res.Best)
+		}
+		if !res.YouTubeQueried {
+			t.Fatal("min=1: YouTube must still be consulted in the same window")
 		}
 
 		resOverride, err := r.Resolve(ctx, track, ResolveOptions{AllowWeakTorrents: true})
@@ -332,8 +343,8 @@ func TestM38UsabilityAndOrderingMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve(yt-first) failed: %v", err)
 		}
-		if d.searchCalls.Load() != 1 || swarm.calls.Load() != 0 {
-			t.Fatalf("yt-first calls: yt=%d swarm=%d, want yt=1 swarm=0", d.searchCalls.Load(), swarm.calls.Load())
+		if d.searchCalls.Load() != 1 || swarm.calls.Load() != 1 {
+			t.Fatalf("yt-first calls: yt=%d swarm=%d, want both 1 (priority ranks, never gates)", d.searchCalls.Load(), swarm.calls.Load())
 		}
 		if res.Best == nil || res.Best.Delivery != DeliveryYouTubeMusic {
 			t.Fatalf("Best = %+v, want YouTube", res.Best)

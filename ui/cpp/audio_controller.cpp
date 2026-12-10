@@ -147,6 +147,16 @@ AudioController::AudioController(QObject* parent)
         m_sourcesWarning = QStringLiteral("Search timed out — showing partial results.");
         emit sourcesChanged();
     });
+    // UI Milestone 63: the fallback notice is a transient playback state.
+    m_playNoticeTimer.setSingleShot(true);
+    m_playNoticeTimer.setInterval(8000);
+    connect(&m_playNoticeTimer, &QTimer::timeout, this, [this]() {
+        if (m_playFallbackNotice.isEmpty()) {
+            return;
+        }
+        m_playFallbackNotice.clear();
+        emit sourcesChanged();
+    });
     // UI Milestone 56: coalesce session writes so a burst of queue signals becomes one save.
     m_sessionSaveDebounce.setSingleShot(true);
     connect(&m_sessionSaveDebounce, &QTimer::timeout, this, [this]() {
@@ -179,6 +189,16 @@ AudioController::AudioController(std::unique_ptr<AudioBackend> customBackend, QO
         m_sourcesPhase = QStringLiteral("timeout");
         m_sourcesPartial = true;
         m_sourcesWarning = QStringLiteral("Search timed out — showing partial results.");
+        emit sourcesChanged();
+    });
+    // UI Milestone 63: the fallback notice is a transient playback state.
+    m_playNoticeTimer.setSingleShot(true);
+    m_playNoticeTimer.setInterval(8000);
+    connect(&m_playNoticeTimer, &QTimer::timeout, this, [this]() {
+        if (m_playFallbackNotice.isEmpty()) {
+            return;
+        }
+        m_playFallbackNotice.clear();
         emit sourcesChanged();
     });
     // UI Milestone 56: coalesce session writes so a burst of queue signals becomes one save.
@@ -1618,11 +1638,12 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
     if (!responseToken.isEmpty() && responseToken != QString::number(m_sourcesToken)) {
         return;
     }
-    const bool sourcesResponse = !responseToken.isEmpty() && !autoPlayBest;
-    const bool playbackDuringSources = autoPlayBest && m_sourcesLoading;
+    // UI Milestone 63 (D5): a token-matched reply always publishes its state,
+    // including the play resolve. That is what lets the sources panel attach to
+    // the automatic pass instead of issuing a second search.
     const QVariantList nextCandidates = resMap.value(QStringLiteral("candidates")).toList();
 
-    if (!playbackDuringSources) {
+    {
         m_externalAvailable = resMap.value(QStringLiteral("external_available")).toBool();
         m_externalQueried = resMap.value(QStringLiteral("external_queried")).toBool();
         m_externalFallbackNeeded = resMap.value(QStringLiteral("external_fallback_needed")).toBool();
@@ -1639,14 +1660,31 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
         m_youtubeCapabilityState = resMap.value(QStringLiteral("youtube_capability_state")).toString().trimmed();
         m_youtubeCapabilityHint = resMap.value(QStringLiteral("youtube_capability_hint")).toString().trimmed();
         m_youtubeQueried = resMap.value(QStringLiteral("youtube_queried")).toBool();
+        m_fallbackCandidate = resMap.value(QStringLiteral("fallback")).toMap();
+        m_maxSilenceMs = resMap.value(QStringLiteral("max_silence_ms")).toInt();
+        if (m_maxSilenceMs > 0) {
+            m_sourcesWatchdog.setInterval(m_maxSilenceMs + 2000);
+        }
+        if (autoPlayBest && m_maxSilenceMs > 0) {
+            const QVariantMap timings = resMap.value(QStringLiteral("timings_ms")).toMap();
+            const qint64 resolveElapsed = static_cast<qint64>(
+                timings.value(QStringLiteral("total")).toDouble());
+            m_playDeadlineAtMs = QDateTime::currentMSecsSinceEpoch()
+                + qMax<qint64>(1000, static_cast<qint64>(m_maxSilenceMs) - resolveElapsed);
+        }
     }
 
-    if (sourcesResponse) {
+    {
         m_sourcesTokenFinal = true;
         m_sourcesLoading = false;
         const bool complete = !resMap.contains(QStringLiteral("complete"))
             || resMap.value(QStringLiteral("complete")).toBool();
-        m_sourcesPartial = !complete;
+        // UI Milestone 63: an early/complete answer is not a timeout; only an
+        // explicit timed_out (or a legacy incomplete reply) is partial.
+        const bool timedOut = resMap.contains(QStringLiteral("timed_out"))
+            ? resMap.value(QStringLiteral("timed_out")).toBool()
+            : !complete;
+        m_sourcesPartial = timedOut;
         m_sourcesPhase = m_sourcesPartial ? QStringLiteral("partial") : QStringLiteral("done");
         m_sourcesExternalPhase = QStringLiteral("done");
         m_sourcesExternalPhaseActive = false;
@@ -1701,12 +1739,6 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
                     m_sourcesMemo.remove(oldestKey);
                 }
             }
-        }
-    } else if (!playbackDuringSources) {
-        m_resolvedCandidates = nextCandidates;
-        m_sourcesLoading = false;
-        if (m_sourcesPhase != QStringLiteral("idle")) {
-            m_sourcesPhase = QStringLiteral("done");
         }
     }
     emit sourcesChanged();
@@ -1764,7 +1796,7 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
                 break;
             }
         }
-        openCandidateViaCore(best, m_currentTrack, fallbacks);
+        openCandidateViaCore(best, m_currentTrack, fallbacks, autoPlayBest);
         return;
     }
     applyResolvedStream(best);
@@ -1777,15 +1809,11 @@ qint64 AudioController::sourcesCachedAgeMs() const {
     return qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - m_sourcesCachedAtMs);
 }
 
-void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool includeExternal, bool forceYouTube) {
+void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool includeExternal) {
     const QVariantMap cleanTrack = sanitizeTrackMap(track);
     if (cleanTrack.isEmpty()) {
         return;
     }
-    if (forceYouTube) {
-        includeExternal = true;
-    }
-
     const QString trackKey = sourcesIdentityKey(cleanTrack);
     const bool sameTrack = !trackKey.isEmpty() && trackKey == m_sourcesTrackKey;
 
@@ -1856,9 +1884,6 @@ void AudioController::resolveSourcesForTrack(const QVariantMap& track, bool incl
             params.insert(QStringLiteral("include_external"), false);
         } else if (includeExternal) {
             params.insert(QStringLiteral("include_external"), true);
-        }
-        if (forceYouTube) {
-            params.insert(QStringLiteral("force_youtube"), true);
         }
         params.insert(QStringLiteral("resolve_token"), QString::number(m_sourcesToken));
         m_pendingSourcesReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
@@ -2006,20 +2031,21 @@ void AudioController::cancelSourceResolve() {
     emit sourcesChanged();
 }
 
-void AudioController::searchExternalSources() {
+// UI Milestone 63 (D5): one external-search action. It never duplicates an
+// automatic pass that is already running for this track; an explicit search
+// always bypasses the 90 s memo so the user gets real network work.
+void AudioController::searchAllSources() {
     const QVariantMap target = !m_inspectedTrack.isEmpty() ? m_inspectedTrack : m_currentTrack;
     if (target.isEmpty()) {
         return;
     }
+    const QString key = sourcesIdentityKey(target);
+    if (m_sourcesLoading && !key.isEmpty() && key == m_sourcesTrackKey) {
+        return;
+    }
+    m_sourcesMemo.clear();
+    m_noAudioReason.clear();
     resolveSourcesForTrack(target, true);
-}
-
-void AudioController::searchYouTubeSource() {
-    const QVariantMap target = !m_inspectedTrack.isEmpty() ? m_inspectedTrack : m_currentTrack;
-    if (target.isEmpty()) {
-        return;
-    }
-    resolveSourcesForTrack(target, true, true);
 }
 
 void AudioController::playWeakAnyway() {
@@ -2292,6 +2318,18 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_externalAutoFallbackTried = false;
     m_pendingExternalFallbackReqId.clear();
     m_sourcesLoading = true;
+    // UI Milestone 63: the play resolve is a first-class progressive pass. It
+    // carries the same token the sources panel reads, so opening the panel
+    // attaches to it instead of starting a second search.
+    ++m_sourcesToken;
+    m_sourcesTokenFinal = false;
+    m_sourcesTrackKey = sourcesIdentityKey(cleanTrack);
+    m_sourcesPartial = false;
+    m_fallbackCandidate.clear();
+    m_playFallbackNotice.clear();
+    m_noAudioReason.clear();
+    m_playDeadlineAtMs = 0;
+    m_maxSilenceMs = 0;
 
     emitCurrentTrackChanged();
     // Ordering (UI Milestone 18): the new track is published first, then activity flips, so a
@@ -2310,6 +2348,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
         QVariantMap resolveParams;
         resolveParams.insert(QStringLiteral("track"), m_currentTrack);
+        resolveParams.insert(QStringLiteral("resolve_token"), QString::number(m_sourcesToken));
         m_pendingResolveReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), resolveParams);
     } else {
         m_pendingResolveReqId.clear();
@@ -2804,7 +2843,8 @@ void AudioController::requestLyricsForTrack(const QVariantMap& track) {
     }
 }
 
-void AudioController::openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track, const QVariantList& fallbackCandidates) {
+void AudioController::openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track,
+                                           const QVariantList& fallbackCandidates, bool autoPlay) {
     if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
         applyResolveError(QStringLiteral("Go core is offline; cannot open external torrent stream."));
         return;
@@ -2812,13 +2852,33 @@ void AudioController::openCandidateViaCore(const QVariantMap& candidate, const Q
     setErrorString(QString());
     setResolving(true);
     setOpeningCandidate(true);
+    if (autoPlay) {
+        m_noAudioReason.clear();
+    }
 
     QVariantMap params;
     params.insert(QStringLiteral("candidate"), candidate);
     params.insert(QStringLiteral("track"), track);
+    params.insert(QStringLiteral("resolve_token"), QString::number(m_sourcesToken));
     if (!fallbackCandidates.isEmpty()) {
         params.insert(QStringLiteral("fallback_candidates"), fallbackCandidates);
         params.insert(QStringLiteral("max_attempts"), 3);
+    }
+    // UI Milestone 63 (D3): the play path hands the resolver the direct-playback
+    // fallback and the one silence deadline; the resolver decides the hedge.
+    if (autoPlay && !m_fallbackCandidate.isEmpty()) {
+        const QString hedgeId = m_fallbackCandidate.value(QStringLiteral("candidate_id")).toString();
+        const QString bestId = candidate.value(QStringLiteral("candidate_id")).toString();
+        if (hedgeId.isEmpty() || hedgeId != bestId) {
+            params.insert(QStringLiteral("hedge_candidate"), m_fallbackCandidate);
+        }
+    }
+    if (m_playDeadlineAtMs > 0) {
+        const qint64 remaining = m_playDeadlineAtMs - QDateTime::currentMSecsSinceEpoch();
+        params.insert(QStringLiteral("deadline_ms"), static_cast<int>(qMax<qint64>(1000, remaining)));
+    }
+    if (!m_youtubeCapabilityState.isEmpty()) {
+        params.insert(QStringLiteral("youtube_capability_state"), m_youtubeCapabilityState);
     }
     m_pendingOpenCandidateReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.openCandidate"), params);
 }
@@ -3878,7 +3938,11 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
         m_pendingOpenCandidateReqId.clear();
         setOpeningCandidate(false);
         if (!ok) {
-            applyResolveError(error.isEmpty() ? QStringLiteral("Failed to open external stream.") : error);
+            // UI Milestone 63: the Go layer composes the no-audio copy; the panel
+            // renders it verbatim instead of inventing its own explanation.
+            m_noAudioReason = error.isEmpty() ? QStringLiteral("Could not start playback.") : error;
+            emit sourcesChanged();
+            applyResolveError(m_noAudioReason);
             return;
         }
         const QVariantMap openMap = data.toMap();
@@ -3887,6 +3951,13 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
             applyResolveError(QStringLiteral("stream.openCandidate returned an empty candidate."));
             return;
         }
+        const QString notice = openMap.value(QStringLiteral("play_notice")).toString().trimmed();
+        m_playFallbackNotice = notice;
+        if (!notice.isEmpty()) {
+            m_playNoticeTimer.start();
+        }
+        m_noAudioReason.clear();
+        emit sourcesChanged();
         applyResolvedStream(cand);
         return;
     }

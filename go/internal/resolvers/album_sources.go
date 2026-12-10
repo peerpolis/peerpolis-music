@@ -423,7 +423,9 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		minSeeders = NormalizeMinTorrentSeeders(a.resolver.minTorrentSeeders)
 		a.resolver.mu.RUnlock()
 	}
-	earlyProviders, ytProvider, lateProviders := PartitionProvidersAroundYouTube(availableProviders, policy.SourceOrder)
+	// UI M63 (D1): YouTube is a provider in the same window as every other
+	// enabled provider; source order no longer decides whether it is consulted.
+	ytProvider := youtubeProviderFrom(availableProviders)
 	ytQueryAllowed := (opts.IncludeExternal || opts.ForceYouTube) && a.resolver.youtubeBridge != nil && a.resolver.youtubeBridge.SupportsYouTube()
 	if ytProvider != nil && len(onlyIDs) > 0 && !onlyIDs[ytProvider.ID()] {
 		ytProvider = nil
@@ -433,10 +435,6 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	providerPhase := opts.ProviderPhaseTimeout
 	if providerPhase <= 0 {
 		providerPhase = totalTimeout
-	}
-	youtubeReserve := opts.YouTubeReserve
-	if youtubeReserve <= 0 {
-		youtubeReserve = min(10*time.Second, totalTimeout/4)
 	}
 	inspectWorkers := opts.InspectConcurrency
 	if inspectWorkers <= 0 {
@@ -483,8 +481,11 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		}
 	}
 
+	ytSourcesOut := make([]AlbumSource, 0, 2)
+	var ytElapsedMS int64
+
 	runBatch := func(phaseCtx context.Context, batch []ExternalResolver) {
-		if len(batch) == 0 {
+		if len(batch) == 0 && !ytSupported {
 			return
 		}
 		reps := representativeTracks(tracks)
@@ -581,23 +582,88 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				})
 			}(p, n)
 		}
+		// UI M63: YouTube Music runs inside the same WaitGroup (and therefore the
+		// same window) as every other provider instead of after the inspections.
+		if ytSupported && ytProvider != nil {
+			wg.Add(1)
+			go func(p ExternalResolver) {
+				defer wg.Done()
+				ytStart := time.Now()
+				callTimeout := providerTimeout
+				if rem := remaining(phaseCtx); rem > 0 && rem < callTimeout {
+					callTimeout = rem
+				}
+				ytCtx, ytCancel := context.WithTimeout(phaseCtx, callTimeout)
+				ytSources, ce, ytErr := ResolveYouTubeAlbumSources(ytCtx, a.resolver.youtubeBridge, opts.ArtistName, opts.AlbumTitle, tracks)
+				ytDeadlineHit := errors.Is(ytCtx.Err(), context.DeadlineExceeded)
+				ytCancel()
+				providerMu.Lock()
+				out.ExternalQueried = true
+				out.YouTubeQueried = true
+				out.ProviderQueries++
+				if ce != nil {
+					out.YouTubeCapabilityState = ce.State
+					out.YouTubeCapabilityHint = ce.Msg
+				} else if ytErr == nil {
+					out.YouTubeCapabilityState = "ready"
+				}
+				state, errCode := "ok", ""
+				if ytErr != nil && (ce == nil || ce.State != "disabled") {
+					state, errCode = "error", "failed"
+					if ce != nil && ce.Code != "" {
+						errCode = ce.Code
+					}
+					providersFailed++
+					out.ProviderErrors = append(out.ProviderErrors, ProviderError{
+						ProviderID:   p.ID(),
+						ProviderKind: p.Kind(),
+						ProviderName: p.Name(),
+						Error:        firstNonEmpty(ce.Error(), "YouTube Music search failed."),
+					})
+					if ytDeadlineHit {
+						providerPending[p.ID()] = true
+					}
+				} else {
+					ytSourcesOut = append(ytSourcesOut, ytSources...)
+				}
+				providersDone++
+				providerSettled[p.ID()] = true
+				ytElapsedMS = time.Since(ytStart).Milliseconds()
+				done, failed := providersDone, providersFailed
+				providerMu.Unlock()
+				emit(AlbumSourcesProgress{
+					Phase:           "provider",
+					Sources:         ytSources,
+					ExternalQueried: true,
+					ProvidersDone:   done,
+					ProvidersTotal:  len(availableProviders),
+					ProvidersFailed: failed,
+					Provider: &ProviderProgress{
+						ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
+						State: state, ErrorCode: errCode,
+						ElapsedMS: time.Since(ytStart).Milliseconds(),
+					},
+				})
+			}(ytProvider)
+		}
 		wg.Wait()
 	}
 
-	if opts.IncludeExternal && (len(earlyProviders) > 0 || ytSupported || len(lateProviders) > 0) {
+	if opts.IncludeExternal && (len(availableProviders) > 0 || ytSupported) {
 		out.ExternalQueried = true
-		if len(earlyProviders) > 0 {
-			phaseCtx, phaseCancel := context.WithTimeout(ctx, providerPhase)
-			runBatch(phaseCtx, earlyProviders)
-			phaseCancel()
-		}
+		phaseCtx, phaseCancel := context.WithTimeout(ctx, providerPhase)
+		runBatch(phaseCtx, availableProviders)
+		phaseCancel()
 	} else if opts.ForceYouTube && ytSupported {
 		out.ExternalQueried = true
+		phaseCtx, phaseCancel := context.WithTimeout(ctx, providerPhase)
+		runBatch(phaseCtx, nil)
+		phaseCancel()
 	}
 	providersElapsedMS := time.Since(startedAt).Milliseconds()
 
 	// Inspect the top external groups once each. A worker pool bounds the phase
-	// and the YouTube reserve keeps Stage B from being starved by inspections.
+	// and the whole inspection slice stays inside the album deadline.
 	providerMu.Lock()
 	groups = buildAlbumGroups(taggedCands)
 	providerMu.Unlock()
@@ -618,9 +684,6 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	inspectTotal := len(inspectCandidates)
 	inspectBudget := remaining(ctx)
-	if ytSupported {
-		inspectBudget = max(0, inspectBudget-youtubeReserve)
-	}
 	inspectCtx, inspectCancel := context.WithTimeout(ctx, inspectBudget)
 	inspectDone := 0
 	var inspectIndex int32
@@ -720,112 +783,12 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		sources = append(sources, src)
 	}
 
-	// Stage B: Conditional YouTube Music album resolution.
-	// Never queried if Local or any earlier source kind in SourceOrder already
-	// yielded a usable release, UNLESS opts.ForceYouTube is set.
-	// When Debrid is active and weak torrents exist before youtube_music that
-	// might become cached in the post-render Debrid check, YouTube is deferred
-	// to app/album_sources_debrid.go rather than queried eagerly.
+	sources = append(sources, ytSourcesOut...)
+
 	if a.resolver.debrid != nil {
 		out.DebridProviderCount = len(a.resolver.debrid.RegistryProviders())
 	}
-	hasUsableEarly := HasUsableAlbumSourceBeforeYouTube(sources, UsabilityPolicy{
-		SourceOrder:       policy.SourceOrder,
-		MinTorrentSeeders: minSeeders,
-	})
-	youtubeElapsedMS := int64(0)
-	hasDebridCheckableWeak := false
-	if out.DebridProviderCount > 0 && !hasUsableEarly {
-		ytPos := YouTubeOrderIndex(policy.SourceOrder)
-		swarmPos := -1
-		debridPos := -1
-		for i, k := range policy.SourceOrder {
-			if k == SourceKindPublicSwarm {
-				swarmPos = i
-			} else if k == SourceKindDebridCached {
-				debridPos = i
-			}
-		}
-		if (debridPos >= 0 && debridPos < ytPos) || (swarmPos >= 0 && swarmPos < ytPos) {
-			for _, src := range sources {
-				if src.Tier >= TierExternal && src.Delivery != DeliveryArchive && len(src.InfoHash) == 40 {
-					hasDebridCheckableWeak = true
-					break
-				}
-			}
-		}
-	}
-	if ytSupported && (opts.ForceYouTube || (!hasUsableEarly && !hasDebridCheckableWeak)) {
-		ytStart := time.Now()
-		ytCtx, ytCancel := context.WithTimeout(ctx, min(youtubeReserve, remaining(ctx)))
-		ytSources, ce, ytErr := ResolveYouTubeAlbumSources(ytCtx, a.resolver.youtubeBridge, opts.ArtistName, opts.AlbumTitle, tracks)
-		ytDeadlineHit := errors.Is(ytCtx.Err(), context.DeadlineExceeded)
-		ytCancel()
-		out.YouTubeQueried = true
-		providersDone++
-		if ytDeadlineHit {
-			providerPending[ytProvider.ID()] = true
-		}
-		ytState, ytErrCode := "ok", ""
-		if ce != nil {
-			out.YouTubeCapabilityState = ce.State
-			out.YouTubeCapabilityHint = ce.Msg
-		} else if ytErr == nil {
-			out.YouTubeCapabilityState = "ready"
-		}
-		if ytErr != nil && (ce == nil || ce.State != "disabled") {
-			ytState, ytErrCode = "error", "failed"
-			if ce != nil && ce.Code != "" {
-				ytErrCode = ce.Code
-			}
-			providersFailed++
-			out.ProviderErrors = append(out.ProviderErrors, ProviderError{
-				ProviderID:   "youtube_music",
-				ProviderKind: ProviderKindYouTubeMusic,
-				ProviderName: "YouTube Music",
-				Error:        firstNonEmpty(ce.Error(), "YouTube Music search failed."),
-			})
-		} else {
-			sources = append(sources, ytSources...)
-		}
-		emit(AlbumSourcesProgress{
-			Phase:           "provider",
-			Sources:         ytSources,
-			ExternalQueried: true,
-			ProvidersDone:   providersDone,
-			ProvidersTotal:  len(availableProviders),
-			ProvidersFailed: providersFailed,
-			Provider: &ProviderProgress{
-				ID: "youtube_music", Kind: ProviderKindYouTubeMusic, Name: "YouTube Music",
-				Priority: 90, State: ytState, ErrorCode: ytErrCode,
-				ElapsedMS: time.Since(ytStart).Milliseconds(),
-			},
-		})
-		youtubeElapsedMS = time.Since(ytStart).Milliseconds()
-	} else if ytProvider != nil {
-		_ = ytProvider
-	}
-
-	// Stage C: Late providers ordered after youtube_music run if no usable source found yet.
-	if opts.IncludeExternal && len(lateProviders) > 0 && !hasUsableEarly {
-		anyUsableNow := false
-		for _, src := range sources {
-			if ok, _ := IsAlbumSourceUsable(src, minSeeders); ok {
-				anyUsableNow = true
-				break
-			}
-		}
-		if !anyUsableNow {
-			latePhase := min(providerPhase/2, remaining(ctx))
-			lateCtx, lateCancel := context.WithTimeout(ctx, latePhase)
-			runBatch(lateCtx, lateProviders)
-			lateCancel()
-			sources = sources[:0]
-			for _, g := range groups {
-				sources = append(sources, g.toSource(tracks))
-			}
-		}
-	}
+	youtubeElapsedMS := ytElapsedMS
 
 	// UI Milestone 60: report which providers answered and which are still
 	// pending so the app can run one bounded late pass for the pending set.

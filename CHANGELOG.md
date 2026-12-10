@@ -28,6 +28,64 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.71.0] - 2026-12-10
+
+### Milestone
+
+Milestone 63 — Source Search Policy & Unified External Search
+([SPEC.md §8 UI M63](SPEC.md#ui-milestone-63-source-search-policy--unified-external-search)).
+
+### Added
+
+- `stream.resolve` now returns `fallback` (the highest-ranked usable YouTube Music
+  candidate from the same window), `stop_reason`, `max_silence_ms`,
+  `first_candidate_ms` and `first_playable_ms`. `stream.openCandidate` accepts
+  `hedge_candidate`, `deadline_ms`, `resolve_token` and the YouTube capability
+  state, and returns `hedge_used`, `hedge_reason`, `play_notice` and
+  `max_silence_ms`.
+- Hedged direct-YouTube fallback: the resolver races the direct-playback fallback
+  against a BEP 9 inspection and keeps the first stream URL that becomes ready,
+  cancelling the loser.
+- One **Search all sources** action replaces both the dedicated "Search YouTube
+  Music" button and the generic addon button, with disabled-state copy and a
+  fallback banner in the sources panel.
+
+### Changed
+
+- Every enabled provider — YouTube Music included — starts in one parallel
+  window; source order ranks the answer and never decides who is consulted. The
+  staged early/YouTube/late fan-out and its gating helpers are gone, for tracks
+  and albums.
+- Playback has one measured silence ceiling derived from
+  `track_source_budget_sec` (`clamp(budget + clamp(budget/2, 3, 8), 12, 40)` =
+  15 s at the default). `stream.openCandidate` is bounded by it even for callers
+  that send no deadline.
+- The automatic play resolve carries a resolve token and publishes its
+  candidates, so opening the sources panel attaches to it instead of starting a
+  second search; the same token deduplicates repeated passes.
+
+### Fixed
+
+- Unbounded playback opens (measured 60.1 s and 91.8 s of silence that ended in
+  "Could not open the stream source.") now stop at the silence deadline with
+  copy naming the actual reason.
+- Duplicate searches for one track (measured eight real passes in 95 s) are
+  prevented by the client guard plus the per-track single-flight.
+- A failed automatic search no longer tells the user to open Sources and search
+  the addons that were just searched.
+
+### Verification
+
+- `TestM63FanOutStartsAllEnabledProvidersIncludingYouTube`,
+  `TestM63LateProviderNotGatedByOrder`,
+  `TestM63PriorityPermutationDoesNotGate`, `TestM63SilencePlanDerivation`,
+  `TestM63YouTubeFallbackHonorsMaxSilence`,
+  `TestM63OpenBoundedWithoutHedge`, `TestM63OpenBoundedForLegacyClient`,
+  `TestM63SingleExternalSearchActionNoDuplicate`, offscreen `m63_ui`, the full
+  offscreen suite (`m61_ui`, `m62_ui`, `m60_ui`, `m35_ui`, `m38_ui`,
+  `m24_1_ui`), `CGO_ENABLED=0`, `-race`, `make version-check`,
+  `make release-check` and `make verify` pass.
+
 ## [0.70.0] - 2026-12-10
 
 ### Milestone

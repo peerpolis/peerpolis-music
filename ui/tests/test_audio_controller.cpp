@@ -122,6 +122,7 @@ private slots:
 #endif
     // UI Milestone 35: progressive sources, stale tokens, cancellation and memo.
     void m35PartialProgressMergesWithoutAutoPlay();
+    void m63PlayReplyPublishesCandidates();
     void m35StaleTokenAndLateEventsIgnored();
     void m35CancelKeepsRowsAndClearsLoading();
     void m35MemoInstantRenderAndInvalidation();
@@ -1944,6 +1945,44 @@ void TestAudioController::m29AskModeNeverSecondPhases() {
     QCOMPARE(requested.size(), 0);
     QCOMPARE(fallbackSpy.count(), 1);
     QVERIFY(ctrl.externalFallbackNeeded());
+}
+
+void TestAudioController::m63PlayReplyPublishesCandidates() {
+    // UI Milestone 63 (D5): the automatic play resolve publishes its candidates
+    // and the fallback/deadline metadata, so the sources panel attaches to the
+    // same pass instead of issuing a second search.
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    const QVariantMap track = makeTrack(QStringLiteral("rec-m63"), QStringLiteral("Nightcall"),
+                                        QStringLiteral("Kavinsky"), 258000);
+    ctrl.resolveSourcesForTrack(track, true);
+    const QString token = ctrl.sourcesToken();
+    QVERIFY(!token.isEmpty());
+
+    const QVariantMap local = makeCandidate(QStringLiteral("m63-local"),
+                                            QStringLiteral("http://127.0.0.1:17420/stream/local/m63"));
+    QVariantMap fallback;
+    fallback.insert(QStringLiteral("candidate_id"), QStringLiteral("m63-yt"));
+    fallback.insert(QStringLiteral("tier"), 4);
+    fallback.insert(QStringLiteral("delivery"), QStringLiteral("youtube_music"));
+    fallback.insert(QStringLiteral("youtube_video_id"), QStringLiteral("yt63"));
+    fallback.insert(QStringLiteral("provider_kind"), QStringLiteral("youtube_music"));
+
+    QVariantMap reply;
+    reply.insert(QStringLiteral("resolve_token"), token);
+    reply.insert(QStringLiteral("complete"), true);
+    reply.insert(QStringLiteral("timed_out"), false);
+    reply.insert(QStringLiteral("stop_reason"), QStringLiteral("complete"));
+    reply.insert(QStringLiteral("max_silence_ms"), 15000);
+    reply.insert(QStringLiteral("candidates"), QVariantList{local, fallback});
+    reply.insert(QStringLiteral("best"), local);
+    reply.insert(QStringLiteral("fallback"), fallback);
+    reply.insert(QStringLiteral("timings_ms"), QVariantMap{{QStringLiteral("total"), 250}});
+    ctrl.applyResolveResult(reply, true);
+
+    QCOMPARE(ctrl.resolvedCandidates().size(), 2);
+    QCOMPARE(ctrl.maxSilenceMs(), 15000);
+    QVERIFY(!ctrl.sourcesLoading());
+    QCOMPARE(ctrl.sourcesPhase(), QStringLiteral("done"));
 }
 
 void TestAudioController::m35PartialProgressMergesWithoutAutoPlay() {

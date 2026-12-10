@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -696,12 +697,6 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		PreferDebridOverSwarm: preferDebrid,
 		AllowWeakTorrents:     opts.AllowWeakTorrents,
 	}
-	usabilityPolicy := UsabilityPolicy{
-		SourceOrder:       sourceOrder,
-		MinTorrentSeeders: minSeeders,
-		AllowWeakTorrents: opts.AllowWeakTorrents,
-	}
-
 	res := ResolveResult{
 		Candidates:              make([]StreamCandidate, 0),
 		OfflineMode:             effectiveOffline,
@@ -973,74 +968,42 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	var providersElapsedMS, debridElapsedMS int64
 	if shouldQueryExternal {
 		res.ExternalQueried = true
-		earlyProviders, ytProvider, lateProviders := PartitionProvidersAroundYouTube(providers, sourceOrder)
-
-		if len(earlyProviders) > 0 {
-			earlyCands, earlyErrs := r.queryExternalProvidersBatch(traceCtx, earlyProviders, track, opts, quality, false)
-			res.ProviderErrors = append(res.ProviderErrors, earlyErrs...)
-			externalCount += len(earlyCands)
-			candidates = append(candidates, earlyCands...)
-		}
-		providersElapsedMS = time.Since(startedAt).Milliseconds()
-
+		// UI Milestone 63 (D1): one search window. Every enabled provider —
+		// YouTube Music included — starts at the same instant; the configured
+		// source order ranks the answer afterwards and never decides who is asked.
+		batchCands, batchErrs, firstCandidateMS := r.queryExternalProvidersBatch(traceCtx, providers, track, opts, quality, false)
+		res.ProviderErrors = append(res.ProviderErrors, batchErrs...)
+		externalCount += len(batchCands)
+		candidates = append(candidates, batchCands...)
+		res.FirstCandidateMS = firstCandidateMS
 		if r.debrid != nil {
 			candidates = r.debrid.Enrich(ctx, candidates)
 		}
-		debridElapsedMS = time.Since(startedAt).Milliseconds()
+		providersElapsedMS = time.Since(startedAt).Milliseconds()
+		debridElapsedMS = providersElapsedMS
 
-		// Stage B: conditional YouTube Music fallback.
-		// Never queried if an earlier source kind (or Local) already yielded
-		// a usable candidate, unless ForceYouTube is requested.
-		ytQueriedNow := false
-		if ytProvider != nil && r.providerAvailable(ytProvider) && (opts.ForceYouTube || !HasUsableCandidateBeforeYouTube(candidates, usabilityPolicy)) {
-			ytQueriedNow = true
+		// YouTube capability comes from the same window. A disabled capability
+		// populates the hint without a noisy provider error.
+		if ytProvider := youtubeProviderFrom(providers); ytProvider != nil && r.providerAvailable(ytProvider) {
 			res.YouTubeQueried = true
-			ytCands, ytErrs := r.queryExternalProvidersBatch(traceCtx, []ExternalResolver{ytProvider}, track, opts, quality, false)
-			if len(ytErrs) > 0 {
-				for _, pe := range ytErrs {
+			filtered := res.ProviderErrors[:0]
+			for _, pe := range res.ProviderErrors {
+				if pe.ProviderKind == ProviderKindYouTubeMusic {
 					state, hint := extractYouTubeCapabilityFromError(traceCtx, ytProvider, pe.Error)
 					if state != "" {
 						res.YouTubeCapabilityState = state
 						res.YouTubeCapabilityHint = hint
 					}
-					// Disabled state populates capability hint without emitting a noisy ProviderError.
-					if state != "disabled" {
-						res.ProviderErrors = append(res.ProviderErrors, pe)
+					if state == "disabled" {
+						continue
 					}
 				}
+				filtered = append(filtered, pe)
 			}
-			externalCount += len(ytCands)
-			candidates = append(candidates, ytCands...)
-		} else if ytProvider != nil && progress != nil {
-			progress(ResolveProgress{
-				Phase: ResolvePhaseProvider,
-				Provider: &ProviderProgress{
-					ID: ytProvider.ID(), Kind: ytProvider.Kind(), Name: ytProvider.Name(),
-					Priority: ytProvider.Priority(), State: "skipped",
-				},
-				ExternalPhase:   "running",
-				ExternalQueried: true,
-				ProvidersTotal:  availCount,
-			})
-		}
-
-		// Stage C: source kinds ordered after youtube_music run only if earlier
-		// stages and YouTube produced no usable candidate yet.
-		if len(lateProviders) > 0 {
-			anyUsableBeforeLate, _ := AnnotateCandidateUsability(candidates, minSeeders)
-			if !anyUsableBeforeLate || opts.AllowWeakTorrents {
-				lateCands, lateErrs := r.queryExternalProvidersBatch(traceCtx, lateProviders, track, opts, quality, false)
-				res.ProviderErrors = append(res.ProviderErrors, lateErrs...)
-				externalCount += len(lateCands)
-				candidates = append(candidates, lateCands...)
-				if r.debrid != nil && len(lateCands) > 0 {
-					candidates = r.debrid.Enrich(ctx, candidates)
-				}
+			res.ProviderErrors = filtered
+			if res.YouTubeCapabilityState == "" {
+				res.YouTubeCapabilityState = "ready"
 			}
-		}
-
-		if ytQueriedNow && res.YouTubeCapabilityState == "" {
-			res.YouTubeCapabilityState = "ready"
 		}
 		if progress != nil {
 			progress(ResolveProgress{
@@ -1053,6 +1016,7 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 			})
 		}
 	} else {
+		res.StopReason = ResolveStopSkipped
 		providersElapsedMS = time.Since(startedAt).Milliseconds()
 		debridElapsedMS = providersElapsedMS
 	}
@@ -1138,6 +1102,28 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		res.Warning = fmt.Sprintf("No PeerPolis sources found; external addon error (%s): %s",
 			res.ProviderErrors[0].ProviderName, res.ProviderErrors[0].Error)
 	}
+	// UI Milestone 63 (D3): the direct-playback fallback is the highest-ranked
+	// usable YouTube Music candidate from the same window (any YouTube candidate
+	// when none is usable). The play handler may hedge to it inside the silence
+	// deadline; a skipped pass has no fallback.
+	for i := range res.Candidates {
+		cand := res.Candidates[i]
+		if ClassifyCandidateSourceKind(cand) != SourceKindYouTubeMusic || strings.TrimSpace(cand.YouTubeVideoID) == "" {
+			continue
+		}
+		if cand.Usable {
+			fallback := cand
+			res.Fallback = &fallback
+			break
+		}
+		if res.Fallback == nil {
+			fallback := cand
+			res.Fallback = &fallback
+		}
+	}
+	if anyUsable && res.FirstCandidateMS > 0 {
+		res.FirstPlayableMS = res.FirstCandidateMS
+	}
 	r.recordResolvedTrackSources(ctx, track, res.Candidates)
 
 	if mgr := r.debugManager(); mgr != nil {
@@ -1205,8 +1191,16 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 		"total":     totalElapsedMS,
 	}
 	res.Complete = true
+	if res.StopReason == "" {
+		res.StopReason = ResolveStopComplete
+	}
 	if ctx.Err() != nil {
 		res.Complete = false
+		if errors.Is(ctx.Err(), context.Canceled) {
+			res.StopReason = ResolveStopCanceled
+		} else {
+			res.StopReason = ResolveStopDeadline
+		}
 		if res.Warning == "" {
 			res.Warning = "Source search timed out; showing partial results."
 		}
@@ -2025,9 +2019,31 @@ func (r *StreamResolver) queryExternalProviders(
 	opts ResolveOptions,
 	quality string,
 ) ([]StreamCandidate, []ProviderError) {
-	return r.queryExternalProvidersBatch(ctx, providers, track, opts, quality, true)
+	cands, errs, _ := r.queryExternalProvidersBatch(ctx, providers, track, opts, quality, true)
+	return cands, errs
 }
 
+// providerFanOutConcurrency bounds how many provider calls run at once inside a
+// single search window. It is a safety rail (the measured corpus has three
+// enabled providers), never a gate: a provider beyond the cap starts as soon as
+// a slot frees and is reported as skipped only if the window expires first.
+const providerFanOutConcurrency = 6
+
+// youtubeProviderFrom returns the registered YouTube Music provider, if any.
+func youtubeProviderFrom(providers []ExternalResolver) ExternalResolver {
+	for _, p := range providers {
+		if p != nil && p.Kind() == ProviderKindYouTubeMusic {
+			return p
+		}
+	}
+	return nil
+}
+
+// queryExternalProvidersBatch starts every given provider in the same window and
+// waits for all of them. UI M63: callers pass the full provider list (YouTube
+// included) so source priority never decides who is consulted. The third return
+// value is the earliest completion time (ms from the window start) of a provider
+// that produced at least one candidate, or 0.
 func (r *StreamResolver) queryExternalProvidersBatch(
 	ctx context.Context,
 	providers []ExternalResolver,
@@ -2035,23 +2051,31 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 	opts ResolveOptions,
 	quality string,
 	emitDone bool,
-) ([]StreamCandidate, []ProviderError) {
+) ([]StreamCandidate, []ProviderError, int64) {
 	timeout := opts.ProviderTimeout
 	if timeout <= 0 {
 		timeout = defaultProviderTimeout
 	}
+	windowStart := time.Now()
+	var firstCandidateMS int64
 
 	type providerBatch struct {
 		candidates []StreamCandidate
 		err        *ProviderError
 	}
 	batches := make([]providerBatch, len(providers))
+	sem := make(chan struct{}, providerFanOutConcurrency)
+	seen := make(map[string]struct{}, len(providers))
 
 	var wg sync.WaitGroup
 	for i, prov := range providers {
 		if prov == nil {
 			continue
 		}
+		if _, dup := seen[prov.ID()]; dup {
+			continue
+		}
+		seen[prov.ID()] = struct{}{}
 		if !r.providerAvailable(prov) {
 			if opts.Progress != nil {
 				opts.Progress(ResolveProgress{
@@ -2070,6 +2094,12 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 		wg.Add(1)
 		go func(idx int, p ExternalResolver) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
 			providerStart := time.Now()
 			provTimeout := timeout
 			provCtx, cancel := context.WithTimeout(ctx, provTimeout)
@@ -2148,6 +2178,18 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 				kept = append(kept, cands[j])
 			}
 			batches[idx].candidates = kept
+			if len(kept) > 0 {
+				elapsed := time.Since(windowStart).Milliseconds()
+				for {
+					cur := atomic.LoadInt64(&firstCandidateMS)
+					if cur > 0 && cur <= elapsed {
+						break
+					}
+					if atomic.CompareAndSwapInt64(&firstCandidateMS, cur, elapsed) {
+						break
+					}
+				}
+			}
 			if opts.Progress != nil {
 				opts.Progress(ResolveProgress{
 					Phase: ResolvePhaseProvider,
@@ -2194,7 +2236,7 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 		})
 	}
 
-	return deduplicateExternalCandidates(rawAll), errs
+	return deduplicateExternalCandidates(rawAll), errs, atomic.LoadInt64(&firstCandidateMS)
 }
 
 func safeInvokeExternalResolver(ctx context.Context, p ExternalResolver, track metadata.TrackMeta, opts ResolveOptions) (cands []StreamCandidate, err error) {

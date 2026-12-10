@@ -706,8 +706,11 @@ ApplicationWindow {
             rightDrawerOpen = true
         }
         if (hasCtrl && track) {
-            if (audioController.sourcesSearching) audioController.cancelSourceResolve()
-            audioController.resolveSourcesForTrack(track, false)
+            // UI Milestone 63: attach to the automatic play pass instead of
+            // cancelling it and starting a duplicate search.
+            if (!audioController.sourcesSearching) {
+                audioController.resolveSourcesForTrack(track, false)
+            }
         }
     }
 

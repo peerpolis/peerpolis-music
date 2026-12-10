@@ -136,6 +136,9 @@ class AudioController : public QObject {
     Q_PROPERTY(QString sourcesOrderingSummary READ sourcesOrderingSummary NOTIFY sourcesChanged)
     Q_PROPERTY(bool weakFallbackOnly READ weakFallbackOnly NOTIFY sourcesChanged)
     Q_PROPERTY(QString youtubeCapabilityState READ youtubeCapabilityState NOTIFY sourcesChanged)
+    Q_PROPERTY(QString playFallbackNotice READ playFallbackNotice NOTIFY sourcesChanged)
+    Q_PROPERTY(QString noAudioReason READ noAudioReason NOTIFY sourcesChanged)
+    Q_PROPERTY(int maxSilenceMs READ maxSilenceMs NOTIFY sourcesChanged)
     Q_PROPERTY(QString youtubeCapabilityHint READ youtubeCapabilityHint NOTIFY sourcesChanged)
     Q_PROPERTY(bool youtubeQueried READ youtubeQueried NOTIFY sourcesChanged)
 
@@ -285,6 +288,9 @@ public:
     QString sourcesOrderingSummary() const { return m_sourcesOrderingSummary; }
     bool weakFallbackOnly() const { return m_weakFallbackOnly; }
     QString youtubeCapabilityState() const { return m_youtubeCapabilityState; }
+    QString playFallbackNotice() const { return m_playFallbackNotice; }
+    QString noAudioReason() const { return m_noAudioReason; }
+    int maxSilenceMs() const { return m_maxSilenceMs; }
     QString youtubeCapabilityHint() const { return m_youtubeCapabilityHint; }
     bool youtubeQueried() const { return m_youtubeQueried; }
 
@@ -398,10 +404,9 @@ public:
     Q_INVOKABLE void applyResolveError(const QString& errorMessage);
     Q_INVOKABLE void applyResolveResult(const QVariantMap& resolveResult, bool autoPlayBest = false);
     Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress);
-    Q_INVOKABLE void resolveSourcesForTrack(const QVariantMap& track, bool includeExternal = false, bool forceYouTube = false);
-    Q_INVOKABLE void searchExternalSources();
+    Q_INVOKABLE void resolveSourcesForTrack(const QVariantMap& track, bool includeExternal = false);
+    Q_INVOKABLE void searchAllSources();
     Q_INVOKABLE void playWeakAnyway();
-    Q_INVOKABLE void searchYouTubeSource();
     Q_INVOKABLE void cancelSourceResolve();
     Q_INVOKABLE void selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack = QVariantMap());
 
@@ -559,7 +564,8 @@ private:
     void emitCurrentTrackChanged();
     void setNowPlayingActive(bool active);
     void requestLyricsForTrack(const QVariantMap& track);
-    void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track, const QVariantList& fallbackCandidates = {});
+    void openCandidateViaCore(const QVariantMap& candidate, const QVariantMap& track,
+                              const QVariantList& fallbackCandidates = {}, bool autoPlay = false);
     void seekToMsInternal(qint64 positionMs);
 
     // UI Milestone 56: playback session capture/restore (Go owns schema, caps and validation).
@@ -730,6 +736,15 @@ private:
     QSet<QString> m_sourcesSeenProviderIds;
     QHash<QString, SourcesMemoEntry> m_sourcesMemo;
     QTimer m_sourcesWatchdog;
+
+    // UI Milestone 63: one external-search action, the direct-playback fallback
+    // and the single silence deadline shared with the Go resolver.
+    QVariantMap m_fallbackCandidate;
+    QString m_playFallbackNotice;
+    QString m_noAudioReason;
+    int m_maxSilenceMs{0};
+    qint64 m_playDeadlineAtMs{0};
+    QTimer m_playNoticeTimer;
 
     QList<QVariantMap> m_contextTracks;
     QList<int> m_playOrder;

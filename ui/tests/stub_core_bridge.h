@@ -423,6 +423,9 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString sourcesOrderingSummary MEMBER sourcesOrderingSummary NOTIFY propertyChanged)
     Q_PROPERTY(bool weakFallbackOnly MEMBER weakFallbackOnly NOTIFY propertyChanged)
     Q_PROPERTY(QString youtubeCapabilityState MEMBER youtubeCapabilityState NOTIFY propertyChanged)
+    Q_PROPERTY(QString playFallbackNotice MEMBER playFallbackNotice NOTIFY propertyChanged)
+    Q_PROPERTY(QString noAudioReason MEMBER noAudioReason NOTIFY propertyChanged)
+    Q_PROPERTY(int maxSilenceMs MEMBER maxSilenceMs NOTIFY propertyChanged)
     Q_PROPERTY(QString youtubeCapabilityHint MEMBER youtubeCapabilityHint NOTIFY propertyChanged)
     Q_PROPERTY(bool youtubeQueried MEMBER youtubeQueried NOTIFY propertyChanged)
     Q_PROPERTY(int streamActivePeers MEMBER streamActivePeers NOTIFY propertyChanged)
@@ -548,9 +551,9 @@ public:
     }
 
     Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
-    Q_INVOKABLE void searchExternalSources() { ++searchExternalCalls; }
+    // UI Milestone 63: one external-search action replaces the two old buttons.
+    Q_INVOKABLE void searchAllSources() { ++searchAllCalls; emit propertyChanged(); }
     Q_INVOKABLE void playWeakAnyway() { ++playWeakAnywayCalls; emit propertyChanged(); }
-    Q_INVOKABLE void searchYouTubeSource() { ++searchYouTubeCalls; emit propertyChanged(); }
     Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress) {
         sourcesPhase = progress.value(QStringLiteral("phase")).toString();
         sourcesLoading = sourcesPhase != QStringLiteral("done")
@@ -736,6 +739,9 @@ public:
     QString sourcesOrderingSummary;
     bool weakFallbackOnly = false;
     QString youtubeCapabilityState;
+    QString playFallbackNotice;
+    QString noAudioReason;
+    int maxSilenceMs = 0;
     QString youtubeCapabilityHint;
     bool youtubeQueried = false;
     int streamActivePeers = 0;
@@ -802,9 +808,8 @@ public:
     double activeReplayGainDb = 0.0;
 
     int resolveCalls = 0;
-    int searchExternalCalls = 0;
+    int searchAllCalls = 0;
     int playWeakAnywayCalls = 0;
-    int searchYouTubeCalls = 0;
     int selectCandidateCalls = 0;
     QVariantMap selectedCandidate;
     int playTrackCalls = 0;

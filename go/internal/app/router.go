@@ -239,6 +239,22 @@ type StreamOpenCandidateRequest struct {
 	MaxAttempts        int                         `json:"max_attempts,omitempty"`
 	Track              metadata.TrackMeta          `json:"track"`
 	QualityProfile     string                      `json:"quality_profile,omitempty"`
+	// UI Milestone 63: one silence deadline shared with stream.resolve, the
+	// direct-playback fallback to race against an inspection, and the resolve
+	// token so Stop can cancel an in-flight open.
+	HedgeCandidate         *resolvers.StreamCandidate `json:"hedge_candidate,omitempty"`
+	DeadlineMS             int64                      `json:"deadline_ms,omitempty"`
+	ResolveToken           string                     `json:"resolve_token,omitempty"`
+	YouTubeCapabilityState string                     `json:"youtube_capability_state,omitempty"`
+}
+
+// streamOpenCandidateResponse adds the playback-policy projection to the open
+// result without changing the resolver DTO.
+type streamOpenCandidateResponse struct {
+	resolvers.OpenCandidateResult
+	PlayNotice    string `json:"play_notice,omitempty"`
+	MaxSilenceMS  int64  `json:"max_silence_ms,omitempty"`
+	NoAudioReason string `json:"no_audio_reason,omitempty"`
 }
 
 type AddonsListResponse struct {
@@ -505,6 +521,11 @@ type Router struct {
 	resolveInflightMu sync.Mutex
 	resolveInflight   map[string]context.CancelFunc
 
+	// UI Milestone 63: one interactive search per canonical track. A repeated
+	// token is deduped; a different token supersedes and cancels the old pass.
+	searchPassMu sync.Mutex
+	searchPasses map[string]*searchPass
+
 	playbackMu            sync.Mutex
 	playbackTransfers     []playbackTransfer
 	activeMirrorContentID string
@@ -539,6 +560,7 @@ func NewRouter(cfg Config, emitter EventEmitter) *Router {
 		albumDebridInflight:  make(map[string]context.CancelFunc),
 		debridStates:         newDebridStateCache(),
 		resolveInflight:      make(map[string]context.CancelFunc),
+		searchPasses:         make(map[string]*searchPass),
 	}
 }
 
@@ -2780,6 +2802,19 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	runCtx, runCancel := context.WithTimeout(ctx, budgets.TrackTotal)
 	defer runCancel()
 	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+	// UI Milestone 63 (D5/Q7): one interactive search per track. The client never
+	// re-sends a pass, so this reaches only retrying or older callers; it also
+	// guarantees the two RPCs of one play cannot fan out twice.
+	if r.beginSearchPass(trackKey, strings.TrimSpace(req.ResolveToken), runCancel) {
+		return EncodeOK(map[string]any{
+			"deduped":        true,
+			"resolve_token":  req.ResolveToken,
+			"track_key":      trackKey,
+			"max_silence_ms": budgets.MaxSilence.Milliseconds(),
+			"stop_reason":    resolvers.ResolveStopComplete,
+		})
+	}
+	defer r.endSearchPass(trackKey, strings.TrimSpace(req.ResolveToken))
 	if strings.TrimSpace(req.ResolveToken) != "" {
 		r.registerTrackResolve(req.ResolveToken, runCancel)
 		defer r.unregisterTrackResolve(req.ResolveToken)
@@ -2798,15 +2833,19 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 			res.Complete = false
 			res.Partial = true
 			res.TimedOut = true
+			res.StopReason = resolvers.ResolveStopDeadline
 			res.DeadlineMS = budgets.TrackTotal.Milliseconds()
+			res.MaxSilenceMS = budgets.MaxSilence.Milliseconds()
 			res.ResolveToken = req.ResolveToken
 			return EncodeOK(res)
 		}
 		return EncodeErrorCode("stream_resolve_failed", errors.New("Stream resolution failed."))
 	}
 	res.ResolveToken = req.ResolveToken
-	res.Partial = !res.Complete
-	res.TimedOut = !res.Complete
+	res.MaxSilenceMS = budgets.MaxSilence.Milliseconds()
+	// UI Milestone 63: partial/timed_out describe a deadline, not an early answer.
+	res.TimedOut = res.StopReason == resolvers.ResolveStopDeadline
+	res.Partial = res.TimedOut || res.StopReason == resolvers.ResolveStopCanceled
 	res.DeadlineMS = budgets.TrackTotal.Milliseconds()
 	if r.candidateCache != nil {
 		for _, candidate := range res.Candidates {
@@ -2854,38 +2893,64 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
 		return EncodeError(fmt.Errorf("invalid stream.openCandidate request: %w", err))
 	}
-	if len(req.FallbackCandidates) > 0 {
-		queue := make([]resolvers.StreamCandidate, 0, 1+len(req.FallbackCandidates))
-		queue = append(queue, req.Candidate)
-		queue = append(queue, req.FallbackCandidates...)
-		maxAttempts := req.MaxAttempts
-		if maxAttempts <= 0 {
-			maxAttempts = 3
-		}
-		res, err := resolver.OpenBestCandidate(ctx, queue, req.Track, req.QualityProfile, maxAttempts)
-		if err != nil {
-			r.invalidateFailedPrefetched(resolver, req.Track, queue)
-			if liveRes, ok := r.retryOpenAfterCacheMiss(ctx, resolver, req, queue); ok {
-				return EncodeOK(liveRes)
-			}
-			return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
-		}
-		r.recordPlaybackTransfer(res, req.Track)
-		return EncodeOK(res)
+	budgets := r.sourceBudgets()
+	// UI Milestone 63 (D2): the open runs under the same silence deadline the
+	// client started at the play action. A missing deadline (older caller) still
+	// gets the derived ceiling instead of today's unbounded inspection chain.
+	deadline := silenceDeadline(budgets, req.DeadlineMS)
+	openCtx, cancelOpen := context.WithDeadline(ctx, deadline)
+	defer cancelOpen()
+	if token := strings.TrimSpace(req.ResolveToken); token != "" {
+		r.registerTrackResolve(token, cancelOpen)
+		defer r.unregisterTrackResolve(token)
 	}
-	res, err := resolver.OpenCandidate(ctx, req.Candidate, req.Track, req.QualityProfile)
+
+	queue := make([]resolvers.StreamCandidate, 0, 1+len(req.FallbackCandidates))
+	queue = append(queue, req.Candidate)
+	queue = append(queue, req.FallbackCandidates...)
+	maxAttempts := req.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 3
+	}
+	if maxAttempts > len(queue) {
+		maxAttempts = len(queue)
+	}
+	budget := resolvers.OpenBudget{
+		Deadline:       deadline,
+		MaxAttempts:    maxAttempts,
+		HedgeCandidate: req.HedgeCandidate,
+	}
+	if req.HedgeCandidate != nil {
+		budget.HedgeAfter = hedgeAfter(budgets, deadline)
+	}
+
+	res, err := resolver.OpenBestCandidateBudgeted(openCtx, queue, req.Track, req.QualityProfile, budget)
 	if err != nil {
-		r.invalidateFailedPrefetched(resolver, req.Track, []resolvers.StreamCandidate{req.Candidate})
-		if liveRes, ok := r.retryOpenAfterCacheMiss(ctx, resolver, req, []resolvers.StreamCandidate{req.Candidate}); ok {
-			return EncodeOK(liveRes)
+		if openCtx.Err() != nil {
+			reason := noAudioCopy(strings.TrimSpace(req.YouTubeCapabilityState), req.HedgeCandidate != nil)
+			return EncodeErrorCode("play_silence_exceeded", errors.New(reason))
 		}
-		if mapped := r.noCacheOrPending(ctx, req.Candidate, req.Track, err); mapped != nil {
-			return mapped
+		r.invalidateFailedPrefetched(resolver, req.Track, queue)
+		if liveRes, ok := r.retryOpenAfterCacheMiss(openCtx, resolver, req, queue); ok {
+			return EncodeOK(streamOpenCandidateResponse{
+				OpenCandidateResult: liveRes,
+				PlayNotice:          playSilenceNotice(liveRes),
+				MaxSilenceMS:        budgets.MaxSilence.Milliseconds(),
+			})
+		}
+		if len(req.FallbackCandidates) == 0 {
+			if mapped := r.noCacheOrPending(ctx, req.Candidate, req.Track, err); mapped != nil {
+				return mapped
+			}
 		}
 		return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 	}
 	r.recordPlaybackTransfer(res, req.Track)
-	return EncodeOK(res)
+	return EncodeOK(streamOpenCandidateResponse{
+		OpenCandidateResult: res,
+		PlayNotice:          playSilenceNotice(res),
+		MaxSilenceMS:        budgets.MaxSilence.Milliseconds(),
+	})
 }
 
 func (r *Router) retryOpenAfterCacheMiss(

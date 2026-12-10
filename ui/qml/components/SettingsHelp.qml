@@ -72,8 +72,8 @@ QtObject {
             note: qsTr("Default 45 seconds (10–120). Torznab requests are capped below this budget.")
         },
         "playback.track_source_budget_sec": {
-            text: qsTr("How long a track source search may take before playback starts with the best source found so far."),
-            note: qsTr("Keep this short: every extra second is silence. Default 10 seconds (3–30). The album budget never delays playback.")
+            text: qsTr("How long a track source search may take before playback starts with the best source found so far. Every enabled addon, YouTube Music included, is searched at the same time; the source order only decides which result wins."),
+            note: qsTr("Keep this short: every extra second is silence. Default 10 seconds (3–30). The maximum wait for audio is this budget plus up to half of it for YouTube Music extraction — 15 seconds at the default, never less than 12 or more than 40 — and the app then says why it could not play. The album budget never delays playback.")
         },
         "playback.youtube_preferred_format": {
             text: qsTr("Preferred container and codec when streaming or downloading from YouTube Music (Opus by default, or M4A). peerpolisd always selects the highest available bitrate and sample rate."),

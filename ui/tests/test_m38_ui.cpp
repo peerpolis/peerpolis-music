@@ -304,19 +304,16 @@ void TestM38Ui::sourcesPanelWeakFallbackAndYouTubeCandidate()
     QVERIFY(containsLabelText(view.get(), QStringLiteral("YouTube Music")));
     QVERIFY(containsLabelText(view.get(), QStringLiteral("enable YouTube Music in Addons")));
 
-    // Verify explicit "Search YouTube Music" button appears when YouTube is supported
-    // and no YouTube candidate is present yet, and calls searchYouTubeSource().
+    // UI Milestone 63: the dedicated YouTube button is gone. YouTube Music is
+    // searched by the same unified action as every other addon (covered by the
+    // m63_ui suite); here we only prove the old affordance does not exist.
     bridge.setCapabilities(true, QVariantMap{{QStringLiteral("youtube"), true}}, QVariantMap{});
     controller.youtubeCapabilityState.clear();
     controller.youtubeCapabilityHint.clear();
     controller.resolvedCandidates = QVariantList{weakCand};
     emit controller.propertyChanged();
     QTest::qWait(20);
-    QQuickItem* ytSearchBtn = findVisualByName(view.get(), QStringLiteral("sourcesSearchYouTubeButton"));
-    QVERIFY(ytSearchBtn != nullptr);
-    QVERIFY(ytSearchBtn->isVisible());
-    QVERIFY(QMetaObject::invokeMethod(ytSearchBtn, "clicked"));
-    QCOMPARE(controller.searchYouTubeCalls, 1);
+    QVERIFY(findVisualByName(view.get(), QStringLiteral("sourcesSearchYouTubeButton")) == nullptr);
 
     m16::verifyNoWarnings(harness.warnings);
 }

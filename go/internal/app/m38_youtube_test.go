@@ -21,16 +21,16 @@ import (
 type m38FakeCoreServer struct {
 	pbv1.UnimplementedDaemonServiceServer
 
-	probeResp   *pbv1.ProbeYouTubeResponse
-	cfg         *pbv1.YouTubeConfig
-	searchCalls atomic.Int32
-	openCalls   atomic.Int32
-	startCalls  atomic.Int32
-	jobs             map[string]*pbv1.YouTubeJob
-	files            map[string][]*pbv1.YouTubeJobFile
-	pins             []*pbv1.LibraryPinInfo
-	tempDir          string
-	lastStartPref    string
+	probeResp     *pbv1.ProbeYouTubeResponse
+	cfg           *pbv1.YouTubeConfig
+	searchCalls   atomic.Int32
+	openCalls     atomic.Int32
+	startCalls    atomic.Int32
+	jobs          map[string]*pbv1.YouTubeJob
+	files         map[string][]*pbv1.YouTubeJobFile
+	pins          []*pbv1.LibraryPinInfo
+	tempDir       string
+	lastStartPref string
 }
 
 func newM38FakeCoreServer(tempDir string) *m38FakeCoreServer {
@@ -554,17 +554,35 @@ func TestM38StreamResolveForceYouTubeAndSanitizedError(t *testing.T) {
 	r.daemonConnectedFn = func() bool { return true }
 	r.resolver.RegisterExternalResolver(&m38UsableEarlierProvider{})
 
-	// 1. Regular include_external skips Stage B YouTube when an earlier usable candidate exists.
+	// 1. UI M63: a regular include_external queries YouTube in the same window as
+	// every other provider; the earlier usable candidate still wins the ranking.
 	beforeCalls := srv.searchCalls.Load()
 	resSkip := callM38(t, r, "stream.resolve", map[string]any{
 		"track":            map[string]any{"recording_mbid": "rec-fy-1", "title": "Track One", "artist_name": "Test Artist"},
 		"include_external": true,
 	})
-	if queried, _ := resSkip["youtube_queried"].(bool); queried || srv.searchCalls.Load() != beforeCalls {
-		t.Fatalf("expected Stage B YouTube skipped without force_youtube, got %+v", resSkip)
+	if queried, _ := resSkip["youtube_queried"].(bool); !queried || srv.searchCalls.Load() != beforeCalls+1 {
+		t.Fatalf("expected YouTube queried in the same window, got %+v", resSkip)
+	}
+	// The earlier provider stays in the ranked list; relevance (pre-existing
+	// ranking step 2) may still put the YouTube match first.
+	candsSkip, _ := resSkip["candidates"].([]any)
+	foundEarly := false
+	for _, raw := range candsSkip {
+		if m, ok := raw.(map[string]any); ok && m["candidate_id"] == "early-1" {
+			foundEarly = true
+		}
+	}
+	if !foundEarly {
+		t.Fatalf("expected the earlier provider in the ranked list, got %+v", candsSkip)
+	}
+	fallback, _ := resSkip["fallback"].(map[string]any)
+	if fallback["delivery"] != resolvers.DeliveryYouTubeMusic {
+		t.Fatalf("expected the direct-playback fallback to be the YouTube candidate, got %+v", resSkip["fallback"])
 	}
 
-	// 2. force_youtube=true queries Stage B YouTube even with an earlier usable candidate.
+	// 2. force_youtube=true keeps YouTube in the result set (it is now always
+	// queried, so the flag is a compatibility no-op for this path).
 	resForce := callM38(t, r, "stream.resolve", map[string]any{
 		"track":            map[string]any{"recording_mbid": "rec-fy-1", "title": "Track One", "artist_name": "Test Artist"},
 		"include_external": true,

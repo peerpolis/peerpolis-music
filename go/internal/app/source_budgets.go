@@ -40,6 +40,12 @@ const (
 	debridJobMin      = 4 * time.Second
 	debridJobMax      = 10 * time.Second
 	debridProviderMax = 2 * time.Second
+
+	// UI Milestone 63 (D2/D6): maximum silence is derived from the track budget.
+	playSilenceFloor  = 12 * time.Second
+	playSilenceCap    = 40 * time.Second
+	youtubeReserveMin = 3 * time.Second
+	youtubeReserveMax = 8 * time.Second
 )
 
 // sourceBudgetPlan is the immutable per-call budget snapshot.
@@ -56,6 +62,8 @@ type sourceBudgetPlan struct {
 	TrackExternal      time.Duration // E: external fan-out phase
 	DebridJob          time.Duration // D: post-render Debrid job
 	DebridProvider     time.Duration // Dp: one Debrid provider
+	MaxSilence         time.Duration // MS: hard playback ceiling (resolve + open + hedge)
+	YouTubeReserve     time.Duration // YR: part of MS reserved for YouTube extraction
 }
 
 // defaultSourceBudgetPlan is used when no settings store is available.
@@ -79,12 +87,31 @@ func sourceBudgetPlanFor(playback config.PlaybackSettings) sourceBudgetPlan {
 // sourceBudgets returns the per-call plan, honoring the test-only override.
 func (r *Router) sourceBudgets() sourceBudgetPlan {
 	if r != nil && r.budgetOverride != nil {
-		return *r.budgetOverride
+		return normalizeSourceBudgetPlan(*r.budgetOverride)
 	}
 	if r != nil && r.settingsStore != nil {
-		return sourceBudgetPlanFor(r.settingsStore.Get().Playback)
+		return normalizeSourceBudgetPlan(sourceBudgetPlanFor(r.settingsStore.Get().Playback))
 	}
-	return defaultSourceBudgetPlan()
+	return normalizeSourceBudgetPlan(defaultSourceBudgetPlan())
+}
+
+// normalizeSourceBudgetPlan fills the M63 derived fields for callers that build
+// a plan literal (tests, overrides) without them.
+func normalizeSourceBudgetPlan(plan sourceBudgetPlan) sourceBudgetPlan {
+	derived := deriveSourceBudgetPlan(plan.AlbumTotal, plan.TrackTotal)
+	if plan.MaxSilence <= 0 {
+		plan.MaxSilence = derived.MaxSilence
+	}
+	if plan.YouTubeReserve <= 0 {
+		plan.YouTubeReserve = derived.YouTubeReserve
+	}
+	if plan.TrackTotal <= 0 {
+		plan.TrackTotal = derived.TrackTotal
+	}
+	if plan.TrackExternal <= 0 {
+		plan.TrackExternal = derived.TrackExternal
+	}
+	return plan
 }
 
 func deriveSourceBudgetPlan(album, track time.Duration) sourceBudgetPlan {
@@ -118,6 +145,12 @@ func deriveSourceBudgetPlan(album, track time.Duration) sourceBudgetPlan {
 	debridJob := clampDuration(album/6, debridJobMin, debridJobMax)
 	debridProvider := minDuration(debridProviderMax, debridJob/2)
 
+	// UI Milestone 63: the fan-out window plus the measured YouTube extraction
+	// reserve (p95 8.8 s) is the silence ceiling. Never below 12 s (a YouTube-only
+	// track cannot start faster) and never above 40 s.
+	youtubeReserve := clampDuration(track/2, youtubeReserveMin, youtubeReserveMax)
+	maxSilence := clampDuration(track+youtubeReserve, playSilenceFloor, playSilenceCap)
+
 	return sourceBudgetPlan{
 		AlbumTotal:         album,
 		AlbumGrace:         grace,
@@ -131,6 +164,8 @@ func deriveSourceBudgetPlan(album, track time.Duration) sourceBudgetPlan {
 		TrackExternal:      external,
 		DebridJob:          debridJob,
 		DebridProvider:     debridProvider,
+		MaxSilence:         maxSilence,
+		YouTubeReserve:     youtubeReserve,
 	}
 }
 

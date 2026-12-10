@@ -261,6 +261,17 @@ ScrollView {
     readonly property bool externalStreamsProbed: !!daemonCaps.probed
     readonly property bool externalStreamsSupported: !!(daemonCaps.external_streams && daemonCaps.external_streams.supported)
     readonly property bool youtubeSupported: !!(daemonCaps.probed && daemonCaps.youtube && daemonCaps.youtube.supported)
+    // UI Milestone 63 (D5): the unified action is disabled only when no external
+    // source at all can answer; a disabled YouTube Music alone keeps it enabled.
+    readonly property bool coreOnline: hasBridge && coreBridge.coreConnected
+    readonly property bool hasAnyExternalSource: (hasCtrl && audioController.externalAvailable) || youtubeSupported
+    readonly property bool canSearchAll: hasCtrl && coreOnline && hasAnyExternalSource
+    readonly property string searchAllDisabledReason: {
+        if (!hasCtrl) return qsTr("Go core is not connected.")
+        if (!coreOnline) return qsTr("peerpolisd is offline — start it to search addons.")
+        if (!hasAnyExternalSource) return qsTr("No external sources are enabled. Add one in Settings → Addons.")
+        return ""
+    }
     readonly property bool hasYouTubeCandidate: {
         for (var i = 0; i < candidatesList.length; ++i) {
             var c = candidatesList[i]
@@ -815,60 +826,98 @@ ScrollView {
             message: sourcesPanel.externalStreamsMessage
         }
 
-        // Ask First prompt / Search External Addons action
+        // UI Milestone 63 (D5): one external-search action. It replaces both the
+        // dedicated "Search YouTube Music" button and the generic addon button;
+        // the automatic pass already searches every enabled provider, so this is
+        // only needed for an explicit refresh or after a terminal state.
         Rectangle {
+            objectName: "sourcesSearchAllBox"
             visible: sourcesPanel.hasTargetTrack && sourcesPanel.hasCtrl
-                && (audioController.externalFallbackNeeded || (audioController.externalAvailable && !audioController.externalQueried))
+                && !sourcesPanel.sourcesSearchActive && !audioController.openingCandidate
             Layout.fillWidth: true
-            implicitHeight: extPromptCol.implicitHeight + Theme.spaceSm * 2
+            implicitHeight: searchAllCol.implicitHeight + Theme.spaceSm * 2
             radius: Theme.radiusSm
-            color: (sourcesPanel.hasCtrl && audioController.externalFallbackNeeded)
-                ? Theme.tintColor(Theme.tierExternal, 0.16)
-                : Theme.bgElevated
-            border.color: (sourcesPanel.hasCtrl && audioController.externalFallbackNeeded)
-                ? Theme.tierExternal
-                : Theme.borderSubtle
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
             border.width: 1
 
             ColumnLayout {
-                id: extPromptCol
+                id: searchAllCol
                 anchors.fill: parent
                 anchors.margins: Theme.spaceSm
                 spacing: Theme.spaceXs
 
                 Label {
                     Layout.fillWidth: true
-                    text: (sourcesPanel.hasCtrl && audioController.externalFallbackNeeded)
-                        ? qsTr("No PeerPolis group sources matched. Query your configured external addons?")
-                        : qsTr("External addons configured (Tier 4)")
+                    text: sourcesPanel.hasCtrl && audioController.externalFallbackNeeded
+                        ? qsTr("No PeerPolis group sources matched. Search every configured addon?")
+                        : qsTr("Search every enabled addon at once (YouTube Music included).")
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
                 }
 
                 Button {
-                    id: searchExternalBtn
-                    objectName: "sourcesSearchExternalButton"
+                    id: searchAllSourcesBtn
+                    objectName: "sourcesSearchAllButton"
                     Layout.fillWidth: true
-                    enabled: sourcesPanel.hasCtrl
-                             && audioController.sourcesExternalPhase !== "pending"
-                             && audioController.sourcesExternalPhase !== "running"
-                    text: qsTr("Search External Addons")
-                    onClicked: if (sourcesPanel.hasCtrl) audioController.searchExternalSources()
+                    enabled: sourcesPanel.canSearchAll
+                    text: qsTr("Search all sources")
+                    Accessible.name: text
+                    onClicked: if (sourcesPanel.hasCtrl) audioController.searchAllSources()
                     background: Rectangle {
                         radius: Theme.radiusPill
-                        color: searchExternalBtn.hovered ? Theme.accentHover : Theme.accent
+                        color: searchAllSourcesBtn.enabled
+                            ? (searchAllSourcesBtn.hovered ? Theme.accentHover : Theme.accent)
+                            : Theme.bgElevated
+                        border.color: Theme.borderSubtle
+                        border.width: searchAllSourcesBtn.enabled ? 0 : 1
                     }
                     contentItem: Label {
-                        text: searchExternalBtn.text
-                        color: Theme.bgCanvas
+                        text: searchAllSourcesBtn.text
+                        color: searchAllSourcesBtn.enabled ? Theme.bgCanvas : Theme.textMuted
                         font.pixelSize: Theme.fontXs
                         font.bold: true
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
+                    HoverToolTip {
+                        text: qsTr("Search every enabled addon at once, YouTube Music included. It never starts a second search while one is already running.")
+                    }
+                }
+
+                Label {
+                    objectName: "sourcesSearchAllReason"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: sourcesPanel.canSearchAll ? "" : sourcesPanel.searchAllDisabledReason
+                    color: Theme.textMuted
+                    font.pixelSize: 10
+                    wrapMode: Text.Wrap
                 }
             }
+        }
+
+        // UI Milestone 63 (D3): the direct-YouTube fallback says so instead of
+        // leaving the user with an unexplained spinner.
+        Label {
+            objectName: "sourcesFallbackBanner"
+            visible: sourcesPanel.hasCtrl && audioController.playFallbackNotice.length > 0
+            Layout.fillWidth: true
+            text: sourcesPanel.hasCtrl ? audioController.playFallbackNotice : ""
+            color: Theme.tierExternal
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        Label {
+            objectName: "sourcesNoAudioReason"
+            visible: sourcesPanel.hasCtrl && audioController.noAudioReason.length > 0
+            Layout.fillWidth: true
+            text: sourcesPanel.hasCtrl ? audioController.noAudioReason : ""
+            color: Theme.statusWarning
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
         }
 
         // Warning banner
@@ -927,37 +976,6 @@ ScrollView {
                         verticalAlignment: Text.AlignVCenter
                     }
                 }
-            }
-        }
-
-        // UI M38: Explicit YouTube Music fallback button when YouTube is supported
-        // on peerpolisd, Stage B was skipped or yielded no results yet, and yt-dlp is usable.
-        Button {
-            id: searchYouTubeBtn
-            objectName: "sourcesSearchYouTubeButton"
-            visible: sourcesPanel.hasTargetTrack && sourcesPanel.hasCtrl
-                && sourcesPanel.youtubeSupported
-                && !sourcesPanel.hasYouTubeCandidate
-                && audioController.youtubeCapabilityState !== "missing"
-                && audioController.youtubeCapabilityState !== "disabled"
-            enabled: sourcesPanel.hasCtrl && !audioController.sourcesLoading
-            Layout.fillWidth: true
-            text: qsTr("Search YouTube Music")
-            Accessible.name: text
-            onClicked: if (sourcesPanel.hasCtrl) audioController.searchYouTubeSource()
-            background: Rectangle {
-                radius: Theme.radiusPill
-                color: searchYouTubeBtn.hovered ? Theme.bgHover : Theme.bgElevated
-                border.color: Theme.borderSubtle
-                border.width: 1
-            }
-            contentItem: Label {
-                text: searchYouTubeBtn.text
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontXs
-                font.bold: true
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
             }
         }
 
