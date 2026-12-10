@@ -27,6 +27,11 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - Registered UI Milestone 60.1: persist the BEP 9/metainfo inspection cache across sessions and
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
+- Registered UI milestones **64** (playback comforts: sleep timer, speed, silence skip), **65**
+  (smart playlists and personal queue editing), **66** (casting and output devices), **67**
+  (library curation UI), **68** (desktop integration and update safety) and **69** (migration and
+  interop) from the feature gap analysis (`FEATURE_GAP_ANALYSIS.md`). Documentation only — no
+  shipped behaviour changed.
 
 ## [0.72.0] - 2026-12-10
 
