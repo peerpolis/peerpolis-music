@@ -1231,3 +1231,26 @@ set_target_properties(test_m58_ui PROPERTIES
 )
 
 add_test(NAME m58_ui COMMAND test_m58_ui)
+
+# UI Milestone 59.1: YouTube Music public playlist import.
+qt_add_executable(test_m59_1_ui
+    test_m59_1_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m59_1_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m59_1_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m59_1_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m59_1_ui COMMAND test_m59_1_ui)

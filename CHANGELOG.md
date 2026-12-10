@@ -18,6 +18,49 @@ All notable changes to PeerPolis Music are documented here. The format follows
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
 
+## [0.65.0] - 2026-12-09
+
+### Milestone
+
+UI Milestone 59.1 — YouTube Music Public Playlist Import
+([SPEC.md §8 UI M59.1](SPEC.md#ui-milestone-591-youtube-music-public-playlist-import-core-m29-adoption)).
+
+### Added
+
+- Client-local `youtube.playlist.capability`, `youtube.playlist.resolve` and
+  `youtube.playlist.import` commands. A public `PL…` playlist URL or id is resolved through Core M29,
+  converted to the UI M57 `ImportEntry` shape, matched against the local library, and committed
+  through the same transactional playlist import path.
+- A preview that pages through resolved items with the opaque cursor, reports matched, duplicate and
+  unmatched counts for the current page, and never writes, downloads, pins or resolves a stream.
+- Import creates a playlist only when at least one track is added, appends to an existing playlist
+  with the M57 dedupe rules, re-imports idempotently, and scans up to 5,000 entries when no resolved
+  item payload is supplied.
+- A `sourceMode="youtube"` branch of `PlaylistImportDialog` with a URL/id field, source toggle, paged
+  preview, page counter and the exact stable error copy, plus entry points in `LibraryView` and the
+  Addons YouTube card.
+- Schema-v2 `HintRegistry` entries and accessible names/descriptions for every new control and state.
+
+### Changed
+
+- The M57 post-parse planner is now reusable as `library.PlanPlaylistEntries`; file imports keep their
+  existing behaviour and signature.
+- The YouTube playlist action is gated by the Core M29 session RPC: an older daemon hides the action
+  and shows an update notice instead of failing mid-flow. The gRPC `Unimplemented` status is the
+  authority; no version string is parsed.
+- Resolution and import never start a YouTube download, open a stream, add an offline pin or emit
+  `library.updated` when nothing changed. The whole `youtube.` command family remains fully redacted
+  in debug logs and exports.
+
+### Verification
+
+- `TestM59_1YouTubePlaylistImportCapabilityGate`,
+  `TestM59_1YouTubePlaylistImportPreviewAndDedupe`,
+  `TestM59_1YouTubePlaylistImportNeverDownloads`,
+  `TestM59_1YouTubePlaylistPrivateAndAgeWalled`, the offscreen Qt/QML suite `m59_1_ui` (plus
+  `m57_ui`, `m58_ui` and `m24_1_ui` stay green), `CGO_ENABLED=0`, `-race`, `make proto-check`,
+  `make version-check`, `make release-check`, and `make verify`.
+
 ## [0.64.0] - 2026-12-09
 
 ### Milestone

@@ -106,44 +106,16 @@ func PlanPlaylistImport(ctx context.Context, store *LibraryStore, cache *TrackSo
 	if store == nil {
 		return nil, errors.New("library store is not initialized")
 	}
-	targetID := strings.TrimSpace(req.PlaylistID)
-	targetName := strings.TrimSpace(req.Name)
-	if targetID != "" && targetName != "" {
-		return nil, importErrorf("invalid_target", "Choose a playlist to add to, or a name for a new playlist — not both.")
-	}
-	if targetID == "" && targetName == "" && !req.AllowNoTarget {
-		return nil, importErrorf("invalid_target", "Choose a playlist to add to, or a name for a new playlist — not both.")
-	}
-
-	warnings := make([]string, 0, 4)
-	warn := newWarningSet(&warnings)
-	if targetName != "" {
-		targetName = sanitizeImportName(targetName, warn)
-		if targetName == "" {
-			return nil, importErrorf("invalid_argument", "The import request is invalid. Choose a playlist file and a destination and try again.")
-		}
-	}
-
-	targetKeys := make(map[string]struct{})
-	if targetID != "" {
-		if _, err := store.GetPlaylist(ctx, targetID); err != nil {
-			return nil, importErrorf("playlist_not_found", "That playlist no longer exists. Refresh the library and try again.")
-		}
-		tracks, err := store.GetPlaylistTracks(ctx, targetID)
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range tracks {
-			if key := strings.TrimSpace(t.TrackKey); key != "" {
-				targetKeys[key] = struct{}{}
-			}
-		}
+	targetName, targetKeys, warnings, err := preparePlaylistImportTarget(ctx, store, req)
+	if err != nil {
+		return nil, err
 	}
 
 	parsed, err := ParsePlaylistFile(req.LocalPath, req.Format)
 	if err != nil {
 		return nil, err
 	}
+	warn := newWarningSet(&warnings)
 	for _, w := range parsed.Warnings {
 		warn.add(w)
 	}
@@ -155,21 +127,98 @@ func PlanPlaylistImport(ctx context.Context, store *LibraryStore, cache *TrackSo
 	if index.limited {
 		warn.add("matching_limited")
 	}
+	return planImportFromEntries(ctx, store, cache, index, parsed.Format, parsed.SuggestedName, parsed.Entries, targetName, targetKeys, warnings), nil
+}
 
-	plan := &ImportPlan{
-		Format:           parsed.Format,
-		SuggestedName:    parsed.SuggestedName,
-		TargetName:       targetName,
-		Detected:         len(parsed.Entries),
-		MatchingLimited:  index.limited,
-		Entries:          make([]ImportEntryResult, 0, minInt(PlaylistImportPreviewEntries, len(parsed.Entries))),
-		UnmatchedEntries: make([]ImportUnmatchedEntry, 0, minInt(PlaylistImportPreviewUnmatched, len(parsed.Entries))),
-		Warnings:         warnings,
-		AddTracks:        make([]LibraryTrack, 0, len(parsed.Entries)),
+// PlanPlaylistEntries matches already-resolved entries (for example YouTube
+// Music playlist items) through the exact same identity pools and rules as
+// PlanPlaylistImport. It performs no writes and sets Format to "youtube".
+func PlanPlaylistEntries(ctx context.Context, store *LibraryStore, cache *TrackSourceCache, entries []ImportEntry, req PlaylistImportRequest) (*ImportPlan, error) {
+	ctx = defaultCtx(ctx)
+	if store == nil {
+		return nil, errors.New("library store is not initialized")
+	}
+	if len(entries) > PlaylistImportMaxEntries {
+		return nil, importErrorf("invalid_argument", "That playlist has too many entries to import (the limit is 5,000).")
+	}
+	targetName, targetKeys, warnings, err := preparePlaylistImportTarget(ctx, store, req)
+	if err != nil {
+		return nil, err
 	}
 
-	seen := make(map[string]struct{}, len(parsed.Entries))
-	for _, entry := range parsed.Entries {
+	index, err := buildImportIndex(ctx, store, PlaylistImportMaxIndexTracks)
+	if err != nil {
+		return nil, err
+	}
+	warn := newWarningSet(&warnings)
+	if index.limited {
+		warn.add("matching_limited")
+	}
+	return planImportFromEntries(ctx, store, cache, index, "youtube", "", entries, targetName, targetKeys, warnings), nil
+}
+
+func preparePlaylistImportTarget(ctx context.Context, store *LibraryStore, req PlaylistImportRequest) (string, map[string]struct{}, []string, error) {
+	targetID := strings.TrimSpace(req.PlaylistID)
+	targetName := strings.TrimSpace(req.Name)
+	if targetID != "" && targetName != "" {
+		return "", nil, nil, importErrorf("invalid_target", "Choose a playlist to add to, or a name for a new playlist — not both.")
+	}
+	if targetID == "" && targetName == "" && !req.AllowNoTarget {
+		return "", nil, nil, importErrorf("invalid_target", "Choose a playlist to add to, or a name for a new playlist — not both.")
+	}
+
+	warnings := make([]string, 0, 4)
+	warn := newWarningSet(&warnings)
+	if targetName != "" {
+		targetName = sanitizeImportName(targetName, warn)
+		if targetName == "" {
+			return "", nil, nil, importErrorf("invalid_argument", "The import request is invalid. Choose a playlist file and a destination and try again.")
+		}
+	}
+
+	targetKeys := make(map[string]struct{})
+	if targetID != "" {
+		if _, err := store.GetPlaylist(ctx, targetID); err != nil {
+			return "", nil, nil, importErrorf("playlist_not_found", "That playlist no longer exists. Refresh the library and try again.")
+		}
+		tracks, err := store.GetPlaylistTracks(ctx, targetID)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		for _, t := range tracks {
+			if key := strings.TrimSpace(t.TrackKey); key != "" {
+				targetKeys[key] = struct{}{}
+			}
+		}
+	}
+	return targetName, targetKeys, warnings, nil
+}
+
+func planImportFromEntries(
+	ctx context.Context,
+	store *LibraryStore,
+	cache *TrackSourceCache,
+	index *importIndex,
+	format, suggestedName string,
+	entries []ImportEntry,
+	targetName string,
+	targetKeys map[string]struct{},
+	warnings []string,
+) *ImportPlan {
+	plan := &ImportPlan{
+		Format:           format,
+		SuggestedName:    suggestedName,
+		TargetName:       targetName,
+		Detected:         len(entries),
+		MatchingLimited:  index.limited,
+		Entries:          make([]ImportEntryResult, 0, minInt(PlaylistImportPreviewEntries, len(entries))),
+		UnmatchedEntries: make([]ImportUnmatchedEntry, 0, minInt(PlaylistImportPreviewUnmatched, len(entries))),
+		Warnings:         warnings,
+		AddTracks:        make([]LibraryTrack, 0, len(entries)),
+	}
+
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
 		match := matchImportEntry(ctx, store, cache, index, entry)
 		result := ImportEntryResult{
 			Index:     entry.Index,
@@ -216,7 +265,7 @@ func PlanPlaylistImport(ctx context.Context, store *LibraryStore, cache *TrackSo
 		result.Action = ImportActionAdd
 		plan.Entries = appendPreviewEntry(plan, result)
 	}
-	return plan, nil
+	return plan
 }
 
 func appendPreviewEntry(plan *ImportPlan, result ImportEntryResult) []ImportEntryResult {

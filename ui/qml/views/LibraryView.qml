@@ -55,6 +55,9 @@ ScrollView {
     property string reqExportId: ""
     property string reqImportId: ""
     property bool importCommitting: false
+    property string reqYouTubePlaylistCapabilityId: ""
+    property bool youtubePlaylistImportSupported: false
+    property string youtubePlaylistImportMessage: qsTr("Checking YouTube Music playlist import support…")
     property string reqSyncStatusId: ""
     property string reqSyncRunId: ""
     property string reqShareGroupsId: ""
@@ -154,6 +157,7 @@ ScrollView {
         reqSyncStatusId = coreBridge.callAsyncParams("library.sync.status", {})
         reqOfflinePinsId = coreBridge.callAsyncParams("offline.list", {})
         reqMirrorStatusId = coreBridge.callAsyncParams("library.mirror.status", {})
+        refreshYouTubePlaylistCapability()
         if (selectedPlaylistId.length > 0) {
             loadPlaylistTracks(selectedPlaylistId)
         }
@@ -228,7 +232,25 @@ ScrollView {
         if (!libraryView.hasBridge || !coreBridge.coreConnected) return
         playlistImportDialog.playlists = libraryView.playlistImportOptions()
         playlistImportDialog.defaultPlaylistId = playlistId && String(playlistId).length > 0 ? String(playlistId) : libraryView.selectedPlaylistId
-        playlistImportDialog.openWith(playlistId)
+        playlistImportDialog.openWith(playlistId, "file")
+    }
+
+    function refreshYouTubePlaylistCapability() {
+        if (!libraryView.hasBridge || !coreBridge.coreConnected) return
+        if (libraryView.reqYouTubePlaylistCapabilityId.length > 0) return
+        libraryView.reqYouTubePlaylistCapabilityId = coreBridge.callAsyncParams("youtube.playlist.capability", {})
+    }
+
+    function openYouTubeImportDialog(playlistId) {
+        if (!libraryView.hasBridge || !coreBridge.coreConnected) return
+        if (!libraryView.youtubePlaylistImportSupported) {
+            libraryView.statusMessage = libraryView.youtubePlaylistImportMessage
+            libraryView.statusIsError = true
+            return
+        }
+        playlistImportDialog.playlists = libraryView.playlistImportOptions()
+        playlistImportDialog.defaultPlaylistId = playlistId && String(playlistId).length > 0 ? String(playlistId) : libraryView.selectedPlaylistId
+        playlistImportDialog.openWith(playlistId, "youtube")
     }
 
     function importTargetParams() {
@@ -255,12 +277,41 @@ ScrollView {
 
     function requestImportCommit() {
         if (!libraryView.hasBridge || !coreBridge.coreConnected) return
-        var params = libraryView.importTargetParams()
-        params.local_path = playlistImportDialog.selectedPath
-        params.format = "auto"
-        params.dry_run = false
+        var params
+        if (playlistImportDialog.youtubeMode) {
+            params = libraryView.youtubeImportTargetParams()
+            params.playlist_id = playlistImportDialog.youtubeResolvedSource
+            params.dry_run = false
+        } else {
+            params = libraryView.importTargetParams()
+            params.local_path = playlistImportDialog.selectedPath
+            params.format = "auto"
+            params.dry_run = false
+        }
         libraryView.importCommitting = true
-        libraryView.reqImportId = coreBridge.callAsyncParams("library.playlists.import", params)
+        libraryView.reqImportId = coreBridge.callAsyncParams(
+            playlistImportDialog.youtubeMode ? "youtube.playlist.import" : "library.playlists.import", params)
+    }
+
+    function youtubeImportTargetParams() {
+        var params = {}
+        var targetId = playlistImportDialog.targetPlaylistId
+        var targetName = playlistImportDialog.targetPlaylistName
+        if (targetId.length > 0) {
+            params.target_playlist_id = targetId
+        } else if (targetName.length > 0) {
+            params.name = targetName
+        }
+        return params
+    }
+
+    function requestYouTubePreview(source, cursor, limit) {
+        if (!libraryView.hasBridge || !coreBridge.coreConnected) return
+        libraryView.reqImportId = coreBridge.callAsyncParams("youtube.playlist.resolve", {
+            playlist_id: source,
+            cursor: cursor || "",
+            limit: limit
+        })
     }
 
     function loadPlaylistTracks(playlistId) {
@@ -484,6 +535,20 @@ ScrollView {
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === libraryView.reqYouTubePlaylistCapabilityId && method === "youtube.playlist.capability") {
+                libraryView.reqYouTubePlaylistCapabilityId = ""
+                if (ok && data) {
+                    libraryView.youtubePlaylistImportSupported = !!data.supported
+                    libraryView.youtubePlaylistImportMessage = data.message
+                        ? String(data.message)
+                        : (data.supported ? "" : qsTr("Update PeerPolis Core to import YouTube Music playlists."))
+                } else {
+                    libraryView.youtubePlaylistImportSupported = false
+                    libraryView.youtubePlaylistImportMessage = error && String(error).length > 0
+                        ? String(error) : qsTr("Update PeerPolis Core to import YouTube Music playlists.")
+                }
+                return
+            }
             if (requestId === libraryView.reqOfflinePinsId && method === "offline.list") {
                 libraryView.reqOfflinePinsId = ""
                 if (ok) {
@@ -497,7 +562,19 @@ ScrollView {
                 if (ok && data) libraryView.mirrorStatus = data
                 return
             }
-            if (requestId === libraryView.reqImportId && method === "library.playlists.import") {
+            if (requestId === libraryView.reqImportId && method === "youtube.playlist.resolve") {
+                libraryView.reqImportId = ""
+                if (ok) {
+                    playlistImportDialog.applyYouTubePreview(data)
+                } else {
+                    playlistImportDialog.applyError(error, coreBridge.lastErrorCode)
+                    libraryView.statusMessage = playlistImportDialog.errorText
+                    libraryView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === libraryView.reqImportId
+                    && (method === "library.playlists.import" || method === "youtube.playlist.import")) {
                 libraryView.reqImportId = ""
                 var committingImport = libraryView.importCommitting
                 libraryView.importCommitting = false
@@ -512,8 +589,8 @@ ScrollView {
                         playlistImportDialog.applyPreview(data)
                     }
                 } else {
-                    playlistImportDialog.applyError(error)
-                    libraryView.statusMessage = error
+                    playlistImportDialog.applyError(error, coreBridge.lastErrorCode)
+                    libraryView.statusMessage = playlistImportDialog.errorText
                     libraryView.statusIsError = true
                 }
                 return
@@ -749,7 +826,12 @@ ScrollView {
     PlaylistImportDialog {
         id: playlistImportDialog
         bridgeAvailable: libraryView.hasBridge && coreBridge.coreConnected
+        youtubeImportSupported: libraryView.youtubePlaylistImportSupported
+        youtubeImportMessage: libraryView.youtubePlaylistImportMessage
         onFileSelected: function(localPath) { libraryView.requestImportPreview(localPath) }
+        onYoutubePreviewRequested: function(source, cursor, limit) {
+            libraryView.requestYouTubePreview(source, cursor, limit)
+        }
         onCommitRequested: libraryView.requestImportCommit()
     }
 
@@ -1102,6 +1184,37 @@ ScrollView {
                     onClicked: libraryView.openImportDialog("")
                     background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
                     contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                }
+
+                Button {
+                    objectName: "libraryYouTubeImportButton"
+                    visible: libraryView.youtubePlaylistImportSupported
+                    text: qsTr("Import from YouTube Music…")
+                    enabled: libraryView.hasBridge && coreBridge.coreConnected
+                    Accessible.name: qsTr("Import a public YouTube Music playlist")
+                    Accessible.description: qsTr("Paste a public playlist link, preview its matched tracks, then create or append a playlist")
+                    HoverToolTip { text: qsTr("Resolves and matches the playlist without downloading or pinning tracks") }
+                    onClicked: libraryView.openYouTubeImportDialog("")
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                }
+
+                Label {
+                    id: libraryYouTubeImportNoticeLabel
+                    objectName: "libraryYouTubeImportNotice"
+                    property bool hintStateBearing: true
+                    readonly property string stateName: qsTr("YouTube Music playlist import availability")
+                    readonly property string stateHint: libraryView.youtubePlaylistImportMessage.length > 0
+                        ? libraryView.youtubePlaylistImportMessage : qsTr("Update PeerPolis Core to import YouTube Music playlists.")
+                    visible: !libraryView.youtubePlaylistImportSupported
+                    text: stateHint
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                    Layout.maximumWidth: 260
+                    Accessible.name: stateName
+                    Accessible.description: stateHint
+                    HoverToolTip { text: libraryYouTubeImportNoticeLabel.stateHint }
                 }
             }
 

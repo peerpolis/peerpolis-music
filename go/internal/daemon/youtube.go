@@ -47,6 +47,24 @@ func (c *Client) ProbeYouTube(ctx context.Context, req *pbv1.ProbeYouTubeRequest
 	return resp, nil
 }
 
+// GetYouTubeSession reads Core M29 session/credential diagnostics. The
+// response never carries cookie contents or paths; callers must still treat it
+// as user-private state and never log it.
+func (c *Client) GetYouTubeSession(ctx context.Context, req *pbv1.GetYouTubeSessionRequest) (*pbv1.GetYouTubeSessionResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.GetYouTubeSessionRequest{}
+	}
+	resp, err := svc.GetYouTubeSession(ctx, req)
+	if err != nil {
+		return nil, c.youtubeError(err)
+	}
+	return resp, nil
+}
+
 func (c *Client) InstallYouTubeBinary(ctx context.Context, req *pbv1.InstallYouTubeBinaryRequest) (*pbv1.InstallYouTubeBinaryResponse, error) {
 	svc, err := c.activeService()
 	if err != nil {
@@ -71,6 +89,23 @@ func (c *Client) SearchYouTube(ctx context.Context, req *pbv1.SearchYouTubeReque
 		req = &pbv1.SearchYouTubeRequest{}
 	}
 	resp, err := svc.SearchYouTube(ctx, req)
+	if err != nil {
+		return nil, c.youtubeError(err)
+	}
+	return resp, nil
+}
+
+// ResolveYouTubePlaylist resolves one public YouTube Music playlist page via
+// Core M29. It never starts a download, opens a stream, or pins anything.
+func (c *Client) ResolveYouTubePlaylist(ctx context.Context, req *pbv1.ResolveYouTubePlaylistRequest) (*pbv1.ResolveYouTubePlaylistResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.ResolveYouTubePlaylistRequest{}
+	}
+	resp, err := svc.ResolveYouTubePlaylist(ctx, req)
 	if err != nil {
 		return nil, c.youtubeError(err)
 	}

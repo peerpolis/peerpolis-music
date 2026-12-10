@@ -69,7 +69,7 @@ type ImportEntry struct {
 	RecordingMBID string
 	TrackKey      string
 	DurationMS    int64
-	// SourceKind is "m3u_uri", "m3u_path", "m3u_url" or "json".
+	// SourceKind is "m3u_uri", "m3u_path", "m3u_url", "json" or "youtube".
 	SourceKind string
 	// Reason is a parser-level reason (missing_location, url_not_fetched,
 	// missing_title). Empty means the entry is a matching candidate.
@@ -477,6 +477,15 @@ func sanitizeImportName(raw string, warn *warningSet) string {
 		warn.add("playlist_name_truncated")
 	}
 	return strings.TrimSpace(name)
+}
+
+// SanitizePlaylistImportName applies the same name rules to a suggested name
+// produced by a non-file source (for example a YouTube Music playlist title).
+// It returns an empty string when the value cannot safely become a playlist
+// name.
+func SanitizePlaylistImportName(raw string) string {
+	warnings := make([]string, 0, 1)
+	return sanitizeImportName(raw, newWarningSet(&warnings))
 }
 
 func truncateImportField(raw string, warn *warningSet) string {

@@ -1538,6 +1538,12 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleArchiveSetConfig(callCtx, daemonClient, reqJSON)
 		case "youtube.probe":
 			return r.handleYouTubeProbe(callCtx, daemonClient, reqJSON)
+		case "youtube.playlist.capability":
+			return r.handleYouTubePlaylistCapability(callCtx, daemonClient)
+		case "youtube.playlist.resolve":
+			return r.handleYouTubePlaylistResolve(callCtx, libStore, trackSourceCache, daemonClient, reqJSON)
+		case "youtube.playlist.import":
+			return r.handleYouTubePlaylistImport(callCtx, libStore, trackSourceCache, daemonClient, reqJSON)
 		case "youtube.install":
 			return r.handleYouTubeInstall(callCtx, daemonClient, reqJSON)
 		case "youtube.config.get":

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.65.0" date="2026-12-09">
+      <description>
+        <p>
+          Import a public YouTube Music playlist from the Library or the YouTube Music card.
+          Paste a playlist link, preview its matched, duplicate and unmatched tracks, then create or
+          append a real library playlist with the same local matching and dedupe rules as file
+          imports. Resolution never downloads, pins or plays a track, and an older PeerPolis Core
+          hides the action behind an update notice.
+        </p>
+      </description>
+    </release>
     <release version="0.64.0" date="2026-12-09">
       <description>
         <p>

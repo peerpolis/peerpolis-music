@@ -33,6 +33,14 @@ ScrollView {
     property string reqYouTubeSetId: ""
     property string reqYouTubeSetMode: ""
     property string reqYouTubeInstallId: ""
+    property bool youtubePlaylistImportSupported: false
+    property string youtubePlaylistImportMessage: qsTr("Checking YouTube Music playlist import support…")
+    property var youtubePlaylistImportPlaylists: []
+    property string reqYouTubePlaylistCapabilityId: ""
+    property string reqYouTubePlaylistListId: ""
+    property string reqYouTubePlaylistResolveId: ""
+    property string reqYouTubePlaylistImportId: ""
+    property bool youtubePlaylistImportCommitting: false
 
     property var httpAddons: []
     property var torznabIndexers: []
@@ -219,6 +227,57 @@ ScrollView {
         if (!hasBridge || !coreBridge.coreConnected) return
         if (reqYouTubeProbeId.length === 0) reqYouTubeProbeId = coreBridge.callAsyncParams("youtube.probe", {})
         if (reqYouTubeConfigId.length === 0) reqYouTubeConfigId = coreBridge.callAsyncParams("youtube.config.get", {})
+        refreshYouTubePlaylistCapability()
+    }
+
+    function refreshYouTubePlaylistCapability() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (reqYouTubePlaylistCapabilityId.length > 0) return
+        reqYouTubePlaylistCapabilityId = coreBridge.callAsyncParams("youtube.playlist.capability", {})
+    }
+
+    function openYouTubePlaylistImport() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (!youtubePlaylistImportSupported) {
+            youtubeStatusMessage = youtubePlaylistImportMessage
+            return
+        }
+        youtubePlaylistImportPlaylists = []
+        reqYouTubePlaylistListId = coreBridge.callAsyncParams("library.playlists.list", {})
+        youtubePlaylistImportDialog.playlists = []
+        youtubePlaylistImportDialog.defaultPlaylistId = ""
+        youtubePlaylistImportDialog.openWith("", "youtube")
+    }
+
+    function youtubePlaylistTargetParams() {
+        var params = {}
+        var targetId = youtubePlaylistImportDialog.targetPlaylistId
+        var targetName = youtubePlaylistImportDialog.targetPlaylistName
+        if (targetId.length > 0) {
+            params.target_playlist_id = targetId
+        } else if (targetName.length > 0) {
+            params.name = targetName
+        }
+        return params
+    }
+
+    function requestYouTubePlaylistPreview(source, cursor, limit) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqYouTubePlaylistResolveId = coreBridge.callAsyncParams("youtube.playlist.resolve", {
+            playlist_id: source,
+            cursor: cursor || "",
+            limit: limit
+        })
+    }
+
+    function requestYouTubePlaylistCommit() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var params = youtubePlaylistTargetParams()
+        params.playlist_id = youtubePlaylistImportDialog.youtubeResolvedSource
+        params.dry_run = false
+        youtubePlaylistImportCommitting = true
+        reqYouTubePlaylistResolveId = ""
+        reqYouTubePlaylistImportId = coreBridge.callAsyncParams("youtube.playlist.import", params)
     }
 
     function setYouTubeEnabled(enabled) {
@@ -852,6 +911,52 @@ ScrollView {
                 }
                 return
             }
+            if (requestId === addonsView.reqYouTubePlaylistCapabilityId && method === "youtube.playlist.capability") {
+                addonsView.reqYouTubePlaylistCapabilityId = ""
+                if (ok && data) {
+                    addonsView.youtubePlaylistImportSupported = !!data.supported
+                    addonsView.youtubePlaylistImportMessage = data.message
+                        ? String(data.message)
+                        : (data.supported ? "" : qsTr("Update PeerPolis Core to import YouTube Music playlists."))
+                } else {
+                    addonsView.youtubePlaylistImportSupported = false
+                    addonsView.youtubePlaylistImportMessage = error && String(error).length > 0
+                        ? String(error) : qsTr("Update PeerPolis Core to import YouTube Music playlists.")
+                }
+                return
+            }
+            if (requestId === addonsView.reqYouTubePlaylistListId && method === "library.playlists.list") {
+                addonsView.reqYouTubePlaylistListId = ""
+                if (ok && data) {
+                    addonsView.youtubePlaylistImportPlaylists = data.playlists ? data.playlists : []
+                    addonsView.youtubePlaylistImportDialog.playlists = addonsView.youtubePlaylistImportPlaylists
+                }
+                return
+            }
+            if (requestId === addonsView.reqYouTubePlaylistResolveId && method === "youtube.playlist.resolve") {
+                addonsView.reqYouTubePlaylistResolveId = ""
+                if (ok) {
+                    addonsView.youtubePlaylistImportDialog.applyYouTubePreview(data)
+                } else {
+                    addonsView.youtubePlaylistImportDialog.applyError(error, coreBridge.lastErrorCode)
+                    addonsView.youtubeStatusMessage = addonsView.youtubePlaylistImportDialog.errorText
+                }
+                return
+            }
+            if (requestId === addonsView.reqYouTubePlaylistImportId && method === "youtube.playlist.import") {
+                addonsView.reqYouTubePlaylistImportId = ""
+                addonsView.youtubePlaylistImportCommitting = false
+                if (ok) {
+                    addonsView.youtubePlaylistImportDialog.applyResult(data)
+                    addonsView.youtubeStatusMessage = data && data.playlist_id
+                        ? qsTr("Imported the YouTube Music playlist into your library.")
+                        : qsTr("The YouTube Music playlist import changed nothing.")
+                } else {
+                    addonsView.youtubePlaylistImportDialog.applyError(error, coreBridge.lastErrorCode)
+                    addonsView.youtubeStatusMessage = addonsView.youtubePlaylistImportDialog.errorText
+                }
+                return
+            }
             if (requestId === addonsView.reqYouTubeProbeId) {
                 addonsView.reqYouTubeProbeId = ""
                 if (ok && data) {
@@ -1366,6 +1471,41 @@ ScrollView {
                         font.pixelSize: Theme.fontXs
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        objectName: "addonsYouTubePlaylistImportButton"
+                        visible: addonsView.youtubePlaylistImportSupported
+                        text: qsTr("Import YouTube Music Playlist…")
+                        enabled: addonsView.hasBridge && addonsView.youtubeSupported && !addonsView.youtubePlaylistImportCommitting
+                        Accessible.name: qsTr("Import a public YouTube Music playlist")
+                        Accessible.description: qsTr("Paste a public playlist link, preview its matched tracks, then create or append a library playlist")
+                        HoverToolTip { text: qsTr("Uses PeerPolis Core resolution and local matching; nothing is downloaded or pinned") }
+                        onClicked: addonsView.openYouTubePlaylistImport()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                    }
+
+                    Label {
+                        id: addonsYouTubePlaylistImportNoticeLabel
+                        objectName: "addonsYouTubePlaylistImportNotice"
+                        property bool hintStateBearing: true
+                        readonly property string stateName: qsTr("YouTube Music playlist import availability")
+                        readonly property string stateHint: addonsView.youtubePlaylistImportMessage.length > 0
+                            ? addonsView.youtubePlaylistImportMessage : qsTr("Update PeerPolis Core to import YouTube Music playlists.")
+                        Layout.fillWidth: true
+                        visible: !addonsView.youtubePlaylistImportSupported
+                        text: stateHint
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                        Accessible.name: stateName
+                        Accessible.description: stateHint
+                        HoverToolTip { text: addonsYouTubePlaylistImportNoticeLabel.stateHint }
                     }
                 }
                 RowLayout {
@@ -3488,6 +3628,19 @@ ScrollView {
     ArchiveDialog {
         id: archiveDialog
         objectName: "addonsArchiveDialog"
+    }
+
+    PlaylistImportDialog {
+        id: youtubePlaylistImportDialog
+        objectName: "addonsPlaylistImportDialog"
+        bridgeAvailable: addonsView.hasBridge && coreBridge.coreConnected
+        fileSourceAllowed: false
+        youtubeImportSupported: addonsView.youtubePlaylistImportSupported
+        youtubeImportMessage: addonsView.youtubePlaylistImportMessage
+        onYoutubePreviewRequested: function(source, cursor, limit) {
+            addonsView.requestYouTubePlaylistPreview(source, cursor, limit)
+        }
+        onCommitRequested: addonsView.requestYouTubePlaylistCommit()
     }
 
 
