@@ -33,6 +33,47 @@ All notable changes to PeerPolis Music are documented here. The format follows
   interop) from the feature gap analysis (`FEATURE_GAP_ANALYSIS.md`). Documentation only — no
   shipped behaviour changed.
 
+## [0.73.0] - 2026-12-10
+
+### Milestone
+
+UI Milestone 61.1 — Upload Row Catalog Identity
+([SPEC.md §8 UI M61.1](SPEC.md#ui-milestone-611-upload-row-catalog-identity)).
+
+### Added
+
+- Upload/seeding rows now show the album/release title and artist when the swarm's v2 info hash matches
+  data this client already owns: live download sessions plus telemetry, Debrid cloud-cache jobs, the
+  album auto-cache, the track source cache and discography batches. An **Open Album** action is
+  offered when the identity carries an album MBID.
+- A bounded, memory-only hash→identity index with a 30 s TTL, deterministic precedence
+  (session → cloud job → album cache → track cache → discography), a 2 048-entry cap and four
+  bounded store reads (200 cloud jobs, 200 album-cache jobs, 2 000 track-cache rows, 50 discography
+  batches). No new RPC and no per-row query.
+- The transfer detail sheet shows Album, Artist, the local identity source, and the album action; it
+  explains when no local album page is available.
+- `022_upload_identity_index.sql`: an additive index on `album_cache_jobs(updated_at DESC)` that keeps
+  the album-cache read `LIMIT`ed.
+
+### Changed
+
+- Unresolved seeds now read **`Unknown album`** with the 12-character short hash instead of the hash
+  alone; the detail sheet says “Not identified — this seed was not resolved on this device.”
+- `transferV2Hashes` accepts only 64-character SHA-256 info hashes; a v1 telemetry hash is no longer
+  attached as if it were a v2 swarm key.
+- Debug traces fully redact `transfers.list`/`transfers.peers` payloads, which now carry local
+  album/artist identity alongside info hashes.
+
+### Verification
+
+- `TestM61_1UploadRowResolvesAlbumIdentity`, `TestM61_1UploadRowFallsBackToHash`,
+  `TestM61_1UploadIdentityIndexIsBounded`, `TestM61_1UploadIdentityPrecedence`,
+  `TestM61_1UploadIdentityLoaderIsBounded`, `TestM61_1TransferV2HashOnly`,
+  `TestM61_1SessionCandidatesCarryAlbumAndTrackTitles`, `TestM61_1TransferPayloadsAreRedacted`,
+  offscreen `m61_1_ui` plus the full offscreen suite (59/59, including `m61_ui`, `m62_ui`,
+  `m61_2_ui`, `m36_ui` and `m24_1_ui`), `CGO_ENABLED=0`, `-race`, `make version-check`,
+  `make release-check`, `make proto-check` and `make verify`.
+
 ## [0.72.0] - 2026-12-10
 
 ### Milestone
