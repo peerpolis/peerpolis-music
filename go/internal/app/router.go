@@ -494,11 +494,14 @@ type Router struct {
 	telemetry          *transferTelemetryHub
 	albumWarmup        *albumWarmupManager
 	albumSources       *resolvers.AlbumSourceResolver
-	sourceSessions     *sourceSessionStore
-	downloadsStore     *library.DownloadSessionStore
-	ytMetaStore        *library.YouTubeMetaStore
-	libraryMigration   *library.LibraryMigrationStore
-	availability       *availabilityTracker
+	// UI M61.1: bounded hash -> album identity index for upload/seeding rows.
+	uploadIdentity    uploadIdentityCache
+	uploadIdentityNow func() time.Time
+	sourceSessions    *sourceSessionStore
+	downloadsStore    *library.DownloadSessionStore
+	ytMetaStore       *library.YouTubeMetaStore
+	libraryMigration  *library.LibraryMigrationStore
+	availability      *availabilityTracker
 
 	ytAlbumSpecsMu sync.Mutex
 	ytAlbumSpecs   map[string]map[string]library.OfflineTrackSpec

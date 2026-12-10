@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
@@ -64,15 +65,29 @@ func (r *Router) handleTransfersList(ctx context.Context, reqJSON []byte) []byte
 		downloads = proj.Active
 	}
 
-	hashes := r.transferInfoHashes(ctx)
-	for _, row := range downloads {
-		attachTransferHash(row, hashes)
+	hashes := r.transferV2Hashes(ctx)
+	if tab == "active" {
+		// Seeding a previously completed album needs the hashes of every tab,
+		// not only the rows selected for display.
+		for _, tabRows := range [][]map[string]any{proj.Active, proj.Completed, proj.Failed} {
+			for _, row := range tabRows {
+				attachTransferHash(row, hashes)
+			}
+		}
+	} else {
+		for _, row := range downloads {
+			attachTransferHash(row, hashes)
+		}
 	}
 
 	// Uploads only belong to the live Active list: Completed/Failed are history.
 	var uploads []map[string]any
 	if tab == "active" {
 		uploads = r.transfersUploads(ctx)
+		if len(uploads) > 0 {
+			sessions := uploadIdentityCandidatesFromSessions(proj.Active, proj.Completed, proj.Failed)
+			uploads = r.annotateUploadIdentities(ctx, uploads, sessions)
+		}
 	}
 	rows, dropped := mergeTransferRows(downloads, uploads)
 	rows = annotateTransferRows(rows)
@@ -120,19 +135,24 @@ func (r *Router) handleTransfersList(ctx context.Context, reqJSON []byte) []byte
 	})
 }
 
-// transferInfoHashes maps live transfer ids to the swarm info hash they belong to.
+// transferV2Hashes maps live transfer ids to the v2 swarm info hash they belong to.
 // Daemon download sessions persist transfer ids, not hashes; the telemetry hub is
-// the only client-side source that pairs the two, so dedupe against upload swarms
-// uses it when it is available.
-func (r *Router) transferInfoHashes(ctx context.Context) map[string]string {
+// the only client-side source that pairs the two. TransferStatus.info_hash may be
+// v1 (40 hex) or v2 (64 hex), while active_swarms only exposes v2, so only 64-hex
+// values are usable for dedupe and identity (UI M61.1).
+func (r *Router) transferV2Hashes(ctx context.Context) map[string]string {
 	if r == nil || r.telemetry == nil {
 		return nil
 	}
-	snap := r.telemetry.Snapshot(ctx)
-	out := make(map[string]string, len(snap.Rows))
-	for _, row := range snap.Rows {
-		if row.TransferID != "" && row.InfoHash != "" {
-			out[row.TransferID] = strings.ToLower(strings.TrimSpace(row.InfoHash))
+	return v2HashesFromTelemetry(r.telemetry.Snapshot(ctx).Rows)
+}
+
+func v2HashesFromTelemetry(rows []telemetryRow) map[string]string {
+	out := make(map[string]string, len(rows))
+	for _, row := range rows {
+		hash := normalizeUploadIdentityHash(row.InfoHash)
+		if row.TransferID != "" && hash != "" {
+			out[row.TransferID] = hash
 		}
 	}
 	return out
@@ -154,9 +174,9 @@ func attachTransferHash(row map[string]any, hashes map[string]string) {
 	}
 }
 
-// transfersUploads projects the daemon's active swarm aggregates into upload rows.
-// A failure is non-fatal: the Transfers view still shows downloads.
-func (r *Router) transfersUploads(ctx context.Context) []map[string]any {
+// fetchActiveSwarms reads the daemon's active swarm aggregates. A failure is
+// non-fatal: the Transfers view still shows downloads.
+func (r *Router) fetchActiveSwarms(ctx context.Context) []*pbv1.SwarmBottleneckSummary {
 	if r == nil || r.daemonClient == nil {
 		return nil
 	}
@@ -164,8 +184,17 @@ func (r *Router) transfersUploads(ctx context.Context) []map[string]any {
 	if err != nil || resp == nil {
 		return nil
 	}
-	rows := make([]map[string]any, 0, len(resp.GetActiveSwarms()))
-	for _, swarm := range resp.GetActiveSwarms() {
+	return resp.GetActiveSwarms()
+}
+
+// buildUploadRows projects active swarm aggregates into upload row maps without
+// touching any store. UI M61.1 applies catalog identity in a second, pure step.
+func buildUploadRows(swarms []*pbv1.SwarmBottleneckSummary) []map[string]any {
+	rows := make([]map[string]any, 0, len(swarms))
+	for _, swarm := range swarms {
+		if swarm == nil {
+			continue
+		}
 		hash := strings.ToLower(strings.TrimSpace(swarm.GetInfoHashV2Hex()))
 		if hash == "" {
 			continue
@@ -212,6 +241,11 @@ func (r *Router) transfersUploads(ctx context.Context) []map[string]any {
 		})
 	}
 	return rows
+}
+
+// transfersUploads projects the daemon's active swarm aggregates into upload rows.
+func (r *Router) transfersUploads(ctx context.Context) []map[string]any {
+	return buildUploadRows(r.fetchActiveSwarms(ctx))
 }
 
 // transferKey extracts the strongest identity a row carries. Upload rows always
@@ -664,4 +698,541 @@ func (r *Router) handleTransfersClose(ctx context.Context, client *daemon.Client
 		"already_closed":      resp.GetAlreadyClosed(),
 		"warnings":            warnings,
 	})
+}
+
+// UI Milestone 61.1: upload row catalog identity.
+//
+// Upload rows come from the daemon's active_swarms aggregate, which carries only
+// the group and the v2 info hash. This block maps that hash to album/artist
+// identity using client-local data only — no new RPC and no per-row query:
+//
+//	session      live download sessions joined through telemetry transfer ids
+//	cloud_job    Debrid cloud-cache jobs (persisted hash + album identity)
+//	album_cache  album auto-cache jobs (persisted source hash + album identity)
+//	track_cache  recently used track source cache rows (album key/MBID)
+//	discography  discography batches (release title + artist, no album MBID)
+//
+// Unresolved rows show "Unknown album" plus the short hash. The index is
+// memory-only, bounded, and rebuilt at most once per uploadIdentityIndexTTL;
+// nothing is written to the daemon, SQLite, logs or debug traces.
+
+const (
+	uploadIdentityIndexTTL       = 30 * time.Second
+	maxUploadIdentityEntries     = 2048
+	maxUploadIdentityCandidates  = 4096
+	maxUploadIdentitySessionRows = 1500
+	maxUploadIdentityTitleRunes  = 200
+	maxUploadIdentityArtistRunes = 120
+
+	maxUploadIdentityCloudJobs  = 200
+	maxUploadIdentityAlbumCache = 200
+	maxUploadIdentityTrackCache = 2000
+	maxUploadIdentityDiscog     = 50
+
+	uploadIdentitySourceSession    = "session"
+	uploadIdentitySourceCloudJob   = "cloud_job"
+	uploadIdentitySourceAlbumCache = "album_cache"
+	uploadIdentitySourceTrackCache = "track_cache"
+	uploadIdentitySourceDiscog     = "discography"
+	uploadIdentitySourceNone       = "none"
+	uploadIdentityConfidenceHigh   = "high"
+	uploadIdentityConfidenceMedium = "medium"
+	uploadIdentityConfidenceNone   = "none"
+	uploadIdentityUnknownTitle     = "Unknown album"
+	uploadIdentityUnknownLabel     = "Not identified"
+	uploadIdentitySessionLabel     = "From your download history"
+	uploadIdentityCloudJobLabel    = "From a Debrid cache job"
+	uploadIdentityAlbumCacheLabel  = "From the album cache"
+	uploadIdentityTrackCacheLabel  = "From the track source cache"
+	uploadIdentityDiscographyLabel = "From a discography mapping"
+)
+
+// uploadIdentity is one resolved catalog identity for a v2 info hash.
+type uploadIdentity struct {
+	Title      string
+	Artist     string
+	AlbumTitle string
+	AlbumMBID  string
+	Source     string
+	Confidence string
+	Label      string
+	UpdatedAt  int64
+}
+
+// uploadIdentityCandidate is one source row before precedence/caps are applied.
+type uploadIdentityCandidate struct {
+	Hash       string
+	Title      string
+	Artist     string
+	AlbumTitle string
+	AlbumMBID  string
+	Source     string
+	UpdatedAt  int64
+	ExpiresAt  int64
+	OrderKey   string
+}
+
+type uploadIdentityIndex struct {
+	byHash  map[string]uploadIdentity
+	builtAt time.Time
+}
+
+// uploadIdentityCache holds the last built index. It is intentionally separate
+// from Router.mu so a rebuild never blocks unrelated command handling.
+type uploadIdentityCache struct {
+	mu  sync.Mutex
+	idx *uploadIdentityIndex
+	ttl time.Duration
+}
+
+func (c *uploadIdentityCache) get(now time.Time, load func() *uploadIdentityIndex) *uploadIdentityIndex {
+	if c == nil {
+		return load()
+	}
+	ttl := c.ttl
+	if ttl <= 0 {
+		ttl = uploadIdentityIndexTTL
+	}
+	c.mu.Lock()
+	cached := c.idx
+	c.mu.Unlock()
+	if cached != nil && now.Sub(cached.builtAt) < ttl {
+		return cached
+	}
+	built := load()
+	c.mu.Lock()
+	if c.idx == nil || built.builtAt.After(c.idx.builtAt) {
+		c.idx = built
+	}
+	out := c.idx
+	c.mu.Unlock()
+	return out
+}
+
+// uploadIdentitySource is one bounded store read used to build the index. The
+// fetch limit is enforced twice (by the query and by the loader) so a faulty
+// store cannot inflate the index.
+type uploadIdentitySource struct {
+	Name  string
+	Limit int
+	Fetch func(ctx context.Context, limit int) ([]uploadIdentityCandidate, error)
+}
+
+func uploadIdentityRank(source string) int {
+	switch source {
+	case uploadIdentitySourceSession:
+		return 0
+	case uploadIdentitySourceCloudJob:
+		return 1
+	case uploadIdentitySourceAlbumCache:
+		return 2
+	case uploadIdentitySourceTrackCache:
+		return 3
+	case uploadIdentitySourceDiscog:
+		return 4
+	default:
+		return 99
+	}
+}
+
+func uploadIdentityConfidenceFor(source string) string {
+	switch source {
+	case uploadIdentitySourceSession, uploadIdentitySourceCloudJob, uploadIdentitySourceAlbumCache:
+		return uploadIdentityConfidenceHigh
+	case uploadIdentitySourceTrackCache, uploadIdentitySourceDiscog:
+		return uploadIdentityConfidenceMedium
+	default:
+		return uploadIdentityConfidenceNone
+	}
+}
+
+func uploadIdentityLabel(source string) string {
+	switch source {
+	case uploadIdentitySourceSession:
+		return uploadIdentitySessionLabel
+	case uploadIdentitySourceCloudJob:
+		return uploadIdentityCloudJobLabel
+	case uploadIdentitySourceAlbumCache:
+		return uploadIdentityAlbumCacheLabel
+	case uploadIdentitySourceTrackCache:
+		return uploadIdentityTrackCacheLabel
+	case uploadIdentitySourceDiscog:
+		return uploadIdentityDiscographyLabel
+	default:
+		return uploadIdentityUnknownLabel
+	}
+}
+
+// normalizeUploadIdentityHash accepts only a lower-case 64-character SHA-256
+// info hash; the swarm aggregate exposes nothing else.
+func normalizeUploadIdentityHash(raw string) string {
+	hash := strings.ToLower(strings.TrimSpace(raw))
+	if len(hash) != 64 {
+		return ""
+	}
+	for _, r := range hash {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return ""
+		}
+	}
+	return hash
+}
+
+func capUploadIdentityText(raw string, maxRunes int) string {
+	s := strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return ' '
+		}
+		return r
+	}, raw)
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		runes = runes[:maxRunes]
+	}
+	return strings.TrimSpace(string(runes))
+}
+
+// parseUploadIdentityAlbumKey decodes the client's canonical album key when no
+// MBID is present: "album:<lower(artist)>|<lower(album)>".
+func parseUploadIdentityAlbumKey(key string) (artist, title string) {
+	key = strings.TrimSpace(key)
+	if !strings.HasPrefix(key, "album:") {
+		return "", ""
+	}
+	rest := strings.TrimPrefix(key, "album:")
+	if i := strings.Index(rest, "|"); i > 0 {
+		return strings.TrimSpace(rest[:i]), strings.TrimSpace(rest[i+1:])
+	}
+	return "", ""
+}
+
+// uploadIdentityCandidatesFromSessions projects already-computed download rows
+// (all tabs) into session candidates. No store query is performed here.
+func uploadIdentityCandidatesFromSessions(tabs ...[]map[string]any) []uploadIdentityCandidate {
+	out := make([]uploadIdentityCandidate, 0, 64)
+	for _, rows := range tabs {
+		for _, row := range rows {
+			hash := normalizeUploadIdentityHash(stringValue(row["info_hash_v2_hex"]))
+			if hash == "" {
+				continue
+			}
+			albumTitle := ""
+			if stringValue(row["scope_type"]) != library.OfflineScopeTrack {
+				albumTitle = stringValue(row["title"])
+			}
+			out = append(out, uploadIdentityCandidate{
+				Hash:       hash,
+				Title:      stringValue(row["title"]),
+				Artist:     stringValue(row["artist_name"]),
+				AlbumTitle: albumTitle,
+				AlbumMBID:  stringValue(row["album_mbid"]),
+				Source:     uploadIdentitySourceSession,
+				UpdatedAt:  int64Value(row["updated_at"]),
+				OrderKey:   stringValue(row["download_id"]),
+			})
+			if len(out) >= maxUploadIdentitySessionRows {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// loadUploadIdentityCandidates reads every source once, bounded by the source
+// limit and a hard total cap. A failing source is skipped: identity is optional.
+func loadUploadIdentityCandidates(ctx context.Context, sources []uploadIdentitySource, sessions []uploadIdentityCandidate) []uploadIdentityCandidate {
+	out := make([]uploadIdentityCandidate, 0, 256)
+	appendCapped := func(candidates []uploadIdentityCandidate, limit int) {
+		if limit <= 0 {
+			limit = len(candidates)
+		}
+		for i, candidate := range candidates {
+			if i >= limit || len(out) >= maxUploadIdentityCandidates {
+				return
+			}
+			out = append(out, candidate)
+		}
+	}
+	appendCapped(sessions, maxUploadIdentitySessionRows)
+	for _, source := range sources {
+		if source.Fetch == nil {
+			continue
+		}
+		candidates, err := source.Fetch(ctx, source.Limit)
+		if err != nil {
+			continue
+		}
+		appendCapped(candidates, source.Limit)
+		if len(out) >= maxUploadIdentityCandidates {
+			break
+		}
+	}
+	return out
+}
+
+// buildUploadIdentityIndex applies precedence, expiry and caps deterministically
+// and returns an immutable-by-convention index.
+func buildUploadIdentityIndex(candidates []uploadIdentityCandidate, now time.Time) *uploadIdentityIndex {
+	index := &uploadIdentityIndex{byHash: make(map[string]uploadIdentity, 256), builtAt: now}
+	valid := make([]uploadIdentityCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		hash := normalizeUploadIdentityHash(candidate.Hash)
+		if hash == "" {
+			continue
+		}
+		if candidate.ExpiresAt > 0 && candidate.ExpiresAt <= now.Unix() {
+			continue
+		}
+		candidate.Hash = hash
+		candidate.Title = capUploadIdentityText(candidate.Title, maxUploadIdentityTitleRunes)
+		candidate.Artist = capUploadIdentityText(candidate.Artist, maxUploadIdentityArtistRunes)
+		candidate.AlbumTitle = capUploadIdentityText(candidate.AlbumTitle, maxUploadIdentityTitleRunes)
+		candidate.AlbumMBID = strings.TrimSpace(candidate.AlbumMBID)
+		if candidate.Source == "" || uploadIdentityRank(candidate.Source) == 99 {
+			continue
+		}
+		if candidate.Title == "" && candidate.AlbumMBID == "" {
+			continue
+		}
+		valid = append(valid, candidate)
+	}
+	sort.SliceStable(valid, func(i, j int) bool {
+		a, b := valid[i], valid[j]
+		if ra, rb := uploadIdentityRank(a.Source), uploadIdentityRank(b.Source); ra != rb {
+			return ra < rb
+		}
+		if a.UpdatedAt != b.UpdatedAt {
+			return a.UpdatedAt > b.UpdatedAt
+		}
+		if a.Hash != b.Hash {
+			return a.Hash < b.Hash
+		}
+		if a.AlbumMBID != b.AlbumMBID {
+			return a.AlbumMBID < b.AlbumMBID
+		}
+		return a.OrderKey < b.OrderKey
+	})
+	for _, candidate := range valid {
+		if len(index.byHash) >= maxUploadIdentityEntries {
+			break
+		}
+		if _, exists := index.byHash[candidate.Hash]; exists {
+			continue
+		}
+		albumTitle := candidate.AlbumTitle
+		if albumTitle == "" && candidate.AlbumMBID != "" {
+			albumTitle = candidate.Title
+		}
+		index.byHash[candidate.Hash] = uploadIdentity{
+			Title:      candidate.Title,
+			Artist:     candidate.Artist,
+			AlbumTitle: albumTitle,
+			AlbumMBID:  candidate.AlbumMBID,
+			Source:     candidate.Source,
+			Confidence: uploadIdentityConfidenceFor(candidate.Source),
+			Label:      uploadIdentityLabel(candidate.Source),
+			UpdatedAt:  candidate.UpdatedAt,
+		}
+	}
+	return index
+}
+
+func (idx *uploadIdentityIndex) lookup(hash string) (uploadIdentity, bool) {
+	if idx == nil || len(idx.byHash) == 0 {
+		return uploadIdentity{}, false
+	}
+	identity, ok := idx.byHash[normalizeUploadIdentityHash(hash)]
+	return identity, ok
+}
+
+// applyUploadIdentities annotates upload rows with the resolved identity and the
+// honest fallback. It never mutates its input; download rows are copied through.
+func applyUploadIdentities(rows []map[string]any, index *uploadIdentityIndex, catalogAvailable bool) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		annotated := make(map[string]any, len(row)+9)
+		for key, value := range row {
+			annotated[key] = value
+		}
+		if stringValue(annotated["direction"]) == "up" {
+			hash := normalizeUploadIdentityHash(stringValue(annotated["info_hash_v2_hex"]))
+			if identity, ok := index.lookup(hash); ok {
+				title := identity.Title
+				if title == "" {
+					title = uploadIdentityUnknownTitle
+				}
+				subtitle := identity.Artist
+				if subtitle == "" {
+					subtitle = shortInfoHash(hash)
+				}
+				albumTitle := identity.AlbumTitle
+				if albumTitle == "" {
+					albumTitle = title
+				}
+				annotated["title"] = title
+				annotated["subtitle"] = subtitle
+				annotated["album_title"] = albumTitle
+				annotated["album_mbid"] = identity.AlbumMBID
+				annotated["artist_name"] = identity.Artist
+				annotated["identity_source"] = identity.Source
+				annotated["identity_confidence"] = identity.Confidence
+				annotated["identity_label"] = identity.Label
+				annotated["can_open_album"] = identity.AlbumMBID != "" && catalogAvailable
+			} else {
+				annotated["title"] = uploadIdentityUnknownTitle
+				annotated["subtitle"] = shortInfoHash(hash)
+				annotated["album_title"] = ""
+				annotated["album_mbid"] = ""
+				annotated["artist_name"] = ""
+				annotated["identity_source"] = uploadIdentitySourceNone
+				annotated["identity_confidence"] = uploadIdentityConfidenceNone
+				annotated["identity_label"] = uploadIdentityUnknownLabel
+				annotated["can_open_album"] = false
+			}
+		}
+		out = append(out, annotated)
+	}
+	return out
+}
+
+// uploadIdentitySources returns the bounded local reads in precedence order.
+// archive/YouTube jobs carry no info hash and are deliberately absent.
+func (r *Router) uploadIdentitySources() []uploadIdentitySource {
+	if r == nil {
+		return nil
+	}
+	return []uploadIdentitySource{
+		{
+			Name:  uploadIdentitySourceCloudJob,
+			Limit: maxUploadIdentityCloudJobs,
+			Fetch: func(ctx context.Context, limit int) ([]uploadIdentityCandidate, error) {
+				if r.debridCloud == nil {
+					return nil, nil
+				}
+				jobs, err := r.debridCloud.ListJobs(ctx, library.DebridCloudJobFilter{Limit: limit})
+				if err != nil {
+					return nil, err
+				}
+				out := make([]uploadIdentityCandidate, 0, len(jobs))
+				for _, job := range jobs {
+					hash := normalizeUploadIdentityHash(job.InfoHashV2)
+					if hash == "" {
+						continue
+					}
+					out = append(out, uploadIdentityCandidate{
+						Hash: hash, Title: job.AlbumTitle, Artist: job.ArtistName,
+						AlbumTitle: job.AlbumTitle, AlbumMBID: job.AlbumMBID,
+						Source: uploadIdentitySourceCloudJob, UpdatedAt: job.UpdatedAt,
+						OrderKey: job.JobID,
+					})
+				}
+				return out, nil
+			},
+		},
+		{
+			Name:  uploadIdentitySourceAlbumCache,
+			Limit: maxUploadIdentityAlbumCache,
+			Fetch: func(ctx context.Context, limit int) ([]uploadIdentityCandidate, error) {
+				if r.albumCache == nil {
+					return nil, nil
+				}
+				jobs, err := r.albumCache.RecentSourceJobs(ctx, limit)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]uploadIdentityCandidate, 0, len(jobs))
+				for _, job := range jobs {
+					hash := normalizeUploadIdentityHash(job.SourceInfoHashV2)
+					if hash == "" {
+						continue
+					}
+					keyArtist, keyTitle := parseUploadIdentityAlbumKey(job.AlbumKey)
+					out = append(out, uploadIdentityCandidate{
+						Hash: hash, Title: firstNonEmpty(job.AlbumTitle, keyTitle),
+						Artist:     firstNonEmpty(job.ArtistName, keyArtist),
+						AlbumTitle: firstNonEmpty(job.AlbumTitle, keyTitle),
+						AlbumMBID:  job.AlbumMBID, Source: uploadIdentitySourceAlbumCache,
+						UpdatedAt: job.UpdatedAt, ExpiresAt: job.ExpiresAt, OrderKey: job.AlbumKey,
+					})
+				}
+				return out, nil
+			},
+		},
+		{
+			Name:  uploadIdentitySourceTrackCache,
+			Limit: maxUploadIdentityTrackCache,
+			Fetch: func(ctx context.Context, limit int) ([]uploadIdentityCandidate, error) {
+				if r.trackSourceCache == nil {
+					return nil, nil
+				}
+				entries, err := r.trackSourceCache.RecentTorrentIdentities(ctx, limit)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]uploadIdentityCandidate, 0, len(entries))
+				for _, entry := range entries {
+					hash := normalizeUploadIdentityHash(entry.InfoHashV2)
+					if hash == "" {
+						continue
+					}
+					keyArtist, keyTitle := parseUploadIdentityAlbumKey(entry.AlbumKey)
+					// ReleaseTitle keeps the source's original casing; the album
+					// key is lower-case and is only a fallback.
+					title := firstNonEmpty(entry.ReleaseTitle, keyTitle)
+					out = append(out, uploadIdentityCandidate{
+						Hash: hash, Title: title, Artist: keyArtist,
+						AlbumTitle: title, AlbumMBID: entry.AlbumMBID,
+						Source: uploadIdentitySourceTrackCache, UpdatedAt: entry.UpdatedAt,
+						ExpiresAt: entry.ExpiresAt,
+						OrderKey:  entry.TrackKey + "|" + entry.SourceKey,
+					})
+				}
+				return out, nil
+			},
+		},
+		{
+			Name:  uploadIdentitySourceDiscog,
+			Limit: maxUploadIdentityDiscog,
+			Fetch: func(ctx context.Context, limit int) ([]uploadIdentityCandidate, error) {
+				if r.discographyStore == nil {
+					return nil, nil
+				}
+				batches, err := r.discographyStore.ListBatches(ctx, "", limit)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]uploadIdentityCandidate, 0, len(batches))
+				for _, batch := range batches {
+					hash := normalizeUploadIdentityHash(batch.InfoHashV2)
+					if hash == "" {
+						continue
+					}
+					out = append(out, uploadIdentityCandidate{
+						Hash: hash, Title: batch.ReleaseTitle, Artist: batch.ArtistName,
+						AlbumTitle: batch.ReleaseTitle, Source: uploadIdentitySourceDiscog,
+						UpdatedAt: batch.UpdatedAtUnix, OrderKey: batch.BatchID,
+					})
+				}
+				return out, nil
+			},
+		},
+	}
+}
+
+// annotateUploadIdentities resolves and applies identity for the current upload
+// rows. The index is rebuilt at most once per TTL; a failing source is skipped.
+func (r *Router) annotateUploadIdentities(ctx context.Context, rows []map[string]any, sessions []uploadIdentityCandidate) []map[string]any {
+	now := time.Now()
+	if r.uploadIdentityNow != nil {
+		now = r.uploadIdentityNow()
+	}
+	index := r.uploadIdentity.get(now, func() *uploadIdentityIndex {
+		candidates := loadUploadIdentityCandidates(ctx, r.uploadIdentitySources(), sessions)
+		return buildUploadIdentityIndex(candidates, now)
+	})
+	return applyUploadIdentities(rows, index, r.aggregator != nil)
 }

@@ -392,6 +392,11 @@ func (m *Manager) RecordCommand(cmd string, duration time.Duration, ok bool, err
 			// paths (the scope key is "path", which is not a sensitive key name),
 			// so the whole family is redacted verbatim.
 			strings.HasPrefix(lowerCmd, "debrid.cloud.") ||
+			// UI M61.1: transfer list/peer payloads carry album/artist identity
+			// and info hashes; redact them verbatim like the other catalog-bearing
+			// families.
+			strings.HasPrefix(lowerCmd, "transfers.list") ||
+			strings.HasPrefix(lowerCmd, "transfers.peers") ||
 			lowerCmd == "catalog.search" ||
 			lowerCmd == "clipboard.tracker" {
 			reqSummary = "[REDACTED PAYLOAD]"

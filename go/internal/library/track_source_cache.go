@@ -470,6 +470,75 @@ WHERE expires_at > ?
 	return out, nil
 }
 
+// RecentTorrentIdentities returns recent, unexpired torrent source rows that carry
+// a v2 info hash. UI M61.1 uses it to build a bounded hash -> album identity index;
+// the query uses idx_track_source_cache_lru and is LIMITed. No last_used_at touch.
+func (c *TrackSourceCache) RecentTorrentIdentities(ctx context.Context, limit int) ([]TrackSourceEntry, error) {
+	if err := c.ready(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 2000
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	ctx = defaultCtx(ctx)
+	nowUnix := c.now().Unix()
+	rows, err := c.db.SQL().QueryContext(ctx, `
+SELECT
+    track_key, norm_key, recording_mbid, album_key, album_mbid,
+    source_kind, source_key, provider_id, provider_kind, provider_name,
+    delivery, tier, visibility, group_id, group_name,
+    youtube_video_id, youtube_album_id, youtube_video_type, youtube_official_album,
+    archive_identifier, archive_file_name, archive_transport, archive_seedable,
+    info_hash, info_hash_v2, pieces_root, file_index, file_name, release_title,
+    debrid_provider_id, debrid_provider_name, debrid_provider_kind,
+    codec, mime_type, bitrate_kbps, sample_rate_hz, bit_depth, channels,
+    quality_probed, size_bytes, seeders, score,
+    created_at, updated_at, last_used_at, expires_at, fail_count
+FROM track_source_cache
+WHERE info_hash_v2 != ''
+  AND (expires_at = 0 OR expires_at > ?)
+ORDER BY last_used_at DESC, track_key ASC, source_key ASC
+LIMIT ?`,
+		nowUnix, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TrackSourceEntry, 0, limit)
+	for rows.Next() {
+		var e TrackSourceEntry
+		var officialInt, seedableInt, probedInt int
+		var fileIdx int64
+		var sizeBytes int64
+		if err := rows.Scan(
+			&e.TrackKey, &e.NormKey, &e.RecordingMBID, &e.AlbumKey, &e.AlbumMBID,
+			&e.SourceKind, &e.SourceKey, &e.ProviderID, &e.ProviderKind, &e.ProviderName,
+			&e.Delivery, &e.Tier, &e.Visibility, &e.GroupID, &e.GroupName,
+			&e.YouTubeVideoID, &e.YouTubeAlbumID, &e.YouTubeVideoType, &officialInt,
+			&e.ArchiveIdentifier, &e.ArchiveFileName, &e.ArchiveTransport, &seedableInt,
+			&e.InfoHash, &e.InfoHashV2, &e.PiecesRoot, &fileIdx, &e.FileName, &e.ReleaseTitle,
+			&e.DebridProviderID, &e.DebridProviderName, &e.DebridProviderKind,
+			&e.Codec, &e.MimeType, &e.BitrateKbps, &e.SampleRateHz, &e.BitDepth, &e.Channels,
+			&probedInt, &sizeBytes, &e.Seeders, &e.Score,
+			&e.CreatedAt, &e.UpdatedAt, &e.LastUsedAt, &e.ExpiresAt, &e.FailCount,
+		); err != nil {
+			return nil, err
+		}
+		e.YouTubeOfficialAlbum = officialInt != 0
+		e.ArchiveSeedable = seedableInt != 0
+		e.QualityProbed = probedInt != 0
+		e.FileIndex = int32(fileIdx)
+		if sizeBytes > 0 {
+			e.SizeBytes = uint64(sizeBytes)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // MarkSucceeded resets failure count and refreshes last_used_at for a source key.
 func (c *TrackSourceCache) MarkSucceeded(ctx context.Context, trackKey, sourceKey string) error {
 	if err := c.ready(); err != nil {

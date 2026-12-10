@@ -99,6 +99,10 @@ func IsSensitiveCommand(cmd string) bool {
 		return true
 	case strings.HasPrefix(c, "transfers.close"):
 		return true
+	case strings.HasPrefix(c, "transfers.list"), strings.HasPrefix(c, "transfers.peers"):
+		// UI M61.1: these payloads carry local album/artist identity alongside
+		// info hashes, so debug traces must never retain them verbatim.
+		return true
 	default:
 		return false
 	}

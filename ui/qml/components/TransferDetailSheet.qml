@@ -20,6 +20,8 @@ OverlayPanel {
     property string reqPeersId: ""
     readonly property int maxPeers: 200
 
+    signal openAlbumRequested(string mbid)
+
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool isUpload: !!rowData && String(rowData.direction || "") === "up"
     readonly property bool hasPeerIdentity: !!rowData && rowData.has_peer_detail === true
@@ -80,6 +82,34 @@ OverlayPanel {
     function availabilityText() {
         var label = String(rowData.availability_label || "")
         return label.length > 0 ? label : qsTr("Not reported")
+    }
+
+    function identitySource() {
+        return String(rowData.identity_source || "none")
+    }
+
+    function identityText() {
+        if (identitySource() === "none") {
+            return qsTr("Not identified — this seed was not resolved on this device.")
+        }
+        return qsTr("Identified from: %1").arg(String(rowData.identity_label || qsTr("a local source")))
+    }
+
+    function identityHint() {
+        return qsTr("The album identity comes from local client data; no hash or title is sent to the daemon or any peer")
+    }
+
+    function albumTitleText() {
+        var album = String(rowData.album_title || "")
+        return album.length > 0 ? album : String(rowData.title || "")
+    }
+
+    function albumUnavailableReason() {
+        if (rowData.can_open_album === true) return ""
+        if (identitySource() === "none") {
+            return qsTr("No album page is available for an unidentified seed.")
+        }
+        return qsTr("No local album page is available for this release.")
     }
 
     function pinText() {
@@ -197,6 +227,78 @@ OverlayPanel {
             text: sheet.peersText()
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSm
+        }
+
+        Label {
+            objectName: "transferDetailAlbum"
+            Layout.fillWidth: true
+            visible: sheet.isUpload && sheet.identitySource() !== "none"
+            text: qsTr("Album: %1").arg(sheet.albumTitleText())
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        Label {
+            objectName: "transferDetailArtist"
+            Layout.fillWidth: true
+            visible: sheet.isUpload && String(sheet.rowData.artist_name || "").length > 0
+            text: qsTr("Artist: %1").arg(String(sheet.rowData.artist_name || ""))
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+        }
+
+        Label {
+            id: transferDetailIdentity
+            objectName: "transferDetailIdentity"
+            property bool hintStateBearing: true
+            readonly property string stateName: sheet.identityText()
+            readonly property string stateHint: sheet.identityHint()
+            Layout.fillWidth: true
+            visible: sheet.isUpload
+            text: stateName
+            color: sheet.identitySource() === "none" ? Theme.textMuted : Theme.textSecondary
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+            HoverToolTip {
+                text: transferDetailIdentity.stateHint
+                tooltipEnabled: transferDetailIdentity.visible
+            }
+            Accessible.role: Accessible.StaticText
+            Accessible.name: transferDetailIdentity.stateName
+            Accessible.description: transferDetailIdentity.stateHint
+        }
+
+        Label {
+            id: transferDetailAlbumUnavailable
+            objectName: "transferDetailAlbumUnavailable"
+            property bool hintStateBearing: true
+            readonly property string stateName: sheet.albumUnavailableReason()
+            readonly property string stateHint: qsTr("This release has no local album page to open")
+            Layout.fillWidth: true
+            visible: sheet.isUpload && stateName.length > 0
+            text: stateName
+            color: Theme.textMuted
+            font.pixelSize: Theme.fontXs
+            wrapMode: Text.Wrap
+            HoverToolTip {
+                text: transferDetailAlbumUnavailable.stateHint
+                tooltipEnabled: transferDetailAlbumUnavailable.visible
+            }
+            Accessible.role: Accessible.StaticText
+            Accessible.name: transferDetailAlbumUnavailable.stateName
+            Accessible.description: transferDetailAlbumUnavailable.stateHint
+        }
+
+        Button {
+            objectName: "transferDetailOpenAlbum"
+            visible: sheet.isUpload && sheet.rowData.can_open_album === true
+            text: qsTr("Open Album")
+            Accessible.name: qsTr("Open the album page for this transfer")
+            Accessible.description: qsTr("Opens the album identified for this transfer; nothing is shared or changed")
+            HoverToolTip { text: qsTr("Open the album page identified for this transfer") }
+            onClicked: sheet.openAlbumRequested(String(sheet.rowData.album_mbid || ""))
         }
 
         Label {

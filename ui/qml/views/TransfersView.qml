@@ -1085,6 +1085,7 @@ Item {
                                     Accessible.description: transferDirectionBadge.stateHint
                                 }
                                 Label {
+                                    objectName: "transferRowTitle_" + String(modelData.download_id || "")
                                     Layout.fillWidth: true
                                     text: String(modelData.title || qsTr("Download")) + (modelData.subtitle ? " • " + String(modelData.subtitle) : "")
                                     color: Theme.textPrimary
@@ -1311,6 +1312,16 @@ Item {
                                     Accessible.description: qsTr("Opens aggregate rates, sources and the connected peer table for this transfer")
                                     HoverToolTip { text: qsTr("Open rates, sources and connected peers for this transfer") }
                                     onClicked: transfersView.openDetail(modelData)
+                                }
+                                Button {
+                                    objectName: "uploadOpenAlbum_" + String(modelData.download_id || "")
+                                    visible: transfersView.isUploadRow(modelData) && modelData.can_open_album === true
+                                    text: qsTr("Open Album")
+                                    implicitHeight: 24
+                                    Accessible.name: qsTr("Open the album page for this seeded release")
+                                    Accessible.description: qsTr("Opens the album identified for this upload; nothing is shared or changed")
+                                    HoverToolTip { text: qsTr("Open the album page for this seeded release") }
+                                    onClicked: transfersView.openAlbumRequested(String(modelData.album_mbid || ""))
                                 }
                                 Button {
                                     objectName: "downloadExpand_" + String(modelData.download_id || "")
@@ -1670,5 +1681,8 @@ Item {
     TransferDetailSheet {
         id: transferDetail
         objectName: "transferDetailSheet"
+        onOpenAlbumRequested: function(mbid) {
+            if (String(mbid).length > 0) transfersView.openAlbumRequested(String(mbid))
+        }
     }
 }

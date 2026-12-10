@@ -431,6 +431,41 @@ func (s *AlbumCacheStore) ListJobs(ctx context.Context, albumKey string) ([]Albu
 	return out, rows.Err()
 }
 
+// ListRecentSourceJobs returns the most recently updated jobs that carry a v2
+// source info hash. UI M61.1 uses it to build the bounded Transfers upload
+// identity index; expired jobs are skipped and the query is LIMITed.
+func (s *AlbumCacheStore) ListRecentSourceJobs(ctx context.Context, limit int) ([]AlbumCacheJob, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("album cache store is not initialized")
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	ctx = defaultCtx(ctx)
+	rows, err := s.db.sqlDB.QueryContext(ctx, `SELECT `+albumCacheJobColumns+`
+		FROM album_cache_jobs
+		WHERE source_info_hash_v2 != ''
+		  AND (expires_at = 0 OR expires_at > ?)
+		ORDER BY updated_at DESC, album_key ASC
+		LIMIT ?`, s.now().Unix(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent album cache source jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]AlbumCacheJob, 0, limit)
+	for rows.Next() {
+		job, err := scanAlbumCacheJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan recent album cache source job: %w", err)
+		}
+		out = append(out, job)
+	}
+	return out, rows.Err()
+}
+
 const albumCacheJobColumns = `album_key, album_mbid, artist_name, album_title, state, total_tracks,
 	completed_tracks, failed_tracks, bytes_done, bytes_total, enqueued_at, updated_at, expires_at, last_error,
 	origin, source_info_hash, source_info_hash_v2, source_pieces_root, source_group_id,
@@ -1295,6 +1330,15 @@ func (m *AlbumCacheManager) Status(ctx context.Context, albumKey string) ([]Albu
 		})
 	}
 	return out, nil
+}
+
+// RecentSourceJobs exposes the bounded recent source rows for the Transfers
+// upload identity index (UI M61.1). It never returns status payloads.
+func (m *AlbumCacheManager) RecentSourceJobs(ctx context.Context, limit int) ([]AlbumCacheJob, error) {
+	if m == nil || m.store == nil {
+		return nil, nil
+	}
+	return m.store.ListRecentSourceJobs(ctx, limit)
 }
 
 // Cancel cancels a running job and marks it canceled.
