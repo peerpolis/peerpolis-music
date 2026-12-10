@@ -18,6 +18,12 @@ All notable changes to PeerPolis Music are documented here. The format follows
   dependent on core M32) and **UI Milestone 62** (one Active/Seeding/offline classifier so offline
   and playing content is never listed as an active transfer). Documentation only — no shipped
   behaviour changed.
+- Registered **UI M61.1** (upload row catalog identity, with the client-side vs core identity
+  decision deferred to its plan), **UI M61.2** (retire the Downloads aliases one release later),
+  **UI M62.1** (the missing offscreen regression for the Active classifier) and **UI M63**
+  (source-search policy: bounded silence before YouTube fallback, parallel fan-out across all
+  enabled addons and one unified external-search action). Documentation only — no shipped
+  behaviour changed.
 - Registered UI Milestone 60.1: persist the BEP 9/metainfo inspection cache across sessions and
   count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
   changed.
