@@ -823,6 +823,19 @@ ScrollView {
         }
     }
 
+    TagEditDialog {
+        id: tagEditDialog
+        supported: libraryView.hasBridge
+        onDuplicateReviewRequested: duplicateReviewDialog.openDialog()
+        onSaved: libraryView.refreshAll()
+    }
+
+    DuplicateReviewDialog {
+        id: duplicateReviewDialog
+        supported: libraryView.hasBridge
+        onClosed: libraryView.refreshAll()
+    }
+
     PlaylistImportDialog {
         id: playlistImportDialog
         bridgeAvailable: libraryView.hasBridge && coreBridge.coreConnected
@@ -1173,6 +1186,17 @@ ScrollView {
                         leftPadding: Theme.spaceMd
                         rightPadding: Theme.spaceMd
                     }
+                }
+
+                Button {
+                    objectName: "libraryCurateButton"
+                    text: qsTr("Curate Library…")
+                    enabled: libraryView.hasBridge && coreBridge.coreConnected
+                    Accessible.name: qsTr("Curate library tags, artwork and duplicates")
+                    Accessible.description: qsTr("Edit library metadata, replace album artwork or review duplicate copies")
+                    onClicked: tagEditDialog.openFor(null)
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                 }
 
                 Button {

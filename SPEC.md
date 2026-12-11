@@ -1260,9 +1260,9 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Verification:** `TestM66CastHandoffKeepsPosition`, `TestM66CastFailureFallsBackLocally`, `TestM66NoDuplicatePlayback`, offscreen `m66_ui` (plus `m21_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
 ### UI Milestone 67: Library Curation UI
-* **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36.
-* **Packages & Files:** `ui/qml/views/LibraryView.qml`, `AlbumView.qml`, new `TagEditDialog.qml` and `DuplicateReviewDialog.qml`, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/`.
-* **Deliverables:** per-field tag editing with validation and a diff preview before write; artwork replace/remove; duplicate groups with side-by-side comparison and a conservative merge; playlist export (M3U/JSON); every destructive action confirmed and reversible where possible; capability-gated when the daemon is older.
+* **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36 and reusing the existing client-side `library.playlists.export` (M3U/JSON) instead of adding a core surface.
+* **Packages & Files:** `ui/qml/views/LibraryView.qml`, new `ui/qml/components/TagEditDialog.qml` and `ui/qml/components/DuplicateReviewDialog.qml`, `go/internal/daemon/` RPC wrappers, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/test_m67_ui.cpp`.
+* **Deliverables:** per-field tag editing with validation and a diff preview before write (metadata-only, never rewriting media bytes); artwork replace/remove; duplicate groups with side-by-side comparison and a conservative merge that confirms before deleting; reuse of the existing client playlist export (M3U/JSON) in the curation flow; every destructive action confirmed and reversible where possible; capability-gated when the daemon is older (`library_curation` probe + clear message).
 * **Verification:** `TestM67TagEditPreviewAndCommit`, `TestM67DuplicateReviewMerge`, `TestM67PlaylistExport`, offscreen `m67_ui` (plus `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
 ### UI Milestone 68: Desktop Integration & Update Safety

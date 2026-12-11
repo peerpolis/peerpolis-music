@@ -6,6 +6,46 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-11
+
+### Milestone
+- [UI M67 — Library Curation UI](SPEC.md#ui-milestone-67-library-curation-ui)
+
+### Added
+- **Curate Library dialog (`TagEditDialog`).** Search the daemon library, select a
+  track, edit title/artist/album artist/album/track/disc/year with client-side
+  validation, preview the exact `old → new` diff, and only then enable **Save
+  changes**. Saves go through the Go command layer to Core M36's
+  `EditLibraryMetadata` (metadata-only: media bytes, identity and seeding are never
+  rewritten) and show whether the album sidecar was written.
+- **Artwork replace/remove.** Choose a JPEG/PNG/WebP (validated by magic bytes, 4 MiB
+  cap) to replace the album-directory image atomically, or remove it behind an explicit
+  confirmation.
+- **Duplicate review (`DuplicateReviewDialog`).** Detection always runs as a daemon dry
+  run; groups are listed side by side with canonical/duplicate, quality and pin state,
+  protected groups (storage lease, active reader, `ShareMount`) are labelled, and
+  **Merge selected…** opens a confirmation before any deletion. The daemon repoints
+  pins before deleting non-canonical copies; the dialog reports merged groups and bytes
+  reclaimed.
+- **Go command layer** `library.curation.status|items|edit|artwork|duplicates`, plus a
+  `library_curation` daemon capability probed read-only through
+  `ExportLibraryManifest`. Older daemons get a clear gate message instead of failing
+  calls.
+- **LibraryView entry point:** **Curate Library…** beside the playlist actions, hidden
+  behind the bridge/connection gate.
+
+### Changed
+- Playlist export is not reimplemented: the curation flow reuses the existing
+  client-side `library.playlists.export` (M3U/JSON) and the curation status reports
+  `playlist_export_reused: true`.
+
+### Verification
+- `TestM67TagEditPreviewAndCommit`, `TestM67DuplicateReviewMerge`,
+  `TestM67PlaylistExport`, offscreen `m67_ui` (plus `m24_1_ui`), Go
+  `CGO_ENABLED=0`/`-race`, `go vet`, `make version-check`, `make release-check`,
+  `make verify`.
+
+
 ### Documentation
 
 - Registered UI Milestone 59 (YouTube Music public playlist import and loudness metadata on local

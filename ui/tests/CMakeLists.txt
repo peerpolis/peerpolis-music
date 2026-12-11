@@ -1230,6 +1230,29 @@ set_target_properties(test_m57_ui PROPERTIES
 
 add_test(NAME m57_ui COMMAND test_m57_ui)
 
+# UI Milestone 67: library curation (tag preview/commit, duplicate review/merge).
+qt_add_executable(test_m67_ui
+    test_m67_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m67_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m67_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m67_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m67_ui COMMAND test_m67_ui)
+
 # UI Milestone 58: album-scoped Debrid cache selection (candidate ids vs explicit
 # full-discography intent).
 qt_add_executable(test_m58_ui

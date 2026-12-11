@@ -482,18 +482,21 @@ type Router struct {
 	addonHTTPClient    *http.Client
 	embeddedCtrl       *embedded.Controller
 	daemonClient       *daemon.Client
-	debridSource       *debridSourceManager
-	partyMgr           *daemon.PartySessionManager
-	resolver           *resolvers.StreamResolver
-	aggregator         *metadata.MetadataAggregator
-	acoustidClient     *metadata.AcoustIDClient
-	daemonConnectedFn  func() bool
-	scrobbler          *metadata.Scrobbler
-	radioGen           *metadata.RadioGenerator
-	candidateCache     *candidateCache
-	telemetry          *transferTelemetryHub
-	albumWarmup        *albumWarmupManager
-	albumSources       *resolvers.AlbumSourceResolver
+	// curationClient is the Core M36 curation surface (UI M67). Nil means "use the
+	// live daemon adapter"; tests inject a fake.
+	curationClient    curationRPCClient
+	debridSource      *debridSourceManager
+	partyMgr          *daemon.PartySessionManager
+	resolver          *resolvers.StreamResolver
+	aggregator        *metadata.MetadataAggregator
+	acoustidClient    *metadata.AcoustIDClient
+	daemonConnectedFn func() bool
+	scrobbler         *metadata.Scrobbler
+	radioGen          *metadata.RadioGenerator
+	candidateCache    *candidateCache
+	telemetry         *transferTelemetryHub
+	albumWarmup       *albumWarmupManager
+	albumSources      *resolvers.AlbumSourceResolver
 	// UI M61.1: bounded hash -> album identity index for upload/seeding rows.
 	uploadIdentity    uploadIdentityCache
 	uploadIdentityNow func() time.Time
@@ -1778,6 +1781,16 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleAvailabilityBuffer(reqJSON)
 		case "library.resolve":
 			return r.handleLibraryResolve(callCtx, reqJSON)
+		case "library.curation.status":
+			return r.handleLibraryCurationStatus(callCtx, reqJSON)
+		case "library.curation.items":
+			return r.handleLibraryCurationItems(callCtx, reqJSON)
+		case "library.curation.edit":
+			return r.handleLibraryCurationEdit(callCtx, reqJSON)
+		case "library.curation.artwork":
+			return r.handleLibraryCurationArtwork(callCtx, reqJSON)
+		case "library.curation.duplicates":
+			return r.handleLibraryCurationDuplicates(callCtx, reqJSON)
 		case "library.importLegacy":
 			return r.handleLibraryImportLegacy(callCtx, reqJSON)
 		case "library.cleanupLegacy":

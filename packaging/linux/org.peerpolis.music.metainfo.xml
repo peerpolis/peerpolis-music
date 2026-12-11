@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.74.0" date="2026-12-11">
+      <description>
+        <p>
+          Library curation: preview and edit tags, replace or remove album artwork,
+          review duplicate copies side by side and merge them conservatively. Playlist
+          export keeps using the existing client-side M3U/JSON exporter.
+        </p>
+      </description>
+    </release>
     <release version="0.73.2" date="2026-12-11">
       <description>
         <p>

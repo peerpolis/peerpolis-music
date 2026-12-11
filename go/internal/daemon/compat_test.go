@@ -110,6 +110,7 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureLibrary:            true,
 			FeatureArchive:            true,
 			FeatureYouTube:            true,
+			FeatureLibraryCuration:    true,
 		},
 	}
 	missingTwo := Capabilities{
@@ -125,6 +126,7 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureLibrary:            true,
 			FeatureArchive:            true,
 			FeatureYouTube:            true,
+			FeatureLibraryCuration:    true,
 		},
 	}
 

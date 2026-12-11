@@ -41,6 +41,10 @@ const (
 	// FeatureYouTube gates Core M20.3 YouTube Music search, streaming, and
 	// download RPCs. Appended last so existing feature ordering stays stable.
 	FeatureYouTube Feature = "youtube"
+	// FeatureLibraryCuration gates the Core M36 curation RPCs (metadata edit,
+	// artwork, duplicate merge). Appended last so existing feature ordering stays
+	// stable.
+	FeatureLibraryCuration Feature = "library_curation"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -55,6 +59,7 @@ var AllFeatures = []Feature{
 	FeatureLibrary,
 	FeatureArchive,
 	FeatureYouTube,
+	FeatureLibraryCuration,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -141,6 +146,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "Internet Archive search and downloads require peerpolisd 0.24.0 or newer (Core M20/M20.1). Upgrade peerpolisd to browse and download archive.org items."
 	case FeatureYouTube:
 		return "YouTube Music fallback search and downloads require peerpolisd 0.35.0 or newer (Core M20.3). Upgrade peerpolisd to enable YouTube Music sources."
+	case FeatureLibraryCuration:
+		return "Library curation (tag editing, artwork and duplicate merge) requires peerpolisd 0.56.0 or newer (Core M36). This daemon keeps its library read-only from the client."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -285,6 +292,14 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 			// disabled. It separates "daemon too old" (Unimplemented) from "role
 			// off" (enabled=false) without opening the fill stream.
 			_, err := svc.GetDebridSourceInfo(ctx, &pbv1.GetDebridSourceInfoRequest{})
+			return err
+		}},
+		{FeatureLibraryCuration, func(ctx context.Context) error {
+			// Read-only M36 page: it proves the curation RPCs exist without writing.
+			_, err := svc.ExportLibraryManifest(ctx, &pbv1.ExportLibraryManifestRequest{
+				Section: pbv1.ManifestSection_MANIFEST_SECTION_TRACKS,
+				Limit:   1,
+			})
 			return err
 		}},
 	}
