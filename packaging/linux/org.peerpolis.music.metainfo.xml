@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.76.0" date="2026-12-11">
+      <description>
+        <p>
+          Continuity across your devices: see what your other devices last reported playing,
+          and continue the same track, queue and position here — always paused until
+          you press Play. Nothing starts by itself and the other device is never
+          controlled.
+        </p>
+      </description>
+    </release>
     <release version="0.75.0" date="2026-12-11">
       <description>
         <p>

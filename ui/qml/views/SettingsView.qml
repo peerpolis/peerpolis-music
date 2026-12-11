@@ -97,6 +97,25 @@ ScrollView {
     // this is only the policy switch and a read-only status line).
     property bool playbackSessionRemember: true
     property string pendingPlaybackSessionReqId: ""
+    // UI Milestone 71: cross-device continuity policy and muted devices.
+    property bool continuityEnabled: true
+    property bool continuityPromptOnLaunch: true
+    property var continuityNeverAskIds: []
+    property var continuityDevices: []
+    property string pendingContinuityListReqId: ""
+    property string pendingContinuityNeverAskReqId: ""
+    readonly property bool continuitySupported: {
+        if (!hasBridge || !coreBridge.daemonCapabilities) return false
+        var caps = coreBridge.daemonCapabilities.continuity
+        return !!(caps && caps.supported === true)
+    }
+    readonly property string continuityStatusText: {
+        if (!hasBridge || !coreBridge.coreConnected) return qsTr("Connect to the core to inspect cross-device continuity.")
+        if (!continuitySupported) return qsTr("Cross-device continuity requires a newer PeerPolis Core. Update PeerPolis Core to see and continue playback from your other devices.")
+        if (!continuityEnabled) return qsTr("Cross-device continuity is off on this device.")
+        if (continuityNeverAskIds.length === 0) return qsTr("Devices you sign in to with this account can continue from here, and this device can continue from them — always paused.")
+        return qsTr("%1 device(s) won't offer a launch prompt. You can allow them again below.").arg(continuityNeverAskIds.length)
+    }
     property bool playbackSessionPresent: false
     property int playbackSessionContextCount: 0
     property int playbackSessionManualCount: 0
@@ -379,6 +398,8 @@ ScrollView {
         pendingPlaybackSessionReqId = coreBridge.callAsyncParams("playback.state.get", {})
     }
 
+    signal openContinuityRequested()
+
     function loadAll() {
         if (!hasBridge || !coreBridge.coreConnected) {
             return
@@ -392,8 +413,40 @@ ScrollView {
         pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
         pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
         pendingAlbumCacheStatusReqId = coreBridge.callAsyncParams("cache.album.status", {})
+        refreshContinuityDevices()
         coreBridge.fetchDaemonStatus()
         trackerSettings.load()
+    }
+
+    function refreshContinuityDevices() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingContinuityListReqId = coreBridge.callAsyncParams("continuity.list", { max_age_days: 30 })
+    }
+
+    function continuityDeviceName(deviceId) {
+        for (var i = 0; i < continuityDevices.length; ++i) {
+            var device = continuityDevices[i]
+            if (device && String(device.device_id) === String(deviceId)) {
+                var name = device.device_name ? String(device.device_name).trim() : ""
+                if (name.length > 0) return name
+            }
+        }
+        return qsTr("A device you removed")
+    }
+
+    function setContinuityNeverAsk(deviceId, never) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingContinuityNeverAskReqId = coreBridge.callAsyncParams("continuity.setNeverAsk", {
+            device_id: String(deviceId),
+            never: !!never
+        })
+    }
+
+    function applyContinuityListData(data) {
+        if (!data) return
+        continuityDevices = data.devices && data.devices.length !== undefined ? data.devices : []
+        continuityNeverAskIds = data.never_ask_device_ids && data.never_ask_device_ids.length !== undefined
+            ? data.never_ask_device_ids : []
     }
 
     function refreshAlbumCacheStatus() {
@@ -1258,6 +1311,10 @@ ScrollView {
             playback_session: {
                 remember_session: playbackSessionRemember
             },
+            continuity: {
+                enabled: continuityEnabled,
+                prompt_on_launch: continuityPromptOnLaunch
+            },
             network: {
                 wifi_quality_profile: wifiQualityProfile,
                 metered_quality_profile: meteredQualityProfile,
@@ -1356,6 +1413,11 @@ ScrollView {
         if (data.playback_session) {
             playbackSessionRemember = data.playback_session.remember_session !== undefined
                 ? !!data.playback_session.remember_session : true
+        }
+        if (data.continuity) {
+            continuityEnabled = data.continuity.enabled !== undefined ? !!data.continuity.enabled : true
+            continuityPromptOnLaunch = data.continuity.prompt_on_launch !== undefined
+                ? !!data.continuity.prompt_on_launch : true
         }
         if (data.playback) {
             qualityProfile = data.playback.quality_profile ? data.playback.quality_profile : "lossless"
@@ -1487,6 +1549,14 @@ ScrollView {
             }
             if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
+            } else if (requestId === settingsView.pendingContinuityListReqId && method === "continuity.list") {
+                settingsView.pendingContinuityListReqId = ""
+                if (ok) settingsView.applyContinuityListData(data)
+            } else if (requestId === settingsView.pendingContinuityNeverAskReqId && method === "continuity.setNeverAsk") {
+                settingsView.pendingContinuityNeverAskReqId = ""
+                if (ok && data && data.never_ask_device_ids !== undefined) {
+                    settingsView.continuityNeverAskIds = data.never_ask_device_ids
+                }
             } else if (requestId === settingsView.pendingYouTubeConfigGetReqId && method === "youtube.config.get") {
                 settingsView.pendingYouTubeConfigGetReqId = ""
                 if (ok && data) {
@@ -3293,6 +3363,138 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "playback.session_status"
+                }
+
+                SettingsToggle {
+                    objectName: "settingsContinuityEnabledSwitch"
+                    property string helpKey: "continuity.enabled"
+                    Accessible.description: SettingsHelp.describe(helpKey)
+                    toggleText: qsTr("Share playback with my other devices")
+                    checked: settingsView.continuityEnabled
+                    onToggled: {
+                        settingsView.continuityEnabled = checked
+                        settingsView.saveSettings()
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "continuity.enabled"
+                }
+
+                SettingsToggle {
+                    objectName: "settingsContinuityPromptSwitch"
+                    property string helpKey: "continuity.prompt"
+                    Accessible.description: SettingsHelp.describe(helpKey)
+                    toggleText: qsTr("Offer to continue when I open the app")
+                    checked: settingsView.continuityPromptOnLaunch
+                    enabled: settingsView.continuityEnabled
+                    onToggled: {
+                        settingsView.continuityPromptOnLaunch = checked
+                        settingsView.saveSettings()
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "continuity.prompt"
+                }
+
+                Label {
+                    objectName: "settingsContinuityStatusLabel"
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    text: settingsView.continuityStatusText
+                    color: settingsView.continuitySupported ? Theme.textSecondary : Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                    readonly property string stateName: text
+                    readonly property string stateHint: qsTr("Cross-device continuity shares this device's playback through your account's private group so your other devices can continue it, always paused.")
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: stateName
+                    Accessible.description: stateHint
+
+                    HoverToolTip { text: parent.stateHint }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "continuity.status"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    spacing: Theme.spaceSm
+                    Button {
+                        objectName: "settingsContinuityOpenDevicesButton"
+                        property string helpKey: "action.continuity_devices"
+                        text: qsTr("Your devices")
+                        implicitHeight: Theme.touchTargetMin
+                        Accessible.name: qsTr("Your devices")
+                        Accessible.description: qsTr("Opens the list of devices that last reported playback")
+                        onClicked: settingsView.openContinuityRequested()
+                        HoverToolTip { text: qsTr("See and continue from your other devices") }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "action.continuity_devices"
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    visible: settingsView.continuityNeverAskIds.length > 0
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        objectName: "settingsContinuityNeverAskHeading"
+                        Layout.fillWidth: true
+                        text: qsTr("Devices that won't offer a launch prompt")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Repeater {
+                        model: settingsView.continuityNeverAskIds
+
+                        delegate: RowLayout {
+                            id: neverAskRow
+                            required property string modelData
+
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: settingsView.continuityDeviceName(neverAskRow.modelData)
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                elide: Text.ElideRight
+                            }
+
+                            Button {
+                                objectName: "continuityNeverAskForget_" + neverAskRow.modelData
+                                property string helpKey: "continuity.never_ask"
+                                text: qsTr("Ask again")
+                                implicitHeight: Theme.touchTargetMin
+                                Accessible.name: qsTr("Ask again about %1").arg(settingsView.continuityDeviceName(neverAskRow.modelData))
+                                Accessible.description: qsTr("Restores the launch offer for this device")
+                                onClicked: settingsView.setContinuityNeverAsk(neverAskRow.modelData, false)
+                                HoverToolTip { text: qsTr("Offer this device on launch again") }
+                            }
+                        }
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    visible: settingsView.continuityNeverAskIds.length > 0
+                    helpKey: "continuity.never_ask"
                 }
 
                 SettingsToggle {

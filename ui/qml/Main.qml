@@ -1067,6 +1067,94 @@ ApplicationWindow {
         root.ensureVisibleFocus()
     }
 
+    // UI Milestone 71: launch continuation offer and the continuation flow.
+    property var continuityPromptCandidate: ({})
+    property bool continuityPromptDismissed: false
+    property string continuityListReqId: ""
+    property int continuityListRetries: 0
+    property string continuityContinueReqId: ""
+    property bool continuityContinueBusy: false
+    property var continuityPendingDevice: null
+
+    function refreshContinuityList() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            return
+        }
+        continuityListReqId = coreBridge.callAsyncParams("continuity.list", { max_age_days: 30 })
+    }
+
+    function continuityLocalSessionMatchesCandidate() {
+        if (!hasCtrl || !audioController.hasCurrentTrack) return false
+        var candidate = continuityPromptCandidate
+        var track = candidate && candidate.track ? candidate.track : null
+        if (!track || !track.title) return false
+        var local = audioController.currentTrack
+        if (!local) return false
+        var sameTitle = String(local.title || "").toLowerCase().trim()
+            === String(track.title || "").toLowerCase().trim()
+        var sameArtist = String(local.artist_name || "").toLowerCase().trim()
+            === String(track.artist || "").toLowerCase().trim()
+        var delta = Math.abs(Number(candidate.position_ms || 0) - Number(audioController.positionMs || 0))
+        return sameTitle && sameArtist && delta <= 5000
+    }
+
+    function continuityPromptOffered() {
+        if (!hasBridge || !hasCtrl) return false
+        if (continuityPromptDismissed) return false
+        if (!audioController.sessionRestoreSettled) return false
+        if (audioController.playing) return false
+        if (nowPlayingSheet.opened || continuitySheet.opened) return false
+        var candidate = continuityPromptCandidate
+        if (!candidate || candidate.allowed !== true) return false
+        return !continuityLocalSessionMatchesCandidate()
+    }
+
+    function openContinuitySheet() {
+        continuitySheet.open()
+    }
+
+    function requestContinuityContinue(device) {
+        if (!device) return
+        if (root.hasCtrl && audioController.partyModeActive) {
+            ToastService.show(qsTr("Leave the listening party to continue from another device."),
+                              "info", "continuity-party")
+            return
+        }
+        var playing = root.hasCtrl && audioController.playing
+        var manual = root.hasCtrl ? audioController.manualQueueCount : 0
+        root.continuityPendingDevice = device
+        if (playing || manual > 0) {
+            continuityConfirm.openFor(device, playing, manual)
+            return
+        }
+        root.performContinuityContinue(device)
+    }
+
+    function performContinuityContinue(device) {
+        continuityPendingDevice = null
+        if (!device || !hasBridge || !coreBridge.coreConnected) return
+        if (continuityContinueBusy) return
+        continuityContinueBusy = true
+        continuityContinueReqId = coreBridge.callAsyncParams("continuity.continue", {
+            device_id: String(device.device_id || "")
+        })
+    }
+
+    function setContinuityNeverAsk(device, never) {
+        if (!device || !hasBridge || !coreBridge.coreConnected) return
+        coreBridge.callAsyncParams("continuity.setNeverAsk", {
+            device_id: String(device.device_id || ""),
+            never: !!never
+        })
+        continuityPromptDismissed = true
+        if (never) {
+            var name = String(device.device_name || "").trim()
+            if (name.length === 0) name = qsTr("that device")
+            ToastService.show(qsTr("You won't be asked about %1 again. You can change this in Settings.").arg(name),
+                              "info", "continuity-never-ask")
+        }
+    }
+
     function navigateTo(viewName, params) {
         var nextRoute = {
             view: normalizeRouteView(viewName),
@@ -1152,7 +1240,14 @@ ApplicationWindow {
 
     // UI Milestone 22 (§3.2): shared watchdog for every optimistic offline "starting" entry.
     // Runs only while a snapshot-less start is pending; `offlineStartingWatchdogMs` is testable.
-    Timer {
+        Timer {
+        id: continuityListRetryTimer
+        interval: 1200
+        repeat: false
+        onTriggered: root.refreshContinuityList()
+    }
+
+Timer {
         id: offlineStartingWatchdogTimer
         objectName: "offlineStartingWatchdogTimer"
         interval: Math.max(10, root.offlineStartingWatchdogMs)
@@ -1361,10 +1456,73 @@ ApplicationWindow {
         target: root.hasBridge ? coreBridge : null
 
         function onCoreConnectedChanged() {
-            if (coreBridge.coreConnected) root.scheduleReplayGainIndex(1500)
+            if (coreBridge.coreConnected) {
+                root.scheduleReplayGainIndex(1500)
+                // UI Milestone 71: capability probing is asynchronous, so a first list that
+                // arrives unprobed is retried by the reply handler.
+                root.continuityListRetries = 0
+                root.refreshContinuityList()
+            }
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            // UI Milestone 71: keep the launch offer in sync with settings changes and
+            // per-device muting performed from the sheet or Settings.
+            if (ok && (method === "settings.update" || method === "continuity.setNeverAsk")) {
+                root.refreshContinuityList()
+            }
+            // UI Milestone 71: launch offer and continuation replies.
+            if (requestId === root.continuityListReqId) {
+                root.continuityListReqId = ""
+                if (!ok) return
+                var continuityData = data && typeof data === "object" ? data : ({})
+                root.continuityPromptCandidate = continuityData.prompt && typeof continuityData.prompt === "object"
+                    ? continuityData.prompt : ({})
+                if (continuityData.connected === true && continuityData.probed !== true
+                        && root.continuityListRetries < 2) {
+                    root.continuityListRetries += 1
+                    continuityListRetryTimer.restart()
+                }
+                return
+            }
+            if (requestId === root.continuityContinueReqId) {
+                root.continuityContinueReqId = ""
+                root.continuityContinueBusy = false
+                if (!ok) {
+                    ToastService.show(error && String(error).length > 0
+                        ? String(error)
+                        : qsTr("Couldn't reach your other device's playback."), "error", "continuity-continue")
+                    return
+                }
+                var continuityResult = data && typeof data === "object" ? data : ({})
+                if (continuityResult.deferred_search === true) {
+                    continuitySheet.close()
+                    root.navigateTo("Search", { query: String(continuityResult.search_query || "") })
+                    ToastService.show(qsTr("Track identity wasn't shared; searching by title and artist."),
+                                      "info", "continuity-search")
+                    return
+                }
+                if (continuityResult.session && typeof continuityResult.session === "object") {
+                    if (root.hasCtrl) {
+                        audioController.applyContinuitySession(continuityResult.session,
+                                                               String(continuityResult.device_name || ""))
+                    }
+                    continuitySheet.close()
+                    var sourceName = String(continuityResult.device_name || "").trim()
+                    if (sourceName.length === 0) sourceName = qsTr("your other device")
+                    var posText = coreBridge.formatDurationMs(Number(continuityResult.session.position_ms || 0))
+                    var continueMessage = qsTr("Continued from %1. Press Play to resume at %2.").arg(sourceName).arg(posText)
+                    var skipped = Number(continuityResult.session.skipped_count || 0)
+                    if (skipped > 0) {
+                        continueMessage += " " + qsTr("%1 tracks weren't found and were skipped.").arg(skipped)
+                    }
+                    ToastService.show(continueMessage, "success", "continuity-continue")
+                    return
+                }
+                ToastService.show(qsTr("That device's playback is no longer available."),
+                                  "error", "continuity-continue")
+                return
+            }
             if (requestId === root.reqReplayGainIndexId) {
                 root.reqReplayGainIndexId = ""
                 if (root.replayGainIndexPending) {
@@ -1721,6 +1879,30 @@ ApplicationWindow {
         id: recoveryDialog
         objectName: "recoveryDialog"
         parent: Overlay.overlay
+    }
+
+    // UI Milestone 71: cross-device continuity devices sheet and its confirmation.
+    ContinuitySheet {
+        id: continuitySheet
+        objectName: "continuitySheetHost"
+        parent: Overlay.overlay
+        onContinueRequested: function(device) { root.requestContinuityContinue(device) }
+        onOpenSettingsRequested: {
+            continuitySheet.close()
+            root.navigateTo("Settings", {})
+        }
+        onPanelClosed: root.refreshContinuityList()
+    }
+
+    ContinuityConfirmDialog {
+        id: continuityConfirm
+        parent: Overlay.overlay
+        onConfirmed: {
+            var device = root.continuityPendingDevice
+            root.continuityPendingDevice = null
+            root.performContinuityContinue(device)
+        }
+        onCancelled: root.continuityPendingDevice = null
     }
 
     // Mobile Full-Screen Now Playing Sheet
@@ -2111,6 +2293,7 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: root.currentRoute.view === "Settings"
                             onOpenAddons: root.navigateTo("Addons", {})
+                            onOpenContinuityRequested: root.openContinuitySheet()
                             onOpenKeyboardShortcuts: root.openShortcutsDialog()
                             onOpenEqualizer: root.openEqualizerDialog()
                             onOpenPairingWizard: root.openPairingWizard()
@@ -2294,6 +2477,16 @@ ApplicationWindow {
         }
 
         // Persistent Bottom PlayerBar (Compact Mini-Player sits ABOVE mobile bottom nav bar)
+        ContinuityPrompt {
+            id: continuityPromptBanner
+            Layout.fillWidth: true
+            visible: root.continuityPromptOffered()
+            candidate: root.continuityPromptCandidate
+            onContinueRequested: root.requestContinuityContinue(root.continuityPromptCandidate)
+            onNotNowRequested: root.continuityPromptDismissed = true
+            onNeverAskRequested: root.setContinuityNeverAsk(root.continuityPromptCandidate, true)
+        }
+
         PlayerBar {
             id: playerBar
             objectName: "playerBar"
@@ -2322,6 +2515,7 @@ ApplicationWindow {
                 root.navigateTo("Debug", {})
             }
             onOpenDownloadsRequested: root.navigateTo("Transfers", {})
+            onOpenContinuityRequested: root.openContinuitySheet()
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)

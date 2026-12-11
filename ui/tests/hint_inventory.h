@@ -155,6 +155,9 @@ inline QString surfaceFor(const QString& file) {
     if (base == QStringLiteral("EqualizerDialog")) return QStringLiteral("equalizer");
     if (base == QStringLiteral("KeyboardShortcutsDialog")) return QStringLiteral("shortcuts");
     if (base == QStringLiteral("NowPlayingSheet")) return QStringLiteral("nowplaying");
+    if (base == QStringLiteral("ContinuitySheet")) return QStringLiteral("continuity");
+    if (base == QStringLiteral("ContinuityPrompt")) return QStringLiteral("continuity");
+    if (base == QStringLiteral("ContinuityConfirmDialog")) return QStringLiteral("continuity");
     if (base == QStringLiteral("TransferStatusPopover")) return QStringLiteral("transfer");
     if (base == QStringLiteral("ToastHost")) return QStringLiteral("toasts");
     if (base == QStringLiteral("PartyBanner")) return QStringLiteral("banner");

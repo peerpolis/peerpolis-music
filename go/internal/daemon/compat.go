@@ -81,6 +81,9 @@ var (
 	// minVersionYouTubeOfficial is Core M24 (YouTube Music official ATV/OMV video_type,
 	// official_album signal, InnerTube WEB_REMIX search/browse, and studio/live filtering).
 	minVersionYouTubeOfficial = SemVer{Major: 0, Minor: 39, Patch: 0}
+	// minVersionContinuity is Core M37.1 (durable cross-device continuity:
+	// Publish/GetContinuityState and CONTINUITY_STATE self-group events).
+	minVersionContinuity = SemVer{Major: 0, Minor: 55, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -269,6 +272,8 @@ func FeatureMinimumVersion(f Feature) (SemVer, bool) {
 		return minVersionArchive, true
 	case FeatureYouTube:
 		return minVersionYouTube, true
+	case FeatureContinuity:
+		return minVersionContinuity, true
 	default:
 		return SemVer{}, false
 	}

@@ -35,6 +35,61 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
 
+## [0.76.0] - 2026-12-11
+
+### Milestone
+
+UI Milestone 71 — Cross-Device Continuity UI
+([SPEC.md §8 UI M71](SPEC.md#ui-milestone-71-cross-device-continuity-ui)).
+
+### Added
+
+- **Your devices**: a player-bar entry point and a Settings entry open a sheet that
+  lists the latest playback state per device from the account's Tier 0 self-group:
+  device name, "Playing now" only when the report is under five minutes old,
+  "Last reported playing", paused position, and the shared queue position. Devices
+  that have not reported in 30 days drop off, as do devices removed from the account.
+- **Continue on this device**: resolves the sender's track by `content_id`, then
+  `pieces_root`, then `recording_mbid` (falling back to a title/artist search when no
+  identity was shared), loads the context queue and playhead, and always stays
+  **paused** until Play. The first Play seeks to the shared position before the first
+  audible frame; unresolved queue entries are skipped and reported.
+- **Launch offer**: a non-modal banner offers the freshest other-device session within
+  24 hours, with Continue, "Not now" (this session only) and "Never for this device"
+  (persisted per device and reversible in Settings).
+- **Honest confirmation**: when this device is already playing, or a manual play-next
+  queue would be cleared, Continue asks first and states that the other device is not
+  affected. No M37.1 RPC can pause, stop or steer another device.
+- Publish pipeline on pause, stop, track change, play and seek settle (60 s daemon
+  throttle, no periodic publisher); a quit/suspend flush clears a remote "playing now"
+  marker. Live radio is published as non-resumable instead of offering a fake position.
+- Page and copy for older daemons: continuity requires peerpolisd 0.55.0 or newer and
+  the capability gate explains the update instead of showing an empty device list.
+- `continuity.publish`, `continuity.list`, `continuity.continue` and
+  `continuity.setNeverAsk` ABI commands, plus the `continuity` capability probe.
+
+### Changed
+
+- The M56 restore and the M71 continuation now share one origin-aware queue
+  application path. Restore behavior is unchanged; a continuation additionally stops
+  the local stream, clears the manual queue, disables shuffle for the restored session
+  and persists the continued session so a restart reopens it paused.
+
+### Fixed
+
+- A targeted download retry that was still running when the router stopped could
+  dereference the download-session store after shutdown and crash the process (it
+  surfaced as a nil-pointer panic in the M41 retry test under the full `make verify`
+  load). The finalizer and the retry goroutine now capture the store before the
+  shutdown write can clear it.
+
+### Verification
+
+- `TestM71ContinuityListAndFreshness`, `TestM71ContinueResolvesTrackAndQueue`,
+  `TestM71ContinueIsPausedUntilPlay`, `TestM71StaleAndUnknownStatesExplained`,
+  `TestM71PublishOnPauseStopAndTrackChange`, `TestM71CapabilityGateOlderDaemon`,
+  `TestM71NeverAskPersistsPerDevice`, the offscreen `m71_ui` suite, `CGO_ENABLED=0`,
+  `-race`, `make proto-check`, `make release-check`, and `make verify` pass.
 ## [0.75.0] - 2026-12-11
 
 ### Milestone

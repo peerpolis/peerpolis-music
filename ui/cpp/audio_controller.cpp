@@ -162,6 +162,13 @@ AudioController::AudioController(QObject* parent)
     connect(&m_sessionSaveDebounce, &QTimer::timeout, this, [this]() {
         persistPlaybackSession(m_sessionTracksDirty, false);
     });
+    // UI Milestone 71: one coalescing publish per burst of playback transitions. Even at
+    // 0 ms the single-shot timer defers to the next event-loop turn, so a pause plus its
+    // paused-state transition still produce exactly one publish.
+    m_continuityPublishDebounce.setSingleShot(true);
+    connect(&m_continuityPublishDebounce, &QTimer::timeout, this, [this]() {
+        publishContinuityNow(m_continuityPendingReason);
+    });
 
     initializeBackend(createBackendForPreference(m_audioBackendPreference));
 
@@ -205,6 +212,13 @@ AudioController::AudioController(std::unique_ptr<AudioBackend> customBackend, QO
     m_sessionSaveDebounce.setSingleShot(true);
     connect(&m_sessionSaveDebounce, &QTimer::timeout, this, [this]() {
         persistPlaybackSession(m_sessionTracksDirty, false);
+    });
+    // UI Milestone 71: one coalescing publish per burst of playback transitions. Even at
+    // 0 ms the single-shot timer defers to the next event-loop turn, so a pause plus its
+    // paused-state transition still produce exactly one publish.
+    m_continuityPublishDebounce.setSingleShot(true);
+    connect(&m_continuityPublishDebounce, &QTimer::timeout, this, [this]() {
+        publishContinuityNow(m_continuityPendingReason);
     });
 
     if (customBackend != nullptr) {
@@ -270,6 +284,7 @@ void AudioController::bindBackendSignals() {
                 m_scrobbleTrackingActive = false;
             }
             emit playbackStateChanged();
+            scheduleContinuityPublish(QStringLiteral("state"));
         }
     });
 
@@ -416,6 +431,9 @@ void AudioController::attachCoreBridge(CoreBridge* bridge) {
         });
         connect(m_coreBridge, &CoreBridge::coreConnectedChanged, this, [this]() {
             if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+                // A daemon upgrade or reconnect earns a fresh capability answer.
+                m_continuityUnsupported = false;
+                m_lastContinuitySignature.clear();
                 syncFromCore();
             }
         });
@@ -582,6 +600,7 @@ void AudioController::play() {
     if (m_backend) {
         m_backend->play();
     }
+    scheduleContinuityPublish(QStringLiteral("play"));
 }
 
 void AudioController::pause() {
@@ -596,6 +615,7 @@ void AudioController::pause() {
         m_backend->pause();
     }
     schedulePlaybackSessionSave(false);
+    scheduleContinuityPublish(QStringLiteral("pause"));
 }
 
 void AudioController::togglePlayPause() {
@@ -634,6 +654,7 @@ void AudioController::stop() {
     clearPendingResume();
     setSessionRestored(false);
     schedulePlaybackSessionSave(false);
+    scheduleContinuityPublish(QStringLiteral("stop"));
 }
 
 void AudioController::seekToMs(qint64 posMs) {
@@ -677,6 +698,7 @@ void AudioController::seekToMsInternal(qint64 posMs) {
     }
     emit seeked(clamped);
     updateActiveLyricForPosition(clamped);
+    scheduleContinuityPublish(QStringLiteral("seek_settle"));
 }
 
 void AudioController::seekRelativeMs(qint64 deltaMs) {
@@ -2423,6 +2445,14 @@ void AudioController::activateTrack(const QVariantMap& track) {
     if (!m_resumeActivationInFlight) {
         clearPendingResume();
         setSessionRestored(false);
+        if (m_continuityRestored) {
+            m_continuityRestored = false;
+            m_continuitySourceLabel.clear();
+            m_continuityPositionMs = 0;
+            m_continuitySkippedCount = 0;
+            m_continuityRestoreNotice.clear();
+            emit sessionRestoreChanged();
+        }
     }
     // The incoming track may be the one currently being prefetched (D5): keep its warm entry
     // alive so the ensuing stream.resolve is answered from the Go warm registry.
@@ -3363,6 +3393,14 @@ void AudioController::applyPendingResumeSeek() {
     setSessionRestored(false);
 }
 
+void AudioController::setSessionRestoreSettled(bool settled) {
+    if (m_sessionRestoreSettled == settled) {
+        return;
+    }
+    m_sessionRestoreSettled = settled;
+    emit sessionRestoreSettledChanged();
+}
+
 void AudioController::applyRestoredPlaybackSession(const QVariantMap& reply) {
     const auto boolValue = [](const QVariantMap& map, const QString& key, bool fallback) {
         const QVariant value = map.value(key);
@@ -3382,7 +3420,38 @@ void AudioController::applyRestoredPlaybackSession(const QVariantMap& reply) {
     if (!m_contextTracks.isEmpty() || !m_manualQueue.isEmpty() || hasCurrentTrack()) {
         return;
     }
-    const QVariantMap state = reply.value(QStringLiteral("state")).toMap();
+    applyQueueState(reply.value(QStringLiteral("state")).toMap(), ApplyOrigin::Restore);
+}
+
+// UI Milestone 71: apply a session resolved by continuity.continue. The queue, order,
+// cursor and playhead are loaded, but nothing plays: the same pending-resume machinery as
+// the M56 restore seeks to the shared position on the first Play. The previous local
+// session is stopped first (the QML layer confirms when that would discard playback).
+void AudioController::applyContinuitySession(const QVariantMap& session, const QString& deviceName) {
+    if (session.isEmpty() || m_continuityApplying) {
+        return;
+    }
+    const QVariantList tracks = session.value(QStringLiteral("context_tracks")).toList();
+    if (tracks.isEmpty()) {
+        return;
+    }
+    QVariantMap state = session;
+    state.insert(QStringLiteral("continuity_source"), deviceName.trimmed());
+    state.insert(QStringLiteral("continuity_skipped"), session.value(QStringLiteral("skipped_count")).toInt());
+    m_continuityApplying = true;
+    stop();
+    applyQueueState(state, ApplyOrigin::Continuity);
+    m_continuityApplying = false;
+    // The continued session is this device's playback session now: persist it so a
+    // restart reopens the same paused queue instead of the pre-continuation one.
+    schedulePlaybackSessionSave(true);
+}
+
+// Shared queue application for the M56 restore and the M71 continuation. Origin decides
+// the manual queue, shuffle/repeat handling and which affordance is advertised; everything
+// else (validation, models, pending resume, signals) is identical by design.
+void AudioController::applyQueueState(const QVariantMap& state, ApplyOrigin origin) {
+    const bool continuity = origin == ApplyOrigin::Continuity;
     QList<QVariantMap> contextTracks;
     for (const QVariant& value : state.value(QStringLiteral("context_tracks")).toList()) {
         if (!value.canConvert<QVariantMap>()) {
@@ -3397,13 +3466,15 @@ void AudioController::applyRestoredPlaybackSession(const QVariantMap& reply) {
         return;
     }
     QList<QVariantMap> manualQueue;
-    for (const QVariant& value : state.value(QStringLiteral("manual_queue")).toList()) {
-        if (!value.canConvert<QVariantMap>()) {
-            continue;
-        }
-        const QVariantMap track = sanitizeTrackMap(value.toMap());
-        if (!track.isEmpty()) {
-            manualQueue.append(track);
+    if (!continuity) {
+        for (const QVariant& value : state.value(QStringLiteral("manual_queue")).toList()) {
+            if (!value.canConvert<QVariantMap>()) {
+                continue;
+            }
+            const QVariantMap track = sanitizeTrackMap(value.toMap());
+            if (!track.isEmpty()) {
+                manualQueue.append(track);
+            }
         }
     }
     QList<int> order;
@@ -3464,14 +3535,24 @@ void AudioController::applyRestoredPlaybackSession(const QVariantMap& reply) {
     m_playOrder = order;
     m_orderCursor = cursor;
     m_manualQueue = manualQueue;
-    m_shuffle = state.value(QStringLiteral("shuffle")).toBool();
-    const QString repeat = state.value(QStringLiteral("repeat_mode")).toString().trimmed().toLower();
-    m_repeatMode = (repeat == QStringLiteral("all") || repeat == QStringLiteral("one"))
-                       ? repeat
-                       : QStringLiteral("off");
-    m_queueKind = state.value(QStringLiteral("queue_kind")).toString() == QStringLiteral("restored_radio")
-                      ? QStringLiteral("restored_radio")
-                      : QStringLiteral("context");
+    if (continuity) {
+        // M37.1 carries neither shuffle nor repeat: a continuation follows the sender's
+        // context order, and the local repeat preference is left untouched.
+        m_shuffle = false;
+    } else {
+        m_shuffle = state.value(QStringLiteral("shuffle")).toBool();
+        const QString repeat = state.value(QStringLiteral("repeat_mode")).toString().trimmed().toLower();
+        m_repeatMode = (repeat == QStringLiteral("all") || repeat == QStringLiteral("one"))
+                           ? repeat
+                           : QStringLiteral("off");
+    }
+    if (continuity) {
+        m_queueKind = QStringLiteral("context");
+    } else {
+        m_queueKind = state.value(QStringLiteral("queue_kind")).toString() == QStringLiteral("restored_radio")
+                          ? QStringLiteral("restored_radio")
+                          : QStringLiteral("context");
+    }
     m_radioActive = false;
     m_currentTrack = contextTracks.at(currentIndex);
     m_inspectedTrack = m_currentTrack;
@@ -3489,13 +3570,30 @@ void AudioController::applyRestoredPlaybackSession(const QVariantMap& reply) {
     m_positionMs = positionMs;
     m_pendingResumeMs = positionMs;
     m_pendingResumeActive = true;
-    m_restoredPositionMs = positionMs;
-    m_restoredTrackKey = currentTrackKey();
     m_lastSessionSavePositionMs = positionMs;
     m_sessionTracksDirty = false;
     m_sessionSaveFailures = 0;
-    m_sessionRestoreNotice.clear();
-    m_sessionRestored = true;
+    if (continuity) {
+        m_restoredPositionMs = positionMs;
+        m_restoredTrackKey = currentTrackKey();
+        m_sessionRestoreNotice.clear();
+        m_sessionRestored = false;
+        m_continuityRestored = true;
+        m_continuitySourceLabel = state.value(QStringLiteral("continuity_source")).toString().trimmed();
+        m_continuityPositionMs = positionMs;
+        m_continuitySkippedCount = std::max(0, state.value(QStringLiteral("continuity_skipped")).toInt());
+        m_continuityRestoreNotice.clear();
+    } else {
+        m_restoredPositionMs = positionMs;
+        m_restoredTrackKey = currentTrackKey();
+        m_sessionRestoreNotice.clear();
+        m_sessionRestored = true;
+        m_continuityRestored = false;
+        m_continuitySourceLabel.clear();
+        m_continuityPositionMs = 0;
+        m_continuitySkippedCount = 0;
+        m_continuityRestoreNotice.clear();
+    }
     setNowPlayingActive(false);
     m_playbackState = QStringLiteral("paused");
 
@@ -3508,10 +3606,159 @@ void AudioController::applyRestoredPlaybackSession(const QVariantMap& reply) {
     emit positionMsChanged();
     emit durationMsChanged();
     syncQueueModels(false);
-    // Clear the guard only after the models are populated: restore must never enqueue a
+    // Clear the guard only after the models are populated: applying must never enqueue a
     // save of the state it just read.
     m_sessionRestoring = false;
     emit sessionRestoreChanged();
+}
+
+namespace {
+
+// UI Milestone 71: the display-and-identity payload for one track. Never a URL, token,
+// path or group id: only fields the daemon accepts as bounded display text.
+QVariantMap continuityTrackPayload(const QVariantMap& track) {
+    QVariantMap out;
+    out.insert(QStringLiteral("title"), track.value(QStringLiteral("title")).toString());
+    out.insert(QStringLiteral("artist_name"), track.value(QStringLiteral("artist_name")).toString());
+    out.insert(QStringLiteral("album_title"), track.value(QStringLiteral("album_title")).toString());
+    out.insert(QStringLiteral("recording_mbid"), track.value(QStringLiteral("recording_mbid")).toString());
+    out.insert(QStringLiteral("duration_ms"), track.value(QStringLiteral("duration_ms")).toLongLong());
+    return out;
+}
+
+constexpr int kContinuityWindowItems = 200;
+constexpr int kContinuityWindowBefore = 20;
+constexpr qint64 kContinuityPositionNoiseMs = 3000;
+
+} // namespace
+
+QVariantMap AudioController::buildContinuitySnapshot() const {
+    QVariantMap snapshot;
+    if (!hasCurrentTrack()) {
+        return snapshot;
+    }
+    const bool radio = m_queueKind == QStringLiteral("radio") || m_queueKind == QStringLiteral("restored_radio");
+    int currentIndex = -1;
+    if (m_orderCursor >= 0 && m_orderCursor < m_playOrder.size()) {
+        currentIndex = m_playOrder.at(m_orderCursor);
+    }
+    QVariantList window;
+    int windowIndex = 0;
+    if (!radio && !m_contextTracks.isEmpty()) {
+        const int total = static_cast<int>(m_contextTracks.size());
+        if (currentIndex < 0) {
+            currentIndex = 0;
+        }
+        int start = std::max(0, currentIndex - kContinuityWindowBefore);
+        if (start > total - kContinuityWindowItems) {
+            start = std::max(0, total - kContinuityWindowItems);
+        }
+        const int end = std::min(total, start + kContinuityWindowItems);
+        windowIndex = currentIndex - start;
+        window.reserve(end - start);
+        for (int i = start; i < end; ++i) {
+            window.append(continuityTrackPayload(m_contextTracks.at(i)));
+        }
+    }
+    QVariantMap current = continuityTrackPayload(m_currentTrack);
+    current.insert(QStringLiteral("pieces_root"), m_streamPiecesRoot);
+    snapshot.insert(QStringLiteral("playing"), playing());
+    // A live radio position is not resumable and must never be advertised as a second.
+    snapshot.insert(QStringLiteral("position_ms"), radio ? qint64(0) : m_positionMs);
+    snapshot.insert(QStringLiteral("queue_kind"), radio ? QStringLiteral("radio") : QStringLiteral("context"));
+    snapshot.insert(QStringLiteral("context_index"), radio ? 0 : windowIndex);
+    snapshot.insert(QStringLiteral("current"), current);
+    snapshot.insert(QStringLiteral("context_tracks"), window);
+    return snapshot;
+}
+
+// UI Milestone 71: event-driven only. Every transition coalesces through one single-shot
+// timer; there is no periodic publisher, and an applied session never echoes a publish.
+void AudioController::scheduleContinuityPublish(const QString& reason) {
+    if (!m_continuityEnabled || m_continuityUnsupported || m_continuityApplying || m_sessionRestoring) {
+        return;
+    }
+    if (m_partyModeActive && !m_partyIsHost) {
+        // A guest follows the host; its local position is not authoritative.
+        return;
+    }
+    if (!hasCurrentTrack()) {
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    m_continuityPendingReason = reason;
+    m_continuityPublishDebounce.start(m_continuityPublishDebounceMs);
+}
+
+void AudioController::publishContinuityNow(const QString& reason) {
+    Q_UNUSED(reason);
+    if (!m_continuityEnabled || m_continuityUnsupported || m_continuityApplying || m_sessionRestoring) {
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    const QVariantMap snapshot = buildContinuitySnapshot();
+    if (snapshot.isEmpty()) {
+        return;
+    }
+    const QString trackKey = currentTrackKey();
+    const bool isPlaying = snapshot.value(QStringLiteral("playing")).toBool();
+    const qint64 positionMs = snapshot.value(QStringLiteral("position_ms")).toLongLong();
+    // The design's "<3 s" rule suppresses redundant playing-state noise at the start of a
+    // track that was already published; it never suppresses a pause, a stop or a track
+    // change, because "playing" is the flag that clears a remote marker.
+    if (isPlaying && positionMs < kContinuityPositionNoiseMs
+        && m_lastContinuityPlaying && trackKey == m_lastContinuityTrackKey) {
+        return;
+    }
+    QString signature = trackKey;
+    signature += QLatin1Char('|');
+    signature += isPlaying ? QStringLiteral("1") : QStringLiteral("0");
+    signature += QLatin1Char('|') + QString::number(positionMs / 5000);
+    signature += QLatin1Char('|') + snapshot.value(QStringLiteral("queue_kind")).toString();
+    signature += QLatin1Char('|') + QString::number(snapshot.value(QStringLiteral("context_index")).toInt());
+    if (signature == m_lastContinuitySignature) {
+        return;
+    }
+    m_lastContinuitySignature = signature;
+    m_lastContinuityTrackKey = trackKey;
+    m_lastContinuityPlaying = isPlaying;
+    m_pendingContinuityPublishReqId =
+        m_coreBridge->callAsyncParams(QStringLiteral("continuity.publish"), snapshot);
+}
+
+void AudioController::flushContinuityPublishBlocking() {
+    if (m_continuityPublishDebounce.isActive()) {
+        m_continuityPublishDebounce.stop();
+    }
+    if (!m_continuityEnabled || m_continuityUnsupported || m_continuityApplying) {
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    if (!hasCurrentTrack() || (!playing() && !m_lastContinuityPlaying)) {
+        return;
+    }
+    QVariantMap snapshot = buildContinuitySnapshot();
+    if (snapshot.isEmpty()) {
+        return;
+    }
+    // A device that quits is no longer playing; never leave a ghost "playing now" marker.
+    snapshot.insert(QStringLiteral("playing"), false);
+    m_coreBridge->callBlockingParams(QStringLiteral("continuity.publish"), snapshot);
+}
+
+void AudioController::applyContinuitySettingsMap(const QVariantMap& group) {
+    if (group.isEmpty()) {
+        return;
+    }
+    if (group.contains(QStringLiteral("enabled"))) {
+        m_continuityEnabled = group.value(QStringLiteral("enabled")).toBool();
+    }
 }
 
 void AudioController::resetScrobbleTracker() {
@@ -3988,6 +4235,9 @@ void AudioController::emitCurrentTrackChanged() {
     // QML bindings that read currentTrackRevision are re-evaluated on playback transitions.
     ++m_currentTrackRevision;
     emit currentTrackChanged();
+    // UI Milestone 71: every activation (play list, next, gapless handoff, restore) funnels
+    // through here; the restore/continuation guard inside suppresses the echo.
+    scheduleContinuityPublish(QStringLiteral("track_change"));
 }
 
 void AudioController::setNowPlayingActive(bool active) {
@@ -4003,6 +4253,21 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
         m_pendingPlaybackStateGetReqId.clear();
         if (ok) {
             applyRestoredPlaybackSession(data.toMap());
+        }
+        setSessionRestoreSettled(true);
+        return;
+    }
+
+    // UI Milestone 71: publishing is deliberately silent. The only state it changes is the
+    // sticky "unsupported" latch, so a pre-M37.1 daemon is never asked again this epoch.
+    if (method == QStringLiteral("continuity.publish") && requestId == m_pendingContinuityPublishReqId) {
+        m_pendingContinuityPublishReqId.clear();
+        if (!ok) {
+            qCDebug(lcPeerPolisAudio) << "continuity publish failed; playback continues";
+            return;
+        }
+        if (data.toMap().value(QStringLiteral("reason")).toString() == QStringLiteral("unsupported")) {
+            m_continuityUnsupported = true;
         }
         return;
     }
@@ -4037,6 +4302,7 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
         if (ok) {
             const QVariantMap map = data.toMap();
             applyPlaybackSettingsMap(map.value(QStringLiteral("playback")).toMap());
+            applyContinuitySettingsMap(map.value(QStringLiteral("continuity")).toMap());
         }
         return;
     }

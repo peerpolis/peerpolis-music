@@ -237,12 +237,16 @@ int main(int argc, char* argv[]) {
     // C-ABI path cannot finish at quit, so this is the one intentional blocking call.
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&audioController]() {
         audioController.flushPlaybackSessionBlocking();
+        // UI Milestone 71: a device that quits is no longer playing; clear the remote
+        // "playing now" marker instead of leaving a ghost state for up to five minutes.
+        audioController.flushContinuityPublishBlocking();
     });
     // Android may recycle the process without a clean quit; suspend is the last reliable hook.
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app,
                      [&audioController](Qt::ApplicationState state) {
                          if (state == Qt::ApplicationSuspended) {
                              audioController.flushPlaybackSessionBlocking();
+                             audioController.flushContinuityPublishBlocking();
                          }
                      });
 

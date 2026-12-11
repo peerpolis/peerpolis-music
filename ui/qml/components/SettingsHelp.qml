@@ -141,6 +141,25 @@ QtObject {
         "playback.session_status": {
             text: qsTr("Shows what this device has stored for the playback session and whether the last save succeeded.")
         },
+        "continuity.enabled": {
+            text: qsTr("Share what is playing on this device with your other devices, and let this device continue from them."),
+            note: qsTr("The state travels inside your account's private group (Tier 0). Nothing is shared outside your own devices, and continuing never starts playback until you press Play."),
+            noteLevel: "warning"
+        },
+        "continuity.prompt": {
+            text: qsTr("Offer the freshest other-device playback as a banner when the app opens."),
+            note: qsTr("The prompt is skipped for this device, for muted devices, and for anything older than a day. The devices sheet still lists everything from the last 30 days.")
+        },
+        "continuity.status": {
+            text: qsTr("Shows whether cross-device continuity is available and how many devices will not offer a launch prompt.")
+        },
+        "action.continuity_devices": {
+            text: qsTr("Open the list of devices that last reported playback so you can continue from one of them, paused.")
+        },
+        "continuity.never_ask": {
+            text: qsTr("Restore the launch offer for a device you previously muted."),
+            note: qsTr("Muting only affects the launch prompt; the device stays listed and can still be continued on demand.")
+        },
         "network.wifi_only_album_cache": {
             text: qsTr("Only auto-cache albums while on Wi-Fi.")
         },

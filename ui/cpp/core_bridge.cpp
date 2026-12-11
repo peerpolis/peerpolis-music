@@ -39,6 +39,7 @@ const QStringList& capabilityFeatureNames() {
         QStringLiteral("library"),
         QStringLiteral("archive"),
         QStringLiteral("youtube"),
+        QStringLiteral("continuity"),
     };
     return names;
 }

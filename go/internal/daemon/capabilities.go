@@ -45,6 +45,9 @@ const (
 	// artwork, duplicate merge). Appended last so existing feature ordering stays
 	// stable.
 	FeatureLibraryCuration Feature = "library_curation"
+	// FeatureContinuity gates Core M37.1's durable cross-device continuity RPCs.
+	// Appended last so existing feature ordering stays stable.
+	FeatureContinuity Feature = "continuity"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -60,6 +63,7 @@ var AllFeatures = []Feature{
 	FeatureArchive,
 	FeatureYouTube,
 	FeatureLibraryCuration,
+	FeatureContinuity,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -148,6 +152,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "YouTube Music fallback search and downloads require peerpolisd 0.35.0 or newer (Core M20.3). Upgrade peerpolisd to enable YouTube Music sources."
 	case FeatureLibraryCuration:
 		return "Library curation (tag editing, artwork and duplicate merge) requires peerpolisd 0.56.0 or newer (Core M36). This daemon keeps its library read-only from the client."
+	case FeatureContinuity:
+		return "Cross-device continuity requires peerpolisd 0.55.0 or newer (Core M37.1). Update PeerPolis Core to see and continue playback from your other devices."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -183,6 +189,11 @@ func (c *Client) SupportsExternalStreams() bool {
 // SupportsTransfers reports whether WatchTransfers/GetTransferStatus are available.
 func (c *Client) SupportsTransfers() bool {
 	return c.SupportsFeature(context.Background(), FeatureTransfers)
+}
+
+// SupportsContinuity reports whether Get/PublishContinuityState are available.
+func (c *Client) SupportsContinuity() bool {
+	return c.SupportsFeature(context.Background(), FeatureContinuity)
 }
 
 // SupportsDebridStreams reports whether OpenDebridPublicStream is available.
@@ -300,6 +311,13 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 				Section: pbv1.ManifestSection_MANIFEST_SECTION_TRACKS,
 				Limit:   1,
 			})
+			return err
+		}},
+		{FeatureContinuity, func(ctx context.Context) error {
+			// Cheap, unary, and successful even with no published state: it
+			// separates "daemon predates M37.1" (Unimplemented) from an empty
+			// account without touching the event log.
+			_, err := svc.GetContinuityState(ctx, &pbv1.GetContinuityStateRequest{MaxAgeDays: 1})
 			return err
 		}},
 	}

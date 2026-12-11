@@ -88,10 +88,11 @@ func TestM25NetworkDiagnosticsFeatureContract(t *testing.T) {
 		t.Fatal("network_diagnostics must be registered in AllFeatures")
 	}
 	// Core M18 appends debrid_source, UI M27 appends library, UI M28 appends
-	// archive, UI M38 appends youtube and UI M67 appends library_curation after
-	// this feature; M25's entry stays sixth-to-last.
-	if index != len(AllFeatures)-6 {
-		t.Fatalf("network_diagnostics must stay fifth-to-last for stable ordering, got index %d", index)
+	// Core M18 appends debrid_source, UI M27 appends library, UI M28 appends
+	// archive, UI M38 appends youtube, UI M67 appends library_curation and UI M71
+	// appends continuity after this feature; M25's entry stays seventh-to-last.
+	if index != len(AllFeatures)-7 {
+		t.Fatalf("network_diagnostics must stay seventh-to-last for stable ordering, got index %d", index)
 	}
 
 	message := FeatureDisabledMessage(FeatureNetworkDiagnostics)

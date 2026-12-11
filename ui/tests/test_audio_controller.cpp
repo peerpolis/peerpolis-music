@@ -133,6 +133,9 @@ private slots:
     void m56PendingResumeAbortPaths();
     // UI Milestone 64: playback comforts reach the backend and fade cleanly.
     void m64ComfortsReachBackendAndFadeOut();
+    void m71PublishOnPauseStopAndTrackChange();
+    void m71ContinueIsPausedUntilPlay();
+    void m71ApplyContinuitySessionReplacesPlayingSession();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -2497,6 +2500,196 @@ void TestAudioController::m64ComfortsReachBackendAndFadeOut() {
     auto noSilenceOwner = std::make_unique<MockAudioBackend>(true, true, true, false);
     AudioController noSilence(std::move(noSilenceOwner));
     QVERIFY(!noSilence.supportsSilenceSkip());
+}
+
+// UI Milestone 71: publish pipeline and continuation apply ---------------------
+
+namespace {
+
+QVariantMap m71Session(const QString& deviceId = QStringLiteral("dev-laptop")) {
+    QVariantList tracks;
+    for (int i = 0; i < 3; ++i) {
+        QVariantMap track;
+        track.insert(QStringLiteral("track_key"), QStringLiteral("mbid-m71-%1").arg(i));
+        track.insert(QStringLiteral("recording_mbid"), QStringLiteral("mbid-m71-%1").arg(i));
+        track.insert(QStringLiteral("title"), QStringLiteral("Continued %1").arg(i));
+        track.insert(QStringLiteral("artist_name"), QStringLiteral("Aurora Fields"));
+        track.insert(QStringLiteral("album_title"), QStringLiteral("Slow Light"));
+        track.insert(QStringLiteral("duration_ms"), 214000);
+        tracks.append(track);
+    }
+    QVariantMap session;
+    session.insert(QStringLiteral("context_tracks"), tracks);
+    session.insert(QStringLiteral("current_index"), 1);
+    session.insert(QStringLiteral("position_ms"), 91000);
+    session.insert(QStringLiteral("queue_kind"), QStringLiteral("context"));
+    session.insert(QStringLiteral("skipped_count"), 2);
+    session.insert(QStringLiteral("deduped_count"), 0);
+    session.insert(QStringLiteral("total_count"), 3);
+    Q_UNUSED(deviceId);
+    return session;
+}
+
+int m71PublishCount(const QSignalSpy& spy) {
+    return m56CountCalls(spy, QStringLiteral("continuity.publish"));
+}
+
+QVariantMap m71FindLastResponse(const QSignalSpy& spy, const QString& method) {
+    for (int i = spy.size() - 1; i >= 0; --i) {
+        const QList<QVariant>& args = spy.at(i);
+        if (args.at(1).toString() != method) {
+            continue;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(args.at(2).toString().toUtf8());
+        return doc.isObject() ? doc.object().value(QStringLiteral("data")).toObject().toVariantMap()
+                              : QVariantMap{};
+    }
+    return {};
+}
+
+} // namespace
+
+void TestAudioController::m71PublishOnPauseStopAndTrackChange() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY2(bridge.start(makeOfflineCoreConfig(tempDir)), "offline core failed to start");
+    QSignalSpy spy(&bridge, &CoreBridge::callFinished);
+
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+    ctrl.setContinuityPublishDebounceMsForTest(0);
+    ctrl.setSessionSaveDebounceMsForTest(0);
+    QTRY_VERIFY_WITH_TIMEOUT(bridge.coreConnected(), 5000);
+
+    QVariantList album;
+    for (int i = 0; i < 5; ++i) {
+        QVariantMap track;
+        track.insert(QStringLiteral("track_key"), QStringLiteral("mbid-pub-%1").arg(i));
+        track.insert(QStringLiteral("recording_mbid"), QStringLiteral("mbid-pub-%1").arg(i));
+        track.insert(QStringLiteral("title"), QStringLiteral("Published %1").arg(i));
+        track.insert(QStringLiteral("artist_name"), QStringLiteral("Artist"));
+        track.insert(QStringLiteral("duration_ms"), 200000);
+        album.append(track);
+    }
+    ctrl.playTrackList(album, 0, false);
+    QTRY_VERIFY_WITH_TIMEOUT(m71PublishCount(spy) >= 1, 3000);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("local-1"),
+                                           QStringLiteral("http://127.0.0.1:17420/stream/local/1")));
+    QTRY_VERIFY_WITH_TIMEOUT(ctrl.playing(), 3000);
+    QTest::qWait(120);
+    const int baseline = m71PublishCount(spy);
+    QVERIFY(baseline >= 1);
+
+    // The offline core still builds and validates the state before reporting that no
+    // daemon is connected, so the response proves the bounded snapshot arrived.
+    const QVariantMap first = m71FindLastResponse(spy, QStringLiteral("continuity.publish"));
+    QCOMPARE(first.value(QStringLiteral("queue_count")).toInt(), 5);
+    QCOMPARE(first.value(QStringLiteral("context_index")).toInt(), 0);
+    QCOMPARE(first.value(QStringLiteral("published")).toBool(), false);
+    QCOMPARE(first.value(QStringLiteral("reason")).toString(), QStringLiteral("not_connected"));
+
+    // A seek settles into exactly one publish.
+    ctrl.seekToMs(30000);
+    QTRY_COMPARE_WITH_TIMEOUT(m71PublishCount(spy), baseline + 1, 3000);
+    QTest::qWait(100);
+    QCOMPARE(m71PublishCount(spy), baseline + 1);
+
+    // Pause and stop are each published once (the explicit trigger and the backend
+    // transition coalesce); stop moves to position 0 so its signature differs.
+    ctrl.pause();
+    QTRY_COMPARE_WITH_TIMEOUT(m71PublishCount(spy), baseline + 2, 3000);
+    QTest::qWait(100);
+    QCOMPARE(m71PublishCount(spy), baseline + 2);
+    ctrl.stop();
+    QTRY_COMPARE_WITH_TIMEOUT(m71PublishCount(spy), baseline + 3, 3000);
+    QTest::qWait(100);
+    QCOMPARE(m71PublishCount(spy), baseline + 3);
+
+    // Simulated position ticks never publish.
+    ctrl.setSimulatedPositionMs(31000);
+    ctrl.advanceSimulatedPlaybackMs(5000);
+    QTest::qWait(120);
+    QCOMPARE(m71PublishCount(spy), baseline + 3);
+
+    // Applying a continuity session is not a playback transition: stop and track-change
+    // publishes are suppressed while the guard is up.
+    ctrl.applyContinuitySession(m71Session(), QStringLiteral("Laptop"));
+    QTest::qWait(150);
+    QCOMPARE(m71PublishCount(spy), baseline + 3);
+}
+
+void TestAudioController::m71ContinueIsPausedUntilPlay() {
+    QVariantMap session = m71Session();
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QSignalSpy resolveSpy(&ctrl, &AudioController::resolveRequested);
+    ctrl.applyContinuitySession(session, QStringLiteral("Laptop"));
+    QTest::qWait(150);
+
+    // Nothing opened, nothing played, nothing seeked: the continuation is silent.
+    QCOMPARE(mock->setSourceCalls, 0);
+    QCOMPARE(mock->playCalls, 0);
+    QCOMPARE(mock->seekCalls, 0);
+    QCOMPARE(resolveSpy.count(), 0);
+    QVERIFY(!ctrl.playing());
+    QVERIFY(ctrl.paused());
+    QVERIFY(ctrl.continuityRestored());
+    QVERIFY(!ctrl.sessionRestored());
+    QCOMPARE(ctrl.continuitySourceLabel(), QStringLiteral("Laptop"));
+    QCOMPARE(ctrl.continuityPositionMs(), qint64(91000));
+    QCOMPARE(ctrl.continuitySkippedCount(), 2);
+    QCOMPARE(ctrl.positionMs(), qint64(91000));
+    QCOMPARE(ctrl.manualQueueCount(), 0);
+    QCOMPARE(ctrl.upNextCount(), 1);
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Continued 1"));
+    QVERIFY(ctrl.currentStreamUrl().isEmpty());
+
+    // Play is the only path to audio: it resolves a source, but the first audible frame
+    // still waits for the resolved stream (no source exists in this offline test).
+    ctrl.play();
+    QTest::qWait(150);
+    QCOMPARE(mock->playCalls, 0);
+    QCOMPARE(mock->seekCalls, 0);
+
+    // A user action that is not the continuation's own Play abandons the affordance.
+    ctrl.playTrackList(QVariantList{session.value(QStringLiteral("context_tracks")).toList().at(2).toMap()}, 0, false);
+    QVERIFY(!ctrl.continuityRestored());
+}
+
+void TestAudioController::m71ApplyContinuitySessionReplacesPlayingSession() {
+    QVariantMap session = m71Session();
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QVariantMap playing;
+    playing.insert(QStringLiteral("track_key"), QStringLiteral("mbid-playing"));
+    playing.insert(QStringLiteral("recording_mbid"), QStringLiteral("mbid-playing"));
+    playing.insert(QStringLiteral("title"), QStringLiteral("Local Track"));
+    playing.insert(QStringLiteral("artist_name"), QStringLiteral("Local Artist"));
+    playing.insert(QStringLiteral("duration_ms"), 200000);
+    ctrl.playTrackList(QVariantList{playing}, 0, false);
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("local-1"), QStringLiteral("http://127.0.0.1:17420/stream/local/1")));
+    QVERIFY(ctrl.playing());
+    const int sourcesBefore = mock->setSourceCalls;
+    const int stopsBefore = mock->stopCalls;
+
+    ctrl.applyContinuitySession(session, QStringLiteral("Laptop"));
+    QTest::qWait(120);
+
+    QCOMPARE(mock->stopCalls, stopsBefore + 1);
+    QCOMPARE(mock->setSourceCalls, sourcesBefore);
+    QVERIFY(!ctrl.playing());
+    QVERIFY(ctrl.paused());
+    QVERIFY(ctrl.continuityRestored());
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Continued 1"));
+    QCOMPARE(ctrl.manualQueueCount(), 0);
+    QCOMPARE(ctrl.upNextCount(), 1);
+    QCOMPARE(ctrl.positionMs(), qint64(91000));
 }
 
 QTEST_MAIN(TestAudioController)

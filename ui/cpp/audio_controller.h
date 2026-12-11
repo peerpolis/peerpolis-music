@@ -168,6 +168,17 @@ class AudioController : public QObject {
     Q_PROPERTY(qint64 restoredPositionMs READ restoredPositionMs NOTIFY sessionRestoreChanged)
     Q_PROPERTY(QString sessionRestoreNotice READ sessionRestoreNotice NOTIFY sessionRestoreChanged)
 
+    // UI Milestone 71: cross-device continuity. The applied session is always paused and
+    // source-less; the publish payload is a bounded display-only snapshot of this session.
+    Q_PROPERTY(bool continuityRestored READ continuityRestored NOTIFY sessionRestoreChanged)
+    Q_PROPERTY(QString continuitySourceLabel READ continuitySourceLabel NOTIFY sessionRestoreChanged)
+    Q_PROPERTY(qint64 continuityPositionMs READ continuityPositionMs NOTIFY sessionRestoreChanged)
+    Q_PROPERTY(int continuitySkippedCount READ continuitySkippedCount NOTIFY sessionRestoreChanged)
+    Q_PROPERTY(QString continuityRestoreNotice READ continuityRestoreNotice NOTIFY sessionRestoreChanged)
+    // True once the one-shot M56 restore reply has been handled (success or not). The
+    // launch continuity banner waits for it so the two surfaces cannot race.
+    Q_PROPERTY(bool sessionRestoreSettled READ sessionRestoreSettled NOTIFY sessionRestoreSettledChanged)
+
     Q_PROPERTY(bool lyricsLoading READ lyricsLoading NOTIFY lyricsChanged)
     Q_PROPERTY(QVariantList syncedLines READ syncedLines NOTIFY lyricsChanged)
     Q_PROPERTY(QString plainLyrics READ plainLyrics NOTIFY lyricsChanged)
@@ -346,6 +357,12 @@ public:
     bool sessionRestored() const { return m_sessionRestored; }
     qint64 restoredPositionMs() const { return m_restoredPositionMs; }
     QString sessionRestoreNotice() const { return m_sessionRestoreNotice; }
+    bool continuityRestored() const { return m_continuityRestored; }
+    QString continuitySourceLabel() const { return m_continuitySourceLabel; }
+    qint64 continuityPositionMs() const { return m_continuityPositionMs; }
+    int continuitySkippedCount() const { return m_continuitySkippedCount; }
+    QString continuityRestoreNotice() const { return m_continuityRestoreNotice; }
+    bool sessionRestoreSettled() const { return m_sessionRestoreSettled; }
 
     Q_INVOKABLE void applyTransferTelemetry(const QVariantMap& snapshot);
     Q_INVOKABLE bool isCurrentTrack(const QString& trackKey, const QString& recordingMbid,
@@ -371,6 +388,15 @@ public:
     void setSessionSaveDebounceMsForTest(int intervalMs) {
         m_sessionSaveDebounceMs = intervalMs > 0 ? intervalMs : 0;
     }
+    // UI Milestone 71: continuity publish coalescing used by the trigger tests. 0 is a
+    // real 0 ms single-shot timer: every trigger in the same event-loop turn coalesces.
+    void setContinuityPublishDebounceMsForTest(int intervalMs) {
+        m_continuityPublishDebounceMs = intervalMs > 0 ? intervalMs : 0;
+    }
+    // UI Milestone 71: synchronous final publish for quit/suspend (and tests).
+    void flushContinuityPublishBlocking();
+    // UI Milestone 71: apply a continuity session (queue + playhead), always paused.
+    Q_INVOKABLE void applyContinuitySession(const QVariantMap& session, const QString& deviceName);
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -492,6 +518,7 @@ signals:
     void repeatModeChanged();
     void queueChanged();
     void sessionRestoreChanged();
+    void sessionRestoreSettledChanged();
     void lyricsChanged();
     void activeLyricIndexChanged();
 
@@ -612,6 +639,16 @@ private:
     void setSessionRestored(bool restored);
     void maybeScheduleSessionPositionSave(qint64 posMs);
     static bool tracksMatch(const QVariantMap& a, const QVariantMap& b);
+
+    // UI Milestone 71: origin-aware queue application shared by the M56 restore and the
+    // M71 continuation, plus the continuity publish pipeline.
+    enum class ApplyOrigin { Restore, Continuity };
+    void applyQueueState(const QVariantMap& state, ApplyOrigin origin);
+    QVariantMap buildContinuitySnapshot() const;
+    void scheduleContinuityPublish(const QString& reason);
+    void publishContinuityNow(const QString& reason);
+    void applyContinuitySettingsMap(const QVariantMap& group);
+    void setSessionRestoreSettled(bool settled);
 
     void onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
     void onCoreEvent(const QString& eventType, const QString& payloadJson);
@@ -817,6 +854,24 @@ private:
     QString m_pendingPlaybackStateGetReqId;
     QString m_pendingPlaybackStateSaveReqId;
     QTimer m_sessionSaveDebounce;
+
+    // UI Milestone 71: continuity apply/publish state.
+    bool m_continuityRestored{false};
+    QString m_continuitySourceLabel;
+    qint64 m_continuityPositionMs{0};
+    int m_continuitySkippedCount{0};
+    QString m_continuityRestoreNotice;
+    bool m_sessionRestoreSettled{false};
+    bool m_continuityApplying{false};
+    bool m_continuityEnabled{true};
+    bool m_continuityUnsupported{false};
+    int m_continuityPublishDebounceMs{750};
+    QTimer m_continuityPublishDebounce;
+    QString m_continuityPendingReason;
+    QString m_lastContinuitySignature;
+    QString m_lastContinuityTrackKey;
+    bool m_lastContinuityPlaying{false};
+    QString m_pendingContinuityPublishReqId;
 
     JsonListModel m_manualQueueModel;
     JsonListModel m_upNextModel;

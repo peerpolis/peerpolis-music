@@ -42,6 +42,7 @@ Rectangle {
     signal partyNext()
     signal openDebugTraceRequested()
     signal openDownloadsRequested()
+    signal openContinuityRequested()
 
     readonly property bool isPartyMode: partyActive || (hasCtrl && audioController.partyModeActive)
     readonly property bool isPartyHost: isPartyMode && (partyIsHost || (hasCtrl && audioController.partyIsHost))
@@ -545,6 +546,58 @@ Rectangle {
                     anchors.leftMargin: Theme.spaceSm
                     anchors.rightMargin: Theme.spaceSm
                     text: restoredSessionChip.chipText
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            // UI Milestone 71: the continued session is visible but silent until Play.
+            Rectangle {
+                id: continuityChip
+                objectName: "playerContinuityChip"
+                readonly property bool continued: playerBar.hasCtrl && audioController.continuityRestored
+                readonly property bool unavailable: continued && playerBar.hasCtrl && audioController.errorString.length > 0
+                readonly property string sourceLabel: playerBar.hasCtrl ? audioController.continuitySourceLabel : ""
+                readonly property int skippedCount: playerBar.hasCtrl ? audioController.continuitySkippedCount : 0
+                readonly property string chipText: {
+                    if (unavailable) return qsTr("Continued track is no longer available · Choose another track or a different source")
+                    if (!continued) return ""
+                    var posMs = playerBar.hasCtrl ? audioController.continuityPositionMs : 0
+                    var posText = playerBar.hasBridge ? coreBridge.formatDurationMs(posMs) : String(posMs)
+                    var source = sourceLabel.length > 0 ? sourceLabel : qsTr("your other device")
+                    var base = qsTr("Continued from %1 · paused at %2").arg(source).arg(posText)
+                    if (skippedCount > 0) base += " · " + qsTr("%1 tracks skipped").arg(skippedCount)
+                    return base
+                }
+                readonly property string accessibleDescription: {
+                    if (unavailable) return qsTr("The continued queue was loaded but this track has no playable source. Choose another track or pick a different source.")
+                    if (continued) return qsTr("The queue and playhead were loaded from another of your devices. Playback is paused until you press Play, and that device is not controlled from here.")
+                    return qsTr("No continued session.")
+                }
+                visible: chipText.length > 0 && !restoredSessionChip.visible
+                Layout.preferredWidth: Math.min(360, contChipLabel.implicitWidth + Theme.spaceSm * 2)
+                Layout.maximumWidth: 360
+                implicitHeight: 26
+                radius: Theme.radiusPill
+                color: Theme.tintColor(Theme.accent, 0.12)
+                border.width: 1
+                border.color: Theme.tintColor(Theme.accent, 0.35)
+                Accessible.role: Accessible.StaticText
+                Accessible.name: unavailable ? qsTr("Continued track unavailable") : qsTr("Continued session")
+                Accessible.description: accessibleDescription
+
+                HoverToolTip {
+                    text: continuityChip.accessibleDescription
+                }
+
+                Label {
+                    id: contChipLabel
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
+                    text: continuityChip.chipText
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                     elide: Text.ElideRight
@@ -1224,6 +1277,44 @@ Rectangle {
                 HoverToolTip {
                     text: qsTr("Synced Lyrics")
                     shortcut: Shortcuts.label("toggleLyrics")
+                }
+            }
+
+            ToolButton {
+                id: devicesBtn
+                objectName: "playerDevicesButton"
+                readonly property string accessibleName: qsTr("Your devices")
+                readonly property bool continuitySupported: {
+                    if (!playerBar.hasBridge || !coreBridge.daemonCapabilities) return false
+                    var caps = coreBridge.daemonCapabilities.continuity
+                    return !!(caps && caps.supported === true)
+                }
+                readonly property bool continuityProbed: !!(playerBar.hasBridge
+                    && coreBridge.daemonCapabilities && coreBridge.daemonCapabilities.probed === true)
+                Accessible.name: accessibleName
+                Accessible.description: qsTr("Shows what your other devices last reported playing, and lets you continue here, paused.")
+                visible: playerBar.hasBridge && coreBridge.daemonConnected
+                enabled: !continuityProbed || continuitySupported
+                implicitWidth: 28
+                implicitHeight: 28
+                text: "⇆"
+                onClicked: playerBar.openContinuityRequested()
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: devicesBtn.hovered ? Theme.bgElevated : "transparent"
+                }
+                contentItem: Label {
+                    text: devicesBtn.text
+                    color: devicesBtn.enabled ? Theme.textSecondary : Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                HoverToolTip {
+                    text: !devicesBtn.enabled
+                        ? qsTr("Update PeerPolis Core to use continuity.")
+                        : qsTr("Your devices — continue from another device")
                 }
             }
 

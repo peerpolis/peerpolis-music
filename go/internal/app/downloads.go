@@ -957,6 +957,7 @@ func (r *Router) launchSessionTrackRetry(ctx context.Context, sess library.Downl
 	_ = r.Emit("downloads.updated", map[string]any{
 		"download_id": newSess.SessionID, "scope_key": sess.ScopeKey, "action": "retry",
 	})
+	store := r.downloadsStore
 	go func() {
 		preserved := preservedProgressFromSessionTracks(tracks)
 		res, err := r.offlineMgr.PinItemsWithOptions(runCtx, sess.ScopeType, sess.ScopeID, newPlan.Items, library.OfflinePinOptions{
@@ -965,7 +966,9 @@ func (r *Router) launchSessionTrackRetry(ctx context.Context, sess library.Downl
 			PreservedTracks:     preserved,
 		})
 		if err != nil {
-			_ = r.downloadsStore.SetState(context.Background(), newSess.SessionID, "failed", "internal", "Retry failed.", nowUnix())
+			if store != nil {
+				_ = store.SetState(context.Background(), newSess.SessionID, "failed", "internal", "Retry failed.", nowUnix())
+			}
 			_ = r.Emit("downloads.updated", map[string]any{
 				"download_id": newSess.SessionID, "scope_key": sess.ScopeKey, "action": "finalize", "state": "failed",
 			})

@@ -507,6 +507,10 @@ type Router struct {
 	ytMetaStore       *library.YouTubeMetaStore
 	libraryMigration  *library.LibraryMigrationStore
 	availability      *availabilityTracker
+	// UI M71: bounded pieces_root -> content_id cache used when publishing a
+	// continuity state for a track that is already in the daemon library.
+	continuityMu     sync.Mutex
+	continuityByRoot map[string]string
 
 	ytAlbumSpecsMu sync.Mutex
 	ytAlbumSpecs   map[string]map[string]library.OfflineTrackSpec
@@ -1580,6 +1584,14 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handlePlaybackComfortsSleepTimerCancel(comforts, reqJSON)
 		case "playback.comforts.track_ended":
 			return r.handlePlaybackComfortsTrackEnded(comforts, reqJSON)
+		case "continuity.publish":
+			return r.handleContinuityPublish(callCtx, daemonClient, store, reqJSON)
+		case "continuity.list":
+			return r.handleContinuityList(callCtx, daemonClient, store, reqJSON)
+		case "continuity.continue":
+			return r.handleContinuityContinue(callCtx, daemonClient, store, reqJSON)
+		case "continuity.setNeverAsk":
+			return r.handleContinuitySetNeverAsk(store, reqJSON)
 		case "library.sync.status":
 			return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
 		case "library.sync.run":

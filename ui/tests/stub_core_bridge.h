@@ -290,6 +290,7 @@ private:
             QStringLiteral("library"),
             QStringLiteral("debrid_source"),
             QStringLiteral("youtube"),
+            QStringLiteral("continuity"),
         };
     }
 
@@ -503,6 +504,13 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool sessionRestored MEMBER sessionRestored NOTIFY propertyChanged)
     Q_PROPERTY(qint64 restoredPositionMs MEMBER restoredPositionMs NOTIFY propertyChanged)
     Q_PROPERTY(QString sessionRestoreNotice MEMBER sessionRestoreNotice NOTIFY propertyChanged)
+    // UI Milestone 71 continuity contract (mirrors the real controller).
+    Q_PROPERTY(bool continuityRestored MEMBER continuityRestored NOTIFY propertyChanged)
+    Q_PROPERTY(QString continuitySourceLabel MEMBER continuitySourceLabel NOTIFY propertyChanged)
+    Q_PROPERTY(qint64 continuityPositionMs MEMBER continuityPositionMs NOTIFY propertyChanged)
+    Q_PROPERTY(int continuitySkippedCount MEMBER continuitySkippedCount NOTIFY propertyChanged)
+    Q_PROPERTY(QString continuityRestoreNotice MEMBER continuityRestoreNotice NOTIFY propertyChanged)
+    Q_PROPERTY(bool sessionRestoreSettled MEMBER sessionRestoreSettled NOTIFY propertyChanged)
 
 signals:
     void propertyChanged();
@@ -612,6 +620,18 @@ public:
         emit propertyChanged();
     }
 
+    // UI Milestone 71: records the applied continuation so a QML test can assert the
+    // session and source label without a live AudioController.
+    Q_INVOKABLE void applyContinuitySession(const QVariantMap& session, const QString& deviceName) {
+        ++continuityApplyCalls;
+        appliedContinuitySession = session;
+        continuitySourceLabel = deviceName;
+        continuityRestored = true;
+        sessionRestored = false;
+        continuitySkippedCount = session.value(QStringLiteral("skipped_count")).toInt();
+        continuityPositionMs = session.value(QStringLiteral("position_ms")).toLongLong();
+        emit propertyChanged();
+    }
     Q_INVOKABLE void resolveSourcesForTrack(const QVariant& = QVariant(), const QVariant& = QVariant(), const QVariant& = QVariant()) { ++resolveCalls; }
     // UI Milestone 63: one external-search action replaces the two old buttons.
     Q_INVOKABLE void searchAllSources() { ++searchAllCalls; emit propertyChanged(); }
@@ -838,6 +858,14 @@ public:
     bool sessionRestored = false;
     qint64 restoredPositionMs = 0;
     QString sessionRestoreNotice;
+    bool continuityRestored = false;
+    QString continuitySourceLabel;
+    qint64 continuityPositionMs = 0;
+    int continuitySkippedCount = 0;
+    QString continuityRestoreNotice;
+    bool sessionRestoreSettled = true;
+    int continuityApplyCalls = 0;
+    QVariantMap appliedContinuitySession;
     bool resolving = false;
     QString errorString;
     qint64 positionMs = 0;

@@ -420,6 +420,8 @@ type Settings struct {
 	Search SearchSettings `json:"search"`
 	// PlaybackSession is the UI M56 client-local playback session configuration.
 	PlaybackSession PlaybackSessionSettings `json:"playback_session"`
+	// Continuity is the UI M71 client-local cross-device continuity configuration.
+	Continuity ContinuitySettings `json:"continuity"`
 	// HomeDiscover configures the optional discovery shelves shown on HomeView (UI M42).
 	HomeDiscover HomeDiscoverSettings `json:"home_discover"`
 }
@@ -474,6 +476,51 @@ type PlaybackSessionSettings struct {
 	// playhead on this device. Default true; turning it off deletes the stored rows.
 	// The session itself lives in SQLite; this flag is a policy switch, never state.
 	RememberSession bool `json:"remember_session"`
+}
+
+// ContinuitySettings controls the client-local cross-device continuity policy
+// (UI M71). The playback state itself lives in the daemon's Tier 0 self-group;
+// this struct only decides whether this device shares, lists and prompts.
+type ContinuitySettings struct {
+	// Enabled is the master switch: it publishes this device's playback state and
+	// allows listing and continuing other devices. Default true.
+	Enabled bool `json:"enabled"`
+	// PromptOnLaunch offers the freshest other-device state as a launch banner.
+	// Default true. Turning Enabled off also suppresses the prompt.
+	PromptOnLaunch bool `json:"prompt_on_launch"`
+	// NeverAskDeviceIDs suppresses the launch prompt for specific daemon device
+	// ids. Bounded to ContinuityMaxNeverAsk entries of at most
+	// ContinuityMaxNeverAskIDLen characters. Prompts only: the device remains
+	// listed and continuable on demand.
+	NeverAskDeviceIDs []string `json:"never_ask_device_ids"`
+}
+
+const (
+	// ContinuityMaxNeverAsk bounds the persisted "never ask" device list.
+	ContinuityMaxNeverAsk = 50
+	// ContinuityMaxNeverAskIDLen bounds one persisted device id.
+	ContinuityMaxNeverAskIDLen = 128
+)
+
+// NormalizeContinuityNeverAsk trims, dedupes and bounds a "never ask" device id
+// list, preserving insertion order (oldest first) and dropping the oldest id
+// when the cap is exceeded. It is applied on every settings write so a caller
+// cannot grow the persisted list without bound.
+func NormalizeContinuityNeverAsk(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, id := range raw {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > ContinuityMaxNeverAskIDLen || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) > ContinuityMaxNeverAsk {
+		out = out[len(out)-ContinuityMaxNeverAsk:]
+	}
+	return out
 }
 
 // RedactedForLog returns a copy of Settings with all API keys, tokens, and secrets redacted.
@@ -644,6 +691,11 @@ func DefaultSettings() Settings {
 		},
 		PlaybackSession: PlaybackSessionSettings{
 			RememberSession: true,
+		},
+		Continuity: ContinuitySettings{
+			Enabled:           true,
+			PromptOnLaunch:    true,
+			NeverAskDeviceIDs: []string{},
 		},
 		HomeDiscover: HomeDiscoverSettings{
 			FreshReleasesEnabled:   false,
@@ -862,6 +914,7 @@ func normalizeSettings(s Settings) Settings {
 	s.DebridSource.RequesterPeers = peers
 	s.HomeDiscover.SelectedGenre = NormalizeHomeGenre(s.HomeDiscover.SelectedGenre)
 	s.HomeDiscover.SelectedDecade = NormalizeHomeDecade(s.HomeDiscover.SelectedDecade)
+	s.Continuity.NeverAskDeviceIDs = NormalizeContinuityNeverAsk(s.Continuity.NeverAskDeviceIDs)
 	return s
 }
 

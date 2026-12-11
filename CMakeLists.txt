@@ -226,6 +226,9 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/diagnostics/ConnectionTable.qml
         ui/qml/components/diagnostics/TrackerTable.qml
         ui/qml/components/NowPlayingSheet.qml
+        ui/qml/components/ContinuitySheet.qml
+        ui/qml/components/ContinuityPrompt.qml
+        ui/qml/components/ContinuityConfirmDialog.qml
         ui/qml/components/KeyboardShortcutsDialog.qml
         ui/qml/components/EqualizerDialog.qml
         ui/qml/components/QueuePanel.qml

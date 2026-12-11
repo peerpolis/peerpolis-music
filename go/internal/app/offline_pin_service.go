@@ -344,10 +344,14 @@ func (r *Router) createDownloadSession(ctx context.Context, req OfflinePinReques
 }
 
 func (r *Router) finalizeDownloadSession(ctx context.Context, sess *library.DownloadSession, plan *offlinePinPlan, res library.PinResult) {
-	if r.downloadsStore == nil || sess == nil {
+	// Capture the store once: Router.Stop() nils the field, and a retry goroutine may
+	// reach this point after shutdown. Reading r.downloadsStore at each call site
+	// would race with that write and panic (M41 retry under load).
+	store := r.downloadsStore
+	if store == nil || sess == nil {
 		return
 	}
-	tracks, _ := r.downloadsStore.ListItems(ctx, sess.SessionID, 0, 10000)
+	tracks, _ := store.ListItems(ctx, sess.SessionID, 0, 10000)
 	byKey := make(map[string]*library.DownloadSessionTrack, len(tracks))
 	for i := range tracks {
 		byKey[tracks[i].TrackKey] = &tracks[i]
@@ -403,8 +407,8 @@ func (r *Router) finalizeDownloadSession(ctx context.Context, sess *library.Down
 			pending++
 		}
 	}
-	_ = r.downloadsStore.ReplaceTracks(ctx, sess.SessionID, tracks)
-	_ = r.downloadsStore.UpdateProgress(ctx, sess.SessionID, completed, failed, unmatched, pending, sess.BytesDone, sess.BytesTotal)
+	_ = store.ReplaceTracks(ctx, sess.SessionID, tracks)
+	_ = store.UpdateProgress(ctx, sess.SessionID, completed, failed, unmatched, pending, sess.BytesDone, sess.BytesTotal)
 	state := "completed"
 	switch {
 	case res.Paused:
@@ -420,7 +424,7 @@ func (r *Router) finalizeDownloadSession(ctx context.Context, sess *library.Down
 	if state == "completed" || state == "partial" || state == "canceled" || state == "failed" {
 		finished = nowUnix()
 	}
-	_ = r.downloadsStore.SetState(ctx, sess.SessionID, state, "", res.Message, finished)
+	_ = store.SetState(ctx, sess.SessionID, state, "", res.Message, finished)
 	// UI M32: record the album/content mapping for completed downloads before
 	// the event is emitted, so downloads/album-source consumers see it.
 	r.recordCompletedDownloadMapping(ctx, sess, plan, tracks, state, completed)
