@@ -61,6 +61,8 @@ const (
 	castCopyDisabled     = "Casting needs the LAN media server. In peerpolisd's config.toml set [mediaserver] enabled = true, then restart peerpolisd."
 	castCopyLoopback     = "Casting needs the media server on your network. Set allow_lan = true (and a non-loopback bind, e.g. 0.0.0.0:17424) in [mediaserver], then restart peerpolisd."
 	castCopyDLNA         = "Casting needs the DLNA face. Set [mediaserver] dlna = true with allow_lan = true, then restart peerpolisd."
+	castCopyChromecast   = "Chromecast casting is turned off. Enable it in Settings → Playback → Chromecast."
+	castCopyCastingOff   = "Casting is turned off. Enable Chromecast in Settings, or turn on the media server's DLNA face in peerpolisd."
 	castCopyNoServer     = "Could not reach PeerPolis's media server at %s."
 	castCopyNoDevices    = "No cast devices found. Make sure your TV or speaker is on the same network."
 	castCopyNotLibrary   = "This track isn't in your shared library, so it can't be cast. Casting works for tracks in your PeerPolis library."
@@ -326,7 +328,12 @@ func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaSe
 		dlna.Reason = "dlna_disabled"
 		dlna.Message = castCopyDLNA
 	}
-	chrome := castBackendGate{Supported: reachable}
+	chromecastEnabled := m.chromecastEnabled()
+	chrome := castBackendGate{Supported: reachable && chromecastEnabled}
+	if reachable && !chromecastEnabled {
+		chrome.Reason = "chromecast_disabled"
+		chrome.Message = castCopyChromecast
+	}
 	if !reachable {
 		dlna.Reason = "media_server_unreachable"
 		dlna.Message = fmt.Sprintf(castCopyNoServer, base)
@@ -342,10 +349,14 @@ func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaSe
 		},
 	}
 	if !gate.Supported {
-		if !reachable {
+		switch {
+		case !reachable:
 			gate.Reason = "media_server_unreachable"
 			gate.Message = fmt.Sprintf(castCopyNoServer, base)
-		} else {
+		case !status.GetDlnaEnabled() && !chromecastEnabled:
+			gate.Reason = "cast_disabled"
+			gate.Message = castCopyCastingOff
+		default:
 			gate.Reason = "dlna_disabled"
 			gate.Message = castCopyDLNA
 		}
@@ -431,8 +442,12 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 	}
 
 	seen := make(map[string]struct{}, len(devices))
+	chromecastEnabled := m.chromecastEnabled()
 	merged := make([]cast.Device, 0, len(devices))
 	for _, device := range devices {
+		if device.TransportKind() == cast.KindChromecast && !chromecastEnabled {
+			continue
+		}
 		key := device.TransportKind() + "|" + device.UDN
 		if _, dup := seen[key]; dup {
 			continue
@@ -782,6 +797,9 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 	if deviceUDN != "" && entry.device.UDN != deviceUDN {
 		return cast.Snapshot{}, cast.NewError("renderer_unreachable", "This cast device is no longer available.")
 	}
+	if entry.device.TransportKind() == cast.KindChromecast && !m.chromecastEnabled() {
+		return cast.Snapshot{}, cast.NewError("chromecast_disabled", castCopyChromecast)
+	}
 	if positionMS < 0 {
 		positionMS = 0
 	}
@@ -848,11 +866,33 @@ func (m *castManager) forgetDevice() {
 
 // devicesSnapshot returns the cached device list and its age.
 func (m *castManager) devicesSnapshot() ([]cast.Device, time.Time) {
+	chromecastEnabled := m.chromecastEnabled()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]cast.Device, len(m.devices))
-	copy(out, m.devices)
+	out := make([]cast.Device, 0, len(m.devices))
+	for _, device := range m.devices {
+		if device.TransportKind() == cast.KindChromecast && !chromecastEnabled {
+			continue
+		}
+		out = append(out, device)
+	}
 	return out, m.devicesAt
+}
+
+// chromecastEnabled reports the user preference (default on).
+func (m *castManager) chromecastEnabled() bool {
+	if m.settings == nil {
+		return true
+	}
+	return m.settings.Get().Cast.ChromecastCastingEnabled()
+}
+
+// invalidateGate forces the next cast.status/discover to re-evaluate after a
+// setting change (the gate is otherwise cached for a few seconds).
+func (m *castManager) invalidateGate() {
+	m.mu.Lock()
+	m.gateAt = time.Time{}
+	m.mu.Unlock()
 }
 
 // ---------------------------------------------------------------------------

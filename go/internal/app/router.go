@@ -2572,6 +2572,12 @@ func (r *Router) handleSettingsUpdate(
 	if err != nil {
 		return EncodeError(fmt.Errorf("persist settings: %w", err))
 	}
+	// UI M66.2: a Chromecast switch change must apply immediately, not after the
+	// cast capability cache expires.
+	if mgr := r.castManagerOrNil(); mgr != nil &&
+		before.Cast.ChromecastCastingEnabled() != updated.Cast.ChromecastCastingEnabled() {
+		mgr.invalidateGate()
+	}
 	if before.Desktop.CrashReportsEnabled != updated.Desktop.CrashReportsEnabled {
 		r.syncDesktopCrashConsent(updated.Desktop.CrashReportsEnabled)
 	}

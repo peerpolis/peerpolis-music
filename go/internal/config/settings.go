@@ -456,6 +456,9 @@ type Settings struct {
 // offer it first. It never stores credentials or media URLs: only the device's
 // identity and its description/control endpoints (both are LAN metadata).
 type CastSettings struct {
+	// ChromecastEnabled toggles Chromecast/Google TV discovery and casting.
+	// A nil pointer means enabled, so existing settings files keep the default.
+	ChromecastEnabled  *bool  `json:"chromecast_enabled,omitempty"`
 	LastDeviceKind     string `json:"last_device_kind"`
 	LastDeviceUDN      string `json:"last_device_udn"`
 	LastDeviceName     string `json:"last_device_name"`
@@ -1000,8 +1003,18 @@ func normalizeDismissedVersion(raw string) string {
 	return v
 }
 
-// normalizeCastSettings trims and bounds the persisted last renderer.
+// ChromecastCastingEnabled reports whether Chromecast casting is on (default).
+func (c CastSettings) ChromecastCastingEnabled() bool {
+	return c.ChromecastEnabled == nil || *c.ChromecastEnabled
+}
+
+// normalizeCastSettings trims and bounds the persisted last renderer and
+// defaults the Chromecast switch to on.
 func normalizeCastSettings(c CastSettings) CastSettings {
+	if c.ChromecastEnabled == nil {
+		enabled := true
+		c.ChromecastEnabled = &enabled
+	}
 	switch c.LastDeviceKind {
 	case "dlna", "chromecast":
 		// keep
@@ -1091,12 +1104,22 @@ func NewSettingsStore(path string) (*SettingsStore, error) {
 func (st *SettingsStore) Get() Settings {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
-	return st.current
+	return cloneSettings(st.current)
+}
+
+// cloneSettings isolates pointer-valued fields so a caller can never mutate the
+// live store through a snapshot (settings.update overlays decode into a copy).
+func cloneSettings(s Settings) Settings {
+	if s.Cast.ChromecastEnabled != nil {
+		enabled := *s.Cast.ChromecastEnabled
+		s.Cast.ChromecastEnabled = &enabled
+	}
+	return s
 }
 
 // Update validates, persists atomically to disk, and updates in-memory settings.
 func (st *SettingsStore) Update(next Settings) (Settings, error) {
-	normalized := normalizeSettings(next)
+	normalized := normalizeSettings(cloneSettings(next))
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -1105,7 +1128,7 @@ func (st *SettingsStore) Update(next Settings) (Settings, error) {
 		return Settings{}, err
 	}
 	st.current = normalized
-	return normalized, nil
+	return cloneSettings(normalized), nil
 }
 
 // Mutate applies fn to a copy of the current settings and persists it under the store lock.
@@ -1118,7 +1141,7 @@ func (st *SettingsStore) Mutate(fn func(*Settings) error) (Settings, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	next := st.current
+	next := cloneSettings(st.current)
 	if err := fn(&next); err != nil {
 		return Settings{}, err
 	}

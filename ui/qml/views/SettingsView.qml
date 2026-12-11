@@ -80,6 +80,7 @@ ScrollView {
     property string streamBaseUrlOverride: ""
     property string qualityProfile: "lossless"
     property bool preferPeerPolisGroups: true
+    property bool chromecastEnabled: true
     property string externalFallbackMode: "auto"
     property string selectedAudioDeviceId: ""
     property string audioBackendPref: "auto"
@@ -1325,6 +1326,9 @@ ScrollView {
                 lastfm_api_key: lastFMApiKey,
                 deezer_enabled: deezerEnabled
             },
+            cast: {
+                chromecast_enabled: chromecastEnabled
+            },
             daemon: {
                 grpc_addr: daemonGrpcAddr,
                 stream_base_url_override: streamBaseUrlOverride
@@ -1466,6 +1470,10 @@ ScrollView {
         if (data.daemon) {
             daemonGrpcAddr = data.daemon.grpc_addr ? data.daemon.grpc_addr : ""
             streamBaseUrlOverride = data.daemon.stream_base_url_override ? data.daemon.stream_base_url_override : ""
+        }
+        if (data.cast) {
+            chromecastEnabled = data.cast.chromecast_enabled !== undefined
+                ? !!data.cast.chromecast_enabled : true
         }
         if (data.playback_session) {
             playbackSessionRemember = data.playback_session.remember_session !== undefined
@@ -2831,6 +2839,31 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "playback.prefer_peerpolis_groups"
+                }
+
+                CheckBox {
+                    objectName: "settingsCastChromecastToggle"
+                    property string helpKey: "cast.chromecast_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    text: qsTr("Enable casting to Chromecast and Google TV devices")
+                    checked: settingsView.chromecastEnabled
+                    onToggled: {
+                        settingsView.chromecastEnabled = checked
+                        settingsView.saveSettings()
+                    }
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "cast.chromecast_enabled"
                 }
 
                 GridLayout {

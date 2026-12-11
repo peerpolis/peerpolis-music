@@ -1,0 +1,194 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/cast"
+	casttest "github.com/peerpolis/peerpolis-music/go/internal/cast/casttest"
+	"github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast"
+	chromecasttest "github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast/casttest"
+	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	vcast "github.com/vishen/go-chromecast/cast"
+)
+
+// UI M66.2: Chromecast is advertised by default and the Settings switch turns
+// it off without disabling DLNA or the media server.
+
+func m662Store(t *testing.T) *config.SettingsStore {
+	t.Helper()
+	store, err := config.NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatalf("NewSettingsStore: %v", err)
+	}
+	return store
+}
+
+func m662Router(t *testing.T, fake castRPCClient, store *config.SettingsStore, ssdp cast.Searcher, mdns chromecast.Discoverer, conn *chromecasttest.FakeConn) (*Router, *castManager) {
+	t.Helper()
+	sink := &m66EventSink{}
+	mgr := newCastManager(fake, store, nil, sink.emit)
+	if ssdp != nil {
+		mgr.searcher = ssdp
+	}
+	mgr.mdns = mdns
+	if conn != nil {
+		session := chromecast.NewSession(mgr.onEvent, time.Now, func() vcast.Conn { return conn })
+		session.SetTimeouts(300*time.Millisecond, 800*time.Millisecond)
+		mgr.chrome = session
+	}
+	r := &Router{castMgr: mgr, settingsStore: store, logger: slog.Default(), started: true, ctx: context.Background()}
+	t.Cleanup(func() { mgr.Close() })
+	return r, mgr
+}
+
+func m662DisableChromecast(t *testing.T, store *config.SettingsStore) {
+	t.Helper()
+	next := store.Get()
+	disabled := false
+	next.Cast.ChromecastEnabled = &disabled
+	if _, err := store.Update(next); err != nil {
+		t.Fatalf("disable chromecast: %v", err)
+	}
+}
+
+func TestM66_2ChromecastEnabledByDefault(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = false
+	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
+	store := m662Store(t)
+	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	r, _ := m662Router(t, fake, store, nil, mdns, chromecasttest.NewFakeConn())
+
+	if !store.Get().Cast.ChromecastCastingEnabled() {
+		t.Fatal("Chromecast must be enabled by default")
+	}
+	get := decodeM66[map[string]any](t, callM66(t, r, "settings.get", nil), "settings.get")
+	castSection, ok := get["cast"].(map[string]any)
+	if !ok {
+		t.Fatalf("settings.get cast = %#v", get["cast"])
+	}
+	if castSection["chromecast_enabled"] != true {
+		t.Fatalf("chromecast_enabled = %#v", castSection["chromecast_enabled"])
+	}
+
+	discovered := decodeM66[struct {
+		Devices    []castDeviceView `json:"devices"`
+		Capability castGate         `json:"capability"`
+	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
+	if !discovered.Capability.Supported {
+		t.Fatalf("capability = %+v", discovered.Capability)
+	}
+	if backend := discovered.Capability.Backends[cast.KindChromecast]; !backend.Supported || backend.Reason != "" {
+		t.Fatalf("chromecast gate = %+v", backend)
+	}
+	if len(discovered.Devices) != 1 || discovered.Devices[0].Kind != cast.KindChromecast {
+		t.Fatalf("devices = %+v", discovered.Devices)
+	}
+}
+
+func TestM66_2ChromecastDisabledGatesAndHidesDevices(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = false
+	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
+	store := m662Store(t)
+	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	conn := chromecasttest.NewFakeConn()
+	r, _ := m662Router(t, fake, store, nil, mdns, conn)
+
+	// Prepare while enabled so a stale token exists after the switch flips.
+	callM66(t, r, "cast.discover", map[string]any{})
+	prepared := decodeM66[struct {
+		Castable  bool   `json:"castable"`
+		PrepareID string `json:"prepare_id"`
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"track": m66Track()}), "prepare")
+	if !prepared.Castable || prepared.PrepareID == "" {
+		t.Fatalf("prepare = %+v", prepared)
+	}
+
+	env := callM66(t, r, "settings.update", map[string]any{
+		"cast": map[string]any{"chromecast_enabled": false},
+	})
+	if env.Error != "" {
+		t.Fatalf("settings.update: %s", env.Error)
+	}
+	if store.Get().Cast.ChromecastCastingEnabled() {
+		t.Fatal("setting did not persist as disabled")
+	}
+
+	started := decodeM66[struct {
+		Started bool   `json:"started"`
+		Code    string `json:"code"`
+	}](t, callM66(t, r, "cast.start", map[string]any{
+		"prepare_id":   prepared.PrepareID,
+		"position_ms":  1_000,
+		"local_paused": true,
+	}), "start")
+	if started.Started || started.Code != "chromecast_disabled" {
+		t.Fatalf("stale start = %+v", started)
+	}
+	if conn.Started() {
+		t.Fatal("disabled Chromecast was dialed")
+	}
+
+	discovered := decodeM66[struct {
+		Devices    []castDeviceView `json:"devices"`
+		Capability castGate         `json:"capability"`
+	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
+	if discovered.Capability.Supported {
+		t.Fatalf("capability = %+v", discovered.Capability)
+	}
+	if discovered.Capability.Reason != "cast_disabled" {
+		t.Fatalf("reason = %q, want cast_disabled", discovered.Capability.Reason)
+	}
+	if len(discovered.Devices) != 0 {
+		t.Fatalf("devices = %+v", discovered.Devices)
+	}
+	if mdns.Calls() != 1 {
+		// The first (enabled) discovery browsed once; the disabled one must not.
+		t.Fatalf("mDNS browse count = %d, want 1", mdns.Calls())
+	}
+}
+
+func TestM66_2ChromecastDisabledKeepsDLNA(t *testing.T) {
+	t.Parallel()
+	renderer := casttest.NewRenderer()
+	t.Cleanup(renderer.Close)
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = true
+	searcher := &casttest.Searcher{}
+	searcher.Add(renderer.SSDPResponse())
+	store := m662Store(t)
+	m662DisableChromecast(t, store)
+	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	r, _ := m662Router(t, fake, store, searcher, mdns, chromecasttest.NewFakeConn())
+
+	discovered := decodeM66[struct {
+		Devices    []castDeviceView `json:"devices"`
+		Capability castGate         `json:"capability"`
+	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
+	if !discovered.Capability.Supported {
+		t.Fatalf("capability = %+v", discovered.Capability)
+	}
+	if !discovered.Capability.Backends[cast.KindDLNA].Supported {
+		t.Fatalf("dlna gate = %+v", discovered.Capability.Backends[cast.KindDLNA])
+	}
+	if backend := discovered.Capability.Backends[cast.KindChromecast]; backend.Supported || backend.Reason != "chromecast_disabled" {
+		t.Fatalf("chromecast gate = %+v", backend)
+	}
+	if len(discovered.Devices) != 1 || discovered.Devices[0].Kind != cast.KindDLNA {
+		t.Fatalf("devices = %+v", discovered.Devices)
+	}
+	if mdns.Calls() != 0 {
+		t.Fatalf("mDNS browsed while Chromecast is disabled: %d", mdns.Calls())
+	}
+}

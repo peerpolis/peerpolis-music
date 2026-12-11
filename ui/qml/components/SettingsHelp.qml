@@ -59,6 +59,9 @@ QtObject {
         "playback.prefer_peerpolis_groups": {
             text: qsTr("Try local and group sources before external addons.")
         },
+        "cast.chromecast_enabled": {
+            text: qsTr("Chromecast and Google TV devices appear in the cast picker. Turn this off to keep casting to DLNA renderers only.")
+        },
         "playback.source_order": {
             text: qsTr("Set the priority order for Internet Archive, Debrid-cached, PeerPolis group, public swarm, and YouTube Music sources."),
             note: qsTr("Local on-disk files always play first.")

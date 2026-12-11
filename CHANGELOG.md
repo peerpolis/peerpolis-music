@@ -6,6 +6,43 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-11
+
+### Milestone
+
+UI Milestone 66.2 — Chromecast Opt-out
+([SPEC.md §8 UI M66.2](SPEC.md#ui-milestone-662-chromecast-opt-out)).
+
+### Added
+
+- **Settings switch**: "Enable casting to Chromecast and Google TV devices" in
+  Playback, on by default and persisted as `cast.chromecast_enabled`. Turning it
+  off stops mDNS browsing, removes Chromecast rows (including cached ones), makes
+  the gate report `chromecast_disabled`, and rejects a stale prepare token; DLNA
+  renderers and the media server keep working, and the change applies without a
+  restart (the capability cache is invalidated on save).
+- **Aggregate copy**: when Chromecast is off and the media server's DLNA face is
+  also off, the picker explains that casting is turned off instead of blaming the
+  DLNA face alone.
+
+### Changed
+
+- `SettingsStore.Get`/`Update`/`Mutate` now clone pointer-valued settings so a
+  `settings.update` overlay can never mutate the live store through a shared
+  pointer (the new `chromecast_enabled` field exposed the aliasing).
+- Chromecast casting pairs with **Core M34.1** (`0.57.0`), which publishes the
+  CORS contract on the media server's `/media/` and `/art/` faces; older daemons
+  still serve media but may be refused by receivers that require CORS.
+
+### Verification
+
+- `TestM66_2ChromecastEnabledByDefault`,
+  `TestM66_2ChromecastDisabledGatesAndHidesDevices`,
+  `TestM66_2ChromecastDisabledKeepsDLNA`,
+  `TestCastChromecastEnabledDefaultAndRoundTrip`, `m24_1_ui`, `m66_1_ui`, the
+  full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`,
+  `make verify`.
+
 ## [0.80.1] - 2026-12-11
 
 ### Security
