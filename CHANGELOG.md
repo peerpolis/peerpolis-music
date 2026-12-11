@@ -33,7 +33,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
   interop) from the feature gap analysis (`FEATURE_GAP_ANALYSIS.md`). Documentation only — no
   shipped behaviour changed.
 
-- Registered **UI M70** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
+- Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
 
 ## [0.73.1] - 2026-12-11
 

@@ -1278,8 +1278,8 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Verification:** `TestM69SpotifyExportImportPreview`, `TestM69YouTubeMusicExportImportPreview`, `TestM69PlaylistExportRoundTrip`, offscreen `m69_ui` (plus `m57_ui`/`m59_1_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
 
-### UI Milestone 70: Cross-Device Continuity UI
+### UI Milestone 71: Cross-Device Continuity UI
 * **Goal:** Surface Core M37.1: list the user's same-`UserKey` devices with last-seen/playing state, offer "Continue on this device" (track + queue + position), and prompt on launch — always paused until the user presses play, never taking over another device silently.
 * **Packages & Files:** `go/internal/app/` (continuity commands over the additive `GetContinuityState` RPC), `go/internal/daemon/` (capability gate for older daemons), `ui/qml/components/ContinuitySheet.qml`, `ui/qml/Main.qml` (launch prompt), `SettingsView.qml` (per-device "never ask"), `HintRegistry.qml`, `ui/tests/`.
 * **Deliverables:** device list with `device_name`, last seen, fresh-playing marker (<5 min) and stale (>30 days) states explained; Continue resolves the track by `content_id` → `pieces_root` → `recording_mbid`, best-effort queue (skips unresolved items and reports), starts **paused**; confirmation when this device is already playing; "Not now"/"Never for this device"; capability gate when the daemon predates M37.1; no secrets or raw events displayed.
-* **Verification:** `TestM70ContinuityListAndFreshness`, `TestM70ContinueResolvesTrackAndQueue`, `TestM70ContinueIsPausedUntilPlay`, `TestM70StaleAndUnknownStatesExplained`, offscreen `m70_ui` (plus `m56_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+* **Verification:** `TestM71ContinuityListAndFreshness`, `TestM71ContinueResolvesTrackAndQueue`, `TestM71ContinueIsPausedUntilPlay`, `TestM71StaleAndUnknownStatesExplained`, offscreen `m71_ui` (plus `m56_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
