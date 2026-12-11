@@ -296,3 +296,20 @@ func m63WaitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("condition not met within 3s")
 }
+
+// UI M63 fix: a stale client deadline (from an earlier play attempt) must not be
+// forwarded as a 1 s open. The server ignores values below the floor and derives
+// the full silence budget; a usable remainder still shortens the window.
+func TestM63StaleClientDeadlineIsIgnored(t *testing.T) {
+	plan := normalizeSourceBudgetPlan(sourceBudgetPlan{TrackTotal: 10 * time.Second})
+	full := silenceBudget(plan)
+
+	stale := time.Until(silenceDeadline(plan, 1000))
+	if stale < full-500*time.Millisecond {
+		t.Fatalf("1 s client deadline was honored: got %v, want ~%v", stale, full)
+	}
+	usable := time.Until(silenceDeadline(plan, 5000))
+	if usable > 6*time.Second {
+		t.Fatalf("5 s client deadline was not honored: got %v", usable)
+	}
+}

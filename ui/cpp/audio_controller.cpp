@@ -1624,6 +1624,9 @@ void AudioController::applyResolveError(const QString& errorMessage) {
     if (!errorMessage.isEmpty()) {
         qCWarning(lcPeerPolisAudio) << "stream resolve/open error:" << errorMessage;
     }
+    // UI M63 fix: a failed attempt ends its silence window; retries must not
+    // inherit an already-expired absolute deadline.
+    m_playDeadlineAtMs = 0;
     setResolving(false);
     setOpeningCandidate(false);
     setBuffering(false);
@@ -2875,7 +2878,15 @@ void AudioController::openCandidateViaCore(const QVariantMap& candidate, const Q
     }
     if (m_playDeadlineAtMs > 0) {
         const qint64 remaining = m_playDeadlineAtMs - QDateTime::currentMSecsSinceEpoch();
-        params.insert(QStringLiteral("deadline_ms"), static_cast<int>(qMax<qint64>(1000, remaining)));
+        // UI M63 fix: never turn a stale or nearly exhausted deadline into a 1 s
+        // open, which is guaranteed to fail for slow providers (YouTube Music).
+        // A manual candidate open starts a fresh window; an automatic play only
+        // forwards a remainder that can still succeed.
+        if (autoPlay && remaining >= 3000) {
+            params.insert(QStringLiteral("deadline_ms"), static_cast<int>(remaining));
+        } else {
+            m_playDeadlineAtMs = 0;
+        }
     }
     if (!m_youtubeCapabilityState.isEmpty()) {
         params.insert(QStringLiteral("youtube_capability_state"), m_youtubeCapabilityState);
@@ -3937,6 +3948,7 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
     if (method == QStringLiteral("stream.openCandidate") && requestId == m_pendingOpenCandidateReqId) {
         m_pendingOpenCandidateReqId.clear();
         setOpeningCandidate(false);
+        m_playDeadlineAtMs = 0;
         if (!ok) {
             // UI Milestone 63: the Go layer composes the no-audio copy; the panel
             // renders it verbatim instead of inventing its own explanation.

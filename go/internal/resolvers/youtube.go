@@ -161,27 +161,27 @@ func MapYouTubeCandidateToStream(track metadata.TrackMeta, c *pbv1.YouTubeCandid
 	}
 
 	return StreamCandidate{
-		CandidateID:       "yt:" + strings.TrimSpace(c.GetVideoId()),
-		Tier:              TierExternal,
-		AvailabilityTier:  metadata.AvailabilityExternal,
-		SourceLabel:       sourceLabel,
-		ProviderID:        "youtube_music",
-		ProviderKind:      ProviderKindYouTubeMusic,
-		ProviderName:      "YouTube Music",
-		ProviderPriority:  90,
-		Visibility:        "PUBLIC_OPEN",
-		Delivery:          DeliveryYouTubeMusic,
-		ReleaseTitle:      releaseTitle,
-		FileName:          fileName,
-		Codec:             strings.ToUpper(codec),
-		BitrateKbps:       bitrateKbps,
-		SampleRateHz:      sampleRateHz,
-		BitDepth:          bitDepth,
-		Channels:          channels,
-		QualityProbed:     probed,
-		MimeType:          mime,
-		Complete:          c.GetInLibrary(),
-		Score:             score,
+		CandidateID:          "yt:" + strings.TrimSpace(c.GetVideoId()),
+		Tier:                 TierExternal,
+		AvailabilityTier:     metadata.AvailabilityExternal,
+		SourceLabel:          sourceLabel,
+		ProviderID:           "youtube_music",
+		ProviderKind:         ProviderKindYouTubeMusic,
+		ProviderName:         "YouTube Music",
+		ProviderPriority:     90,
+		Visibility:           "PUBLIC_OPEN",
+		Delivery:             DeliveryYouTubeMusic,
+		ReleaseTitle:         releaseTitle,
+		FileName:             fileName,
+		Codec:                strings.ToUpper(codec),
+		BitrateKbps:          bitrateKbps,
+		SampleRateHz:         sampleRateHz,
+		BitDepth:             bitDepth,
+		Channels:             channels,
+		QualityProbed:        probed,
+		MimeType:             mime,
+		Complete:             c.GetInLibrary(),
+		Score:                score,
 		YouTubeVideoID:       strings.TrimSpace(c.GetVideoId()),
 		YouTubeAlbumID:       strings.TrimSpace(c.GetAlbumId()),
 		YouTubeTitle:         strings.TrimSpace(title),
@@ -235,6 +235,9 @@ func MapYouTubeGRPCError(err error) *YouTubeCapabilityError {
 		return &YouTubeCapabilityError{State: "ready", Code: "rate_limited", Msg: "YouTube Music rate limit reached; wait a moment and try again."}
 	case strings.Contains(lower, "expired"):
 		return &YouTubeCapabilityError{State: "ready", Code: "stream_expired", Msg: "YouTube Music stream URL expired; retrying refresh."}
+	case status.Code(err) == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) ||
+		strings.Contains(lower, "deadline exceeded"):
+		return &YouTubeCapabilityError{State: "ready", Code: "timeout", Msg: "YouTube Music took too long to answer. Check your connection or try another source."}
 	case status.Code(err) == codes.Unimplemented:
 		return &YouTubeCapabilityError{State: "unavailable", Code: "unimplemented", Msg: "YouTube Music requires peerpolisd 0.35.0 or newer."}
 	default:

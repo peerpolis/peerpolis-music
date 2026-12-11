@@ -445,3 +445,20 @@ func TestM38OpenYouTubeLoopbackAndCapabilityErrors(t *testing.T) {
 		t.Fatalf("SanitizeYouTubeErrorText leaked URL: %q", ce.Msg)
 	}
 }
+
+// UI M63 fix: a deadline must surface as an actionable timeout, never as the raw
+// Go error text ("context deadline exceeded").
+func TestM38MapYouTubeDeadlineIsFriendly(t *testing.T) {
+	for _, err := range []error{
+		status.Error(codes.DeadlineExceeded, "context deadline exceeded"),
+		context.DeadlineExceeded,
+	} {
+		ce := MapYouTubeGRPCError(err)
+		if ce == nil || ce.Code != "timeout" {
+			t.Fatalf("deadline mapping = %+v, want code timeout", ce)
+		}
+		if strings.Contains(ce.Msg, "deadline exceeded") {
+			t.Fatalf("raw deadline text leaked: %q", ce.Msg)
+		}
+	}
+}

@@ -33,6 +33,28 @@ All notable changes to PeerPolis Music are documented here. The format follows
   interop) from the feature gap analysis (`FEATURE_GAP_ANALYSIS.md`). Documentation only — no
   shipped behaviour changed.
 
+## [0.73.1] - 2026-12-11
+
+### Fixed
+
+- Playback from slow sources (notably YouTube Music) no longer fails with
+  "context deadline exceeded" after a previous attempt: the client kept an
+  absolute play deadline from the earlier attempt and forwarded
+  `max(1000, remaining)`, so every retry opened with a **1 s** deadline that was
+  guaranteed to fail. A stale or nearly exhausted deadline is now dropped
+  (manual candidate opens start fresh; automatic plays only forward a remainder
+  of at least 3 s), and the deadline is cleared on failure, success and resolve
+  errors.
+- The Go layer ignores client deadlines below 2 s, so an old client can never
+  force a guaranteed timeout, and a YouTube deadline is reported as an actionable
+  timeout instead of the raw "context deadline exceeded" text.
+
+### Verification
+
+- `TestM63StaleClientDeadlineIsIgnored`, `TestM38MapYouTubeDeadlineIsFriendly`,
+  the existing M63/M38 suites, `CGO_ENABLED=0`, `-race`, `make version-check`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.73.0] - 2026-12-10
 
 ### Milestone

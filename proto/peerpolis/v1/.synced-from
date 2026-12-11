@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=../peerpolis
-core_commit=3acc1745b17095eb34aef3dde4bdd4bc42b7df07
-core_commit_subject=feat(m32): expose per-swarm peer detail for the Transfers surface
-api_proto_sha256=b39b755141941cc85c1e2b477ca5bc72aa12c54f8e006216780712bcacec3d95
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=c7d0490696d59d51864d5ed407a2e87d99c9d6a5
+core_commit_subject=feat(m34): media server interop (DLNA/UPnP AV + Subsonic subset)
+api_proto_sha256=f2339b32390adba2e610fb70eae56fec4e5d491a798f8b0f30e41b61e6a1aa8c
 core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=124
+rpc_count=129

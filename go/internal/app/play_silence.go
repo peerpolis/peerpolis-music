@@ -136,7 +136,11 @@ func hedgeAfter(plan sourceBudgetPlan, deadline time.Time) time.Duration {
 // deadline (remaining silence) can only shorten it, never extend it.
 func silenceDeadline(plan sourceBudgetPlan, clientDeadlineMS int64) time.Time {
 	deadline := time.Now().Add(silenceBudget(plan))
-	if clientDeadlineMS > 0 {
+	// UI M63 fix: a stale client deadline (an old play attempt) used to be sent as
+	// 1 s, guaranteeing a context-deadline failure for slow providers such as
+	// YouTube Music. Anything below the floor is treated as "no client deadline"
+	// so the server derives the full silence budget instead.
+	if clientDeadlineMS >= minClientDeadlineMS {
 		candidate := time.Now().Add(time.Duration(clientDeadlineMS) * time.Millisecond)
 		if candidate.Before(deadline) {
 			deadline = candidate
@@ -144,3 +148,7 @@ func silenceDeadline(plan sourceBudgetPlan, clientDeadlineMS int64) time.Time {
 	}
 	return deadline
 }
+
+// minClientDeadlineMS is the smallest client-supplied open deadline the server
+// honors; smaller values come from a stale play attempt and cannot succeed.
+const minClientDeadlineMS int64 = 2000
