@@ -115,6 +115,10 @@ qt_add_library(peerpolis_music_ui STATIC
     ui/cpp/qt_multimedia_backend.cpp
     ui/cpp/audio_controller.h
     ui/cpp/audio_controller.cpp
+    ui/cpp/cast_backend.h
+    ui/cpp/cast_backend.cpp
+    ui/cpp/cast_controller.h
+    ui/cpp/cast_controller.cpp
 )
 
 if(PEERPOLIS_HAS_MPV)
@@ -229,6 +233,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/diagnostics/TrackerTable.qml
         ui/qml/components/NowPlayingSheet.qml
         ui/qml/components/ContinuitySheet.qml
+        ui/qml/components/CastPicker.qml
+        ui/qml/components/CastStatusChip.qml
         ui/qml/components/ContinuityPrompt.qml
         ui/qml/components/ContinuityConfirmDialog.qml
         ui/qml/components/KeyboardShortcutsDialog.qml

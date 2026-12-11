@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // MetadataSettings controls metadata providers and optional enrichment API keys.
@@ -422,11 +424,29 @@ type Settings struct {
 	PlaybackSession PlaybackSessionSettings `json:"playback_session"`
 	// Continuity is the UI M71 client-local cross-device continuity configuration.
 	Continuity ContinuitySettings `json:"continuity"`
+	// Cast is the UI M66 client-local recall of the last used DLNA renderer.
+	Cast CastSettings `json:"cast"`
 	// HomeDiscover configures the optional discovery shelves shown on HomeView (UI M42).
 	HomeDiscover HomeDiscoverSettings `json:"home_discover"`
 }
 
 // HomeDiscoverSettings configures which shelves appear in Home -> Discover Music.
+// CastSettings remembers the last renderer the user cast to so the picker can
+// offer it first. It never stores credentials or media URLs: only the device's
+// identity and its description/control endpoints (both are LAN metadata).
+type CastSettings struct {
+	LastDeviceUDN      string `json:"last_device_udn"`
+	LastDeviceName     string `json:"last_device_name"`
+	LastDescriptionURL string `json:"last_description_url"`
+	LastControlURL     string `json:"last_control_url"`
+}
+
+const (
+	castMaxUDNLen  = 128
+	castMaxNameLen = 128
+	castMaxURLLen  = 512
+)
+
 type HomeDiscoverSettings struct {
 	FreshReleasesEnabled   bool   `json:"fresh_releases_enabled"`
 	PopularAllTimeEnabled  bool   `json:"popular_all_time_enabled"`
@@ -915,7 +935,43 @@ func normalizeSettings(s Settings) Settings {
 	s.HomeDiscover.SelectedGenre = NormalizeHomeGenre(s.HomeDiscover.SelectedGenre)
 	s.HomeDiscover.SelectedDecade = NormalizeHomeDecade(s.HomeDiscover.SelectedDecade)
 	s.Continuity.NeverAskDeviceIDs = NormalizeContinuityNeverAsk(s.Continuity.NeverAskDeviceIDs)
+	s.Cast = normalizeCastSettings(s.Cast)
 	return s
+}
+
+// normalizeCastSettings trims and bounds the persisted last renderer.
+func normalizeCastSettings(c CastSettings) CastSettings {
+	c.LastDeviceUDN = boundString(c.LastDeviceUDN, castMaxUDNLen)
+	c.LastDeviceName = boundString(c.LastDeviceName, castMaxNameLen)
+	c.LastDescriptionURL = boundCastURL(c.LastDescriptionURL)
+	c.LastControlURL = boundCastURL(c.LastControlURL)
+	return c
+}
+
+// boundString trims and truncates to max bytes without splitting a rune.
+func boundString(raw string, max int) string {
+	raw = strings.TrimSpace(raw)
+	if max <= 0 || len(raw) <= max {
+		return raw
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(raw[cut]) {
+		cut--
+	}
+	return raw[:cut]
+}
+
+// boundCastURL keeps only plain http URLs of bounded length.
+func boundCastURL(raw string) string {
+	raw = boundString(raw, castMaxURLLen)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+		return ""
+	}
+	return raw
 }
 
 // truncateRunes bounds a user-provided label without splitting a UTF-8 rune.

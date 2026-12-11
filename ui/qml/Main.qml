@@ -1117,6 +1117,12 @@ ApplicationWindow {
         continuitySheet.open()
     }
 
+    readonly property bool hasCastCtrl: typeof castController !== "undefined" && castController !== null
+    function openCastSheet() {
+        if (!hasCastCtrl) return
+        castSheet.open()
+    }
+
     function requestContinuityContinue(device) {
         if (!device) return
         if (root.hasCtrl && audioController.partyModeActive) {
@@ -1268,7 +1274,8 @@ Timer {
         sequences: Shortcuts.sequences("playPause")
         enabled: Shortcuts.isEnabled("playPause", root.shortcutContext)
         onActivated: {
-            if (root.partyActive) root.partyTogglePlayPause()
+            if (root.hasCastCtrl && castController.casting) castController.togglePlayPause()
+            else if (root.partyActive) root.partyTogglePlayPause()
             else if (root.hasCtrl) audioController.togglePlayPause()
         }
     }
@@ -1277,7 +1284,10 @@ Timer {
         objectName: "shortcut_prevTrack"
         sequences: Shortcuts.sequences("prevTrack")
         enabled: Shortcuts.isEnabled("prevTrack", root.shortcutContext)
-        onActivated: if (root.hasCtrl) audioController.previous()
+        onActivated: {
+            if (root.hasCastCtrl && castController.casting) castController.previous()
+            else if (root.hasCtrl) audioController.previous()
+        }
     }
 
     Shortcut {
@@ -1285,7 +1295,8 @@ Timer {
         sequences: Shortcuts.sequences("nextTrack")
         enabled: Shortcuts.isEnabled("nextTrack", root.shortcutContext)
         onActivated: {
-            if (root.partyActive) root.partyNext()
+            if (root.hasCastCtrl && castController.casting) castController.next()
+            else if (root.partyActive) root.partyNext()
             else if (root.hasCtrl) audioController.next()
         }
     }
@@ -1295,7 +1306,9 @@ Timer {
         sequences: Shortcuts.sequences("seekBack")
         enabled: Shortcuts.isEnabled("seekBack", root.shortcutContext)
         onActivated: {
-            if (root.partyActive) root.partySeekRelativeMs(-10000)
+            if (root.hasCastCtrl && castController.casting)
+                castController.seekToMs(Math.max(0, castController.positionMs - 10000))
+            else if (root.partyActive) root.partySeekRelativeMs(-10000)
             else if (root.hasCtrl) audioController.seekRelativeMs(-10000)
         }
     }
@@ -1305,7 +1318,9 @@ Timer {
         sequences: Shortcuts.sequences("seekForward")
         enabled: Shortcuts.isEnabled("seekForward", root.shortcutContext)
         onActivated: {
-            if (root.partyActive) root.partySeekRelativeMs(10000)
+            if (root.hasCastCtrl && castController.casting)
+                castController.seekToMs(castController.positionMs + 10000)
+            else if (root.partyActive) root.partySeekRelativeMs(10000)
             else if (root.hasCtrl) audioController.seekRelativeMs(10000)
         }
     }
@@ -1912,6 +1927,22 @@ Timer {
             root.navigateTo("Settings", {})
         }
         onPanelClosed: root.refreshContinuityList()
+    }
+
+    CastPicker {
+        id: castSheet
+        objectName: "castPickerHost"
+        parent: Overlay.overlay
+        onPanelClosed: {
+            if (root.hasCastCtrl) castController.refresh()
+        }
+    }
+
+    Connections {
+        target: root.hasCastCtrl ? castController : null
+        function onToastRequested(message) {
+            ToastService.show(String(message), "info", "cast")
+        }
     }
 
     ContinuityConfirmDialog {
@@ -2536,6 +2567,7 @@ Timer {
             }
             onOpenDownloadsRequested: root.navigateTo("Transfers", {})
             onOpenContinuityRequested: root.openContinuitySheet()
+            onOpenCastRequested: root.openCastSheet()
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)

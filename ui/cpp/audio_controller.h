@@ -41,6 +41,10 @@ class AudioController : public QObject {
     Q_PROPERTY(int activeDownloadsCount READ activeDownloadsCount NOTIFY transferTelemetryChanged)
     Q_PROPERTY(QString currentTrackKey READ currentTrackKey NOTIFY currentTrackChanged)
     Q_PROPERTY(bool resolving READ resolving NOTIFY resolvingChanged)
+    // UI Milestone 66: true while a renderer owns playback. Local transport that
+    // would produce audio (play/toggle/seek/next/previous/track changes) is
+    // refused so a cast session can never be doubled by this device.
+    Q_PROPERTY(bool castActive READ castActive NOTIFY castActiveChanged)
     Q_PROPERTY(QString playbackState READ playbackState NOTIFY playbackStateChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
 
@@ -272,6 +276,7 @@ public:
     bool hasCurrentTrack() const { return !m_currentTrack.isEmpty(); }
     quint64 currentTrackRevision() const { return m_currentTrackRevision; }
     bool nowPlayingActive() const { return m_nowPlayingActive; }
+    bool castActive() const { return m_castActive; }
     bool paused() const { return m_playbackState == QStringLiteral("paused"); }
     QUrl currentStreamUrl() const { return m_currentStreamUrl; }
     QString streamVisibility() const { return m_streamVisibility; }
@@ -402,6 +407,9 @@ public:
     // UI Milestone 71: apply a continuity session (queue + playhead), always paused.
     Q_INVOKABLE void applyContinuitySession(const QVariantMap& session, const QString& deviceName);
 
+    // UI Milestone 66: called by CastController before/after a handoff.
+    void setCastActive(bool active);
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
@@ -518,6 +526,7 @@ signals:
     void eqChanged();
     void currentTrackChanged();
     void nowPlayingActiveChanged();
+    void castActiveChanged();
     void currentStreamChanged();
     void openingCandidateChanged();
     void sourcesChanged();
@@ -743,6 +752,7 @@ private:
     // UI Milestone 18: reactive now-playing contract state.
     quint64 m_currentTrackRevision{0};
     bool m_nowPlayingActive{false};
+    bool m_castActive{false};
     QUrl m_currentStreamUrl;
     QString m_streamGroupId;
     QString m_streamInfoHash;

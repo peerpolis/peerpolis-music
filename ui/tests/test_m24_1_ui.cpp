@@ -409,6 +409,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("VisibilityBadge"), QStringLiteral("AlbumCacheBadge"),
         QStringLiteral("WarmupStatePill"), QStringLiteral("NowPlayingIndicator"),
         QStringLiteral("GlobalShareStateChip"), QStringLiteral("PartyBanner"),
+        QStringLiteral("CastPicker"), QStringLiteral("CastStatusChip"),
         QStringLiteral("OfflineDownloadProgress"), QStringLiteral("ConnectionTable"),
         QStringLiteral("TrackerTable"), QStringLiteral("PortMappingCard")
     };

@@ -1,0 +1,112 @@
+#pragma once
+
+#include <QObject>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+
+class CoreBridge;
+
+// UI Milestone 66: the platform cast capability interface.
+//
+// DlnaCastBackend is the only available implementation in M66; it is a thin
+// adapter that forwards every call to the Go core's `cast.*` commands. The
+// Chromecast/AirPlay variants are explicit UnavailableCastBackend instances:
+// they report why they cannot run instead of pretending to discover devices.
+class CastBackend : public QObject {
+    Q_OBJECT
+
+public:
+    enum class Kind { Dlna, Chromecast, AirPlay };
+
+    explicit CastBackend(QObject* parent = nullptr) : QObject(parent) {}
+    ~CastBackend() override = default;
+
+    virtual Kind kind() const = 0;
+    virtual bool available() const = 0;
+    virtual QString unavailableReason() const = 0;
+    virtual QString unavailableHint() const = 0;
+
+    virtual void refreshStatus() = 0;
+    virtual void discover() = 0;
+    virtual void prepare(const QVariantMap& track) = 0;
+    virtual void start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
+                       bool localPaused) = 0;
+    virtual void stop(const QString& reason) = 0;
+    virtual void transport(const QString& action, qint64 positionMs) = 0;
+    virtual void forgetLastDevice() {}
+    virtual QVariantMap status() const = 0;
+
+signals:
+    void statusChanged(const QVariantMap& status);
+    void devicesChanged(const QVariantList& devices);
+    void discoveryFailed(const QString& code, const QString& message);
+    void prepared(const QString& prepareId, const QString& title, qint64 durationMs);
+    void prepareFailed(const QString& code, const QString& message);
+    void started(const QString& deviceName, qint64 positionMs);
+    void startFailed(const QString& code, const QString& message, qint64 fallbackPositionMs);
+    void transportChanged(const QString& transport, qint64 positionMs);
+    void stopFinished(qint64 lastPositionMs);
+    void castStateChanged(const QVariantMap& state);
+};
+
+// UnavailableCastBackend truthfully reports a platform backend this build cannot
+// provide. It never emits devices and never claims availability.
+class UnavailableCastBackend : public CastBackend {
+    Q_OBJECT
+
+public:
+    UnavailableCastBackend(Kind kind, QString reason, QString hint, QObject* parent = nullptr);
+
+    Kind kind() const override { return m_kind; }
+    bool available() const override { return false; }
+    QString unavailableReason() const override { return m_reason; }
+    QString unavailableHint() const override { return m_hint; }
+
+    void refreshStatus() override {}
+    void discover() override {}
+    void prepare(const QVariantMap&) override {}
+    void start(const QString&, const QString&, qint64, bool) override {}
+    void stop(const QString&) override {}
+    void transport(const QString&, qint64) override {}
+    QVariantMap status() const override;
+
+private:
+    Kind m_kind;
+    QString m_reason;
+    QString m_hint;
+};
+
+// DlnaCastBackend delegates to the Go control point through the C-ABI bridge.
+class DlnaCastBackend : public CastBackend {
+    Q_OBJECT
+
+public:
+    explicit DlnaCastBackend(CoreBridge* bridge, QObject* parent = nullptr);
+
+    Kind kind() const override { return Kind::Dlna; }
+    bool available() const override;
+    QString unavailableReason() const override;
+    QString unavailableHint() const override;
+
+    void refreshStatus() override;
+    void discover() override;
+    void prepare(const QVariantMap& track) override;
+    void start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
+               bool localPaused) override;
+    void stop(const QString& reason) override;
+    void transport(const QString& action, qint64 positionMs) override;
+    void forgetLastDevice() override;
+    QVariantMap status() const override { return m_status; }
+
+private slots:
+    void onCallCompleted(const QString& requestId, const QString& method, bool ok,
+                         const QVariant& data, const QString& error);
+    void onCoreEvent(const QString& eventType, const QString& payloadJson);
+
+private:
+    void failForMethod(const QString& method, const QString& code, const QString& message);
+
+    CoreBridge* m_bridge = nullptr;
+    QVariantMap m_status;
+};

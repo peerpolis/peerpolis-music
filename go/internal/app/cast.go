@@ -1,0 +1,1181 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/cast"
+	"github.com/peerpolis/peerpolis-music/go/internal/config"
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
+)
+
+// UI Milestone 66: casting and output devices.
+//
+// This file is the client-local command layer over the pure-Go DLNA control
+// point in go/internal/cast. It owns the capability gate, the mapping from the
+// current track to a library media object id, the short-lived prepare tokens and
+// the persisted last renderer. It never accepts a caller-supplied media URL, so
+// the only thing a renderer can ever be asked to fetch is a URL this process
+// built from the daemon's own LAN media-server status.
+
+const (
+	castGateTTL          = 5 * time.Second
+	castPrepareTTL       = 30 * time.Second
+	castPrepareMax       = 8
+	castDiscoveryWindow  = 3 * time.Second
+	castDiscoveryWall    = 6 * time.Second
+	castDiscoveryConc    = 8
+	castMaxDevices       = 32
+	castStatusTimeout    = 2 * time.Second
+	castResolveTimeout   = 3 * time.Second
+	castPreflightTimeout = 3 * time.Second
+	castStartTimeout     = 8 * time.Second
+	castTransportTimeout = 5 * time.Second
+	castStopTimeout      = 6 * time.Second
+	castManifestPageSize = 500
+	castManifestMaxScan  = 2000
+	castManifestMaxPages = 4
+	castMaxTextBytes     = 512
+	castMaxURLLen        = 512
+)
+
+// User-facing copy. Each string is asserted verbatim by the M66 tests.
+const (
+	castCopyNotConnected = "Connect to PeerPolis Core to cast."
+	castCopyOldDaemon    = "Casting requires peerpolisd 0.53.0 or newer (Core M34 media server)."
+	castCopyDisabled     = "Casting needs the LAN media server. In peerpolisd's config.toml set [mediaserver] enabled = true, then restart peerpolisd."
+	castCopyLoopback     = "Casting needs the media server on your network. Set allow_lan = true (and a non-loopback bind, e.g. 0.0.0.0:17424) in [mediaserver], then restart peerpolisd."
+	castCopyDLNA         = "Casting needs the DLNA face. Set [mediaserver] dlna = true with allow_lan = true, then restart peerpolisd."
+	castCopyNoServer     = "Could not reach PeerPolis's media server at %s."
+	castCopyNoDevices    = "No cast devices found. Make sure your TV or speaker is on the same network."
+	castCopyNotLibrary   = "This track isn't in your shared library, so it can't be cast. Casting works for tracks in your PeerPolis library."
+	castCopyOldManifest  = "Casting this track needs peerpolisd 0.56.0 or newer (library manifest)."
+	castCopyNoMedia      = "The media server can't serve this track right now."
+	castCopyNoDiscovery  = "Couldn't search for cast devices."
+	castCopyExpired      = "Cast information expired. Try again."
+	castCopyDisconnected = "Lost the connection to PeerPolis Core."
+)
+
+// castRPCClient is the daemon surface the cast layer needs. It is an interface
+// so the command layer is testable without gRPC.
+type castRPCClient interface {
+	IsConnected() bool
+	GetMediaServerInfo(ctx context.Context) (*pbv1.GetMediaServerInfoResponse, error)
+	ResolveLibraryPath(ctx context.Context, key *pbv1.LibraryKey) (*pbv1.ResolveLibraryPathResponse, error)
+	ExportLibraryManifest(ctx context.Context, req *pbv1.ExportLibraryManifestRequest) (*pbv1.ExportLibraryManifestResponse, error)
+}
+
+// daemonCastClient adapts *daemon.Client to castRPCClient.
+type daemonCastClient struct{ client *daemon.Client }
+
+func (d daemonCastClient) IsConnected() bool {
+	return d.client != nil && d.client.IsConnected()
+}
+
+func (d daemonCastClient) GetMediaServerInfo(ctx context.Context) (*pbv1.GetMediaServerInfoResponse, error) {
+	if d.client == nil {
+		return nil, errors.New("daemon client is not initialized")
+	}
+	return d.client.GetMediaServerInfo(ctx)
+}
+
+func (d daemonCastClient) ResolveLibraryPath(ctx context.Context, key *pbv1.LibraryKey) (*pbv1.ResolveLibraryPathResponse, error) {
+	if d.client == nil {
+		return nil, errors.New("daemon client is not initialized")
+	}
+	return d.client.ResolveLibraryPath(ctx, key)
+}
+
+func (d daemonCastClient) ExportLibraryManifest(ctx context.Context, req *pbv1.ExportLibraryManifestRequest) (*pbv1.ExportLibraryManifestResponse, error) {
+	if d.client == nil {
+		return nil, errors.New("daemon client is not initialized")
+	}
+	return d.client.ExportLibraryManifest(ctx, req)
+}
+
+// castGate is the capability decision surfaced to QML.
+type castGate struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+// castManager owns discovery, prepare tokens and the live session.
+type castManager struct {
+	mu       sync.Mutex
+	client   castRPCClient
+	settings *config.SettingsStore
+	logger   *slog.Logger
+	searcher cast.Searcher
+	http     *http.Client
+	session  *cast.Session
+	emit     func(eventType string, payload any)
+
+	devices   []cast.Device
+	devicesAt time.Time
+
+	gate     castGate
+	gateAt   time.Time
+	status   *pbv1.MediaServerStatus
+	statusAt time.Time
+
+	prepares map[string]castPrepare
+}
+
+type castPrepare struct {
+	device     cast.Device
+	handoff    castHandoff
+	title      string
+	durationMS int64
+	expires    time.Time
+}
+
+type castHandoff struct {
+	device     cast.Device
+	objectID   string
+	mediaURL   string
+	metadata   string
+	title      string
+	durationMS int64
+	mimeType   string
+	sizeBytes  int64
+}
+
+func newCastManager(client castRPCClient, settings *config.SettingsStore, logger *slog.Logger, emit func(string, any)) *castManager {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if emit == nil {
+		emit = func(string, any) {}
+	}
+	m := &castManager{
+		client:   client,
+		settings: settings,
+		logger:   logger,
+		searcher: &cast.UDPSearcher{},
+		http:     cast.NewHTTPClient(castPreflightTimeout),
+		prepares: make(map[string]castPrepare),
+		emit:     emit,
+	}
+	m.session = cast.NewSession(m.onEvent, time.Now)
+	return m
+}
+
+// setClient replaces the daemon surface (used when the router reconnects).
+func (m *castManager) setClient(client castRPCClient) {
+	m.mu.Lock()
+	m.client = client
+	m.gateAt = time.Time{}
+	m.statusAt = time.Time{}
+	m.mu.Unlock()
+}
+
+// Close stops any live renderer session (core shutdown).
+func (m *castManager) Close() {
+	if m == nil {
+		return
+	}
+	if m.session != nil {
+		m.session.Close()
+	}
+}
+
+// onEvent forwards session events to the UI as the single cast.state event.
+func (m *castManager) onEvent(ev cast.Event) {
+	m.emit("cast.state", map[string]any{
+		"state":                ev.State,
+		"device_name":          ev.DeviceName,
+		"position_ms":          ev.PositionMS,
+		"duration_ms":          ev.DurationMS,
+		"transport":            ev.Transport,
+		"error_code":           ev.ErrorCode,
+		"message":              ev.Message,
+		"fallback_position_ms": ev.FallbackMS,
+		"ended_reason":         ev.EndedReason,
+	})
+}
+
+// gateFor returns the cached gate, evaluating it at most every 5 s.
+func (m *castManager) gateFor(ctx context.Context) castGate {
+	m.mu.Lock()
+	if !m.gateAt.IsZero() && m.now().Sub(m.gateAt) < castGateTTL {
+		gate := m.gate
+		m.mu.Unlock()
+		return gate
+	}
+	m.mu.Unlock()
+
+	gate, status := m.evaluateGate(ctx)
+
+	m.mu.Lock()
+	m.gate = gate
+	m.gateAt = m.now()
+	if status != nil {
+		m.status = status
+		m.statusAt = m.now()
+	}
+	m.mu.Unlock()
+	return gate
+}
+
+func (m *castManager) now() time.Time { return time.Now() }
+
+// evaluateGate performs the ordered capability check (G1..G6).
+func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaServerStatus) {
+	if m.client == nil || !m.client.IsConnected() {
+		return castGate{Reason: "not_connected", Message: castCopyNotConnected}, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, castStatusTimeout)
+	defer cancel()
+	resp, err := m.client.GetMediaServerInfo(callCtx)
+	if err != nil {
+		if errors.Is(err, daemon.ErrMediaServerUnsupported) {
+			return castGate{Reason: "unsupported_daemon", Message: castCopyOldDaemon}, nil
+		}
+		return castGate{Reason: "media_server_unreachable", Message: castCopyDisconnected}, nil
+	}
+	status := resp.GetStatus()
+	if status == nil || !status.GetEnabled() {
+		return castGate{Reason: "media_server_disabled", Message: castCopyDisabled}, status
+	}
+	if len(status.GetLanUrls()) == 0 {
+		return castGate{Reason: "media_server_loopback", Message: castCopyLoopback}, status
+	}
+	if !status.GetDlnaEnabled() {
+		return castGate{Reason: "dlna_disabled", Message: castCopyDLNA}, status
+	}
+	base := strings.TrimRight(strings.TrimSpace(status.GetLanUrls()[0]), "/")
+	reqCtx, reqCancel := context.WithTimeout(ctx, castStatusTimeout)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, base+"/dlna/desc.xml", nil)
+	if err != nil {
+		return castGate{Reason: "media_server_unreachable", Message: fmt.Sprintf(castCopyNoServer, base)}, status
+	}
+	res, err := m.http.Do(req)
+	if err != nil {
+		return castGate{Reason: "media_server_unreachable", Message: fmt.Sprintf(castCopyNoServer, base)}, status
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		return castGate{Reason: "media_server_unreachable", Message: fmt.Sprintf(castCopyNoServer, base)}, status
+	}
+	return castGate{Supported: true}, status
+}
+
+// mediaStatus returns the cached media-server status (or the live one).
+func (m *castManager) mediaStatus(ctx context.Context) (*pbv1.MediaServerStatus, castGate) {
+	gate := m.gateFor(ctx)
+	m.mu.Lock()
+	status := m.status
+	m.mu.Unlock()
+	return status, gate
+}
+
+// discover runs one bounded SSDP window and fetches the device descriptions.
+func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
+	windowCtx, cancel := context.WithTimeout(ctx, castDiscoveryWall)
+	defer cancel()
+	responses, err := m.searcher.Search(windowCtx, castDiscoveryWindow)
+	if err != nil {
+		return nil, err
+	}
+	if len(responses) > castMaxDevices {
+		responses = responses[:castMaxDevices]
+	}
+	type fetched struct {
+		device cast.Device
+		ok     bool
+	}
+	results := make([]fetched, len(responses))
+	sem := make(chan struct{}, castDiscoveryConc)
+	var wg sync.WaitGroup
+	for i := range responses {
+		resp := responses[i]
+		wg.Add(1)
+		go func(idx int, resp cast.SSDPResponse) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-windowCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			desc, derr := cast.FetchDescription(windowCtx, m.http, resp.Location, resp.SourceIP)
+			if derr != nil || desc == nil || desc.ControlURL == "" {
+				return
+			}
+			device := cast.Device{
+				UDN:            firstNonEmpty(resp.UDN, desc.UDN),
+				Name:           firstNonEmpty(desc.FriendlyName, "Cast device"),
+				Model:          desc.ModelName,
+				IP:             locationHost(resp.Location),
+				DescriptionURL: resp.Location,
+				ControlURL:     desc.ControlURL,
+				ServiceType:    desc.ServiceType,
+				LastSeen:       m.now(),
+				MaxAge:         resp.MaxAge,
+			}
+			if device.UDN == "" {
+				device.UDN = device.DescriptionURL
+			}
+			results[idx] = fetched{device: device, ok: true}
+		}(i, resp)
+	}
+	wg.Wait()
+
+	seen := make(map[string]struct{}, len(results))
+	devices := make([]cast.Device, 0, len(results))
+	for _, res := range results {
+		if !res.ok {
+			continue
+		}
+		if _, dup := seen[res.device.UDN]; dup {
+			continue
+		}
+		seen[res.device.UDN] = struct{}{}
+		devices = append(devices, res.device)
+		if len(devices) >= castMaxDevices {
+			break
+		}
+	}
+	m.mu.Lock()
+	m.devices = devices
+	m.devicesAt = m.now()
+	m.mu.Unlock()
+	return devices, nil
+}
+
+// prepare resolves the current track and stores a short-lived prepare token.
+func (m *castManager) prepare(ctx context.Context, device cast.Device, in castTrackRequest) (string, castPrepare, *cast.Error) {
+	status, gate := m.mediaStatus(ctx)
+	if !gate.Supported {
+		code := gate.Reason
+		if code == "" {
+			code = "media_server_unreachable"
+		}
+		return "", castPrepare{}, cast.NewError(code, gate.Message)
+	}
+	handoff, cerr := m.resolveHandoff(ctx, status, device, in)
+	if cerr != nil {
+		return "", castPrepare{}, cerr
+	}
+	entry := castPrepare{
+		device:     device,
+		handoff:    *handoff,
+		title:      handoff.title,
+		durationMS: handoff.durationMS,
+		expires:    m.now().Add(castPrepareTTL),
+	}
+	token, err := castRandomToken()
+	if err != nil {
+		return "", castPrepare{}, cast.NewError("internal", "Could not prepare the cast.")
+	}
+	m.mu.Lock()
+	if len(m.prepares) >= castPrepareMax {
+		for key, existing := range m.prepares {
+			if m.now().After(existing.expires) {
+				delete(m.prepares, key)
+			}
+		}
+		if len(m.prepares) >= castPrepareMax {
+			for key := range m.prepares {
+				delete(m.prepares, key)
+				break
+			}
+		}
+	}
+	m.prepares[token] = entry
+	m.mu.Unlock()
+	public := castPrepare{
+		device:     entry.device,
+		title:      entry.title,
+		durationMS: entry.durationMS,
+		expires:    entry.expires,
+	}
+	return token, public, nil
+}
+
+// takePrepare consumes one prepare token (single use).
+func (m *castManager) takePrepare(token string) (castPrepare, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, ok := m.prepares[token]
+	if !ok {
+		return castPrepare{}, false
+	}
+	delete(m.prepares, token)
+	if m.now().After(entry.expires) {
+		return castPrepare{}, false
+	}
+	return entry, true
+}
+
+// resolveHandoff maps the current track to a media-server object id and URL.
+func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServerStatus, device cast.Device, in castTrackRequest) (*castHandoff, *cast.Error) {
+	callCtx, cancel := context.WithTimeout(ctx, castResolveTimeout)
+	defer cancel()
+
+	var item *pbv1.LibraryItemInfo
+	switch {
+	case normalizeCastContentID(in.ContentID) != "":
+		resp, err := m.client.ResolveLibraryPath(callCtx, &pbv1.LibraryKey{ContentId: normalizeCastContentID(in.ContentID)})
+		if err != nil {
+			return nil, castResolveError(err)
+		}
+		if !resp.GetFound() || resp.GetItem() == nil {
+			return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
+		}
+		item = resp.GetItem()
+	case func() bool { _, ok := parseCastPiecesRoot(in.PiecesRoot); return ok }():
+		root, _ := parseCastPiecesRoot(in.PiecesRoot)
+		resp, err := m.client.ResolveLibraryPath(callCtx, &pbv1.LibraryKey{PiecesRoot: root})
+		if err != nil {
+			return nil, castResolveError(err)
+		}
+		if !resp.GetFound() || resp.GetItem() == nil {
+			return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
+		}
+		item = resp.GetItem()
+	default:
+		contentID, ok, oldDaemon := m.matchManifest(callCtx, in)
+		if oldDaemon {
+			return nil, cast.NewError("track_not_in_library", castCopyOldManifest)
+		}
+		if !ok {
+			return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
+		}
+		resp, err := m.client.ResolveLibraryPath(callCtx, &pbv1.LibraryKey{ContentId: contentID})
+		if err != nil {
+			return nil, castResolveError(err)
+		}
+		if !resp.GetFound() || resp.GetItem() == nil {
+			return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
+		}
+		item = resp.GetItem()
+	}
+
+	objectID := castObjectIDFromItemID(item.GetItemId())
+	if objectID == "" {
+		return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
+	}
+	lanURLs := status.GetLanUrls()
+	base := pickCastMediaBase(lanURLs, device.IP)
+	if base == "" {
+		return nil, cast.NewError("media_server_unreachable", fmt.Sprintf(castCopyNoServer, strings.Join(lanURLs, ", ")))
+	}
+	mediaURL := base + "/media/" + url.PathEscape(objectID)
+	if !m.preflightMedia(ctx, mediaURL) {
+		// One retry with another advertised base URL (multi-homed hosts).
+		alternate := pickCastMediaBaseExcept(lanURLs, device.IP, base)
+		if alternate == "" {
+			return nil, cast.NewError("media_not_found", castCopyNoMedia)
+		}
+		mediaURL = alternate + "/media/" + url.PathEscape(objectID)
+		if !m.preflightMedia(ctx, mediaURL) {
+			return nil, cast.NewError("media_not_found", castCopyNoMedia)
+		}
+	}
+
+	title := firstNonEmpty(item.GetTitle(), in.Title)
+	artist := firstNonEmpty(item.GetArtist(), in.ArtistName)
+	album := firstNonEmpty(item.GetAlbum(), in.Album)
+	duration := in.DurationMS
+	if duration <= 0 {
+		duration = 0
+	}
+	mimeType := firstNonEmpty(item.GetMimeType(), "audio/mpeg")
+	handoff := &castHandoff{
+		device:     device,
+		objectID:   objectID,
+		mediaURL:   mediaURL,
+		title:      title,
+		durationMS: duration,
+		mimeType:   mimeType,
+		sizeBytes:  castSizeBytes(item.GetSizeBytes()),
+	}
+	handoff.metadata = cast.DIDL(cast.Track{
+		ObjectID:   objectID,
+		Title:      title,
+		Artist:     artist,
+		Album:      album,
+		MimeType:   mimeType,
+		SizeBytes:  castSizeBytes(item.GetSizeBytes()),
+		DurationMS: duration,
+		MediaURL:   mediaURL,
+	})
+	return handoff, nil
+}
+
+func castResolveError(err error) *cast.Error {
+	if errors.Is(err, daemon.ErrFeatureUnsupported) {
+		return cast.NewError("track_not_in_library", castCopyOldManifest)
+	}
+	return cast.NewError("track_not_in_library", castCopyNotLibrary)
+}
+
+// matchManifest finds exactly one present library track by title+artist.
+func (m *castManager) matchManifest(ctx context.Context, in castTrackRequest) (contentID string, ok bool, oldDaemon bool) {
+	title := normalizeCastText(in.Title)
+	artist := normalizeCastText(in.ArtistName)
+	if title == "" {
+		return "", false, false
+	}
+	album := normalizeCastText(in.Album)
+	var offset uint32
+	scanned := 0
+	for page := 0; page < castManifestMaxPages && scanned < castManifestMaxScan; page++ {
+		resp, err := m.client.ExportLibraryManifest(ctx, &pbv1.ExportLibraryManifestRequest{
+			Section: pbv1.ManifestSection_MANIFEST_SECTION_TRACKS,
+			Offset:  offset,
+			Limit:   castManifestPageSize,
+		})
+		if err != nil {
+			if errors.Is(err, daemon.ErrFeatureUnsupported) {
+				return "", false, true
+			}
+			return "", false, false
+		}
+		matches := make([]string, 0, 2)
+		for _, tr := range resp.GetTracks() {
+			scanned++
+			if !strings.EqualFold(strings.TrimSpace(tr.GetState()), "present") {
+				continue
+			}
+			if normalizeCastText(tr.GetTitle()) != title {
+				continue
+			}
+			if artist != "" && normalizeCastText(tr.GetArtist()) != artist {
+				continue
+			}
+			if album != "" && normalizeCastText(tr.GetAlbum()) != album {
+				continue
+			}
+			if cid := normalizeCastContentID(tr.GetContentId()); cid != "" {
+				matches = append(matches, cid)
+			}
+		}
+		if len(matches) > 1 {
+			unique := make(map[string]struct{}, len(matches))
+			for _, cid := range matches {
+				unique[cid] = struct{}{}
+			}
+			if len(unique) > 1 {
+				return "", false, false // ambiguous
+			}
+		}
+		if len(matches) == 1 {
+			return matches[0], true, false
+		}
+		next := resp.GetNextOffset()
+		if next <= offset || next >= resp.GetTotal() {
+			break
+		}
+		offset = next
+	}
+	return "", false, false
+}
+
+// preflightMedia verifies the media server will serve the track to the LAN.
+func (m *castManager) preflightMedia(ctx context.Context, mediaURL string) bool {
+	reqCtx, cancel := context.WithTimeout(ctx, castPreflightTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, mediaURL, nil)
+	if err != nil {
+		return false
+	}
+	res, err := m.http.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = res.Body.Close()
+	return res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent
+}
+
+// start performs the handoff through the cast session.
+func (m *castManager) start(ctx context.Context, token, deviceUDN string, positionMS int64, localPaused bool) (cast.Snapshot, *cast.Error) {
+	if !localPaused {
+		return cast.Snapshot{}, cast.NewError("local_playing", "Pause local playback before casting.")
+	}
+	entry, ok := m.takePrepare(token)
+	if !ok {
+		return cast.Snapshot{}, cast.NewError("stale_prepare", castCopyExpired)
+	}
+	if deviceUDN != "" && entry.device.UDN != deviceUDN {
+		return cast.Snapshot{}, cast.NewError("renderer_unreachable", "This cast device is no longer available.")
+	}
+	if positionMS < 0 {
+		positionMS = 0
+	}
+	if entry.durationMS > 0 && positionMS > entry.durationMS {
+		positionMS = entry.durationMS
+	}
+	startCtx, cancel := context.WithTimeout(ctx, castStartTimeout)
+	defer cancel()
+	err := m.session.Start(startCtx, cast.StartRequest{
+		Device:      entry.device,
+		MediaURL:    entry.handoff.mediaURL,
+		Metadata:    entry.handoff.metadata,
+		PositionMS:  positionMS,
+		DurationMS:  entry.durationMS,
+		LocalPaused: localPaused,
+	})
+	if err != nil {
+		code := cast.ErrorCode(err)
+		if code == "" {
+			code = "renderer_unreachable"
+		}
+		return cast.Snapshot{}, cast.NewError(code, err.Error())
+	}
+	m.rememberDevice(entry.device)
+	return m.session.Snapshot(), nil
+}
+
+// rememberDevice persists the last renderer (identity + endpoints only).
+func (m *castManager) rememberDevice(device cast.Device) {
+	if m.settings == nil {
+		return
+	}
+	_, _ = m.settings.Mutate(func(s *config.Settings) error {
+		s.Cast.LastDeviceUDN = device.UDN
+		s.Cast.LastDeviceName = device.Name
+		s.Cast.LastDescriptionURL = device.DescriptionURL
+		s.Cast.LastControlURL = device.ControlURL
+		return nil
+	})
+}
+
+// forgetDevice clears the persisted last renderer.
+func (m *castManager) forgetDevice() {
+	if m.settings == nil {
+		return
+	}
+	_, _ = m.settings.Mutate(func(s *config.Settings) error {
+		s.Cast = config.CastSettings{}
+		return nil
+	})
+}
+
+// devicesSnapshot returns the cached device list and its age.
+func (m *castManager) devicesSnapshot() ([]cast.Device, time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]cast.Device, len(m.devices))
+	copy(out, m.devices)
+	return out, m.devicesAt
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+type castTrackRequest struct {
+	Title      string `json:"title"`
+	ArtistName string `json:"artist_name"`
+	Album      string `json:"album_title"`
+	DurationMS int64  `json:"duration_ms"`
+	ContentID  string `json:"content_id"`
+	PiecesRoot string `json:"pieces_root"`
+}
+
+type castPrepareRequest struct {
+	DeviceUDN string           `json:"device_udn"`
+	Track     castTrackRequest `json:"track"`
+}
+
+type castStartRequest struct {
+	PrepareID   string `json:"prepare_id"`
+	DeviceUDN   string `json:"device_udn"`
+	PositionMS  int64  `json:"position_ms"`
+	LocalPaused bool   `json:"local_paused"`
+}
+
+type castTransportRequest struct {
+	Action     string `json:"action"`
+	PositionMS int64  `json:"position_ms"`
+}
+
+type castStopRequest struct {
+	Reason string `json:"reason"`
+}
+
+type castDeviceView struct {
+	UDN      string `json:"udn"`
+	Name     string `json:"name"`
+	Model    string `json:"model,omitempty"`
+	IP       string `json:"ip,omitempty"`
+	LastSeen int64  `json:"last_seen_ms"`
+	Stale    bool   `json:"stale"`
+	LastUsed bool   `json:"last_used"`
+}
+
+type castSessionView struct {
+	State      string `json:"state"`
+	DeviceName string `json:"device_name,omitempty"`
+	DeviceUDN  string `json:"device_udn,omitempty"`
+	PositionMS int64  `json:"position_ms"`
+	DurationMS int64  `json:"duration_ms"`
+	Transport  string `json:"transport,omitempty"`
+	ErrorCode  string `json:"error_code,omitempty"`
+	Message    string `json:"message,omitempty"`
+	FallbackMS int64  `json:"fallback_position_ms,omitempty"`
+}
+
+type castStatusResponse struct {
+	Capability   castGate        `json:"capability"`
+	Session      castSessionView `json:"session"`
+	DevicesCount int             `json:"devices_count"`
+	DevicesAgeMS int64           `json:"devices_age_ms"`
+}
+
+func castSessionSnapshot(snap cast.Snapshot) castSessionView {
+	return castSessionView{
+		State:      snap.State,
+		DeviceName: snap.DeviceName,
+		DeviceUDN:  snap.DeviceUDN,
+		PositionMS: snap.PositionMS,
+		DurationMS: snap.DurationMS,
+		Transport:  snap.Transport,
+		ErrorCode:  snap.ErrorCode,
+		Message:    snap.Message,
+		FallbackMS: snap.FallbackMS,
+	}
+}
+
+func (r *Router) castManagerOrNil() *castManager {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.castMgr
+}
+
+func (r *Router) handleCastStatus(ctx context.Context, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "cast.status"); err != nil {
+		return EncodeError(err)
+	}
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeOK(castStatusResponse{Capability: castGate{Reason: "not_connected", Message: castCopyNotConnected}})
+	}
+	gate := m.gateFor(ctx)
+	snap := m.session.Snapshot()
+	devices, at := m.devicesSnapshot()
+	age := int64(0)
+	if !at.IsZero() {
+		age = m.now().Sub(at).Milliseconds()
+	}
+	return EncodeOK(castStatusResponse{
+		Capability:   gate,
+		Session:      castSessionSnapshot(snap),
+		DevicesCount: len(devices),
+		DevicesAgeMS: age,
+	})
+}
+
+func (r *Router) handleCastDevices(ctx context.Context, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "cast.devices"); err != nil {
+		return EncodeError(err)
+	}
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeOK(map[string]any{"devices": []castDeviceView{}, "age_ms": 0})
+	}
+	devices, at := m.devicesSnapshot()
+	views := m.deviceViews(devices)
+	age := int64(0)
+	if !at.IsZero() {
+		age = m.now().Sub(at).Milliseconds()
+	}
+	return EncodeOK(map[string]any{"devices": views, "age_ms": age})
+}
+
+func (r *Router) handleCastDiscover(ctx context.Context, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "cast.discover"); err != nil {
+		return EncodeError(err)
+	}
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeOK(map[string]any{
+			"devices":       []castDeviceView{},
+			"capability":    castGate{Reason: "not_connected", Message: castCopyNotConnected},
+			"scanned_at_ms": 0,
+			"truncated":     false,
+		})
+	}
+	gate := m.gateFor(ctx)
+	if !gate.Supported {
+		return EncodeOK(map[string]any{
+			"devices":       []castDeviceView{},
+			"capability":    gate,
+			"scanned_at_ms": 0,
+			"truncated":     false,
+		})
+	}
+	devices, err := m.discover(ctx)
+	if err != nil {
+		return EncodeOK(map[string]any{
+			"devices":       []castDeviceView{},
+			"capability":    castGate{Supported: true},
+			"error_code":    "discovery_failed",
+			"message":       castCopyNoDiscovery,
+			"scanned_at_ms": m.now().UnixMilli(),
+			"truncated":     false,
+		})
+	}
+	return EncodeOK(map[string]any{
+		"devices":       m.deviceViews(devices),
+		"capability":    gate,
+		"scanned_at_ms": m.now().UnixMilli(),
+		"truncated":     len(devices) >= castMaxDevices,
+	})
+}
+
+// deviceViews projects devices for QML, marking the persisted last renderer.
+func (m *castManager) deviceViews(devices []cast.Device) []castDeviceView {
+	lastUDN := ""
+	if m.settings != nil {
+		lastUDN = m.settings.Get().Cast.LastDeviceUDN
+	}
+	now := m.now()
+	views := make([]castDeviceView, 0, len(devices))
+	for _, device := range devices {
+		stale := device.MaxAge > 0 && now.Sub(device.LastSeen) > device.MaxAge
+		if device.MaxAge == 0 && now.Sub(device.LastSeen) > 5*time.Minute {
+			stale = true
+		}
+		views = append(views, castDeviceView{
+			UDN:      device.UDN,
+			Name:     device.Name,
+			Model:    device.Model,
+			IP:       device.IP,
+			LastSeen: device.LastSeen.UnixMilli(),
+			Stale:    stale,
+			LastUsed: lastUDN != "" && device.UDN == lastUDN,
+		})
+	}
+	return views
+}
+
+func (r *Router) handleCastPrepare(ctx context.Context, reqJSON []byte) []byte {
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeErrorCode("not_connected", errors.New(castCopyNotConnected))
+	}
+	var req castPrepareRequest
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid cast.prepare request."))
+	}
+	track := req.Track
+	if len(track.Title) > castMaxTextBytes || len(track.ArtistName) > castMaxTextBytes || len(track.Album) > castMaxTextBytes {
+		return EncodeErrorCode("invalid_argument", errors.New("Track metadata is too long to cast."))
+	}
+	devices, _ := m.devicesSnapshot()
+	device, ok := m.pickDevice(devices, req.DeviceUDN)
+	if !ok {
+		return EncodeOK(map[string]any{
+			"castable": false,
+			"reason":   "no_devices",
+			"message":  castCopyNoDevices,
+		})
+	}
+	token, entry, cerr := m.prepare(ctx, device, track)
+	if cerr != nil {
+		return EncodeOK(map[string]any{
+			"castable":      false,
+			"reason":        cerr.Code,
+			"message":       cerr.Message,
+			"expires_at_ms": 0,
+		})
+	}
+	return EncodeOK(map[string]any{
+		"castable":      true,
+		"prepare_id":    token,
+		"title":         entry.title,
+		"duration_ms":   entry.durationMS,
+		"expires_at_ms": entry.expires.UnixMilli(),
+	})
+}
+
+func (r *Router) handleCastStart(ctx context.Context, reqJSON []byte) []byte {
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeErrorCode("not_connected", errors.New(castCopyNotConnected))
+	}
+	var req castStartRequest
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid cast.start request."))
+	}
+	if strings.TrimSpace(req.PrepareID) == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("Cast information expired. Try again."))
+	}
+	snap, cerr := m.start(ctx, strings.TrimSpace(req.PrepareID), strings.TrimSpace(req.DeviceUDN), req.PositionMS, req.LocalPaused)
+	if cerr != nil {
+		return EncodeOK(map[string]any{
+			"started":              false,
+			"code":                 cerr.Code,
+			"message":              cerr.Message,
+			"fallback_position_ms": maxInt64(req.PositionMS, 0),
+		})
+	}
+	return EncodeOK(map[string]any{
+		"started":     true,
+		"device_name": snap.DeviceName,
+		"position_ms": snap.PositionMS,
+		"transport":   snap.Transport,
+	})
+}
+
+func (r *Router) handleCastTransport(ctx context.Context, reqJSON []byte) []byte {
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeErrorCode("not_connected", errors.New(castCopyNotConnected))
+	}
+	var req castTransportRequest
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid cast.transport request."))
+	}
+	transportCtx, cancel := context.WithTimeout(ctx, castTransportTimeout)
+	defer cancel()
+	var err error
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "play", "resume":
+		err = m.session.Resume(transportCtx)
+	case "pause":
+		err = m.session.Pause(transportCtx)
+	case "seek":
+		err = m.session.Seek(transportCtx, req.PositionMS)
+	default:
+		return EncodeErrorCode("invalid_argument", errors.New("Unknown cast transport action."))
+	}
+	if err != nil {
+		code := cast.ErrorCode(err)
+		if code == "" {
+			code = "renderer_unreachable"
+		}
+		return EncodeOK(map[string]any{"ok": false, "code": code, "message": err.Error()})
+	}
+	snap := m.session.Snapshot()
+	return EncodeOK(map[string]any{
+		"ok":          true,
+		"transport":   snap.Transport,
+		"position_ms": snap.PositionMS,
+	})
+}
+
+func (r *Router) handleCastStop(ctx context.Context, reqJSON []byte) []byte {
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeErrorCode("not_connected", errors.New(castCopyNotConnected))
+	}
+	if err := validateOptionalObject(reqJSON, "cast.stop"); err != nil {
+		return EncodeError(err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, castStopTimeout)
+	defer cancel()
+	last, err := m.session.Stop(stopCtx)
+	if err != nil {
+		return EncodeOK(map[string]any{"stopped": true, "last_position_ms": last})
+	}
+	return EncodeOK(map[string]any{"stopped": true, "last_position_ms": last})
+}
+
+func (r *Router) handleCastForget(ctx context.Context, reqJSON []byte) []byte {
+	if err := validateOptionalObject(reqJSON, "cast.forget"); err != nil {
+		return EncodeError(err)
+	}
+	if m := r.castManagerOrNil(); m != nil {
+		m.forgetDevice()
+	}
+	return EncodeOK(map[string]any{"ok": true})
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+func (m *castManager) pickDevice(devices []cast.Device, udn string) (cast.Device, bool) {
+	if strings.TrimSpace(udn) != "" {
+		for _, device := range devices {
+			if device.UDN == udn {
+				return device, true
+			}
+		}
+		return cast.Device{}, false
+	}
+	if len(devices) == 0 {
+		return cast.Device{}, false
+	}
+	lastUDN := ""
+	if m.settings != nil {
+		lastUDN = m.settings.Get().Cast.LastDeviceUDN
+	}
+	for _, device := range devices {
+		if lastUDN != "" && device.UDN == lastUDN {
+			return device, true
+		}
+	}
+	return devices[0], true
+}
+
+func castRandomToken() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+// castObjectIDFromItemID converts "itm_<hash>" to the media-server "tr<hash>"
+// object id and validates the shape.
+func castObjectIDFromItemID(itemID string) string {
+	itemID = strings.TrimSpace(itemID)
+	if !strings.HasPrefix(itemID, "itm_") {
+		return ""
+	}
+	hash := strings.TrimPrefix(itemID, "itm_")
+	if len(hash) != 24 || !isLowerHexString(hash) {
+		return ""
+	}
+	return "tr" + hash
+}
+
+func isLowerHexString(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeCastContentID accepts only the canonical "sha256:<64 lowercase hex>".
+func normalizeCastContentID(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if len(raw) != len("sha256:")+64 || !strings.HasPrefix(raw, "sha256:") {
+		return ""
+	}
+	if !isLowerHexString(raw[len("sha256:"):]) {
+		return ""
+	}
+	return raw
+}
+
+// parseCastPiecesRoot decodes a 64-hex-character BEP 52 file root.
+func parseCastPiecesRoot(raw string) ([]byte, bool) {
+	raw = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "0x")))
+	if len(raw) != 64 || !isLowerHexString(raw) {
+		return nil, false
+	}
+	out := make([]byte, 32)
+	if _, err := hex.Decode(out, []byte(raw)); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// pickCastMediaBase prefers the LAN URL on the renderer's /24.
+func pickCastMediaBase(lanURLs []string, deviceIP string) string {
+	first := ""
+	device := parseCastIP(deviceIP)
+	for _, raw := range lanURLs {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+			continue
+		}
+		host := parseCastIP(parsed.Hostname())
+		if !host.IsValid() {
+			continue
+		}
+		base := strings.TrimRight(parsed.String(), "/")
+		if first == "" {
+			first = base
+		}
+		if device.IsValid() && castSameSubnet24(host, device) {
+			return base
+		}
+	}
+	return first
+}
+
+func pickCastMediaBaseExcept(lanURLs []string, deviceIP, exclude string) string {
+	device := parseCastIP(deviceIP)
+	for _, raw := range lanURLs {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+			continue
+		}
+		base := strings.TrimRight(parsed.String(), "/")
+		if base == strings.TrimRight(exclude, "/") {
+			continue
+		}
+		host := parseCastIP(parsed.Hostname())
+		if !host.IsValid() {
+			continue
+		}
+		if device.IsValid() && castSameSubnet24(host, device) {
+			return base
+		}
+	}
+	for _, raw := range lanURLs {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+			continue
+		}
+		base := strings.TrimRight(parsed.String(), "/")
+		if base != strings.TrimRight(exclude, "/") {
+			return base
+		}
+	}
+	return ""
+}
+
+func normalizeCastText(raw string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(raw))), " ")
+}
+
+// castSizeBytes bounds an unsigned wire size into the int64 DIDL attribute.
+func castSizeBytes(size uint64) int64 {
+	const maxInt64Value = int64(^uint64(0) >> 1)
+	if size > uint64(maxInt64Value) {
+		return maxInt64Value
+	}
+	return int64(size)
+}
+
+func parseCastIP(raw string) netip.Addr {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr.Unmap()
+}
+
+func castSameSubnet24(a, b netip.Addr) bool {
+	a, b = a.Unmap(), b.Unmap()
+	if !a.Is4() || !b.Is4() {
+		return false
+	}
+	ab, bb := a.As4(), b.As4()
+	return ab[0] == bb[0] && ab[1] == bb[1] && ab[2] == bb[2]
+}
+
+func locationHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}

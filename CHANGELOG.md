@@ -6,6 +6,51 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-11
+
+UI Milestone 66 — Casting & Output Devices
+([SPEC.md §8 UI M66](SPEC.md#ui-milestone-66-casting--output-devices)).
+
+### Added
+
+- **Cast to a device**: a player-bar button opens an output picker that lists DLNA
+  renderers discovered over SSDP (bounded window, deduplicated by UDN), with the
+  last-used device first and a refresh action. When the capability gate fails, the
+  sheet explains why instead of showing devices.
+- **Position-preserving handoff**: local playback pauses, its playhead is captured,
+  and the renderer is pointed at the current library track with `REL_TIME` position,
+  title/artist metadata and the daemon's LAN media URL before `Play`; the captured
+  position is restored locally on every failure.
+- **Stop, loss and end-of-track**: stopping a cast leaves local playback paused at
+  the renderer's position; losing the device resumes here at the last known position
+  with a message; end-of-track continues locally.
+- **Library-only, single owner**: casting is limited to tracks the Core M34 media
+  server can serve (so nothing is downloaded twice), and local audio transport is
+  refused while a cast session owns playback, so both outputs can never play at once.
+- Capability copy for a disabled, loopback-only or DLNA-less media server, an older
+  peerpolisd and non-library tracks. Chromecast and AirPlay are reported as
+  unavailable on this platform rather than faked.
+- Thirteen schema-v2 hints, keyboard navigation and accessibility names for the
+  picker, its device rows and the player chip.
+
+### Changed
+
+- While casting, play/pause, seek and next/previous drive the renderer (next/previous
+  end the cast and continue locally); the progress bar shows the renderer's position;
+  volume and mute are disabled with "Use the remote for <device>".
+
+### Fixed
+
+- Nothing user-visible.
+
+### Verification
+
+- `TestM66CastHandoffKeepsPosition`, `TestM66CastFailureFallsBackLocally`,
+  `TestM66NoDuplicatePlayback`, `TestM66DiscoveryAndCapabilityGate`,
+  `TestM66CastEndsAtTrackEnd`, `TestM66RendererLostFallsBack`, the `go/internal/cast`
+  unit tests and offscreen `m66_ui` (plus `m21_ui`, `m24_1_ui`, `m56_ui` and the full
+  63-test ctest suite), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ## [0.77.1] - 2026-12-11
 
 ### Fixed

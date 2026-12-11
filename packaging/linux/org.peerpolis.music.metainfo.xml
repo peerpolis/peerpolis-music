@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.78.0" date="2026-12-11">
+      <description>
+        <p>
+          Casting and output devices: pick a DLNA TV or speaker on your network and
+          the song playing here continues there from the same second, with your
+          laptop silent. Stop or lose the device and playback returns here with a
+          clear message. Casting uses the LAN media server, so nothing is downloaded
+          twice.
+        </p>
+      </description>
+    </release>
     <release version="0.77.1" date="2026-12-11">
       <description>
         <p>

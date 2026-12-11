@@ -582,6 +582,11 @@ bool AudioController::canGoPrevious() const {
 }
 
 void AudioController::play() {
+    if (m_castActive) {
+        // UI M66: a renderer owns playback; starting local audio here would be
+        // simultaneous double playback.
+        return;
+    }
     cancelFadeOut(true);
     if (m_partyModeActive && !m_partySyncInProgress) {
         if (m_partyIsHost) {
@@ -622,7 +627,18 @@ void AudioController::pause() {
     scheduleContinuityPublish(QStringLiteral("pause"));
 }
 
+void AudioController::setCastActive(bool active) {
+    if (m_castActive == active) {
+        return;
+    }
+    m_castActive = active;
+    emit castActiveChanged();
+}
+
 void AudioController::togglePlayPause() {
+    if (m_castActive) {
+        return;
+    }
     if (playing()) {
         pause();
     } else {
@@ -662,6 +678,10 @@ void AudioController::stop() {
 }
 
 void AudioController::seekToMs(qint64 posMs) {
+    if (m_castActive) {
+        // The renderer is the single owner of the playhead while casting.
+        return;
+    }
     if (m_partyModeActive && !m_partySyncInProgress) {
         const qint64 dur = durationMs();
         qint64 clamped = std::max<qint64>(0, posMs);
@@ -1106,6 +1126,9 @@ void AudioController::refreshDeviceEq() {
 }
 
 void AudioController::playTrack(const QVariantMap& track) {
+    if (m_castActive) {
+        return;
+    }
     if (track.isEmpty()) {
         return;
     }
@@ -1115,6 +1138,9 @@ void AudioController::playTrack(const QVariantMap& track) {
 }
 
 void AudioController::playTrackList(const QVariantList& tracks, int startIndex, bool enableShuffle) {
+    if (m_castActive) {
+        return;
+    }
     stopRadio();
     startContextTracks(tracks, startIndex, enableShuffle);
 }
@@ -1484,6 +1510,9 @@ void AudioController::moveQueueItemToTop(int index) {
 }
 
 void AudioController::playQueueItem(int index) {
+    if (m_castActive) {
+        return;
+    }
     if (index < 0 || index >= m_manualQueue.size()) {
         return;
     }
@@ -1568,6 +1597,9 @@ void AudioController::clearManualQueue() {
 }
 
 void AudioController::jumpToUpNext(int upNextIndex) {
+    if (m_castActive) {
+        return;
+    }
     const int targetCursor = m_orderCursor + 1 + upNextIndex;
     if (upNextIndex < 0 || targetCursor < 0 || targetCursor >= m_playOrder.size()) {
         return;
@@ -1583,6 +1615,9 @@ void AudioController::jumpToUpNext(int upNextIndex) {
 }
 
 void AudioController::next() {
+    if (m_castActive) {
+        return;
+    }
     if (m_partyModeActive && !m_partySyncInProgress) {
         if (m_partyIsHost) {
             emit partyTransportRequested(QStringLiteral("next"), m_positionMs);
@@ -1594,6 +1629,9 @@ void AudioController::next() {
 }
 
 void AudioController::previous() {
+    if (m_castActive) {
+        return;
+    }
     if (!hasCurrentTrack()) {
         return;
     }

@@ -1,0 +1,224 @@
+#include "cast_backend.h"
+
+#include "core_bridge.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QVariantMap>
+
+namespace {
+
+QVariantMap mapValue(const QVariant& data) {
+    if (data.canConvert<QVariantMap>()) {
+        const QVariantMap map = data.toMap();
+        if (!map.isEmpty()) {
+            return map;
+        }
+    }
+    if (data.canConvert<QJsonObject>()) {
+        return data.toJsonObject().toVariantMap();
+    }
+    return {};
+}
+
+QString stringValue(const QVariantMap& map, const char* key) {
+    return map.value(QString::fromLatin1(key)).toString();
+}
+
+qint64 longValue(const QVariantMap& map, const char* key) {
+    return map.value(QString::fromLatin1(key)).toLongLong();
+}
+
+bool boolValue(const QVariantMap& map, const char* key) {
+    return map.value(QString::fromLatin1(key)).toBool();
+}
+
+QVariantList listValue(const QVariantMap& map, const char* key) {
+    return map.value(QString::fromLatin1(key)).toList();
+}
+
+} // namespace
+
+UnavailableCastBackend::UnavailableCastBackend(Kind kind, QString reason, QString hint, QObject* parent)
+    : CastBackend(parent)
+    , m_kind(kind)
+    , m_reason(std::move(reason))
+    , m_hint(std::move(hint)) {}
+
+QVariantMap UnavailableCastBackend::status() const {
+    QVariantMap out;
+    out.insert(QStringLiteral("supported"), false);
+    out.insert(QStringLiteral("reason"), QStringLiteral("platform_unavailable"));
+    out.insert(QStringLiteral("message"), m_reason);
+    return out;
+}
+
+DlnaCastBackend::DlnaCastBackend(CoreBridge* bridge, QObject* parent)
+    : CastBackend(parent)
+    , m_bridge(bridge) {
+    if (m_bridge != nullptr) {
+        connect(m_bridge, &CoreBridge::callCompleted, this, &DlnaCastBackend::onCallCompleted);
+        connect(m_bridge, &CoreBridge::coreEvent, this, &DlnaCastBackend::onCoreEvent);
+    }
+}
+
+bool DlnaCastBackend::available() const {
+    const QVariantMap capability = m_status.value(QStringLiteral("capability")).toMap();
+    return boolValue(capability, "supported");
+}
+
+QString DlnaCastBackend::unavailableReason() const {
+    const QVariantMap capability = m_status.value(QStringLiteral("capability")).toMap();
+    return stringValue(capability, "message");
+}
+
+QString DlnaCastBackend::unavailableHint() const {
+    return QStringLiteral("Casting uses the peerpolisd LAN media server. It stays off until you enable it.");
+}
+
+void DlnaCastBackend::refreshStatus() {
+    if (m_bridge == nullptr) {
+        return;
+    }
+    m_bridge->callAsyncParams(QStringLiteral("cast.status"), {});
+}
+
+void DlnaCastBackend::discover() {
+    if (m_bridge == nullptr) {
+        emit discoveryFailed(QStringLiteral("not_connected"), QStringLiteral("Connect to PeerPolis Core to cast."));
+        return;
+    }
+    m_bridge->callAsyncParams(QStringLiteral("cast.discover"), {});
+}
+
+void DlnaCastBackend::prepare(const QVariantMap& track) {
+    if (m_bridge == nullptr) {
+        emit prepareFailed(QStringLiteral("not_connected"), QStringLiteral("Connect to PeerPolis Core to cast."));
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("device_udn"), track.value(QStringLiteral("device_udn")));
+    QVariantMap trackPayload;
+    trackPayload.insert(QStringLiteral("title"), track.value(QStringLiteral("title")));
+    trackPayload.insert(QStringLiteral("artist_name"), track.value(QStringLiteral("artist_name")));
+    trackPayload.insert(QStringLiteral("album_title"), track.value(QStringLiteral("album_title")));
+    trackPayload.insert(QStringLiteral("duration_ms"), track.value(QStringLiteral("duration_ms")));
+    trackPayload.insert(QStringLiteral("content_id"), track.value(QStringLiteral("content_id")));
+    trackPayload.insert(QStringLiteral("pieces_root"), track.value(QStringLiteral("pieces_root")));
+    params.insert(QStringLiteral("track"), trackPayload);
+    m_bridge->callAsyncParams(QStringLiteral("cast.prepare"), params);
+}
+
+void DlnaCastBackend::start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
+                            bool localPaused) {
+    if (m_bridge == nullptr) {
+        emit startFailed(QStringLiteral("not_connected"),
+                         QStringLiteral("Connect to PeerPolis Core to cast."), positionMs);
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("prepare_id"), prepareId);
+    params.insert(QStringLiteral("device_udn"), deviceUdn);
+    params.insert(QStringLiteral("position_ms"), QVariant::fromValue(positionMs));
+    params.insert(QStringLiteral("local_paused"), localPaused);
+    m_bridge->callAsyncParams(QStringLiteral("cast.start"), params);
+}
+
+void DlnaCastBackend::stop(const QString& reason) {
+    if (m_bridge == nullptr) {
+        emit stopFinished(0);
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("reason"), reason);
+    m_bridge->callAsyncParams(QStringLiteral("cast.stop"), params);
+}
+
+void DlnaCastBackend::transport(const QString& action, qint64 positionMs) {
+    if (m_bridge == nullptr) {
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("action"), action);
+    params.insert(QStringLiteral("position_ms"), QVariant::fromValue(positionMs));
+    m_bridge->callAsyncParams(QStringLiteral("cast.transport"), params);
+}
+
+void DlnaCastBackend::forgetLastDevice() {
+    if (m_bridge == nullptr) {
+        return;
+    }
+    m_bridge->callAsyncParams(QStringLiteral("cast.forget"), {});
+}
+
+void DlnaCastBackend::failForMethod(const QString& method, const QString& code, const QString& message) {
+    if (method == QLatin1String("cast.discover")) {
+        emit discoveryFailed(code, message);
+    } else if (method == QLatin1String("cast.prepare")) {
+        emit prepareFailed(code, message);
+    } else if (method == QLatin1String("cast.start")) {
+        emit startFailed(code, message, 0);
+    }
+}
+
+void DlnaCastBackend::onCallCompleted(const QString&, const QString& method, bool ok,
+                                      const QVariant& data, const QString& error) {
+    const QVariantMap payload = mapValue(data);
+    if (!ok) {
+        failForMethod(method, QStringLiteral("core_error"), error);
+        return;
+    }
+    if (method == QLatin1String("cast.status")) {
+        m_status = payload;
+        emit statusChanged(m_status);
+        return;
+    }
+    if (method == QLatin1String("cast.discover")) {
+        const QString code = stringValue(payload, "error_code");
+        if (!code.isEmpty()) {
+            emit discoveryFailed(code, stringValue(payload, "message"));
+        }
+        const QVariantList devices = listValue(payload, "devices");
+        emit devicesChanged(devices);
+        return;
+    }
+    if (method == QLatin1String("cast.prepare")) {
+        if (!boolValue(payload, "castable")) {
+            emit prepareFailed(stringValue(payload, "reason"), stringValue(payload, "message"));
+            return;
+        }
+        emit prepared(stringValue(payload, "prepare_id"), stringValue(payload, "title"),
+                      longValue(payload, "duration_ms"));
+        return;
+    }
+    if (method == QLatin1String("cast.start")) {
+        if (!boolValue(payload, "started")) {
+            emit startFailed(stringValue(payload, "code"), stringValue(payload, "message"),
+                             longValue(payload, "fallback_position_ms"));
+            return;
+        }
+        emit started(stringValue(payload, "device_name"), longValue(payload, "position_ms"));
+        return;
+    }
+    if (method == QLatin1String("cast.transport")) {
+        if (boolValue(payload, "ok")) {
+            emit transportChanged(stringValue(payload, "transport"), longValue(payload, "position_ms"));
+        }
+        return;
+    }
+    if (method == QLatin1String("cast.stop")) {
+        emit stopFinished(longValue(payload, "last_position_ms"));
+        return;
+    }
+}
+
+void DlnaCastBackend::onCoreEvent(const QString& eventType, const QString& payloadJson) {
+    if (eventType != QLatin1String("cast.state")) {
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+    if (!doc.isObject()) {
+        return;
+    }
+    emit castStateChanged(doc.object().toVariantMap());
+}

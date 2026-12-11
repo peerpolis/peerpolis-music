@@ -1,0 +1,147 @@
+#pragma once
+
+#include "cast_backend.h"
+
+#include <QObject>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+
+class AudioController;
+class CoreBridge;
+
+// UI Milestone 66: the local player seam the cast orchestrator needs.
+//
+// AudioCastPlayer adapts the real AudioController; the offscreen m66_ui test
+// injects a fake so the pause/capture/resume ordering is observable without a
+// decoder. Keeping this interface small is what lets the C++ layer stay thin:
+// every decision still lives in Go or in CastController, never in QML.
+class CastLocalPlayer : public QObject {
+    Q_OBJECT
+
+public:
+    explicit CastLocalPlayer(QObject* parent = nullptr) : QObject(parent) {}
+    ~CastLocalPlayer() override = default;
+
+    virtual bool playing() const = 0;
+    virtual bool buffering() const = 0;
+    virtual bool resolving() const = 0;
+    virtual bool hasCurrentTrack() const = 0;
+    virtual qint64 positionMs() const = 0;
+    virtual qint64 durationMs() const = 0;
+    virtual QVariantMap currentTrack() const = 0;
+    virtual void pauseLocal() = 0;
+    virtual void playLocal() = 0;
+    virtual void seekLocal(qint64 positionMs) = 0;
+    virtual void toggleLocal() = 0;
+    virtual void nextLocal() = 0;
+    virtual void previousLocal() = 0;
+    virtual void setCastActive(bool active) = 0;
+};
+
+// CastController owns the local half of the handoff and the UI-facing state.
+class CastController : public QObject {
+    Q_OBJECT
+
+    Q_PROPERTY(bool available READ available NOTIFY stateChanged)
+    Q_PROPERTY(bool casting READ casting NOTIFY stateChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(QString state READ state NOTIFY stateChanged)
+    Q_PROPERTY(QString pickerState READ pickerState NOTIFY stateChanged)
+    Q_PROPERTY(QString deviceName READ deviceName NOTIFY stateChanged)
+    Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY positionChanged)
+    Q_PROPERTY(qint64 durationMs READ durationMs NOTIFY positionChanged)
+    Q_PROPERTY(QString transport READ transport NOTIFY stateChanged)
+    Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+    Q_PROPERTY(QString errorCode READ errorCode NOTIFY stateChanged)
+    Q_PROPERTY(QString capabilityReason READ capabilityReason NOTIFY stateChanged)
+    Q_PROPERTY(QString capabilityMessage READ capabilityMessage NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
+
+public:
+    CastController(CoreBridge* bridge, AudioController* audio, QObject* parent = nullptr);
+    ~CastController() override;
+
+    // Test seams: replace the platform backend / local player (takes ownership).
+    void setBackendForTest(CastBackend* backend);
+    void setPlayerForTest(CastLocalPlayer* player);
+
+    bool available() const;
+    bool casting() const { return m_casting; }
+    bool busy() const { return m_phase != Phase::Idle && m_phase != Phase::Casting; }
+    QString state() const;
+    QString pickerState() const;
+    QString deviceName() const { return m_deviceName; }
+    qint64 positionMs() const { return m_positionMs; }
+    qint64 durationMs() const { return m_durationMs; }
+    QString transport() const { return m_transport; }
+    QString notice() const { return m_notice; }
+    QString errorCode() const { return m_errorCode; }
+    QString capabilityReason() const { return m_capabilityReason; }
+    QString capabilityMessage() const { return m_capabilityMessage; }
+    QVariantList devices() const { return m_devices; }
+
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void startCast(const QString& deviceUdn);
+    Q_INVOKABLE void stopCast();
+    Q_INVOKABLE void togglePlayPause();
+    Q_INVOKABLE void seekToMs(qint64 positionMs);
+    Q_INVOKABLE void next();
+    Q_INVOKABLE void previous();
+    Q_INVOKABLE void forgetLastDevice();
+
+    // Best-effort synchronous stop used on quit/suspend.
+    void flushStopBlocking();
+
+signals:
+    void stateChanged();
+    void positionChanged();
+    void devicesChanged();
+    void noticeChanged();
+    void toastRequested(const QString& message);
+
+private:
+    enum class Phase { Idle, Discovering, Preparing, Pausing, Starting, Casting };
+
+    void wireBackend();
+    void applyStatus(const QVariantMap& status);
+    void onStatusChanged(const QVariantMap& status);
+    void onDevicesChanged(const QVariantList& devices);
+    void onDiscoveryFailed(const QString& code, const QString& message);
+    void onPrepared(const QString& prepareId, const QString& title, qint64 durationMs);
+    void onPrepareFailed(const QString& code, const QString& message);
+    void onStarted(const QString& deviceName, qint64 positionMs);
+    void onStartFailed(const QString& code, const QString& message, qint64 fallbackPositionMs);
+    void onStopFinished(qint64 lastPositionMs);
+    void onCastState(const QVariantMap& state);
+    void confirmPausedAndStart();
+    void failBeforePause(const QString& message);
+    void resetSession();
+    void setNotice(const QString& notice, bool toast);
+    void setPhase(Phase phase);
+
+    CoreBridge* m_bridge = nullptr;
+    CastLocalPlayer* m_player = nullptr;
+    CastBackend* m_backend = nullptr;
+
+    Phase m_phase = Phase::Idle;
+    bool m_casting = false;
+    bool m_startInFlight = false;
+    bool m_pausedForCast = false;
+    bool m_wasPlayingBeforeCast = false;
+
+    QString m_selectedUdn;
+    QString m_prepareId;
+    QString m_deviceName;
+    QString m_notice;
+    QString m_errorCode;
+    QString m_capabilityReason;
+    QString m_capabilityMessage;
+    QString m_transport;
+    QString m_pendingAfterStop;
+
+    qint64 m_capturedMs = 0;
+    qint64 m_positionMs = 0;
+    qint64 m_durationMs = 0;
+    QVariantList m_devices;
+};

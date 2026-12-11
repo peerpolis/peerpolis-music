@@ -1,4 +1,5 @@
 #include "audio_controller.h"
+#include "cast_controller.h"
 #include "core_bridge.h"
 #include "peerpolis_version.h"
 #ifdef PEERPOLIS_HAS_DBUS
@@ -224,6 +225,9 @@ int main(int argc, char* argv[]) {
 
     AudioController audioController;
     audioController.attachCoreBridge(&coreBridge);
+    // UI Milestone 66: casting orchestration (local pause/capture/resume + the
+    // DLNA backend that delegates to the Go control point).
+    CastController castController(&coreBridge, &audioController);
 
     const QString startupCfgJson = QString::fromUtf8(QJsonDocument(startupCfg).toJson(QJsonDocument::Compact));
     if (coreBridge.start(startupCfgJson)) {
@@ -235,18 +239,22 @@ int main(int argc, char* argv[]) {
 
     // UI Milestone 56: persist the playback session before the event loop dies. The queued
     // C-ABI path cannot finish at quit, so this is the one intentional blocking call.
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&audioController]() {
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&audioController, &castController]() {
         audioController.flushPlaybackSessionBlocking();
         // UI Milestone 71: a device that quits is no longer playing; clear the remote
         // "playing now" marker instead of leaving a ghost state for up to five minutes.
         audioController.flushContinuityPublishBlocking();
+        // UI Milestone 66: never leave a renderer playing a session this process can
+        // no longer control.
+        castController.flushStopBlocking();
     });
     // Android may recycle the process without a clean quit; suspend is the last reliable hook.
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app,
-                     [&audioController](Qt::ApplicationState state) {
+                     [&audioController, &castController](Qt::ApplicationState state) {
                          if (state == Qt::ApplicationSuspended) {
                              audioController.flushPlaybackSessionBlocking();
                              audioController.flushContinuityPublishBlocking();
+                             castController.flushStopBlocking();
                          }
                      });
 
@@ -293,6 +301,7 @@ int main(int argc, char* argv[]) {
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), &coreBridge);
     engine.rootContext()->setContextProperty(QStringLiteral("audioController"), &audioController);
+    engine.rootContext()->setContextProperty(QStringLiteral("castController"), &castController);
 
 #ifdef PEERPOLIS_HAS_DBUS
     MprisController mprisController(&audioController, &app);

@@ -43,6 +43,7 @@ Rectangle {
     signal openDebugTraceRequested()
     signal openDownloadsRequested()
     signal openContinuityRequested()
+    signal openCastRequested()
 
     readonly property bool isPartyMode: partyActive || (hasCtrl && audioController.partyModeActive)
     readonly property bool isPartyHost: isPartyMode && (partyIsHost || (hasCtrl && audioController.partyIsHost))
@@ -50,6 +51,17 @@ Rectangle {
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    // UI Milestone 66: casting state. When castController is absent (stub-based tests)
+    // every property below degrades to the existing local-only behavior.
+    readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
+    readonly property bool castActive: hasCast && castController.casting
+    readonly property bool castBusy: hasCast && castController.busy
+    readonly property bool playActive: castActive ? (castController.transport === "PLAYING")
+                                                  : (hasCtrl && audioController.playing)
+    readonly property real playPositionMs: castActive ? castController.positionMs
+                                                        : (hasCtrl ? audioController.positionMs : 0)
+    readonly property real playDurationMs: castActive ? castController.durationMs
+                                                        : (hasCtrl ? audioController.durationMs : 0)
     readonly property var currentTrack: hasCtrl ? audioController.currentTrack : ({})
     readonly property bool hasTrack: hasCtrl ? audioController.hasCurrentTrack : false
     readonly property string currentTrackKey: {
@@ -68,14 +80,14 @@ Rectangle {
         return p.length > 0 ? coreBridge.toFileUrl(p) : ""
     }
     readonly property real progressFraction: {
-        if (!hasCtrl || audioController.durationMs <= 0) return 0
-        return Math.max(0, Math.min(1, audioController.positionMs / audioController.durationMs))
+        if (playDurationMs <= 0) return 0
+        return Math.max(0, Math.min(1, playPositionMs / playDurationMs))
     }
     // UI Milestone 21: truthful buffered-ahead range. bufferedEndMs is an absolute media time
     // provided by the audio backend (mpv demuxer cache); -1 means the metric is unknown (e.g.
     // Qt Multimedia) and no fill is ever drawn from a guessed value.
     readonly property real bufferFraction: {
-        if (!hasCtrl || !hasTrack) return -1
+        if (!hasCtrl || !hasTrack || castActive) return -1
         var dur = audioController.durationMs
         if (dur <= 0) return -1
         var end = audioController.bufferedEndMs
@@ -89,7 +101,7 @@ Rectangle {
         return Math.max(0, bufferFraction * dur - audioController.positionMs)
     }
     readonly property bool bufferVisible: {
-        if (!hasCtrl || !hasTrack) return false
+        if (!hasCtrl || !hasTrack || castActive) return false
         if (!audioController.bufferState || audioController.bufferState !== "partial") return false
         if (bufferFraction <= 0) return false
         if (seekSlider.pressed) return false
@@ -152,8 +164,8 @@ Rectangle {
     }
     readonly property string seekAccessibleDescription: {
         if (!hasCtrl) return ""
-        var dur = audioController.durationMs
-        var pos = audioController.positionMs
+        var dur = playDurationMs
+        var pos = playPositionMs
         var posText = hasBridge ? coreBridge.formatDurationMs(pos) : String(pos)
         var durText = hasBridge ? coreBridge.formatDurationMs(dur) : String(dur)
         var desc = qsTr("Position %1 of %2").arg(posText, durText)
@@ -310,13 +322,14 @@ Rectangle {
         Button {
             id: miniPlayBtn
             objectName: "miniPlayerPlayButton"
-            readonly property string accessibleName: (playerBar.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
+            readonly property string accessibleName: playerBar.playActive ? qsTr("Pause") : qsTr("Play")
             Accessible.name: accessibleName
             enabled: playerBar.hasTrack && playerBar.canControlTransport
             implicitWidth: Theme.touchTargetMin
             implicitHeight: Theme.touchTargetMin
             onClicked: {
-                if (playerBar.isPartyMode) playerBar.partyTogglePlayPause()
+                if (playerBar.castActive) castController.togglePlayPause()
+                else if (playerBar.isPartyMode) playerBar.partyTogglePlayPause()
                 else if (playerBar.hasCtrl) audioController.togglePlayPause()
             }
 
@@ -339,7 +352,7 @@ Rectangle {
                 Label {
                     anchors.centerIn: parent
                     visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering))
-                    text: (playerBar.hasCtrl && audioController.playing) ? "||" : "▶"
+                    text: playerBar.playActive ? "||" : "▶"
                     color: miniPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted
                     font.pixelSize: Theme.fontSm
                     font.bold: true
@@ -363,7 +376,8 @@ Rectangle {
             implicitHeight: Theme.touchTargetMin
             text: ">|"
             onClicked: {
-                if (playerBar.isPartyMode) playerBar.partyNext()
+                if (playerBar.castActive) castController.next()
+                else if (playerBar.isPartyMode) playerBar.partyNext()
                 else if (playerBar.hasCtrl) audioController.next()
             }
             background: Rectangle {
@@ -678,7 +692,10 @@ Rectangle {
                     implicitWidth: 32
                     implicitHeight: 28
                     text: "|<"
-                    onClicked: if (playerBar.hasCtrl) audioController.previous()
+                    onClicked: {
+                        if (playerBar.castActive) castController.previous()
+                        else if (playerBar.hasCtrl) audioController.previous()
+                    }
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: prevBtn.hovered && prevBtn.enabled ? Theme.bgHover : "transparent"
@@ -701,13 +718,14 @@ Rectangle {
                 Button {
                     id: playPauseBtn
                     objectName: "playerPlayPauseButton"
-                    readonly property string accessibleName: (playerBar.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
+                    readonly property string accessibleName: playerBar.playActive ? qsTr("Pause") : qsTr("Play")
                     Accessible.name: accessibleName
                     enabled: playerBar.hasTrack && playerBar.canControlTransport
                     implicitWidth: 36
                     implicitHeight: 36
                     onClicked: {
-                        if (playerBar.isPartyMode) playerBar.partyTogglePlayPause()
+                        if (playerBar.castActive) castController.togglePlayPause()
+                        else if (playerBar.isPartyMode) playerBar.partyTogglePlayPause()
                         else if (playerBar.hasCtrl) audioController.togglePlayPause()
                     }
 
@@ -730,7 +748,7 @@ Rectangle {
                         Label {
                             anchors.centerIn: parent
                             visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering))
-                            text: (playerBar.hasCtrl && audioController.playing) ? "||" : "▶"
+                            text: playerBar.playActive ? "||" : "▶"
                             color: playPauseBtn.enabled ? Theme.bgCanvas : Theme.textMuted
                             font.pixelSize: Theme.fontSm
                             font.bold: true
@@ -754,7 +772,8 @@ Rectangle {
                     implicitHeight: 28
                     text: ">|"
                     onClicked: {
-                        if (playerBar.isPartyMode) playerBar.partyNext()
+                        if (playerBar.castActive) castController.next()
+                        else if (playerBar.isPartyMode) playerBar.partyNext()
                         else if (playerBar.hasCtrl) audioController.next()
                     }
                     background: Rectangle {
@@ -818,7 +837,7 @@ Rectangle {
                     Layout.preferredWidth: 40
                     horizontalAlignment: Text.AlignRight
                     text: {
-                        var pos = seekSlider.pressed ? seekSlider.value : (playerBar.hasCtrl ? audioController.positionMs : 0)
+                        var pos = seekSlider.pressed ? seekSlider.value : playerBar.playPositionMs
                         return playerBar.hasBridge ? coreBridge.formatDurationMs(pos) : "0:00"
                     }
                     color: Theme.textSecondary
@@ -831,19 +850,20 @@ Rectangle {
                     Layout.fillWidth: true
                     enabled: playerBar.hasTrack && playerBar.canControlTransport && (playerBar.hasCtrl ? audioController.durationMs > 0 : false)
                     from: 0
-                    to: (playerBar.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
+                    to: playerBar.playDurationMs > 0 ? playerBar.playDurationMs : 1
                     Accessible.name: playerBar.seekAccessibleName
                     Accessible.description: playerBar.seekAccessibleDescription
                     onPressedChanged: {
                         if (!pressed && playerBar.hasCtrl && enabled) {
-                            if (playerBar.isPartyMode) playerBar.partySeekToMs(Math.round(value))
+                            if (playerBar.castActive) castController.seekToMs(Math.round(value))
+                            else if (playerBar.isPartyMode) playerBar.partySeekToMs(Math.round(value))
                             else audioController.seekToMs(Math.round(value))
                         }
                     }
 
                     Binding on value {
                         when: !seekSlider.pressed
-                        value: playerBar.hasCtrl ? Math.min(audioController.positionMs, seekSlider.to) : 0
+                        value: playerBar.hasCtrl ? Math.min(playerBar.playPositionMs, seekSlider.to) : 0
                     }
 
                     // UI Milestone 21: three layers (track / buffered ahead / played). Explicit
@@ -890,7 +910,7 @@ Rectangle {
                 Label {
                     Layout.preferredWidth: 40
                     text: {
-                        var dur = playerBar.hasCtrl ? audioController.durationMs : 0
+                        var dur = playerBar.playDurationMs
                         return playerBar.hasBridge ? coreBridge.formatDurationMs(dur) : "--:--"
                     }
                     color: Theme.textSecondary
@@ -1319,6 +1339,46 @@ Rectangle {
             }
 
             ToolButton {
+                id: castBtn
+                objectName: "playerCastButton"
+                readonly property string accessibleName: qsTr("Cast to a device")
+                Accessible.name: accessibleName
+                Accessible.description: qsTr("Play on a TV or speaker on your network, continuing from here.")
+                visible: playerBar.hasCast
+                enabled: !playerBar.isPartyMode && !playerBar.castBusy
+                implicitWidth: 28
+                implicitHeight: 28
+                text: "⌁"
+                onClicked: playerBar.openCastRequested()
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: playerBar.castActive
+                        ? Theme.tintColor(Theme.accent, 0.18)
+                        : (castBtn.hovered ? Theme.bgElevated : "transparent")
+                    border.color: playerBar.castActive ? Theme.accent : "transparent"
+                    border.width: playerBar.castActive ? 1 : 0
+                }
+                contentItem: Label {
+                    text: castBtn.text
+                    color: playerBar.castActive ? Theme.accent : Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                HoverToolTip {
+                    text: playerBar.isPartyMode
+                        ? qsTr("Stop the party session before casting.")
+                        : qsTr("Play on a TV or speaker on your network, continuing from here.")
+                }
+            }
+
+            CastStatusChip {
+                id: castChip
+                visible: playerBar.castActive
+            }
+
+            ToolButton {
                 id: queueBtn
                 objectName: "playerQueueButton"
                 readonly property string accessibleName: qsTr("Toggle Play Queue")
@@ -1350,6 +1410,7 @@ Rectangle {
             ToolButton {
                 id: muteBtn
                 objectName: "playerMuteButton"
+                enabled: !playerBar.castActive
                 readonly property string accessibleName: (playerBar.hasCtrl && audioController.muted) ? qsTr("Unmute") : qsTr("Mute")
                 Accessible.name: accessibleName
                 implicitWidth: 28
@@ -1368,14 +1429,17 @@ Rectangle {
                     verticalAlignment: Text.AlignVCenter
                 }
                 HoverToolTip {
-                    text: qsTr("Mute / Unmute")
-                    shortcut: Shortcuts.label("mute")
+                    text: playerBar.castActive
+                        ? qsTr("Use the remote for %1.").arg(castController.deviceName)
+                        : qsTr("Mute / Unmute")
+                    shortcut: playerBar.castActive ? "" : Shortcuts.label("mute")
                 }
             }
 
             Slider {
                 id: volumeSlider
                 objectName: "volumeSlider"
+                enabled: !playerBar.castActive
                 Layout.preferredWidth: 88
                 from: 0.0
                 to: 1.0

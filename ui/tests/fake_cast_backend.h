@@ -1,0 +1,169 @@
+#pragma once
+
+#include "cast_backend.h"
+#include "cast_controller.h"
+
+#include <QStringList>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+
+// UI Milestone 66 offscreen test doubles: a scriptable backend and local player.
+// They record the exact call order so the handoff contract is observable.
+class FakeCastBackend : public CastBackend {
+    Q_OBJECT
+
+public:
+    explicit FakeCastBackend(QObject* parent = nullptr) : CastBackend(parent) {}
+
+    Kind kind() const override { return Kind::Dlna; }
+    bool available() const override { return m_available; }
+    QString unavailableReason() const override { return m_reason; }
+    QString unavailableHint() const override { return QString(); }
+    QVariantMap status() const override { return m_status; }
+
+    void refreshStatus() override {
+        calls.append(QStringLiteral("refreshStatus"));
+        emit statusChanged(m_status);
+    }
+    void discover() override {
+        calls.append(QStringLiteral("discover"));
+        if (!m_deferDiscovery) {
+            emit devicesChanged(m_devices);
+            return;
+        }
+        QTimer::singleShot(30, this, [this]() { emit devicesChanged(m_devices); });
+    }
+    void prepare(const QVariantMap& track) override {
+        calls.append(QStringLiteral("prepare"));
+        lastTrack = track;
+        if (m_prepareFail) {
+            emit prepareFailed(m_failCode, m_failMessage);
+            return;
+        }
+        emit prepared(m_prepareId, m_title, m_durationMs);
+    }
+    void start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
+               bool localPaused) override {
+        calls.append(QStringLiteral("start"));
+        lastPrepareId = prepareId;
+        lastDeviceUdn = deviceUdn;
+        lastStartPosition = positionMs;
+        lastLocalPaused = localPaused;
+        if (m_startFail) {
+            emit startFailed(m_failCode, m_failMessage, m_failFallbackMs);
+            return;
+        }
+        emit started(m_deviceName, positionMs);
+    }
+    void stop(const QString& reason) override {
+        calls.append(QStringLiteral("stop"));
+        lastStopReason = reason;
+        emit stopFinished(m_lastPosition);
+    }
+    void transport(const QString& action, qint64 positionMs) override {
+        calls.append(QStringLiteral("transport:") + action);
+        lastTransportPosition = positionMs;
+        emit transportChanged(action == QStringLiteral("pause")
+                                  ? QStringLiteral("PAUSED_PLAYBACK")
+                                  : QStringLiteral("PLAYING"),
+                              positionMs);
+    }
+    void forgetLastDevice() override { calls.append(QStringLiteral("forget")); }
+
+    // --- scripting -------------------------------------------------------
+    void setAvailable(bool value) { m_available = value; }
+    void setReason(const QString& value) { m_reason = value; }
+    void setStatus(const QVariantMap& value) { m_status = value; }
+    void setDevices(const QVariantList& value) { m_devices = value; }
+    void setDeferDiscovery(bool value) { m_deferDiscovery = value; }
+    void setPrepareFail(bool value) { m_prepareFail = value; }
+    void setStartFail(bool value) { m_startFail = value; }
+    void setFailCode(const QString& code, const QString& message) {
+        m_failCode = code;
+        m_failMessage = message;
+    }
+    void setStartFallback(qint64 ms) { m_failFallbackMs = ms; }
+    void setLastPosition(qint64 ms) { m_lastPosition = ms; }
+    void setDeviceName(const QString& name) { m_deviceName = name; }
+    void emitCastState(const QVariantMap& state) { emit castStateChanged(state); }
+    void failDiscovery(const QString& code, const QString& message) {
+        emit discoveryFailed(code, message);
+    }
+
+    QVariantList devices;
+    QStringList calls;
+    QVariantMap lastTrack;
+    QString lastPrepareId;
+    QString lastDeviceUdn;
+    QString lastStopReason;
+    qint64 lastStartPosition = -1;
+    qint64 lastTransportPosition = -1;
+    bool lastLocalPaused = false;
+
+private:
+    bool m_available = true;
+    QString m_reason;
+    QVariantMap m_status{{QStringLiteral("capability"),
+                          QVariantMap{{QStringLiteral("supported"), true}}}};
+    QVariantList m_devices;
+    bool m_deferDiscovery = false;
+    bool m_prepareFail = false;
+    bool m_startFail = false;
+    QString m_failCode{QStringLiteral("renderer_unreachable")};
+    QString m_failMessage{QStringLiteral("Could not reach the device.")};
+    qint64 m_failFallbackMs = 0;
+    qint64 m_lastPosition = 0;
+    QString m_prepareId{QStringLiteral("prep-1")};
+    QString m_title{QStringLiteral("Song A")};
+    qint64 m_durationMs = 240000;
+    QString m_deviceName{QStringLiteral("Living Room TV")};
+};
+
+class FakeCastPlayer : public CastLocalPlayer {
+    Q_OBJECT
+
+public:
+    explicit FakeCastPlayer(QObject* parent = nullptr) : CastLocalPlayer(parent) {}
+
+    bool playing() const override { return isPlaying; }
+    bool buffering() const override { return isBuffering; }
+    bool resolving() const override { return isResolving; }
+    bool hasCurrentTrack() const override { return hasTrack; }
+    qint64 positionMs() const override { return position; }
+    qint64 durationMs() const override { return duration; }
+    QVariantMap currentTrack() const override { return track; }
+
+    void pauseLocal() override {
+        calls.append(QStringLiteral("pause"));
+        if (pauseSucceeds) isPlaying = false;
+    }
+    void playLocal() override {
+        calls.append(QStringLiteral("play"));
+        isPlaying = true;
+    }
+    void seekLocal(qint64 positionMs) override {
+        calls.append(QStringLiteral("seek:%1").arg(positionMs));
+        position = positionMs;
+    }
+    void toggleLocal() override { calls.append(QStringLiteral("toggle")); }
+    void nextLocal() override { calls.append(QStringLiteral("next")); }
+    void previousLocal() override { calls.append(QStringLiteral("previous")); }
+    void setCastActive(bool active) override {
+        calls.append(QStringLiteral("castActive:%1").arg(active ? 1 : 0));
+        castActive = active;
+    }
+
+    bool isPlaying = true;
+    bool isBuffering = false;
+    bool isResolving = false;
+    bool hasTrack = true;
+    bool pauseSucceeds = true;
+    bool castActive = false;
+    qint64 position = 87400;
+    qint64 duration = 240000;
+    QVariantMap track{{QStringLiteral("title"), QStringLiteral("Song A")},
+                      {QStringLiteral("artist_name"), QStringLiteral("Artist A")},
+                      {QStringLiteral("pieces_root"), QString(64, QLatin1Char('a'))}};
+    QStringList calls;
+};

@@ -517,6 +517,8 @@ type Router struct {
 	// continuity state for a track that is already in the daemon library.
 	continuityMu     sync.Mutex
 	continuityByRoot map[string]string
+	// UI M66: casting gate, discovery cache, prepare tokens and renderer session.
+	castMgr *castManager
 
 	ytAlbumSpecsMu sync.Mutex
 	ytAlbumSpecs   map[string]map[string]library.OfflineTrackSpec
@@ -1156,6 +1158,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.addonHTTPClient = addonHTTPClient
 	r.embeddedCtrl = embeddedCtrl
 	r.daemonClient = daemonClient
+	r.castMgr = newCastManager(daemonCastClient{client: daemonClient}, settingsStore, r.logger, func(eventType string, payload any) {
+		_ = r.Emit(eventType, payload)
+	})
 	r.daemonConnectedFn = func() bool { return daemonClient != nil && daemonClient.IsConnected() }
 	r.debridSource = sourceMgr
 	r.partyMgr = partyMgr
@@ -1267,6 +1272,7 @@ func (r *Router) Stop() {
 	debridMetrics := r.debridMetrics
 	embeddedCtrl := r.embeddedCtrl
 	daemonClient := r.daemonClient
+	castMgr := r.castMgr
 	partyMgr := r.partyMgr
 	debugMgr := r.debugMgr
 	wasStarted := r.started
@@ -1294,6 +1300,7 @@ func (r *Router) Stop() {
 	r.addonHTTPClient = nil
 	r.embeddedCtrl = nil
 	r.daemonClient = nil
+	r.castMgr = nil
 	r.daemonConnectedFn = nil
 	r.debridSource = nil
 	r.partyMgr = nil
@@ -1331,6 +1338,11 @@ func (r *Router) Stop() {
 	// best-effort LeaveGroupSession completes while the gRPC connection is still open.
 	if partyMgr != nil {
 		partyMgr.Close()
+	}
+	// UI M66: stop any live renderer before the daemon goes away so a TV never
+	// keeps playing a session this process can no longer control.
+	if castMgr != nil {
+		castMgr.Close()
 	}
 	// Close daemonClient before stopping the embedded node so gRPC WatchEvents and
 	// client streams drain cleanly before the in-process gRPC server shuts down.
@@ -1628,6 +1640,22 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleContinuityContinue(callCtx, daemonClient, store, reqJSON)
 		case "continuity.setNeverAsk":
 			return r.handleContinuitySetNeverAsk(store, reqJSON)
+		case "cast.status":
+			return r.handleCastStatus(callCtx, reqJSON)
+		case "cast.devices":
+			return r.handleCastDevices(callCtx, reqJSON)
+		case "cast.discover":
+			return r.handleCastDiscover(callCtx, reqJSON)
+		case "cast.prepare":
+			return r.handleCastPrepare(callCtx, reqJSON)
+		case "cast.start":
+			return r.handleCastStart(callCtx, reqJSON)
+		case "cast.transport":
+			return r.handleCastTransport(callCtx, reqJSON)
+		case "cast.stop":
+			return r.handleCastStop(callCtx, reqJSON)
+		case "cast.forget":
+			return r.handleCastForget(callCtx, reqJSON)
 		case "library.sync.status":
 			return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
 		case "library.sync.run":
