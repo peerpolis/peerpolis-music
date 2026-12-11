@@ -235,6 +235,7 @@ func TestM60FirstOpenTimeoutReportsPartialNotEmpty(t *testing.T) {
 
 	r, _ := startM35Router(t)
 	r.budgetOverride = &plan
+	r.coldStart.Store(false)
 	r.resolver.SetExternalBridge(&m60Bridge{})
 	fast := &m60Provider{id: "m60-fast", kind: resolvers.ProviderKindTorznab, name: "M60 Fast", cands: []resolvers.StreamCandidate{m60FastCandidate(strings.Repeat("a", 40))}}
 	slow := &m60Provider{id: "m60-slow", kind: resolvers.ProviderKindTorznab, name: "M60 Slow", gate: gate}
@@ -407,6 +408,7 @@ func TestM60TrackBudgetIndependentFromAlbumBudget(t *testing.T) {
 
 	r, _ := startM35Router(t)
 	r.budgetOverride = &plan
+	r.coldStart.Store(false) // cold-start grace is covered by its own test
 	rec := &m60Provider{id: "m60-rec", kind: resolvers.ProviderKindTorznab, name: "M60 Rec"}
 	r.resolver.RegisterExternalResolver(rec)
 

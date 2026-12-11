@@ -6,6 +6,27 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.77.1] - 2026-12-11
+
+### Fixed
+
+- The first play of a session no longer times out on every source with "Some
+  sources could not be queried." The external provider phase was capped at **5 s**,
+  below the Torznab client's own 10 s per-query cap and the YouTube extraction
+  p95 of 8.8 s, so a cold yt-dlp probe or CPU contention made Torznab and YouTube
+  miss the window in the same pass. The phase now floors at 10 s (14 s cap), the
+  default track budget rises from 10 s to 15 s, the silence floor from 12 s to
+  18 s, and the first interactive resolve of a session gets a 1.5× cold-start
+  grace (capped at 30 s total / 25 s external / 40 s silence) until it returns
+  candidates. A slow indexer is no longer truncated by the resolver before its
+  own timeout can fire.
+
+### Verification
+
+- `TestM63ColdStartGraceWidensFirstResolve`, adjusted M29/M35/M60/M63 budget
+  assertions, `CGO_ENABLED=0`, `-race`, `make version-check`, and `make verify`
+  pass.
+
 ### Documentation
 
 - Registered UI Milestone 59 (YouTube Music public playlist import and loudness metadata on local

@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.77.1" date="2026-12-11">
+      <description>
+        <p>
+          Fixes first-play timeouts: the external source window now clears the
+          Torznab and YouTube timeouts, and the first resolve gets a cold-start
+          grace.
+        </p>
+      </description>
+    </release>
     <release version="0.77.0" date="2026-12-11">
       <description>
         <p>

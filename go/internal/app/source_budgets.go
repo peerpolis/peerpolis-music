@@ -33,19 +33,22 @@ const (
 	albumLateGraceMin       = 5 * time.Second
 	albumLateGraceMax       = 20 * time.Second
 
-	trackExternalMax           = 5 * time.Second
-	trackExternalFloor         = time.Second
-	trackExternalMaxConfigured = 10 * time.Second
+	// UI bug fix: the external fan-out used to be capped at 5 s, below the
+	// Torznab client's own 10 s per-query cap and the YouTube extraction p95 of
+	// 8.8 s. Under cold start or CPU load every provider timed out at once.
+	trackExternalFloor         = 10 * time.Second
+	trackExternalMax           = 14 * time.Second
+	trackExternalMaxConfigured = 25 * time.Second
 
 	debridJobMin      = 4 * time.Second
 	debridJobMax      = 10 * time.Second
 	debridProviderMax = 2 * time.Second
 
 	// UI Milestone 63 (D2/D6): maximum silence is derived from the track budget.
-	playSilenceFloor  = 12 * time.Second
+	playSilenceFloor  = 18 * time.Second
 	playSilenceCap    = 40 * time.Second
-	youtubeReserveMin = 3 * time.Second
-	youtubeReserveMax = 8 * time.Second
+	youtubeReserveMin = 5 * time.Second
+	youtubeReserveMax = 10 * time.Second
 )
 
 // sourceBudgetPlan is the immutable per-call budget snapshot.
@@ -136,11 +139,12 @@ func deriveSourceBudgetPlan(album, track time.Duration) sourceBudgetPlan {
 	inspectCall := clampDuration((hard-providerPhase)/2, albumInspectCallMin, albumInspectCallMax)
 	youtube := minDuration(albumYouTubeReserveMax, maxDuration(0, hard-providerPhase-local))
 
-	external := clampDuration(
-		minDuration(trackExternalMax, maxDuration(trackExternalFloor, track-trackExternalFloor)),
-		trackExternalFloor,
-		trackExternalMaxConfigured,
-	)
+	// The external phase gets at least the Torznab per-query cap so a slow
+	// indexer is not truncated by the resolver before its own timeout fires.
+	external := clampDuration(track/2, trackExternalFloor, trackExternalMax)
+	if external > trackExternalMaxConfigured {
+		external = trackExternalMaxConfigured
+	}
 
 	debridJob := clampDuration(album/6, debridJobMin, debridJobMax)
 	debridProvider := minDuration(debridProviderMax, debridJob/2)
@@ -197,4 +201,16 @@ func maxDuration(a, b time.Duration) time.Duration {
 		return a
 	}
 	return b
+}
+
+// coldStartGrace widens the first interactive resolve of a session: a cold
+// yt-dlp probe, an empty indexer cache and CPU contention otherwise make every
+// provider miss the default window. Retries keep the grace until a resolve
+// actually returns candidates.
+func coldStartGrace(plan sourceBudgetPlan) sourceBudgetPlan {
+	scale := func(d time.Duration) time.Duration { return d * 3 / 2 }
+	plan.TrackTotal = minDuration(scale(plan.TrackTotal), 30*time.Second)
+	plan.TrackExternal = minDuration(scale(plan.TrackExternal), trackExternalMaxConfigured)
+	plan.MaxSilence = minDuration(scale(plan.MaxSilence), playSilenceCap)
+	return plan
 }

@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
@@ -444,6 +445,9 @@ type Router struct {
 	cancel    context.CancelFunc
 	started   bool
 	startedAt time.Time
+	// coldStart stays true until an interactive resolve returns candidates; the
+	// first play of a session gets a wider provider window (UI playback fix).
+	coldStart atomic.Bool
 
 	paths              config.Paths
 	settingsStore      *config.SettingsStore
@@ -560,7 +564,7 @@ type Router struct {
 // NewRouter creates a new pure-Go command router.
 func NewRouter(cfg Config, emitter EventEmitter) *Router {
 	defLogger := newLogger(cfg.LogLevel)
-	return &Router{
+	r := &Router{
 		cfg:                  cfg,
 		emitter:              emitter,
 		logger:               defLogger,
@@ -576,6 +580,8 @@ func NewRouter(cfg Config, emitter EventEmitter) *Router {
 		resolveInflight:      make(map[string]context.CancelFunc),
 		searchPasses:         make(map[string]*searchPass),
 	}
+	r.coldStart.Store(true)
+	return r
 }
 
 func newLogger(levelStr string) *slog.Logger {
@@ -2805,8 +2811,9 @@ func (r *Router) handleDaemonReconnect(baseCtx context.Context, daemonClient *da
 const (
 	// interactiveExternalBudget is the settings-less fallback for the track
 	// external phase (UI M60 derives the effective value from
-	// track_source_budget_sec per call).
-	interactiveExternalBudget = 5 * time.Second
+	// track_source_budget_sec per call). It matches the cold-start phase, which
+	// must clear the Torznab 10 s per-query cap (playback timeout fix).
+	interactiveExternalBudget = 15 * time.Second
 )
 
 func (r *Router) registerTrackResolve(token string, cancel context.CancelFunc) {
@@ -2872,6 +2879,10 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	// can never stall the play interaction; background prefetch/album warmup call
 	// the resolver directly with their own longer budget.
 	budgets := r.sourceBudgets()
+	if r.coldStart.Load() {
+		budgets = coldStartGrace(budgets)
+		resolveOpts.ProviderTimeout = budgets.TrackExternal
+	}
 	if resolveOpts.ProviderTimeout <= 0 {
 		resolveOpts.ProviderTimeout = budgets.TrackExternal
 	}
@@ -2905,6 +2916,9 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	}
 
 	res, err := resolver.Resolve(runCtx, track, resolveOpts)
+	if err == nil && len(res.Candidates) > 0 {
+		r.coldStart.Store(false)
+	}
 	if err != nil {
 		if runCtx.Err() != nil {
 			res.Warning = "Source search timed out; showing partial results."

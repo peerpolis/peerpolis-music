@@ -333,6 +333,7 @@ func TestM35StreamResolveExposesDeadline(t *testing.T) {
 	plan.TrackTotal = 300 * time.Millisecond
 	plan.TrackExternal = 80 * time.Millisecond
 	r.budgetOverride = &plan
+	r.coldStart.Store(false) // isolate the plan-deadline assertion from cold-start grace
 	gate := make(chan struct{})
 	provider := &m60Provider{id: "m35-deadline", kind: resolvers.ProviderKindTorznab, name: "M35 Deadline", gate: gate}
 	r.resolver.RegisterExternalResolver(provider)

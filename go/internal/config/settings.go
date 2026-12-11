@@ -68,7 +68,7 @@ const (
 	DefaultAlbumSourceBudgetSec = 45
 	MinAlbumSourceBudgetSec     = 10
 	MaxAlbumSourceBudgetSec     = 120
-	DefaultTrackSourceBudgetSec = 10
+	DefaultTrackSourceBudgetSec = 15
 	MinTrackSourceBudgetSec     = 3
 	MaxTrackSourceBudgetSec     = 30
 )

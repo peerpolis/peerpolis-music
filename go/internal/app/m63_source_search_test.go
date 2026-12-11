@@ -118,22 +118,22 @@ func TestM63SilencePlanDerivation(t *testing.T) {
 		in   time.Duration
 		want time.Duration
 	}{
-		{3 * time.Second, 12 * time.Second},
-		{10 * time.Second, 15 * time.Second},
-		{30 * time.Second, 38 * time.Second},
+		{3 * time.Second, 18 * time.Second},
+		{10 * time.Second, 18 * time.Second},
+		{30 * time.Second, 40 * time.Second},
 	}
 	for _, tc := range cases {
 		plan := deriveSourceBudgetPlan(45*time.Second, tc.in)
 		if plan.MaxSilence != tc.want {
 			t.Fatalf("track=%s MaxSilence=%s, want %s", tc.in, plan.MaxSilence, tc.want)
 		}
-		// The fan-out window keeps the M60 derivation (it shrinks with the budget).
-		wantExternal := tc.in - time.Second
-		if wantExternal > 5*time.Second {
-			wantExternal = 5 * time.Second
+		// The fan-out window is now at least the Torznab per-query cap.
+		wantExternal := tc.in / 2
+		if wantExternal < 10*time.Second {
+			wantExternal = 10 * time.Second
 		}
-		if wantExternal < time.Second {
-			wantExternal = time.Second
+		if wantExternal > 14*time.Second {
+			wantExternal = 14 * time.Second
 		}
 		if plan.TrackExternal != wantExternal {
 			t.Fatalf("track=%s TrackExternal=%s, want %s", tc.in, plan.TrackExternal, wantExternal)
@@ -311,5 +311,24 @@ func TestM63StaleClientDeadlineIsIgnored(t *testing.T) {
 	usable := time.Until(silenceDeadline(plan, 5000))
 	if usable > 6*time.Second {
 		t.Fatalf("5 s client deadline was not honored: got %v", usable)
+	}
+}
+
+// UI playback fix: the first interactive resolve of a session gets a wider
+// window (cold yt-dlp probe, empty caches, CPU contention) but never exceeds
+// the configured caps.
+func TestM63ColdStartGraceWidensFirstResolve(t *testing.T) {
+	plan := deriveSourceBudgetPlan(45*time.Second, 10*time.Second)
+	grace := coldStartGrace(plan)
+	if grace.TrackTotal <= plan.TrackTotal || grace.TrackExternal <= plan.TrackExternal || grace.MaxSilence <= plan.MaxSilence {
+		t.Fatalf("cold grace did not widen: before=%+v after=%+v", plan, grace)
+	}
+	if grace.TrackTotal > 30*time.Second || grace.TrackExternal > trackExternalMaxConfigured || grace.MaxSilence > playSilenceCap {
+		t.Fatalf("cold grace exceeded caps: %+v", grace)
+	}
+	huge := sourceBudgetPlan{TrackTotal: 60 * time.Second, TrackExternal: 40 * time.Second, MaxSilence: 60 * time.Second}
+	capped := coldStartGrace(huge)
+	if capped.TrackTotal != 30*time.Second || capped.TrackExternal != trackExternalMaxConfigured || capped.MaxSilence != playSilenceCap {
+		t.Fatalf("cold grace caps = %+v", capped)
 	}
 }
