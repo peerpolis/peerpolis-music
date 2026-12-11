@@ -1426,6 +1426,9 @@ func (r *Router) handleLibraryPlaylistsShareToGroup(
 	if groupID == "" && channelID == "" {
 		return EncodeError(errors.New("library.playlists.shareToGroup requires group_id or channel_id"))
 	}
+	if playlist, err := libStore.GetPlaylist(ctx, playlistID); err == nil && playlist.Kind == library.PlaylistKindSmart {
+		return EncodeErrorCode("smart_not_shareable", errors.New("Smart playlists update automatically. Save a copy as a playlist, then share it."))
+	}
 
 	vis, err := daemon.ParseSwarmVisibility(req.SwarmVisibility)
 	if err != nil {

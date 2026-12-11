@@ -12,7 +12,7 @@ QtObject {
     id: shortcuts
 
     // Keep the order stable: the dialog renders sections in first-seen order:
-    // Playback (9), Navigation (16), Drawers (3), Library & Downloads (2), Help (2).
+    // Playback (11), Navigation (16), Drawers (3), Library & Downloads (2), Help (2).
     readonly property var bindings: [
         // --- Playback (9) ---
         { id: "playPause",        section: "Playback", sequence: "Space",       alternates: [],
@@ -43,6 +43,14 @@ QtObject {
           label: qsTr("Volume -5%"),
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "none", note: "" },
+        { id: "queueMoveUp",      section: "Playback", sequence: "Alt+Up",      alternates: [],
+          label: qsTr("Move the focused queue track up"),
+          scope: "list", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
+          requires: "queue", note: "" },
+        { id: "queueMoveDown",    section: "Playback", sequence: "Alt+Down",    alternates: [],
+          label: qsTr("Move the focused queue track down"),
+          scope: "list", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
+          requires: "queue", note: "" },
         { id: "mute",             section: "Playback", sequence: "M",           alternates: [],
           label: qsTr("Toggle mute"),
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: false,

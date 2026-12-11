@@ -65,6 +65,13 @@ ScrollView {
     property string reqSharePlaylistId: ""
     property string reqOfflinePinsId: ""
     property string reqMirrorStatusId: ""
+    // UI Milestone 65: playlist folders and smart-playlist editing.
+    property var folderRows: []
+    property var expandedFolderIds: ({})
+    property string reqFoldersId: ""
+    property string reqSmartRulesId: ""
+    property string reqFolderMutationId: ""
+    property string selectedPlaylistKind: ""
 
     readonly property var selectedShareTarget: {
         var list = shareTargetType === "channel" ? shareTargetChannels : shareTargetGroups
@@ -120,6 +127,8 @@ ScrollView {
     JsonListModel { id: likedSongsModel }
     JsonListModel { id: playlistsModel }
     JsonListModel { id: playlistTracksModel }
+    JsonListModel { id: foldersModel }
+    JsonListModel { id: folderRowsModel; objectName: "folderRowsModel" }
     JsonListModel { id: savedAlbumsModel }
     JsonListModel { id: followedArtistsModel }
 
@@ -152,6 +161,7 @@ ScrollView {
         if (!hasBridge || !coreBridge.coreConnected) return
         reqLikedId = coreBridge.callAsyncParams("library.liked.list", { query: likedFilter, limit: 200 })
         reqPlaylistsId = coreBridge.callAsyncParams("library.playlists.list", {})
+        reqFoldersId = coreBridge.callAsyncParams("library.folders.list", {})
         reqAlbumsId = coreBridge.callAsyncParams("library.savedAlbums.list", {})
         reqArtistsId = coreBridge.callAsyncParams("library.followedArtists.list", {})
         reqSyncStatusId = coreBridge.callAsyncParams("library.sync.status", {})
@@ -161,6 +171,133 @@ ScrollView {
         if (selectedPlaylistId.length > 0) {
             loadPlaylistTracks(selectedPlaylistId)
         }
+    }
+
+    function playlistRowFor(playlist, depth) {
+        return {
+            kind: "playlist",
+            id: String(playlist.id),
+            name: String(playlist.name || ""),
+            depth: depth,
+            smart: String(playlist.kind || "static") === "smart",
+            trackCount: Number(playlist.track_count || 0),
+            raw: playlist
+        }
+    }
+
+    function rebuildFolderRows() {
+        var folders = []
+        for (var i = 0; i < foldersModel.count; ++i) folders.push(foldersModel.get(i))
+        var playlists = []
+        for (var j = 0; j < playlistsModel.count; ++j) playlists.push(playlistsModel.get(j))
+
+        var byParent = {}
+        for (var f = 0; f < folders.length; ++f) {
+            var parent = folders[f].parent_id ? String(folders[f].parent_id) : ""
+            if (!byParent[parent]) byParent[parent] = []
+            byParent[parent].push(folders[f])
+        }
+        var rows = []
+        function appendPlaylists(folderId, depth) {
+            for (var p = 0; p < playlists.length; ++p) {
+                var folder = playlists[p].folder_id ? String(playlists[p].folder_id) : ""
+                if (folder === folderId) rows.push(libraryView.playlistRowFor(playlists[p], depth))
+            }
+        }
+        function walk(folderId, depth) {
+            var kids = byParent[folderId] || []
+            kids.sort(function(a, b) {
+                var delta = Number(a.position || 0) - Number(b.position || 0)
+                if (delta !== 0) return delta
+                return String(a.name || "").localeCompare(String(b.name || ""))
+            })
+            for (var k = 0; k < kids.length; ++k) {
+                var folder = kids[k]
+                var expanded = libraryView.expandedFolderIds[String(folder.id)] === true
+                var count = 0
+                for (var c = 0; c < playlists.length; ++c) {
+                    if (String(playlists[c].folder_id || "") === String(folder.id)) count++
+                }
+                rows.push({
+                    kind: "folder",
+                    id: String(folder.id),
+                    name: String(folder.name || ""),
+                    depth: depth,
+                    expanded: expanded,
+                    count: count
+                })
+                if (expanded) {
+                    walk(String(folder.id), depth + 1)
+                    appendPlaylists(String(folder.id), depth + 1)
+                }
+            }
+        }
+        walk("", 0)
+        appendPlaylists("", 0)
+        folderRows = rows
+        folderRowsModel.setItems(rows)
+    }
+
+    function toggleFolder(folderId) {
+        var next = Object.assign({}, expandedFolderIds)
+        next[String(folderId)] = next[String(folderId)] !== true
+        expandedFolderIds = next
+        rebuildFolderRows()
+    }
+
+    function folderOptions() {
+        var out = [{ id: "", name: qsTr("Top level") }]
+        for (var i = 0; i < foldersModel.count; ++i) {
+            var f = foldersModel.get(i)
+            out.push({ id: String(f.id), name: String(f.name) })
+        }
+        return out
+    }
+
+    function playlistById(playlistId) {
+        for (var i = 0; i < playlistsModel.count; ++i) {
+            var item = playlistsModel.get(i)
+            if (String(item.id) === String(playlistId)) return item
+        }
+        return null
+    }
+
+    function openCreatePlaylist(smartMode) {
+        playlistDialog.folders = folderOptions()
+        playlistDialog.openCreate(smartMode === true)
+    }
+
+    function openEditPlaylist(playlistId) {
+        var playlist = playlistById(playlistId)
+        if (!playlist) return
+        if (String(playlist.kind || "static") === "smart") {
+            reqSmartRulesId = coreBridge.callAsyncParams("library.playlists.smart.get", { playlist_id: playlistId })
+            return
+        }
+        playlistDialog.folders = folderOptions()
+        playlistDialog.openEdit(playlist, null)
+    }
+
+    function openSmartPlaylistEditor() {
+        if (selectedPlaylistId.length === 0) return
+        openEditPlaylist(selectedPlaylistId)
+    }
+
+    function movePlaylistToFolder(playlistId, folderId) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        reqFolderMutationId = coreBridge.callAsyncParams("library.playlists.move", {
+            playlist_id: playlistId,
+            folder_id: folderId
+        })
+    }
+
+    function materializeSelectedSmartPlaylist() {
+        if (!hasBridge || !coreBridge.coreConnected || selectedPlaylistId.length === 0) return
+        var name = qsTr("%1 (copy)").arg(selectedPlaylistName.length > 0 ? selectedPlaylistName : qsTr("Smart playlist"))
+        reqFolderMutationId = coreBridge.callAsyncParams("library.playlists.smart.materialize", {
+            playlist_id: selectedPlaylistId,
+            name: name
+        })
     }
 
     function isSectionCollapsed(key) {
@@ -595,6 +732,26 @@ ScrollView {
                 }
                 return
             }
+            if (requestId === libraryView.reqSmartRulesId && method === "library.playlists.smart.get") {
+                libraryView.reqSmartRulesId = ""
+                if (ok && data) {
+                    playlistDialog.folders = libraryView.folderOptions()
+                    playlistDialog.openEdit(data.playlist, data.rules)
+                } else {
+                    libraryView.statusMessage = String(error || qsTr("The smart playlist rules could not be loaded."))
+                    libraryView.statusIsError = true
+                }
+                return
+            }
+            if (requestId === libraryView.reqFolderMutationId) {
+                libraryView.reqFolderMutationId = ""
+                if (!ok) {
+                    libraryView.statusMessage = String(error || qsTr("The playlist change could not be saved."))
+                    libraryView.statusIsError = true
+                }
+                libraryView.refreshAll()
+                return
+            }
             if (!ok) {
                 if (requestId === libraryView.reqSyncRunId) {
                     libraryView.syncRunning = false
@@ -611,6 +768,7 @@ ScrollView {
             } else if (requestId === libraryView.reqPlaylistsId && method === "library.playlists.list") {
                 var pls = data && data.playlists ? data.playlists : []
                 playlistsModel.setItems(pls)
+                libraryView.rebuildFolderRows()
                 if (pls.length > 0 && libraryView.selectedPlaylistId.length === 0) {
                     libraryView.loadPlaylistTracks(pls[0].id)
                 } else if (pls.length === 0) {
@@ -618,10 +776,14 @@ ScrollView {
                     libraryView.selectedPlaylistName = ""
                     playlistTracksModel.clear()
                 }
+            } else if (requestId === libraryView.reqFoldersId && method === "library.folders.list") {
+                foldersModel.setItems(data && data.folders ? data.folders : [])
+                libraryView.rebuildFolderRows()
             } else if (requestId === libraryView.reqPlaylistTracksId && method === "library.playlists.tracks") {
                 if (data && data.playlist) {
                     libraryView.selectedPlaylistName = data.playlist.name ? data.playlist.name : ""
                     libraryView.selectedPlaylistDesc = data.playlist.description ? data.playlist.description : ""
+                    libraryView.selectedPlaylistKind = data.playlist.kind ? String(data.playlist.kind) : "static"
                 }
                 playlistTracksModel.setItems(data && data.tracks ? data.tracks : [])
             } else if (requestId === libraryView.reqAlbumsId && method === "library.savedAlbums.list") {
@@ -789,6 +951,161 @@ ScrollView {
                 })
             }
         }
+    }
+
+    PlaylistDialog {
+        id: playlistDialog
+        objectName: "playlistDialog"
+        bridgeAvailable: libraryView.hasBridge && coreBridge.coreConnected
+        onSaved: function(playlistId) {
+            libraryView.refreshAll()
+            if (playlistId.length > 0) libraryView.loadPlaylistTracks(playlistId)
+        }
+    }
+
+    Menu {
+        id: folderActionsMenu
+        objectName: "libraryFolderMenu"
+        property string folderId: ""
+        property string folderName: ""
+
+        MenuItem {
+            objectName: "libraryFolderRenameItem"
+            text: qsTr("Rename folder…")
+            Accessible.description: qsTr("Changes the folder name without moving any playlist")
+            onTriggered: {
+                folderNameDialog.folderId = folderActionsMenu.folderId
+                folderNameDialog.fieldText = folderActionsMenu.folderName
+                folderNameDialog.open()
+            }
+        }
+        MenuItem {
+            objectName: "libraryFolderDeleteItem"
+            text: qsTr("Delete folder…")
+            Accessible.description: qsTr("Moves the folder's direct playlists and subfolders to the top level")
+            onTriggered: {
+                folderDeleteDialog.folderId = folderActionsMenu.folderId
+                folderDeleteDialog.folderName = folderActionsMenu.folderName
+                folderDeleteDialog.open()
+            }
+        }
+    }
+
+    Dialog {
+        id: folderNameDialog
+        objectName: "libraryFolderNameDialog"
+        property string folderId: ""
+        property string fieldText: ""
+        title: folderId.length > 0 ? qsTr("Rename folder") : qsTr("New folder")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 380
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+            Label { text: qsTr("Folder name"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            TextField {
+                id: folderNameField
+                objectName: "libraryFolderNameField"
+                Layout.fillWidth: true
+                text: folderNameDialog.fieldText
+                placeholderText: qsTr("Folder name")
+                Accessible.name: qsTr("Folder name")
+                Accessible.description: qsTr("Shown in the playlist folder tree")
+                color: Theme.textPrimary
+                placeholderTextColor: Theme.textMuted
+                onTextEdited: folderNameDialog.fieldText = text
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+        }
+
+        onOpened: folderNameField.text = folderNameDialog.fieldText
+        onAccepted: {
+            var name = folderNameDialog.fieldText.trim()
+            if (name.length === 0 || !libraryView.hasBridge) return
+            if (folderNameDialog.folderId.length > 0) {
+                libraryView.reqFolderMutationId = coreBridge.callAsyncParams("library.folders.rename", {
+                    folder_id: folderNameDialog.folderId,
+                    name: name
+                })
+            } else {
+                libraryView.reqFolderMutationId = coreBridge.callAsyncParams("library.folders.create", {
+                    name: name,
+                    parent_id: ""
+                })
+            }
+        }
+    }
+
+    Dialog {
+        id: folderDeleteDialog
+        objectName: "libraryFolderDeleteDialog"
+        property string folderId: ""
+        property string folderName: ""
+        title: qsTr("Delete folder")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 420
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+
+        contentItem: Label {
+            Layout.fillWidth: true
+            text: qsTr("Delete folder “%1”? Its direct playlists and subfolders move to the top level. Nothing is deleted from your library.").arg(folderDeleteDialog.folderName)
+            color: Theme.textPrimary
+            wrapMode: Text.Wrap
+            Accessible.name: text
+        }
+
+        onAccepted: {
+            if (folderDeleteDialog.folderId.length === 0 || !libraryView.hasBridge) return
+            libraryView.reqFolderMutationId = coreBridge.callAsyncParams("library.folders.delete", {
+                folder_id: folderDeleteDialog.folderId
+            })
+        }
+    }
+
+    Dialog {
+        id: movePlaylistDialog
+        objectName: "libraryMovePlaylistDialog"
+        property string playlistId: ""
+        property string playlistName: ""
+        property string targetFolderId: ""
+        title: qsTr("Move “%1” to a folder").arg(playlistName)
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 380
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+            Label { text: qsTr("Folder"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            ComboBox {
+                id: moveFolderCombo
+                objectName: "libraryMovePlaylistFolderCombo"
+                Layout.fillWidth: true
+                model: libraryView.folderOptions()
+                textRole: "name"
+                Accessible.name: qsTr("Destination folder")
+                Accessible.description: qsTr("Folder that will contain this playlist")
+                onActivated: function(index) {
+                    var options = libraryView.folderOptions()
+                    movePlaylistDialog.targetFolderId = String(options[Math.max(0, Math.min(options.length - 1, index))].id)
+                }
+            }
+        }
+
+        onOpened: {
+            targetFolderId = ""
+            moveFolderCombo.currentIndex = 0
+        }
+        onAccepted: libraryView.movePlaylistToFolder(playlistId, targetFolderId)
     }
 
     // Export Preview Dialog (M3U / JSON)
@@ -1173,7 +1490,8 @@ ScrollView {
                     id: newPlaylistBtn
                     objectName: "libraryNewPlaylistButton"
                     text: qsTr("+ New Playlist")
-                    onClicked: createPlaylistDialog.open()
+                    Accessible.name: qsTr("Create a playlist")
+                    onClicked: libraryView.openCreatePlaylist(false)
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: newPlaylistBtn.hovered ? Theme.accentHover : Theme.accent
@@ -1183,6 +1501,53 @@ ScrollView {
                         color: Theme.bgCanvas
                         font.pixelSize: Theme.fontXs
                         font.bold: true
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
+                    }
+                }
+
+                Button {
+                    id: newSmartPlaylistBtn
+                    objectName: "libraryNewSmartPlaylistButton"
+                    text: qsTr("+ Smart Playlist")
+                    Accessible.name: qsTr("Create a smart playlist")
+                    Accessible.description: qsTr("A smart playlist updates itself from rules over your library")
+                    onClicked: libraryView.openCreatePlaylist(true)
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: newSmartPlaylistBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                        border.color: Theme.accent
+                    }
+                    contentItem: Label {
+                        text: newSmartPlaylistBtn.text
+                        color: Theme.accent
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
+                    }
+                }
+
+                Button {
+                    id: newFolderBtn
+                    objectName: "libraryNewFolderButton"
+                    text: qsTr("+ New Folder")
+                    Accessible.name: qsTr("Create a playlist folder")
+                    Accessible.description: qsTr("Folders group playlists; they never move your music files")
+                    onClicked: {
+                        folderNameDialog.folderId = ""
+                        folderNameDialog.fieldText = ""
+                        folderNameDialog.open()
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: newFolderBtn.hovered ? Theme.bgHover : Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: newFolderBtn.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
                         leftPadding: Theme.spaceMd
                         rightPadding: Theme.spaceMd
                     }
@@ -1699,41 +2064,165 @@ ScrollView {
                 onToggleCollapsed: libraryView.toggleSectionCollapsed("playlists")
                 onViewAllClicked: libraryView.activeTab = "playlists"
 
-                Flow {
-                    visible: playlistsModel.count > 0
+                ColumnLayout {
+                    visible: libraryView.folderRows.length > 0
                     Layout.fillWidth: true
-                    spacing: Theme.spaceSm
+                    spacing: 2
 
                     Repeater {
-                        model: playlistsModel
-                        delegate: Button {
-                            id: plPill
-                            objectName: "libraryPlaylistPillButton"
-                            Accessible.name: qsTr("Playlist %1, %2 tracks, open playlist")
-                                .arg(title)
-                                .arg(item && item.track_count ? item.track_count : 0)
+                        objectName: "folderRowsRepeater"
+                        model: folderRowsModel
+
+                        delegate: Item {
+                            id: folderRowItem
                             required property int index
                             required property var item
-                            required property string title
-                            readonly property bool selected: item && item.id === libraryView.selectedPlaylistId
-
+                            Layout.fillWidth: true
+                            implicitHeight: item.kind === "folder" ? 34 : 38
                             visible: libraryView.activeTab !== "all" || index < libraryView.allPreviewLimit
-                            text: title + " (" + (item && item.track_count ? item.track_count : 0) + ")"
-                            Accessible.checkable: true
-                            Accessible.checked: plPill.selected
-                            onClicked: if (item && item.id) libraryView.loadPlaylistTracks(item.id)
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: plPill.selected ? Theme.bgHover : Theme.bgElevated
-                                border.color: plPill.selected ? Theme.accent : Theme.borderSubtle
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: item.depth * 16
+                                visible: item.kind === "folder"
+                                spacing: 4
+
+                                Button {
+                                    objectName: "libraryFolderToggle_" + item.id
+                                    Component.onCompleted: objectName = "libraryFolderToggle_" + item.id
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    text: item.expanded ? "▾" : "▸"
+                                    Accessible.name: item.expanded
+                                        ? qsTr("Collapse folder %1").arg(item.name)
+                                        : qsTr("Expand folder %1").arg(item.name)
+                                    HoverToolTip {
+                                        text: item.expanded ? qsTr("Collapse folder") : qsTr("Expand folder")
+                                    }
+                                    onClicked: libraryView.toggleFolder(item.id)
+                                    background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                    contentItem: Label { text: parent.text; color: Theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
+
+                                Button {
+                                    id: folderNameButton
+                                    objectName: "libraryFolderRow_" + item.id
+                                    Component.onCompleted: objectName = "libraryFolderRow_" + item.id
+                                    Layout.fillWidth: true
+                                    text: item.name + " (" + item.count + ")"
+                                    Accessible.name: qsTr("Folder %1, %2 playlists, %3")
+                                        .arg(item.name)
+                                        .arg(item.count)
+                                        .arg(item.expanded ? qsTr("expanded") : qsTr("collapsed"))
+                                    Accessible.description: qsTr("Playlists are grouped here; your music files never move")
+                                    onClicked: libraryView.toggleFolder(item.id)
+                                    background: Rectangle {
+                                        radius: Theme.radiusSm
+                                        color: item.expanded ? Theme.bgElevated : "transparent"
+                                        border.color: Theme.borderSubtle
+                                    }
+                                    contentItem: Label {
+                                        text: parent.text
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSm
+                                        font.bold: true
+                                        leftPadding: Theme.spaceSm
+                                        rightPadding: Theme.spaceSm
+                                    }
+
+                                    DropArea {
+                                        anchors.fill: parent
+                                        onDropped: function(drop) {
+                                            if (drop.source && drop.source.playlistId) {
+                                                drop.accept(Qt.MoveAction)
+                                                libraryView.movePlaylistToFolder(drop.source.playlistId, item.id)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ToolButton {
+                                    objectName: "libraryFolderMenu_" + item.id
+                                    Component.onCompleted: objectName = "libraryFolderMenu_" + item.id
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    text: "⋯"
+                                    Accessible.name: qsTr("Folder actions for %1").arg(item.name)
+                                    HoverToolTip { text: qsTr("Folder actions") }
+                                    onClicked: {
+                                        folderActionsMenu.folderId = item.id
+                                        folderActionsMenu.folderName = item.name
+                                        folderActionsMenu.popup()
+                                    }
+                                    contentItem: Label { text: "⋯"; color: Theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
                             }
-                            contentItem: Label {
-                                text: plPill.text
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontSm
-                                font.bold: plPill.selected
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: item.depth * 16
+                                visible: item.kind === "playlist"
+                                spacing: 4
+
+                                Button {
+                                    id: plPill
+                                    objectName: "libraryPlaylistPillButton"
+                                    property string playlistId: item.id
+                                    Layout.fillWidth: true
+                                    readonly property bool selected: item.id === libraryView.selectedPlaylistId
+                                    text: (item.smart ? "★ " : "♪ ") + item.name
+                                        + (item.smart ? " · Smart" : " (" + item.trackCount + ")")
+                                    Accessible.name: item.smart
+                                        ? qsTr("Smart playlist %1, updates automatically, open playlist").arg(item.name)
+                                        : qsTr("Playlist %1, %2 tracks, open playlist").arg(item.name).arg(item.trackCount)
+                                    Accessible.checkable: true
+                                    Accessible.checked: plPill.selected
+                                    onClicked: libraryView.loadPlaylistTracks(item.id)
+                                    background: Rectangle {
+                                        radius: Theme.radiusSm
+                                        color: plPill.selected ? Theme.bgHover : Theme.bgElevated
+                                        border.color: plPill.selected ? Theme.accent : Theme.borderSubtle
+                                    }
+                                    contentItem: Label {
+                                        text: plPill.text
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSm
+                                        font.bold: plPill.selected
+                                        leftPadding: Theme.spaceMd
+                                        rightPadding: Theme.spaceMd
+                                    }
+
+                                    DragHandler {
+                                        id: playlistDrag
+                                        target: null
+                                        onActiveChanged: {
+                                            if (active) {
+                                                plPill.Drag.source = plPill
+                                                plPill.Drag.hotSpot = Qt.point(plPill.width / 2, plPill.height / 2)
+                                                plPill.Drag.active = true
+                                            } else {
+                                                plPill.Drag.active = false
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ToolButton {
+                                    objectName: "libraryPlaylistMoveButton_" + item.id
+                                    Component.onCompleted: objectName = "libraryPlaylistMoveButton_" + item.id
+                                    implicitWidth: 24
+                                    implicitHeight: 24
+                                    text: "⇄"
+                                    Accessible.name: qsTr("Move playlist %1 to a folder").arg(item.name)
+                                    Accessible.description: qsTr("Moves this playlist into another folder")
+                                    HoverToolTip { text: qsTr("Move to folder") }
+                                    onClicked: {
+                                        movePlaylistDialog.playlistId = item.id
+                                        movePlaylistDialog.playlistName = item.name
+                                        movePlaylistDialog.open()
+                                    }
+                                    contentItem: Label { text: "⇄"; color: Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
                             }
                         }
                     }
@@ -1782,6 +2271,37 @@ ScrollView {
                         }
 
                         Button {
+                            objectName: "libraryPlaylistEditRulesButton"
+                            visible: libraryView.selectedPlaylistKind === "smart"
+                            text: qsTr("Edit rules")
+                            Accessible.name: qsTr("Edit this smart playlist's rules")
+                            Accessible.description: qsTr("Changes the rules that decide which tracks match")
+                            onClicked: libraryView.openSmartPlaylistEditor()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.accent }
+                            contentItem: Label { text: parent.text; color: Theme.accent; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+
+                        Button {
+                            objectName: "libraryPlaylistSaveAsButton"
+                            visible: libraryView.selectedPlaylistKind === "smart"
+                            text: qsTr("Save as playlist")
+                            Accessible.name: qsTr("Copy this smart playlist into a standard playlist")
+                            Accessible.description: qsTr("Creates a snapshot of the matching tracks that you can edit or share")
+                            onClicked: libraryView.materializeSelectedSmartPlaylist()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                        }
+
+                        Label {
+                            visible: libraryView.selectedPlaylistKind === "smart"
+                            text: qsTr("Smart · updates automatically")
+                            color: Theme.accent
+                            font.pixelSize: 10
+                            font.bold: true
+                            Accessible.name: qsTr("Smart playlist, updates automatically")
+                        }
+
+                        Button {
                             id: offlinePlaylistBtn
                             objectName: "libraryPlaylistOfflineButton"
                             readonly property bool pinned: libraryView.scopeTracksComplete("playlist", libraryView.selectedPlaylistId, playlistTracksModel)
@@ -1826,11 +2346,7 @@ ScrollView {
                         Button {
                             objectName: "libraryPlaylistRenameButton"
                             text: qsTr("Rename")
-                            onClicked: {
-                                renamePlNameField.text = libraryView.selectedPlaylistName
-                                renamePlDescField.text = libraryView.selectedPlaylistDesc
-                                renamePlaylistDialog.open()
-                            }
+                            onClicked: libraryView.openEditPlaylist(libraryView.selectedPlaylistId)
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                             contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                         }
@@ -1838,10 +2354,16 @@ ScrollView {
                         Button {
                             objectName: "libraryPlaylistShareButton"
                             text: qsTr("Share to Group...")
-                            enabled: libraryView.hasBridge && coreBridge.daemonConnected
+                            enabled: libraryView.hasBridge && coreBridge.daemonConnected && libraryView.selectedPlaylistKind !== "smart"
                             Accessible.name: qsTr("Share this playlist")
-                            Accessible.description: qsTr("Publishes the playlist to the selected PeerPolis group or push channel with its swarm visibility")
-                            HoverToolTip { text: qsTr("Share this playlist to a group or push channel") }
+                            Accessible.description: libraryView.selectedPlaylistKind === "smart"
+                                ? qsTr("Smart playlists update automatically. Save a copy as a playlist, then share it.")
+                                : qsTr("Publishes the playlist to the selected PeerPolis group or push channel with its swarm visibility")
+                            HoverToolTip {
+                                text: libraryView.selectedPlaylistKind === "smart"
+                                    ? qsTr("Save a copy as a playlist before sharing")
+                                    : qsTr("Share this playlist to a group or push channel")
+                            }
                             onClicked: libraryView.openSharePlaylistDialog()
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
                             contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
@@ -2063,6 +2585,7 @@ ScrollView {
 
                             ToolButton {
                                 objectName: "libraryPlaylistMoveUpButton"
+                                visible: libraryView.selectedPlaylistKind !== "smart"
                                 implicitWidth: 26
                                 implicitHeight: 26
                                 text: "↑"
@@ -2080,6 +2603,7 @@ ScrollView {
 
                             ToolButton {
                                 objectName: "libraryPlaylistMoveDownButton"
+                                visible: libraryView.selectedPlaylistKind !== "smart"
                                 implicitWidth: 26
                                 implicitHeight: 26
                                 text: "↓"
@@ -2097,6 +2621,7 @@ ScrollView {
 
                             ToolButton {
                                 objectName: "libraryPlaylistRemoveTrackButton"
+                                visible: libraryView.selectedPlaylistKind !== "smart"
                                 implicitWidth: 26
                                 implicitHeight: 26
                                 text: "×"

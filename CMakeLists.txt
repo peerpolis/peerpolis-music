@@ -215,6 +215,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/CapabilityNotice.qml
         ui/qml/components/SourcePeerDialog.qml
         ui/qml/components/PlaylistImportDialog.qml
+        ui/qml/components/PlaylistDialog.qml
+        ui/qml/components/RatingDialog.qml
         ui/qml/components/TagEditDialog.qml
         ui/qml/components/DuplicateReviewDialog.qml
         ui/qml/components/AboutSection.qml

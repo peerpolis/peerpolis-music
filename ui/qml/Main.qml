@@ -698,6 +698,10 @@ ApplicationWindow {
         addToPlaylistDialog.open()
     }
 
+    function openRatingDialog(track) {
+        ratingDialog.openFor(track)
+    }
+
     function openSourcesForTrack(track) {
         activeDrawerTab = "Sources"
         if (compactLayout) {
@@ -1318,6 +1322,22 @@ Timer {
         sequences: Shortcuts.sequences("volumeDown")
         enabled: Shortcuts.isEnabled("volumeDown", root.shortcutContext)
         onActivated: root.adjustVolume(-0.05)
+    }
+
+    Shortcut {
+        objectName: "shortcut_queueMoveUp"
+        sequences: Shortcuts.sequences("queueMoveUp")
+        enabled: root.activeDrawerTab === "Queue" && queuePanel.focusedManualIndex > 0
+        onActivated: queuePanel.moveFocused(-1)
+    }
+
+    Shortcut {
+        objectName: "shortcut_queueMoveDown"
+        sequences: Shortcuts.sequences("queueMoveDown")
+        enabled: root.activeDrawerTab === "Queue"
+                 && queuePanel.focusedManualIndex >= 0
+                 && queuePanel.focusedManualIndex + 1 < (root.hasCtrl ? audioController.manualQueueCount : 0)
+        onActivated: queuePanel.moveFocused(1)
     }
 
     Shortcut {
@@ -2591,6 +2611,10 @@ Timer {
 
     ToastHost {
         id: toastHost
+    }
+
+    RatingDialog {
+        id: ratingDialog
     }
 
     FocusIndicator {

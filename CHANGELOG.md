@@ -35,6 +35,56 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
 
+## [0.77.0] - 2026-12-11
+
+### Milestone
+
+- [UI M65 — Smart Playlists & Personal Queue Editing](SPEC.md#ui-milestone-65-smart-playlists--personal-queue-editing)
+
+### Added
+
+- **Smart playlists.** Playlists can now store a rule document instead of a
+  snapshot. Rules cover genre, release year, personal rating, last played,
+  source tier and offline availability, are validated in Go and compile to
+  parameterized SQL over the client's known-track universe. Genre and year are
+  materialized into `track_genres`/`track_facets` from the metadata cache so a
+  cache eviction never silently changes a playlist.
+- **Truthful preview.** `library.playlists.smart.preview` returns the exact
+  match count, per-rule standalone counts and the number of tracks whose
+  attribute is unknown (for example “49 without genre data”). The dialog shows
+  the explanation before saving.
+- **Playlist folders.** `playlist_folders` plus `playlists.folder_id` group
+  playlists without touching music files. Folders support rename, move, delete
+  (direct children move to the top level) and drag-and-drop assignment; a
+  recursive guard rejects cycles and depths beyond four.
+- **Track ratings.** A new `track_ratings` table stores 0–5 stars per track,
+  editable from the track overflow menu and from smart result rows.
+- **Save the queue as a playlist.** `playback.queue.saveAsPlaylist` copies the
+  current track plus the manual queue and the remaining context queue into one
+  atomic `ImportPlaylistTracks` transaction, with duplicate suppression and an
+  optional destination folder. Drag reordering uses the existing
+  `moveQueueItem`, so there is still one playable queue.
+
+### Changed
+
+- `playlists` gained `kind`, `rules_json` and `folder_id`; `PlaylistSummary`
+  exposes `kind`/`folder_id`; smart playlist tracks, export and share evaluate
+  the rules instead of reading an empty snapshot.
+- `AudioController` gained `queueSnapshot(bool)`; the shared context menu budget
+  moved from 16 to 17 rows to make room for the rating action.
+- Every new control has an accessible name/description and a schema-v2 hint
+  entry; the offscreen `m65_ui` test exercises the dialog, folder tree, queue
+  save and rating flows.
+
+### Verification
+
+- `TestM65SmartPlaylistRulesAndPreview`,
+  `TestM65SmartPlaylistUpdatesOnLibraryChange`,
+  `TestM65QueueReorderPlayNextSave`, `TestM65QueueRestoresAfterRestart`,
+  offscreen `m65_ui` (plus `m31_ui`, `m56_ui` and `m24_1_ui`), `CGO_ENABLED=0`,
+  `-race`, `make version-check`, `make release-check`, and `make verify`.
+
+
 ## [0.76.1] - 2026-12-11
 
 ### Changed

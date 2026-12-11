@@ -1372,6 +1372,30 @@ set_target_properties(test_m64_ui PROPERTIES
 
 add_test(NAME m64_ui COMMAND test_m64_ui)
 
+# UI Milestone 65: smart playlists, playlist folders and personal queue editing.
+qt_add_executable(test_m65_ui
+    test_m65_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m65_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m65_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m65_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m65_ui COMMAND test_m65_ui)
+
 # UI Milestone 61.2: retirement of the Transfers compatibility aliases.
 qt_add_executable(test_m61_2_ui
     test_m61_2_ui.cpp

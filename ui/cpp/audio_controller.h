@@ -442,6 +442,8 @@ public:
     Q_INVOKABLE void removeFromQueue(int index);
     Q_INVOKABLE void moveQueueItem(int fromIndex, int toIndex);
     Q_INVOKABLE void clearManualQueue();
+    // UI Milestone 65: ordered, deduplicated queue snapshot for "save as playlist".
+    Q_INVOKABLE QVariantList queueSnapshot(bool includeCurrent) const;
     Q_INVOKABLE void jumpToUpNext(int upNextIndex);
     Q_INVOKABLE void next();
     Q_INVOKABLE void previous();

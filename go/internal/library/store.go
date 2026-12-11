@@ -38,6 +38,9 @@ type PlaylistSummary struct {
 	Name            string `json:"name"`
 	Description     string `json:"description,omitempty"`
 	CoverPath       string `json:"cover_path,omitempty"`
+	Kind            string `json:"kind"`
+	FolderID        string `json:"folder_id,omitempty"`
+	RulesJSON       string `json:"-"`
 	TrackCount      int    `json:"track_count"`
 	TotalDurationMS int64  `json:"total_duration_ms"`
 	CreatedAtUnix   int64  `json:"created_at_unix"`
@@ -49,6 +52,7 @@ type PlaylistTrack struct {
 	EntryID    int64  `json:"entry_id"`
 	PlaylistID string `json:"playlist_id"`
 	Position   int    `json:"position"`
+	Rating     int    `json:"rating,omitempty"`
 	LibraryTrack
 	AddedAtUnix int64 `json:"added_at_unix"`
 }
@@ -368,7 +372,8 @@ func (s *LibraryStore) LikedTrackKeys(ctx context.Context) ([]string, error) {
 func (s *LibraryStore) ListPlaylists(ctx context.Context) ([]PlaylistSummary, error) {
 	ctx = defaultCtx(ctx)
 	rows, err := s.db.SQL().QueryContext(ctx,
-		`SELECT p.id, p.name, p.description, p.cover_path, p.created_at_unix, p.updated_at_unix,
+		`SELECT p.id, p.name, p.description, p.cover_path, p.kind, COALESCE(p.folder_id, ''), p.rules_json,
+		        p.created_at_unix, p.updated_at_unix,
 		        COUNT(pt.id) AS track_count,
 		        COALESCE(SUM(pt.duration_ms), 0) AS total_duration_ms
 		 FROM playlists p
@@ -385,7 +390,7 @@ func (s *LibraryStore) ListPlaylists(ctx context.Context) ([]PlaylistSummary, er
 	for rows.Next() {
 		var p PlaylistSummary
 		if err := rows.Scan(
-			&p.ID, &p.Name, &p.Description, &p.CoverPath,
+			&p.ID, &p.Name, &p.Description, &p.CoverPath, &p.Kind, &p.FolderID, &p.RulesJSON,
 			&p.CreatedAtUnix, &p.UpdatedAtUnix,
 			&p.TrackCount, &p.TotalDurationMS,
 		); err != nil {
@@ -405,7 +410,8 @@ func (s *LibraryStore) GetPlaylist(ctx context.Context, playlistID string) (Play
 	}
 	var p PlaylistSummary
 	err := s.db.SQL().QueryRowContext(ctx,
-		`SELECT p.id, p.name, p.description, p.cover_path, p.created_at_unix, p.updated_at_unix,
+		`SELECT p.id, p.name, p.description, p.cover_path, p.kind, COALESCE(p.folder_id, ''), p.rules_json,
+		        p.created_at_unix, p.updated_at_unix,
 		        COUNT(pt.id) AS track_count,
 		        COALESCE(SUM(pt.duration_ms), 0) AS total_duration_ms
 		 FROM playlists p
@@ -414,7 +420,7 @@ func (s *LibraryStore) GetPlaylist(ctx context.Context, playlistID string) (Play
 		 GROUP BY p.id`,
 		id,
 	).Scan(
-		&p.ID, &p.Name, &p.Description, &p.CoverPath,
+		&p.ID, &p.Name, &p.Description, &p.CoverPath, &p.Kind, &p.FolderID, &p.RulesJSON,
 		&p.CreatedAtUnix, &p.UpdatedAtUnix,
 		&p.TrackCount, &p.TotalDurationMS,
 	)
@@ -449,6 +455,7 @@ func (s *LibraryStore) CreatePlaylist(ctx context.Context, name, description str
 		ID:            id,
 		Name:          trimmedName,
 		Description:   strings.TrimSpace(description),
+		Kind:          PlaylistKindStatic,
 		CreatedAtUnix: nowUnix,
 		UpdatedAtUnix: nowUnix,
 	}, nil
@@ -548,12 +555,15 @@ func (s *LibraryStore) AddTrackToPlaylist(ctx context.Context, playlistID string
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM playlists WHERE id = ?`, id).Scan(&exists); err != nil {
+	var kind string
+	if err := tx.QueryRowContext(ctx, `SELECT kind FROM playlists WHERE id = ?`, id).Scan(&kind); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return PlaylistTrack{}, fmt.Errorf("playlist %q not found", id)
+		}
 		return PlaylistTrack{}, err
 	}
-	if exists == 0 {
-		return PlaylistTrack{}, fmt.Errorf("playlist %q not found", id)
+	if kind == PlaylistKindSmart {
+		return PlaylistTrack{}, smartErrorf("playlist_not_static", "This is a smart playlist. Its tracks come from its rules.")
 	}
 
 	var nextPos int
@@ -611,6 +621,13 @@ func (s *LibraryStore) RemoveTrackFromPlaylist(ctx context.Context, playlistID s
 	if id == "" {
 		return nil, errors.New("playlist_id must not be empty")
 	}
+	smart, err := s.playlistIsSmart(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if smart {
+		return nil, smartErrorf("playlist_not_static", "This is a smart playlist. Its tracks come from its rules.")
+	}
 
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
 	if err != nil {
@@ -665,6 +682,13 @@ func (s *LibraryStore) ReorderPlaylistTrack(ctx context.Context, playlistID stri
 	id := strings.TrimSpace(playlistID)
 	if id == "" {
 		return nil, errors.New("playlist_id must not be empty")
+	}
+	smart, err := s.playlistIsSmart(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if smart {
+		return nil, smartErrorf("playlist_not_static", "This is a smart playlist. Its tracks come from its rules.")
 	}
 
 	tx, err := s.db.SQL().BeginTx(ctx, nil)
@@ -729,9 +753,19 @@ func (s *LibraryStore) ExportPlaylist(ctx context.Context, playlistID, format st
 	if err != nil {
 		return PlaylistExport{}, err
 	}
-	tracks, err := s.GetPlaylistTracks(ctx, playlistID)
-	if err != nil {
-		return PlaylistExport{}, err
+	var tracks []PlaylistTrack
+	if playlist.Kind == PlaylistKindSmart {
+		evaluated, _, smartTracks, evalErr := s.EvaluateSmartPlaylist(ctx, playlistID, 0)
+		if evalErr != nil {
+			return PlaylistExport{}, evalErr
+		}
+		playlist = evaluated
+		tracks = smartTracks
+	} else {
+		tracks, err = s.GetPlaylistTracks(ctx, playlistID)
+		if err != nil {
+			return PlaylistExport{}, err
+		}
 	}
 
 	safeName := sanitizeFilename(playlist.Name)

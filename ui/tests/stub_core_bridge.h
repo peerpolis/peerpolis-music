@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 #include <QVariant>
@@ -370,6 +371,15 @@ public:
         setItems({});
     }
 
+    void moveItem(int from, int to) {
+        if (from < 0 || from >= m_items.size() || to < 0 || to >= m_items.size() || from == to) {
+            return;
+        }
+        beginMoveRows(QModelIndex(), from, from, QModelIndex(), to > from ? to + 1 : to);
+        m_items.move(from, to);
+        endMoveRows();
+    }
+
     Q_INVOKABLE QVariantMap get(int index) const {
         if (index < 0 || index >= m_items.size()) return {};
         return m_items.at(index);
@@ -706,6 +716,12 @@ public:
     Q_INVOKABLE void playNextList(const QVariantList& tracks) {
         ++playNextListCalls;
         lastListTracks = tracks;
+        QVariantList combined = tracks;
+        for (int i = 0; i < m_manualQueueModel->count(); ++i) {
+            combined.append(m_manualQueueModel->get(i));
+        }
+        m_manualQueueModel->setItems(combined);
+        emit propertyChanged();
     }
     Q_INVOKABLE void addToQueue(const QVariant&) {}
     Q_INVOKABLE void applyEqPreset(const QVariant&) {}
@@ -730,12 +746,47 @@ public:
     Q_INVOKABLE void addToQueueList(const QVariantList& tracks) {
         ++addToQueueListCalls;
         lastListTracks = tracks;
+        QVariantList combined;
+        for (int i = 0; i < m_manualQueueModel->count(); ++i) {
+            combined.append(m_manualQueueModel->get(i));
+        }
+        combined.append(tracks);
+        m_manualQueueModel->setItems(combined);
+        emit propertyChanged();
     }
     Q_INVOKABLE void clearManualQueue() {
         m_manualQueueModel->clear();
         emit propertyChanged();
     }
-    Q_INVOKABLE void moveQueueItem(int, int) {}
+    Q_INVOKABLE void moveQueueItem(int fromIndex, int toIndex) {
+        m_manualQueueModel->moveItem(fromIndex, toIndex);
+        emit propertyChanged();
+    }
+
+    Q_INVOKABLE QVariantList queueSnapshot(bool includeCurrent) const {
+        QVariantList out;
+        QSet<QString> seen;
+        const auto append = [&out, &seen](const QVariantMap& track) {
+            if (track.isEmpty()) return;
+            QString identity = track.value(QStringLiteral("track_key")).toString().trimmed();
+            if (identity.isEmpty()) {
+                identity = track.value(QStringLiteral("recording_mbid")).toString().trimmed();
+            }
+            if (identity.isEmpty()) {
+                identity = QStringLiteral("track:")
+                    + track.value(QStringLiteral("artist_name")).toString().trimmed().toLower()
+                    + QStringLiteral("|")
+                    + track.value(QStringLiteral("title")).toString().trimmed().toLower();
+            }
+            if (seen.contains(identity)) return;
+            seen.insert(identity);
+            out.append(track);
+        };
+        if (includeCurrent) append(currentTrack);
+        for (int i = 0; i < m_manualQueueModel->count(); ++i) append(m_manualQueueModel->get(i));
+        for (int i = 0; i < m_upNextModel->count(); ++i) append(m_upNextModel->get(i));
+        return out;
+    }
     Q_INVOKABLE void moveQueueItemToTop(int index) {
         ++moveToTopCalls;
         lastQueueIndex = index;

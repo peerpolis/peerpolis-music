@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.77.0" date="2026-12-11">
+      <description>
+        <p>
+          Smart playlists that update themselves from genre, year, rating,
+          last-played and availability rules with an explainable preview;
+          playlist folders; track ratings; and a personal queue you can
+          reorder, save as a playlist and restore after a restart.
+        </p>
+      </description>
+    </release>
     <release version="0.76.1" date="2026-12-11">
       <description>
         <p>

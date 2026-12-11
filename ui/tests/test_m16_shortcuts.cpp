@@ -50,7 +50,7 @@ private slots:
         QVERIFY(shortcuts != nullptr);
 
         const QVariantList bindings = shortcuts->property("bindings").toList();
-        QCOMPARE(bindings.size(), 33);
+        QCOMPARE(bindings.size(), 35);
 
         const QSet<QString> allowedSections = {
             QStringLiteral("Playback"),
@@ -77,7 +77,7 @@ private slots:
             else ++globalCount;
         }
         QCOMPARE(globalCount, 25);
-        QCOMPARE(listCount, 8);
+        QCOMPARE(listCount, 10);
 
         const QVariantList sections = h.call0(QStringLiteral("Shortcuts"), QStringLiteral("sections")).toList();
         QCOMPARE(sections.size(), 5);
@@ -672,7 +672,7 @@ private slots:
                 if (id == QStringLiteral("downloadTrack") && !note.isEmpty()) downloadTrackHasNote = true;
             }
         }
-        QCOMPARE(totalRows, 33);
+        QCOMPARE(totalRows, 35);
         QVERIFY(downloadAlbumHasNote);
         QVERIFY(downloadTrackHasNote);
         QCOMPARE(dialog->property("accessibleName").toString(), dialog->property("title").toString());

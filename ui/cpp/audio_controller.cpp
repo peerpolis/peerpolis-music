@@ -1516,6 +1516,48 @@ void AudioController::moveQueueItem(int fromIndex, int toIndex) {
     syncQueueModels();
 }
 
+QVariantList AudioController::queueSnapshot(bool includeCurrent) const {
+    QVariantList out;
+    QSet<QString> seen;
+    const auto append = [&out, &seen](const QVariantMap& raw) {
+        if (raw.isEmpty()) {
+            return;
+        }
+        const QVariantMap track = sanitizeTrackMap(raw);
+        const QString key = track.value(QStringLiteral("track_key")).toString().trimmed();
+        const QString mbid = track.value(QStringLiteral("recording_mbid")).toString().trimmed();
+        const QString artist = normalizedIdentityText(track.value(QStringLiteral("artist_name")).toString());
+        const QString title = normalizedIdentityText(track.value(QStringLiteral("title")).toString());
+        QString identity;
+        if (!key.isEmpty()) {
+            identity = key;
+        } else if (!mbid.isEmpty()) {
+            identity = mbid;
+        } else if (!artist.isEmpty() || !title.isEmpty()) {
+            identity = QStringLiteral("track:") + artist + QStringLiteral("|") + title;
+        }
+        if (identity.isEmpty() || seen.contains(identity)) {
+            return;
+        }
+        seen.insert(identity);
+        out.append(track);
+    };
+
+    if (includeCurrent && hasCurrentTrack()) {
+        append(m_currentTrack);
+    }
+    for (const QVariantMap& track : m_manualQueue) {
+        append(track);
+    }
+    for (int cursor = m_orderCursor + 1; cursor < m_playOrder.size(); ++cursor) {
+        const int index = m_playOrder.at(cursor);
+        if (index >= 0 && index < m_contextTracks.size()) {
+            append(m_contextTracks.at(index));
+        }
+    }
+    return out;
+}
+
 void AudioController::clearManualQueue() {
     if (m_manualQueue.isEmpty()) {
         return;

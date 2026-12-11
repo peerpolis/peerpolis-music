@@ -20,6 +20,7 @@ import (
 type PlaylistImportTarget struct {
 	PlaylistID string
 	NewName    string
+	FolderID   string
 }
 
 // PlaylistImportWriteResult reports what a commit actually changed.
@@ -70,20 +71,34 @@ func (s *LibraryStore) ImportPlaylistTracks(ctx context.Context, target Playlist
 
 	result := PlaylistImportWriteResult{PlaylistID: targetID}
 	if targetID != "" {
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM playlists WHERE id = ?`, targetID).Scan(&exists); err != nil {
+		var kind string
+		if err := tx.QueryRowContext(ctx, `SELECT kind FROM playlists WHERE id = ?`, targetID).Scan(&kind); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return PlaylistImportWriteResult{}, importErrorf("playlist_not_found", "That playlist no longer exists. Refresh the library and try again.")
+			}
 			return PlaylistImportWriteResult{}, fmt.Errorf("check import playlist: %w", err)
 		}
-		if exists == 0 {
-			return PlaylistImportWriteResult{}, importErrorf("playlist_not_found", "That playlist no longer exists. Refresh the library and try again.")
+		if kind == PlaylistKindSmart {
+			return PlaylistImportWriteResult{}, importErrorf("playlist_not_static", "This is a smart playlist. Its tracks come from its rules.")
 		}
 	} else {
 		targetID = newUUID()
 		nowUnix := s.now().UTC().Unix()
+		var folderArg any
+		if folder := strings.TrimSpace(target.FolderID); folder != "" {
+			var exists int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM playlist_folders WHERE id = ?`, folder).Scan(&exists); err != nil {
+				return PlaylistImportWriteResult{}, fmt.Errorf("check import playlist folder: %w", err)
+			}
+			if exists == 0 {
+				return PlaylistImportWriteResult{}, importErrorf("folder_not_found", "That folder no longer exists. Refresh and try again.")
+			}
+			folderArg = folder
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO playlists (id, name, description, cover_path, created_at_unix, updated_at_unix)
-			 VALUES (?, ?, '', '', ?, ?)`,
-			targetID, targetName, nowUnix, nowUnix,
+			`INSERT INTO playlists (id, name, description, cover_path, created_at_unix, updated_at_unix, folder_id)
+			 VALUES (?, ?, '', '', ?, ?, ?)`,
+			targetID, targetName, nowUnix, nowUnix, folderArg,
 		); err != nil {
 			return PlaylistImportWriteResult{}, fmt.Errorf("create import playlist: %w", err)
 		}

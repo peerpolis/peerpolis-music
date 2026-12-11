@@ -128,7 +128,8 @@ Rectangle {
             { id: "play_now", label: qsTr("Play Now") },
             { id: "play_next", label: qsTr("Play Next") },
             { id: "add_queue", label: qsTr("Add to Queue") },
-            { id: "choose_source", label: qsTr("Choose Stream Source...") }
+            { id: "choose_source", label: qsTr("Choose Stream Source...") },
+            { id: "rate", label: qsTr("Rate…") }
         ]
         if (row.partyModeActive) {
             actions.push({ id: "add_party", label: qsTr("Add to Party Queue") })
@@ -215,6 +216,19 @@ Rectangle {
                 trackMenu.copyViaCore("clipboard.track", {
                     recording_mbid: row.recordingMbid, field: "mbid"
                 }, qsTr("Copied MusicBrainz ID."))
+            } else if (actionId === "rate") {
+                var payload = {
+                    track_key: row.trackKey,
+                    recording_mbid: row.recordingMbid,
+                    title: row.title,
+                    artist_name: row.artistName,
+                    album_title: row.albumTitle,
+                    album_mbid: row.albumMbid,
+                    duration_ms: row.durationMs
+                }
+                if (row.Window.window && typeof row.Window.window.openRatingDialog === "function") {
+                    row.Window.window.openRatingDialog(payload)
+                }
             }
         }
     }

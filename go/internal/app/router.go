@@ -349,6 +349,7 @@ type PlaylistsListResponse struct {
 type PlaylistCreateRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	FolderID    string `json:"folder_id,omitempty"`
 }
 
 type PlaylistRenameRequest struct {
@@ -380,6 +381,7 @@ func (r PlaylistIDRequest) resolvedID() string {
 type PlaylistTracksResponse struct {
 	Playlist library.PlaylistSummary `json:"playlist"`
 	Tracks   []library.PlaylistTrack `json:"tracks"`
+	Smart    *smartPlaylistInfo      `json:"smart,omitempty"`
 }
 
 type PlaylistAddTrackRequest struct {
@@ -1542,6 +1544,32 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryPlaylistsExport(callCtx, libStore, reqJSON)
 		case "library.playlists.import":
 			return r.handleLibraryPlaylistsImport(callCtx, libStore, trackSourceCache, reqJSON)
+		case "library.playlists.smart.preview":
+			return r.handleLibraryPlaylistsSmartPreview(callCtx, libStore, reqJSON)
+		case "library.playlists.smart.create":
+			return r.handleLibraryPlaylistsSmartCreate(callCtx, libStore, reqJSON)
+		case "library.playlists.smart.update":
+			return r.handleLibraryPlaylistsSmartUpdate(callCtx, libStore, reqJSON)
+		case "library.playlists.smart.get":
+			return r.handleLibraryPlaylistsSmartGet(callCtx, libStore, reqJSON)
+		case "library.playlists.smart.materialize":
+			return r.handleLibraryPlaylistsSmartMaterialize(callCtx, libStore, reqJSON)
+		case "library.playlists.move":
+			return r.handleLibraryPlaylistsMove(callCtx, libStore, reqJSON)
+		case "library.folders.list":
+			return r.handleLibraryPlaylistsFoldersList(callCtx, libStore, reqJSON)
+		case "library.folders.create":
+			return r.handleLibraryPlaylistsFoldersCreate(callCtx, libStore, reqJSON)
+		case "library.folders.rename":
+			return r.handleLibraryPlaylistsFoldersRename(callCtx, libStore, reqJSON)
+		case "library.folders.move":
+			return r.handleLibraryPlaylistsFoldersMove(callCtx, libStore, reqJSON)
+		case "library.folders.delete":
+			return r.handleLibraryPlaylistsFoldersDelete(callCtx, libStore, reqJSON)
+		case "library.ratings.get":
+			return r.handleLibraryRatingsGet(callCtx, libStore, reqJSON)
+		case "library.ratings.set":
+			return r.handleLibraryRatingsSet(callCtx, libStore, reqJSON)
 		case "library.savedAlbums.list":
 			return r.handleLibrarySavedAlbumsList(callCtx, libStore, reqJSON)
 		case "library.savedAlbums.toggle":
@@ -1574,6 +1602,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handlePlaybackStateSave(callCtx, playbackStateStore, store, reqJSON)
 		case "playback.state.clear":
 			return r.handlePlaybackStateClear(callCtx, playbackStateStore, reqJSON)
+		case "playback.queue.saveAsPlaylist":
+			return r.handlePlaybackQueueSaveAsPlaylist(callCtx, libStore, reqJSON)
 		case "playback.comforts.get":
 			return r.handlePlaybackComfortsGet(comforts, reqJSON)
 		case "playback.comforts.set":
@@ -3421,6 +3451,15 @@ func (r *Router) handleLibraryPlaylistsCreate(ctx context.Context, libStore *lib
 	if err != nil {
 		return EncodeError(fmt.Errorf("library.playlists.create: %w", err))
 	}
+	if folder := strings.TrimSpace(req.FolderID); folder != "" {
+		if moveErr := libStore.MovePlaylistToFolder(ctx, pl.ID, folder); moveErr != nil {
+			_ = libStore.DeletePlaylist(ctx, pl.ID)
+			return encodeSmartCommandError("library.playlists.create", moveErr)
+		}
+		if refreshed, getErr := libStore.GetPlaylist(ctx, pl.ID); getErr == nil {
+			pl = refreshed
+		}
+	}
 	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": pl.ID})
 	return EncodeOK(pl)
 }
@@ -3470,6 +3509,24 @@ func (r *Router) handleLibraryPlaylistsTracks(ctx context.Context, libStore *lib
 	if err != nil {
 		return EncodeError(fmt.Errorf("library.playlists.tracks: %w", err))
 	}
+	if pl.Kind == library.PlaylistKindSmart {
+		evaluated, preview, smartTracks, evalErr := libStore.EvaluateSmartPlaylist(ctx, id, 0)
+		if evalErr != nil {
+			return encodeSmartCommandError("library.playlists.tracks", evalErr)
+		}
+		rules, _, rulesErr := libStore.GetSmartPlaylistRules(ctx, id)
+		if rulesErr != nil {
+			return encodeSmartCommandError("library.playlists.tracks", rulesErr)
+		}
+		if smartTracks == nil {
+			smartTracks = []library.PlaylistTrack{}
+		}
+		return EncodeOK(PlaylistTracksResponse{
+			Playlist: evaluated,
+			Tracks:   smartTracks,
+			Smart:    &smartPlaylistInfo{Rules: rules, Preview: preview},
+		})
+	}
 	tracks, err := libStore.GetPlaylistTracks(ctx, id)
 	if err != nil {
 		return EncodeError(fmt.Errorf("library.playlists.tracks: %w", err))
@@ -3487,7 +3544,7 @@ func (r *Router) handleLibraryPlaylistsAddTrack(ctx context.Context, libStore *l
 	}
 	pt, err := libStore.AddTrackToPlaylist(ctx, req.PlaylistID, req.Track)
 	if err != nil {
-		return EncodeError(fmt.Errorf("library.playlists.addTrack: %w", err))
+		return encodeSmartCommandError("library.playlists.addTrack", err)
 	}
 	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": req.PlaylistID})
 	return EncodeOK(pt)
@@ -3507,7 +3564,7 @@ func (r *Router) handleLibraryPlaylistsRemoveTrack(ctx context.Context, libStore
 	}
 	tracks, err := libStore.RemoveTrackFromPlaylist(ctx, req.PlaylistID, req.EntryID, pos)
 	if err != nil {
-		return EncodeError(fmt.Errorf("library.playlists.removeTrack: %w", err))
+		return encodeSmartCommandError("library.playlists.removeTrack", err)
 	}
 	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": req.PlaylistID})
 	return EncodeOK(map[string]any{"removed": true, "playlist_id": req.PlaylistID, "tracks": tracks})
@@ -3523,7 +3580,7 @@ func (r *Router) handleLibraryPlaylistsReorder(ctx context.Context, libStore *li
 	}
 	tracks, err := libStore.ReorderPlaylistTrack(ctx, req.PlaylistID, req.FromIndex, req.ToIndex)
 	if err != nil {
-		return EncodeError(fmt.Errorf("library.playlists.reorder: %w", err))
+		return encodeSmartCommandError("library.playlists.reorder", err)
 	}
 	_ = r.Emit("library.updated", map[string]any{"section": "playlists", "playlist_id": req.PlaylistID})
 	return EncodeOK(map[string]any{"playlist_id": req.PlaylistID, "tracks": tracks})

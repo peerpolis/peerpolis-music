@@ -33,8 +33,74 @@ ScrollView {
     property int menuCount: 0
     property var menuTrack: null
 
+    // UI Milestone 65: save the whole queue as a playlist.
+    property string saveName: ""
+    property bool saveIncludeCurrent: true
+    property var saveFolders: []
+    property string saveFolderId: ""
+    property string saveFoldersRequestId: ""
+    property string saveRequestId: ""
+    property string saveStatus: ""
+
     signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
     signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
+
+    function reorderManualQueue(fromIndex, toIndex) {
+        if (!hasCtrl) return
+        var count = audioController.manualQueueCount
+        if (count <= 1) return
+        var from = Math.max(0, Math.min(count - 1, fromIndex))
+        var to = Math.max(0, Math.min(count - 1, toIndex))
+        if (from === to) return
+        audioController.moveQueueItem(from, to)
+    }
+
+    readonly property int focusedManualIndex: (queueManualList && queueManualList.keyboardActive)
+        ? queueManualList.currentIndex : -1
+
+    function moveFocused(delta) {
+        if (focusedManualIndex < 0) return
+        reorderManualQueue(focusedManualIndex, focusedManualIndex + delta)
+    }
+
+    function saveFolderOptions() {
+        var out = [{ id: "", label: qsTr("Top level") }]
+        for (var i = 0; i < (saveFolders ? saveFolders.length : 0); ++i) {
+            out.push({ id: String(saveFolders[i].id), label: String(saveFolders[i].name) })
+        }
+        return out
+    }
+
+    function openSaveQueueDialog() {
+        saveName = qsTr("Queue — %1").arg(Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"))
+        saveIncludeCurrent = true
+        saveFolderId = ""
+        saveStatus = ""
+        saveFolders = []
+        saveQueueDialog.open()
+        if (hasBridge && coreBridge.coreConnected) {
+            saveFoldersRequestId = coreBridge.callAsyncParams("library.folders.list", {})
+        }
+    }
+
+    function confirmSaveQueue() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            saveStatus = qsTr("Not connected to the music core.")
+            return
+        }
+        var tracks = hasCtrl ? audioController.queueSnapshot(saveIncludeCurrent) : []
+        if (tracks.length === 0) {
+            saveStatus = qsTr("Your queue is empty. Queue something first.")
+            return
+        }
+        saveStatus = qsTr("Saving…")
+        saveRequestId = coreBridge.callAsyncParams("playback.queue.saveAsPlaylist", {
+            name: saveName.trim(),
+            description: "",
+            folder_id: saveFolderId,
+            tracks: tracks
+        })
+    }
 
     function trackKeyFor(track) {
         if (!track) return ""
@@ -206,6 +272,30 @@ ScrollView {
                 }
 
                 Button {
+                    id: saveQueueBtn
+                    objectName: "queueSaveAsPlaylistButton"
+                    text: qsTr("Save as playlist…")
+                    enabled: queuePanel.hasCtrl && audioController.queueCount > 0
+                    Accessible.name: qsTr("Save the play queue as a playlist")
+                    Accessible.description: qsTr("Copies the current, upcoming and queued tracks into a new playlist")
+                    onClicked: queuePanel.openSaveQueueDialog()
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: saveQueueBtn.hovered ? Theme.bgHover : "transparent"
+                    }
+                    contentItem: Label {
+                        text: saveQueueBtn.text
+                        color: saveQueueBtn.enabled ? Theme.accent : Theme.textMuted
+                        font.pixelSize: 11
+                        leftPadding: 6
+                        rightPadding: 6
+                    }
+                    HoverToolTip {
+                        text: qsTr("Save the current and upcoming tracks as a playlist")
+                    }
+                }
+
+                Button {
                     id: clearQueueBtn
                     objectName: "queueClearButton"
                     text: qsTr("Clear")
@@ -326,6 +416,45 @@ ScrollView {
                             anchors.leftMargin: Theme.spaceSm
                             anchors.rightMargin: Theme.spaceXs
                             spacing: 4
+
+                            // UI Milestone 65: drag handle. Up/Down buttons and the
+                            // context menu remain the accessible reorder path.
+                            Item {
+                                objectName: "queueDragHandle_" + qRow.index
+                                Layout.preferredWidth: 16
+                                Layout.preferredHeight: 22
+                                Accessible.ignored: true
+
+                                Rectangle {
+                                    id: queueDragProxy
+                                    width: 16
+                                    height: 22
+                                    radius: 3
+                                    color: Theme.tintColor(Theme.accent, 0.35)
+                                    visible: queueDragArea.drag.active
+                                    z: 100
+                                }
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: "⠿"
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                }
+
+                                MouseArea {
+                                    id: queueDragArea
+                                    anchors.fill: parent
+                                    cursorShape: Qt.SizeVerCursor
+                                    drag.target: queueDragProxy
+                                    drag.axis: Drag.YAxis
+                                    onReleased: {
+                                        var steps = Math.round(queueDragProxy.y / 50)
+                                        queueDragProxy.y = 0
+                                        queuePanel.reorderManualQueue(qRow.index, qRow.index + steps)
+                                    }
+                                }
+                            }
 
                             NowPlayingIndicator {
                                 Layout.preferredWidth: 16
@@ -655,6 +784,118 @@ ScrollView {
                     album_title: track && track.album_title ? String(track.album_title) : "",
                     field: "info"
                 }, qsTr("Copied track info."))
+            }
+        }
+    }
+
+    Dialog {
+        id: saveQueueDialog
+        objectName: "queueSaveDialog"
+        title: qsTr("Save queue as playlist")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 420
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+
+            Label { text: qsTr("Name"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            TextField {
+                id: saveQueueNameField
+                objectName: "queueSaveDialogNameField"
+                Layout.fillWidth: true
+                text: queuePanel.saveName
+                placeholderText: qsTr("Playlist name")
+                Accessible.name: qsTr("Playlist name")
+                Accessible.description: qsTr("Names the new playlist")
+                color: Theme.textPrimary
+                placeholderTextColor: Theme.textMuted
+                onTextEdited: queuePanel.saveName = text
+                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+            }
+
+            CheckBox {
+                id: saveQueueIncludeCurrent
+                objectName: "queueSaveDialogIncludeCurrent"
+                checked: queuePanel.saveIncludeCurrent
+                text: qsTr("Include the current track")
+                Accessible.name: qsTr("Include the current track")
+                Accessible.description: qsTr("Adds the playing track at the top of the saved playlist")
+                onToggled: queuePanel.saveIncludeCurrent = checked
+            }
+
+            Label { text: qsTr("Folder"); color: Theme.textSecondary; font.pixelSize: Theme.fontXs }
+            ComboBox {
+                id: saveQueueFolderCombo
+                objectName: "queueSaveDialogFolderCombo"
+                Layout.fillWidth: true
+                model: queuePanel.saveFolderOptions()
+                textRole: "label"
+                Accessible.name: qsTr("Playlist folder")
+                Accessible.description: qsTr("Groups the saved playlist inside a folder")
+                onActivated: function(index) {
+                    var options = queuePanel.saveFolderOptions()
+                    queuePanel.saveFolderId = String(options[Math.max(0, Math.min(options.length - 1, index))].id)
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: queuePanel.saveStatus.length > 0
+                text: queuePanel.saveStatus
+                color: Theme.statusError
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "queueSaveDialogCancel"
+                    text: qsTr("Cancel")
+                    Accessible.name: qsTr("Cancel")
+                    onClicked: saveQueueDialog.close()
+                }
+                Button {
+                    objectName: "queueSaveDialogConfirm"
+                    text: qsTr("Save")
+                    Accessible.name: qsTr("Save the queue as a playlist")
+                    Accessible.description: qsTr("Creates the playlist from the current and upcoming tracks")
+                    onClicked: queuePanel.confirmSaveQueue()
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: (typeof coreBridge !== "undefined" && coreBridge) ? coreBridge : null
+
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === queuePanel.saveFoldersRequestId && method === "library.folders.list") {
+                queuePanel.saveFoldersRequestId = ""
+                if (ok && data && data.folders) {
+                    queuePanel.saveFolders = data.folders
+                }
+                return
+            }
+            if (requestId === queuePanel.saveRequestId) {
+                queuePanel.saveRequestId = ""
+                if (!ok) {
+                    queuePanel.saveStatus = String(error || qsTr("The queue could not be saved."))
+                    return
+                }
+                queuePanel.saveStatus = ""
+                saveQueueDialog.close()
+                ToastService.show(qsTr("Queue saved as a playlist."), "success")
             }
         }
     }
