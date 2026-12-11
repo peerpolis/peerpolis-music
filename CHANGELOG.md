@@ -6,6 +6,14 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+
+- Registered **UI Milestone 66.1** (Chromecast backend): casting to Chromecast/Google TV
+  devices through a proven Go CASTV2 implementation (`github.com/vishen/go-chromecast/cast`,
+  pinned) plus mDNS discovery, with the same position handoff, single-owner and fallback
+  contract as UI M66. The plan and the library evaluation live in
+  `UI_M66.1_CHROMECAST_PLAN.md`. Documentation only — no shipped behaviour changed.
+
 ## [0.78.0] - 2026-12-11
 
 UI Milestone 66 — Casting & Output Devices
