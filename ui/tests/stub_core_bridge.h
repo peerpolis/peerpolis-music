@@ -453,6 +453,7 @@ class StubAudioController : public QObject {
     Q_PROPERTY(double playbackSpeed MEMBER playbackSpeed NOTIFY propertyChanged)
     Q_PROPERTY(bool silenceSkipEnabled MEMBER silenceSkipEnabled NOTIFY propertyChanged)
     Q_PROPERTY(bool supportsSilenceSkip MEMBER supportsSilenceSkip NOTIFY propertyChanged)
+    Q_PROPERTY(bool silenceSkipActive MEMBER silenceSkipActive NOTIFY propertyChanged)
     Q_PROPERTY(QString sleepTimerMode MEMBER sleepTimerMode NOTIFY propertyChanged)
     Q_PROPERTY(int sleepTimerMinutes MEMBER sleepTimerMinutes NOTIFY propertyChanged)
     Q_PROPERTY(int sleepTimerRemainingSec MEMBER sleepTimerRemainingSec NOTIFY propertyChanged)
@@ -580,6 +581,7 @@ public:
     }
     Q_INVOKABLE void setSilenceSkipEnabled(bool enabled) {
         silenceSkipEnabled = enabled;
+        silenceSkipActive = enabled && supportsSilenceSkip;
         emit propertyChanged();
     }
     Q_INVOKABLE void userSetPlaybackSpeed(double speed) {
@@ -900,6 +902,7 @@ public:
     double playbackSpeed = 1.0;
     bool silenceSkipEnabled = false;
     bool supportsSilenceSkip = true;
+    bool silenceSkipActive = false;
     QString sleepTimerMode = QStringLiteral("off");
     int sleepTimerMinutes = 0;
     int sleepTimerRemainingSec = 0;

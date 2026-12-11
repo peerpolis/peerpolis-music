@@ -3845,7 +3845,7 @@ ScrollView {
                         objectName: "settingsSilenceSkipSwitch"
                         property string helpKey: "playback.silence_skip"
                         Accessible.labelledBy: silenceSkipLabel
-                        Accessible.description: qsTr("Trims leading and interior near-silent passages at playback time. It never modifies files and is only available with the libmpv backend.")
+                        Accessible.description: qsTr("Trims leading and interior near-silent passages at playback time. Files are never modified. The preference is saved, but it is inactive on the Qt Multimedia fallback, which has no audio filter graph.")
                         enabled: !settingsView.hasCtrl || audioController.supportsSilenceSkip
                         text: qsTr("Skip near-silent passages")
                         checked: settingsView.silenceSkip
@@ -3869,6 +3869,18 @@ ScrollView {
                         Layout.fillWidth: true
                         Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                         helpKey: "playback.silence_skip"
+                    }
+
+                    Label {
+                        objectName: "settingsSilenceSkipStatus"
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        visible: settingsView.hasCtrl && !audioController.supportsSilenceSkip
+                        text: qsTr("Inactive with Qt Multimedia: your preference is saved and takes effect when the libmpv backend is active.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                        Accessible.name: text
                     }
 
                     Label {

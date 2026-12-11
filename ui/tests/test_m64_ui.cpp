@@ -47,6 +47,7 @@ private slots:
     void initTestCase() { QQuickStyle::setStyle(QStringLiteral("Basic")); }
     void playerBarSpeedAndSleepControlsDriveCore();
     void settingsAndNowPlayingExposeComforts();
+    void qtFallbackExplainsInactiveSilenceSkip();
 };
 
 void TestM64Ui::playerBarSpeedAndSleepControlsDriveCore()
@@ -139,6 +140,62 @@ void TestM64Ui::settingsAndNowPlayingExposeComforts()
     QVERIFY(activateCombo(sheetSpeed, 1));
     QCOMPARE(ctrl.userSpeedCalls, 1);
     QCOMPARE(ctrl.playbackSpeed, 0.75);
+    QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
+
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+void TestM64Ui::qtFallbackExplainsInactiveSilenceSkip()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    ctrl.supportsSilenceSkip = false;
+    ctrl.silenceSkipEnabled = true;
+    ctrl.silenceSkipActive = false;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+
+    auto settingsComponent = harness.comp(QStringLiteral("SettingsView"));
+    QVERIFY2(settingsComponent->status() == QQmlComponent::Ready,
+             qPrintable(settingsComponent->errorString()));
+    std::unique_ptr<QQuickItem> settings(
+        qobject_cast<QQuickItem*>(settingsComponent->create(harness.engine.rootContext())));
+    QVERIFY(settings != nullptr);
+    // Simulate the persisted [playback] silence_skip preference loaded from settings.
+    settings->setProperty("silenceSkip", true);
+    settings->setParentItem(host.window.contentItem());
+    settings->setSize(QSizeF(1280, 760));
+    QVERIFY(host.ready());
+    QTest::qWait(30);
+
+    QQuickItem* settingsSwitch = findByName(settings.get(), QStringLiteral("settingsSilenceSkipSwitch"));
+    QQuickItem* settingsStatus = findByName(settings.get(), QStringLiteral("settingsSilenceSkipStatus"));
+    QVERIFY(settingsSwitch != nullptr);
+    QVERIFY(settingsStatus != nullptr);
+    QVERIFY(!settingsSwitch->property("enabled").toBool());
+    QVERIFY(settingsSwitch->property("checked").toBool());
+    QVERIFY(settingsStatus->isVisible());
+    QVERIFY(!settingsStatus->property("text").toString().isEmpty());
+
+    auto sheetComponent = harness.comp(QStringLiteral("NowPlayingSheet"));
+    QVERIFY2(sheetComponent->status() == QQmlComponent::Ready,
+             qPrintable(sheetComponent->errorString()));
+    std::unique_ptr<QObject> sheet(sheetComponent->create(harness.engine.rootContext()));
+    QVERIFY(sheet != nullptr);
+    sheet->setProperty("parent", QVariant::fromValue<QObject*>(host.window.contentItem()));
+    QQuickItem* sheetRoot = qvariant_cast<QQuickItem*>(sheet->property("contentItem"));
+    QVERIFY(sheetRoot != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(sheet.get(), "open"));
+    QTest::qWait(30);
+
+    QQuickItem* sheetSwitch = findByName(sheetRoot, QStringLiteral("sheetSilenceSkipSwitch"));
+    QQuickItem* sheetStatus = findByName(sheetRoot, QStringLiteral("sheetSilenceSkipStatus"));
+    QVERIFY(sheetSwitch != nullptr);
+    QVERIFY(sheetStatus != nullptr);
+    QVERIFY(!sheetSwitch->property("enabled").toBool());
+    QVERIFY(sheetStatus->isVisible());
+    QVERIFY(!sheetStatus->property("text").toString().isEmpty());
     QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
 
     m16::verifyNoWarnings(harness.warnings);

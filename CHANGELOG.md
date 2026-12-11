@@ -35,6 +35,28 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
 
+## [0.76.1] - 2026-12-11
+
+### Changed
+
+- **Silence skip on the Qt Multimedia fallback is now explicitly inactive rather than
+  implicitly unavailable.** The Qt backend exposes no audio-filter graph, so a real
+  implementation would require replacing `QMediaPlayer` with a decode/`QAudioSink`
+  pipeline; the follow-up instead separates the saved preference from the effective
+  state (`AudioController.silenceSkipActive`), keeps the preference across backend
+  switches, disables the toggle on both surfaces and shows an inline explanation in
+  Settings and Now Playing. The libmpv backend continues to run FFmpeg's
+  `silenceremove` stage.
+- Documented the backend requirement in `SPEC.md` (UI M64) and `README.md`, and
+  extended the `audio_controller` and `m64_ui` tests so the Qt fallback proves it
+  never claims to skip silence while the preference remains saved.
+
+### Verification
+
+- `audio_controller` (`m64ComfortsReachBackendAndFadeOut`), offscreen `m64_ui`
+  (`qtFallbackExplainsInactiveSilenceSkip`), `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make version-check`, `make release-check`, and `make verify`.
+
 ## [0.76.0] - 2026-12-11
 
 ### Milestone

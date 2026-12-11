@@ -240,6 +240,7 @@ AudioController::~AudioController() {
 }
 
 void AudioController::initializeBackend(std::unique_ptr<AudioBackend> backend) {
+    const bool wasSilenceSkipActive = silenceSkipActive();
     if (m_backend) {
         disconnect(m_backend.get(), nullptr, this, nullptr);
         m_backend->stop();
@@ -251,6 +252,9 @@ void AudioController::initializeBackend(std::unique_ptr<AudioBackend> backend) {
         applyAllStateToBackend();
     }
     emit backendChanged();
+    if (wasSilenceSkipActive != silenceSkipActive()) {
+        emit silenceSkipActiveChanged();
+    }
 }
 
 std::unique_ptr<AudioBackend> AudioController::createBackendForPreference(const QString& pref) {
@@ -863,11 +867,15 @@ void AudioController::setSilenceSkipEnabled(bool enabled) {
     if (m_silenceSkip == enabled) {
         return;
     }
+    const bool wasActive = silenceSkipActive();
     m_silenceSkip = enabled;
     if (m_backend) {
         m_backend->setSilenceSkip(m_silenceSkip && m_backend->supportsSilenceSkip());
     }
     emit silenceSkipChanged();
+    if (wasActive != silenceSkipActive()) {
+        emit silenceSkipActiveChanged();
+    }
 }
 
 bool AudioController::supportsSilenceSkip() const {

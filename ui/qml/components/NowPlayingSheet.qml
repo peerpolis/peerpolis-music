@@ -826,11 +826,25 @@ Popup {
                             id: sheetSilenceSwitch
                             objectName: "sheetSilenceSkipSwitch"
                             Accessible.name: qsTr("Skip silence")
-                            Accessible.description: qsTr("Trims near-silent passages at playback time. Only available with the libmpv backend.")
+                            Accessible.description: qsTr("Trims near-silent passages at playback time. The preference is saved, but it is inactive on the Qt Multimedia fallback, which has no audio filter graph.")
                             enabled: !sheet.hasCtrl || audioController.supportsSilenceSkip
                             checked: sheet.hasCtrl && audioController.silenceSkipEnabled
                             onToggled: if (sheet.hasCtrl) audioController.userSetSilenceSkipEnabled(checked)
                         }
+                    }
+
+                    Label {
+                        objectName: "sheetSilenceSkipStatus"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        Layout.bottomMargin: Theme.spaceLg
+                        visible: sheet.hasCtrl && !audioController.supportsSilenceSkip
+                        text: qsTr("Silence skip is inactive with Qt Multimedia. Your preference is saved for when libmpv is active.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                        Accessible.name: text
                     }
                 }
             }

@@ -72,7 +72,10 @@ models list data, and drives audio playback.
   reciprocal seeding enabled. There is no leech-only mode.
 - **Playback:** Qt Multimedia by default, with an optional **libmpv** backend for
   gapless playback, crossfade, ReplayGain/EBU R128 loudness normalization, and a
-  10-band equalizer.
+  10-band equalizer. Playback speed (0.5×–2×) and the sleep timer work on both
+  backends; optional silence skipping requires libmpv because Qt Multimedia
+  exposes no audio-filter graph (the preference is kept and the control explains
+  why it is inactive on the fallback).
 - **Offline:** per-track and per-album pinning, full-album auto-cache, configurable
   downloads directory, and a reusable offline database.
 - **Prefetch:** the next track is resolved and warmed shortly before the current one

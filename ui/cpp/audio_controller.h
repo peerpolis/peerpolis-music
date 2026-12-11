@@ -66,6 +66,9 @@ class AudioController : public QObject {
     Q_PROPERTY(double playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed NOTIFY playbackSpeedChanged)
     Q_PROPERTY(bool silenceSkipEnabled READ silenceSkipEnabled WRITE setSilenceSkipEnabled NOTIFY silenceSkipChanged)
     Q_PROPERTY(bool supportsSilenceSkip READ supportsSilenceSkip NOTIFY backendChanged)
+    // Preference vs. effective state: a saved preference survives a backend switch,
+    // while the Qt Multimedia fallback keeps it inactive because it has no filter graph.
+    Q_PROPERTY(bool silenceSkipActive READ silenceSkipActive NOTIFY silenceSkipActiveChanged)
     Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerMinutes READ sleepTimerMinutes NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerRemainingSec READ sleepTimerRemainingSec NOTIFY sleepTimerChanged)
@@ -248,6 +251,7 @@ public:
     double playbackSpeed() const { return m_playbackSpeed; }
     bool silenceSkipEnabled() const { return m_silenceSkip; }
     bool supportsSilenceSkip() const;
+    bool silenceSkipActive() const { return m_silenceSkip && supportsSilenceSkip(); }
     QString sleepTimerMode() const { return m_sleepTimerMode; }
     int sleepTimerMinutes() const { return m_sleepTimerMinutes; }
     int sleepTimerRemainingSec() const { return m_sleepTimerRemainingSec; }
@@ -505,6 +509,7 @@ signals:
     void crossfadeStateChanged();
     void playbackSpeedChanged();
     void silenceSkipChanged();
+    void silenceSkipActiveChanged();
     void sleepTimerChanged();
     void sleepTimerEndOfTrackReached();
     void replayGainChanged();

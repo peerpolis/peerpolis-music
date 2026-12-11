@@ -2486,8 +2486,10 @@ void TestAudioController::m64ComfortsReachBackendAndFadeOut() {
 
     ctrl.setSilenceSkipEnabled(true);
     QVERIFY(mock->lastSilenceSkip);
+    QVERIFY(ctrl.silenceSkipActive());
     ctrl.setSilenceSkipEnabled(false);
     QVERIFY(!mock->lastSilenceSkip);
+    QVERIFY(!ctrl.silenceSkipActive());
 
     // The fade ramps the backend volume down, pauses, and restores the user volume.
     ctrl.setVolume(0.8);
@@ -2498,8 +2500,13 @@ void TestAudioController::m64ComfortsReachBackendAndFadeOut() {
 
     // Backends without a filter graph report the limitation honestly.
     auto noSilenceOwner = std::make_unique<MockAudioBackend>(true, true, true, false);
+    auto* noSilenceMock = noSilenceOwner.get();
     AudioController noSilence(std::move(noSilenceOwner));
     QVERIFY(!noSilence.supportsSilenceSkip());
+    noSilence.setSilenceSkipEnabled(true);
+    QVERIFY(noSilence.silenceSkipEnabled());
+    QVERIFY(!noSilence.silenceSkipActive());
+    QVERIFY(!noSilenceMock->lastSilenceSkip);
 }
 
 // UI Milestone 71: publish pipeline and continuation apply ---------------------
