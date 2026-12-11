@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/cast"
+	"github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast"
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
@@ -42,13 +43,15 @@ const (
 	castResolveTimeout   = 3 * time.Second
 	castPreflightTimeout = 3 * time.Second
 	castStartTimeout     = 8 * time.Second
-	castTransportTimeout = 5 * time.Second
-	castStopTimeout      = 6 * time.Second
-	castManifestPageSize = 500
-	castManifestMaxScan  = 2000
-	castManifestMaxPages = 4
-	castMaxTextBytes     = 512
-	castMaxURLLen        = 512
+	// Chromecast needs a dial + receiver status + launch + load round trip.
+	castChromecastStartTimeout = 12 * time.Second
+	castTransportTimeout       = 5 * time.Second
+	castStopTimeout            = 6 * time.Second
+	castManifestPageSize       = 500
+	castManifestMaxScan        = 2000
+	castManifestMaxPages       = 4
+	castMaxTextBytes           = 512
+	castMaxURLLen              = 512
 )
 
 // User-facing copy. Each string is asserted verbatim by the M66 tests.
@@ -105,23 +108,48 @@ func (d daemonCastClient) ExportLibraryManifest(ctx context.Context, req *pbv1.E
 	return d.client.ExportLibraryManifest(ctx, req)
 }
 
-// castGate is the capability decision surfaced to QML.
-type castGate struct {
+// castBackendGate is one transport's capability decision.
+type castBackendGate struct {
 	Supported bool   `json:"supported"`
 	Reason    string `json:"reason,omitempty"`
 	Message   string `json:"message,omitempty"`
 }
 
+// castGate is the capability decision surfaced to QML. Supported is the OR of
+// the backends so the picker is available when either transport works.
+type castGate struct {
+	Supported bool                       `json:"supported"`
+	Reason    string                     `json:"reason,omitempty"`
+	Message   string                     `json:"message,omitempty"`
+	Backends  map[string]castBackendGate `json:"backends,omitempty"`
+}
+
+// castSession is the transport-neutral session contract implemented by the DLNA
+// session and the Chromecast session.
+type castSession interface {
+	Start(context.Context, cast.StartRequest) error
+	Snapshot() cast.Snapshot
+	Active() bool
+	Pause(context.Context) error
+	Resume(context.Context) error
+	Seek(context.Context, int64) error
+	Stop(context.Context) (int64, error)
+	Close()
+}
+
 // castManager owns discovery, prepare tokens and the live session.
 type castManager struct {
-	mu       sync.Mutex
-	client   castRPCClient
-	settings *config.SettingsStore
-	logger   *slog.Logger
-	searcher cast.Searcher
-	http     *http.Client
-	session  *cast.Session
-	emit     func(eventType string, payload any)
+	mu         sync.Mutex
+	client     castRPCClient
+	settings   *config.SettingsStore
+	logger     *slog.Logger
+	searcher   cast.Searcher
+	mdns       chromecast.Discoverer
+	http       *http.Client
+	dlna       castSession
+	chrome     castSession
+	activeKind string
+	emit       func(eventType string, payload any)
 
 	devices   []cast.Device
 	devicesAt time.Time
@@ -144,6 +172,7 @@ type castPrepare struct {
 
 type castHandoff struct {
 	device     cast.Device
+	track      cast.Track
 	objectID   string
 	mediaURL   string
 	metadata   string
@@ -165,12 +194,33 @@ func newCastManager(client castRPCClient, settings *config.SettingsStore, logger
 		settings: settings,
 		logger:   logger,
 		searcher: &cast.UDPSearcher{},
+		mdns:     &chromecast.MDNS{},
 		http:     cast.NewHTTPClient(castPreflightTimeout),
 		prepares: make(map[string]castPrepare),
 		emit:     emit,
 	}
-	m.session = cast.NewSession(m.onEvent, time.Now)
+	m.dlna = cast.NewSession(m.onEvent, time.Now)
+	m.chrome = chromecast.NewSession(m.onEvent, time.Now, nil)
 	return m
+}
+
+// sessionFor returns the session for one transport kind.
+func (m *castManager) sessionFor(kind string) castSession {
+	if kind == cast.KindChromecast {
+		return m.chrome
+	}
+	return m.dlna
+}
+
+// activeSession returns the session that owns the current handoff.
+func (m *castManager) activeSession() castSession {
+	m.mu.Lock()
+	kind := m.activeKind
+	m.mu.Unlock()
+	if kind == "" {
+		return m.dlna
+	}
+	return m.sessionFor(kind)
 }
 
 // setClient replaces the daemon surface (used when the router reconnects).
@@ -187,13 +237,21 @@ func (m *castManager) Close() {
 	if m == nil {
 		return
 	}
-	if m.session != nil {
-		m.session.Close()
+	if m.dlna != nil {
+		m.dlna.Close()
+	}
+	if m.chrome != nil {
+		m.chrome.Close()
 	}
 }
 
 // onEvent forwards session events to the UI as the single cast.state event.
 func (m *castManager) onEvent(ev cast.Event) {
+	if ev.State == cast.EventLost || ev.State == cast.EventEnded {
+		m.mu.Lock()
+		m.activeKind = ""
+		m.mu.Unlock()
+	}
 	m.emit("cast.state", map[string]any{
 		"state":                ev.State,
 		"device_name":          ev.DeviceName,
@@ -232,7 +290,9 @@ func (m *castManager) gateFor(ctx context.Context) castGate {
 
 func (m *castManager) now() time.Time { return time.Now() }
 
-// evaluateGate performs the ordered capability check (G1..G6).
+// evaluateGate performs the ordered capability check. The media server is the
+// shared dependency; the DLNA face is only required by the DLNA backend, so a
+// Chromecast-only setup works with dlna=false.
 func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaServerStatus) {
 	if m.client == nil || !m.client.IsConnected() {
 		return castGate{Reason: "not_connected", Message: castCopyNotConnected}, nil
@@ -253,25 +313,60 @@ func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaSe
 	if len(status.GetLanUrls()) == 0 {
 		return castGate{Reason: "media_server_loopback", Message: castCopyLoopback}, status
 	}
-	if !status.GetDlnaEnabled() {
-		return castGate{Reason: "dlna_disabled", Message: castCopyDLNA}, status
-	}
 	base := strings.TrimRight(strings.TrimSpace(status.GetLanUrls()[0]), "/")
-	reqCtx, reqCancel := context.WithTimeout(ctx, castStatusTimeout)
-	defer reqCancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, base+"/dlna/desc.xml", nil)
+
+	// Reachability is shared: any HTTP answer from the LAN listener proves the
+	// device can fetch /media/<id>; a transport error means nothing works.
+	reachable := true
+	if _, err := m.headStatus(ctx, base+"/"); err != nil {
+		reachable = false
+	}
+	dlna := castBackendGate{Supported: reachable && status.GetDlnaEnabled()}
+	if reachable && !status.GetDlnaEnabled() {
+		dlna.Reason = "dlna_disabled"
+		dlna.Message = castCopyDLNA
+	}
+	chrome := castBackendGate{Supported: reachable}
+	if !reachable {
+		dlna.Reason = "media_server_unreachable"
+		dlna.Message = fmt.Sprintf(castCopyNoServer, base)
+		chrome.Reason = "media_server_unreachable"
+		chrome.Message = dlna.Message
+	}
+
+	gate := castGate{
+		Supported: dlna.Supported || chrome.Supported,
+		Backends: map[string]castBackendGate{
+			cast.KindDLNA:       dlna,
+			cast.KindChromecast: chrome,
+		},
+	}
+	if !gate.Supported {
+		if !reachable {
+			gate.Reason = "media_server_unreachable"
+			gate.Message = fmt.Sprintf(castCopyNoServer, base)
+		} else {
+			gate.Reason = "dlna_disabled"
+			gate.Message = castCopyDLNA
+		}
+	}
+	return gate, status
+}
+
+// headStatus issues one bounded HEAD and returns the status code.
+func (m *castManager) headStatus(ctx context.Context, target string) (int, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, castStatusTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, target, nil)
 	if err != nil {
-		return castGate{Reason: "media_server_unreachable", Message: fmt.Sprintf(castCopyNoServer, base)}, status
+		return 0, err
 	}
 	res, err := m.http.Do(req)
 	if err != nil {
-		return castGate{Reason: "media_server_unreachable", Message: fmt.Sprintf(castCopyNoServer, base)}, status
+		return 0, err
 	}
 	_ = res.Body.Close()
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
-		return castGate{Reason: "media_server_unreachable", Message: fmt.Sprintf(castCopyNoServer, base)}, status
-	}
-	return castGate{Supported: true}, status
+	return res.StatusCode, nil
 }
 
 // mediaStatus returns the cached media-server status (or the live one).
@@ -283,11 +378,84 @@ func (m *castManager) mediaStatus(ctx context.Context) (*pbv1.MediaServerStatus,
 	return status, gate
 }
 
-// discover runs one bounded SSDP window and fetches the device descriptions.
+// discover runs the enabled sources concurrently and merges the results.
 func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
+	gate := m.gateFor(ctx)
 	windowCtx, cancel := context.WithTimeout(ctx, castDiscoveryWall)
 	defer cancel()
-	responses, err := m.searcher.Search(windowCtx, castDiscoveryWindow)
+
+	var (
+		mu      sync.Mutex
+		devices []cast.Device
+		errs    []error
+		wg      sync.WaitGroup
+		ran     int
+	)
+	collect := func(list []cast.Device, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(list) > 0 {
+			devices = append(devices, list...)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if gate.Backends[cast.KindDLNA].Supported {
+		ran++
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			list, err := m.discoverDLNA(windowCtx)
+			collect(list, err)
+		}()
+	}
+	if gate.Backends[cast.KindChromecast].Supported {
+		ran++
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if m.mdns == nil {
+				return
+			}
+			list, err := m.mdns.Browse(windowCtx, castDiscoveryWindow)
+			collect(list, err)
+		}()
+	}
+	wg.Wait()
+	if ran == 0 {
+		if gate.Supported {
+			return nil, nil
+		}
+		return nil, errors.New(gate.Message)
+	}
+
+	seen := make(map[string]struct{}, len(devices))
+	merged := make([]cast.Device, 0, len(devices))
+	for _, device := range devices {
+		key := device.TransportKind() + "|" + device.UDN
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, device)
+		if len(merged) >= castMaxDevices {
+			break
+		}
+	}
+	m.mu.Lock()
+	m.devices = merged
+	m.devicesAt = m.now()
+	m.mu.Unlock()
+	if len(merged) == 0 && len(errs) == ran && len(errs) > 0 {
+		return nil, errs[0]
+	}
+	return merged, nil
+}
+
+// discoverDLNA runs one bounded SSDP window and fetches the descriptions.
+func (m *castManager) discoverDLNA(ctx context.Context) ([]cast.Device, error) {
+	responses, err := m.searcher.Search(ctx, castDiscoveryWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -308,15 +476,16 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
-			case <-windowCtx.Done():
+			case <-ctx.Done():
 				return
 			}
 			defer func() { <-sem }()
-			desc, derr := cast.FetchDescription(windowCtx, m.http, resp.Location, resp.SourceIP)
+			desc, derr := cast.FetchDescription(ctx, m.http, resp.Location, resp.SourceIP)
 			if derr != nil || desc == nil || desc.ControlURL == "" {
 				return
 			}
 			device := cast.Device{
+				Kind:           cast.KindDLNA,
 				UDN:            firstNonEmpty(resp.UDN, desc.UDN),
 				Name:           firstNonEmpty(desc.FriendlyName, "Cast device"),
 				Model:          desc.ModelName,
@@ -350,10 +519,6 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 			break
 		}
 	}
-	m.mu.Lock()
-	m.devices = devices
-	m.devicesAt = m.now()
-	m.mu.Unlock()
 	return devices, nil
 }
 
@@ -496,16 +661,7 @@ func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServ
 		duration = 0
 	}
 	mimeType := firstNonEmpty(item.GetMimeType(), "audio/mpeg")
-	handoff := &castHandoff{
-		device:     device,
-		objectID:   objectID,
-		mediaURL:   mediaURL,
-		title:      title,
-		durationMS: duration,
-		mimeType:   mimeType,
-		sizeBytes:  castSizeBytes(item.GetSizeBytes()),
-	}
-	handoff.metadata = cast.DIDL(cast.Track{
+	track := cast.Track{
 		ObjectID:   objectID,
 		Title:      title,
 		Artist:     artist,
@@ -514,7 +670,18 @@ func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServ
 		SizeBytes:  castSizeBytes(item.GetSizeBytes()),
 		DurationMS: duration,
 		MediaURL:   mediaURL,
-	})
+	}
+	handoff := &castHandoff{
+		device:     device,
+		track:      track,
+		objectID:   objectID,
+		mediaURL:   mediaURL,
+		metadata:   cast.DIDL(track),
+		title:      title,
+		durationMS: duration,
+		mimeType:   mimeType,
+		sizeBytes:  castSizeBytes(item.GetSizeBytes()),
+	}
 	return handoff, nil
 }
 
@@ -621,10 +788,17 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 	if entry.durationMS > 0 && positionMS > entry.durationMS {
 		positionMS = entry.durationMS
 	}
-	startCtx, cancel := context.WithTimeout(ctx, castStartTimeout)
+	kind := entry.device.TransportKind()
+	session := m.sessionFor(kind)
+	budget := castStartTimeout
+	if kind == cast.KindChromecast {
+		budget = castChromecastStartTimeout
+	}
+	startCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	err := m.session.Start(startCtx, cast.StartRequest{
+	err := session.Start(startCtx, cast.StartRequest{
 		Device:      entry.device,
+		Track:       entry.handoff.track,
 		MediaURL:    entry.handoff.mediaURL,
 		Metadata:    entry.handoff.metadata,
 		PositionMS:  positionMS,
@@ -638,8 +812,11 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 		}
 		return cast.Snapshot{}, cast.NewError(code, err.Error())
 	}
+	m.mu.Lock()
+	m.activeKind = kind
+	m.mu.Unlock()
 	m.rememberDevice(entry.device)
-	return m.session.Snapshot(), nil
+	return session.Snapshot(), nil
 }
 
 // rememberDevice persists the last renderer (identity + endpoints only).
@@ -650,6 +827,8 @@ func (m *castManager) rememberDevice(device cast.Device) {
 	_, _ = m.settings.Mutate(func(s *config.Settings) error {
 		s.Cast.LastDeviceUDN = device.UDN
 		s.Cast.LastDeviceName = device.Name
+		s.Cast.LastDeviceKind = device.TransportKind()
+		s.Cast.LastDeviceAddr = device.Addr
 		s.Cast.LastDescriptionURL = device.DescriptionURL
 		s.Cast.LastControlURL = device.ControlURL
 		return nil
@@ -711,13 +890,15 @@ type castStopRequest struct {
 }
 
 type castDeviceView struct {
-	UDN      string `json:"udn"`
-	Name     string `json:"name"`
-	Model    string `json:"model,omitempty"`
-	IP       string `json:"ip,omitempty"`
-	LastSeen int64  `json:"last_seen_ms"`
-	Stale    bool   `json:"stale"`
-	LastUsed bool   `json:"last_used"`
+	Kind      string `json:"kind"`
+	KindLabel string `json:"kind_label"`
+	UDN       string `json:"udn"`
+	Name      string `json:"name"`
+	Model     string `json:"model,omitempty"`
+	IP        string `json:"ip,omitempty"`
+	LastSeen  int64  `json:"last_seen_ms"`
+	Stale     bool   `json:"stale"`
+	LastUsed  bool   `json:"last_used"`
 }
 
 type castSessionView struct {
@@ -768,7 +949,7 @@ func (r *Router) handleCastStatus(ctx context.Context, reqJSON []byte) []byte {
 		return EncodeOK(castStatusResponse{Capability: castGate{Reason: "not_connected", Message: castCopyNotConnected}})
 	}
 	gate := m.gateFor(ctx)
-	snap := m.session.Snapshot()
+	snap := m.activeSession().Snapshot()
 	devices, at := m.devicesSnapshot()
 	age := int64(0)
 	if !at.IsZero() {
@@ -853,14 +1034,21 @@ func (m *castManager) deviceViews(devices []cast.Device) []castDeviceView {
 		if device.MaxAge == 0 && now.Sub(device.LastSeen) > 5*time.Minute {
 			stale = true
 		}
+		kind := device.TransportKind()
+		label := "DLNA"
+		if kind == cast.KindChromecast {
+			label = "Chromecast"
+		}
 		views = append(views, castDeviceView{
-			UDN:      device.UDN,
-			Name:     device.Name,
-			Model:    device.Model,
-			IP:       device.IP,
-			LastSeen: device.LastSeen.UnixMilli(),
-			Stale:    stale,
-			LastUsed: lastUDN != "" && device.UDN == lastUDN,
+			Kind:      kind,
+			KindLabel: label,
+			UDN:       device.UDN,
+			Name:      device.Name,
+			Model:     device.Model,
+			IP:        device.IP,
+			LastSeen:  device.LastSeen.UnixMilli(),
+			Stale:     stale,
+			LastUsed:  lastUDN != "" && device.UDN == lastUDN,
 		})
 	}
 	return views
@@ -946,14 +1134,15 @@ func (r *Router) handleCastTransport(ctx context.Context, reqJSON []byte) []byte
 	}
 	transportCtx, cancel := context.WithTimeout(ctx, castTransportTimeout)
 	defer cancel()
+	session := m.activeSession()
 	var err error
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "play", "resume":
-		err = m.session.Resume(transportCtx)
+		err = session.Resume(transportCtx)
 	case "pause":
-		err = m.session.Pause(transportCtx)
+		err = session.Pause(transportCtx)
 	case "seek":
-		err = m.session.Seek(transportCtx, req.PositionMS)
+		err = session.Seek(transportCtx, req.PositionMS)
 	default:
 		return EncodeErrorCode("invalid_argument", errors.New("Unknown cast transport action."))
 	}
@@ -964,7 +1153,7 @@ func (r *Router) handleCastTransport(ctx context.Context, reqJSON []byte) []byte
 		}
 		return EncodeOK(map[string]any{"ok": false, "code": code, "message": err.Error()})
 	}
-	snap := m.session.Snapshot()
+	snap := m.activeSession().Snapshot()
 	return EncodeOK(map[string]any{
 		"ok":          true,
 		"transport":   snap.Transport,
@@ -982,7 +1171,10 @@ func (r *Router) handleCastStop(ctx context.Context, reqJSON []byte) []byte {
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, castStopTimeout)
 	defer cancel()
-	last, err := m.session.Stop(stopCtx)
+	last, err := m.activeSession().Stop(stopCtx)
+	m.mu.Lock()
+	m.activeKind = ""
+	m.mu.Unlock()
 	if err != nil {
 		return EncodeOK(map[string]any{"stopped": true, "last_position_ms": last})
 	}

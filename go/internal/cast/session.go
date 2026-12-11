@@ -55,9 +55,21 @@ func ErrorCode(err error) string {
 	return ""
 }
 
+// Transport kinds. An empty Kind is treated as DLNA so devices built before
+// UI M66.1 keep working.
+const (
+	KindDLNA       = "dlna"
+	KindChromecast = "chromecast"
+)
+
 // Device is one discovered renderer.
 type Device struct {
-	UDN            string    `json:"udn"`
+	// Kind selects the transport: "dlna" or "chromecast". Empty means DLNA.
+	Kind string `json:"kind,omitempty"`
+	// UDN is the stable DLNA UDN or the Chromecast mDNS TXT "id".
+	UDN string `json:"udn"`
+	// Addr is the CASTV2 "host:port" for Chromecast devices; empty for DLNA.
+	Addr           string    `json:"-"`
 	Name           string    `json:"name"`
 	Model          string    `json:"model,omitempty"`
 	IP             string    `json:"ip,omitempty"`
@@ -68,11 +80,22 @@ type Device struct {
 	MaxAge         time.Duration
 }
 
+// TransportKind returns Kind, defaulting to DLNA for legacy devices.
+func (d Device) TransportKind() string {
+	if d.Kind == "" {
+		return KindDLNA
+	}
+	return d.Kind
+}
+
 // StartRequest is one handoff request. LocalPaused must be true: the caller
 // (the C++ orchestrator) pauses local playback first, which is what makes
 // simultaneous double playback structurally impossible.
 type StartRequest struct {
-	Device      Device
+	Device Device
+	// Track carries the display metadata. DLNA uses Metadata (DIDL); Chromecast
+	// uses Track to build the Default Media Receiver metadata.
+	Track       Track
 	MediaURL    string
 	Metadata    string
 	PositionMS  int64

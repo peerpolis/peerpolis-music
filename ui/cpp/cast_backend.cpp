@@ -53,37 +53,37 @@ QVariantMap UnavailableCastBackend::status() const {
     return out;
 }
 
-DlnaCastBackend::DlnaCastBackend(CoreBridge* bridge, QObject* parent)
+GoCastBackend::GoCastBackend(CoreBridge* bridge, QObject* parent)
     : CastBackend(parent)
     , m_bridge(bridge) {
     if (m_bridge != nullptr) {
-        connect(m_bridge, &CoreBridge::callCompleted, this, &DlnaCastBackend::onCallCompleted);
-        connect(m_bridge, &CoreBridge::coreEvent, this, &DlnaCastBackend::onCoreEvent);
+        connect(m_bridge, &CoreBridge::callCompleted, this, &GoCastBackend::onCallCompleted);
+        connect(m_bridge, &CoreBridge::coreEvent, this, &GoCastBackend::onCoreEvent);
     }
 }
 
-bool DlnaCastBackend::available() const {
+bool GoCastBackend::available() const {
     const QVariantMap capability = m_status.value(QStringLiteral("capability")).toMap();
     return boolValue(capability, "supported");
 }
 
-QString DlnaCastBackend::unavailableReason() const {
+QString GoCastBackend::unavailableReason() const {
     const QVariantMap capability = m_status.value(QStringLiteral("capability")).toMap();
     return stringValue(capability, "message");
 }
 
-QString DlnaCastBackend::unavailableHint() const {
+QString GoCastBackend::unavailableHint() const {
     return QStringLiteral("Casting uses the peerpolisd LAN media server. It stays off until you enable it.");
 }
 
-void DlnaCastBackend::refreshStatus() {
+void GoCastBackend::refreshStatus() {
     if (m_bridge == nullptr) {
         return;
     }
     m_bridge->callAsyncParams(QStringLiteral("cast.status"), {});
 }
 
-void DlnaCastBackend::discover() {
+void GoCastBackend::discover() {
     if (m_bridge == nullptr) {
         emit discoveryFailed(QStringLiteral("not_connected"), QStringLiteral("Connect to PeerPolis Core to cast."));
         return;
@@ -91,7 +91,7 @@ void DlnaCastBackend::discover() {
     m_bridge->callAsyncParams(QStringLiteral("cast.discover"), {});
 }
 
-void DlnaCastBackend::prepare(const QVariantMap& track) {
+void GoCastBackend::prepare(const QVariantMap& track) {
     if (m_bridge == nullptr) {
         emit prepareFailed(QStringLiteral("not_connected"), QStringLiteral("Connect to PeerPolis Core to cast."));
         return;
@@ -109,7 +109,7 @@ void DlnaCastBackend::prepare(const QVariantMap& track) {
     m_bridge->callAsyncParams(QStringLiteral("cast.prepare"), params);
 }
 
-void DlnaCastBackend::start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
+void GoCastBackend::start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
                             bool localPaused) {
     if (m_bridge == nullptr) {
         emit startFailed(QStringLiteral("not_connected"),
@@ -124,7 +124,7 @@ void DlnaCastBackend::start(const QString& prepareId, const QString& deviceUdn, 
     m_bridge->callAsyncParams(QStringLiteral("cast.start"), params);
 }
 
-void DlnaCastBackend::stop(const QString& reason) {
+void GoCastBackend::stop(const QString& reason) {
     if (m_bridge == nullptr) {
         emit stopFinished(0);
         return;
@@ -134,7 +134,7 @@ void DlnaCastBackend::stop(const QString& reason) {
     m_bridge->callAsyncParams(QStringLiteral("cast.stop"), params);
 }
 
-void DlnaCastBackend::transport(const QString& action, qint64 positionMs) {
+void GoCastBackend::transport(const QString& action, qint64 positionMs) {
     if (m_bridge == nullptr) {
         return;
     }
@@ -144,14 +144,14 @@ void DlnaCastBackend::transport(const QString& action, qint64 positionMs) {
     m_bridge->callAsyncParams(QStringLiteral("cast.transport"), params);
 }
 
-void DlnaCastBackend::forgetLastDevice() {
+void GoCastBackend::forgetLastDevice() {
     if (m_bridge == nullptr) {
         return;
     }
     m_bridge->callAsyncParams(QStringLiteral("cast.forget"), {});
 }
 
-void DlnaCastBackend::failForMethod(const QString& method, const QString& code, const QString& message) {
+void GoCastBackend::failForMethod(const QString& method, const QString& code, const QString& message) {
     if (method == QLatin1String("cast.discover")) {
         emit discoveryFailed(code, message);
     } else if (method == QLatin1String("cast.prepare")) {
@@ -161,7 +161,7 @@ void DlnaCastBackend::failForMethod(const QString& method, const QString& code, 
     }
 }
 
-void DlnaCastBackend::onCallCompleted(const QString&, const QString& method, bool ok,
+void GoCastBackend::onCallCompleted(const QString&, const QString& method, bool ok,
                                       const QVariant& data, const QString& error) {
     const QVariantMap payload = mapValue(data);
     if (!ok) {
@@ -212,7 +212,7 @@ void DlnaCastBackend::onCallCompleted(const QString&, const QString& method, boo
     }
 }
 
-void DlnaCastBackend::onCoreEvent(const QString& eventType, const QString& payloadJson) {
+void GoCastBackend::onCoreEvent(const QString& eventType, const QString& payloadJson) {
     if (eventType != QLatin1String("cast.state")) {
         return;
     }

@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.80.0" date="2026-12-11">
+      <description>
+        <p>
+          Chromecast support: pick a Chromecast or Google TV next to your DLNA
+          renderers and the current song moves there with its position and title,
+          artist and album metadata. Stopping or losing the device brings playback
+          back here, and the laptop never plays over the TV.
+        </p>
+      </description>
+    </release>
     <release version="0.79.0" date="2026-12-11">
       <description>
         <p>

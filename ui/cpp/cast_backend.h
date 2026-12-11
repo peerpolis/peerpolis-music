@@ -9,15 +9,18 @@ class CoreBridge;
 
 // UI Milestone 66: the platform cast capability interface.
 //
-// DlnaCastBackend is the only available implementation in M66; it is a thin
-// adapter that forwards every call to the Go core's `cast.*` commands. The
-// Chromecast/AirPlay variants are explicit UnavailableCastBackend instances:
-// they report why they cannot run instead of pretending to discover devices.
+// GoCastBackend is the only available implementation since M66; it forwards
+// every call to the Go core's `cast.*` commands and serves both DLNA and
+// Chromecast devices (the transport is chosen inside Go). AirPlay remains an
+// explicit UnavailableCastBackend: it reports why it cannot run instead of
+// pretending to discover devices.
 class CastBackend : public QObject {
     Q_OBJECT
 
 public:
-    enum class Kind { Dlna, Chromecast, AirPlay };
+    // Go-backed transports (DLNA and Chromecast) share one backend; the device
+    // kind is carried by the device list, not by the backend.
+    enum class Kind { Go, AirPlay };
 
     explicit CastBackend(QObject* parent = nullptr) : QObject(parent) {}
     ~CastBackend() override = default;
@@ -77,14 +80,14 @@ private:
     QString m_hint;
 };
 
-// DlnaCastBackend delegates to the Go control point through the C-ABI bridge.
-class DlnaCastBackend : public CastBackend {
+// GoCastBackend delegates to the Go control point through the C-ABI bridge.
+class GoCastBackend : public CastBackend {
     Q_OBJECT
 
 public:
-    explicit DlnaCastBackend(CoreBridge* bridge, QObject* parent = nullptr);
+    explicit GoCastBackend(CoreBridge* bridge, QObject* parent = nullptr);
 
-    Kind kind() const override { return Kind::Dlna; }
+    Kind kind() const override { return Kind::Go; }
     bool available() const override;
     QString unavailableReason() const override;
     QString unavailableHint() const override;

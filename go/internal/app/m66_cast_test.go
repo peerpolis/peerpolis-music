@@ -178,6 +178,8 @@ func newM66Router(t *testing.T, fake castRPCClient, searcher cast.Searcher) (*Ro
 	t.Helper()
 	sink := &m66EventSink{}
 	mgr := newCastManager(fake, nil, nil, sink.emit)
+	// Hermetic discovery: never browse the real LAN from a test.
+	mgr.mdns = &fakeCastMDNS{}
 	if searcher != nil {
 		mgr.searcher = searcher
 	}
@@ -308,7 +310,7 @@ func TestM66CastHandoffKeepsPosition(t *testing.T) {
 	if _, ok := renderer.Find("Stop"); !ok {
 		t.Fatalf("renderer was never stopped: %v", renderer.Actions())
 	}
-	if mgr.session.Active() {
+	if mgr.dlna.Active() {
 		t.Fatal("session still active after stop")
 	}
 }
@@ -418,7 +420,7 @@ func TestM66CastFailureFallsBackLocally(t *testing.T) {
 		searcher := &casttest.Searcher{}
 		searcher.Add(renderer.SSDPResponse())
 		r, mgr, sink := newM66Router(t, fake, searcher)
-		mgr.session.SetPollInterval(20 * time.Millisecond)
+		mgr.dlna.(*cast.Session).SetPollInterval(20 * time.Millisecond)
 		discovered := decodeM66[struct {
 			Devices []castDeviceView `json:"devices"`
 		}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
@@ -575,14 +577,6 @@ func TestM66DiscoveryAndCapabilityGate(t *testing.T) {
 			message: castCopyLoopback,
 		},
 		{
-			name: "dlna off",
-			fake: &fakeCastDaemon{connected: true, info: &pbv1.MediaServerStatus{
-				Enabled: true, LanUrls: []string{"http://192.168.1.42:17424"}, DlnaEnabled: false,
-			}},
-			reason:  "dlna_disabled",
-			message: castCopyDLNA,
-		},
-		{
 			name: "server unreachable",
 			fake: &fakeCastDaemon{connected: true, info: &pbv1.MediaServerStatus{
 				Enabled: true, LanUrls: []string{closedURL}, DlnaEnabled: true,
@@ -655,7 +649,7 @@ func TestM66CastEndsAtTrackEnd(t *testing.T) {
 	searcher := &casttest.Searcher{}
 	searcher.Add(renderer.SSDPResponse())
 	r, mgr, sink := newM66Router(t, fake, searcher)
-	mgr.session.SetPollInterval(20 * time.Millisecond)
+	mgr.dlna.(*cast.Session).SetPollInterval(20 * time.Millisecond)
 	discovered := decodeM66[struct {
 		Devices []castDeviceView `json:"devices"`
 	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
@@ -677,7 +671,7 @@ func TestM66CastEndsAtTrackEnd(t *testing.T) {
 	if ended["ended_reason"] != cast.EndedTrackEnd {
 		t.Fatalf("ended = %+v", ended)
 	}
-	if mgr.session.Active() {
+	if mgr.dlna.Active() {
 		t.Fatal("session still active after track end")
 	}
 }
@@ -692,7 +686,7 @@ func TestM66RendererLostFallsBack(t *testing.T) {
 	searcher := &casttest.Searcher{}
 	searcher.Add(renderer.SSDPResponse())
 	r, mgr, sink := newM66Router(t, fake, searcher)
-	mgr.session.SetPollInterval(20 * time.Millisecond)
+	mgr.dlna.(*cast.Session).SetPollInterval(20 * time.Millisecond)
 	discovered := decodeM66[struct {
 		Devices []castDeviceView `json:"devices"`
 	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")

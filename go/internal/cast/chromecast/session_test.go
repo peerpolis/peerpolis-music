@@ -1,0 +1,335 @@
+package chromecast
+
+import (
+	"context"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/libp2p/zeroconf/v2"
+	vcast "github.com/vishen/go-chromecast/cast"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/cast"
+	"github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast/casttest"
+)
+
+func newTestSession(t *testing.T, fake *casttest.FakeConn) (*Session, chan cast.Event) {
+	t.Helper()
+	events := make(chan cast.Event, 32)
+	session := NewSession(func(ev cast.Event) {
+		select {
+		case events <- ev:
+		default:
+		}
+	}, time.Now, func() vcast.Conn { return fake })
+	session.SetTimeouts(300*time.Millisecond, 500*time.Millisecond)
+	return session, events
+}
+
+func testRequest() cast.StartRequest {
+	return cast.StartRequest{
+		Device: cast.Device{
+			Kind: cast.KindChromecast,
+			UDN:  strings.Repeat("ab", 16),
+			Name: "Living Room TV",
+			Addr: "192.168.1.60:8009",
+		},
+		Track: cast.Track{
+			Title:      "Song A",
+			Artist:     "Artist A",
+			Album:      "Test Album",
+			MimeType:   "audio/flac",
+			DurationMS: 240_000,
+		},
+		MediaURL:    "http://192.168.1.42:17424/media/tr2d26df985c269c3b7894e902",
+		PositionMS:  87_400,
+		DurationMS:  240_000,
+		LocalPaused: true,
+	}
+}
+
+func waitEvent(t *testing.T, events chan cast.Event, state string, timeout time.Duration) cast.Event {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-events:
+			if ev.State == state {
+				return ev
+			}
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	t.Fatalf("event %q never arrived", state)
+	return cast.Event{}
+}
+
+func TestM66_1ChromecastStartLoadsTrack(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	if err := session.Start(context.Background(), testRequest()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !session.Active() {
+		t.Fatal("session is not active")
+	}
+	if got := fake.URL(); got != testRequest().MediaURL {
+		t.Fatalf("contentId = %q", got)
+	}
+	if got := fake.ContentType(); got != "audio/flac" {
+		t.Fatalf("contentType = %q", got)
+	}
+	metadata := fake.Metadata()
+	if metadata["title"] != "Song A" || metadata["artist"] != "Artist A" || metadata["subtitle"] != "Test Album" {
+		t.Fatalf("metadata = %+v", metadata)
+	}
+	if kind, _ := metadata["metadataType"].(float64); kind != 3 {
+		t.Fatalf("metadataType = %v", metadata["metadataType"])
+	}
+
+	types := fake.Types()
+	want := []string{"CONNECT", "GET_STATUS", "LAUNCH", "GET_STATUS", "CONNECT", "LOAD"}
+	if len(types) < len(want) {
+		t.Fatalf("types = %v", types)
+	}
+	for i := range want {
+		if types[i] != want[i] {
+			t.Fatalf("types = %v, want prefix %v", types, want)
+		}
+	}
+
+	load, _ := fake.Find("LOAD")
+	current, _ := load.Payload["currentTime"].(float64)
+	if int(current) != 87 {
+		t.Fatalf("LOAD currentTime = %v, want 87", load.Payload["currentTime"])
+	}
+	snapshot := session.Snapshot()
+	if snapshot.State != cast.StateActive || snapshot.PositionMS != 87_400 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+
+	last, err := session.Stop(context.Background())
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if diff := last - 87_400; diff < -1000 || diff > 1000 {
+		t.Fatalf("last = %d, want ~87400", last)
+	}
+	types = fake.Types()
+	if !stringInSlice(types, "STOP") || !stringInSlice(types, "CLOSE") {
+		t.Fatalf("teardown missing: %v", types)
+	}
+	if session.Active() {
+		t.Fatal("session still active after stop")
+	}
+}
+
+func TestM66_1ChromecastRejectedLoadFallsBack(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	fake.RejectLoad = true
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	err := session.Start(context.Background(), testRequest())
+	if err == nil {
+		t.Fatal("expected start failure")
+	}
+	if code := cast.ErrorCode(err); code != "renderer_rejected_load" {
+		t.Fatalf("code = %q", code)
+	}
+	if session.Active() {
+		t.Fatal("session active after rejected load")
+	}
+	if !fake.Closed() {
+		t.Fatal("connection not closed after rollback")
+	}
+}
+
+func TestM66_1ChromecastNeverPlaying(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	fake.NeverPlaying = true
+	session, _ := newTestSession(t, fake)
+	session.SetTimeouts(100*time.Millisecond, 150*time.Millisecond)
+	defer session.Close()
+
+	err := session.Start(context.Background(), testRequest())
+	if err == nil {
+		t.Fatal("expected start failure")
+	}
+	if code := cast.ErrorCode(err); code != "renderer_not_playing" {
+		t.Fatalf("code = %q", code)
+	}
+}
+
+func TestM66_1ChromecastLostAfterSilence(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, events := newTestSession(t, fake)
+	defer session.Close()
+	session.SetPollInterval(10 * time.Millisecond)
+	session.SetTimeouts(30*time.Millisecond, 100*time.Millisecond)
+
+	if err := session.Start(context.Background(), testRequest()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	fake.SetSilent(true)
+	ev := waitEvent(t, events, cast.EventLost, 2*time.Second)
+	if ev.FallbackMS <= 0 {
+		t.Fatalf("fallback = %d", ev.FallbackMS)
+	}
+	if session.Active() {
+		t.Fatal("session active after loss")
+	}
+}
+
+func TestM66_1ChromecastEndedMappings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("finished", func(t *testing.T) {
+		t.Parallel()
+		fake := casttest.NewFakeConn()
+		session, events := newTestSession(t, fake)
+		defer session.Close()
+		session.SetPollInterval(10 * time.Millisecond)
+		if err := session.Start(context.Background(), testRequest()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		fake.SetState("IDLE", "FINISHED")
+		ev := waitEvent(t, events, cast.EventEnded, 2*time.Second)
+		if ev.EndedReason != cast.EndedTrackEnd {
+			t.Fatalf("reason = %q", ev.EndedReason)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		t.Parallel()
+		fake := casttest.NewFakeConn()
+		session, events := newTestSession(t, fake)
+		defer session.Close()
+		session.SetPollInterval(10 * time.Millisecond)
+		if err := session.Start(context.Background(), testRequest()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		fake.SetState("IDLE", "CANCELLED")
+		ev := waitEvent(t, events, cast.EventEnded, 2*time.Second)
+		if ev.EndedReason != cast.EndedDevice {
+			t.Fatalf("reason = %q", ev.EndedReason)
+		}
+	})
+}
+
+func TestM66_1ChromecastControls(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	if err := session.Start(context.Background(), testRequest()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := session.Pause(context.Background()); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	if snapshot := session.Snapshot(); snapshot.State != cast.StatePaused || snapshot.Transport != "PAUSED" {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	pause, ok := fake.Find("PAUSE")
+	if !ok {
+		t.Fatal("PAUSE not sent")
+	}
+	if id, _ := pause.Payload["mediaSessionId"].(float64); id != 1 {
+		t.Fatalf("mediaSessionId = %v", pause.Payload["mediaSessionId"])
+	}
+
+	if err := session.Seek(context.Background(), 30_000); err != nil {
+		t.Fatalf("Seek: %v", err)
+	}
+	if got := fake.CurrentTime(); got < 29.9 || got > 30.1 {
+		t.Fatalf("currentTime = %v", got)
+	}
+
+	if err := session.Resume(context.Background()); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if snapshot := session.Snapshot(); snapshot.State != cast.StateActive {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+}
+
+func TestM66_1ChromecastRequiresLocalPause(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	req := testRequest()
+	req.LocalPaused = false
+	err := session.Start(context.Background(), req)
+	if code := cast.ErrorCode(err); code != "local_playing" {
+		t.Fatalf("code = %q", code)
+	}
+	if fake.Started() {
+		t.Fatal("dialed the device before local pause")
+	}
+}
+
+func TestM66_1DiscoveryEntryParsing(t *testing.T) {
+	t.Parallel()
+	id := strings.Repeat("ab", 16)
+	entry := &zeroconf.ServiceEntry{
+		ServiceRecord: zeroconf.ServiceRecord{Instance: "Chromecast-1234"},
+		Port:          8009,
+		Text:          []string{"id=" + id, "fn=Living Room TV", "md=Chromecast"},
+		AddrIPv4:      []net.IP{net.ParseIP("192.168.1.60")},
+		Expiry:        time.Now().Add(30 * time.Minute),
+	}
+	device, ok := deviceFromEntry(entry)
+	if !ok {
+		t.Fatal("entry rejected")
+	}
+	if device.Kind != cast.KindChromecast || device.UDN != id || device.Name != "Living Room TV" || device.Model != "Chromecast" {
+		t.Fatalf("device = %+v", device)
+	}
+	if device.Addr != "192.168.1.60:8009" {
+		t.Fatalf("addr = %q", device.Addr)
+	}
+
+	short := *entry
+	short.Text = []string{"id=abc", "fn=TV"}
+	if _, ok := deviceFromEntry(&short); ok {
+		t.Fatal("short id accepted")
+	}
+
+	public := *entry
+	public.AddrIPv4 = []net.IP{net.ParseIP("203.0.113.9")}
+	if _, ok := deviceFromEntry(&public); ok {
+		t.Fatal("public address accepted")
+	}
+
+	ipv6 := *entry
+	ipv6.AddrIPv4 = nil
+	ipv6.AddrIPv6 = []net.IP{net.ParseIP("fd00::1")}
+	device, ok = deviceFromEntry(&ipv6)
+	if !ok || device.Addr != "[fd00::1]:8009" {
+		t.Fatalf("ipv6 device = %+v ok=%v", device, ok)
+	}
+
+	if got := txtValue([]string{"fn=" + strings.Repeat("x", 400)}, "fn"); len(got) != maxTextLen {
+		t.Fatalf("txtValue length = %d", len(got))
+	}
+}
+
+func stringInSlice(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}

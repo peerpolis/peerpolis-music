@@ -88,7 +88,7 @@ CastController::CastController(CoreBridge* bridge, AudioController* audio, QObje
     : QObject(parent)
     , m_bridge(bridge) {
     m_player = new AudioCastPlayer(audio, this);
-    m_backend = new DlnaCastBackend(bridge, this);
+    m_backend = new GoCastBackend(bridge, this);
     wireBackend();
     if (m_bridge != nullptr) {
         connect(m_bridge, &CoreBridge::daemonStatusChanged, this, [this]() { refresh(); });

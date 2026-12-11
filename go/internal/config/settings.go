@@ -456,8 +456,10 @@ type Settings struct {
 // offer it first. It never stores credentials or media URLs: only the device's
 // identity and its description/control endpoints (both are LAN metadata).
 type CastSettings struct {
+	LastDeviceKind     string `json:"last_device_kind"`
 	LastDeviceUDN      string `json:"last_device_udn"`
 	LastDeviceName     string `json:"last_device_name"`
+	LastDeviceAddr     string `json:"last_device_addr"`
 	LastDescriptionURL string `json:"last_description_url"`
 	LastControlURL     string `json:"last_control_url"`
 }
@@ -1000,8 +1002,15 @@ func normalizeDismissedVersion(raw string) string {
 
 // normalizeCastSettings trims and bounds the persisted last renderer.
 func normalizeCastSettings(c CastSettings) CastSettings {
+	switch c.LastDeviceKind {
+	case "dlna", "chromecast":
+		// keep
+	default:
+		c.LastDeviceKind = ""
+	}
 	c.LastDeviceUDN = boundString(c.LastDeviceUDN, castMaxUDNLen)
 	c.LastDeviceName = boundString(c.LastDeviceName, castMaxNameLen)
+	c.LastDeviceAddr = boundString(c.LastDeviceAddr, castMaxURLLen)
 	c.LastDescriptionURL = boundCastURL(c.LastDescriptionURL)
 	c.LastControlURL = boundCastURL(c.LastControlURL)
 	return c

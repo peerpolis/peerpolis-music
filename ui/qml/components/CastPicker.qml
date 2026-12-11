@@ -50,6 +50,7 @@ OverlayPanel {
     function deviceSubtitle(device) {
         if (!device) return ""
         var parts = []
+        if (device.kind_label && String(device.kind_label).length > 0) parts.push(String(device.kind_label))
         if (device.model && String(device.model).length > 0) parts.push(String(device.model))
         if (device.ip && String(device.ip).length > 0) parts.push(String(device.ip))
         return parts.join(" · ")
@@ -287,7 +288,8 @@ OverlayPanel {
                     }
                 }
                 Accessible.name: modelData.name ? String(modelData.name) : qsTr("Cast device")
-                Accessible.description: qsTr("Play the current track on this device, continuing from here.")
+                Accessible.description: (modelData.kind_label ? String(modelData.kind_label) + ". " : "")
+                    + qsTr("Play the current track on this device, continuing from here.")
                 HoverToolTip {
                     text: modelData.stale === true
                         ? qsTr("Refresh to reconnect to this device.")

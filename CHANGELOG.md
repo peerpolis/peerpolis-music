@@ -14,6 +14,49 @@ All notable changes to PeerPolis Music are documented here. The format follows
   contract as UI M66. The plan and the library evaluation live in
   `UI_M66.1_CHROMECAST_PLAN.md`. Documentation only — no shipped behaviour changed.
 
+## [0.80.0] - 2026-12-11
+
+### Milestone
+
+UI Milestone 66.1 — Chromecast Backend (Casting, part 2)
+([SPEC.md §8 UI M66.1](SPEC.md#ui-milestone-661-chromecast-backend-casting-part-2)).
+
+### Added
+
+- **Chromecast casting**: the output picker lists Chromecast and Google TV devices
+  discovered over mDNS (`_googlecast._tcp`) next to DLNA renderers, with a
+  "Chromecast"/"DLNA" kind label on every row.
+- **CASTV2 handoff**: local playback pauses, the playhead is captured, the Default
+  Media Receiver is launched when needed, and the current library track is loaded
+  with its media URL, MIME type, title/artist/album metadata and position; the
+  session only becomes active after PLAYING is verified. Pause, resume, seek and
+  stop are driven through the media namespace.
+- **Same guarantees as DLNA**: one owner (local transport is refused while
+  casting), full local rollback on launch/load/never-playing failures, position
+  restored on stop and loss, end-of-track continues locally, and the
+  stopped-on-the-TV mapping.
+- **Gate split**: Chromecast only needs the LAN media server, so casting now works
+  with `dlna = false`; the DLNA face is required only by the DLNA backend.
+- **Bounded discovery**: 3 s mDNS window, IPv4 with IPv6 fallback, 32-device cap,
+  TXT length limits and a private/link-local address gate.
+
+### Changed
+
+- The C++ backend is now `GoCastBackend`, serving both transports through the
+  existing `cast.*` commands; AirPlay remains an explicit unavailable backend.
+- `go.mod` adds `github.com/vishen/go-chromecast` (Apache-2.0, pinned) for the
+  CASTV2 transport and payloads, and promotes `libp2p/zeroconf` (MIT) to a direct
+  dependency for discovery. No CGo.
+
+### Verification
+
+- `TestM66_1ChromecastHandoffKeepsPosition`,
+  `TestM66_1ChromecastFailureFallsBackLocally`,
+  `TestM66_1ChromecastLostAndEnded`,
+  `TestM66_1ChromecastDiscoveryAndGate`, `TestM66_1NoDuplicatePlayback`, the
+  `chromecast` package tests, offscreen `m66_1_ui` plus the full 65-test ctest
+  suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ## [0.79.0] - 2026-12-11
 
 UI Milestone 68 — Desktop Integration & Update Safety
@@ -82,6 +125,7 @@ UI Milestone 68 — Desktop Integration & Update Safety
   `TestM68DiagnosticsBundleSizeCaps`, offscreen `m68_ui`, plus `m68_desktop`,
   `m68_notifications`, `m68_crash`; `CGO_ENABLED=0`, `-race`,
   `make version-check`, `make release-check` and `make verify`.
+
 
 ## [0.78.0] - 2026-12-11
 

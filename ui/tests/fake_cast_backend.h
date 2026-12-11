@@ -16,7 +16,7 @@ class FakeCastBackend : public CastBackend {
 public:
     explicit FakeCastBackend(QObject* parent = nullptr) : CastBackend(parent) {}
 
-    Kind kind() const override { return Kind::Dlna; }
+    Kind kind() const override { return Kind::Go; }
     bool available() const override { return m_available; }
     QString unavailableReason() const override { return m_reason; }
     QString unavailableHint() const override { return QString(); }

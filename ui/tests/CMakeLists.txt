@@ -1448,6 +1448,30 @@ set_target_properties(test_m61_1_ui PROPERTIES
 
 add_test(NAME m61_1_ui COMMAND test_m61_1_ui)
 
+# UI Milestone 66.1: both transports in the picker, Chromecast selection order.
+qt_add_executable(test_m66_1_ui
+    test_m66_1_ui.cpp
+    stub_core_bridge.h
+    fake_cast_backend.h
+)
+
+target_compile_options(test_m66_1_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m66_1_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m66_1_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m66_1_ui COMMAND test_m66_1_ui)
+
 # UI Milestone 66: cast picker states, handoff ordering and local fallback.
 qt_add_executable(test_m66_ui
     test_m66_ui.cpp

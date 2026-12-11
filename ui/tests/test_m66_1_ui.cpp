@@ -1,0 +1,231 @@
+// UI Milestone 66.1 offscreen tests: the picker lists both transports and a
+// Chromecast selection runs the same prepare -> pause -> start order as M66.
+#include "cast_backend.h"
+#include "cast_controller.h"
+#include "fake_cast_backend.h"
+#include "stub_core_bridge.h"
+
+#include <QQmlApplicationEngine>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QtTest/QtTest>
+
+#include <memory>
+
+namespace {
+
+class Harness {
+public:
+    Harness() {
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine,
+                         [this](const QList<QQmlError>& errors) { warnings.append(errors); });
+    }
+
+    void expose(QObject* bridge, QObject* audio, QObject* cast) {
+        engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), bridge);
+        engine.rootContext()->setContextProperty(QStringLiteral("audioController"), audio);
+        engine.rootContext()->setContextProperty(QStringLiteral("castController"), cast);
+    }
+
+    QQmlApplicationEngine engine;
+    QList<QQmlError> warnings;
+};
+
+struct PopupFixture {
+    QQuickWindow* window = nullptr;
+    QObject* popup = nullptr;
+};
+
+PopupFixture createPickerWindow(Harness& harness) {
+    QQmlComponent component(&harness.engine);
+    component.setData(QStringLiteral(
+                          "import QtQuick\nimport QtQuick.Controls\nimport PeerPolis.Music\n"
+                          "Window { id: w; width: 1180; height: 760; visible: true\n"
+                          "    property alias popupItem: inner\n"
+                          "    CastPicker { id: inner }\n"
+                          "}\n").toUtf8(),
+                      QUrl(QStringLiteral("qrc:/m66_1_popup_host.qml")));
+    if (component.status() != QQmlComponent::Ready) {
+        qWarning() << component.errorString();
+        return {};
+    }
+    QObject* root = component.create(harness.engine.rootContext());
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    if (window == nullptr) {
+        return {};
+    }
+    QTest::qWaitForWindowExposed(window);
+    QObject* popup = window->property("popupItem").value<QObject*>();
+    if (popup != nullptr) {
+        QMetaObject::invokeMethod(popup, "open");
+    }
+    return {window, popup};
+}
+
+QQuickItem* findVisualItem(QQuickItem* root, const QString& objectName) {
+    if (root == nullptr) {
+        return nullptr;
+    }
+    if (root->objectName() == objectName) {
+        return root;
+    }
+    for (QQuickItem* child : root->childItems()) {
+        if (QQuickItem* hit = findVisualItem(child, objectName)) {
+            return hit;
+        }
+    }
+    return nullptr;
+}
+
+QQuickItem* findItem(QObject* root, const QString& objectName) {
+    if (root == nullptr) {
+        return nullptr;
+    }
+    if (auto* item = qobject_cast<QQuickItem*>(root)) {
+        return findVisualItem(item, objectName);
+    }
+    if (auto* content = root->property("contentItem").value<QQuickItem*>()) {
+        return findVisualItem(content, objectName);
+    }
+    return nullptr;
+}
+
+void collectLabelTexts(QQuickItem* root, QStringList& out) {
+    if (root == nullptr) {
+        return;
+    }
+    const QVariant text = root->property("text");
+    if (text.isValid() && !text.toString().isEmpty()) {
+        out.append(text.toString());
+    }
+    for (QQuickItem* child : root->childItems()) {
+        collectLabelTexts(child, out);
+    }
+}
+
+QVariantMap dlnaDevice() {
+    return QVariantMap{
+        {QStringLiteral("kind"), QStringLiteral("dlna")},
+        {QStringLiteral("kind_label"), QStringLiteral("DLNA")},
+        {QStringLiteral("udn"), QStringLiteral("uuid:dlna")},
+        {QStringLiteral("name"), QStringLiteral("Bravia")},
+        {QStringLiteral("model"), QStringLiteral("Sony")},
+        {QStringLiteral("ip"), QStringLiteral("192.168.1.42")},
+    };
+}
+
+QVariantMap chromecastDevice() {
+    return QVariantMap{
+        {QStringLiteral("kind"), QStringLiteral("chromecast")},
+        {QStringLiteral("kind_label"), QStringLiteral("Chromecast")},
+        {QStringLiteral("udn"), QStringLiteral("abcdef0123456789abcdef0123456789")},
+        {QStringLiteral("name"), QStringLiteral("Living Room TV")},
+        {QStringLiteral("model"), QStringLiteral("Chromecast")},
+        {QStringLiteral("ip"), QStringLiteral("192.168.1.60")},
+    };
+}
+
+} // namespace
+
+class TestM66_1Ui : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void pickerListsBothKinds();
+    void selectingChromecastPreservesOrder();
+    void qmlSelectionUsesChromecastUdn();
+};
+
+void TestM66_1Ui::initTestCase() {
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+}
+
+void TestM66_1Ui::pickerListsBothKinds() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio, &controller);
+    PopupFixture fixture = createPickerWindow(harness);
+    QVERIFY(fixture.popup != nullptr);
+    QTRY_VERIFY(fixture.popup->property("opened").toBool());
+
+    backend.setDevices(QVariantList{dlnaDevice(), chromecastDevice()});
+    controller.refresh();
+    QTRY_COMPARE(controller.pickerState(), QStringLiteral("list"));
+
+    QQuickItem* first = findItem(fixture.popup, QStringLiteral("castPickerDevice_0"));
+    QQuickItem* second = findItem(fixture.popup, QStringLiteral("castPickerDevice_1"));
+    QVERIFY(first != nullptr);
+    QVERIFY(second != nullptr);
+
+    QStringList firstTexts;
+    QStringList secondTexts;
+    collectLabelTexts(first, firstTexts);
+    collectLabelTexts(second, secondTexts);
+    QVERIFY2(firstTexts.join(QStringLiteral("|")).contains(QStringLiteral("DLNA")),
+             qPrintable(firstTexts.join(QStringLiteral("|"))));
+    QVERIFY2(secondTexts.join(QStringLiteral("|")).contains(QStringLiteral("Chromecast")),
+             qPrintable(secondTexts.join(QStringLiteral("|"))));
+    QVERIFY(harness.warnings.isEmpty());
+}
+
+void TestM66_1Ui::selectingChromecastPreservesOrder() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+
+    backend.setDevices(QVariantList{dlnaDevice(), chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("device_udn")).toString(),
+             QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QCOMPARE(backend.calls, (QStringList{QStringLiteral("prepare"), QStringLiteral("start")}));
+    const int pauseAt = static_cast<int>(player.calls.indexOf(QStringLiteral("pause")));
+    QVERIFY2(pauseAt >= 0, "local playback was not paused");
+    QVERIFY2(!player.calls.contains(QStringLiteral("play")), "local playback restarted");
+    QVERIFY(player.castActive);
+}
+
+void TestM66_1Ui::qmlSelectionUsesChromecastUdn() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio, &controller);
+    PopupFixture fixture = createPickerWindow(harness);
+    QVERIFY(fixture.popup != nullptr);
+    QTRY_VERIFY(fixture.popup->property("opened").toBool());
+
+    backend.setDevices(QVariantList{chromecastDevice()});
+    controller.refresh();
+    QTRY_COMPARE(controller.pickerState(), QStringLiteral("list"));
+
+    QVariantMap device = chromecastDevice();
+    QVERIFY(QMetaObject::invokeMethod(fixture.popup, "selectDevice",
+                                      Q_ARG(QVariant, QVariant(device))));
+    QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("start")), 3000);
+    QCOMPARE(backend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+}
+
+QTEST_MAIN(TestM66_1Ui)
+#include "test_m66_1_ui.moc"
