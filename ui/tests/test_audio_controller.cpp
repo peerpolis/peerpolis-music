@@ -131,6 +131,8 @@ private slots:
     void m56SessionSnapshotAndRestoreNoAutoplay();
     void m56SaveTriggerCadence();
     void m56PendingResumeAbortPaths();
+    // UI Milestone 64: playback comforts reach the backend and fade cleanly.
+    void m64ComfortsReachBackendAndFadeOut();
 };
 
 void TestAudioController::queueEnqueuePlayNextRemoveReorderAndClear() {
@@ -2464,6 +2466,37 @@ void TestAudioController::m56PendingResumeAbortPaths() {
         ctrl.applyResolvedStream(makeCandidate(QStringLiteral("c5"), QStringLiteral("http://127.0.0.1:17420/stream/p/4")));
         QCOMPARE(mock->lastSeekMs, qint64(151000));
     }
+}
+
+void TestAudioController::m64ComfortsReachBackendAndFadeOut() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QVERIFY(ctrl.supportsSilenceSkip());
+    ctrl.setPlaybackSpeed(1.5);
+    QCOMPARE(mock->lastPlaybackSpeed, 1.5);
+    ctrl.setPlaybackSpeed(9.0);
+    QCOMPARE(mock->lastPlaybackSpeed, 2.0);
+    ctrl.setPlaybackSpeed(0.1);
+    QCOMPARE(mock->lastPlaybackSpeed, 0.5);
+
+    ctrl.setSilenceSkipEnabled(true);
+    QVERIFY(mock->lastSilenceSkip);
+    ctrl.setSilenceSkipEnabled(false);
+    QVERIFY(!mock->lastSilenceSkip);
+
+    // The fade ramps the backend volume down, pauses, and restores the user volume.
+    ctrl.setVolume(0.8);
+    ctrl.fadeOutAndPause(200);
+    QTRY_VERIFY_WITH_TIMEOUT(mock->pauseCalls > 0, 3000);
+    QCOMPARE(mock->pauseCalls, 1);
+    QVERIFY(qAbs(static_cast<double>(mock->lastVolume) - 0.8) < 0.01);
+
+    // Backends without a filter graph report the limitation honestly.
+    auto noSilenceOwner = std::make_unique<MockAudioBackend>(true, true, true, false);
+    AudioController noSilence(std::move(noSilenceOwner));
+    QVERIFY(!noSilence.supportsSilenceSkip());
 }
 
 QTEST_MAIN(TestAudioController)

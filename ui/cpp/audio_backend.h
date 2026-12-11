@@ -23,6 +23,9 @@ inline constexpr double kMinPreampDb = -6.0;
 inline constexpr double kMaxPreampDb = 6.0;
 inline constexpr double kMinCrossfadeSec = 0.0;
 inline constexpr double kMaxCrossfadeSec = 12.0;
+// UI Milestone 64: playback speed and optional silence skipping.
+inline constexpr double kMinPlaybackSpeed = 0.5;
+inline constexpr double kMaxPlaybackSpeed = 2.0;
 
 inline double sanitizeFinite(double value, double fallback = 0.0) {
     return std::isfinite(value) ? value : fallback;
@@ -38,6 +41,10 @@ inline double clampPreampDb(double db) {
 
 inline double clampCrossfadeSec(double sec) {
     return std::clamp(sanitizeFinite(sec, 0.0), kMinCrossfadeSec, kMaxCrossfadeSec);
+}
+
+inline double clampPlaybackSpeed(double speed) {
+    return std::clamp(sanitizeFinite(speed, 1.0), kMinPlaybackSpeed, kMaxPlaybackSpeed);
 }
 
 // Computes effective ReplayGain dB after applying peak anti-clipping.
@@ -83,14 +90,15 @@ inline QString buildLavfiAudioFilterGraph(
     double eqPreampDb,
     double replayGainDb,
     double replayGainPeak,
-    bool preventClipping
+    bool preventClipping,
+    bool silenceSkip = false
 ) {
     const double effRgDb = computePeakSafeReplayGainDb(replayGainDb, replayGainPeak, preventClipping);
     const double clampedEqPreamp = eqEnabled ? clampPreampDb(eqPreampDb) : 0.0;
     const double totalGainDb = effRgDb + clampedEqPreamp;
     const bool hasVolumeStage = std::abs(totalGainDb) >= 0.01;
 
-    if (!eqEnabled && !hasVolumeStage) {
+    if (!eqEnabled && !hasVolumeStage && !silenceSkip) {
         return {};
     }
 
@@ -110,6 +118,14 @@ inline QString buildLavfiAudioFilterGraph(
                     .arg(formatCLocaleDouble(g, 2))
             );
         }
+    }
+
+    if (silenceSkip) {
+        // Remove leading and interior silence only; the -45 dB threshold keeps quiet
+        // musical passages intact while trimming real dead air.
+        stages.append(QStringLiteral(
+            "silenceremove=start_periods=1:start_duration=0.35:start_threshold=-45dB:"
+            "stop_periods=-1:stop_duration=0.35:stop_threshold=-45dB"));
     }
 
     if (preventClipping && (eqEnabled || totalGainDb > 0.0)) {
@@ -133,6 +149,7 @@ public:
     virtual bool supportsGapless() const = 0;
     virtual bool supportsCrossfade() const = 0;
     virtual bool supportsEqualizer() const = 0;
+    virtual bool supportsSilenceSkip() const = 0;
 
     virtual void setSource(const QUrl& url) = 0;
     virtual void play() = 0;
@@ -151,6 +168,8 @@ public:
 
     virtual void setReplayGain(double gainDb, double peak, bool preventClipping) = 0;
     virtual void setEqualizer(bool enabled, const std::array<double, 10>& bandsDb, double preampDb) = 0;
+    virtual void setPlaybackSpeed(double speed) = 0;
+    virtual void setSilenceSkip(bool enabled) = 0;
 
 signals:
     void playbackStateChanged(const QString& state);

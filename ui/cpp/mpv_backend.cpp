@@ -321,6 +321,23 @@ void MpvBackend::setEqualizer(bool enabled, const std::array<double, 10>& bandsD
     applyFilterGraph();
 }
 
+void MpvBackend::setPlaybackSpeed(double speed) {
+    m_playbackSpeed = peerpolis::audio::clampPlaybackSpeed(speed);
+    if (m_mpv == nullptr) {
+        return;
+    }
+    double rate = m_playbackSpeed;
+    mpv_set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &rate);
+}
+
+void MpvBackend::setSilenceSkip(bool enabled) {
+    if (m_silenceSkip == enabled) {
+        return;
+    }
+    m_silenceSkip = enabled;
+    applyFilterGraph();
+}
+
 void MpvBackend::drainEvents() {
     if (m_mpv == nullptr || m_shuttingDown.load(std::memory_order_acquire)) {
         return;
@@ -582,7 +599,8 @@ void MpvBackend::applyFilterGraph() {
         m_eqPreampDb,
         m_replayGainDb,
         m_replayGainPeak,
-        m_preventClipping
+        m_preventClipping,
+        m_silenceSkip
     );
     const QByteArray graphUtf8 = graph.toUtf8();
     mpv_set_property_string(m_mpv, "af", graphUtf8.constData());

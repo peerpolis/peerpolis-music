@@ -455,6 +455,8 @@ type Router struct {
 	replayGainIndexer  *library.ReplayGainIndexer
 	// playbackStateStore owns the UI M56 playback session rows (client-local SQLite).
 	playbackStateStore *library.PlaybackStateStore
+	// playbackComforts owns the UI M64 sleep timer and speed/silence state.
+	playbackComforts   *playbackComforts
 	offlineStore       *library.OfflinePinStore
 	offlineMgr         *library.OfflinePinManager
 	mirrorStore        *library.MirrorStore
@@ -1116,6 +1118,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.audioPrefsStore = audioPrefsStore
 	r.replayGainIndexer = library.NewReplayGainIndexer(audioPrefsStore, offlineStore, mirrorStore, library.NewFFmpegLoudnessProbe())
 	r.playbackStateStore = playbackStateStore
+	r.playbackComforts = newPlaybackComforts(settingsStore, r.Emit)
 	r.offlineStore = offlineStore
 	r.offlineMgr = offlineMgr
 	r.debridAvailability = debridAvailability
@@ -1247,6 +1250,7 @@ func (r *Router) Stop() {
 	r.mu.Lock()
 	cancel := r.cancel
 	db := r.db
+	comforts := r.playbackComforts
 	debridStatsStore := r.debridStatsStore
 	debridMetrics := r.debridMetrics
 	embeddedCtrl := r.embeddedCtrl
@@ -1265,6 +1269,7 @@ func (r *Router) Stop() {
 	r.audioPrefsStore = nil
 	r.replayGainIndexer = nil
 	r.playbackStateStore = nil
+	r.playbackComforts = nil
 	r.offlineStore = nil
 	r.offlineMgr = nil
 	r.mirrorStore = nil
@@ -1302,6 +1307,9 @@ func (r *Router) Stop() {
 
 	if cancel != nil {
 		cancel()
+	}
+	if comforts != nil {
+		comforts.Stop()
 	}
 	r.discographyWG.Wait()
 	r.mu.Lock()
@@ -1395,6 +1403,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	audioPrefsStore := r.audioPrefsStore
 	replayGainIndexer := r.replayGainIndexer
 	playbackStateStore := r.playbackStateStore
+	comforts := r.playbackComforts
 	offlineStore := r.offlineStore
 	offlineMgr := r.offlineMgr
 	tier0Sync := r.tier0Sync
@@ -1561,6 +1570,16 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handlePlaybackStateSave(callCtx, playbackStateStore, store, reqJSON)
 		case "playback.state.clear":
 			return r.handlePlaybackStateClear(callCtx, playbackStateStore, reqJSON)
+		case "playback.comforts.get":
+			return r.handlePlaybackComfortsGet(comforts, reqJSON)
+		case "playback.comforts.set":
+			return r.handlePlaybackComfortsSet(comforts, reqJSON)
+		case "playback.comforts.sleep_timer.set":
+			return r.handlePlaybackComfortsSleepTimerSet(comforts, reqJSON)
+		case "playback.comforts.sleep_timer.cancel":
+			return r.handlePlaybackComfortsSleepTimerCancel(comforts, reqJSON)
+		case "playback.comforts.track_ended":
+			return r.handlePlaybackComfortsTrackEnded(comforts, reqJSON)
 		case "library.sync.status":
 			return r.handleLibrarySyncStatus(callCtx, tier0Sync, reqJSON)
 		case "library.sync.run":
@@ -2451,6 +2470,9 @@ func (r *Router) handleSettingsUpdate(
 	updated, err := store.Update(next)
 	if err != nil {
 		return EncodeError(fmt.Errorf("persist settings: %w", err))
+	}
+	if r.playbackComforts != nil {
+		r.playbackComforts.ApplySettings(updated.Playback)
 	}
 	// UI M30: disabling recent-search history must also delete the stored rows, even
 	// when the flag is written through a generic settings.update instead of

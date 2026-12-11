@@ -50,6 +50,11 @@ const (
 	MinReplayGainPreampDB = -6.0
 	MaxReplayGainPreampDB = 6.0
 
+	// UI Milestone 64: persisted playback comfort defaults.
+	MinPlaybackSpeed     = 0.5
+	MaxPlaybackSpeed     = 2.0
+	DefaultPlaybackSpeed = 1.0
+
 	SourceKindArchive            = "archive"
 	SourceKindDebridCached       = "debrid_cached"
 	SourceKindPeerPolisGroup     = "peerpolis_groups"
@@ -129,6 +134,8 @@ type PlaybackSettings struct {
 	AudioBackend              string   `json:"audio_backend"`               // "auto", "mpv", or "qt"
 	GaplessEnabled            bool     `json:"gapless_enabled"`             // default true
 	CrossfadeSec              float64  `json:"crossfade_sec"`               // 0..12 seconds, default 0
+	Speed                     float64  `json:"speed"`                       // 0.5..2.0, default 1.0
+	SilenceSkip               bool     `json:"silence_skip"`                // default false
 	ReplayGainMode            string   `json:"replaygain_mode"`             // "off", "track", or "album"
 	ReplayGainPreampDB        float64  `json:"replaygain_preamp_db"`        // -6.0..+6.0 dB, default 0.0
 	ReplayGainPreventClipping bool     `json:"replaygain_prevent_clipping"` // default true
@@ -561,6 +568,8 @@ func DefaultSettings() Settings {
 			AudioBackend:              AudioBackendAuto,
 			GaplessEnabled:            true,
 			CrossfadeSec:              0.0,
+			Speed:                     DefaultPlaybackSpeed,
+			SilenceSkip:               false,
 			ReplayGainMode:            ReplayGainTrack,
 			ReplayGainPreampDB:        0.0,
 			ReplayGainPreventClipping: true,
@@ -710,6 +719,13 @@ func normalizeSettings(s Settings) Settings {
 		s.Playback.CrossfadeSec = MinCrossfadeSec
 	} else if s.Playback.CrossfadeSec > MaxCrossfadeSec {
 		s.Playback.CrossfadeSec = MaxCrossfadeSec
+	}
+	if math.IsNaN(s.Playback.Speed) || math.IsInf(s.Playback.Speed, 0) {
+		s.Playback.Speed = DefaultPlaybackSpeed
+	} else if s.Playback.Speed < MinPlaybackSpeed {
+		s.Playback.Speed = MinPlaybackSpeed
+	} else if s.Playback.Speed > MaxPlaybackSpeed {
+		s.Playback.Speed = MaxPlaybackSpeed
 	}
 
 	switch strings.ToLower(strings.TrimSpace(s.Playback.ReplayGainMode)) {

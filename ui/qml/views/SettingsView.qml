@@ -85,6 +85,9 @@ ScrollView {
     property string audioBackendPref: "auto"
     property bool gaplessEnabled: true
     property double crossfadeSec: 0.0
+    // UI Milestone 64: persisted playback comforts.
+    property double playbackSpeed: 1.0
+    property bool silenceSkip: false
     property string replayGainMode: "track"
     property double replayGainPreampDb: 0.0
     property bool replayGainPreventClipping: true
@@ -1237,6 +1240,8 @@ ScrollView {
                 audio_backend: audioBackendPref,
                 gapless_enabled: gaplessEnabled,
                 crossfade_sec: crossfadeSec,
+                speed: playbackSpeed,
+                silence_skip: silenceSkip,
                 replaygain_mode: replayGainMode,
                 replaygain_preamp_db: replayGainPreampDb,
                 replaygain_prevent_clipping: replayGainPreventClipping,
@@ -1360,6 +1365,9 @@ ScrollView {
             audioBackendPref = data.playback.audio_backend ? data.playback.audio_backend : "auto"
             gaplessEnabled = data.playback.gapless_enabled !== undefined ? !!data.playback.gapless_enabled : true
             crossfadeSec = data.playback.crossfade_sec !== undefined ? Number(data.playback.crossfade_sec) : 0.0
+            playbackSpeed = data.playback.speed !== undefined
+                ? Math.max(0.5, Math.min(2.0, Number(data.playback.speed))) : 1.0
+            silenceSkip = data.playback.silence_skip !== undefined ? !!data.playback.silence_skip : false
             replayGainMode = data.playback.replaygain_mode ? data.playback.replaygain_mode : "track"
             replayGainPreampDb = data.playback.replaygain_preamp_db !== undefined ? Number(data.playback.replaygain_preamp_db) : 0.0
             replayGainPreventClipping = data.playback.replaygain_prevent_clipping !== undefined ? !!data.playback.replaygain_prevent_clipping : true
@@ -3566,6 +3574,99 @@ ScrollView {
                     HelpText {
                         Layout.fillWidth: true
                         helpKey: "playback.crossfade_sec"
+                    }
+
+                    // UI Milestone 64: persisted playback speed.
+                    Label {
+                        id: playbackSpeedLabel
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Playback Speed:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+
+                        Slider {
+                            id: playbackSpeedSlider
+                            objectName: "settingsPlaybackSpeedSlider"
+                            property string helpKey: "playback.speed"
+                            Accessible.labelledBy: playbackSpeedLabel
+                            Accessible.description: qsTr("Playback rate, from half speed to double speed. It survives track changes and is restored on the next launch.")
+                            Layout.fillWidth: true
+                            from: 0.5
+                            to: 2.0
+                            stepSize: 0.05
+                            value: settingsView.playbackSpeed
+                            onMoved: {
+                                settingsView.playbackSpeed = Math.round(value * 20) / 20
+                                if (settingsView.hasCtrl) {
+                                    audioController.setPlaybackSpeed(settingsView.playbackSpeed)
+                                }
+                            }
+                            onPressedChanged: {
+                                if (!pressed) {
+                                    settingsView.saveSettings()
+                                }
+                            }
+                        }
+
+                        Label {
+                            Layout.preferredWidth: 52
+                            horizontalAlignment: Text.AlignRight
+                            text: settingsView.playbackSpeed.toFixed(2) + "×"
+                            color: Math.abs(settingsView.playbackSpeed - 1.0) > 0.001 ? Theme.accent : Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            font.bold: Math.abs(settingsView.playbackSpeed - 1.0) > 0.001
+                        }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        helpKey: "playback.speed"
+                    }
+
+                    // UI Milestone 64: optional silence skipping.
+                    Label {
+                        id: silenceSkipLabel
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Skip Silence:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    Switch {
+                        id: silenceSkipSwitch
+                        objectName: "settingsSilenceSkipSwitch"
+                        property string helpKey: "playback.silence_skip"
+                        Accessible.labelledBy: silenceSkipLabel
+                        Accessible.description: qsTr("Trims leading and interior near-silent passages at playback time. It never modifies files and is only available with the libmpv backend.")
+                        enabled: !settingsView.hasCtrl || audioController.supportsSilenceSkip
+                        text: qsTr("Skip near-silent passages")
+                        checked: settingsView.silenceSkip
+                        onToggled: {
+                            settingsView.silenceSkip = checked
+                            if (settingsView.hasCtrl && audioController.supportsSilenceSkip) {
+                                audioController.setSilenceSkipEnabled(checked)
+                            }
+                            settingsView.saveSettings()
+                        }
+                        contentItem: Label {
+                            text: silenceSkipSwitch.text
+                            color: settingsView.silenceSkip ? Theme.textPrimary : Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: silenceSkipSwitch.indicator.width + silenceSkipSwitch.spacing
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.silence_skip"
                     }
 
                     Label {

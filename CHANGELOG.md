@@ -6,6 +6,77 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+
+- Registered UI Milestone 59 (YouTube Music public playlist import and loudness metadata on local
+  indexing) and UI Milestone 60 (measured, configurable album and track source-resolution budgets) in
+  `SPEC.md` §8. Documentation only — no shipped behaviour changed.
+- Split UI Milestone 59 into 59.1 (Core M29 playlist import after the proto re-pin) and 59.2
+  (loudness metadata for local indexing, with its owner decided by its own plan). The umbrella is
+  marked superseded.
+- Registered **UI Milestone 61** (Transfers surface: downloads and uploads with per-peer detail,
+  dependent on core M32) and **UI Milestone 62** (one Active/Seeding/offline classifier so offline
+  and playing content is never listed as an active transfer). Documentation only — no shipped
+  behaviour changed.
+- Registered **UI M61.1** (upload row catalog identity, with the client-side vs core identity
+  decision deferred to its plan), **UI M61.2** (retire the Downloads aliases one release later),
+  **UI M62.1** (the missing offscreen regression for the Active classifier) and **UI M63**
+  (source-search policy: bounded silence before YouTube fallback, parallel fan-out across all
+  enabled addons and one unified external-search action). Documentation only — no shipped
+  behaviour changed.
+- Registered UI Milestone 60.1: persist the BEP 9/metainfo inspection cache across sessions and
+  count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
+  changed.
+- Registered UI milestones **64** (playback comforts: sleep timer, speed, silence skip), **65**
+  (smart playlists and personal queue editing), **66** (casting and output devices), **67**
+  (library curation UI), **68** (desktop integration and update safety) and **69** (migration and
+  interop) from the feature gap analysis (`FEATURE_GAP_ANALYSIS.md`). Documentation only — no
+  shipped behaviour changed.
+
+- Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
+
+## [0.75.0] - 2026-12-11
+
+### Milestone
+
+- [UI M64 — Playback Comforts (Sleep Timer, Speed, Silence Skip)](SPEC.md#ui-milestone-64-playback-comforts-sleep-timer-speed-silence-skip)
+
+### Added
+
+- **Sleep timer.** A Go state machine arms either an end-of-track stop or a
+  15/30/60-minute deadline; the player and the Now Playing sheet show a live
+  countdown and off/end-of-track/deadline modes, and cancellation is one action.
+  When the deadline fires the client fades the backend volume out over two
+  seconds, pauses cleanly, restores the user volume and never touches the daemon.
+  End-of-track mode clears any pre-appended gapless source, stops at the boundary
+  and reports it exactly once.
+- **Persisted playback speed.** The 0.5×–2.0× preference is stored per device in
+  `[playback] speed`, applied to the active backend, re-applied after a backend
+  switch and restored on the next launch; a fresh device starts at 1.0×. Controls
+  live in the player bar, the Now Playing sheet and the Settings playback section.
+- **Optional silence skipping.** `[playback] silence_skip` adds an mpv/FFmpeg
+  `silenceremove` stage that trims leading and interior near-silent passages
+  without modifying files, with an explanatory toggle. The Qt Multimedia fallback
+  reports the limitation and disables the switch.
+- Every new control has an accessible name/description, a hint-registry entry and
+  help text; the offscreen `m64_ui` test exercises the player bar, Settings and
+  Now Playing wiring.
+
+### Changed
+
+- `AudioBackend` gained `setPlaybackSpeed`, `setSilenceSkip` and
+  `supportsSilenceSkip`; `AudioController` gained `playbackSpeed`,
+  `silenceSkipEnabled`, the sleep-timer state, and `fadeOutAndPause` for the
+  timer. The settings bridge payload now carries `speed` and `silence_skip`.
+
+### Verification
+
+- `TestM64SleepTimerStopsAtDeadlineAndEndOfTrack`,
+  `TestM64SpeedPersistsAndResetsOnRestart`, `TestM64SilenceSkipToggle`, offscreen
+  `m64_ui` (plus `m21_ui`, `m24_1_ui`, `m56_ui`, `m62_ui` and
+  `audio_controller`), `CGO_ENABLED=0`, `-race`, `make version-check`,
+  `make release-check`, and `make verify`.
+
 ## [0.74.0] - 2026-12-11
 
 ### Milestone
@@ -44,36 +115,6 @@ All notable changes to PeerPolis Music are documented here. The format follows
   `TestM67PlaylistExport`, offscreen `m67_ui` (plus `m24_1_ui`), Go
   `CGO_ENABLED=0`/`-race`, `go vet`, `make version-check`, `make release-check`,
   `make verify`.
-
-
-### Documentation
-
-- Registered UI Milestone 59 (YouTube Music public playlist import and loudness metadata on local
-  indexing) and UI Milestone 60 (measured, configurable album and track source-resolution budgets) in
-  `SPEC.md` §8. Documentation only — no shipped behaviour changed.
-- Split UI Milestone 59 into 59.1 (Core M29 playlist import after the proto re-pin) and 59.2
-  (loudness metadata for local indexing, with its owner decided by its own plan). The umbrella is
-  marked superseded.
-- Registered **UI Milestone 61** (Transfers surface: downloads and uploads with per-peer detail,
-  dependent on core M32) and **UI Milestone 62** (one Active/Seeding/offline classifier so offline
-  and playing content is never listed as an active transfer). Documentation only — no shipped
-  behaviour changed.
-- Registered **UI M61.1** (upload row catalog identity, with the client-side vs core identity
-  decision deferred to its plan), **UI M61.2** (retire the Downloads aliases one release later),
-  **UI M62.1** (the missing offscreen regression for the Active classifier) and **UI M63**
-  (source-search policy: bounded silence before YouTube fallback, parallel fan-out across all
-  enabled addons and one unified external-search action). Documentation only — no shipped
-  behaviour changed.
-- Registered UI Milestone 60.1: persist the BEP 9/metainfo inspection cache across sessions and
-  count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
-  changed.
-- Registered UI milestones **64** (playback comforts: sleep timer, speed, silence skip), **65**
-  (smart playlists and personal queue editing), **66** (casting and output devices), **67**
-  (library curation UI), **68** (desktop integration and update safety) and **69** (migration and
-  interop) from the feature gap analysis (`FEATURE_GAP_ANALYSIS.md`). Documentation only — no
-  shipped behaviour changed.
-
-- Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
 
 ## [0.73.2] - 2026-12-11
 

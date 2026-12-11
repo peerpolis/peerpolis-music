@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QDateTime>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -8,6 +9,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <initializer_list>
 
 // Deterministic, header-only doubles for the UI Milestone 11 offscreen QML tests.
@@ -446,6 +448,15 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString streamDebridProviderName MEMBER streamDebridProviderName NOTIFY propertyChanged)
     Q_PROPERTY(QString streamVisibility MEMBER streamVisibility NOTIFY propertyChanged)
     Q_PROPERTY(bool supportsEqualizer MEMBER supportsEqualizer NOTIFY propertyChanged)
+    // UI Milestone 64 playback-comforts contract (mirrors AudioController).
+    Q_PROPERTY(double playbackSpeed MEMBER playbackSpeed NOTIFY propertyChanged)
+    Q_PROPERTY(bool silenceSkipEnabled MEMBER silenceSkipEnabled NOTIFY propertyChanged)
+    Q_PROPERTY(bool supportsSilenceSkip MEMBER supportsSilenceSkip NOTIFY propertyChanged)
+    Q_PROPERTY(QString sleepTimerMode MEMBER sleepTimerMode NOTIFY propertyChanged)
+    Q_PROPERTY(int sleepTimerMinutes MEMBER sleepTimerMinutes NOTIFY propertyChanged)
+    Q_PROPERTY(int sleepTimerRemainingSec MEMBER sleepTimerRemainingSec NOTIFY propertyChanged)
+    Q_PROPERTY(qint64 sleepTimerDeadlineUnix MEMBER sleepTimerDeadlineUnix NOTIFY propertyChanged)
+    Q_PROPERTY(bool sleepTimerEndOfTrack MEMBER sleepTimerEndOfTrack NOTIFY propertyChanged)
     Q_PROPERTY(bool isBuffering MEMBER isBuffering NOTIFY propertyChanged)
     Q_PROPERTY(bool buffering MEMBER buffering NOTIFY propertyChanged)
     Q_PROPERTY(int bufferPercent MEMBER bufferPercent NOTIFY propertyChanged)
@@ -495,6 +506,9 @@ class StubAudioController : public QObject {
 
 signals:
     void propertyChanged();
+    // UI Milestone 64: granular comfort signals consumed by PlayerBar/NowPlayingSheet.
+    void playbackSpeedChanged();
+    void sleepTimerChanged();
     void externalFallbackRequested();
     void partyTrackEnded();
     void partyTransportRequested();
@@ -547,6 +561,54 @@ public:
     void setPlaybackProgress(qint64 posMs, qint64 durMs) {
         positionMs = posMs;
         durationMs = durMs;
+        emit propertyChanged();
+    }
+
+    // UI Milestone 64: QML-facing comfort actions (mirrors AudioController).
+    Q_INVOKABLE void setPlaybackSpeed(double speed) {
+        playbackSpeed = std::clamp(speed, 0.5, 2.0);
+        emit playbackSpeedChanged();
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void setSilenceSkipEnabled(bool enabled) {
+        silenceSkipEnabled = enabled;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void userSetPlaybackSpeed(double speed) {
+        ++userSpeedCalls;
+        setPlaybackSpeed(speed);
+    }
+    Q_INVOKABLE void userSetSilenceSkipEnabled(bool enabled) {
+        ++userSilenceCalls;
+        setSilenceSkipEnabled(enabled);
+    }
+    Q_INVOKABLE void startSleepTimer(int minutes) {
+        ++startSleepTimerCalls;
+        sleepTimerMode = QStringLiteral("deadline");
+        sleepTimerMinutes = minutes;
+        sleepTimerRemainingSec = minutes * 60;
+        sleepTimerDeadlineUnix = QDateTime::currentSecsSinceEpoch() + minutes * 60;
+        emit sleepTimerChanged();
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void startSleepTimerEndOfTrack() {
+        ++startSleepTimerEndOfTrackCalls;
+        sleepTimerMode = QStringLiteral("end_of_track");
+        sleepTimerMinutes = 0;
+        sleepTimerRemainingSec = 0;
+        sleepTimerDeadlineUnix = 0;
+        sleepTimerEndOfTrack = true;
+        emit sleepTimerChanged();
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void cancelSleepTimer() {
+        ++cancelSleepTimerCalls;
+        sleepTimerMode = QStringLiteral("off");
+        sleepTimerMinutes = 0;
+        sleepTimerRemainingSec = 0;
+        sleepTimerDeadlineUnix = 0;
+        sleepTimerEndOfTrack = false;
+        emit sleepTimerChanged();
         emit propertyChanged();
     }
 
@@ -806,6 +868,20 @@ public:
     QString replayGainMode = QStringLiteral("off");
     bool replayGainApplied = false;
     double activeReplayGainDb = 0.0;
+    // UI Milestone 64: comforts state observed by QML.
+    double playbackSpeed = 1.0;
+    bool silenceSkipEnabled = false;
+    bool supportsSilenceSkip = true;
+    QString sleepTimerMode = QStringLiteral("off");
+    int sleepTimerMinutes = 0;
+    int sleepTimerRemainingSec = 0;
+    qint64 sleepTimerDeadlineUnix = 0;
+    bool sleepTimerEndOfTrack = false;
+    int userSpeedCalls = 0;
+    int userSilenceCalls = 0;
+    int startSleepTimerCalls = 0;
+    int startSleepTimerEndOfTrackCalls = 0;
+    int cancelSleepTimerCalls = 0;
 
     int resolveCalls = 0;
     int searchAllCalls = 0;

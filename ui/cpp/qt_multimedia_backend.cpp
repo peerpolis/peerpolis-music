@@ -135,6 +135,16 @@ void QtMultimediaBackend::setEqualizer(bool /*enabled*/, const std::array<double
     // QtMultimedia fallback accurately reports supportsEqualizer() == false.
 }
 
+void QtMultimediaBackend::setPlaybackSpeed(double speed) {
+    m_playbackSpeed = peerpolis::audio::clampPlaybackSpeed(speed);
+    m_player.setPlaybackRate(m_playbackSpeed);
+}
+
+void QtMultimediaBackend::setSilenceSkip(bool enabled) {
+    // No filter graph on this backend; supportsSilenceSkip() reports the limitation.
+    m_silenceSkip = enabled;
+}
+
 double QtMultimediaBackend::effectiveLinearVolume() const {
     return std::clamp(static_cast<double>(m_userVolume) * m_rgLinearScale * m_crossfadeGain, 0.0, 1.0);
 }

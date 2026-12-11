@@ -392,6 +392,8 @@ void AudioController::applyAllStateToBackend() {
     m_backend->setCrossfadeGain(1.0);
     m_backend->setReplayGain(m_replayGainApplied ? m_activeReplayGainDb : 0.0, m_activeReplayGainPeak, m_replayGainPreventClipping);
     m_backend->setEqualizer(m_eqEnabled, m_eqBands, m_eqPreampDb);
+    m_backend->setPlaybackSpeed(m_playbackSpeed);
+    m_backend->setSilenceSkip(m_silenceSkip && m_backend->supportsSilenceSkip());
 }
 
 void AudioController::attachCoreBridge(CoreBridge* bridge) {
@@ -450,6 +452,12 @@ void AudioController::applyPlaybackSettingsMap(const QVariantMap& pb) {
     }
     if (pb.contains(QStringLiteral("crossfade_sec"))) {
         setCrossfadeSec(pb.value(QStringLiteral("crossfade_sec")).toDouble());
+    }
+    if (pb.contains(QStringLiteral("speed"))) {
+        setPlaybackSpeed(pb.value(QStringLiteral("speed")).toDouble());
+    }
+    if (pb.contains(QStringLiteral("silence_skip"))) {
+        setSilenceSkipEnabled(pb.value(QStringLiteral("silence_skip")).toBool());
     }
     if (pb.contains(QStringLiteral("replaygain_mode"))) {
         setReplayGainMode(pb.value(QStringLiteral("replaygain_mode")).toString());
@@ -552,6 +560,7 @@ bool AudioController::canGoPrevious() const {
 }
 
 void AudioController::play() {
+    cancelFadeOut(true);
     if (m_partyModeActive && !m_partySyncInProgress) {
         if (m_partyIsHost) {
             emit partyTransportRequested(QStringLiteral("play"), m_positionMs);
@@ -576,6 +585,7 @@ void AudioController::play() {
 }
 
 void AudioController::pause() {
+    cancelFadeOut(true);
     if (m_partyModeActive && !m_partySyncInProgress) {
         if (m_partyIsHost) {
             emit partyTransportRequested(QStringLiteral("pause"), m_positionMs);
@@ -597,6 +607,7 @@ void AudioController::togglePlayPause() {
 }
 
 void AudioController::stop() {
+    cancelFadeOut(true);
     cancelCrossfade();
     invalidatePreload();
     resetScrobbleTracker();
@@ -812,6 +823,165 @@ void AudioController::setCrossfadeSec(double seconds) {
         invalidatePreload();
     }
     emit crossfadeSecChanged();
+}
+
+void AudioController::setPlaybackSpeed(double speed) {
+    const double clamped = peerpolis::audio::clampPlaybackSpeed(speed);
+    if (qFuzzyCompare(m_playbackSpeed + 1.0, clamped + 1.0)) {
+        return;
+    }
+    m_playbackSpeed = clamped;
+    if (m_backend) {
+        m_backend->setPlaybackSpeed(m_playbackSpeed);
+    }
+    emit playbackSpeedChanged();
+}
+
+void AudioController::setSilenceSkipEnabled(bool enabled) {
+    if (m_silenceSkip == enabled) {
+        return;
+    }
+    m_silenceSkip = enabled;
+    if (m_backend) {
+        m_backend->setSilenceSkip(m_silenceSkip && m_backend->supportsSilenceSkip());
+    }
+    emit silenceSkipChanged();
+}
+
+bool AudioController::supportsSilenceSkip() const {
+    return m_backend && m_backend->supportsSilenceSkip();
+}
+
+void AudioController::userSetPlaybackSpeed(double speed) {
+    setPlaybackSpeed(speed);
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.set"),
+                                      QVariantMap{{QStringLiteral("speed"), m_playbackSpeed}});
+    }
+}
+
+void AudioController::userSetSilenceSkipEnabled(bool enabled) {
+    setSilenceSkipEnabled(enabled);
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.set"),
+                                      QVariantMap{{QStringLiteral("silence_skip"), m_silenceSkip}});
+    }
+}
+
+void AudioController::startSleepTimer(int minutes) {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.sleep_timer.set"),
+                                      QVariantMap{{QStringLiteral("minutes"), minutes}});
+    }
+}
+
+void AudioController::startSleepTimerEndOfTrack() {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.sleep_timer.set"),
+                                      QVariantMap{{QStringLiteral("end_of_track"), true}});
+    }
+}
+
+void AudioController::cancelSleepTimer() {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.sleep_timer.cancel"), QVariantMap{});
+    }
+}
+
+void AudioController::fadeOutAndPause(int durationMs) {
+    if (!m_backend) {
+        return;
+    }
+    cancelFadeOut(true);
+    m_fadeDurationMs = std::clamp(durationMs, 200, 10000);
+    m_fadeElapsedMs = 0;
+    m_fadeStartVolume = m_volume;
+    m_fadeTimer = new QTimer(this);
+    m_fadeTimer->setInterval(50);
+    connect(m_fadeTimer, &QTimer::timeout, this, &AudioController::tickFadeOut);
+    m_fadeTimer->start();
+}
+
+void AudioController::tickFadeOut() {
+    if (!m_backend || m_fadeTimer == nullptr) {
+        return;
+    }
+    m_fadeElapsedMs += m_fadeTimer->interval();
+    const double progress = std::clamp(static_cast<double>(m_fadeElapsedMs) /
+                                           static_cast<double>(m_fadeDurationMs),
+                                       0.0, 1.0);
+    m_backend->setVolume(static_cast<qreal>(m_fadeStartVolume * (1.0 - progress)));
+    if (progress < 1.0) {
+        return;
+    }
+    cancelFadeOut(false);
+    m_backend->pause();
+    m_backend->setVolume(m_volume);
+}
+
+void AudioController::cancelFadeOut(bool restoreVolume) {
+    if (m_fadeTimer != nullptr) {
+        m_fadeTimer->stop();
+        m_fadeTimer->deleteLater();
+        m_fadeTimer = nullptr;
+    }
+    if (restoreVolume && m_backend) {
+        m_backend->setVolume(m_volume);
+    }
+}
+
+void AudioController::setSleepTimerState(const QString& mode, int remainingSec, int minutes, qint64 deadlineUnix) {
+    const QString nextMode = mode.trimmed().isEmpty() ? QStringLiteral("off") : mode;
+    const int nextRemaining = std::max(0, remainingSec);
+    const int nextMinutes = std::max(0, minutes);
+    const qint64 nextDeadline = std::max<qint64>(0, deadlineUnix);
+    const bool endOfTrack = nextMode == QStringLiteral("end_of_track");
+    if (m_sleepTimerMode == nextMode && m_sleepTimerRemainingSec == nextRemaining &&
+        m_sleepTimerMinutes == nextMinutes && m_sleepTimerDeadlineUnix == nextDeadline &&
+        m_sleepTimerEndOfTrack == endOfTrack) {
+        return;
+    }
+    m_sleepTimerMode = nextMode;
+    m_sleepTimerRemainingSec = nextRemaining;
+    m_sleepTimerMinutes = nextMinutes;
+    m_sleepTimerDeadlineUnix = nextDeadline;
+    m_sleepTimerEndOfTrack = endOfTrack;
+    if (endOfTrack) {
+        // End-of-track must stop at the boundary: never pre-append a gapless next source.
+        invalidatePreload();
+        if (m_backend) {
+            m_backend->clearNextSource();
+        }
+    }
+    emit sleepTimerChanged();
+}
+
+void AudioController::applyComfortsState(const QVariantMap& state) {
+    if (state.contains(QStringLiteral("speed"))) {
+        setPlaybackSpeed(state.value(QStringLiteral("speed")).toDouble());
+    }
+    if (state.contains(QStringLiteral("silence_skip"))) {
+        setSilenceSkipEnabled(state.value(QStringLiteral("silence_skip")).toBool());
+    }
+    if (state.contains(QStringLiteral("sleep_timer"))) {
+        const QVariantMap timer = state.value(QStringLiteral("sleep_timer")).toMap();
+        setSleepTimerState(timer.value(QStringLiteral("mode")).toString(),
+                           timer.value(QStringLiteral("remaining_sec")).toInt(),
+                           timer.value(QStringLiteral("minutes")).toInt(),
+                           timer.value(QStringLiteral("deadline_unix")).toLongLong());
+    }
+}
+
+void AudioController::handleSleepTimerFired(const QString& reason) {
+    if (reason == QStringLiteral("deadline")) {
+        fadeOutAndPause(2000);
+        setSleepTimerState(QStringLiteral("off"), 0, 0, 0);
+        return;
+    }
+    if (reason == QStringLiteral("end_of_track")) {
+        setSleepTimerState(QStringLiteral("off"), 0, 0, 0);
+        emit sleepTimerEndOfTrackReached();
+    }
 }
 
 void AudioController::setReplayGainMode(const QString& mode) {
@@ -2901,6 +3071,18 @@ bool AudioController::tracksMatch(const QVariantMap& a, const QVariantMap& b) {
 }
 
 void AudioController::advanceNext(bool autoAdvance) {
+    if (autoAdvance && m_sleepTimerEndOfTrack) {
+        // Sleep timer "end of track": stop at the boundary instead of advancing.
+        setSleepTimerState(QStringLiteral("off"), 0, 0, 0);
+        emit sleepTimerEndOfTrackReached();
+        if (m_coreBridge) {
+            m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.track_ended"), QVariantMap{});
+        }
+        if (m_backend) {
+            m_backend->pause();
+        }
+        return;
+    }
     const bool enableFadeIn = autoAdvance && m_crossfadeSec > 0.0 && supportsCrossfade();
 
     if (autoAdvance && m_repeatMode == QStringLiteral("one") && hasCurrentTrack()) {
@@ -4025,6 +4207,20 @@ void AudioController::onCoreEvent(const QString& eventType, const QString& paylo
 
     if (eventType == QStringLiteral("audio.eq.updated")) {
         resolveEqForCurrentDevice();
+        return;
+    }
+
+    if (eventType == QStringLiteral("playback.comforts.updated")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        if (doc.isObject()) {
+            applyComfortsState(doc.object().toVariantMap());
+        }
+        return;
+    }
+
+    if (eventType == QStringLiteral("playback.comforts.sleep_timer_fired")) {
+        const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+        handleSleepTimerFired(doc.object().value(QStringLiteral("reason")).toString());
         return;
     }
 

@@ -29,6 +29,7 @@ public:
     bool supportsGapless() const override { return true; }
     bool supportsCrossfade() const override { return true; }
     bool supportsEqualizer() const override { return true; }
+    bool supportsSilenceSkip() const override { return true; }
 
     void setSource(const QUrl& url) override;
     void play() override;
@@ -47,6 +48,8 @@ public:
 
     void setReplayGain(double gainDb, double peak, bool preventClipping) override;
     void setEqualizer(bool enabled, const std::array<double, 10>& bandsDb, double preampDb) override;
+    void setPlaybackSpeed(double speed) override;
+    void setSilenceSkip(bool enabled) override;
 
 private:
     static void onMpvWakeup(void* ctx);
@@ -89,6 +92,8 @@ private:
     double m_replayGainDb{0.0};
     double m_replayGainPeak{1.0};
     bool m_preventClipping{true};
+    double m_playbackSpeed{1.0};
+    bool m_silenceSkip{false};
 };
 
 #endif // PEERPOLIS_HAS_MPV

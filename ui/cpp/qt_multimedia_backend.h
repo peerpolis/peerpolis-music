@@ -16,6 +16,9 @@ public:
     bool supportsGapless() const override { return false; }
     bool supportsCrossfade() const override { return true; }
     bool supportsEqualizer() const override { return false; }
+    // Qt Multimedia has no audio-filter graph, so silence removal cannot be
+    // implemented without a DSP chain; the UI disables the toggle on this backend.
+    bool supportsSilenceSkip() const override { return false; }
 
     void setSource(const QUrl& url) override;
     void play() override;
@@ -34,6 +37,8 @@ public:
 
     void setReplayGain(double gainDb, double peak, bool preventClipping) override;
     void setEqualizer(bool enabled, const std::array<double, 10>& bandsDb, double preampDb) override;
+    void setPlaybackSpeed(double speed) override;
+    void setSilenceSkip(bool enabled) override;
 
     double effectiveLinearVolume() const;
 
@@ -47,4 +52,6 @@ private:
     double m_rgLinearScale{1.0};
     double m_crossfadeGain{1.0};
     double m_crossfadeSec{0.0};
+    double m_playbackSpeed{1.0};
+    bool m_silenceSkip{false};
 };

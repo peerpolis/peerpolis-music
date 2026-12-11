@@ -1348,6 +1348,30 @@ set_target_properties(test_m62_ui PROPERTIES
 
 add_test(NAME m62_ui COMMAND test_m62_ui)
 
+# UI Milestone 64: playback comforts (sleep timer, speed, silence skip).
+qt_add_executable(test_m64_ui
+    test_m64_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m64_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m64_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m64_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m64_ui COMMAND test_m64_ui)
+
 # UI Milestone 61.2: retirement of the Transfers compatibility aliases.
 qt_add_executable(test_m61_2_ui
     test_m61_2_ui.cpp

@@ -104,6 +104,51 @@ Rectangle {
         return ""
     }
     readonly property string seekAccessibleName: qsTr("Seek")
+    // UI Milestone 64: selector indices track the authoritative core state.
+    readonly property int speedIndex: {
+        if (!hasCtrl) return 2
+        var values = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+        var best = 2
+        var distance = 99
+        for (var i = 0; i < values.length; ++i) {
+            var d = Math.abs(values[i] - audioController.playbackSpeed)
+            if (d < distance) {
+                distance = d
+                best = i
+            }
+        }
+        return best
+    }
+    property double comfortNowMs: Date.now()
+    readonly property int sleepTimerIndex: {
+        if (!hasCtrl) return 0
+        if (audioController.sleepTimerMode === "end_of_track") return 1
+        if (audioController.sleepTimerMode === "deadline") {
+            var minutes = audioController.sleepTimerMinutes
+            if (minutes >= 45) return 4
+            if (minutes >= 20) return 3
+            return 2
+        }
+        return 0
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: playerBar.hasCtrl && audioController.sleepTimerMode === "deadline"
+        onTriggered: playerBar.comfortNowMs = Date.now()
+    }
+    Binding {
+        target: speedCombo
+        property: "currentIndex"
+        value: playerBar.speedIndex
+        restoreMode: Binding.RestoreNone
+    }
+    Binding {
+        target: sleepCombo
+        property: "currentIndex"
+        value: playerBar.sleepTimerIndex
+        restoreMode: Binding.RestoreNone
+    }
     readonly property string seekAccessibleDescription: {
         if (!hasCtrl) return ""
         var dur = audioController.durationMs
@@ -1001,6 +1046,85 @@ Rectangle {
                     font.bold: true
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            // UI Milestone 64: compact playback speed and sleep-timer selectors.
+            ComboBox {
+                id: speedCombo
+                objectName: "playerSpeedCombo"
+                visible: !playerBar.compactLayout
+                Layout.preferredWidth: 78
+                Layout.alignment: Qt.AlignVCenter
+                Accessible.name: qsTr("Playback speed")
+                Accessible.description: qsTr("Current speed %1. Changing it applies immediately and is stored on this device.")
+                    .arg(playerBar.hasCtrl ? audioController.playbackSpeed.toFixed(2) + "×" : "1.00×")
+                model: [
+                    { value: 0.5, label: "0.50×" },
+                    { value: 0.75, label: "0.75×" },
+                    { value: 1.0, label: "1.00×" },
+                    { value: 1.25, label: "1.25×" },
+                    { value: 1.5, label: "1.50×" },
+                    { value: 1.75, label: "1.75×" },
+                    { value: 2.0, label: "2.00×" }
+                ]
+                textRole: "label"
+                currentIndex: playerBar.speedIndex
+                onActivated: function(idx) {
+                    if (idx >= 0 && idx < model.length && playerBar.hasCtrl) {
+                        audioController.userSetPlaybackSpeed(model[idx].value)
+                    }
+                }
+            }
+
+            ComboBox {
+                id: sleepCombo
+                objectName: "playerSleepTimerCombo"
+                visible: !playerBar.compactLayout
+                Layout.preferredWidth: 108
+                Layout.alignment: Qt.AlignVCenter
+                Accessible.name: qsTr("Sleep timer")
+                Accessible.description: {
+                    if (!playerBar.hasCtrl) return qsTr("Stop playback after a delay or at the end of the current track.")
+                    if (audioController.sleepTimerMode === "deadline") {
+                        var left = Math.max(0, Math.ceil(audioController.sleepTimerDeadlineUnix - playerBar.comfortNowMs / 1000))
+                        return qsTr("Playback stops in %1 minutes. Choose Off to cancel.")
+                            .arg(Math.max(1, Math.ceil(left / 60)))
+                    }
+                    if (audioController.sleepTimerMode === "end_of_track") {
+                        return qsTr("Playback stops at the end of the current track. Choose Off to cancel.")
+                    }
+                    return qsTr("Stop playback after a delay or at the end of the current track.")
+                }
+                model: [
+                    { minutes: 0, label: qsTr("Sleep off") },
+                    { minutes: -1, label: qsTr("End of track") },
+                    { minutes: 15, label: qsTr("15 min") },
+                    { minutes: 30, label: qsTr("30 min") },
+                    { minutes: 60, label: qsTr("60 min") }
+                ]
+                textRole: "label"
+                currentIndex: playerBar.sleepTimerIndex
+                displayText: {
+                    if (playerBar.hasCtrl && audioController.sleepTimerMode === "deadline") {
+                        var left = Math.max(0, Math.ceil(audioController.sleepTimerDeadlineUnix - playerBar.comfortNowMs / 1000))
+                        return qsTr("Sleep %1m").arg(Math.max(1, Math.ceil(left / 60)))
+                    }
+                    if (playerBar.hasCtrl && audioController.sleepTimerMode === "end_of_track") {
+                        return qsTr("Sleep @ end")
+                    }
+                    return qsTr("Sleep off")
+                }
+                onActivated: function(idx) {
+                    if (idx < 0 || idx >= model.length || !playerBar.hasCtrl) return
+                    var minutes = model[idx].minutes
+                    if (minutes < 0) {
+                        audioController.startSleepTimerEndOfTrack()
+                    } else if (minutes === 0) {
+                        audioController.cancelSleepTimer()
+                    } else {
+                        audioController.startSleepTimer(minutes)
+                    }
                 }
             }
 

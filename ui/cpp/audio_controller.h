@@ -62,6 +62,15 @@ class AudioController : public QObject {
     Q_PROPERTY(bool gaplessEnabled READ gaplessEnabled WRITE setGaplessEnabled NOTIFY gaplessEnabledChanged)
     Q_PROPERTY(double crossfadeSec READ crossfadeSec WRITE setCrossfadeSec NOTIFY crossfadeSecChanged)
     Q_PROPERTY(QString crossfadeState READ crossfadeState NOTIFY crossfadeStateChanged)
+    // UI Milestone 64: playback comforts (speed, silence skip, sleep timer).
+    Q_PROPERTY(double playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed NOTIFY playbackSpeedChanged)
+    Q_PROPERTY(bool silenceSkipEnabled READ silenceSkipEnabled WRITE setSilenceSkipEnabled NOTIFY silenceSkipChanged)
+    Q_PROPERTY(bool supportsSilenceSkip READ supportsSilenceSkip NOTIFY backendChanged)
+    Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged)
+    Q_PROPERTY(int sleepTimerMinutes READ sleepTimerMinutes NOTIFY sleepTimerChanged)
+    Q_PROPERTY(int sleepTimerRemainingSec READ sleepTimerRemainingSec NOTIFY sleepTimerChanged)
+    Q_PROPERTY(qint64 sleepTimerDeadlineUnix READ sleepTimerDeadlineUnix NOTIFY sleepTimerChanged)
+    Q_PROPERTY(bool sleepTimerEndOfTrack READ sleepTimerEndOfTrack NOTIFY sleepTimerChanged)
     Q_PROPERTY(QString replayGainMode READ replayGainMode WRITE setReplayGainMode NOTIFY replayGainChanged)
     Q_PROPERTY(double replayGainPreampDb READ replayGainPreampDb WRITE setReplayGainPreampDb NOTIFY replayGainChanged)
     Q_PROPERTY(bool replayGainPreventClipping READ replayGainPreventClipping WRITE setReplayGainPreventClipping NOTIFY replayGainChanged)
@@ -225,6 +234,14 @@ public:
     bool gaplessEnabled() const { return m_gaplessEnabled; }
     double crossfadeSec() const { return m_crossfadeSec; }
     QString crossfadeState() const;
+    double playbackSpeed() const { return m_playbackSpeed; }
+    bool silenceSkipEnabled() const { return m_silenceSkip; }
+    bool supportsSilenceSkip() const;
+    QString sleepTimerMode() const { return m_sleepTimerMode; }
+    int sleepTimerMinutes() const { return m_sleepTimerMinutes; }
+    int sleepTimerRemainingSec() const { return m_sleepTimerRemainingSec; }
+    qint64 sleepTimerDeadlineUnix() const { return m_sleepTimerDeadlineUnix; }
+    bool sleepTimerEndOfTrack() const { return m_sleepTimerEndOfTrack; }
     QString replayGainMode() const { return m_replayGainMode; }
     double replayGainPreampDb() const { return m_replayGainPreampDb; }
     bool replayGainPreventClipping() const { return m_replayGainPreventClipping; }
@@ -370,6 +387,14 @@ public:
     Q_INVOKABLE void setAudioBackendPreference(const QString& preference);
     Q_INVOKABLE void setGaplessEnabled(bool enabled);
     Q_INVOKABLE void setCrossfadeSec(double seconds);
+    void setPlaybackSpeed(double speed);
+    void setSilenceSkipEnabled(bool enabled);
+    Q_INVOKABLE void userSetPlaybackSpeed(double speed);
+    Q_INVOKABLE void userSetSilenceSkipEnabled(bool enabled);
+    Q_INVOKABLE void startSleepTimer(int minutes);
+    Q_INVOKABLE void startSleepTimerEndOfTrack();
+    Q_INVOKABLE void cancelSleepTimer();
+    Q_INVOKABLE void fadeOutAndPause(int durationMs = 2000);
     Q_INVOKABLE void setReplayGainMode(const QString& mode);
     Q_INVOKABLE void setReplayGainPreampDb(double preampDb);
     Q_INVOKABLE void setReplayGainPreventClipping(bool prevent);
@@ -452,6 +477,10 @@ signals:
     void gaplessEnabledChanged();
     void crossfadeSecChanged();
     void crossfadeStateChanged();
+    void playbackSpeedChanged();
+    void silenceSkipChanged();
+    void sleepTimerChanged();
+    void sleepTimerEndOfTrackReached();
     void replayGainChanged();
     void eqChanged();
     void currentTrackChanged();
@@ -538,6 +567,11 @@ private:
     void recordCurrentPlayHistory();
     void recomputeAndApplyReplayGain();
     void applyReplayGainValues(double gainDb, double peak, bool applied);
+    void applyComfortsState(const QVariantMap& state);
+    void handleSleepTimerFired(const QString& reason);
+    void tickFadeOut();
+    void cancelFadeOut(bool restoreVolume);
+    void setSleepTimerState(const QString& mode, int remainingSec, int minutes, qint64 deadlineUnix);
     void pushEqToBackend();
     void resolveEqForCurrentDevice();
     void applyResolvedDeviceEq(const QVariantMap& resolved);
@@ -612,6 +646,17 @@ private:
     QString m_audioBackendPreference{QStringLiteral("auto")};
     bool m_gaplessEnabled{true};
     double m_crossfadeSec{0.0};
+    double m_playbackSpeed{1.0};
+    bool m_silenceSkip{false};
+    QString m_sleepTimerMode{QStringLiteral("off")};
+    int m_sleepTimerMinutes{0};
+    int m_sleepTimerRemainingSec{0};
+    qint64 m_sleepTimerDeadlineUnix{0};
+    bool m_sleepTimerEndOfTrack{false};
+    QTimer* m_fadeTimer{nullptr};
+    qreal m_fadeStartVolume{0.8};
+    int m_fadeElapsedMs{0};
+    int m_fadeDurationMs{2000};
     CrossfadeState m_crossfadeState{CrossfadeState::Idle};
     QTimer m_crossfadeTimer;
     QElapsedTimer m_crossfadeElapsed;

@@ -21,16 +21,19 @@ class MockAudioBackend : public AudioBackend {
     Q_OBJECT
 
 public:
-    explicit MockAudioBackend(bool gapless = true, bool crossfade = true, bool eq = true, QObject* parent = nullptr)
+    explicit MockAudioBackend(bool gapless = true, bool crossfade = true, bool eq = true,
+                              bool silenceSkip = true, QObject* parent = nullptr)
         : AudioBackend(parent)
         , m_gapless(gapless)
         , m_crossfade(crossfade)
-        , m_eq(eq) {}
+        , m_eq(eq)
+        , m_silence(silenceSkip) {}
 
     QString backendName() const override { return QStringLiteral("mock"); }
     bool supportsGapless() const override { return m_gapless; }
     bool supportsCrossfade() const override { return m_crossfade; }
     bool supportsEqualizer() const override { return m_eq; }
+    bool supportsSilenceSkip() const override { return m_silence; }
 
     void setSource(const QUrl& url) override {
         lastSource = url;
@@ -95,6 +98,14 @@ public:
         lastEqBands = bandsDb;
         lastEqPreampDb = preampDb;
     }
+    void setPlaybackSpeed(double speed) override {
+        lastPlaybackSpeed = speed;
+        speedCalls.append(speed);
+    }
+    void setSilenceSkip(bool enabled) override {
+        lastSilenceSkip = enabled;
+        silenceSkipCalls.append(enabled);
+    }
 
     void triggerGaplessTransition(const QUrl& url) {
         emit gaplessTransitioned(url);
@@ -107,6 +118,7 @@ public:
     bool m_gapless{true};
     bool m_crossfade{true};
     bool m_eq{true};
+    bool m_silence{true};
 
     QUrl lastSource;
     QUrl nextSource;
@@ -132,4 +144,8 @@ public:
     bool lastEqEnabled{false};
     std::array<double, 10> lastEqBands{};
     double lastEqPreampDb{0.0};
+    double lastPlaybackSpeed{1.0};
+    bool lastSilenceSkip{false};
+    QList<double> speedCalls;
+    QList<bool> silenceSkipCalls;
 };

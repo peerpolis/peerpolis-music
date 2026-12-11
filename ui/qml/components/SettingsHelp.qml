@@ -158,6 +158,14 @@ QtObject {
         "playback.crossfade_sec": {
             text: qsTr("Blend the end of one track into the next (0 disables it).")
         },
+        "playback.speed": {
+            text: qsTr("Playback rate between 0.5× and 2×. The preference is stored on this device and applied again on the next launch."),
+            note: qsTr("Speeds other than 1× can change pitch on some platforms; libmpv preserves pitch.")
+        },
+        "playback.silence_skip": {
+            text: qsTr("Trim leading and interior near-silent passages while playing. Files are never modified."),
+            note: qsTr("Requires the libmpv backend; the Qt Multimedia fallback cannot filter audio.")
+        },
         "playback.replaygain_mode": {
             text: qsTr("Normalize loudness using track or album gain.")
         },
