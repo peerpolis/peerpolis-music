@@ -118,8 +118,8 @@ func TestM63SilencePlanDerivation(t *testing.T) {
 		in   time.Duration
 		want time.Duration
 	}{
-		{3 * time.Second, 18 * time.Second},
-		{10 * time.Second, 18 * time.Second},
+		{3 * time.Second, 23 * time.Second},
+		{10 * time.Second, 30 * time.Second},
 		{30 * time.Second, 40 * time.Second},
 	}
 	for _, tc := range cases {

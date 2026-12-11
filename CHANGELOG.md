@@ -6,6 +6,23 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.81.1] - 2026-12-11
+
+### Fixed
+
+- YouTube playback no longer runs out of time **after** a slow resolve. The
+  silence plan reserved 5–10 s for extraction, but a loaded machine needs a
+  resolve window (10–15 s) plus an extraction window of its own; a 1-candidate
+  YouTube result arrived at 15 s and left only 12 s to open, so yt-dlp was killed
+  and the UI showed "YouTube Music took too long to answer". The extraction
+  reserve is now **20–25 s** (silence ceiling still 40 s, cold-start grace
+  included), so a slow resolve leaves a realistic open window.
+
+### Verification
+
+- `TestM63SilencePlanDerivation` (updated), the M29/M35/M60/M63 budget suites,
+  `CGO_ENABLED=0`, `-race`, `make version-check`, and `make verify` pass.
+
 ## [0.81.0] - 2026-12-11
 
 ### Milestone

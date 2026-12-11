@@ -45,10 +45,13 @@ const (
 	debridProviderMax = 2 * time.Second
 
 	// UI Milestone 63 (D2/D6): maximum silence is derived from the track budget.
-	playSilenceFloor  = 18 * time.Second
-	playSilenceCap    = 40 * time.Second
-	youtubeReserveMin = 5 * time.Second
-	youtubeReserveMax = 10 * time.Second
+	playSilenceFloor = 18 * time.Second
+	playSilenceCap   = 40 * time.Second
+	// M63 set this reserve before measured extraction was rerun on loaded CPUs:
+	// 15 s of resolve + a 12 s open window still killed yt-dlp during extraction.
+	// The reserve now covers a loaded extraction after a slow resolve.
+	youtubeReserveMin = 20 * time.Second
+	youtubeReserveMax = 25 * time.Second
 )
 
 // sourceBudgetPlan is the immutable per-call budget snapshot.
