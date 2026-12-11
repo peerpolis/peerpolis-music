@@ -169,6 +169,34 @@ Confirm `versionName` equals `VERSION` and `versionCode` matches
 5. Push the branch and tag manually as the human release manager and publish
    the verified release artifacts. Agents never run `git push` or create tags.
 
+## Signing the update manifest (UI M68)
+
+The in-app update check verifies a detached Ed25519 signature before it may
+label a release "signed". Signing is a separate, offline step: `release-check`
+never requires a private key.
+
+1. Build the release artifacts and write `update-manifest.json` for the channel
+   (`stable`, or `beta` for a prerelease) with each artifact's `sha256`/`size`.
+   No URLs are stored: the app constructs the release page from the version.
+2. Sign on the offline machine that holds the private key:
+
+   ```bash
+   ./scripts/sign-update-manifest.sh sign update-manifest.json /secure/release-key.txt
+   ```
+
+3. Verify with the pinned public key file:
+
+   ```bash
+   UPDATE_PUBLIC_KEY_FILE=/secure/release-key.pub      ./scripts/sign-update-manifest.sh verify update-manifest.json update-manifest.json.sig
+   ```
+
+4. Attach `update-manifest.json` and `update-manifest.json.sig` to the GitHub
+   release (stable asset on the latest stable tag; beta asset on the moving
+   `beta` prerelease tag). Record the manifest digest in the release notes.
+5. The public key is committed in `go/internal/app/update_keys.go` as a base64
+   raw 32-byte key; a build with no pinned key reports every release as
+   **unverified** and never shows the signed badge.
+
 ## Post-release checks
 
 - Run `--version` on the published desktop artifact and confirm it prints the

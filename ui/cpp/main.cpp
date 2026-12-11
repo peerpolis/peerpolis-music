@@ -1,9 +1,16 @@
 #include "audio_controller.h"
 #include "cast_controller.h"
 #include "core_bridge.h"
+#include "crash_handler.h"
+#include "desktop_integration.h"
 #include "peerpolis_version.h"
+#include "single_instance.h"
 #ifdef PEERPOLIS_HAS_DBUS
 #include "mpris_controller.h"
+#endif
+#ifdef PEERPOLIS_HAS_TRAY
+#include "tray_presenter_qt.h"
+#include <QApplication>
 #endif
 
 #include <QCommandLineOption>
@@ -24,6 +31,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
@@ -85,12 +93,17 @@ void peerpolisQtMessageHandler(QtMsgType type, const QMessageLogContext& context
         fullMsg += QStringLiteral(" (%1:%2)").arg(QString::fromUtf8(context.file)).arg(context.line);
     }
 
+    // UI M68: a bounded, redacted copy of the last log lines backs the opt-in
+    // local crash report. It is collected in memory only and written solely
+    // when the consent marker exists and a fatal signal is raised.
+    const QString ts = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    CrashHandler::appendLogLine(QStringLiteral("%1 [%2] [%3/%4] %5").arg(ts, level, source, component, fullMsg));
+
     CoreBridge* bridge = g_logBridge.load(std::memory_order_acquire);
     const bool debugActive = g_cliDebugEnabled.load(std::memory_order_acquire) ||
                              (bridge != nullptr && bridge->debugMode());
 
     if (debugActive || isWarnOrErr) {
-        const QString ts = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
         const QByteArray line = QStringLiteral("%1 [%2] [%3/%4] %5\n")
             .arg(ts, level, source, component, fullMsg)
             .toUtf8();
@@ -118,7 +131,14 @@ int main(int argc, char* argv[]) {
         }
     }
 
+#ifdef PEERPOLIS_HAS_TRAY
+    // QSystemTrayIcon/QMenu are Qt Widgets; QApplication is a QGuiApplication
+    // subclass, so QML is unaffected. This branch exists only in the desktop
+    // executable, never in the test binaries.
+    QApplication app(argc, argv);
+#else
     QGuiApplication app(argc, argv);
+#endif
     // Required by libmpv: QGuiApplication sets LC_ALL="", whereas mpv_create()
     // requires LC_NUMERIC="C" on POSIX systems (e.g. pt_BR.UTF-8).
     std::setlocale(LC_NUMERIC, "C");
@@ -127,6 +147,19 @@ int main(int argc, char* argv[]) {
     QGuiApplication::setOrganizationName(QStringLiteral("PeerPolis"));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.peerpolis.music"));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/org.peerpolis.music.svg")));
+#ifndef Q_OS_ANDROID
+    // UI M68: the main window may be hidden to the tray while playback keeps
+    // running. QML owns every explicit quit; hiding a window must not quit.
+    QGuiApplication::setQuitOnLastWindowClosed(false);
+#endif
+
+    // UI M68: one desktop instance. A second launch asks the first to raise
+    // itself through MPRIS and exits without touching the settings or the core.
+    SingleInstance singleInstance;
+    if (!singleInstance.acquire()) {
+        singleInstance.notifyExistingInstance();
+        return 0;
+    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("PeerPolis Music cross-platform client"));
@@ -229,6 +262,27 @@ int main(int argc, char* argv[]) {
     // DLNA backend that delegates to the Go control point).
     CastController castController(&coreBridge, &audioController);
 
+    // UI Milestone 68: tray, notifications, update check and local crash
+    // reporting. The tray presenter is the only Widgets-touching object and is
+    // injected here, so the QML-facing integration stays testable offscreen.
+    DesktopIntegration desktopIntegration(&coreBridge, &audioController, &app);
+#ifdef PEERPOLIS_HAS_TRAY
+    desktopIntegration.attachTrayPresenter(std::make_unique<QtTrayPresenter>());
+#endif
+    desktopIntegration.applyDesktopSettings(QVariantMap{
+        {QStringLiteral("tray_enabled"), true},
+        {QStringLiteral("close_to_tray"), true},
+        {QStringLiteral("notifications_enabled"), true},
+        {QStringLiteral("notify_downloads"), true},
+        {QStringLiteral("notify_playback_errors"), true},
+        {QStringLiteral("notify_update_available"), true},
+        {QStringLiteral("notifications_include_titles"), false},
+        {QStringLiteral("update_check_enabled"), false},
+        {QStringLiteral("update_channel"), QStringLiteral("stable")},
+        {QStringLiteral("crash_reports_enabled"), false},
+    });
+    desktopIntegration.refreshCrashState();
+
     const QString startupCfgJson = QString::fromUtf8(QJsonDocument(startupCfg).toJson(QJsonDocument::Compact));
     if (coreBridge.start(startupCfgJson)) {
         coreBridge.fetchVersion();
@@ -302,6 +356,7 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), &coreBridge);
     engine.rootContext()->setContextProperty(QStringLiteral("audioController"), &audioController);
     engine.rootContext()->setContextProperty(QStringLiteral("castController"), &castController);
+    engine.rootContext()->setContextProperty(QStringLiteral("desktopIntegration"), &desktopIntegration);
 
 #ifdef PEERPOLIS_HAS_DBUS
     MprisController mprisController(&audioController, &app);

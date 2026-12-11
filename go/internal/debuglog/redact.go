@@ -103,6 +103,10 @@ func IsSensitiveCommand(cmd string) bool {
 		return true
 	case strings.HasPrefix(c, "transfers.close"):
 		return true
+	case strings.HasPrefix(c, "diagnostics.bundle."):
+		// UI M68: the preview/save payloads carry the whole diagnostics bundle,
+		// which must never be retained in command traces or exports.
+		return true
 	case strings.HasPrefix(c, "transfers.list"), strings.HasPrefix(c, "transfers.peers"):
 		// UI M61.1: these payloads carry local album/artist identity alongside
 		// info hashes, so debug traces must never retain them verbatim.

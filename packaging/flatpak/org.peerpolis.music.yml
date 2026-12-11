@@ -14,6 +14,9 @@ finish-args:
   - --device=dri
   - --socket=pulseaudio
   - --own-name=org.mpris.MediaPlayer2.peerpolis_music
+  # UI Milestone 68: desktop notifications and the status-notifier tray icon.
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher
   # Allow connecting to a host-side peerpolisd daemon Unix socket if present
   - --filesystem=xdg-run/peerpolis.sock:ro
 

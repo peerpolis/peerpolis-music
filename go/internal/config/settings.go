@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -402,6 +403,24 @@ type TrackerSettings struct {
 	AutoEnableDiscovered bool `json:"auto_enable_discovered"`
 }
 
+// DesktopSettings is the UI M68 client-local desktop integration policy. It
+// covers the tray/mini player, actionable OS notifications, the update check
+// and the opt-in local crash report. It holds no secrets and no paths.
+type DesktopSettings struct {
+	TrayEnabled                  bool   `json:"tray_enabled"`
+	CloseToTray                  bool   `json:"close_to_tray"`
+	CloseToTrayHintShown         bool   `json:"close_to_tray_hint_shown"`
+	NotificationsEnabled         bool   `json:"notifications_enabled"`
+	NotifyDownloads              bool   `json:"notify_downloads"`
+	NotifyPlaybackErrors         bool   `json:"notify_playback_errors"`
+	NotifyUpdateAvailable        bool   `json:"notify_update_available"`
+	NotificationsIncludeTitles   bool   `json:"notifications_include_titles"`
+	UpdateCheckEnabled           bool   `json:"update_check_enabled"`
+	UpdateChannel                string `json:"update_channel"`
+	UpdateNoticeDismissedVersion string `json:"update_notice_dismissed_version"`
+	CrashReportsEnabled          bool   `json:"crash_reports_enabled"`
+}
+
 // Settings is the persisted JSON application configuration.
 type Settings struct {
 	Metadata MetadataSettings `json:"metadata"`
@@ -426,6 +445,8 @@ type Settings struct {
 	Continuity ContinuitySettings `json:"continuity"`
 	// Cast is the UI M66 client-local recall of the last used DLNA renderer.
 	Cast CastSettings `json:"cast"`
+	// Desktop is the UI M68 client-local desktop integration policy.
+	Desktop DesktopSettings `json:"desktop"`
 	// HomeDiscover configures the optional discovery shelves shown on HomeView (UI M42).
 	HomeDiscover HomeDiscoverSettings `json:"home_discover"`
 }
@@ -717,6 +738,20 @@ func DefaultSettings() Settings {
 			PromptOnLaunch:    true,
 			NeverAskDeviceIDs: []string{},
 		},
+		Desktop: DesktopSettings{
+			TrayEnabled:                  true,
+			CloseToTray:                  true,
+			CloseToTrayHintShown:         false,
+			NotificationsEnabled:         true,
+			NotifyDownloads:              true,
+			NotifyPlaybackErrors:         true,
+			NotifyUpdateAvailable:        true,
+			NotificationsIncludeTitles:   false,
+			UpdateCheckEnabled:           false,
+			UpdateChannel:                "stable",
+			UpdateNoticeDismissedVersion: "",
+			CrashReportsEnabled:          false,
+		},
 		HomeDiscover: HomeDiscoverSettings{
 			FreshReleasesEnabled:   false,
 			PopularAllTimeEnabled:  true,
@@ -936,7 +971,31 @@ func normalizeSettings(s Settings) Settings {
 	s.HomeDiscover.SelectedDecade = NormalizeHomeDecade(s.HomeDiscover.SelectedDecade)
 	s.Continuity.NeverAskDeviceIDs = NormalizeContinuityNeverAsk(s.Continuity.NeverAskDeviceIDs)
 	s.Cast = normalizeCastSettings(s.Cast)
+	s.Desktop.UpdateChannel = normalizeUpdateChannel(s.Desktop.UpdateChannel)
+	s.Desktop.UpdateNoticeDismissedVersion = normalizeDismissedVersion(s.Desktop.UpdateNoticeDismissedVersion)
 	return s
+}
+
+var semverDismissedRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
+
+// normalizeUpdateChannel maps an unknown channel to the stable default.
+func normalizeUpdateChannel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "beta":
+		return "beta"
+	default:
+		return "stable"
+	}
+}
+
+// normalizeDismissedVersion keeps only a plausible SemVer value; a malformed
+// value is forgotten rather than persisted forever.
+func normalizeDismissedVersion(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || !semverDismissedRE.MatchString(v) {
+		return ""
+	}
+	return v
 }
 
 // normalizeCastSettings trims and bounds the persisted last renderer.

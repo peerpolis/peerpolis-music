@@ -10,4 +10,6 @@ Terminal=false
 Categories=AudioVideo;Audio;Player;Qt;
 Keywords=music;audio;streaming;peerpolis;p2p;flac;lyrics;
 StartupNotify=true
+X-GNOME-UsesNotifications=true
+SingleMainWindow=true
 StartupWMClass=org.peerpolis.music

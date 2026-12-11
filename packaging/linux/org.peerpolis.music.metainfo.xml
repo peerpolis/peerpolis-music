@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.79.0" date="2026-12-11">
+      <description>
+        <p>
+          Desktop integration: a system-tray icon and mini player that keep
+          playback running when the window is closed, actionable desktop
+          notifications with no spam, an honest signed/unverified update check
+          that only opens the download page and never installs anything, a
+          redacted diagnostics bundle you preview before saving, and opt-in
+          local crash reports that stay on this computer.
+        </p>
+      </description>
+    </release>
     <release version="0.78.0" date="2026-12-11">
       <description>
         <p>

@@ -459,6 +459,42 @@ QtObject {
             text: qsTr("Reconcile checks mirror files against content hashes and the daemon; Evict cache frees evictable cache space."),
             note: qsTr("Deliberate downloads and currently playing tracks are never evicted."),
             noteLevel: "info"
+        },
+        "desktop.tray": {
+            text: qsTr("Keep a system-tray icon while the app is running."),
+            note: qsTr("Some desktops require a status-notifier extension; without one the tray controls are unavailable and closing the window quits.")
+        },
+        "desktop.close_to_tray": {
+            text: qsTr("Closing the window hides it to the tray and keeps playback running."),
+            note: qsTr("Turn this off to make the close button quit PeerPolis Music.")
+        },
+        "desktop.notifications": {
+            text: qsTr("Show one desktop notification for finished downloads, failed downloads, playback errors and available updates."),
+            note: qsTr("Nothing is shown while the main window is active, and duplicate events are suppressed.")
+        },
+        "desktop.notification_titles": {
+            text: qsTr("Include album and track names in desktop notifications."),
+            note: qsTr("Off by default. File paths are never included."),
+            noteLevel: "warning"
+        },
+        "desktop.update_check": {
+            text: qsTr("Check for a newer release once at launch."),
+            note: qsTr("Off by default. The manual Check now button always works; updates are never downloaded or installed automatically.")
+        },
+        "desktop.update_channel": {
+            text: qsTr("Stable receives final releases; Beta also receives prereleases."),
+            note: qsTr("A release is labelled signed only after its manifest signature is verified.")
+        },
+        "desktop.crash_reports": {
+            text: qsTr("Save a local crash report on the next fatal error."),
+            note: qsTr("Off by default. The report stays on this computer and is never uploaded; you can preview, save or delete it."),
+            noteLevel: "warning"
+        },
+        "action.update_check": {
+            text: qsTr("Check the signed update manifest now.")
+        },
+        "action.update_download_page": {
+            text: qsTr("Open the release page in your browser. Nothing is installed.")
         }
     })
 

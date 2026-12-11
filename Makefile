@@ -1,4 +1,4 @@
-.PHONY: version version-check version-check-test version-surfaces bump-version release-check proto proto-check core-lib core-lib-android build-app build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify verify-full clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
+.PHONY: version version-check version-check-test version-surfaces bump-version release-check sign-update-manifest proto proto-check core-lib core-lib-android build-app build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify verify-full clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -41,6 +41,14 @@ bump-version:
 	./scripts/bump-version.sh "$(NEW_VERSION)"
 
 release-check: version-check version-check-test validate-packaging
+
+# UI Milestone 68: offline release-manager helper. Requires MANIFEST and KEY.
+sign-update-manifest:
+	@if [ -z "$(MANIFEST)" ] || [ -z "$(KEY)" ]; then \
+		echo "usage: make sign-update-manifest MANIFEST=<manifest.json> KEY=<private-key-file>" >&2; \
+		exit 2; \
+	fi
+	./scripts/sign-update-manifest.sh sign "$(MANIFEST)" "$(KEY)"
 
 proto:
 	mkdir -p pkg/protocol/v1

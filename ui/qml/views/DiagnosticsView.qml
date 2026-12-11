@@ -22,6 +22,8 @@ Item {
     property bool actionBannerIsError: false
 
     property string reqDiagId: ""
+    property string reqBundlePreviewId: ""
+    property string reqBundleSaveId: ""
     property string reqGCId: ""
     property string reqAuditId: ""
 
@@ -381,6 +383,27 @@ Item {
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === diagnosticsView.reqBundlePreviewId && method === "diagnostics.bundle.preview") {
+                diagnosticsView.reqBundlePreviewId = ""
+                bundleDialog.busy = false
+                if (!ok) {
+                    bundleDialog.errorText = error || qsTr("Couldn't prepare the diagnostics bundle.")
+                    return
+                }
+                bundleDialog.bundleText = data && data.text ? String(data.text) : ""
+                bundleDialog.bundleDigest = data && data.sha256 ? String(data.sha256) : ""
+                bundleDialog.defaultPath = data && data.default_path ? String(data.default_path) : ""
+                return
+            }
+            if (requestId === diagnosticsView.reqBundleSaveId && method === "diagnostics.bundle.save") {
+                diagnosticsView.reqBundleSaveId = ""
+                if (!ok) {
+                    bundleDialog.errorText = error || qsTr("Couldn't save the diagnostics bundle there.")
+                    return
+                }
+                bundleDialog.close()
+                return
+            }
             if (requestId === diagnosticsView.reqDiagId && method === "diagnostics.get") {
                 diagnosticsView.reqDiagId = ""
                 diagnosticsView.loading = false
@@ -546,6 +569,16 @@ Item {
             }
 
             Item { Layout.fillWidth: true }
+
+            Button {
+                objectName: "diagnosticsBundleButton"
+                text: qsTr("Save diagnostics bundle…")
+                Accessible.name: text
+                Accessible.description: qsTr("Previews and saves a redacted diagnostics bundle")
+                implicitHeight: 32
+                onClicked: bundleDialog.open()
+                HoverToolTip { text: qsTr("Preview and save a redacted diagnostics bundle") }
+            }
         }
 
         DebugView {
@@ -1766,5 +1799,11 @@ Item {
             }
         }
         }
+    }
+
+    DiagnosticsBundleDialog {
+        id: bundleDialog
+        onPreviewRequested: diagnosticsView.previewBundle()
+        onSaveRequested: function(path) { diagnosticsView.saveBundle(path) }
     }
 }

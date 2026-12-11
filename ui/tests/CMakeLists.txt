@@ -1494,3 +1494,92 @@ set_target_properties(test_m71_ui PROPERTIES
 )
 
 add_test(NAME m71_ui COMMAND test_m71_ui)
+
+# UI Milestone 68: tray actions, update-check presentation and single instance.
+qt_add_executable(test_m68_desktop
+    test_m68_desktop.cpp
+    test_audio_backend.h
+)
+
+target_compile_options(test_m68_desktop PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m68_desktop PRIVATE
+    peerpolis_music_ui
+    Qt6::Test
+)
+
+set_target_properties(test_m68_desktop PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m68_desktop COMMAND test_m68_desktop)
+
+# UI Milestone 68: actionable-only notifications.
+qt_add_executable(test_m68_notifications
+    test_m68_notifications.cpp
+)
+
+target_compile_options(test_m68_notifications PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m68_notifications PRIVATE
+    peerpolis_music_ui
+    Qt6::Test
+)
+
+set_target_properties(test_m68_notifications PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m68_notifications COMMAND test_m68_notifications)
+
+# UI Milestone 68: opt-in local crash reports.
+qt_add_executable(test_m68_crash
+    test_m68_crash.cpp
+)
+
+target_compile_options(test_m68_crash PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m68_crash PRIVATE
+    peerpolis_music_ui
+    Qt6::Test
+)
+
+set_target_properties(test_m68_crash PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m68_crash COMMAND test_m68_crash)
+
+# UI Milestone 68: offscreen QML suite for the mini player, settings, update
+# card, diagnostics bundle and crash/quit dialogs.
+qt_add_executable(test_m68_ui
+    test_m68_ui.cpp
+    stub_core_bridge.h
+    fake_desktop_integration.h
+)
+
+target_compile_options(test_m68_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m68_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m68_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m68_ui COMMAND test_m68_ui)

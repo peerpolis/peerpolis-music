@@ -51,6 +51,17 @@ if(UNIX AND NOT APPLE AND NOT ANDROID)
     endif()
 endif()
 
+# UI Milestone 68: the tray uses QSystemTrayIcon/QMenu (Qt Widgets) on the
+# Linux desktop executable only. Library and offscreen tests stay on
+# QGuiApplication and never link Widgets.
+set(PEERPOLIS_HAS_TRAY OFF)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+    find_package(Qt6 COMPONENTS Widgets QUIET)
+    if(Qt6Widgets_FOUND)
+        set(PEERPOLIS_HAS_TRAY ON)
+    endif()
+endif()
+
 set(PEERPOLIS_HAS_MPV OFF)
 if(PEERPOLIS_ENABLE_MPV AND NOT ANDROID)
     find_package(PkgConfig QUIET)
@@ -119,6 +130,18 @@ qt_add_library(peerpolis_music_ui STATIC
     ui/cpp/cast_backend.cpp
     ui/cpp/cast_controller.h
     ui/cpp/cast_controller.cpp
+    ui/cpp/tray_controller.h
+    ui/cpp/tray_controller.cpp
+    ui/cpp/notifier.h
+    ui/cpp/notifier.cpp
+    ui/cpp/update_checker.h
+    ui/cpp/update_checker.cpp
+    ui/cpp/crash_handler.h
+    ui/cpp/crash_handler.cpp
+    ui/cpp/single_instance.h
+    ui/cpp/single_instance.cpp
+    ui/cpp/desktop_integration.h
+    ui/cpp/desktop_integration.cpp
 )
 
 if(PEERPOLIS_HAS_MPV)
@@ -237,6 +260,12 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/CastStatusChip.qml
         ui/qml/components/ContinuityPrompt.qml
         ui/qml/components/ContinuityConfirmDialog.qml
+        ui/qml/components/MiniPlayer.qml
+        ui/qml/components/DesktopSettingsSection.qml
+        ui/qml/components/UpdateCard.qml
+        ui/qml/components/DiagnosticsBundleDialog.qml
+        ui/qml/components/CrashReportDialog.qml
+        ui/qml/components/DesktopQuitDialog.qml
         ui/qml/components/KeyboardShortcutsDialog.qml
         ui/qml/components/EqualizerDialog.qml
         ui/qml/components/QueuePanel.qml
@@ -286,6 +315,15 @@ target_link_libraries(peerpolis_music_ui PUBLIC
 qt_add_executable(peerpolis-music
     ui/cpp/main.cpp
 )
+
+if(PEERPOLIS_HAS_TRAY)
+    target_sources(peerpolis-music PRIVATE
+        ui/cpp/tray_presenter_qt.h
+        ui/cpp/tray_presenter_qt.cpp
+    )
+    target_compile_definitions(peerpolis-music PRIVATE PEERPOLIS_HAS_TRAY=1)
+    target_link_libraries(peerpolis-music PRIVATE Qt6::Widgets)
+endif()
 
 qt_add_resources(peerpolis-music "peerpolis_icons"
     PREFIX "/icons"

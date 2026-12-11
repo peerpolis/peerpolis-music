@@ -14,6 +14,75 @@ All notable changes to PeerPolis Music are documented here. The format follows
   contract as UI M66. The plan and the library evaluation live in
   `UI_M66.1_CHROMECAST_PLAN.md`. Documentation only — no shipped behaviour changed.
 
+## [0.79.0] - 2026-12-11
+
+UI Milestone 68 — Desktop Integration & Update Safety
+([SPEC.md §8 UI M68](SPEC.md#ui-milestone-68-desktop-integration--update-safety)).
+
+### Added
+
+- **Tray and mini player**: a system-tray icon with Show / Mini Player /
+  Play-Pause / Previous / Next / Quit, a compact mini-player window that shares
+  the single `AudioController`, close-to-tray with a one-time hint, a
+  quit confirmation when playback or client-driven downloads are active,
+  and a per-user single-instance guard (a second launch raises the first).
+  Desktops without a status-notifier host keep working: the controls explain
+  the degradation and closing the window quits.
+- **Actionable OS notifications**: finished and failed downloads, playback
+  errors that stop the music, and available updates — with dedupe keys, burst
+  aggregation, rate limits and active-window suppression. Album/track names
+  are opt-in; paths, URLs and raw daemon errors are never included.
+- **Signed update check**: the Go core fetches a signed release manifest,
+  verifies a detached Ed25519 signature when a key is pinned, compares SemVer
+  (stable/beta channels), and reports `up_to_date`, `update_available`,
+  `unverified` or `check_failed` with the constructed GitHub release page.
+  There is no auto-download, no installer and no silent update. With no
+  release key provisioned the app honestly reports every release as
+  **unverified** and never shows a signed badge.
+- **Redacted diagnostics bundle**: preview-before-save JSON containing app/Qt/OS
+  versions, desktop policy, daemon diagnostics aggregates, an allowlisted
+  settings summary and a bounded log tail. Settings secrets, peer identities,
+  remote addresses, public IPs, tracker hosts (hashed), group/content hashes,
+  device names and library paths are removed; the SHA-256 of the previewed text
+  is shown and the save is bound to it. Export is path-safe (`0600`, atomic,
+  symlink-refusing).
+- **Opt-in local crash reports**: off by default. When enabled, a fatal signal
+  saves a bounded local report (signal, versions, redacted last log lines and a
+  best-effort stack trace); the next launch offers Preview / Save / Delete.
+  Nothing is uploaded and there is no telemetry endpoint.
+- A new `[desktop]` settings section (tray, close-to-tray, notifications,
+  update channel/auto-check, crash-report consent) with schema-v2 hints and
+  help text.
+
+### Changed
+
+- The desktop executable uses `QApplication` (Qt Widgets) only for the tray;
+  the UI library and every offscreen test remain on `QGuiApplication`.
+- Quit now flushes the existing playback session and continuity marker before
+  exit when it is triggered from the tray or the quit dialog.
+
+### Security
+
+- Update metadata is TLS-only, size-capped, redirect-guarded and never read
+  from a manifest URL; a signature claim exists only on a successful Ed25519
+  verification.
+- Diagnostics and crash artifacts are local files with `0600` permissions and
+  structural allowlist redaction; `diagnostics.bundle.*` is fully redacted from
+  debug traces and exports.
+- Flatpak gains only `--talk-name=org.freedesktop.Notifications` and
+  `--talk-name=org.kde.StatusNotifierWatcher`.
+
+### Verification
+
+- `TestM68TrayActionsAndMiniPlayer`, `TestM68NotificationsOnlyForActionableEvents`,
+  `TestM68UpdateCheckNoSilentInstall`, `TestM68DiagnosticsBundleRedacted`,
+  `TestM68UpdateManifestSignatureStates`, `TestM68UpdateNoUserIdentifiers`,
+  `TestM68DesktopSettingsDefaultsAndValidation`,
+  `TestM68CrashConsentMarkerLifecycle`, `TestM68DiagnosticsBundlePathSafety`,
+  `TestM68DiagnosticsBundleSizeCaps`, offscreen `m68_ui`, plus `m68_desktop`,
+  `m68_notifications`, `m68_crash`; `CGO_ENABLED=0`, `-race`,
+  `make version-check`, `make release-check` and `make verify`.
+
 ## [0.78.0] - 2026-12-11
 
 UI Milestone 66 — Casting & Output Devices

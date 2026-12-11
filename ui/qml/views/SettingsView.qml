@@ -97,6 +97,50 @@ ScrollView {
     // this is only the policy switch and a read-only status line).
     property bool playbackSessionRemember: true
     property string pendingPlaybackSessionReqId: ""
+    // UI Milestone 68: desktop integration policy and local crash report state.
+    readonly property bool hasDesktopIntegration: typeof desktopIntegration !== "undefined" && desktopIntegration !== null
+    property bool desktopTrayEnabled: true
+    property bool desktopCloseToTray: true
+    property bool desktopNotificationsEnabled: true
+    property bool desktopNotifyDownloads: true
+    property bool desktopNotifyPlaybackErrors: true
+    property bool desktopNotifyUpdates: true
+    property bool desktopNotificationTitles: false
+    property bool desktopUpdateCheckEnabled: false
+    property string desktopUpdateChannel: "stable"
+    property string desktopUpdateNoticeDismissedVersion: ""
+    property bool desktopCrashReportsEnabled: false
+    property string crashReportPreviewText: ""
+
+    function applyDesktopSetting(key, value) {
+        switch (key) {
+        case "tray_enabled": desktopTrayEnabled = value; break
+        case "close_to_tray": desktopCloseToTray = value; break
+        case "notifications_enabled": desktopNotificationsEnabled = value; break
+        case "notify_downloads": desktopNotifyDownloads = value; break
+        case "notify_playback_errors": desktopNotifyPlaybackErrors = value; break
+        case "notify_update_available": desktopNotifyUpdates = value; break
+        case "notifications_include_titles": desktopNotificationTitles = value; break
+        case "crash_reports_enabled": desktopCrashReportsEnabled = value; break
+        default: return
+        }
+        saveSettings()
+        if (settingsView.hasDesktopIntegration) {
+            desktopIntegration.applyDesktopSettings({
+                tray_enabled: desktopTrayEnabled,
+                close_to_tray: desktopCloseToTray,
+                notifications_enabled: desktopNotificationsEnabled,
+                notify_downloads: desktopNotifyDownloads,
+                notify_playback_errors: desktopNotifyPlaybackErrors,
+                notify_update_available: desktopNotifyUpdates,
+                notifications_include_titles: desktopNotificationTitles,
+                crash_reports_enabled: desktopCrashReportsEnabled,
+                update_check_enabled: desktopUpdateCheckEnabled,
+                update_channel: desktopUpdateChannel
+            })
+        }
+    }
+
     // UI Milestone 71: cross-device continuity policy and muted devices.
     property bool continuityEnabled: true
     property bool continuityPromptOnLaunch: true
@@ -1315,6 +1359,19 @@ ScrollView {
                 enabled: continuityEnabled,
                 prompt_on_launch: continuityPromptOnLaunch
             },
+            desktop: {
+                tray_enabled: desktopTrayEnabled,
+                close_to_tray: desktopCloseToTray,
+                notifications_enabled: desktopNotificationsEnabled,
+                notify_downloads: desktopNotifyDownloads,
+                notify_playback_errors: desktopNotifyPlaybackErrors,
+                notify_update_available: desktopNotifyUpdates,
+                notifications_include_titles: desktopNotificationTitles,
+                update_check_enabled: desktopUpdateCheckEnabled,
+                update_channel: desktopUpdateChannel,
+                update_notice_dismissed_version: desktopUpdateNoticeDismissedVersion,
+                crash_reports_enabled: desktopCrashReportsEnabled
+            },
             network: {
                 wifi_quality_profile: wifiQualityProfile,
                 metered_quality_profile: meteredQualityProfile,
@@ -1418,6 +1475,23 @@ ScrollView {
             continuityEnabled = data.continuity.enabled !== undefined ? !!data.continuity.enabled : true
             continuityPromptOnLaunch = data.continuity.prompt_on_launch !== undefined
                 ? !!data.continuity.prompt_on_launch : true
+        }
+        if (data.desktop) {
+            var d = data.desktop
+            desktopTrayEnabled = d.tray_enabled !== undefined ? !!d.tray_enabled : true
+            desktopCloseToTray = d.close_to_tray !== undefined ? !!d.close_to_tray : true
+            desktopNotificationsEnabled = d.notifications_enabled !== undefined ? !!d.notifications_enabled : true
+            desktopNotifyDownloads = d.notify_downloads !== undefined ? !!d.notify_downloads : true
+            desktopNotifyPlaybackErrors = d.notify_playback_errors !== undefined ? !!d.notify_playback_errors : true
+            desktopNotifyUpdates = d.notify_update_available !== undefined ? !!d.notify_update_available : true
+            desktopNotificationTitles = d.notifications_include_titles !== undefined ? !!d.notifications_include_titles : false
+            desktopUpdateCheckEnabled = d.update_check_enabled !== undefined ? !!d.update_check_enabled : false
+            desktopUpdateChannel = d.update_channel === "beta" ? "beta" : "stable"
+            desktopUpdateNoticeDismissedVersion = d.update_notice_dismissed_version ? String(d.update_notice_dismissed_version) : ""
+            desktopCrashReportsEnabled = d.crash_reports_enabled !== undefined ? !!d.crash_reports_enabled : false
+            if (settingsView.hasDesktopIntegration) {
+                desktopIntegration.applyDesktopSettings(d)
+            }
         }
         if (data.playback) {
             qualityProfile = data.playback.quality_profile ? data.playback.quality_profile : "lossless"
@@ -7296,11 +7370,96 @@ ScrollView {
             }
         }
 
+        DesktopSettingsSection {
+            id: desktopSettingsSection
+            objectName: "desktopSettingsSectionCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            trayAvailable: settingsView.hasDesktopIntegration ? desktopIntegration.trayAvailable : false
+            trayEnabled: settingsView.desktopTrayEnabled
+            closeToTray: settingsView.desktopCloseToTray
+            notificationsEnabled: settingsView.desktopNotificationsEnabled
+            notifyDownloads: settingsView.desktopNotifyDownloads
+            notifyPlaybackErrors: settingsView.desktopNotifyPlaybackErrors
+            notifyUpdates: settingsView.desktopNotifyUpdates
+            notificationTitles: settingsView.desktopNotificationTitles
+            crashReportsEnabled: settingsView.desktopCrashReportsEnabled
+            crashReportAvailable: settingsView.hasDesktopIntegration ? desktopIntegration.crashReportAvailable : false
+            crashReportSummary: settingsView.hasDesktopIntegration ? desktopIntegration.crashReportSummary : ""
+            notificationBackend: settingsView.hasDesktopIntegration ? desktopIntegration.notificationBackend : "none"
+            onSettingChanged: function(key, value) { settingsView.applyDesktopSetting(key, value) }
+            onCrashPreviewRequested: {
+                if (!settingsView.hasDesktopIntegration) return
+                settingsView.crashReportPreviewText = desktopIntegration.previewCrashReport()
+                crashReportDialog.reportText = settingsView.crashReportPreviewText
+                crashReportDialog.reportSummary = desktopIntegration.crashReportSummary
+                crashReportDialog.open()
+            }
+            onCrashDeleteRequested: {
+                if (settingsView.hasDesktopIntegration) desktopIntegration.discardCrashReport()
+            }
+        }
+
+        UpdateCard {
+            id: updateCard
+            objectName: "updateCardView"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            state: settingsView.hasDesktopIntegration ? desktopIntegration.updateState : "not_checked"
+            reason: settingsView.hasDesktopIntegration ? desktopIntegration.updateReason : ""
+            currentVersion: settingsView.hasDesktopIntegration ? desktopIntegration.updateCurrentVersion : ""
+            latestVersion: settingsView.hasDesktopIntegration ? desktopIntegration.updateLatestVersion : ""
+            signatureStatus: settingsView.hasDesktopIntegration ? desktopIntegration.updateSignatureStatus : ""
+            downloadUrl: settingsView.hasDesktopIntegration ? desktopIntegration.updateDownloadUrl : ""
+            message: settingsView.hasDesktopIntegration ? desktopIntegration.updateMessage : ""
+            autoCheck: settingsView.desktopUpdateCheckEnabled
+            channel: settingsView.desktopUpdateChannel
+            onCheckRequested: function(force) {
+                if (settingsView.hasDesktopIntegration) desktopIntegration.checkForUpdates(force)
+            }
+            onDownloadRequested: {
+                if (settingsView.hasDesktopIntegration) desktopIntegration.openDownloadPage()
+            }
+            onDismissRequested: function(version) {
+                settingsView.desktopUpdateNoticeDismissedVersion = version
+                settingsView.saveSettings()
+                if (settingsView.hasDesktopIntegration) desktopIntegration.dismissUpdateVersion(version)
+            }
+            onAutoCheckToggled: function(enabled) {
+                settingsView.desktopUpdateCheckEnabled = enabled
+                settingsView.saveSettings()
+                if (enabled && settingsView.hasDesktopIntegration) desktopIntegration.checkForUpdates(false)
+            }
+            onUpdateChannelChanged: function(channel) {
+                settingsView.desktopUpdateChannel = channel
+                settingsView.saveSettings()
+            }
+        }
+
         AboutSection {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
             Layout.bottomMargin: Theme.spaceLg
+        }
+    }
+
+    CrashReportDialog {
+        id: crashReportDialog
+        onSaveRequested: function(path) {
+            if (settingsView.hasDesktopIntegration && desktopIntegration.saveCrashReport(path)) {
+                settingsView.statusMessage = qsTr("Crash report saved.")
+                settingsView.statusIsError = false
+            } else {
+                settingsView.statusMessage = qsTr("Couldn't save the crash report there.")
+                settingsView.statusIsError = true
+            }
+        }
+        onDeleteRequested: {
+            if (settingsView.hasDesktopIntegration) desktopIntegration.discardCrashReport()
+            crashReportDialog.close()
         }
     }
 

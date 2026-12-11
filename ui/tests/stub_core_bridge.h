@@ -524,6 +524,8 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool sessionRestoreSettled MEMBER sessionRestoreSettled NOTIFY propertyChanged)
 
 signals:
+    void playbackStateChanged();
+    void errorStringChanged();
     void propertyChanged();
     // UI Milestone 64: granular comfort signals consumed by PlayerBar/NowPlayingSheet.
     void playbackSpeedChanged();
@@ -807,6 +809,7 @@ public:
         ++togglePlayPauseCalls;
         playing = !playing;
         emit propertyChanged();
+        emit playbackStateChanged();
     }
     Q_INVOKABLE void next() { ++nextCalls; }
     Q_INVOKABLE void previous() { ++previousCalls; }

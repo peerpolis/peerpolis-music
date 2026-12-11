@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -561,6 +562,19 @@ type Router struct {
 	searchFlights  map[searchCacheKey]*searchFlight
 	searchCacheGen uint64
 	searchNow      func() time.Time
+
+	// UI M68: deterministic desktop clock, update-check cache/seams and the
+	// diagnostics-bundle preview cache/seams. All are test-only overrides when
+	// nil except desktopNow (defaults to time.Now).
+	desktopNow                func() time.Time
+	updateMu                  sync.Mutex
+	updateCache               map[string]updateCacheEntry
+	updateSource              updateSource
+	updateKeys                map[string]ed25519.PublicKey
+	bundleMu                  sync.Mutex
+	bundlePreview             *bundlePreviewCache
+	bundleLogs                func() []debuglog.LogEntry
+	bundleDiagnosticsOverride *DiagnosticsDTO
 }
 
 // NewRouter creates a new pure-Go command router.
@@ -576,6 +590,8 @@ func NewRouter(cfg Config, emitter EventEmitter) *Router {
 		searchLRU:            list.New(),
 		searchFlights:        make(map[searchCacheKey]*searchFlight),
 		searchNow:            time.Now,
+		desktopNow:           time.Now,
+		updateCache:          make(map[string]updateCacheEntry),
 		albumSourcesInflight: make(map[string]*albumSourcesInflight),
 		albumDebridInflight:  make(map[string]context.CancelFunc),
 		debridStates:         newDebridStateCache(),
@@ -1124,6 +1140,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.ctx = rootCtx
 	r.cancel = cancel
 	r.paths = paths
+	// UI M68: mirror the crash-reporting consent to the marker the C++ handler
+	// reads before any RPC reply can arrive (and clean up on withdrawal).
+	r.syncDesktopCrashConsent(settingsStore.Get().Desktop.CrashReportsEnabled)
 	r.settingsStore = settingsStore
 	r.netTracker = netTracker
 	r.db = db
@@ -2054,6 +2073,12 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDiagnosticsRunAudit(callCtx, daemonClient, reqJSON)
 		case "diagnostics.runReachabilityTest":
 			return r.handleDiagnosticsRunReachabilityTest(callCtx, daemonClient, reqJSON)
+		case "update.check":
+			return r.handleUpdateCheck(store, reqJSON)
+		case "diagnostics.bundle.preview":
+			return r.handleDiagnosticsBundlePreview(store, reqJSON)
+		case "diagnostics.bundle.save":
+			return r.handleDiagnosticsBundleSave(reqJSON)
 		case "party.join":
 			return r.handlePartyJoin(callCtx, partyMgr, reqJSON)
 		case "party.leave":
@@ -2546,6 +2571,9 @@ func (r *Router) handleSettingsUpdate(
 	updated, err := store.Update(next)
 	if err != nil {
 		return EncodeError(fmt.Errorf("persist settings: %w", err))
+	}
+	if before.Desktop.CrashReportsEnabled != updated.Desktop.CrashReportsEnabled {
+		r.syncDesktopCrashConsent(updated.Desktop.CrashReportsEnabled)
 	}
 	if r.playbackComforts != nil {
 		r.playbackComforts.ApplySettings(updated.Playback)

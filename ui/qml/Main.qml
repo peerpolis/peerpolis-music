@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import PeerPolis.Music
 
 ApplicationWindow {
@@ -17,6 +18,83 @@ ApplicationWindow {
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool compactLayout: width < Theme.compactBreakpoint
+    // UI Milestone 68: desktop integration (tray, notifications, updates, crash).
+    readonly property bool hasDesktopIntegration: typeof desktopIntegration !== "undefined" && desktopIntegration !== null
+    readonly property bool closeToTrayEffective: hasDesktopIntegration && desktopIntegration.closeToTray
+    readonly property bool desktopUpdateCheckEnabled: desktopPolicy.update_check_enabled === true
+    property var desktopPolicy: ({})
+    property string desktopSettingsReqId: ""
+    property bool lastCloseHidToTray: false
+
+    function applyDesktopPolicy(policy) {
+        desktopPolicy = policy && typeof policy === "object" ? policy : ({})
+        if (hasDesktopIntegration) {
+            desktopIntegration.applyDesktopSettings(desktopPolicy)
+        }
+        if (desktopUpdateCheckEnabled) {
+            updateCheckTimer.restart()
+        } else {
+            updateCheckTimer.stop()
+        }
+    }
+
+    function showMainWindowFromTray() {
+        miniPlayerWindow.visible = false
+        root.show()
+        root.raise()
+        root.requestActivate()
+    }
+
+    function toggleMiniPlayerFromTray() {
+        if (miniPlayerWindow.visible) {
+            miniPlayerWindow.visible = false
+            return
+        }
+        root.hide()
+        miniPlayerWindow.visible = true
+        miniPlayerWindow.raise()
+        miniPlayerWindow.requestActivate()
+    }
+
+    function requestDesktopQuit() {
+        var busy = root.hasCtrl && (audioController.playing || audioController.activeDownloadsCount > 0)
+        if (busy) {
+            quitDialog.open()
+        } else {
+            Qt.quit()
+        }
+    }
+
+    onClosing: function(close) {
+        if (root.closeToTrayEffective) {
+            close.accepted = false
+            root.lastCloseHidToTray = true
+            root.hide()
+            if (!root.desktopPolicy.close_to_tray_hint_shown) {
+                if (root.hasDesktopIntegration) {
+                    desktopIntegration.notifyCloseToTrayHint()
+                }
+                if (root.hasBridge) {
+                    coreBridge.callAsyncParams("settings.update", {
+                        desktop: { close_to_tray_hint_shown: true }
+                    })
+                }
+                root.applyDesktopPolicy(Object.assign({}, root.desktopPolicy, { close_to_tray_hint_shown: true }))
+            }
+        } else {
+            root.lastCloseHidToTray = false
+            close.accepted = true
+            // UI M68: quitOnLastWindowClosed is disabled on desktop so a hidden
+            // main window survives; an explicit close is therefore an explicit quit.
+            Qt.quit()
+        }
+    }
+
+    onActiveChanged: {
+        if (root.hasDesktopIntegration) {
+            desktopIntegration.setWindowActive(root.active)
+        }
+    }
 
     // G5: Ancestor-aware text-input and IME composition detection (readOnly fields count).
     function isTextInputItem(item) {
@@ -1214,6 +1292,12 @@ ApplicationWindow {
         refreshDownloadsBadge()
         refreshLocalAvailability(true)
         scheduleReplayGainIndex(2500)
+        if (root.hasDesktopIntegration) {
+            desktopIntegration.setWindowActive(root.active)
+        }
+        if (root.hasBridge) {
+            root.desktopSettingsReqId = coreBridge.callAsyncParams("settings.get", {})
+        }
     }
 
     Timer {
@@ -1501,6 +1585,13 @@ Timer {
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === root.desktopSettingsReqId && method === "settings.get") {
+                root.desktopSettingsReqId = ""
+                if (ok && data && data.desktop) {
+                    root.applyDesktopPolicy(data.desktop)
+                }
+                return
+            }
             // UI Milestone 71: keep the launch offer in sync with settings changes and
             // per-device muting performed from the sheet or Settings.
             if (ok && (method === "settings.update" || method === "continuity.setNeverAsk")) {
@@ -1616,12 +1707,18 @@ Timer {
                         }
                     }
                     ToastService.show(error || qsTr("Download failed."), "error")
+                    if (req.action === "pin" && root.hasDesktopIntegration) {
+                        desktopIntegration.notifyDownloadFailed({ scope_key: req.scopeKey })
+                    }
                 } else if (data && data.canceled) {
                     ToastService.show(data.message || qsTr("Download canceled."), "info")
                 } else if (data && data.already_running) {
                     // no-op
                 } else if (req.action === "pin") {
                     ToastService.show(data && data.message ? data.message : qsTr("Download complete."), "success")
+                    if (root.hasDesktopIntegration) {
+                        desktopIntegration.notifyDownloadFinished({ scope_key: req.scopeKey })
+                    }
                 } else if (req.action === "unpin") {
                     ToastService.show(qsTr("Removed offline copy."), "success")
                 } else if (req.action === "cancel") {
@@ -1776,7 +1873,17 @@ Timer {
                 root.scheduleReplayGainIndex(1800)
             } else if (eventType === "downloads.updated" || eventType === "debrid.cloud.updated" || eventType === "transfers.updated") {
                 root.refreshDownloadsBadge()
-            } else if (eventType === "network.state.updated" || eventType === "settings.updated") {
+            } else if (eventType === "settings.updated") {
+                root.refreshOfflineAndNetworkState()
+                try {
+                    var settingsPayload = JSON.parse(payloadJson)
+                    if (settingsPayload && settingsPayload.desktop) {
+                        root.applyDesktopPolicy(settingsPayload.desktop)
+                    }
+                } catch (settingsError) {
+                    // Malformed settings events are ignored; the last applied policy stays.
+                }
+            } else if (eventType === "network.state.updated") {
                 root.refreshOfflineAndNetworkState()
             } else if (eventType === "library.sync.updated") {
                 libraryView.refreshSyncStatus()
@@ -2639,6 +2746,86 @@ Timer {
                 }
             }
         }
+    }
+
+    Connections {
+        target: root.hasDesktopIntegration ? desktopIntegration : null
+
+        function onShowMainWindowRequested() {
+            root.showMainWindowFromTray()
+        }
+
+        function onToggleMiniPlayerRequested() {
+            root.toggleMiniPlayerFromTray()
+        }
+
+        function onQuitRequested() {
+            root.requestDesktopQuit()
+        }
+    }
+
+    Connections {
+        target: root.hasCtrl ? audioController : null
+
+        function onPlaybackStateChanged() {
+            if (audioController.playing) {
+                playbackErrorNotifyTimer.stop()
+            }
+        }
+
+        function onErrorStringChanged() {
+            if (audioController.errorString.length > 0 && !audioController.playing) {
+                playbackErrorNotifyTimer.restart()
+            }
+        }
+    }
+
+    Timer {
+        id: playbackErrorNotifyTimer
+        interval: 3000
+        repeat: false
+        onTriggered: {
+            if (root.hasCtrl && !audioController.playing
+                    && audioController.errorString.length > 0
+                    && root.hasDesktopIntegration) {
+                desktopIntegration.notifyPlaybackError()
+            }
+        }
+    }
+
+    Timer {
+        id: updateCheckTimer
+        interval: 15000
+        repeat: false
+        onTriggered: {
+            if (root.hasDesktopIntegration && root.desktopUpdateCheckEnabled) {
+                desktopIntegration.checkForUpdates(false)
+            }
+        }
+    }
+
+    Window {
+        id: miniPlayerWindow
+        objectName: "miniPlayerWindow"
+        width: 380
+        height: 132
+        visible: false
+        color: "transparent"
+        title: qsTr("PeerPolis Music mini player")
+        flags: Qt.Tool | Qt.FramelessWindowHint
+
+        MiniPlayer {
+            anchors.fill: parent
+            onCloseRequested: miniPlayerWindow.visible = false
+            onOpenMainRequested: root.showMainWindowFromTray()
+        }
+    }
+
+    DesktopQuitDialog {
+        id: quitDialog
+        playing: root.hasCtrl && audioController.playing
+        activeDownloads: root.hasCtrl ? audioController.activeDownloadsCount : 0
+        onConfirmed: Qt.quit()
     }
 
     ToastHost {
