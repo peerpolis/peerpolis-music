@@ -35,6 +35,20 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 - Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
 
+## [0.73.2] - 2026-12-11
+
+### Fixed
+
+- YouTube candidates now report the configured **OPUS** preference regardless of
+  the order the provider lists formats. A list such as `["m4a", "webm"]` used to
+  surface "M4A" even when an OPUS stream existed; the codec picker now prefers
+  OPUS/WebM across the whole list, then M4A/AAC, then MP3.
+
+### Verification
+
+- `TestBestYouTubeCodecPrefersOpusRegardlessOfOrder`, `CGO_ENABLED=0`,
+  `make version-check`, and `make verify` pass.
+
 ## [0.73.1] - 2026-12-11
 
 ### Fixed

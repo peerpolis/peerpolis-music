@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=2162b505382a31f9a755475042fc8885a167dbbd
-core_commit_subject=feat(m35): token-authenticated remote control console and headless web UI
-api_proto_sha256=4323984a5234693646cafa4ecf39f2226dd39dd8baa5043898136ddfe79fe85c
-core_proto_sha256=75697b271dfef4630a5fad27350c583e8f35fa568482ffe19632aba5406d040a
-rpc_count=133
+core_commit=8b08ac833d6baec7989ae98aff40f36bbe1da311
+core_commit_subject=feat(m36): metadata-only library curation, artwork, duplicate merge and portable manifest
+api_proto_sha256=bb47e2eb4477632c7c7edc2d693453dcfdc27b67d2d8c2211e0ad9bd53136284
+core_proto_sha256=a5c213e03a0dcf18b13fa326968b0d708c6e568fa163530b8216c4f61424e04a
+rpc_count=140

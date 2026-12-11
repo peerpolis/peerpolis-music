@@ -276,15 +276,27 @@ func SanitizeYouTubeErrorText(raw string) string {
 }
 
 func bestYouTubeCodec(formats []string) string {
-	for _, f := range formats {
-		switch strings.ToLower(strings.TrimSpace(f)) {
-		case "opus", "webm":
-			return "OPUS"
-		case "m4a", "aac":
-			return "M4A"
-		case "mp3":
-			return "MP3"
+	// The preferred format must win regardless of the order YouTube lists the
+	// available formats: ["m4a", "webm"] used to report M4A even when an OPUS
+	// stream existed, contradicting the configured OPUS preference.
+	has := func(want ...string) bool {
+		for _, f := range formats {
+			for _, w := range want {
+				if strings.EqualFold(strings.TrimSpace(f), w) {
+					return true
+				}
+			}
 		}
+		return false
+	}
+	if has("opus", "webm") {
+		return "OPUS"
+	}
+	if has("m4a", "aac") {
+		return "M4A"
+	}
+	if has("mp3") {
+		return "MP3"
 	}
 	return "OPUS"
 }
