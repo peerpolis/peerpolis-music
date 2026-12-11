@@ -444,3 +444,46 @@ func newFiles(before, after map[string]bool) []string {
 	}
 	return diff
 }
+
+func TestM68ReleaseKeyIsPinned(t *testing.T) {
+	t.Parallel()
+	raw, err := base64.StdEncoding.DecodeString(updateReleasePublicKeyB64)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		t.Fatalf("pinned release key is not a 32-byte Ed25519 key: %v", err)
+	}
+	if len(releaseUpdateKeys) != 1 {
+		t.Fatalf("expected exactly one pinned release key, got %d", len(releaseUpdateKeys))
+	}
+	pinned, ok := releaseUpdateKeys[updateReleaseKeyID]
+	if !ok || !pinned.Equal(ed25519.PublicKey(raw)) {
+		t.Fatal("pinned release key does not match updateReleasePublicKeyB64")
+	}
+
+	// The production map (not a test override) is authoritative when Router.updateKeys
+	// is nil: a manifest naming the pinned key but signed by another key is invalid.
+	r, _ := startM68Router(t)
+	r.desktopNow = m68FixedNow
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := m68Manifest(t, "stable", updateReleaseKeyID, []updateRelease{m68Release("0.99.0", "stable", false)})
+	r.updateSource = &fakeUpdateSource{manifest: manifest, signature: m68Sign(wrongPriv, manifest)}
+	got := decodeM68[UpdateCheckResult](t, "update.check", callM68(t, r, "update.check", map[string]any{"channel": "stable", "force": true}))
+	if got.State != "check_failed" || got.Reason != "invalid_signature" {
+		t.Fatalf("wrong-key signature state = %s/%s, want check_failed/invalid_signature", got.State, got.Reason)
+	}
+	if got.SignatureStatus != "invalid" || got.DownloadPageURL != "" {
+		t.Fatalf("wrong-key signature leaked a download link: %+v", got)
+	}
+
+	// Without a signature the pinned key must not be guessed as verified. Use a
+	// fresh router so the previous failure is not served from the update cache.
+	r2, _ := startM68Router(t)
+	r2.desktopNow = m68FixedNow
+	r2.updateSource = &fakeUpdateSource{manifest: manifest}
+	got = decodeM68[UpdateCheckResult](t, "update.check", callM68(t, r2, "update.check", map[string]any{"channel": "stable", "force": true}))
+	if got.State != "unverified" || got.SignatureStatus != "unverified" {
+		t.Fatalf("unsigned manifest state = %s/%s, want unverified/unverified", got.State, got.SignatureStatus)
+	}
+}

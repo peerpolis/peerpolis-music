@@ -175,6 +175,13 @@ The in-app update check verifies a detached Ed25519 signature before it may
 label a release "signed". Signing is a separate, offline step: `release-check`
 never requires a private key.
 
+The first key is pinned in `go/internal/app/update_keys.go` as
+`key_id = ppmusic-release-2026`, with the raw public key
+`sS6RHPzJsVVOV84MWLv0chXWQFHYyXdqO8TC8Q0Q6Og=` (OpenSSH fingerprint
+`SHA256:FHIqOQLK3WX0KacRRCuLyIy7+XSlQ6+vOTvJHy2y66M`). The release manager must
+confirm that the offline private key matches this fingerprint before signing;
+the manifest's `key_id` must be exactly `ppmusic-release-2026`.
+
 1. Build the release artifacts and write `update-manifest.json` for the channel
    (`stable`, or `beta` for a prerelease) with each artifact's `sha256`/`size`.
    No URLs are stored: the app constructs the release page from the version.

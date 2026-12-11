@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.80.1] - 2026-12-11
+
+### Security
+
+- Pinned the first Ed25519 release-signing public key
+  (`key_id = ppmusic-release-2026`, OpenSSH fingerprint
+  `SHA256:FHIqOQLK3WX0KacRRCuLyIy7+XSlQ6+vOTvJHy2y66M`) in
+  `go/internal/app/update_keys.go`. A correctly signed update manifest can now
+  be reported as verified instead of always `unverified`; the private key stays
+  offline and is never committed. Until a release publishes
+  `update-manifest.json` + `.sig`, the check still reports `unverified` or
+  `not_published` honestly, and a signature made with any other key is
+  rejected as `invalid_signature` without exposing a download link.
+
+### Verification
+
+- `TestM68ReleaseKeyIsPinned` plus the existing M68 Go/C++/QML suites,
+  `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check` and
+  `make verify`.
+
 ### Documentation
 
 - Registered **UI Milestone 66.1** (Chromecast backend): casting to Chromecast/Google TV

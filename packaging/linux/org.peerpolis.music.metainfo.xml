@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.80.1" date="2026-12-11">
+      <description>
+        <p>
+          Pins the first release-signing public key so a correctly signed update
+          manifest can be verified. The private key stays offline; until a
+          release publishes its signed manifest the app keeps reporting update
+          status honestly and never shows a signed badge it cannot prove.
+        </p>
+      </description>
+    </release>
     <release version="0.80.0" date="2026-12-11">
       <description>
         <p>
