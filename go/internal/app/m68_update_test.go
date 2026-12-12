@@ -129,7 +129,7 @@ func TestM68UpdateCheckNoSilentInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := m68Manifest(t, "stable", "test-key", []updateRelease{m68Release("0.99.0", "stable", false)})
+	manifest := m68Manifest(t, "stable", "test-key", []updateRelease{m68Release("1.0.0", "stable", false)})
 	sig := m68Sign(priv, manifest)
 	source := &fakeUpdateSource{manifest: manifest, signature: sig}
 	r.updateSource = source
@@ -142,7 +142,7 @@ func TestM68UpdateCheckNoSilentInstall(t *testing.T) {
 	if got.State != "update_available" || got.Reason != "verified" || got.SignatureStatus != "verified" {
 		t.Fatalf("unexpected update result: %+v", got)
 	}
-	wantURL := "https://github.com/peerpolis/peerpolis-music/releases/tag/v0.99.0"
+	wantURL := "https://github.com/peerpolis/peerpolis-music/releases/tag/v1.0.0"
 	if got.DownloadPageURL != wantURL {
 		t.Fatalf("download URL = %q, want %q", got.DownloadPageURL, wantURL)
 	}
@@ -181,7 +181,7 @@ func TestM68UpdateManifestSignatureStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stable := m68Release("0.99.0", "stable", false)
+	stable := m68Release("1.0.0", "stable", false)
 
 	cases := []struct {
 		name        string
@@ -246,18 +246,18 @@ func TestM68UpdateManifestSignatureStates(t *testing.T) {
 		},
 		{
 			name: "prerelease on stable", channel: "stable",
-			manifest: m68Manifest(t, "stable", "k1", []updateRelease{m68Release("0.99.0-rc.1", "stable", true)}),
+			manifest: m68Manifest(t, "stable", "k1", []updateRelease{m68Release("1.0.0-rc.1", "stable", true)}),
 			keys:     map[string]ed25519.PublicKey{"k1": pub}, wantState: "check_failed", wantReason: "invalid_manifest", wantSig: "unverified",
 		},
 		{
 			name: "beta on stable", channel: "stable",
-			manifest: m68Manifest(t, "stable", "k1", []updateRelease{m68Release("0.99.0", "beta", false)}),
+			manifest: m68Manifest(t, "stable", "k1", []updateRelease{m68Release("1.0.0", "beta", false)}),
 			keys:     map[string]ed25519.PublicKey{"k1": pub}, wantState: "check_failed", wantReason: "invalid_manifest", wantSig: "unverified",
 		},
 		{
 			name: "beta prerelease", channel: "beta",
-			manifest:  m68Manifest(t, "beta", "k1", []updateRelease{m68Release("0.99.0-rc.2", "beta", true)}),
-			signature: m68Sign(priv, m68Manifest(t, "beta", "k1", []updateRelease{m68Release("0.99.0-rc.2", "beta", true)})),
+			manifest:  m68Manifest(t, "beta", "k1", []updateRelease{m68Release("1.0.0-rc.2", "beta", true)}),
+			signature: m68Sign(priv, m68Manifest(t, "beta", "k1", []updateRelease{m68Release("1.0.0-rc.2", "beta", true)})),
 			keys:      map[string]ed25519.PublicKey{"k1": pub}, wantState: "update_available", wantReason: "verified", wantSig: "verified",
 		},
 		{
@@ -467,7 +467,7 @@ func TestM68ReleaseKeyIsPinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := m68Manifest(t, "stable", updateReleaseKeyID, []updateRelease{m68Release("0.99.0", "stable", false)})
+	manifest := m68Manifest(t, "stable", updateReleaseKeyID, []updateRelease{m68Release("1.0.0", "stable", false)})
 	r.updateSource = &fakeUpdateSource{manifest: manifest, signature: m68Sign(wrongPriv, manifest)}
 	got := decodeM68[UpdateCheckResult](t, "update.check", callM68(t, r, "update.check", map[string]any{"channel": "stable", "force": true}))
 	if got.State != "check_failed" || got.Reason != "invalid_signature" {
