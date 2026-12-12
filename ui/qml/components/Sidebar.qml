@@ -11,6 +11,20 @@ Rectangle {
     // UI M72: settings sub-index, shown only while the Settings screen is open.
     property var settingsSections: []
     property string settingsActiveSection: ""
+    readonly property var settingsMenuModel: {
+        var out = []
+        var lastCategory = ""
+        for (var i = 0; i < settingsSections.length; ++i) {
+            var item = settingsSections[i]
+            var category = String(item.category || "")
+            if (category.length > 0 && category !== lastCategory) {
+                out.push({ header: true, id: "", label: category })
+                lastCategory = category
+            }
+            out.push({ header: false, id: item.id, label: item.label })
+        }
+        return out
+    }
     readonly property bool settingsOpen: sidebar.activeSection === "Settings"
     property bool coreConnected: false
     property bool daemonConnected: false
@@ -216,33 +230,49 @@ Rectangle {
             }
         }
 
-        // UI M72: settings sub-index, visible only while Settings is open.
-        ColumnLayout {
+        // UI M72 fix: settings sub-index, grouped and scrollable so every title
+        // remains reachable on short windows.
+        ScrollView {
+            id: settingsSubnavScroll
             Layout.fillWidth: true
-            spacing: 0
+            Layout.fillHeight: true
             visible: sidebar.settingsOpen && !sidebar.collapsed
+            clip: true
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
-            Repeater {
-                objectName: "settingsSectionsRepeater"
-                model: sidebar.settingsSections
+            ColumnLayout {
+                width: settingsSubnavScroll.width
+                spacing: 0
 
-                delegate: ItemDelegate {
-                    id: settingsSubnavBtn
-                    required property var modelData
-                    readonly property bool isCurrent: sidebar.settingsActiveSection === modelData.id
-                    objectName: "settingsSubnavButton"
-                    Layout.fillWidth: true
-                    implicitHeight: 30
-                    leftPadding: Theme.touchTargetMin + Theme.spaceSm
-                    text: modelData.label
-                    Accessible.name: qsTr("Open %1 settings").arg(modelData.label)
-                    Accessible.selected: settingsSubnavBtn.isCurrent
-                    onClicked: sidebar.settingsSectionSelected(modelData.id)
-                    background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: settingsSubnavBtn.isCurrent
-                            ? Theme.bgHover
-                            : (settingsSubnavBtn.hovered ? Theme.bgElevated : "transparent")
+                Repeater {
+                    objectName: "settingsSectionsRepeater"
+                    model: sidebar.settingsMenuModel
+
+                    delegate: ItemDelegate {
+                        id: settingsSubnavBtn
+                        required property var modelData
+                        readonly property bool isCurrent: !modelData.header && sidebar.settingsActiveSection === modelData.id
+                        objectName: "settingsSubnavButton"
+                        Layout.fillWidth: true
+                        implicitHeight: modelData.header ? 26 : 30
+                        enabled: !modelData.header
+                        leftPadding: modelData.header
+                            ? Theme.spaceSm
+                            : Theme.touchTargetMin + Theme.spaceSm
+                        text: modelData.header ? String(modelData.label).toUpperCase() : modelData.label
+                        font.pixelSize: modelData.header ? Theme.fontXs : Theme.fontSm
+                        font.bold: modelData.header
+                        Accessible.name: modelData.header ? modelData.label : qsTr("Open %1 settings").arg(modelData.label)
+                        Accessible.selected: settingsSubnavBtn.isCurrent
+                        onClicked: if (!modelData.header) sidebar.settingsSectionSelected(modelData.id)
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: modelData.header
+                                ? "transparent"
+                                : (settingsSubnavBtn.isCurrent
+                                    ? Theme.bgHover
+                                    : (settingsSubnavBtn.hovered ? Theme.bgElevated : "transparent"))
+                        }
                     }
                 }
             }

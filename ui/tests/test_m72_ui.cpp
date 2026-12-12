@@ -87,6 +87,7 @@ private slots:
     void searchFieldDrivesTheFilter();
     void sidebarSubmenuOnlyWhileSettingsOpen();
     void backToTopButtonAndScrollReset();
+    void settingsSearchFindsComponentText();
 };
 
 void TestM72Ui::settingsIndexAndDeepLinks()
@@ -217,9 +218,50 @@ void TestM72Ui::backToTopButtonAndScrollReset()
 
     QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
     QVERIFY(settings != nullptr);
-    QVERIFY(findByName(settings, QStringLiteral("settingsBackToTopButton")) != nullptr);
+    QQuickItem* button = findByName(settings, QStringLiteral("settingsBackToTopButton"));
+    QVERIFY(button != nullptr);
+    QQuickItem* content = qvariant_cast<QQuickItem*>(settings->property("contentItem"));
+    QVERIFY(content != nullptr);
+
+    content->setProperty("contentY", 600);
+    QTest::qWait(40);
+    QVERIFY(settings->property("scrollOffset").toReal() > 300);
+    QVERIFY(button->isVisible());
+    QVERIFY(button->property("y").toReal() > 500);
+
+    // Re-applying the active route must not reset a user who is reading lower.
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSection", Q_ARG(QVariant, QVariant(QStringLiteral("scrobbling")))));
+    QTest::qWait(40);
+    const qreal scrolled = settings->property("scrollOffset").toReal();
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSection", Q_ARG(QVariant, QVariant(QStringLiteral("scrobbling")))));
+    QTest::qWait(40);
+    QCOMPARE(settings->property("scrollOffset").toReal(), scrolled);
+
     QVERIFY(QMetaObject::invokeMethod(settings, "scrollToTop"));
     QCOMPARE(settings->property("scrollOffset").toReal(), 0.0);
+}
+
+void TestM72Ui::settingsSearchFindsComponentText()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    settings->setProperty("sectionQuery", QStringLiteral("crossfade"));
+    QVERIFY(QMetaObject::invokeMethod(settings, "updateSettingSearch"));
+    QTRY_VERIFY(settings->property("settingSearchResults").toList().size() > 0);
+    const QVariantList hits = settings->property("settingSearchResults").toList();
+    bool found = false;
+    for (const QVariant& hit : hits) {
+        const QVariantMap m = hit.toMap();
+        if (m.value(QStringLiteral("section")).toString() == QStringLiteral("audiophile")) found = true;
+    }
+    QVERIFY2(found, "component-text search should find the audiophile crossfade label");
 }
 
 QTEST_MAIN(TestM72Ui)
