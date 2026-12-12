@@ -94,6 +94,7 @@ private slots:
     void prefetchReadyEventWithoutGaplessHandoffStaysDataOnly();
     void prefetchTimeoutReturnsToIdleAndIgnoresLateEvent();
     void prefetchCancellationSemantics();
+    void m85YoutubeAffinityWarmsNextImmediately();
     void coreBridgeCapabilityMapsInitializedForEveryFeature();
     void crossfadeClampingStateTransitionsAndCancellation();
     void eqClampingReplayGainScalingAndLocaleSafeLavfi();
@@ -448,6 +449,37 @@ void TestAudioController::prefetchTriggerAndStaleTokenInvalidation() {
     // Toggling shuffle, repeat, or manual next must invalidate and clear nextSource.
     ctrl.setShuffle(true);
     QVERIFY(mock->nextSource.isEmpty());
+}
+
+void TestAudioController::m85YoutubeAffinityWarmsNextImmediately() {
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    AudioController ctrl(std::move(mockOwner));
+
+    QVariantList tracks;
+    tracks.append(makeTrack(QStringLiteral("yt1"), QStringLiteral("To -."), QStringLiteral("Glass Prism"), 120000));
+    tracks.append(makeTrack(QStringLiteral("yt2"), QStringLiteral("Hymn"), QStringLiteral("Glass Prism"), 110000));
+
+    QSignalSpy preloadSpy(&ctrl, &AudioController::nextTrackPreloadRequested);
+    ctrl.playTrackList(tracks, 0, false);
+    QVariantMap yt = makeCandidate(QStringLiteral("yt-c1"), QStringLiteral("http://127.0.0.1:17420/stream/youtube/1"));
+    yt.insert(QStringLiteral("provider_kind"), QStringLiteral("youtube_music"));
+    yt.insert(QStringLiteral("provider_name"), QStringLiteral("YouTube Music"));
+    yt.insert(QStringLiteral("delivery"), QStringLiteral("youtube_music"));
+    yt.insert(QStringLiteral("youtube_album_id"), QStringLiteral("MPREb_album"));
+    ctrl.applyResolvedStream(yt);
+
+    // The next track is warmed as soon as the current stream is ready, without
+    // waiting for the 20 s EOF window.
+    QCOMPARE(preloadSpy.count(), 1);
+    QCOMPARE(preloadSpy.last().at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Hymn"));
+    const QVariantMap req = ctrl.lastPrefetchRequest();
+    const QVariantMap affinity = req.value(QStringLiteral("source_affinity")).toMap();
+    QCOMPARE(affinity.value(QStringLiteral("kind")).toString(), QStringLiteral("youtube_music"));
+    QCOMPARE(affinity.value(QStringLiteral("youtube_album_id")).toString(), QStringLiteral("MPREb_album"));
+
+    // Position ticks before EOF must not duplicate or re-source the warm entry.
+    ctrl.setSimulatedPositionMs(1000);
+    QCOMPARE(preloadSpy.count(), 1);
 }
 
 void TestAudioController::prefetchShortTrackHalfTriggerAndSeamlessCommit() {

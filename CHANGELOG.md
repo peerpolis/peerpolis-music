@@ -6,7 +6,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.100.0] - 2026-12-12
+## [0.101.0] - 2026-12-12
 
 ### Milestone
 
@@ -58,6 +58,40 @@ UI Milestone 69.1 — Provider-ID Matching for Migration
   `TestM69YouTubeMusicExportImportPreview` (updated), `m69_ui`, `m57_ui`,
   `m59_1_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make proto-check`,
   `make version-check`, `make release-check` and `make verify`.
+
+### Changed
+
+- Version policy: pre-1.0 milestones derive the next number with
+  `scripts/next-version.sh` (`0.x` → `0.(x+1).0`, fixes → patch). `version-check`
+  and the milestone landing gate reject `1.0.0` unless a human sets
+  `PEERPOLIS_RELEASE_STAGE=stable`. Tooling-only landings keep `VERSION` with
+  `PEERPOLIS_TOOLING_ONLY=1`.
+
+## [0.100.0] - 2026-12-12
+
+### Milestone
+
+- [UI M85 — Source-Affinity Prefetch (Phase 1)](SPEC.md#ui-milestone-85-source-affinity-prefetch-phase-1)
+
+### Added
+
+- The next queue track is warmed **as soon as the current stream is ready**
+  (not 20 s before EOF) when the current source is YouTube Music, with the
+  active source pinned: only the YouTube provider is queried, never torrents,
+  archive or Debrid.
+- `stream.prefetch` accepts `source_affinity` (provider id/kind, info hash,
+  magnet, archive id/file, YouTube album, Debrid provider, file index); local
+  and offline affinity disable external queries. The affinity payload is ready
+  for the torrent/archive/Debrid locator strategies in later phases.
+- A warmed non-gapless candidate is retained for instant queue advance instead
+  of resolve-only data.
+
+### Verification
+
+- `TestM85YouTubeAffinityNarrowsPrefetch`,
+  `TestM85LocalAffinityNeverQueriesProviders`,
+  `TestAudioController::m85YoutubeAffinityWarmsNextImmediately`, existing
+  prefetch tests, `CGO_ENABLED=0`, `-race`, `make verify`.
 
 ### Changed
 

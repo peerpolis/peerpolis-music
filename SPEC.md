@@ -1436,3 +1436,11 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Packages & Files:** `go/internal/config/` (playback volume persisted), `go/internal/app/` (settings), `ui/cpp/audio_controller.*` (mute state), `ui/qml/components/PlayerBar.qml`, `SettingsView.qml`, `HintRegistry.qml`, `ui/tests/`.
 * **Deliverables:** persisted volume restored on launch (clamped), save on change/exit, distinct muted/zero-volume indicator, optional pause-on-mute setting with copy, accessibility state, tests for restore/clamp.
 * **Verification:** `TestM84VolumeRestoredAndClamped`, `TestM84MuteIndicatorAndPauseOnMute`, offscreen `m84_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 85: Source-Affinity Prefetch (Phase 1)
+
+* **Goal:** When the next queue track belongs to the same artist/source as the playing track, warm it from the **same source** as soon as the current stream is ready, so advancing is instant and does not re-run the global source search. Offline/local availability always wins.
+* **Packages & Files:** `ui/cpp/audio_controller.*` (active-candidate affinity, early prefetch trigger, handoff), `go/internal/resolvers/prefetch.go` (`source_affinity`, YouTube-only options), `go/internal/resolvers/resolver.go` (provider-kind filter), tests.
+* **Deliverables:** Phase 1 covers offline/local (never network) and YouTube Music (only the YouTube provider, `ForceYouTube`); the affinity payload already carries torrent/archive/debrid locators for Phases 2–3. Prefetch starts at stream-ready instead of T-20 s, reuses the existing warm handoff, and keeps the T-20 s path as a fallback.
+* **Verification:** `TestM85YouTubeAffinityNarrowsPrefetch`, `TestM85LocalAffinityNeverQueriesProviders`, `TestAudioController::m85YoutubeAffinityWarmsNextImmediately`, existing prefetch tests, `CGO_ENABLED=0`, `-race`, `make verify`.
+

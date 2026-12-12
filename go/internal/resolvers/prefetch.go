@@ -27,6 +27,25 @@ type PrefetchRequest struct {
 	PositionMS     int64              `json:"position_ms"`
 	DurationMS     int64              `json:"duration_ms"`
 	GaplessHandoff bool               `json:"gapless_handoff"`
+	// SourceAffinity pins prefetch to the source that is playing now.
+	SourceAffinity *SourceAffinity `json:"source_affinity,omitempty"`
+}
+
+// SourceAffinity identifies the currently playing provider/locator so the next
+// track can be warmed from the same source without a global search.
+type SourceAffinity struct {
+	Kind           string `json:"kind"`
+	ProviderID     string `json:"provider_id,omitempty"`
+	ProviderKind   string `json:"provider_kind,omitempty"`
+	ProviderName   string `json:"provider_name,omitempty"`
+	InfoHash       string `json:"info_hash,omitempty"`
+	MagnetURI      string `json:"magnet_uri,omitempty"`
+	ReleaseTitle   string `json:"release_title,omitempty"`
+	FileIndex      int    `json:"file_index,omitempty"`
+	ArchiveID      string `json:"archive_identifier,omitempty"`
+	ArchiveFile    string `json:"archive_file_name,omitempty"`
+	YouTubeAlbumID string `json:"youtube_album_id,omitempty"`
+	DebridProvider string `json:"debrid_provider_name,omitempty"`
 }
 
 // PrefetchWarm is the JSON projection of one warm entry.
@@ -196,6 +215,11 @@ func (m *PrefetchManager) Submit(req PrefetchRequest) (PrefetchWarm, bool, strin
 	if prefs.Tier4Enabled && !resolveOnly {
 		policy = PrefetchExternalForce
 	}
+	if req.SourceAffinity != nil && strings.EqualFold(req.SourceAffinity.Kind, "youtube_music") && !resolveOnly {
+		// The user asked for the same source; do not downgrade to local-only
+		// prefetch because the optional Tier 4 toggle is off.
+		policy = PrefetchExternalForce
+	}
 	return m.submit(req, prefetchSubmitOptions{externalPolicy: policy, allowOpen: !resolveOnly})
 }
 
@@ -340,6 +364,7 @@ func (m *PrefetchManager) warm(ctx context.Context, entry *prefetchEntry) {
 	default:
 		// Auto: leave nil so the resolver applies its own prefer-group/fallback policy.
 	}
+	applyPrefetchAffinity(&opts, entry.request.SourceAffinity)
 	res, err := m.resolver.Resolve(workCtx, track, opts)
 	if err != nil || res.Best == nil {
 		m.fail(entry, "no_candidate")
@@ -841,4 +866,24 @@ func minUint64(a, b uint64) uint64 {
 		return a
 	}
 	return b
+}
+
+// applyPrefetchAffinity narrows resolver options to the source that is already
+// playing. Local/offline never touch the network; YouTube affinity only queries
+// the YouTube provider. Unknown kinds keep the normal prefetch behavior until
+// their locator strategy lands.
+func applyPrefetchAffinity(opts *ResolveOptions, affinity *SourceAffinity) {
+	if opts == nil || affinity == nil {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(affinity.Kind)) {
+	case "local", "offline":
+		no := false
+		opts.IncludeExternal = &no
+	case "youtube_music":
+		opts.ForceYouTube = true
+		yes := true
+		opts.IncludeExternal = &yes
+		opts.OnlyProviderKinds = []string{ProviderKindYouTubeMusic}
+	}
 }
