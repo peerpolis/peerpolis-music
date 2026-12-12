@@ -601,7 +601,7 @@ private:
     bool canAutoAdvance() const;
     void maybeTriggerPrefetch(qint64 posMs);
     void maybeStartEarlyPrefetch();
-    void beginPrefetch(const QVariantMap& nextTrack, qint64 posMs, qint64 durMs);
+    void beginPrefetch(const QVariantMap& nextTrack, qint64 posMs, qint64 durMs, bool pinSource = true);
     void invalidatePreload(bool preserveWarmEntry = false);
     void applyPrefetchUpdate(const QVariantMap& payload);
     void onPrefetchTimeout();
@@ -779,6 +779,7 @@ private:
 
     QVariantMap m_currentTrack;
     QVariantMap m_activeSourceAffinity;
+    bool m_prefetchFallbackTried = false;
     // UI Milestone 18: reactive now-playing contract state.
     quint64 m_currentTrackRevision{0};
     bool m_nowPlayingActive{false};

@@ -1865,7 +1865,8 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
             QStringLiteral("provider_id"), QStringLiteral("provider_kind"), QStringLiteral("provider_name"),
             QStringLiteral("info_hash"), QStringLiteral("magnet_uri"), QStringLiteral("release_title"),
             QStringLiteral("archive_identifier"), QStringLiteral("archive_file_name"),
-            QStringLiteral("youtube_album_id"), QStringLiteral("debrid_provider_name")};
+            QStringLiteral("youtube_album_id"), QStringLiteral("debrid_provider_id"),
+            QStringLiteral("debrid_provider_name")};
         for (const QString& key : copyKeys) {
             const QString value = candidate.value(key).toString().trimmed();
             if (!value.isEmpty()) m_activeSourceAffinity.insert(key, value);
@@ -2673,6 +2674,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamDebridProviderName.clear();
     m_activeCandidateId.clear();
     m_activeSourceAffinity.clear();
+    m_prefetchFallbackTried = false;
     m_currentTrackReplayGain.clear();
     m_pendingOpenCandidateReqId.clear();
     setOpeningCandidate(false);
@@ -2791,7 +2793,10 @@ void AudioController::maybeStartEarlyPrefetch() {
         || m_currentStreamUrl.isEmpty()) {
         return;
     }
-    if (m_activeSourceAffinity.value(QStringLiteral("kind")).toString() != QStringLiteral("youtube_music")) {
+    const QString kind = m_activeSourceAffinity.value(QStringLiteral("kind")).toString();
+    if (kind != QStringLiteral("youtube_music") && kind != QStringLiteral("public_swarm")
+        && kind != QStringLiteral("peerpolis_group") && kind != QStringLiteral("debrid_cached")
+        && kind != QStringLiteral("archive")) {
         return;
     }
     const QVariantMap nextTrack = peekNextTrack();
@@ -2801,7 +2806,7 @@ void AudioController::maybeStartEarlyPrefetch() {
     beginPrefetch(nextTrack, 0, 0);
 }
 
-void AudioController::beginPrefetch(const QVariantMap& nextTrack, qint64 posMs, qint64 durMs) {
+void AudioController::beginPrefetch(const QVariantMap& nextTrack, qint64 posMs, qint64 durMs, bool pinSource) {
     if (nextTrack.isEmpty() || m_preloadState != PreloadState::Idle) {
         return;
     }
@@ -2829,7 +2834,7 @@ void AudioController::beginPrefetch(const QVariantMap& nextTrack, qint64 posMs, 
     params.insert(QStringLiteral("position_ms"), posMs);
     params.insert(QStringLiteral("duration_ms"), durMs);
     params.insert(QStringLiteral("gapless_handoff"), m_prefetchGaplessHandoff);
-    if (!m_activeSourceAffinity.isEmpty()) {
+    if (pinSource && !m_activeSourceAffinity.isEmpty()) {
         params.insert(QStringLiteral("source_affinity"), m_activeSourceAffinity);
     }
     m_lastPrefetchRequest = params;
@@ -2923,9 +2928,17 @@ void AudioController::applyPrefetchUpdate(const QVariantMap& payload) {
 
     if (warmState == QStringLiteral("error") || warmState == QStringLiteral("expired")
         || warmState == QStringLiteral("lost")) {
+        const QVariantMap retryTrack = m_preloadedTrack;
+        const bool affinityWasPinned = m_lastPrefetchRequest.contains(QStringLiteral("source_affinity"));
         m_preloadState = PreloadState::Idle;
         clearPrefetchEntry();
         resetPrefetchProperties();
+        // UI M85 phase 3: a pinned-source warm miss must not leave the next
+        // track unplayable. Retry once through the normal resolver path.
+        if (affinityWasPinned && !m_prefetchFallbackTried && !retryTrack.isEmpty()) {
+            m_prefetchFallbackTried = true;
+            beginPrefetch(retryTrack, 0, 0, false);
+        }
         return;
     }
 

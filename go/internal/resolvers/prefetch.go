@@ -34,18 +34,19 @@ type PrefetchRequest struct {
 // SourceAffinity identifies the currently playing provider/locator so the next
 // track can be warmed from the same source without a global search.
 type SourceAffinity struct {
-	Kind           string `json:"kind"`
-	ProviderID     string `json:"provider_id,omitempty"`
-	ProviderKind   string `json:"provider_kind,omitempty"`
-	ProviderName   string `json:"provider_name,omitempty"`
-	InfoHash       string `json:"info_hash,omitempty"`
-	MagnetURI      string `json:"magnet_uri,omitempty"`
-	ReleaseTitle   string `json:"release_title,omitempty"`
-	FileIndex      int    `json:"file_index,omitempty"`
-	ArchiveID      string `json:"archive_identifier,omitempty"`
-	ArchiveFile    string `json:"archive_file_name,omitempty"`
-	YouTubeAlbumID string `json:"youtube_album_id,omitempty"`
-	DebridProvider string `json:"debrid_provider_name,omitempty"`
+	Kind             string `json:"kind"`
+	ProviderID       string `json:"provider_id,omitempty"`
+	ProviderKind     string `json:"provider_kind,omitempty"`
+	ProviderName     string `json:"provider_name,omitempty"`
+	InfoHash         string `json:"info_hash,omitempty"`
+	MagnetURI        string `json:"magnet_uri,omitempty"`
+	ReleaseTitle     string `json:"release_title,omitempty"`
+	FileIndex        int    `json:"file_index,omitempty"`
+	ArchiveID        string `json:"archive_identifier,omitempty"`
+	ArchiveFile      string `json:"archive_file_name,omitempty"`
+	YouTubeAlbumID   string `json:"youtube_album_id,omitempty"`
+	DebridProviderID string `json:"debrid_provider_id,omitempty"`
+	DebridProvider   string `json:"debrid_provider_name,omitempty"`
 }
 
 // PrefetchWarm is the JSON projection of one warm entry.
@@ -365,6 +366,12 @@ func (m *PrefetchManager) warm(ctx context.Context, entry *prefetchEntry) {
 		// Auto: leave nil so the resolver applies its own prefer-group/fallback policy.
 	}
 	applyPrefetchAffinity(&opts, entry.request.SourceAffinity)
+	if entry.request.SourceAffinity != nil {
+		if cand, aerr := m.resolver.ResolveAffinityCandidate(workCtx, track, entry.request.SourceAffinity); aerr == nil && cand != nil {
+			m.finishCandidate(workCtx, entry, *cand, nil, allowOpen, albumKey)
+			return
+		}
+	}
 	res, err := m.resolver.Resolve(workCtx, track, opts)
 	if err != nil || res.Best == nil {
 		m.fail(entry, "no_candidate")
@@ -385,9 +392,10 @@ func (m *PrefetchManager) finishCandidate(ctx context.Context, entry *prefetchEn
 	entry.muSetState("warming")
 
 	ttl := 10 * time.Minute
-	if best.Delivery == DeliveryArchive {
+	if best.Delivery == DeliveryArchive && entry.request.SourceAffinity == nil {
 		// Archive playback opens a core loopback stream; background prefetch is
-		// intentionally opt-in and remains off by default.
+		// intentionally opt-in and remains off by default. Same-item affinity is
+		// explicit, so it may open.
 		entry.muSetState("resolved")
 		entry.muSetReady(false, "resolved")
 	} else if strings.TrimSpace(best.StreamURL) != "" {

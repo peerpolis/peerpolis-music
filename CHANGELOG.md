@@ -6,6 +6,34 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.101.0] - 2026-12-12
+
+### Milestone
+
+- [UI M85 — Source-Affinity Prefetch (Phases 2–3)](SPEC.md#ui-milestone-85-source-affinity-prefetch-phase-1)
+
+### Added
+
+- **Torrent/group/Debrid affinity:** the next track is matched inside the
+  playing torrent's file list (`InspectExternalTorrent`, no provider search)
+  and opened with the same info hash/magnet and the next `file_index`; Debrid
+  keeps the same provider and cached status.
+- **Archive affinity:** the next file is matched inside the same
+  `archive_identifier` and opened through the archive stream; same-item
+  prefetch is no longer resolve-only.
+- **Fallback on a pinned-source miss:** if the affinity warm fails or expires,
+  the client retries once through the normal resolver path instead of leaving
+  the next track silent; no repeated search loop.
+- Early prefetch now triggers for every external affinity kind, not only
+  YouTube.
+
+### Verification
+
+- `TestM85TorrentAffinityBuildsNextFileCandidate`,
+  `TestM85YouTubeAffinityNarrowsPrefetch`,
+  `TestM85LocalAffinityNeverQueriesProviders`, `TestAudioController` 54/54,
+  existing prefetch tests, `CGO_ENABLED=0`, `-race`, `make verify`.
+
 ## [0.100.0] - 2026-12-12
 
 ### Milestone
