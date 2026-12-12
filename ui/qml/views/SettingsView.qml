@@ -38,6 +38,7 @@ ScrollView {
         { id: "daemon", label: qsTr("Daemon & Connection"), keywords: "grpc socket stream endpoint connection" },
         { id: "identity", label: qsTr("Identity & Devices"), keywords: "pairing recovery revocation device" },
         { id: "bandwidth", label: qsTr("Bandwidth & Schedules"), keywords: "limits upload download schedule" },
+        { id: "casting", label: qsTr("Casting"), keywords: "chromecast google tv dlna cast media server" },
         { id: "playback", label: qsTr("Playback & Sources"), keywords: "quality fallback device source order budgets youtube" },
         { id: "audiophile", label: qsTr("Audiophile Playback"), keywords: "gapless crossfade replaygain equalizer eq" },
         { id: "network", label: qsTr("Offline & Network"), keywords: "offline metered wifi profile" },
@@ -2952,6 +2953,58 @@ ScrollView {
             }
         }
 
+        // Casting Card (UI Milestone 66.2/66.3)
+        Rectangle {
+            objectName: "settingsSection_casting"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: castingCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: castingCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceMd
+
+                Label {
+                    text: qsTr("Casting")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                CheckBox {
+                    objectName: "settingsCastChromecastToggle"
+                    property string helpKey: "cast.chromecast_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    text: qsTr("Enable casting to Chromecast and Google TV devices")
+                    checked: settingsView.chromecastEnabled
+                    onToggled: {
+                        settingsView.chromecastEnabled = checked
+                        settingsView.saveSettings()
+                    }
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "cast.chromecast_enabled"
+                }
+            }
+        }
+
         // Playback & Audio Output Card
         Rectangle {
             Layout.fillWidth: true
@@ -3000,31 +3053,6 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "playback.prefer_peerpolis_groups"
-                }
-
-                CheckBox {
-                    objectName: "settingsCastChromecastToggle"
-                    property string helpKey: "cast.chromecast_enabled"
-                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
-                    text: qsTr("Enable casting to Chromecast and Google TV devices")
-                    checked: settingsView.chromecastEnabled
-                    onToggled: {
-                        settingsView.chromecastEnabled = checked
-                        settingsView.saveSettings()
-                    }
-                    contentItem: Label {
-                        text: parent.text
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSm
-                        leftPadding: parent.indicator.width + parent.spacing
-                        verticalAlignment: Text.AlignVCenter
-                        wrapMode: Text.Wrap
-                    }
-                }
-                HelpText {
-                    Layout.fillWidth: true
-                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
-                    helpKey: "cast.chromecast_enabled"
                 }
 
                 GridLayout {

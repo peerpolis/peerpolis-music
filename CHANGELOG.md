@@ -6,6 +6,36 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-11
+
+### Milestone
+
+UI Milestone 66.3 — Casting Settings
+([SPEC.md §8 UI M66.3](SPEC.md#ui-milestone-663-casting-settings)).
+
+### Changed
+
+- The "Enable casting to Chromecast and Google TV devices" switch moved out of the
+  Playback card into a dedicated **Casting** section above it, so the opt-out is
+  visible without scrolling through playback preferences. The switch stays on by
+  default and keeps persisting `cast.chromecast_enabled`.
+- The help text now explains that casting uses the LAN media server, which
+  peerpolisd enables by default since Core M34.2 (`0.59.0`), and how to turn that
+  server off (`[mediaserver] enabled = false`). The opt-out copy points to
+  Settings → Casting.
+
+### Fixed
+
+- Casting now works out of the box: Core M34.2 enables the LAN media server by
+  default (ephemeral port, DLNA still off, read-only faces). **Restart
+  peerpolisd after upgrading** so the new default takes effect; a running daemon
+  keeps its previous configuration until restarted.
+
+### Verification
+
+- `m24_1_ui` (hint/help coverage), `m66_1_ui`, `TestM66_2*`, the full ctest
+  suite, `make release-check`, `make verify`.
+
 ## [0.82.1] - 2026-12-11
 
 ### Added
@@ -25,6 +55,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - `m72_ui` (submenu only while Settings is open, back-to-top reset), `m24_ui`,
   `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify`
   pass.
+
 
 ## [0.82.0] - 2026-12-11
 
@@ -54,6 +85,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - `m72_ui` (index coverage, jump/active section, filter, search-field binding),
   `m24_1_ui`, `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
   `make verify` pass.
+
 
 ## [0.81.1] - 2026-12-11
 

@@ -1272,6 +1272,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Deliverables:** an "Enable casting to Chromecast and Google TV devices" switch, on by default and persisted; when off, no mDNS browse, no Chromecast rows (including cached ones), the gate reports `chromecast_disabled` (`cast_disabled` when DLNA is also off), and a stale prepare token cannot start; DLNA keep working; the change applies immediately without restart.
 * **Verification:** `TestM66_2ChromecastEnabledByDefault`, `TestM66_2ChromecastDisabledGatesAndHidesDevices`, `TestM66_2ChromecastDisabledKeepsDLNA`, `TestCastChromecastEnabledDefaultAndRoundTrip`, `m24_1_ui` (hint coverage), `m66_1_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
+### UI Milestone 66.3: Casting Settings
+* **Goal:** Make the Chromecast opt-out easy to find and let the client's casting path work out of the box with the Core M34.2 media-server defaults.
+* **Packages & Files:** `ui/qml/views/SettingsView.qml` (dedicated Casting card), `ui/qml/components/SettingsHelp.qml`, `go/internal/app/cast.go` (opt-out copy), tests.
+* **Deliverables:** the "Enable casting to Chromecast and Google TV devices" switch moves out of the playback card into a dedicated **Casting** section above Playback, on by default; the help text explains that the LAN media server is enabled by default and how to turn it off in peerpolisd; the opt-out copy points to Settings → Casting; discovery, handoff and gate behavior are unchanged.
+* **Verification:** `m24_1_ui` (hint/help coverage), `m66_1_ui`, `TestM66_2*`, the full ctest suite, `make release-check`, `make verify`.
+
 ### UI Milestone 67: Library Curation UI
 * **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36 and reusing the existing client-side `library.playlists.export` (M3U/JSON) instead of adding a core surface.
 * **Packages & Files:** `ui/qml/views/LibraryView.qml`, new `ui/qml/components/TagEditDialog.qml` and `ui/qml/components/DuplicateReviewDialog.qml`, `go/internal/daemon/` RPC wrappers, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/test_m67_ui.cpp`.

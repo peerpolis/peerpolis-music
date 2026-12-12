@@ -61,7 +61,7 @@ const (
 	castCopyDisabled     = "Casting needs the LAN media server. In peerpolisd's config.toml set [mediaserver] enabled = true, then restart peerpolisd."
 	castCopyLoopback     = "Casting needs the media server on your network. Set allow_lan = true (and a non-loopback bind, e.g. 0.0.0.0:17424) in [mediaserver], then restart peerpolisd."
 	castCopyDLNA         = "Casting needs the DLNA face. Set [mediaserver] dlna = true with allow_lan = true, then restart peerpolisd."
-	castCopyChromecast   = "Chromecast casting is turned off. Enable it in Settings → Playback → Chromecast."
+	castCopyChromecast   = "Chromecast casting is turned off. Enable it in Settings → Casting."
 	castCopyCastingOff   = "Casting is turned off. Enable Chromecast in Settings, or turn on the media server's DLNA face in peerpolisd."
 	castCopyNoServer     = "Could not reach PeerPolis's media server at %s."
 	castCopyNoDevices    = "No cast devices found. Make sure your TV or speaker is on the same network."

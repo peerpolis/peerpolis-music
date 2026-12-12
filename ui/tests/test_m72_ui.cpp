@@ -102,7 +102,7 @@ void TestM72Ui::settingsIndexAndDeepLinks()
     QVERIFY(settings != nullptr);
     QTest::qWait(100);
     const QVariantList sections = settings->property("settingsSections").toList();
-    QCOMPARE(sections.size(), 14);
+    QCOMPARE(sections.size(), 15);
     const QVariantMap first = sections.first().toMap();
     QVERIFY(!first.value(QStringLiteral("id")).toString().isEmpty());
     QVERIFY(!first.value(QStringLiteral("label")).toString().isEmpty());
@@ -140,7 +140,7 @@ void TestM72Ui::settingsSearchFilters()
 
     QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
     QVERIFY(settings != nullptr);
-    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 14);
+    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 15);
 
     settings->setProperty("sectionQuery", QStringLiteral("scrobble"));
     const QVariantList filtered = settings->property("filteredSettingsSections").toList();
@@ -151,7 +151,7 @@ void TestM72Ui::settingsSearchFilters()
     QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 0);
 
     settings->setProperty("sectionQuery", QString());
-    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 14);
+    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 15);
 }
 
 void TestM72Ui::searchFieldDrivesTheFilter()
