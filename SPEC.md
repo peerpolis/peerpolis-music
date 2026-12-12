@@ -1292,8 +1292,92 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Verification:** `TestM69SpotifyExportImportPreview`, `TestM69YouTubeMusicExportImportPreview`, `TestM69PlaylistExportRoundTrip`, offscreen `m69_ui` (plus `m57_ui`/`m59_1_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
 
+### UI Milestone 70: Remote Playback Control of a Connected Client
+* **Goal:** The client half of Core M38: attach this desktop player to the daemon's remote-control console as a consented, leased command target, so the M35 browser console can play/pause/next/prev/seek/volume it — and the player's own controls always win.
+* **Packages & Files:** `go/internal/daemon/` (bidi `AttachRemotePlayer` stream client, heartbeat, consent cache, command executor), `go/internal/app/` (`remote.player.*` status/consent commands), `ui/qml/views/RemoteControlView.qml` (optional client-side controller view), `SettingsView.qml` (console enable/LAN, consent prompts), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** register on startup when the remote console is enabled (device id/name/version/capabilities/state/grants), 5 s heartbeat, 15 s offline handling and reconnect superseding the old session; execute the Core M38 typed commands (`play`, `pause`, `play_pause`, `next`, `prev`, `seek`, `set_volume`) through `AudioController` with idempotent acks and honest terminal statuses; consent prompt for the `transport` and `volume` scopes, rate-limited and persisted only in the daemon's cache; owner input immediately preempts a controller lease; offline queue limited to `pause`/`set_volume` with TTL, expired entries reported and never applied; capability gate explaining an older daemon or disabled console; no new listener, token or credential.
+* **Verification:** `TestM70AttachPlayerRegistersCapabilities`, `TestM70ConsentPromptAndGrant`, `TestM70CommandExecutionAcks`, `TestM70OwnerPreemptsController`, `TestM70OldDaemonCapabilityGate`, offscreen `m70_ui` (plus `m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ### UI Milestone 71: Cross-Device Continuity UI
 * **Goal:** Surface Core M37.1: list the user's same-`UserKey` devices with last-seen/playing state, offer "Continue on this device" (track + queue + position), and prompt on launch — always paused until the user presses play, never taking over another device silently.
 * **Packages & Files:** `go/internal/app/` (continuity commands over the additive `GetContinuityState` RPC), `go/internal/daemon/` (capability gate for older daemons), `ui/qml/components/ContinuitySheet.qml`, `ui/qml/components/ContinuityPrompt.qml`, `ui/qml/components/ContinuityConfirmDialog.qml`, `ui/qml/Main.qml` (launch prompt), `PlayerBar.qml` (devices entry point and continued-session chip), `SettingsView.qml` (per-device "never ask"), `HintRegistry.qml`, `ui/tests/`.
 * **Deliverables:** device list with `device_name`, last seen, fresh-playing marker (<5 min) and stale (>30 days) states explained; Continue resolves the track by `content_id` → `pieces_root` → `recording_mbid`, best-effort queue (skips unresolved items and reports), starts **paused**; confirmation when this device is already playing; "Not now"/"Never for this device"; capability gate when the daemon predates M37.1; no secrets or raw events displayed.
 * **Verification:** `TestM71ContinuityListAndFreshness`, `TestM71ContinueResolvesTrackAndQueue`, `TestM71ContinueIsPausedUntilPlay`, `TestM71StaleAndUnknownStatesExplained`, `TestM71PublishOnPauseStopAndTrackChange`, `TestM71CapabilityGateOlderDaemon`, `TestM71NeverAskPersistsPerDevice`, offscreen `m71_ui` (plus `m56_ui`/`m24_1_ui` green), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 72: Settings Information Architecture
+* **Goal:** Make Settings navigable: a left sub-index for sections, deep links from the main navigation, and a search/filter — so a long settings list becomes a short path to one control.
+* **Packages & Files:** `ui/qml/views/SettingsView.qml`, `ui/qml/Main.qml` (navigation), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** section index with anchors and current-location state, direct open to a section (`settings/<section>`), search over control labels/hints, unchanged setting semantics, keyboard and screen-reader support; no settings moved between files in a way that breaks persistence.
+* **Verification:** `TestM72SettingsIndexAndDeepLinks`, `TestM72SettingsSearchFilters`, offscreen `m72_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 73: Interaction & Visual Defect Batch
+* **Goal:** Fix the batch of concrete interaction defects: unreadable Discography "Albums" rows (white background/contrast), album-row click zones that open the artist instead of playing, and buttons (e.g. Radio) that give no immediate visual feedback.
+* **Packages & Files:** `ui/qml/components/` (Discography/Album rows, action buttons, `ToastHost.qml`), theme tokens, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** themed background/foreground with WCAG AA contrast for the album list; row halves have explicit hit targets (play vs artist link); every action button shows an immediate pressed + busy/queued state within one frame; keyboard and screen-reader behavior kept.
+* **Verification:** `TestM73AlbumListContrast`, `TestM73AlbumRowHitTargets`, `TestM73ActionButtonFeedback`, offscreen `m73_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 74: Transfers Failure Debug Affordance
+* **Goal:** Turn the "Could not cache on debrid" failure into an actionable surface: the red error is clickable and routes to the relevant diagnostics/debug view with the failing transfer and provider context.
+* **Packages & Files:** `ui/qml/components/` (Transfers rows/error), `ui/qml/views/DiagnosticsView.qml` (route), `go/internal/app/` (error detail), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** error rows are focusable/clickable, carry an accessible action name, open diagnostics filtered to the transfer/provider, and never leak tokens/URLs; copy explains the next step; non-actionable errors stay static.
+* **Verification:** `TestM74DebridErrorNavigatesToDiagnostics`, `TestM74ErrorDetailsRedacted`, offscreen `m74_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 75: Offline Inventory & Local File Inspector
+* **Goal:** Show what is actually available offline — discs/tracks on this device and on other devices of the same user — and, for the playing track, list every local file associated with it (including which one is playing) when multiple sources produced versions.
+* **Packages & Files:** `go/internal/library/` (offline/pin and local-file queries), `go/internal/app/` (`library.offline.*`, `library.files.*`), `ui/qml/views/LibraryView.qml`, `NowPlayingSheet.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** "Available offline" filter/list with per-device origin and size; playing-track file inspector showing all local matches, the active file, codec/size/path-free labels; empty state explains how to make content offline; no filesystem paths or tokens exposed; other devices' availability respects the Tier 0 sync state.
+* **Verification:** `TestM75OfflineInventoryList`, `TestM75PlayingTrackLocalFiles`, `TestM75EmptyOfflineState`, offscreen `m75_ui` (plus `m62_1_ui`), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 76: Hover Hint Coverage
+* **Goal:** Every interactive element explains itself on hover (and on long-press/focus where hover does not exist), extending the M24 hint system beyond its current coverage.
+* **Packages & Files:** `ui/qml/components/HintRegistry.qml` (schema-v2 entries), `ui/qml/components/` controls, `ui/tests/` (coverage inventory).
+* **Deliverables:** an inventory-driven audit with no unregistered interactive controls (`m24_1_ui` stays green), hover tooltips with label + purpose for icon-only actions, keyboard-focus equivalents, no hint spam on passive text, localized copy.
+* **Verification:** `TestM76HintCoverageInventory`, `TestM76HoverHintsOnIconActions`, offscreen `m76_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 77: Artist Popular Tracks
+* **Goal:** On the artist page, show the top 10 popular tracks above the discography, expandable in batches of 10.
+* **Packages & Files:** `go/internal/metadata/` / `go/internal/app/` (popularity source), `ui/qml/views/ArtistView.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** ranked list with a stable tie-breaker, "Show more" batches of 10, play/queue actions, empty state when no popularity data exists, no invented scores; offline/degraded behavior explained.
+* **Verification:** `TestM77ArtistTopTracksRanking`, `TestM77TopTracksBatchExpansion`, offscreen `m77_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 78: Network Preference & Dual-Stack UI
+* **Goal:** Expose the Core M39 IPv4/IPv6 preference and its reachability diagnostics, so CGNAT users can choose the working family and see what the daemon is actually doing.
+* **Packages & Files:** `go/internal/daemon/` (config + diagnostics), `go/internal/app/` (`network.ip_preference.*`), `ui/qml/views/NetworkView.qml`/`SettingsView.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** Auto/IPv4/IPv6 selector with restart/live-apply semantics, current listen/dial families and fallback status, CGNAT/IPv6 hints, capability gate for daemons without M39, no raw addresses leaked beyond what diagnostics already shows.
+* **Verification:** `TestM78IPPreferenceRoundTrip`, `TestM78DualStackStatusSurfaced`, offscreen `m78_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 79: Scrobbling Without a User API Key
+* **Goal:** Let users scrobble without creating or pasting their own API key: ship an application credential, authenticate the user once (token/web flow), store the token in the OS keyring, and keep offline scrobbles queued.
+* **Packages & Files:** `go/internal/metadata/` (Last.fm client/auth), `go/internal/app/` (`scrobble.*`), `ui/qml/views/SettingsView.qml` (connect/disconnect), `ui/tests/`.
+* **Deliverables:** documented decision on the application credential, no user-created key, browser/token auth with revoke, OS keyring storage (fallback explained), offline queue with retry/backoff, privacy copy, failure states.
+* **Verification:** `TestM79ScrobbleAuthWithoutUserKey`, `TestM79OfflineScrobbleQueue`, offscreen `m79_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 80: Hashtag Navigation
+* **Goal:** Browse music by hashtags: clickable tags on artists, albums and tracks lead to more content sharing the tag.
+* **Packages & Files:** `go/internal/library/` (tag derivation/index), `go/internal/app/` (`library.hashtags.*`), `ui/qml/views/` (TagView, tag chips), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** deterministic tag extraction/normalization from curated metadata, tag pages with artists/albums/tracks, navigation from entity pages, empty/invalid tag states, no free-form user injection into SQL.
+* **Verification:** `TestM80HashtagExtractionAndQuery`, `TestM80TagPageNavigation`, offscreen `m80_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 81: Fullscreen Karaoke Lyrics
+* **Goal:** A fullscreen, karaoke-style lyrics view that highlights the current line and follows the playback position.
+* **Packages & Files:** `ui/qml/views/` (FullscreenLyrics), `go/internal/app/` (timed lyrics source), `PlayerBar.qml` entry, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** fullscreen window with line-level timing when available, graceful plain-lyrics fallback, seek/position sync, keyboard/escape exit, reduced-motion and high-contrast support, no network fetch without explicit action.
+* **Verification:** `TestM81KaraokeLineSync`, `TestM81PlainLyricsFallback`, offscreen `m81_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 82: Discover Inline Genre/Decade & Persistence
+* **Goal:** Make the "Popular in <genre>" container title interactive (switch genre/decade in place) and remember the chosen genre and decade across sessions.
+* **Packages & Files:** `ui/qml/views/HomeView.qml` (Discover), `go/internal/app/`/settings (persisted selection), `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** inline selector on the container header, immediate shelf refresh, persisted `discover.genre`/`discover.decade` (validated), reset action, empty/offline states, accessibility names.
+* **Verification:** `TestM82DiscoverInlineSelection`, `TestM82DiscoverSelectionPersists`, offscreen `m82_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 83: Recently Played Context Actions
+* **Goal:** A context-menu action "Remove from Recently Played" without deleting the track or its history for other features.
+* **Packages & Files:** `go/internal/library/` (recently-played tombstone/hide), `go/internal/app/` (`library.recentlyPlayed.remove`), `ui/qml/views/HomeView.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** context menu on Recently Played items, removal hidden across restarts and refreshes, no effect on play counts elsewhere, undo/toast, empty-state update; no data deletion beyond the surface.
+* **Verification:** `TestM83RecentlyPlayedRemovalHidesItem`, `TestM83RemovalSurvivesRestart`, offscreen `m83_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
+### UI Milestone 84: Volume Persistence & Mute UX
+* **Goal:** Remember the last session volume, save it on exit, make muted/zero volume visually obvious, and offer "pause when muted" so silence is never mistaken for a playback bug.
+* **Packages & Files:** `go/internal/config/` (playback volume persisted), `go/internal/app/` (settings), `ui/cpp/audio_controller.*` (mute state), `ui/qml/components/PlayerBar.qml`, `SettingsView.qml`, `HintRegistry.qml`, `ui/tests/`.
+* **Deliverables:** persisted volume restored on launch (clamped), save on change/exit, distinct muted/zero-volume indicator, optional pause-on-mute setting with copy, accessibility state, tests for restore/clamp.
+* **Verification:** `TestM84VolumeRestoredAndClamped`, `TestM84MuteIndicatorAndPauseOnMute`, offscreen `m84_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.

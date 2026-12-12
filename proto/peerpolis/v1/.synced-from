@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=8b08ac833d6baec7989ae98aff40f36bbe1da311
-core_commit_subject=feat(m36): metadata-only library curation, artwork, duplicate merge and portable manifest
-api_proto_sha256=bb47e2eb4477632c7c7edc2d693453dcfdc27b67d2d8c2211e0ad9bd53136284
+core_commit=a4a022f76be0873c4ca2707c7e237986e20b2929
+core_commit_subject=feat(m38): remote player registry and command stream (daemon half of UI M70)
+api_proto_sha256=743310591e75e598b4e187599688d6cc10b0b1d53055160bf6550f53366372c6
 core_proto_sha256=a5c213e03a0dcf18b13fa326968b0d708c6e568fa163530b8216c4f61424e04a
-rpc_count=140
+rpc_count=142
