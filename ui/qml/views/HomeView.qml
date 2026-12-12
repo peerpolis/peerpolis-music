@@ -146,6 +146,16 @@ ScrollView {
         })
     }
 
+    function resetDiscoverGenre() {
+        selectedGenre = "rock"
+        saveHomeDiscoverPreferences()
+    }
+
+    function resetDiscoverDecade() {
+        selectedDecade = 1990
+        saveHomeDiscoverPreferences()
+    }
+
     function toggleShelfPref(key) {
         if (key === "fresh") freshReleasesEnabled = !freshReleasesEnabled
         else if (key === "all_time") popularAllTimeEnabled = !popularAllTimeEnabled
@@ -344,39 +354,6 @@ ScrollView {
                 }
             }
 
-            ComboBox {
-                id: homeGenreCombo
-                objectName: "homeGenreCombo"
-                visible: homeView.popularByGenreEnabled
-                implicitHeight: 28
-                model: homeView.genreChoices
-                textRole: "label"
-                currentIndex: homeView.genreIndexFor(homeView.selectedGenre)
-                Accessible.name: qsTr("Select genre for Popular by Genre shelf")
-                onActivated: function(idx) {
-                    if (idx >= 0 && idx < homeView.genreChoices.length) {
-                        homeView.selectedGenre = homeView.genreChoices[idx].key
-                        homeView.saveHomeDiscoverPreferences()
-                    }
-                }
-            }
-
-            ComboBox {
-                id: homeDecadeCombo
-                objectName: "homeDecadeCombo"
-                visible: homeView.popularByDecadeEnabled
-                implicitHeight: 28
-                model: homeView.decadeChoices
-                textRole: "label"
-                currentIndex: homeView.decadeIndexFor(homeView.selectedDecade)
-                Accessible.name: qsTr("Select decade for Popular by Decade shelf")
-                onActivated: function(idx) {
-                    if (idx >= 0 && idx < homeView.decadeChoices.length) {
-                        homeView.selectedDecade = homeView.decadeChoices[idx].key
-                        homeView.saveHomeDiscoverPreferences()
-                    }
-                }
-            }
         }
 
         // Offline / warning banner
@@ -652,6 +629,7 @@ ScrollView {
 
         // Discovery shelves
         Repeater {
+            objectName: "homeShelvesRepeater"
             model: shelvesModel
 
             delegate: ColumnLayout {
@@ -659,6 +637,9 @@ ScrollView {
                 required property string title
                 required property string subtitle
                 required property var items
+
+                readonly property bool isGenreShelf: title.indexOf("Popular in ") === 0 && title.indexOf("Popular in the ") !== 0
+                readonly property bool isDecadeShelf: title.indexOf("Popular in the ") === 0
 
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
@@ -672,7 +653,69 @@ ScrollView {
                 Component.onCompleted: shelfItemsModel.setItems(shelfDelegate.items ? shelfDelegate.items : [])
                 onItemsChanged: shelfItemsModel.setItems(shelfDelegate.items ? shelfDelegate.items : [])
 
+                RowLayout {
+                    visible: shelfDelegate.isGenreShelf || shelfDelegate.isDecadeShelf
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        text: shelfDelegate.isDecadeShelf ? qsTr("Popular in the") : qsTr("Popular in")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    ComboBox {
+                        objectName: "homeShelfGenreCombo"
+                        visible: shelfDelegate.isGenreShelf
+                        implicitHeight: 30
+                        model: homeView.genreChoices
+                        textRole: "label"
+                        currentIndex: homeView.genreIndexFor(homeView.selectedGenre)
+                        Accessible.name: qsTr("Change the genre for this shelf")
+                        onActivated: function(idx) {
+                            if (idx < 0 || idx >= homeView.genreChoices.length) return
+                            homeView.selectedGenre = homeView.genreChoices[idx].key
+                            homeView.saveHomeDiscoverPreferences()
+                        }
+                    }
+
+                    ComboBox {
+                        objectName: "homeShelfDecadeCombo"
+                        visible: shelfDelegate.isDecadeShelf
+                        implicitHeight: 30
+                        model: homeView.decadeChoices
+                        textRole: "label"
+                        currentIndex: homeView.decadeIndexFor(homeView.selectedDecade)
+                        Accessible.name: qsTr("Change the decade for this shelf")
+                        onActivated: function(idx) {
+                            if (idx < 0 || idx >= homeView.decadeChoices.length) return
+                            homeView.selectedDecade = homeView.decadeChoices[idx].key
+                            homeView.saveHomeDiscoverPreferences()
+                        }
+                    }
+
+                    Button {
+                        objectName: "homeShelfResetGenre"
+                        visible: shelfDelegate.isGenreShelf && homeView.selectedGenre !== "rock"
+                        text: qsTr("Reset")
+                        implicitHeight: 30
+                        Accessible.name: qsTr("Reset the genre shelf filter")
+                        onClicked: homeView.resetDiscoverGenre()
+                    }
+
+                    Button {
+                        objectName: "homeShelfResetDecade"
+                        visible: shelfDelegate.isDecadeShelf && homeView.selectedDecade !== 1990
+                        text: qsTr("Reset")
+                        implicitHeight: 30
+                        Accessible.name: qsTr("Reset the decade shelf filter")
+                        onClicked: homeView.resetDiscoverDecade()
+                    }
+                }
+
                 Label {
+                    visible: !shelfDelegate.isGenreShelf && !shelfDelegate.isDecadeShelf
                     text: shelfDelegate.title
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg

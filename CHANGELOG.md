@@ -6,6 +6,27 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-12
+
+### Milestone
+
+- [UI M82 — Discover Inline Genre/Decade & Persistence](SPEC.md#ui-milestone-82-discover-inline-genredecade--persistence)
+
+### Added
+
+- The **Popular in <genre>** and **Popular in the <decade>** shelf titles are now
+  interactive: the genre/decade word itself is a combo box in the shelf header,
+  with a **Reset** action when the filter differs from the default.
+- Changing the inline selector saves `discover.genre`/`discover.decade` through
+  `settings.update` and refreshes the shelf immediately after the settings
+  round-trip; the remembered selection is applied on load.
+
+### Verification
+
+- `m82_ui` (`TestM82DiscoverInlineSelection`, `TestM82DiscoverSelectionPersists`),
+  `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
+  `make verify` pass.
+
 ## [0.90.0] - 2026-12-12
 
 ### Milestone
