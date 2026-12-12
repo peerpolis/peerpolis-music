@@ -1307,7 +1307,7 @@ ApplicationWindow {
     function openSettingsSection(section) {
         var target = (section && section.length > 0) ? section : root.lastSettingsSection
         if (root.currentRoute.view === "Settings") {
-            settingsView.openSection(target)
+            settingsView.openSectionForced(target)
             return
         }
         navigateTo("Settings", { section: target })
@@ -2271,7 +2271,7 @@ Timer {
                 partyActive: root.partyActive
                 debugMode: root.hasBridge ? coreBridge.debugMode : false
                 downloadsActive: root.downloadsActiveCount
-                settingsSections: settingsView.settingsSections
+                settingsSections: settingsView.filteredSettingsSections
                 settingsActiveSection: settingsView.activeSection
                 onSectionSelected: function(sectionId) {
                     if (sectionId === "Settings") {

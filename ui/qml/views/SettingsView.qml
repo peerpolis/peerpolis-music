@@ -45,21 +45,21 @@ ScrollView {
     property string sectionQuery: ""
     property string requestedSection: ""
     readonly property var settingsSections: [
-        { id: "daemon", label: qsTr("Daemon & Connection"), keywords: "grpc socket stream endpoint connection" },
-        { id: "identity", label: qsTr("Identity & Devices"), keywords: "pairing recovery revocation device" },
-        { id: "bandwidth", label: qsTr("Bandwidth & Schedules"), keywords: "limits upload download schedule" },
-        { id: "casting", label: qsTr("Casting"), keywords: "chromecast google tv dlna cast media server" },
-        { id: "playback", label: qsTr("Playback & Sources"), keywords: "quality fallback device source order budgets youtube" },
-        { id: "audiophile", label: qsTr("Audiophile Playback"), keywords: "gapless crossfade replaygain equalizer eq" },
-        { id: "network", label: qsTr("Offline & Network"), keywords: "offline metered wifi profile" },
-        { id: "library", label: qsTr("Content Library"), keywords: "library policy promotion paths" },
-        { id: "storage", label: qsTr("Daemon Storage"), keywords: "storage pool cache gc paths" },
-        { id: "acoustid", label: qsTr("AcoustID"), keywords: "chromaprint fingerprint enrichment" },
-        { id: "scrobbling", label: qsTr("Scrobbling"), keywords: "listenbrainz lastfm scrobble" },
-        { id: "metadata", label: qsTr("Metadata Providers"), keywords: "musicbrainz cover art fanart deezer lrclib" },
-        { id: "cache", label: qsTr("Local Cache"), keywords: "sqlite artwork cache database" },
-        { id: "shortcuts", label: qsTr("Keyboard Shortcuts"), keywords: "keys bindings" },
-        { id: "diagnostics", label: qsTr("Diagnostics & Debug"), keywords: "logs debug level metrics" }
+        { id: "daemon", category: qsTr("Connection"), label: qsTr("Daemon & Connection"), keywords: "grpc socket stream endpoint connection" },
+        { id: "identity", category: qsTr("Connection"), label: qsTr("Identity & Devices"), keywords: "pairing recovery revocation device" },
+        { id: "bandwidth", category: qsTr("Connection"), label: qsTr("Bandwidth & Schedules"), keywords: "limits upload download schedule" },
+        { id: "casting", category: qsTr("Connection"), label: qsTr("Casting"), keywords: "chromecast google tv dlna cast media server" },
+        { id: "playback", category: qsTr("Playback"), label: qsTr("Playback & Sources"), keywords: "quality fallback device source order budgets youtube" },
+        { id: "audiophile", category: qsTr("Playback"), label: qsTr("Audiophile Playback"), keywords: "gapless crossfade replaygain equalizer eq" },
+        { id: "network", category: qsTr("Library & Network"), label: qsTr("Offline & Network"), keywords: "offline metered wifi profile" },
+        { id: "library", category: qsTr("Library & Network"), label: qsTr("Content Library"), keywords: "library policy promotion paths" },
+        { id: "storage", category: qsTr("Library & Network"), label: qsTr("Daemon Storage"), keywords: "storage pool cache gc paths" },
+        { id: "acoustid", category: qsTr("Metadata & Services"), label: qsTr("AcoustID"), keywords: "chromaprint fingerprint enrichment" },
+        { id: "scrobbling", category: qsTr("Metadata & Services"), label: qsTr("Scrobbling"), keywords: "listenbrainz lastfm scrobble" },
+        { id: "metadata", category: qsTr("Metadata & Services"), label: qsTr("Metadata Providers"), keywords: "musicbrainz cover art fanart deezer lrclib" },
+        { id: "cache", category: qsTr("Library & Network"), label: qsTr("Local Cache"), keywords: "sqlite artwork cache database" },
+        { id: "shortcuts", category: qsTr("System"), label: qsTr("Keyboard Shortcuts"), keywords: "keys bindings" },
+        { id: "diagnostics", category: qsTr("System"), label: qsTr("Diagnostics & Debug"), keywords: "logs debug level metrics" }
     ]
     readonly property var filteredSettingsSections: {
         var q = String(sectionQuery || "").trim().toLowerCase()
@@ -72,6 +72,53 @@ ScrollView {
         }
         return out
     }
+
+    property var settingSearchResults: []
+
+    function sectionLabelFor(id) {
+        for (var i = 0; i < settingsSections.length; ++i) {
+            if (settingsSections[i].id === id) return settingsSections[i].label
+        }
+        return id
+    }
+
+    function updateSettingSearch() {
+        var q = String(sectionQuery || "").trim().toLowerCase()
+        if (q.length < 2) { settingSearchResults = []; return }
+        var out = []
+        function walk(node, sectionId) {
+            if (!node || out.length >= 30) return sectionId
+            var sid = sectionId
+            if (node.objectName && node.objectName.indexOf("settingsSection_") === 0) {
+                sid = node.objectName.substring("settingsSection_".length)
+            }
+            var text = ""
+            if (node.text !== undefined) text = String(node.text)
+            else if (node.placeholderText !== undefined) text = String(node.placeholderText)
+            if (text.length > 0 && sid.length > 0 && text.toLowerCase().indexOf(q) >= 0) {
+                out.push({ section: sid, snippet: text.trim() })
+                return sid
+            }
+            if (node.contentItem && node.contentItem !== node) sid = walk(node.contentItem, sid)
+            if (!node.children) return sid
+            // A section header and its controls are siblings inside the same
+            // layout, so the section id must flow across the sibling scan.
+            for (var i = 0; i < node.children.length; ++i) {
+                sid = walk(node.children[i], sid) || sid
+            }
+            return sid
+        }
+        walk(contentItem, "")
+        settingSearchResults = out
+    }
+
+    Timer {
+        id: settingSearchTimer
+        interval: 160
+        onTriggered: settingsView.updateSettingSearch()
+    }
+
+    onSectionQueryChanged: settingSearchTimer.restart()
 
     function findSettingsItem(name) {
         function walk(node) {
@@ -102,13 +149,27 @@ ScrollView {
         requestedSection = ""
     }
 
-    function openSection(sectionId) {
+    function openSectionInternal(sectionId, force) {
         if (!sectionId) return
+        // Re-applying the current route must not yank a user who is reading
+        // lower in the page back to the section header.
+        if (!force && sectionId === activeSection && scrollOffset > 8) {
+            requestedSection = ""
+            return
+        }
         activeSection = sectionId
         requestedSection = sectionId
         Qt.callLater(function() {
             if (settingsView.requestedSection.length > 0) settingsView.jumpTo(settingsView.requestedSection)
         })
+    }
+
+    function openSection(sectionId) {
+        openSectionInternal(sectionId, false)
+    }
+
+    function openSectionForced(sectionId) {
+        openSectionInternal(sectionId, true)
     }
 
     function scrollToTop() {
@@ -2295,6 +2356,19 @@ ScrollView {
                 HelpText {
                     Layout.fillWidth: true
                     helpKey: "settings.index_search"
+                }
+
+                Repeater {
+                    model: settingsView.settingSearchResults
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        objectName: "settingsSearchResult"
+                        Layout.fillWidth: true
+                        implicitHeight: 34
+                        text: settingsView.sectionLabelFor(modelData.section) + " · " + modelData.snippet
+                        Accessible.name: text
+                        onClicked: settingsView.jumpTo(modelData.section)
+                    }
                 }
 
                 ComboBox {
@@ -8381,9 +8455,10 @@ ScrollView {
         visible: settingsView.scrollOffset > 320
         width: 48
         height: 48
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: Theme.spaceLg
+        // The button is declared inside the ScrollView's content item: pin it to
+        // the viewport by compensating contentY, otherwise it scrolls away.
+        x: settingsView.width - width - Theme.spaceLg
+        y: settingsView.scrollOffset + settingsView.height - height - Theme.spaceLg
         z: 50
         text: "↑"
         Accessible.name: qsTr("Back to top of settings")

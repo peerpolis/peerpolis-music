@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.102.0] - 2026-12-12
+
+### Fixed
+
+- Settings no longer jumps back to the top when the current route is
+  re-applied: `openSection` keeps the reader's scroll position unless the
+  section was clicked explicitly.
+- The settings submenu in the sidebar is now scrollable and grouped under
+  category headings, so every title is reachable on short windows.
+- Settings search matches the text of labels, switches and fields inside the
+  sections (debounced), not just section titles; matching rows jump directly to
+  the owning section.
+- The floating round **back-to-top** button is pinned to the viewport instead of
+  scrolling away with the content.
+
+### Verification
+
+- `test_m72_ui` (9/9, including scroll-guard, component-text search and pinned
+  button), `test_m24_ui` 14/14, `test_m24_1_ui` 13/13, `make verify`.
+
 ## [0.101.0] - 2026-12-12
 
 ### Milestone
