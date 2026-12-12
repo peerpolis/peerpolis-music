@@ -957,14 +957,16 @@ Item {
                                 visible: transfersView.expandedBatchId === String(modelData.batch_id || "")
                                 spacing: 4
                                 Repeater {
+                                    objectName: "discographyAlbumLinks"
                                     model: transfersView.expandedBatchLinks
                                     delegate: Rectangle {
                                         required property var modelData
                                         required property int index
+                                        objectName: "discographyAlbumRow"
                                         Layout.fillWidth: true
                                         implicitHeight: linkRow.implicitHeight + 10
                                         radius: Theme.radiusSm
-                                        color: Theme.bgBase
+                                        color: Theme.bgSurface
                                         border.color: Theme.borderSubtle
                                         border.width: 1
                                         RowLayout {
@@ -976,6 +978,7 @@ Item {
                                                 Layout.fillWidth: true
                                                 spacing: 1
                                                 Label {
+                                                    objectName: "discographyAlbumTitle"
                                                     Layout.fillWidth: true
                                                     text: String(modelData.album_title || qsTr("Album"))
                                                         + " (" + String(modelData.matched_tracks || 0) + "/" + String(modelData.total_tracks || 0) + ")"

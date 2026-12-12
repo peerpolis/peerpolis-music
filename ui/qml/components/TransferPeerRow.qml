@@ -31,7 +31,7 @@ Rectangle {
 
     implicitHeight: peerCol.implicitHeight + 8
     radius: Theme.radiusSm
-    color: rowNumber % 2 === 0 ? Theme.bgSurface : Theme.bgBase
+    color: rowNumber % 2 === 0 ? Theme.bgSurface : Theme.bgSurface
     border.color: Theme.borderSubtle
     border.width: 1
 

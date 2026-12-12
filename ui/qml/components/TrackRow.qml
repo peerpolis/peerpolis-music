@@ -321,10 +321,21 @@ Rectangle {
                     ? qsTr("Open artist %1").arg(row.artistName)
                     : row.effectiveSubtitle
 
+                TextMetrics {
+                    id: artistTextMetrics
+                    font: parent && parent.font ? parent.font : Qt.application.font
+                    text: row.artistName
+                }
+
                 MouseArea {
                     id: artistArea
                     objectName: "trackArtistLink"
-                    anchors.fill: parent
+                    // Only the artist name is a link; the rest of the subtitle row
+                    // must fall through to the row click (play).
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(parent.width, Math.max(0, artistTextMetrics.width))
+                    height: parent.height
                     hoverEnabled: true
                     cursorShape: row.artistName.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: function(mouse) {

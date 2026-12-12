@@ -554,29 +554,10 @@ ScrollView {
                             }
                         }
 
-                        Button {
-                            id: startArtistRadioBtn
+                        RadioActionButton {
                             objectName: "artistStartRadioButton"
-                            enabled: artistView.canUseHeaderActions
-                            text: qsTr("◉ Start Radio")
-                            Accessible.name: qsTr("Start radio from this artist")
-                            Accessible.description: enabled ? "" : qsTr("Artist details are still loading")
-                            HoverToolTip { text: qsTr("Start a radio station from this artist") }
-                            onClicked: artistView.startRadioFromArtist(artistView.artistMbid, artistView.artistName)
-                            background: Rectangle {
-                                radius: Theme.radiusPill
-                                color: startArtistRadioBtn.hovered ? Theme.bgHover : Theme.bgSurface
-                                border.color: Theme.accent
-                                border.width: 1
-                            }
-                            contentItem: Label {
-                                text: startArtistRadioBtn.text
-                                color: Theme.accent
-                                font.bold: true
-                                font.pixelSize: Theme.fontXs
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
-                            }
+                            actionEnabled: artistView.canUseHeaderActions
+                            onRadioRequested: artistView.startRadioFromArtist(artistView.artistMbid, artistView.artistName)
                         }
 
                         ToolButton {

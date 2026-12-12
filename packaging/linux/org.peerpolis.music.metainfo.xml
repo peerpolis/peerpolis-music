@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.84.0" date="2026-12-11">
+      <description>
+        <p>
+          Fixes unreadable discography album rows, album-row click targets and
+          delayed feedback on Start Radio.
+        </p>
+      </description>
+    </release>
     <release version="0.83.0" date="2026-12-11">
       <description>
         <p>

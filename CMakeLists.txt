@@ -210,6 +210,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/Skeleton.qml
         ui/qml/components/WarmupStatePill.qml
         ui/qml/components/TrackRow.qml
+        ui/qml/components/RadioActionButton.qml
         ui/qml/components/NowPlayingScope.qml
         ui/qml/components/ResponsiveMediaGrid.qml
         ui/qml/components/VisibilityBadge.qml

@@ -6,6 +6,31 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.84.0] - 2026-12-11
+
+### Milestone
+
+- [UI M73 — Interaction & Visual Defect Batch](SPEC.md#ui-milestone-73-interaction--visual-defect-batch)
+
+### Fixed
+
+- **Discography album lists are readable again.** The expanded rows in
+  Transfers → Discographies (and alternating peer rows) used `Theme.bgBase`, a
+  token that does not exist; Qt fell back to white on the dark theme. Both now use
+  `Theme.bgSurface`, with a WCAG AA contrast test.
+- **Album-row hit targets are precise.** The artist link in `TrackRow` covered the
+  whole subtitle line, so the lower half of a row opened the artist instead of
+  playing. The link now spans only the artist-name width.
+- **Asynchronous actions acknowledge the press immediately.** `RadioActionButton`
+  shows a busy state ("Starting…", disabled) in the same frame and resets after
+  3 s if the station never arrives.
+
+### Verification
+
+- `m73_ui` (contrast guard, row hit targets, radio feedback), `m24_ui`,
+  `m24_1_ui`, `m72_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
+  `make verify` pass.
+
 ## [0.83.0] - 2026-12-11
 
 ### Milestone
