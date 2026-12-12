@@ -2446,6 +2446,10 @@ Timer {
                             }
                             onOpenSettingsRequested: root.navigateTo("Settings", {})
                             onOpenAlbumRequested: function(mbid) { if (mbid.length > 0) root.navigateTo("Album", { id: mbid }) }
+                            onOpenDiagnosticsRequested: function(context) {
+                                diagnosticsView.showContext(context)
+                                root.navigateTo("Diagnostics", {})
+                            }
                         }
 
                         MusicTasteView {

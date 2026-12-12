@@ -6,6 +6,29 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-12
+
+### Milestone
+
+- [UI M74 — Transfers Failure Debug Affordance](SPEC.md#ui-milestone-74-transfers-failure-debug-affordance)
+
+### Added
+
+- **Actionable transfer errors.** A failed "Cache on Debrid" now shows a
+  persistent red banner with **Open diagnostics** (and the message itself is
+  tappable). The action routes to Diagnostics, pre-selects the Debrid tab and
+  shows a context banner with the provider and transfer hash — nothing is
+  uploaded.
+- **Redaction before display.** Error text strips URLs, API keys/tokens and
+  `Bearer` credentials, and is clamped to 400 characters before it reaches the
+  banner or the diagnostics context.
+
+### Verification
+
+- `m74_ui` (`TestM74ErrorDetailsRedacted`, `TestM74DebridErrorNavigatesToDiagnostics`,
+  diagnostics context show/clear), `m24_ui`, `m24_1_ui`, `m73_ui`,
+  `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify` pass.
+
 ## [0.84.0] - 2026-12-11
 
 ### Milestone

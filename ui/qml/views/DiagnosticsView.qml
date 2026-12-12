@@ -21,6 +21,19 @@ Item {
     property string actionBanner: ""
     property bool actionBannerIsError: false
 
+    // UI M74: context handed over from a failed action (e.g. Cache on Debrid).
+    property var debugContext: ({})
+    readonly property bool hasDebugContext: !!(debugContext && debugContext.source)
+
+    function showContext(ctx) {
+        debugContext = ctx && ctx.source ? ctx : ({})
+        if (debugContext.source === "debrid_cache") activeSectionTab = "debrid"
+    }
+
+    function clearContext() {
+        debugContext = ({})
+    }
+
     property string reqDiagId: ""
     property string reqBundlePreviewId: ""
     property string reqBundleSaveId: ""
@@ -522,6 +535,61 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
+
+        // UI M74: context banner for a failed action routed from another surface.
+        Rectangle {
+            objectName: "diagnosticsContextBanner"
+            visible: diagnosticsView.hasDebugContext
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            Layout.topMargin: Theme.spaceSm
+            implicitHeight: contextCol.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.tintColor(Theme.statusWarning, 0.16)
+            border.color: Theme.statusWarning
+            border.width: 1
+
+            ColumnLayout {
+                id: contextCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceXs
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Debug context: %1").arg(String(diagnosticsView.debugContext.action || diagnosticsView.debugContext.source))
+                        color: Theme.textPrimary
+                        font.bold: true
+                        font.pixelSize: Theme.fontSm
+                    }
+                    Button {
+                        objectName: "diagnosticsContextCloseButton"
+                        text: qsTr("Clear")
+                        Accessible.name: qsTr("Clear the diagnostics context")
+                        onClicked: diagnosticsView.clearContext()
+                    }
+                }
+
+                Label {
+                    objectName: "diagnosticsContextDetail"
+                    Layout.fillWidth: true
+                    text: {
+                        var ctx = diagnosticsView.debugContext
+                        var parts = []
+                        if (ctx.provider) parts.push(qsTr("provider: %1").arg(String(ctx.provider)))
+                        if (ctx.transfer_id) parts.push(qsTr("transfer: %1").arg(String(ctx.transfer_id)))
+                        if (ctx.message) parts.push(String(ctx.message))
+                        return parts.join(" · ")
+                    }
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
 
         // Top View Mode Selector: Network & Storage | Debug Console
         RowLayout {

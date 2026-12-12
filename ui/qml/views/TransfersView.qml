@@ -17,6 +17,24 @@ Item {
     property var bandwidth: ({})
     property bool loading: false
     property string errorText: ""
+    // UI M74: the failing action and its redacted context, so the error banner
+    // can jump to the diagnostics surface instead of being a dead red string.
+    property var errorContext: ({})
+    readonly property bool errorHasContext: !!(errorContext && errorContext.source)
+
+    function sanitizeTransferError(text) {
+        var out = String(text || "")
+        out = out.replace(/https?:\/\/[^\s"']+/gi, "[redacted-url]")
+        out = out.replace(/((?:api[_-]?key|apikey|token|secret|password)\s*[=:]\s*)[^\s&,;]+/gi, "$1[redacted]")
+        out = out.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [redacted]")
+        if (out.length > 400) out = out.slice(0, 397) + "…"
+        return out
+    }
+
+    function showTransferFailure(message, context) {
+        errorText = sanitizeTransferError(message)
+        errorContext = context && context.source ? context : ({})
+    }
     property string query: ""
     property string sort: "date_desc"
     // UI Milestone 27: unified library pin kinds and canonical paths.
@@ -53,6 +71,7 @@ Item {
     signal activeCountChanged(int count)
     signal playOfflineRequested(var tracks)
     signal openSettingsRequested()
+    signal openDiagnosticsRequested(var context)
     signal openAlbumRequested(string mbid)
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
@@ -604,7 +623,13 @@ Item {
                 if (ok) {
                     ToastService.show(qsTr("Caching on Debrid…"), "info")
                 } else {
-                    ToastService.show(error || qsTr("Could not cache on Debrid."), "error")
+                    var cacheError = error || qsTr("Could not cache on Debrid.")
+                    transfersView.showTransferFailure(cacheError, {
+                        source: "debrid_cache",
+                        provider: data && data.provider_id ? String(data.provider_id) : "",
+                        transfer_id: data && data.info_hash ? String(data.info_hash) : ""
+                    })
+                    ToastService.show(cacheError, "error")
                 }
                 transfersView.refresh()
                 return
@@ -863,15 +888,52 @@ Item {
             font.pixelSize: Theme.fontSm
             wrapMode: Text.Wrap
         }
-        Label {
-            objectName: "downloadsError"
+        ColumnLayout {
+            objectName: "downloadsErrorBanner"
             visible: transfersView.errorText.length > 0
             Layout.fillWidth: true
             Layout.margins: Theme.spaceLg
-            text: transfersView.errorText
-            color: Theme.statusWarning
-            font.pixelSize: Theme.fontSm
-            wrapMode: Text.Wrap
+            spacing: Theme.spaceXs
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    id: transfersErrorLabel
+                    objectName: "downloadsError"
+                    Layout.fillWidth: true
+                    text: transfersView.errorText
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.Wrap
+                    Accessible.name: transfersView.errorHasContext
+                        ? qsTr("Transfer error: %1. Open diagnostics for details.").arg(transfersView.errorText)
+                        : qsTr("Transfer error: %1").arg(transfersView.errorText)
+                    Accessible.role: transfersView.errorHasContext ? Accessible.Link : Accessible.StaticText
+                    TapHandler {
+                        enabled: transfersView.errorHasContext
+                        onTapped: transfersView.openDiagnosticsRequested(transfersView.errorContext)
+                    }
+                }
+
+                Button {
+                    objectName: "downloadsErrorDiagnosticsButton"
+                    visible: transfersView.errorHasContext
+                    text: qsTr("Open diagnostics")
+                    Accessible.name: qsTr("Open diagnostics for this transfer error")
+                    HoverToolTip { text: qsTr("Show the relevant diagnostics and logs") }
+                    onClicked: transfersView.openDiagnosticsRequested(transfersView.errorContext)
+                }
+            }
+
+            Label {
+                visible: transfersView.errorHasContext
+                text: qsTr("Diagnostics is filtered to this transfer and provider; nothing is uploaded.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
+            }
         }
 
         ScrollView {
