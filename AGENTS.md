@@ -46,7 +46,7 @@ This document governs AI coding agents (including Antigravity) developing **Peer
    * **Catch-up:** a UI milestone that already landed without its record is repaired by the next landing with one retrospective `## [x.y.z] - YYYY-MM-DD (retroactive, untagged)` section per missed milestone, in landing order, never collapsed into a single bump.
    * **Backlog reconciliation:** every landing updates the workspace-root `../TODO.md` per the workspace `AGENTS.md` "Living Documentation & Backlog Hygiene" rule: check off closed client items annotated `(UI M<N>)`, narrow partial deliveries to what remains, and add new follow-ups. `TODO.md` belongs to neither repository and is untracked, so this edit is explicitly permitted and is never committed.
    * **Gate limit:** `make version-check` proves that `VERSION`, `CHANGELOG.md`, generated files, `android/version.properties`, and packaging agree; it cannot detect a milestone that landed without any bump. That is a process violation repaired by the catch-up rule.
-   * **Tooling-only changes:** hooks, scripts, CI, and docs do not bump `VERSION`; they land with a `## [Unreleased]` entry in `CHANGELOG.md`.
+   * **Tooling-only changes:** hooks, scripts, CI, and docs do not bump `VERSION`; they land with a `## [Unreleased]` entry in `CHANGELOG.md`. Use `make verify-tooling` and land with `PEERPOLIS_TOOLING_ONLY=1`; `milestone.sh finish` refuses it unless every changed path is `scripts/`, docs, `Makefile`, `.githooks/`, or `.github/`, then runs the offline version/tooling checks instead of the full Go/C++/UI suite. Never use it for code changes.
 
 ---
 

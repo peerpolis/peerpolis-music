@@ -1,4 +1,4 @@
-.PHONY: version version-check version-check-test version-surfaces bump-version release-check sign-update-manifest proto proto-check core-lib core-lib-android build-app build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify verify-full clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
+.PHONY: version version-check verify-tooling version-check-test version-surfaces bump-version release-check sign-update-manifest proto proto-check core-lib core-lib-android build-app build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify verify-full clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -26,6 +26,9 @@ version:
 
 version-check:
 	./scripts/version-check.sh
+
+verify-tooling:
+	./scripts/verify-tooling.sh
 
 version-check-test:
 	./scripts/version-check-test.sh
