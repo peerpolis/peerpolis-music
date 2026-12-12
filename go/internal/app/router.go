@@ -1621,6 +1621,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryHistoryRecord(callCtx, libStore, r.albumCache, r.settingsStore, reqJSON)
 		case "library.history.list":
 			return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
+		case "library.recentlyPlayed.remove":
+			return r.handleRecentlyPlayedRemove(callCtx, libStore, reqJSON)
+		case "library.recentlyPlayed.restore":
+			return r.handleRecentlyPlayedRestore(callCtx, libStore, reqJSON)
 		case "library.history.recentAlbums":
 			return r.handleLibraryHistoryRecentAlbums(callCtx, libStore, r.db, r.paths, agg, reqJSON)
 		case "search.history.list":

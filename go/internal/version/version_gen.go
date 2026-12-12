@@ -2,4 +2,4 @@
 
 package version
 
-const releaseVersion = "0.91.0"
+const releaseVersion = "0.92.0"

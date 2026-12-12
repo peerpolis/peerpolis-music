@@ -152,7 +152,8 @@ QtObject {
         var c = ctx || {}
         var loading = c.loading === true
         var localMbid = isLocalId(c.mbid)
-        return [
+        var recentKey = String(c.recentAlbumKey || "")
+        var actions = [
             { id: "card_album_play", label: qsTr("Play All"), enabled: !loading && String(c.mbid || "").length > 0,
               reason: qsTr("Album details are still loading.") },
             { id: "card_album_shuffle", label: qsTr("Shuffle"), enabled: !loading && String(c.mbid || "").length > 0,
@@ -175,6 +176,12 @@ QtObject {
               reason: localMbid ? qsTr("This release comes from local file tags and has no MusicBrainz ID.")
                                 : qsTr("Album details are still loading.") }
         ]
+        if (recentKey.length > 0) {
+            actions.push(separator())
+            actions.push({ id: "card_album_recent_remove", label: qsTr("Remove from Recently Played"),
+                           enabled: true })
+        }
+        return actions
     }
 
     function artistCard(ctx) {

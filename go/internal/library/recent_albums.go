@@ -63,6 +63,10 @@ func (s *LibraryStore) ListRecentAlbums(ctx context.Context, limit int) ([]Recen
 	out := make([]RecentAlbumEntry, 0, limit)
 	byPrimary := make(map[string]int, limit)
 	byName := make(map[string]int, limit)
+	hidden, err := s.recentAlbumHiddenKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	for offset := 0; ; offset += batchSize {
 		batch, err := s.fetchRecentAlbumBatch(ctx, batchSize, offset)
@@ -83,6 +87,9 @@ func (s *LibraryStore) ListRecentAlbums(ctx context.Context, limit int) ([]Recen
 			trackTitle := strings.TrimSpace(row.trackTitle)
 
 			primaryKey := CanonicalAlbumKey(albumMBID, artistName, albumTitle)
+			if _, isHidden := hidden[primaryKey]; isHidden {
+				continue
+			}
 			nameKey := ""
 			if albumTitle != "" {
 				nameKey = normalizedAlbumNameKey(artistName, albumTitle)

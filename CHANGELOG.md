@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-12
+
+### Milestone
+
+- [UI M83 — Recently Played Context Actions](SPEC.md#ui-milestone-83-recently-played-context-actions)
+
+### Added
+
+- Recently Played album cards gain **Remove from Recently Played** in their
+  context menu. The album is hidden via a `recently_played_hidden` row (migration
+  `024`), so play history, counts and other surfaces are untouched.
+- Removal refreshes the shelf and shows an inline **Undo** banner that restores
+  the album; the hide survives relaunches (persisted in SQLite).
+
+### Verification
+
+- `TestM83RecentlyPlayedRemovalHidesItem`, `TestM83RemovalSurvivesRestart`,
+  `m83_ui` (remove/refresh/undo), `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`,
+  `-race`, `make release-check`, and `make verify` pass.
+
 ## [0.91.0] - 2026-12-12
 
 ### Milestone
