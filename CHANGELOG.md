@@ -6,6 +6,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.96.1] - 2026-12-12
+
+### Fixed
+
+- A public torrent with at most **1 seeder** no longer outranks a usable YouTube
+  Music stream when auto-selecting a source. The ranking rule overrides quality
+  profile/source_order only while that torrent is weak for the configured
+  `weak_torrent_min_seeders` (a custom minimum of 1 keeps one seeder usable on
+  purpose), so it cannot delay playback that YouTube can start immediately.
+  The explicit "play weak torrent anyway" path still opts in.
+
+### Verification
+
+- `TestWeakOneSeederTorrentDefersToYouTube`, `CGO_ENABLED=0`, `-race`,
+  `make version-check`, and `make verify` pass.
+
 ## [0.96.0] - 2026-12-12
 
 ### Milestone
