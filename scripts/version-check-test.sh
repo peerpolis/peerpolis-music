@@ -252,5 +252,10 @@ assert_pass "26_standalone_no_git_no_sibling" "$d"
 d="$(new_case_dir 27)"
 assert_fail "27_unknown_flag" "$d" 2 "unknown argument" --bogus-flag
 
+# 28. Pre-1.0 policy rejects a 1.0.0 major bump without the stable stage.
+d="$(new_case_dir 28)"
+printf '1.0.0\n' > "$d/VERSION"
+assert_fail "28_pre_release_major_rejected" "$d" 1 "pre-1.0"
+
 printf 'version-check-test: %d passed, %d failed\n' "$passed" "$failed"
 [[ "$failed" -eq 0 ]]

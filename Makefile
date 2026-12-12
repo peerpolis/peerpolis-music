@@ -29,6 +29,7 @@ version-check:
 
 version-check-test:
 	./scripts/version-check-test.sh
+	./scripts/version-policy-test.sh
 
 version-surfaces: build-app
 	./scripts/verify-version-surfaces.sh --binary build/ui/peerpolis-music

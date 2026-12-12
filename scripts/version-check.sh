@@ -71,6 +71,13 @@ if [[ ! "$VERSION_VALUE" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ 
 fi
 
 IFS='.' read -r VER_MAJOR VER_MINOR VER_PATCH <<<"$VERSION_VALUE"
+# Pre-1.0 policy: 1.0.0 is a human product decision, never an automatic milestone
+# bump. PEERPOLIS_RELEASE_STAGE=stable is the explicit, per-command approval.
+STAGE="${PEERPOLIS_RELEASE_STAGE:-pre}"
+if (( VER_MAJOR >= 1 )) && [[ "$STAGE" != "stable" ]]; then
+  fail "VERSION '$VERSION_VALUE' has major >= 1 but the repository is pre-1.0; next milestone is $(./scripts/next-version.sh minor 2>/dev/null || printf '0.MINOR+1.0') (use PEERPOLIS_RELEASE_STAGE=stable only with human approval)"
+fi
+
 if (( VER_MINOR >= 1000 || VER_PATCH >= 1000 )); then
   fatal "VERSION minor ($VER_MINOR) and patch ($VER_PATCH) must be < 1000 for Android versionCode formula"
 fi

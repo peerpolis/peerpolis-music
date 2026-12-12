@@ -6,6 +6,14 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Version policy: pre-1.0 milestones derive the next number with
+  `scripts/next-version.sh` (`0.x` → `0.(x+1).0`, fixes → patch). `version-check`
+  and the milestone landing gate reject `1.0.0` unless a human sets
+  `PEERPOLIS_RELEASE_STAGE=stable`. Tooling-only landings keep `VERSION` with
+  `PEERPOLIS_TOOLING_ONLY=1`.
+
 ## [0.99.0] - 2026-12-12
 
 ### Milestone
