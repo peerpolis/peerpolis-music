@@ -6,6 +6,22 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.95.1] - 2026-12-12
+
+### Fixed
+
+- YouTube Music is no longer reported as "requires peerpolisd 0.35.0 or newer"
+  on a current daemon. The capability probe gave `ProbeYouTube` only 2 s while
+  the daemon's yt-dlp probe may take up to 20 s; a timeout was cached as
+  unsupported for the whole connection. The probe now allows 12 s for YouTube
+  and falls back to the reported daemon version (known, non-legacy, at or above
+  the feature minimum) on transient timeout/unavailable.
+
+### Verification
+
+- `TestYouTubeAmbiguousProbeUsesVersionFallback`, `go test ./go/internal/daemon/`,
+  `CGO_ENABLED=0`, `-race`, `make version-check`, and `make verify` pass.
+
 ## [0.95.0] - 2026-12-12
 
 ### Milestone
