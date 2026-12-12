@@ -56,6 +56,11 @@ UI Milestone 69 — Migration & Interop
 - Playlist JSON exports no longer serialize the local `cover_path` of the
   playlist or its tracks; exported files contain no filesystem paths.
 
+- A bounded stream open now reports `play_silence_exceeded` when a provider's
+  derived deadline fires just before the open deadline, instead of a generic
+  `stream_open_failed`; this removes a pre-existing timing flake in the M63
+  source-search tests.
+
 ### Security
 
 - Provider files are bounded (32 MiB plain, 2 GiB archive, 512 members, 64 MiB

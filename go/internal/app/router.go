@@ -3086,7 +3086,10 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 
 	res, err := resolver.OpenBestCandidateBudgeted(openCtx, queue, req.Track, req.QualityProfile, budget)
 	if err != nil {
-		if openCtx.Err() != nil {
+		// A provider's derived deadline can fire a few microseconds before the
+		// open context's own deadline. Both mean the silence budget expired, so
+		// report the bounded failure instead of a generic stream-open error.
+		if openCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 			reason := noAudioCopy(strings.TrimSpace(req.YouTubeCapabilityState), req.HedgeCandidate != nil)
 			return EncodeErrorCode("play_silence_exceeded", errors.New(reason))
 		}
