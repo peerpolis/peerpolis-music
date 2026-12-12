@@ -20,6 +20,16 @@ ScrollView {
     property string pendingTrackSourceStatsReqId: ""
     property string pendingTrackSourceClearReqId: ""
     property string pendingNetStateReqId: ""
+    // UI M78: Core M39 address-family preference.
+    property string pendingIPPreferenceGetReqId: ""
+    property string pendingIPPreferenceSetReqId: ""
+    property string ipPreference: "auto"
+    property bool ipPreferenceSupported: true
+    property bool ipFallback: false
+    property var ipListenFamilies: []
+    property var ipAnnounceFamilies: []
+    property bool ipRestartRequired: false
+    property string ipStatusMessage: ""
     property string pendingAcoustidStatusReqId: ""
     property string pendingScrobbleStatusReqId: ""
     property string pendingScrobbleFlushReqId: ""
@@ -531,6 +541,27 @@ ScrollView {
 
     signal openContinuityRequested()
 
+    function loadIPPreference() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingIPPreferenceGetReqId = coreBridge.callAsyncParams("network.ip_preference.get", {})
+    }
+
+    function applyIPPreference(data) {
+        ipPreference = data && data.ip_preference ? String(data.ip_preference) : "auto"
+        ipFallback = !!(data && data.ip_fallback)
+        ipListenFamilies = data && data.listen_families ? data.listen_families : []
+        ipAnnounceFamilies = data && data.announce_families ? data.announce_families : []
+        ipPreferenceSupported = true
+        ipStatusMessage = ipFallback
+            ? qsTr("Preferred family is unavailable; the daemon is using a fallback address.")
+            : qsTr("Effective listen: %1 · announce: %2").arg(ipListenFamilies.join(", ")).arg(ipAnnounceFamilies.join(", "))
+    }
+
+    function saveIPPreference(preference) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingIPPreferenceSetReqId = coreBridge.callAsyncParams("network.ip_preference.set", { preference: preference })
+    }
+
     function loadAll() {
         if (!hasBridge || !coreBridge.coreConnected) {
             return
@@ -540,6 +571,7 @@ ScrollView {
         pendingStatsReqId = coreBridge.callAsyncParams("cache.stats", {})
         pendingTrackSourceStatsReqId = coreBridge.callAsyncParams("cache.trackSources.stats", {})
         pendingNetStateReqId = coreBridge.callAsyncParams("network.state.get", {})
+        loadIPPreference()
         pendingAcoustidStatusReqId = coreBridge.callAsyncParams("acoustid.status", {})
         pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
         pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
@@ -1715,7 +1747,26 @@ ScrollView {
             if (typeof debridCloudSettings !== "undefined") {
                 debridCloudSettings.handleCompleted(requestId, method, ok, data, error)
             }
-            if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
+            if (requestId === settingsView.pendingIPPreferenceGetReqId && method === "network.ip_preference.get") {
+                settingsView.pendingIPPreferenceGetReqId = ""
+                if (ok) {
+                    settingsView.applyIPPreference(data)
+                } else {
+                    settingsView.ipPreferenceSupported = false
+                    settingsView.ipStatusMessage = error || qsTr("Address-family preference is unavailable.")
+                }
+            } else if (requestId === settingsView.pendingIPPreferenceSetReqId && method === "network.ip_preference.set") {
+                settingsView.pendingIPPreferenceSetReqId = ""
+                if (ok) {
+                    settingsView.applyIPPreference(data)
+                    settingsView.ipRestartRequired = !!(data && data.restart_required)
+                    if (settingsView.ipRestartRequired) {
+                        settingsView.ipStatusMessage = qsTr("Saved. Restart peerpolisd to apply the new address family.")
+                    }
+                } else {
+                    settingsView.ipStatusMessage = error || qsTr("Could not save the address-family preference.")
+                }
+            } else if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
             } else if (requestId === settingsView.pendingContinuityListReqId && method === "continuity.list") {
                 settingsView.pendingContinuityListReqId = ""
@@ -4371,6 +4422,86 @@ ScrollView {
                 anchors.fill: parent
                 anchors.margins: Theme.spaceLg
                 spacing: Theme.spaceMd
+
+                // UI M78: address-family (IPv4/IPv6) preference.
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: ipCol.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.bgElevated
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+
+                    ColumnLayout {
+                        id: ipCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceXs
+
+                        Label {
+                            text: qsTr("Address family (IPv6 / IPv4)")
+                            color: Theme.textPrimary
+                            font.bold: true
+                            font.pixelSize: Theme.fontSm
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+
+                            ComboBox {
+                                id: ipPreferenceCombo
+                                objectName: "settingsIPPreferenceCombo"
+                                property string helpKey: "network.ip_preference"
+                                Layout.fillWidth: true
+                                enabled: settingsView.ipPreferenceSupported
+                                model: [
+                                    { key: "auto", label: qsTr("Auto (prefer IPv6 when available)") },
+                                    { key: "ipv4", label: qsTr("Prefer IPv4") },
+                                    { key: "ipv6", label: qsTr("Prefer IPv6") }
+                                ]
+                                textRole: "label"
+                                valueRole: "key"
+                                currentIndex: settingsView.ipPreference === "ipv4" ? 1 : (settingsView.ipPreference === "ipv6" ? 2 : 0)
+                                Accessible.name: qsTr("Address family preference")
+                                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                                onActivated: settingsView.ipPreference = currentValue
+                            }
+
+                            Button {
+                                objectName: "settingsIPPreferenceSave"
+                                property string helpKey: "network.ip_preference_save"
+                                text: settingsView.pendingIPPreferenceSetReqId.length > 0 ? qsTr("Saving…") : qsTr("Save")
+                                enabled: settingsView.ipPreferenceSupported && settingsView.pendingIPPreferenceSetReqId.length === 0
+                                Accessible.name: qsTr("Save address family preference")
+                                Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                                onClicked: settingsView.saveIPPreference(settingsView.ipPreference)
+                            }
+                        }
+
+                        HelpText {
+                            Layout.fillWidth: true
+                            helpKey: "network.ip_preference"
+                        }
+
+                        HelpText {
+                            Layout.fillWidth: true
+                            visible: false
+                            helpKey: "network.ip_preference_save"
+                        }
+
+                        Label {
+                            objectName: "settingsIPPreferenceStatus"
+                            Layout.fillWidth: true
+                            text: settingsView.ipStatusMessage.length > 0
+                                ? settingsView.ipStatusMessage
+                                : (settingsView.ipPreferenceSupported ? qsTr("Loading network address families…") : qsTr("Update peerpolisd to choose an address family."))
+                            color: settingsView.ipRestartRequired || settingsView.ipFallback ? Theme.statusWarning : Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
 
                 RowLayout {
                     Layout.fillWidth: true

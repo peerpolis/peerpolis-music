@@ -30,6 +30,8 @@ public:
     virtual qint64 positionMs() const = 0;
     virtual qint64 durationMs() const = 0;
     virtual QVariantMap currentTrack() const = 0;
+    virtual QString currentStreamUrl() const = 0;
+    virtual QString currentStreamContentType() const = 0;
     virtual void pauseLocal() = 0;
     virtual void playLocal() = 0;
     virtual void seekLocal(qint64 positionMs) = 0;

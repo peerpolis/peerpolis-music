@@ -17,6 +17,14 @@ QtObject {
     })
 
     readonly property var catalog: ({
+        "network.ip_preference_save": {
+            text: qsTr("Save the address-family preference."),
+            note: qsTr("The daemon persists it and applies it after a restart.")
+        },
+        "network.ip_preference": {
+            text: qsTr("Choose which address family the daemon listens on and prefers when dialing."),
+            note: qsTr("Auto prefers a usable IPv6 address and falls back to IPv4. Changing this requires a peerpolisd restart.")
+        },
         "settings.index_search": {
             text: qsTr("Filter the settings index by section name or keyword."),
             note: qsTr("Matching sections stay in the jump list; clear the field to show all.")

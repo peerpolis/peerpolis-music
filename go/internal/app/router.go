@@ -1627,6 +1627,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryHistoryRecord(callCtx, libStore, r.albumCache, r.settingsStore, reqJSON)
 		case "library.history.list":
 			return r.handleLibraryHistoryList(callCtx, libStore, reqJSON)
+		case "library.recentlyPlayed.remove":
+			return r.handleRecentlyPlayedRemove(callCtx, libStore, reqJSON)
+		case "library.recentlyPlayed.restore":
+			return r.handleRecentlyPlayedRestore(callCtx, libStore, reqJSON)
 		case "library.history.recentAlbums":
 			return r.handleLibraryHistoryRecentAlbums(callCtx, libStore, r.db, r.paths, agg, reqJSON)
 		case "search.history.list":
@@ -2077,6 +2081,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDiagnosticsRunGC(callCtx, daemonClient, reqJSON)
 		case "diagnostics.runAudit":
 			return r.handleDiagnosticsRunAudit(callCtx, daemonClient, reqJSON)
+		case "network.ip_preference.get":
+			return r.handleNetworkIPPreferenceGet(callCtx, daemonClient, reqJSON)
+		case "network.ip_preference.set":
+			return r.handleNetworkIPPreferenceSet(callCtx, daemonClient, reqJSON)
 		case "diagnostics.runReachabilityTest":
 			return r.handleDiagnosticsRunReachabilityTest(callCtx, daemonClient, reqJSON)
 		case "update.check":

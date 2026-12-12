@@ -6,7 +6,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.89.0] - 2026-12-12
+## [0.93.0] - 2026-12-12
 
 ### Milestone
 
@@ -103,6 +103,306 @@ UI Milestone 69 — Migration & Interop
 - `m77_ui` (`TestM77ArtistTopTracksRanking`, `TestM77TopTracksBatchExpansion`,
   empty state), `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
   `make release-check`, and `make verify` pass.
+
+## [0.87.0] - 2026-12-12
+
+### Milestone
+
+- [UI M76 — Hover Hint Coverage](SPEC.md#ui-milestone-76-hover-hint-coverage)
+
+### Added
+
+- **Keyboard-focus hints.** `HoverToolTip` shows the same explanation when its
+  control gains keyboard focus (`focusEnabled`, `focusDelay`) and hides it on
+  focus loss.
+- **Coverage inventory test.** `m76_ui` scans every QML file for glyph/icon-only
+  `Button`/`ToolButton`/`ItemDelegate` without a `HoverToolTip`; the last
+  uncovered control (Now Playing close) now has one.
+
+### Verification
+
+- `m76_ui`, `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
+## [0.86.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.4 — Cast Queue & Remote Control
+([SPEC.md §8 UI M66.4](SPEC.md#ui-milestone-664-cast-queue--remote-control)).
+
+### Added
+
+- **Queue continuation on the renderer**: when the cast track ends, the client
+  advances the queue and hands the next track to the same device (repeat-one
+  replays the current track; the end of the queue stops the cast). The local
+  player never starts during the transition.
+- **Remote transport**: Next and Previous act on the renderer while casting
+  (Previous restarts the track when past 3 s, matching the local rule), and
+  shuffle/repeat drive which track the queue advance picks.
+- **Explicit unconfirmed-stop state**: the core reports `renderer_maybe_playing`
+  when a failed handoff could not be stopped; the UI then keeps local audio
+  paused instead of double-playing.
+
+### Fixed
+
+- A receiver that accepts LOAD but is still BUFFERING is no longer treated as a
+  failed handoff; the local player used to resume while the TV was starting,
+  producing simultaneous playback.
+- A failed handoff now sends STOP/CLOSE and waits briefly for the receiver to
+  report IDLE before local playback resumes.
+
+### Verification
+
+- `TestM66_4BufferingStartIsAccepted`, `TestM66_4RejectedLoadStopsRemote`,
+  `TestM66_4UnconfirmedStopReportsMaybePlaying`, offscreen
+  `queueContinuesOnTrackEnd`, `nextStaysRemote`, `repeatOneReplaysCurrent`,
+  `maybePlayingDoesNotResumeLocal`, `m66_ui`, 70/70 ctest, `CGO_ENABLED=0`,
+  `-race`, `make release-check`, `make verify`.
+
+## [0.85.0] - 2026-12-12
+
+### Milestone
+
+- [UI M74 — Transfers Failure Debug Affordance](SPEC.md#ui-milestone-74-transfers-failure-debug-affordance)
+
+### Added
+
+- **Actionable transfer errors.** A failed "Cache on Debrid" now shows a
+  persistent red banner with **Open diagnostics** (and the message itself is
+  tappable). The action routes to Diagnostics, pre-selects the Debrid tab and
+  shows a context banner with the provider and transfer hash — nothing is
+  uploaded.
+- **Redaction before display.** Error text strips URLs, API keys/tokens and
+  `Bearer` credentials, and is clamped to 400 characters before it reaches the
+  banner or the diagnostics context.
+
+### Verification
+
+- `m74_ui` (`TestM74ErrorDetailsRedacted`, `TestM74DebridErrorNavigatesToDiagnostics`,
+  diagnostics context show/clear), `m24_ui`, `m24_1_ui`, `m73_ui`,
+  `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify` pass.
+
+
+## [0.84.0] - 2026-12-11
+
+### Milestone
+
+- [UI M73 — Interaction & Visual Defect Batch](SPEC.md#ui-milestone-73-interaction--visual-defect-batch)
+
+### Fixed
+
+- **Discography album lists are readable again.** The expanded rows in
+  Transfers → Discographies (and alternating peer rows) used `Theme.bgBase`, a
+  token that does not exist; Qt fell back to white on the dark theme. Both now use
+  `Theme.bgSurface`, with a WCAG AA contrast test.
+- **Album-row hit targets are precise.** The artist link in `TrackRow` covered the
+  whole subtitle line, so the lower half of a row opened the artist instead of
+  playing. The link now spans only the artist-name width.
+- **Asynchronous actions acknowledge the press immediately.** `RadioActionButton`
+  shows a busy state ("Starting…", disabled) in the same frame and resets after
+  3 s if the station never arrives.
+
+### Verification
+
+- `m73_ui` (contrast guard, row hit targets, radio feedback), `m24_ui`,
+  `m24_1_ui`, `m72_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
+  `make verify` pass.
+
+
+## [0.83.0] - 2026-12-11
+
+### Milestone
+
+UI Milestone 66.3 — Casting Settings
+([SPEC.md §8 UI M66.3](SPEC.md#ui-milestone-663-casting-settings)).
+
+### Changed
+
+- The "Enable casting to Chromecast and Google TV devices" switch moved out of the
+  Playback card into a dedicated **Casting** section above it, so the opt-out is
+  visible without scrolling through playback preferences. The switch stays on by
+  default and keeps persisting `cast.chromecast_enabled`.
+- The help text now explains that casting uses the LAN media server, which
+  peerpolisd enables by default since Core M34.2 (`0.59.0`), and how to turn that
+  server off (`[mediaserver] enabled = false`). The opt-out copy points to
+  Settings → Casting.
+
+### Fixed
+
+- Casting now works out of the box: Core M34.2 enables the LAN media server by
+  default (ephemeral port, DLNA still off, read-only faces). **Restart
+  peerpolisd after upgrading** so the new default takes effect; a running daemon
+  keeps its previous configuration until restarted.
+
+### Verification
+
+- `m24_1_ui` (hint/help coverage), `m66_1_ui`, `TestM66_2*`, the full ctest
+  suite, `make release-check`, `make verify`.
+
+## [0.82.1] - 2026-12-11
+
+### Added
+
+- **Settings submenu in the sidebar.** While Settings is open, the sidebar lists
+  the 14 sections underneath the Settings entry; selecting one calls
+  `openSettingsSection()` and scrolls to that card. The list is hidden on every
+  other screen and while the sidebar is collapsed.
+- **Remembered section.** Reopening Settings (including via the sidebar or a deep
+  link without a section) restores the last section that was displayed.
+- **Floating back-to-top button.** A round button appears after scrolling past
+  the index and returns to the top; clicking the sidebar Settings entry while
+  Settings is already open also scrolls to the top.
+
+### Verification
+
+- `m72_ui` (submenu only while Settings is open, back-to-top reset), `m24_ui`,
+  `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify`
+  pass.
+
+
+## [0.82.0] - 2026-12-11
+
+### Milestone
+
+- [UI M72 — Settings Information Architecture](SPEC.md#ui-milestone-72-settings-information-architecture)
+
+### Added
+
+- A searchable "Jump to a setting" index at the top of Settings: 14 named
+  sections with labels and keyword aliases, a live filter that reports "No
+  settings match your search", and a section picker that scrolls to the chosen
+  card and tracks the active section.
+- Deep links: `navigateTo("Settings", { section })` / `openSettingsSection()`
+  scroll directly to a section, so sidebar entries and future shortcuts can open
+  a specific panel instead of the top of the page.
+
+### Changed
+
+- Section headings gained stable anchors (`settingsSection_<id>`); the settings
+  cards and their persistence semantics are unchanged.
+- New controls have schema-v2 hint entries (`settingsIndexSearch`,
+  `settingsIndexSectionPicker`), keeping the `m24_1_ui` inventory green.
+
+### Verification
+
+- `m72_ui` (index coverage, jump/active section, filter, search-field binding),
+  `m24_1_ui`, `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
+  `make verify` pass.
+
+## [0.92.0] - 2026-12-12
+
+### Milestone
+
+- [UI M83 — Recently Played Context Actions](SPEC.md#ui-milestone-83-recently-played-context-actions)
+
+### Added
+
+- Recently Played album cards gain **Remove from Recently Played** in their
+  context menu. The album is hidden via a `recently_played_hidden` row (migration
+  `024`), so play history, counts and other surfaces are untouched.
+- Removal refreshes the shelf and shows an inline **Undo** banner that restores
+  the album; the hide survives relaunches (persisted in SQLite).
+
+### Verification
+
+- `TestM83RecentlyPlayedRemovalHidesItem`, `TestM83RemovalSurvivesRestart`,
+  `m83_ui` (remove/refresh/undo), `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`,
+  `-race`, `make release-check`, and `make verify` pass.
+
+## [0.91.0] - 2026-12-12
+
+### Milestone
+
+- [UI M82 — Discover Inline Genre/Decade & Persistence](SPEC.md#ui-milestone-82-discover-inline-genredecade--persistence)
+
+### Added
+
+- The **Popular in <genre>** and **Popular in the <decade>** shelf titles are now
+  interactive: the genre/decade word itself is a combo box in the shelf header,
+  with a **Reset** action when the filter differs from the default.
+- Changing the inline selector saves `discover.genre`/`discover.decade` through
+  `settings.update` and refreshes the shelf immediately after the settings
+  round-trip; the remembered selection is applied on load.
+
+### Verification
+
+- `m82_ui` (`TestM82DiscoverInlineSelection`, `TestM82DiscoverSelectionPersists`),
+  `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
+  `make verify` pass.
+
+## [0.90.0] - 2026-12-12
+
+### Milestone
+
+- [UI M78 — Network Preference & Dual-Stack UI](SPEC.md#ui-milestone-78-network-preference--dual-stack-ui)
+
+### Added
+
+- Settings → Offline Mode & Network Profiles exposes the Core M39 **address
+  family** selector (Auto / Prefer IPv4 / Prefer IPv6), the daemon's effective
+  listen/announce families, a fallback warning, and a restart-required message
+  after saving.
+- `network.ip_preference.get/set` client commands over
+  `GetNetworkPolicy`/`SetNetworkPolicy`; older daemons show "Update peerpolisd".
+
+### Verification
+
+- `m78_ui`, `m24_ui`, `m24_1_ui`, proto gate, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
+## [0.89.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.5 — Cast Non-Library Tracks
+([SPEC.md §8 UI M66.5](SPEC.md#ui-milestone-665-cast-non-library-tracks)).
+
+### Added
+
+- **Cast the track that is playing locally** even when it is not in the shared
+  library. When the library resolve fails, `cast.prepare` registers the player's
+  current loopback stream URL through the core's new `RegisterCastStream` RPC,
+  builds the LAN `/cast/<token>` URL and casts it with the title/artist/album
+  metadata. Library tracks keep using `/media/<id>`.
+- The local player's current stream URL and content type now travel through the
+  C++ cast prepare payload, so the receiver loads the exact source the local
+  player is using.
+
+### Security
+
+- The core proxy only accepts `http://<daemon-stream-base>/stream/...` URLs,
+  issues 128-bit tokens, expires them after 2 hours and caps the registry; no
+  arbitrary loopback/admin URL is exposed.
+
+### Verification
+
+- `TestM66_5NonLibraryTrackUsesCastProxy`, `nonLibraryTrackCarriesStreamUrl`
+  (`m66_1_ui`), the core `TestM34_3*`, the full ctest suite, `CGO_ENABLED=0`,
+  `-race`, `make release-check`, `make verify`.
+
+## [0.88.0] - 2026-12-12
+
+### Milestone
+
+- [UI M77 — Artist Popular Tracks](SPEC.md#ui-milestone-77-artist-popular-tracks)
+
+### Added
+
+- The artist page now shows the catalog's popular tracks above the discography:
+  the **first ten** in catalog rank order, deduplicated by recording MBID/track
+  key, with **"Show N more"** revealing ten at a time until the list is
+  exhausted.
+- A **Top N** count, a **no-popularity-data** empty state, and a footnote that
+  explains rankings come from the catalog while unavailable tracks fall back to
+  other sources. No score is invented; catalog order is the stable rank.
+
+### Verification
+
+- `m77_ui` (`TestM77ArtistTopTracksRanking`, `TestM77TopTracksBatchExpansion`,
+  empty state), `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
 
 ## [0.87.0] - 2026-12-12
 

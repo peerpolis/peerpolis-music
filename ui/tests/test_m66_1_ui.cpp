@@ -139,6 +139,7 @@ private slots:
     void pickerListsBothKinds();
     void selectingChromecastPreservesOrder();
     void maybePlayingDoesNotResumeLocal();
+    void nonLibraryTrackCarriesStreamUrl();
     void queueContinuesOnTrackEnd();
     void nextStaysRemote();
     void repeatOneReplaysCurrent();
@@ -293,6 +294,22 @@ void TestM66_1Ui::repeatOneReplaysCurrent() {
     QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsBefore + 1, 4000);
     QVERIFY(!player.calls.contains(QStringLiteral("advanceNextForCast")));
     QCOMPARE(backend.lastTrack.value(QStringLiteral("title")).toString(), QStringLiteral("Song A"));
+}
+
+void TestM66_1Ui::nonLibraryTrackCarriesStreamUrl() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("stream_url")).toString(),
+             player.streamUrl);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("content_type")).toString(),
+             player.streamContentType);
 }
 
 void TestM66_1Ui::qmlSelectionUsesChromecastUdn() {

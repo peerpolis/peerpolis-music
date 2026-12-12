@@ -364,7 +364,10 @@ void TestM49Ui::contextMenuTriggersPlayShufflePinAndCopy() {
     QObject* menu = view->findChild<QObject*>(QStringLiteral("contextMenuHomeRecent"));
     QVERIFY(menu != nullptr);
     QCOMPARE(menu->property("opened").toBool(), true);
-    QCOMPARE(menu->property("actions").toList().size(), 8);
+    const QVariantList recentActions = menu->property("actions").toList();
+    QCOMPARE(recentActions.size(), 10); // UI M83 appended a Remove action after a separator
+    QCOMPARE(recentActions.last().toMap().value(QStringLiteral("id")).toString(),
+             QStringLiteral("card_album_recent_remove"));
 
     QSignalSpy playSpy(view.get(), SIGNAL(playAlbumRequested(QString, bool)));
     QSignalSpy pinSpy(view.get(), SIGNAL(pinOfflineRequested(QString, QString, QVariant)));

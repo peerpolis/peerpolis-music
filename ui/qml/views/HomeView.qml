@@ -21,6 +21,7 @@ ScrollView {
     property string menuArtistMbid: ""
     property string menuCoverPath: ""
     property string menuAccentHex: ""
+    property string menuRecentAlbumKey: ""
 
     // UI M42: configurable Home Discover shelf toggles & filters
     property bool freshReleasesEnabled: false
@@ -82,17 +83,19 @@ ScrollView {
         id: channelReleasesModel
     }
 
-    function openRecentAlbumMenu(anchor, x, y, mbid, title, artistName, artistMbid, coverPath, accentHex) {
+    function openRecentAlbumMenu(anchor, x, y, mbid, title, artistName, artistMbid, coverPath, accentHex, albumKey) {
         homeView.menuMbid = String(mbid || "")
         homeView.menuTitle = String(title || "")
         homeView.menuArtistName = String(artistName || "")
         homeView.menuArtistMbid = String(artistMbid || "")
         homeView.menuCoverPath = String(coverPath || "")
         homeView.menuAccentHex = String(accentHex || "")
+        homeView.menuRecentAlbumKey = String(albumKey || "")
         homeRecentMenu.openFor(anchor, MenuActions.albumCard({
             mbid: homeView.menuMbid,
             title: homeView.menuTitle,
             artistName: homeView.menuArtistName,
+            recentAlbumKey: String(albumKey || ""),
             loading: false
         }), x, y)
     }
@@ -146,6 +149,32 @@ ScrollView {
         })
     }
 
+    property var recentUndoAlbum: null
+    property string recentRemoveReqId: ""
+    property string recentRestoreReqId: ""
+
+    function removeRecentAlbum(albumKey, title) {
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        if (String(albumKey || "").length === 0) return
+        recentUndoAlbum = { album_key: String(albumKey), title: String(title || "") }
+        recentRemoveReqId = coreBridge.callAsyncParams("library.recentlyPlayed.remove", { album_key: String(albumKey) })
+    }
+
+    function undoRemoveRecentAlbum() {
+        if (!recentUndoAlbum || typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        recentRestoreReqId = coreBridge.callAsyncParams("library.recentlyPlayed.restore", { album_key: recentUndoAlbum.album_key })
+    }
+
+    function resetDiscoverGenre() {
+        selectedGenre = "rock"
+        saveHomeDiscoverPreferences()
+    }
+
+    function resetDiscoverDecade() {
+        selectedDecade = 1990
+        saveHomeDiscoverPreferences()
+    }
+
     function toggleShelfPref(key) {
         if (key === "fresh") freshReleasesEnabled = !freshReleasesEnabled
         else if (key === "all_time") popularAllTimeEnabled = !popularAllTimeEnabled
@@ -181,6 +210,28 @@ ScrollView {
     Connections {
         target: typeof coreBridge !== "undefined" ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === homeView.recentRemoveReqId && method === "library.recentlyPlayed.remove") {
+                homeView.recentRemoveReqId = ""
+                if (ok) {
+                    ToastService.show(qsTr("Removed from Recently Played"), "success", "recent-remove")
+                    homeView.pendingHistoryReqId = coreBridge.callAsyncParams("library.history.recentAlbums", { limit: 12 })
+                } else {
+                    homeView.recentUndoAlbum = null
+                    ToastService.show(error || qsTr("Could not remove that album."), "error")
+                }
+                return
+            }
+            if (requestId === homeView.recentRestoreReqId && method === "library.recentlyPlayed.restore") {
+                homeView.recentRestoreReqId = ""
+                if (ok) {
+                    ToastService.show(qsTr("Restored to Recently Played"), "success", "recent-restore")
+                    homeView.recentUndoAlbum = null
+                    homeView.pendingHistoryReqId = coreBridge.callAsyncParams("library.history.recentAlbums", { limit: 12 })
+                } else {
+                    ToastService.show(error || qsTr("Could not restore that album."), "error")
+                }
+                return
+            }
             if (requestId === homeView.pendingHistoryReqId && method === "library.history.recentAlbums") {
                 if (ok) {
                     recentHistoryModel.setItems(data && data.albums ? data.albums : [])
@@ -344,39 +395,6 @@ ScrollView {
                 }
             }
 
-            ComboBox {
-                id: homeGenreCombo
-                objectName: "homeGenreCombo"
-                visible: homeView.popularByGenreEnabled
-                implicitHeight: 28
-                model: homeView.genreChoices
-                textRole: "label"
-                currentIndex: homeView.genreIndexFor(homeView.selectedGenre)
-                Accessible.name: qsTr("Select genre for Popular by Genre shelf")
-                onActivated: function(idx) {
-                    if (idx >= 0 && idx < homeView.genreChoices.length) {
-                        homeView.selectedGenre = homeView.genreChoices[idx].key
-                        homeView.saveHomeDiscoverPreferences()
-                    }
-                }
-            }
-
-            ComboBox {
-                id: homeDecadeCombo
-                objectName: "homeDecadeCombo"
-                visible: homeView.popularByDecadeEnabled
-                implicitHeight: 28
-                model: homeView.decadeChoices
-                textRole: "label"
-                currentIndex: homeView.decadeIndexFor(homeView.selectedDecade)
-                Accessible.name: qsTr("Select decade for Popular by Decade shelf")
-                onActivated: function(idx) {
-                    if (idx >= 0 && idx < homeView.decadeChoices.length) {
-                        homeView.selectedDecade = homeView.decadeChoices[idx].key
-                        homeView.saveHomeDiscoverPreferences()
-                    }
-                }
-            }
         }
 
         // Offline / warning banner
@@ -562,6 +580,28 @@ ScrollView {
                 font.bold: true
             }
 
+            RowLayout {
+                objectName: "recentlyPlayedUndoBanner"
+                visible: homeView.recentUndoAlbum !== null
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Removed \"%1\" from Recently Played.").arg(homeView.recentUndoAlbum && homeView.recentUndoAlbum.title ? homeView.recentUndoAlbum.title : "")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                }
+
+                Button {
+                    objectName: "recentlyPlayedUndoButton"
+                    text: qsTr("Undo")
+                    Accessible.name: qsTr("Undo the Recently Played removal")
+                    onClicked: homeView.undoRemoveRecentAlbum()
+                }
+            }
+
             ListView {
                 id: recentCarousel
                 readonly property bool isCarousel: true
@@ -644,7 +684,8 @@ ScrollView {
                     }
                     onMenuRequested: function(x, y) {
                         var mbid = albumMbid.length > 0 ? albumMbid : (itemId.indexOf("album:") !== 0 ? itemId : "")
-                        homeView.openRecentAlbumMenu(recentAlbumCard, x, y, mbid, title, artistName, artistMbid, coverPath, accentHex)
+                        homeView.openRecentAlbumMenu(recentAlbumCard, x, y, mbid, title, artistName, artistMbid, coverPath, accentHex,
+                                                     item && item.album_key ? String(item.album_key) : "")
                     }
                 }
             }
@@ -652,6 +693,7 @@ ScrollView {
 
         // Discovery shelves
         Repeater {
+            objectName: "homeShelvesRepeater"
             model: shelvesModel
 
             delegate: ColumnLayout {
@@ -659,6 +701,9 @@ ScrollView {
                 required property string title
                 required property string subtitle
                 required property var items
+
+                readonly property bool isGenreShelf: title.indexOf("Popular in ") === 0 && title.indexOf("Popular in the ") !== 0
+                readonly property bool isDecadeShelf: title.indexOf("Popular in the ") === 0
 
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spaceLg
@@ -672,7 +717,69 @@ ScrollView {
                 Component.onCompleted: shelfItemsModel.setItems(shelfDelegate.items ? shelfDelegate.items : [])
                 onItemsChanged: shelfItemsModel.setItems(shelfDelegate.items ? shelfDelegate.items : [])
 
+                RowLayout {
+                    visible: shelfDelegate.isGenreShelf || shelfDelegate.isDecadeShelf
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        text: shelfDelegate.isDecadeShelf ? qsTr("Popular in the") : qsTr("Popular in")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                    }
+
+                    ComboBox {
+                        objectName: "homeShelfGenreCombo"
+                        visible: shelfDelegate.isGenreShelf
+                        implicitHeight: 30
+                        model: homeView.genreChoices
+                        textRole: "label"
+                        currentIndex: homeView.genreIndexFor(homeView.selectedGenre)
+                        Accessible.name: qsTr("Change the genre for this shelf")
+                        onActivated: function(idx) {
+                            if (idx < 0 || idx >= homeView.genreChoices.length) return
+                            homeView.selectedGenre = homeView.genreChoices[idx].key
+                            homeView.saveHomeDiscoverPreferences()
+                        }
+                    }
+
+                    ComboBox {
+                        objectName: "homeShelfDecadeCombo"
+                        visible: shelfDelegate.isDecadeShelf
+                        implicitHeight: 30
+                        model: homeView.decadeChoices
+                        textRole: "label"
+                        currentIndex: homeView.decadeIndexFor(homeView.selectedDecade)
+                        Accessible.name: qsTr("Change the decade for this shelf")
+                        onActivated: function(idx) {
+                            if (idx < 0 || idx >= homeView.decadeChoices.length) return
+                            homeView.selectedDecade = homeView.decadeChoices[idx].key
+                            homeView.saveHomeDiscoverPreferences()
+                        }
+                    }
+
+                    Button {
+                        objectName: "homeShelfResetGenre"
+                        visible: shelfDelegate.isGenreShelf && homeView.selectedGenre !== "rock"
+                        text: qsTr("Reset")
+                        implicitHeight: 30
+                        Accessible.name: qsTr("Reset the genre shelf filter")
+                        onClicked: homeView.resetDiscoverGenre()
+                    }
+
+                    Button {
+                        objectName: "homeShelfResetDecade"
+                        visible: shelfDelegate.isDecadeShelf && homeView.selectedDecade !== 1990
+                        text: qsTr("Reset")
+                        implicitHeight: 30
+                        Accessible.name: qsTr("Reset the decade shelf filter")
+                        onClicked: homeView.resetDiscoverDecade()
+                    }
+                }
+
                 Label {
+                    visible: !shelfDelegate.isGenreShelf && !shelfDelegate.isDecadeShelf
                     text: shelfDelegate.title
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg
@@ -845,7 +952,9 @@ ScrollView {
         id: homeRecentMenu
         objectName: "contextMenuHomeRecent"
         onActionTriggered: function(actionId) {
-            if (actionId === "card_album_play") {
+            if (actionId === "card_album_recent_remove") {
+                homeView.removeRecentAlbum(homeView.menuRecentAlbumKey, homeView.menuTitle)
+            } else if (actionId === "card_album_play") {
                 homeView.playAlbumRequested(homeView.menuMbid, false)
             } else if (actionId === "card_album_shuffle") {
                 homeView.playAlbumRequested(homeView.menuMbid, true)

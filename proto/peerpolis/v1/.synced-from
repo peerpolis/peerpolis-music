@@ -1,5 +1,5 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_repo=../peerpolis
 core_commit=822a6215eefe0fd09b8b7b031c604c2123d353a8
 core_commit_subject=feat(m39): dual-stack IPv6/IPv4 preference
 api_proto_sha256=b1ad1406fd5b92b0927a3db7bfcf426e7a3d18552fa6c6c6d8c6e475926dfe4f
