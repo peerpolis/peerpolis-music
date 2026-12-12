@@ -1301,6 +1301,29 @@ set_target_properties(test_m59_1_ui PROPERTIES
 
 add_test(NAME m59_1_ui COMMAND test_m59_1_ui)
 
+# UI Milestone 69: migration & interop wizard.
+qt_add_executable(test_m69_ui
+    test_m69_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m69_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m69_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m69_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m69_ui COMMAND test_m69_ui)
+
 # UI Milestone 61: Transfers surface (downloads + uploads) and Core M32 peer detail.
 qt_add_executable(test_m61_ui
     test_m61_ui.cpp

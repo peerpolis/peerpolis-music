@@ -306,7 +306,7 @@ void TestM24Ui::settingsCatalogHasNoOrphans() {
     QTest::qWait(80);
 
     const QStringList catalog = settingsHelpKeys(harness);
-    QCOMPARE(catalog.size(), 134); // UI M72 added settings.index_search, settings.index_picker and settings.back_to_top
+    QCOMPARE(catalog.size(), 135); // UI M72 added 3 settings help keys; UI M69 added migration.actions
     const QStringList captions = captionKeys(view);
     for (const QString& key : catalog) {
         QVERIFY2(captions.contains(key), qPrintable(QStringLiteral("HelpText missing for %1").arg(key)));

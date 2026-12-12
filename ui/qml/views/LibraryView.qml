@@ -117,6 +117,7 @@ ScrollView {
     signal pinOfflineRequested(string scopeType, string scopeId, var tracks)
     signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
     signal startRadioFromTrack(var track)
+    signal openMigrationWizardRequested()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -1576,6 +1577,18 @@ ScrollView {
                 }
 
                 Button {
+                    objectName: "libraryMigrationWizardButton"
+                    text: qsTr("Bring Your Library…")
+                    enabled: libraryView.hasBridge && coreBridge.coreConnected
+                    Accessible.name: qsTr("Open the library migration wizard")
+                    Accessible.description: qsTr("Import a Spotify or YouTube Music export with a guided preview and report")
+                    HoverToolTip { text: qsTr("Import a Spotify or YouTube Music export with a guided preview and report") }
+                    onClicked: libraryView.openMigrationWizardRequested()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: parent.enabled ? Theme.accent : Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
+                }
+
+                Button {
                     objectName: "libraryYouTubeImportButton"
                     visible: libraryView.youtubePlaylistImportSupported
                     text: qsTr("Import from YouTube Music…")
@@ -1766,6 +1779,53 @@ ScrollView {
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
             spacing: Theme.spaceMd
+
+            // UI Milestone 69: empty-library migration entry point.
+            Rectangle {
+                objectName: "libraryMigrationBanner"
+                Layout.fillWidth: true
+                visible: libraryView.hasBridge && likedSongsModel.count === 0 && playlistsModel.count === 0
+                implicitHeight: migrationBannerCol.implicitHeight + Theme.spaceMd * 2
+                radius: Theme.radiusMd
+                color: Theme.tintColor(Theme.bgElevated, 0.7)
+                border.color: Theme.borderSubtle
+                border.width: 1
+
+                ColumnLayout {
+                    id: migrationBannerCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceMd
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Bring your library")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontMd
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Your library is empty. Import a Spotify data export or a YouTube Music Takeout, or start with a playlist file.")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
+                    Button {
+                        objectName: "libraryMigrationEmptyButton"
+                        text: qsTr("Bring your library…")
+                        enabled: libraryView.hasBridge && coreBridge.coreConnected
+                        Accessible.name: qsTr("Open the library migration wizard")
+                        Accessible.description: qsTr("Guides an import from a Spotify or YouTube Music export")
+                        HoverToolTip { text: qsTr("Guides an import from a Spotify or YouTube Music export") }
+                        onClicked: libraryView.openMigrationWizardRequested()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.accent; border.color: Theme.accent }
+                        contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.pixelSize: Theme.fontXs; font.bold: true; leftPadding: 12; rightPadding: 12 }
+                    }
+                }
+            }
 
             // SECTION 1: Liked Songs
             LibrarySectionCard {

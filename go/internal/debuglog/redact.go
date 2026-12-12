@@ -96,6 +96,14 @@ func IsSensitiveCommand(cmd string) bool {
 		// UI M57: the import payload carries a local_path and the file's
 		// artist/title entries; debug traces and exports must never retain it.
 		return true
+	case strings.HasPrefix(c, "library.import."):
+		// UI M69: provider import payloads carry a local_path and external
+		// artist/title rows; the whole family is redacted verbatim.
+		return true
+	case c == "library.playlists.export" || c == "library.playlists.exportsave":
+		// UI M69: an exported playlist carries user titles/artists and the save
+		// command carries a local path; neither may reach a debug export.
+		return true
 	case c == "catalog.search":
 		// UI M30: search text is user data; debug payloads must not retain it.
 		return true

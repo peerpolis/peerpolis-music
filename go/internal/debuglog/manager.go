@@ -391,6 +391,9 @@ func (m *Manager) RecordCommand(cmd string, duration time.Duration, ok bool, err
 			// debug trace or an export verbatim.
 			strings.HasPrefix(lowerCmd, "continuity.") ||
 			strings.HasPrefix(lowerCmd, "library.playlists.import") ||
+			strings.HasPrefix(lowerCmd, "library.import.") ||
+			lowerCmd == "library.playlists.export" ||
+			lowerCmd == "library.playlists.exportsave" ||
 			// UI M58: cloud cache submissions carry album titles and torrent file
 			// paths (the scope key is "path", which is not a sensitive key name),
 			// so the whole family is redacted verbatim.

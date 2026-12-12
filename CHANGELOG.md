@@ -6,6 +6,77 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 69 — Migration & Interop
+([SPEC.md §8 UI M69](SPEC.md#ui-milestone-69-migration--interop)).
+
+### Added
+
+- **Spotify data-export import**: `Playlist*.json` and `YourLibrary.json` are
+  read locally, matched through the existing UI M57 tiers (exact keys first, no
+  fuzzy matching) and previewed with per-playlist matched/duplicate/unmatched
+  counts. Podcast episodes, audiobooks, local files and unavailable items are
+  reported as skipped, never guessed.
+- **YouTube Music Takeout import**: the library CSV, per-playlist CSVs and the
+  Takeout `.zip` are read in memory; playlist rows join their video ids against
+  the library CSV and rows without metadata are reported as skipped, never
+  fetched. Discovery is by header signature, so localized file names do not
+  break it.
+- **Liked-songs migration**: one transaction adds liked rows idempotently; a
+  row that matches a local track is upgraded to it, and an unmatched row is
+  added exactly as exported (no synthesized MBID, availability unknown).
+  Importing liked songs first lets later playlist previews match that new pool.
+- **Six-step "Bring your library" wizard**: source → files → preview → review
+  unmatched → apply → report, with back/skip/cancel, per-batch progress, an
+  unmatched copy action and a final report. It is reachable from Settings, the
+  Library header and the empty-Library banner; the YouTube Music playlist-link
+  branch opens the existing M59.1 dialog instead of reimplementing resolution.
+- **Import provenance**: migration `024_migration_interop.sql` adds
+  `playlist_imports`, mapping `(source, external_id)` to the local playlist so
+  re-importing the same export appends to it instead of creating a duplicate.
+- **Playlist export to a file**: `library.playlists.exportSave` writes M3U8 or
+  JSON to a user-chosen path with validated path rules, no overwrite and an
+  atomic write, and is available from the wizard's report step.
+
+### Changed
+
+- `library.import.preview` and `library.import.apply` are new client-local
+  commands (no proto, `ABIVersion` unchanged) with bounded batch, file, archive
+  and entry caps.
+- `PlanPlaylistEntries` now delegates to the shared external playlists planner;
+  M57/M59.1 behavior is unchanged.
+- Exported M3U8/JSON files now use a deterministic ASCII-safe filename and
+  sanitize control characters, so a playlist name can never inject a line.
+
+### Fixed
+
+- Playlist JSON exports no longer serialize the local `cover_path` of the
+  playlist or its tracks; exported files contain no filesystem paths.
+
+### Security
+
+- Provider files are bounded (32 MiB plain, 2 GiB archive, 512 members, 64 MiB
+  decompressed), archives are never extracted, unsafe member names and nested
+  archives are skipped, and the whole `library.import.*` family plus both export
+  commands are fully redacted from debug traces and exports.
+
+### Verification
+
+- `TestM69SpotifyExportImportPreview`, `TestM69YouTubeMusicExportImportPreview`,
+  `TestM69PlaylistExportRoundTrip`, `TestM69ImportIsIdempotent`,
+  `TestM69ImportProvenanceCascade`, `TestM69UnmatchedReviewSample`,
+  `TestM69LikedFirstUnlocksPlaylistMatchesOnEmptyLibrary`,
+  `TestM69ImportNeverInventsMetadata`, `TestM69TakeoutZipSafety`,
+  `TestM69RejectsUnknownExports`, `TestM69ImportPreviewAndApplyCommandContract`,
+  `TestM69LikedApplyCommand`, `TestM69ExportSaveCommandContract`,
+  `TestM69ImportErrorsDoNotLeakPaths`, `TestM69ImportAndExportCommandsAreSensitive`,
+  offscreen `m69_ui` plus `m57_ui`/`m59_1_ui`/`m24_1_ui`, `CGO_ENABLED=0`,
+  `-race`, `make proto-check`, `make version-check`, `make release-check` and
+  `make verify`.
+
 ## [0.88.0] - 2026-12-12
 
 ### Milestone

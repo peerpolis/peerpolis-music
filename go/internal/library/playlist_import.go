@@ -69,6 +69,10 @@ type ImportEntry struct {
 	RecordingMBID string
 	TrackKey      string
 	DurationMS    int64
+	// ProviderID is the external provider identity (Spotify track URI or
+	// YouTube video id). It is never used as a match key: it only detects
+	// repeated rows inside one export and derives stable playlist identity.
+	ProviderID string
 	// SourceKind is "m3u_uri", "m3u_path", "m3u_url", "json" or "youtube".
 	SourceKind string
 	// Reason is a parser-level reason (missing_location, url_not_fetched,

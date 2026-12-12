@@ -851,6 +851,11 @@ ApplicationWindow {
         recoveryDialog.open()
     }
 
+    function openMigrationWizard() {
+        if (!root.hasBridge || !coreBridge.coreConnected) return
+        migrationWizardHost.openWizard()
+    }
+
     function adjustVolume(delta) {
         if (!hasCtrl) return
         if (delta > 0 && audioController.muted) {
@@ -2044,6 +2049,18 @@ Timer {
         parent: Overlay.overlay
     }
 
+    // UI Milestone 69: guided migration wizard (Spotify / YouTube Music exports).
+    MigrationWizardHost {
+        id: migrationWizardHost
+        objectName: "migrationWizardHostMain"
+        parent: Overlay.overlay
+        onYoutubeLinkRequested: {
+            root.navigateTo("Library", {})
+            libraryView.openYouTubeImportDialog("")
+        }
+        onMigrationApplied: function(section) { root.refreshSharedLibraryState() }
+    }
+
     // UI Milestone 71: cross-device continuity devices sheet and its confirmation.
     ContinuitySheet {
         id: continuitySheet
@@ -2433,6 +2450,7 @@ Timer {
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
+                            onOpenMigrationWizardRequested: root.openMigrationWizard()
                         }
 
                         TransfersView {
@@ -2499,6 +2517,7 @@ Timer {
                                 debugView.selectTab("logs")
                                 root.navigateTo("Debug", {})
                             }
+                            onOpenMigrationWizardRequested: root.openMigrationWizard()
                         }
 
                         GroupsView {

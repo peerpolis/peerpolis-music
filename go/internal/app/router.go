@@ -1579,8 +1579,14 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryPlaylistsReorder(callCtx, libStore, reqJSON)
 		case "library.playlists.export":
 			return r.handleLibraryPlaylistsExport(callCtx, libStore, reqJSON)
+		case "library.playlists.exportSave":
+			return r.handleLibraryPlaylistsExportSave(callCtx, libStore, reqJSON)
 		case "library.playlists.import":
 			return r.handleLibraryPlaylistsImport(callCtx, libStore, trackSourceCache, reqJSON)
+		case "library.import.preview":
+			return r.handleLibraryImportPreview(callCtx, libStore, trackSourceCache, reqJSON)
+		case "library.import.apply":
+			return r.handleLibraryImportApply(callCtx, libStore, trackSourceCache, reqJSON)
 		case "library.playlists.smart.preview":
 			return r.handleLibraryPlaylistsSmartPreview(callCtx, libStore, reqJSON)
 		case "library.playlists.smart.create":

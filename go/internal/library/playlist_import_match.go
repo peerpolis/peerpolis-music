@@ -134,6 +134,14 @@ func PlanPlaylistImport(ctx context.Context, store *LibraryStore, cache *TrackSo
 // Music playlist items) through the exact same identity pools and rules as
 // PlanPlaylistImport. It performs no writes and sets Format to "youtube".
 func PlanPlaylistEntries(ctx context.Context, store *LibraryStore, cache *TrackSourceCache, entries []ImportEntry, req PlaylistImportRequest) (*ImportPlan, error) {
+	return PlanExternalPlaylistEntries(ctx, store, cache, "youtube", entries, req)
+}
+
+// PlanExternalPlaylistEntries matches already-resolved entries from any import
+// source through the exact same identity pools, tiers and caps as
+// PlanPlaylistImport. The only difference is the reported Format string; it
+// performs no writes.
+func PlanExternalPlaylistEntries(ctx context.Context, store *LibraryStore, cache *TrackSourceCache, format string, entries []ImportEntry, req PlaylistImportRequest) (*ImportPlan, error) {
 	ctx = defaultCtx(ctx)
 	if store == nil {
 		return nil, errors.New("library store is not initialized")
@@ -154,7 +162,10 @@ func PlanPlaylistEntries(ctx context.Context, store *LibraryStore, cache *TrackS
 	if index.limited {
 		warn.add("matching_limited")
 	}
-	return planImportFromEntries(ctx, store, cache, index, "youtube", "", entries, targetName, targetKeys, warnings), nil
+	if strings.TrimSpace(format) == "" {
+		format = "external"
+	}
+	return planImportFromEntries(ctx, store, cache, index, format, "", entries, targetName, targetKeys, warnings), nil
 }
 
 func preparePlaylistImportTarget(ctx context.Context, store *LibraryStore, req PlaylistImportRequest) (string, map[string]struct{}, []string, error) {

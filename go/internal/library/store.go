@@ -3,12 +3,15 @@ package library
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // LibraryTrack is the canonical track payload persisted across Liked Songs,
@@ -768,7 +771,16 @@ func (s *LibraryStore) ExportPlaylist(ctx context.Context, playlistID, format st
 		}
 	}
 
-	safeName := sanitizeFilename(playlist.Name)
+	// UI Milestone 69: an exported file is shareable, so it carries no local
+	// filesystem path (cover_path) and no raw line breaks.
+	exportPlaylist := playlist
+	exportPlaylist.CoverPath = ""
+	exportTracks := make([]PlaylistTrack, len(tracks))
+	copy(exportTracks, tracks)
+	for i := range exportTracks {
+		exportTracks[i].CoverPath = ""
+	}
+	exportName := sanitizeExportText(playlist.Name)
 	normFormat := strings.ToLower(strings.TrimSpace(format))
 	if normFormat == "" {
 		normFormat = "m3u"
@@ -779,16 +791,23 @@ func (s *LibraryStore) ExportPlaylist(ctx context.Context, playlistID, format st
 		var b strings.Builder
 		b.WriteString("#EXTM3U\n")
 		b.WriteString("#PLAYLIST:")
-		b.WriteString(playlist.Name)
+		b.WriteString(exportName)
 		b.WriteByte('\n')
-		for _, tr := range tracks {
+		for _, tr := range exportTracks {
 			durSec := int64(-1)
 			if tr.DurationMS > 0 {
 				durSec = tr.DurationMS / 1000
 			}
-			display := tr.Title
-			if tr.ArtistName != "" {
-				display = tr.ArtistName + " - " + tr.Title
+			display := sanitizeExportText(tr.Title)
+			if artist := sanitizeExportText(tr.ArtistName); artist != "" {
+				if display != "" {
+					display = artist + " - " + display
+				} else {
+					display = artist
+				}
+			}
+			if display == "" {
+				display = sanitizeExportText(tr.TrackKey)
 			}
 			fmt.Fprintf(&b, "#EXTINF:%d,%s\n", durSec, display)
 			fmt.Fprintf(&b, "peerpolis://track/%s\n", tr.TrackKey)
@@ -797,7 +816,7 @@ func (s *LibraryStore) ExportPlaylist(ctx context.Context, playlistID, format st
 			PlaylistID:   playlist.ID,
 			PlaylistName: playlist.Name,
 			Format:       "m3u",
-			Filename:     safeName + ".m3u8",
+			Filename:     NewExportFilename(playlist.Name, ".m3u8"),
 			MimeType:     "audio/x-mpegurl",
 			Content:      b.String(),
 		}, nil
@@ -811,8 +830,8 @@ func (s *LibraryStore) ExportPlaylist(ctx context.Context, playlistID, format st
 		}{
 			Version:    1,
 			ExportedAt: s.now().UTC().Unix(),
-			Playlist:   playlist,
-			Tracks:     tracks,
+			Playlist:   exportPlaylist,
+			Tracks:     exportTracks,
 		}
 		encoded, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
@@ -822,7 +841,7 @@ func (s *LibraryStore) ExportPlaylist(ctx context.Context, playlistID, format st
 			PlaylistID:   playlist.ID,
 			PlaylistName: playlist.Name,
 			Format:       "json",
-			Filename:     safeName + ".json",
+			Filename:     NewExportFilename(playlist.Name, ".json"),
 			MimeType:     "application/json",
 			Content:      string(encoded) + "\n",
 		}, nil
@@ -1218,6 +1237,41 @@ func sanitizeFilename(name string) string {
 		return "playlist"
 	}
 	return b.String()
+}
+
+// sanitizeExportText keeps one line of user text safe for line-oriented export
+// formats: control characters become spaces and runs of whitespace collapse.
+func sanitizeExportText(value string) string {
+	mapped := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(value))
+	return strings.Join(strings.Fields(mapped), " ")
+}
+
+// NewExportFilename builds a deterministic, collision-resistant file name for
+// an export. ASCII names keep their sanitized stem; names whose stem would fall
+// back to "playlist" (or that contain non-ASCII/control characters) get a short
+// stable hash suffix so two different names cannot collide.
+func NewExportFilename(name, ext string) string {
+	trimmed := strings.TrimSpace(name)
+	stem := sanitizeFilename(trimmed)
+	needsHash := stem == "playlist"
+	if !needsHash {
+		for _, r := range trimmed {
+			if r > unicode.MaxASCII || unicode.IsControl(r) {
+				needsHash = true
+				break
+			}
+		}
+	}
+	if needsHash {
+		sum := sha256.Sum256([]byte(strings.ToLower(trimmed)))
+		stem += "-" + hex.EncodeToString(sum[:3])
+	}
+	return stem + ext
 }
 
 // IsAlbumSaved reports whether the album key is present in the saved-albums table.

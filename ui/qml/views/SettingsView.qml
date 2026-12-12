@@ -501,6 +501,7 @@ ScrollView {
     signal openRecoveryDialog()
     signal openDiagnostics()
     signal openDebug()
+    signal openMigrationWizardRequested()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -5581,6 +5582,75 @@ ScrollView {
                         settingsView.libraryFolderInput = coreBridge.toLocalPath(selectedFolder)
                     }
                     // qmllint enable unqualified
+                }
+            }
+        }
+
+        // UI Milestone 69: guided library migration entry point.
+        Rectangle {
+            objectName: "settingsMigrationCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: settingsMigrationCol.implicitHeight + Theme.spaceLg * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: settingsMigrationCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Bring Your Library")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Import playlists and liked songs from a Spotify data export or a YouTube Music Takeout, preview exactly what matches, and save playlists back out as M3U8 or JSON.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        id: migrationWizardButton
+                        objectName: "settingsMigrationWizardButton"
+                        property string helpKey: "migration.actions"
+                        text: qsTr("Bring your library…")
+                        enabled: settingsView.hasBridge && coreBridge.coreConnected
+                        Accessible.name: qsTr("Open the library migration wizard")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        HoverToolTip { text: qsTr("Guides a Spotify or YouTube Music export import and playlist export") }
+                        onClicked: settingsView.openMigrationWizardRequested()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: migrationWizardButton.enabled ? Theme.accent : Theme.borderSubtle }
+                        contentItem: Label {
+                            text: migrationWizardButton.text
+                            color: migrationWizardButton.enabled ? Theme.accent : Theme.textMuted
+                            font.bold: true
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "migration.actions"
                 }
             }
         }

@@ -36,6 +36,14 @@ type PlaylistImportWriteResult struct {
 // transaction. Duplicates already present in the target are skipped. A new
 // playlist is created only when at least one track is inserted.
 func (s *LibraryStore) ImportPlaylistTracks(ctx context.Context, target PlaylistImportTarget, tracks []LibraryTrack) (PlaylistImportWriteResult, error) {
+	return s.importPlaylistTracksTx(ctx, target, tracks, nil)
+}
+
+// importPlaylistTracksTx is the single write body shared by the M57 import and
+// the M69 recorded import. When prov is non-nil the provenance row is upserted
+// inside the same transaction, so a playlist can never exist without its
+// source mapping (and vice versa).
+func (s *LibraryStore) importPlaylistTracksTx(ctx context.Context, target PlaylistImportTarget, tracks []LibraryTrack, prov *PlaylistImportProvenance) (PlaylistImportWriteResult, error) {
 	ctx = defaultCtx(ctx)
 	if s == nil || s.db == nil {
 		return PlaylistImportWriteResult{}, errors.New("library store is not initialized")
@@ -60,6 +68,21 @@ func (s *LibraryStore) ImportPlaylistTracks(ctx context.Context, target Playlist
 		clean = append(clean, norm)
 	}
 	if len(clean) == 0 {
+		if targetID != "" && prov != nil {
+			tx, err := s.db.SQL().BeginTx(ctx, nil)
+			if err != nil {
+				return PlaylistImportWriteResult{}, fmt.Errorf("begin import playlist tx: %w", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			result := PlaylistImportWriteResult{PlaylistID: targetID}
+			if err := s.upsertPlaylistImportTx(ctx, tx, targetID, result, *prov); err != nil {
+				return PlaylistImportWriteResult{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return PlaylistImportWriteResult{}, fmt.Errorf("commit import playlist: %w", err)
+			}
+			return result, nil
+		}
 		return PlaylistImportWriteResult{PlaylistID: targetID}, nil
 	}
 
@@ -154,6 +177,14 @@ func (s *LibraryStore) ImportPlaylistTracks(ctx context.Context, target Playlist
 		if result.PlaylistCreated {
 			return PlaylistImportWriteResult{}, nil
 		}
+		if prov != nil {
+			if err := s.upsertPlaylistImportTx(ctx, tx, result.PlaylistID, result, *prov); err != nil {
+				return PlaylistImportWriteResult{}, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return PlaylistImportWriteResult{}, fmt.Errorf("commit import playlist: %w", err)
+		}
 		return result, nil
 	}
 
@@ -165,6 +196,11 @@ func (s *LibraryStore) ImportPlaylistTracks(ctx context.Context, target Playlist
 		nowUnix, coverPath, coverPath, targetID,
 	); err != nil {
 		return PlaylistImportWriteResult{}, fmt.Errorf("update import playlist: %w", err)
+	}
+	if prov != nil {
+		if err := s.upsertPlaylistImportTx(ctx, tx, targetID, result, *prov); err != nil {
+			return PlaylistImportWriteResult{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return PlaylistImportWriteResult{}, fmt.Errorf("commit import playlist: %w", err)

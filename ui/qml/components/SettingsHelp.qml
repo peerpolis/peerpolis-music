@@ -450,6 +450,11 @@ QtObject {
         "library.policy_actions": {
             text: qsTr("Apply persists policy edits to peerpolisd; Reset restores the active configuration.")
         },
+        "migration.actions": {
+            text: qsTr("Open the migration wizard to import a Spotify or YouTube Music export and save playlists back out as M3U8 or JSON."),
+            note: qsTr("Everything is parsed locally; no streaming service is contacted and no file is uploaded."),
+            noteLevel: "info"
+        },
         "library.mirror_enabled": {
             text: qsTr("Keep a local mirror of your peerpolisd content library on this device when connected to a remote daemon."),
             note: qsTr("Dormant when peerpolisd runs on this same machine, so no second local copy is ever written."),
