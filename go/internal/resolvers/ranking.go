@@ -178,6 +178,18 @@ func sourceKindRank(ranks map[string]int, kind string) int {
 	return len(ranks) + 1
 }
 
+// isBarelySeededPublicTorrent reports a public-swarm candidate with at most one
+// seeder that is not Debrid-cached (a cache hit is instantly playable).
+func isBarelySeededPublicTorrent(c StreamCandidate) bool {
+	if ClassifyCandidateSourceKind(c) != SourceKindPublicSwarm {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(c.DebridStatus), DebridStatusCached) {
+		return false
+	}
+	return c.Seeders <= 1
+}
+
 func isFastCandidateDelivery(c StreamCandidate) bool {
 	kind := ClassifyCandidateSourceKind(c)
 	return kind == SourceKindLocal || kind == SourceKindArchive || kind == SourceKindDebridCached || kind == SourceKindYouTubeMusic
@@ -236,6 +248,26 @@ func RankCandidatesWithPolicy(candidates []StreamCandidate, policy SourceRanking
 		bLocal := ClassifyCandidateSourceKind(b) == SourceKindLocal
 		if aLocal != bLocal {
 			return aLocal
+		}
+
+		// 1a. A 1-seeder public torrent must never outrank a usable YouTube Music
+		// stream just because it is lossless or earlier in source_order: it is
+		// effectively unplayable, while YouTube starts immediately. This is
+		// independent of the configured weak-torrent threshold so an old or
+		// custom threshold cannot resurrect the bad choice.
+		if !policy.AllowWeakTorrents {
+			aYT := ClassifyCandidateSourceKind(a) == SourceKindYouTubeMusic
+			bYT := ClassifyCandidateSourceKind(b) == SourceKindYouTubeMusic
+			// Only override when the torrent is actually weak for this policy
+			// (a custom min_seeders=1 makes one seeder usable on purpose).
+			aBarely := isBarelySeededPublicTorrent(a) && a.UsabilityState == UsabilityStateWeak
+			bBarely := isBarelySeededPublicTorrent(b) && b.UsabilityState == UsabilityStateWeak
+			if aYT && bBarely {
+				return true
+			}
+			if bYT && aBarely {
+				return false
+			}
 		}
 
 		// 1b. Usable candidates rank ahead of weak (0-1 seeder uncached) torrents

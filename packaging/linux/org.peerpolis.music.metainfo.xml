@@ -43,6 +43,13 @@
         </p>
       </description>
     </release>
+    <release version="0.96.1" date="2026-12-12">
+      <description>
+        <p>
+          Prefers YouTube Music over a 1-seeder torrent when choosing a source.
+        </p>
+      </description>
+    </release>
     <release version="0.96.0" date="2026-12-12">
       <description>
         <p>
