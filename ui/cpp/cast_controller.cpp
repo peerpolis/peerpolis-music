@@ -456,8 +456,12 @@ void CastController::onStartFailed(const QString& code, const QString& message, 
     m_casting = false;
     setPhase(Phase::Idle);
     const QString device = m_deviceName.isEmpty() ? QStringLiteral("this device") : m_deviceName;
-    setNotice(QStringLiteral("Couldn't cast to %1 — still playing here.").arg(device), true);
-    Q_UNUSED(message)
+    const QString detail = message.trimmed();
+    if (!detail.isEmpty()) {
+        setNotice(QStringLiteral("Couldn't cast to %1 — %2").arg(device, detail), true);
+    } else {
+        setNotice(QStringLiteral("Couldn't cast to %1 — still playing here.").arg(device), true);
+    }
 }
 
 void CastController::onDevicesChanged(const QVariantList& devices) {

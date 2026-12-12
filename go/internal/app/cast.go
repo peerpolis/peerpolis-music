@@ -32,18 +32,20 @@ import (
 // built from the daemon's own LAN media-server status.
 
 const (
-	castGateTTL          = 5 * time.Second
-	castPrepareTTL       = 30 * time.Second
-	castPrepareMax       = 8
-	castDiscoveryWindow  = 5 * time.Second
-	castDiscoveryWall    = 8 * time.Second
-	castDeviceGrace      = 90 * time.Second
-	castDiscoveryConc    = 8
-	castMaxDevices       = 32
-	castStatusTimeout    = 2 * time.Second
-	castResolveTimeout   = 3 * time.Second
-	castPreflightTimeout = 3 * time.Second
-	castStartTimeout     = 8 * time.Second
+	castGateTTL            = 5 * time.Second
+	castPrepareTTL         = 30 * time.Second
+	castPrepareMax         = 8
+	castDiscoveryWindow    = 5 * time.Second
+	castDiscoveryWall      = 8 * time.Second
+	castMDNSWindow         = 1500 * time.Millisecond
+	castBackgroundMDNSWait = 3 * time.Second
+	castDeviceGrace        = 90 * time.Second
+	castDiscoveryConc      = 8
+	castMaxDevices         = 32
+	castStatusTimeout      = 2 * time.Second
+	castResolveTimeout     = 3 * time.Second
+	castPreflightTimeout   = 3 * time.Second
+	castStartTimeout       = 8 * time.Second
 	// Chromecast needs a dial + receiver status + launch + load round trip.
 	castChromecastStartTimeout = 12 * time.Second
 	castTransportTimeout       = 5 * time.Second
@@ -166,8 +168,10 @@ type castManager struct {
 	activeKind string
 	emit       func(eventType string, payload any)
 
-	devices   []cast.Device
-	devicesAt time.Time
+	devices    []cast.Device
+	devicesAt  time.Time
+	refreshMu  sync.Mutex
+	refreshing bool
 
 	gate     castGate
 	gateAt   time.Time
@@ -442,7 +446,7 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 			if m.mdns == nil {
 				return
 			}
-			list, err := m.mdns.Browse(windowCtx, castDiscoveryWindow)
+			list, err := m.mdns.Browse(windowCtx, castMDNSWindow)
 			collect(list, err)
 		}()
 	}
@@ -1153,12 +1157,66 @@ func (r *Router) handleCastDiscover(ctx context.Context, reqJSON []byte) []byte 
 			"truncated":     false,
 		})
 	}
+	m.startBackgroundDiscovery()
 	return EncodeOK(map[string]any{
 		"devices":       m.deviceViews(devices),
 		"capability":    gate,
 		"scanned_at_ms": m.now().UnixMilli(),
 		"truncated":     len(devices) >= castMaxDevices,
 	})
+}
+
+// startBackgroundDiscovery keeps browsing in the background after the quick
+// first pass and pushes late responders to the picker.
+func (m *castManager) startBackgroundDiscovery() {
+	if !m.chromecastEnabled() || m.mdns == nil {
+		return
+	}
+	m.refreshMu.Lock()
+	if m.refreshing {
+		m.refreshMu.Unlock()
+		return
+	}
+	m.refreshing = true
+	m.refreshMu.Unlock()
+	go func() {
+		defer func() {
+			m.refreshMu.Lock()
+			m.refreshing = false
+			m.refreshMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), castBackgroundMDNSWait+2*time.Second)
+		defer cancel()
+		list, err := m.mdns.Browse(ctx, castBackgroundMDNSWait)
+		if err != nil || len(list) == 0 {
+			return
+		}
+		enabled := m.chromecastEnabled()
+		m.mu.Lock()
+		merged := append([]cast.Device(nil), m.devices...)
+		seen := make(map[string]struct{}, len(merged)+len(list))
+		for _, device := range merged {
+			seen[device.TransportKind()+"|"+device.UDN] = struct{}{}
+		}
+		for _, device := range list {
+			if device.TransportKind() == cast.KindChromecast && !enabled {
+				continue
+			}
+			key := device.TransportKind() + "|" + device.UDN
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			if len(merged) >= castMaxDevices {
+				break
+			}
+			seen[key] = struct{}{}
+			merged = append(merged, device)
+		}
+		m.devices = merged
+		m.devicesAt = m.now()
+		m.mu.Unlock()
+		m.emit("cast.devices", map[string]any{"devices": m.deviceViews(merged)})
+	}()
 }
 
 // deviceViews projects devices for QML, marking the persisted last renderer.

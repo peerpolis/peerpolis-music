@@ -2,6 +2,7 @@
 
 #include "core_bridge.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QVariantMap>
@@ -236,11 +237,14 @@ void GoCastBackend::onCallCompleted(const QString&, const QString& method, bool 
 }
 
 void GoCastBackend::onCoreEvent(const QString& eventType, const QString& payloadJson) {
-    if (eventType != QLatin1String("cast.state")) {
+    const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+    if (eventType == QLatin1String("cast.devices")) {
+        if (doc.isObject()) {
+            emit devicesChanged(doc.object().value(QStringLiteral("devices")).toArray().toVariantList());
+        }
         return;
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
-    if (!doc.isObject()) {
+    if (eventType != QLatin1String("cast.state") || !doc.isObject()) {
         return;
     }
     emit castStateChanged(doc.object().toVariantMap());

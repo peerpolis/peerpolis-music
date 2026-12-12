@@ -6,7 +6,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.97.0] - 2026-12-12
+## [0.98.0] - 2026-12-12
 
 ### Milestone
 
@@ -82,6 +82,37 @@ UI Milestone 69 — Migration & Interop
   `-race`, `make proto-check`, `make version-check`, `make release-check` and
   `make verify`.
 
+## [0.97.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.8 — Cast Load Reliability & Fast Discovery
+([SPEC.md §8 UI M66.8](SPEC.md#ui-milestone-668-cast-load-reliability--fast-discovery)).
+
+### Fixed
+
+- **Receiver closing while idle.** Before every `LOAD` the client now checks that
+  the Default Media Receiver is still running, relaunches it when a TV closed it
+  while the target sat idle, and reconnects the transport if its id changed. A
+  receiver that misses the first `LOAD` gets one retry; the LOAD budget is
+  longer, and the rejection error carries the receiver's idle reason.
+- **Actionable failure copy.** The cast failure toast now shows the core's
+  message (e.g. "This device rejected the track (ERROR).") instead of only
+  "Couldn't cast to this device — still playing here."
+
+### Changed
+
+- **Faster Chromecast discovery.** The first mDNS pass is bounded to 1.5 s and
+  the picker receives it immediately; a background pass keeps browsing for 3 s
+  and pushes late responders through a `cast.devices` event, so the list fills
+  in like a native cast app without reopening the sheet.
+
+### Verification
+
+- `TestM66_8LoadRelaunchesClosedReceiver`, `TestM66_8LoadRetriesRejectedOnce`,
+  `TestM66_8BackgroundDiscoveryMerges`, the full ctest suite, `CGO_ENABLED=0`,
+  `-race`, `make release-check`, `make verify`.
+
 ## [0.96.1] - 2026-12-12
 
 ### Fixed
@@ -97,6 +128,7 @@ UI Milestone 69 — Migration & Interop
 
 - `TestWeakOneSeederTorrentDefersToYouTube`, `CGO_ENABLED=0`, `-race`,
   `make version-check`, and `make verify` pass.
+
 
 ## [0.96.0] - 2026-12-12
 
