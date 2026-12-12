@@ -1607,3 +1607,26 @@ set_target_properties(test_m68_ui PROPERTIES
 )
 
 add_test(NAME m68_ui COMMAND test_m68_ui)
+
+qt_add_executable(test_m72_ui
+    test_m72_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m72_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m72_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m72_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m72_ui COMMAND test_m72_ui)
+

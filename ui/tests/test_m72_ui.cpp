@@ -1,0 +1,173 @@
+// UI Milestone 72 offscreen tests: the Settings screen exposes a searchable
+// section index and deep links jump to the matching section. Hermetic: stubs
+// only, no daemon and no network.
+
+#include "stub_core_bridge.h"
+#include "test_keyboard_harness.h"
+
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QtTest/QtTest>
+
+#include <memory>
+
+namespace {
+
+class Harness {
+public:
+    Harness()
+    {
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine,
+                         [this](const QList<QQmlError>& errors) { warnings.append(errors); });
+    }
+
+    void expose(QObject* bridge, QObject* audio)
+    {
+        engine.rootContext()->setContextProperty(QStringLiteral("coreBridge"), bridge);
+        engine.rootContext()->setContextProperty(QStringLiteral("audioController"), audio);
+    }
+
+    std::unique_ptr<QQmlComponent> comp(const QString& typeName)
+    {
+        auto component = std::make_unique<QQmlComponent>(&engine);
+        component->loadFromModule(QStringLiteral("PeerPolis.Music"), typeName);
+        return component;
+    }
+
+    QQmlApplicationEngine engine;
+    QList<QQmlError> warnings;
+};
+
+class Host {
+public:
+    Host()
+    {
+        window.resize(1180, 760);
+        window.show();
+    }
+    bool ready() { return QTest::qWaitForWindowExposed(&window); }
+    QQuickWindow window;
+};
+
+QQuickItem* createItem(Harness& harness, Host& host, const QString& typeName)
+{
+    auto component = harness.comp(typeName);
+    if (component->status() != QQmlComponent::Ready) {
+        qWarning() << typeName << component->errorString();
+        return nullptr;
+    }
+    auto* item = qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext()));
+    if (item != nullptr) {
+        item->setParentItem(host.window.contentItem());
+        item->setSize(QSizeF(1180, 760));
+    }
+    return item;
+}
+
+QQuickItem* findByName(QObject* root, const QString& name)
+{
+    if (root == nullptr) return nullptr;
+    const auto items = root->findChildren<QQuickItem*>();
+    for (QQuickItem* item : items) {
+        if (item->objectName() == name) return item;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+class TestM72Ui : public QObject {
+    Q_OBJECT
+
+private slots:
+    void settingsIndexAndDeepLinks();
+    void openSectionUpdatesActiveSection();
+    void settingsSearchFilters();
+    void searchFieldDrivesTheFilter();
+};
+
+void TestM72Ui::settingsIndexAndDeepLinks()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QTest::qWait(100);
+    const QVariantList sections = settings->property("settingsSections").toList();
+    QCOMPARE(sections.size(), 14);
+    const QVariantMap first = sections.first().toMap();
+    QVERIFY(!first.value(QStringLiteral("id")).toString().isEmpty());
+    QVERIFY(!first.value(QStringLiteral("label")).toString().isEmpty());
+    QVERIFY(findByName(settings, QStringLiteral("settingsIndexSearch")) != nullptr);
+    QVERIFY(findByName(settings, QStringLiteral("settingsIndexSectionPicker")) != nullptr);
+}
+
+void TestM72Ui::openSectionUpdatesActiveSection()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QCOMPARE(settings->property("activeSection").toString(), QStringLiteral("daemon"));
+
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSection",
+                                      Q_ARG(QVariant, QVariant(QStringLiteral("scrobbling")))));
+    QCOMPARE(settings->property("activeSection").toString(), QStringLiteral("scrobbling"));
+    QTRY_COMPARE(settings->property("requestedSection").toString(), QString());
+}
+
+void TestM72Ui::settingsSearchFilters()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 14);
+
+    settings->setProperty("sectionQuery", QStringLiteral("scrobble"));
+    const QVariantList filtered = settings->property("filteredSettingsSections").toList();
+    QCOMPARE(filtered.size(), 1);
+    QCOMPARE(filtered.first().toMap().value(QStringLiteral("id")).toString(), QStringLiteral("scrobbling"));
+
+    settings->setProperty("sectionQuery", QStringLiteral("not-a-setting"));
+    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 0);
+
+    settings->setProperty("sectionQuery", QString());
+    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 14);
+}
+
+void TestM72Ui::searchFieldDrivesTheFilter()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QQuickItem* field = findByName(settings, QStringLiteral("settingsIndexSearch"));
+    QVERIFY(field != nullptr);
+    field->setProperty("text", QStringLiteral("storage"));
+    QTRY_COMPARE(settings->property("sectionQuery").toString(), QStringLiteral("storage"));
+    QTRY_COMPARE(settings->property("filteredSettingsSections").toList().size(), 1);
+}
+
+QTEST_MAIN(TestM72Ui)
+#include "test_m72_ui.moc"

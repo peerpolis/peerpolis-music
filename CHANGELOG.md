@@ -6,6 +6,35 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-11
+
+### Milestone
+
+- [UI M72 — Settings Information Architecture](SPEC.md#ui-milestone-72-settings-information-architecture)
+
+### Added
+
+- A searchable "Jump to a setting" index at the top of Settings: 14 named
+  sections with labels and keyword aliases, a live filter that reports "No
+  settings match your search", and a section picker that scrolls to the chosen
+  card and tracks the active section.
+- Deep links: `navigateTo("Settings", { section })` / `openSettingsSection()`
+  scroll directly to a section, so sidebar entries and future shortcuts can open
+  a specific panel instead of the top of the page.
+
+### Changed
+
+- Section headings gained stable anchors (`settingsSection_<id>`); the settings
+  cards and their persistence semantics are unchanged.
+- New controls have schema-v2 hint entries (`settingsIndexSearch`,
+  `settingsIndexSectionPicker`), keeping the `m24_1_ui` inventory green.
+
+### Verification
+
+- `m72_ui` (index coverage, jump/active section, filter, search-field binding),
+  `m24_1_ui`, `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
+  `make verify` pass.
+
 ## [0.81.1] - 2026-12-11
 
 ### Fixed
@@ -79,14 +108,6 @@ UI Milestone 66.2 — Chromecast Opt-out
 - `TestM68ReleaseKeyIsPinned` plus the existing M68 Go/C++/QML suites,
   `CGO_ENABLED=0`, `-race`, `make version-check`, `make release-check` and
   `make verify`.
-
-### Documentation
-
-- Registered **UI Milestone 66.1** (Chromecast backend): casting to Chromecast/Google TV
-  devices through a proven Go CASTV2 implementation (`github.com/vishen/go-chromecast/cast`,
-  pinned) plus mDNS discovery, with the same position handoff, single-owner and fallback
-  contract as UI M66. The plan and the library evaluation live in
-  `UI_M66.1_CHROMECAST_PLAN.md`. Documentation only — no shipped behaviour changed.
 
 ## [0.80.0] - 2026-12-11
 

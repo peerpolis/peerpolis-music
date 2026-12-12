@@ -29,6 +29,77 @@ ScrollView {
     property bool statusIsError: false
     property bool reconnectAfterSave: false
 
+    // UI M72: settings information architecture — a searchable in-page index with
+    // deep links, independent of how the cards are ordered below.
+    property string activeSection: "daemon"
+    property string sectionQuery: ""
+    property string requestedSection: ""
+    readonly property var settingsSections: [
+        { id: "daemon", label: qsTr("Daemon & Connection"), keywords: "grpc socket stream endpoint connection" },
+        { id: "identity", label: qsTr("Identity & Devices"), keywords: "pairing recovery revocation device" },
+        { id: "bandwidth", label: qsTr("Bandwidth & Schedules"), keywords: "limits upload download schedule" },
+        { id: "playback", label: qsTr("Playback & Sources"), keywords: "quality fallback device source order budgets youtube" },
+        { id: "audiophile", label: qsTr("Audiophile Playback"), keywords: "gapless crossfade replaygain equalizer eq" },
+        { id: "network", label: qsTr("Offline & Network"), keywords: "offline metered wifi profile" },
+        { id: "library", label: qsTr("Content Library"), keywords: "library policy promotion paths" },
+        { id: "storage", label: qsTr("Daemon Storage"), keywords: "storage pool cache gc paths" },
+        { id: "acoustid", label: qsTr("AcoustID"), keywords: "chromaprint fingerprint enrichment" },
+        { id: "scrobbling", label: qsTr("Scrobbling"), keywords: "listenbrainz lastfm scrobble" },
+        { id: "metadata", label: qsTr("Metadata Providers"), keywords: "musicbrainz cover art fanart deezer lrclib" },
+        { id: "cache", label: qsTr("Local Cache"), keywords: "sqlite artwork cache database" },
+        { id: "shortcuts", label: qsTr("Keyboard Shortcuts"), keywords: "keys bindings" },
+        { id: "diagnostics", label: qsTr("Diagnostics & Debug"), keywords: "logs debug level metrics" }
+    ]
+    readonly property var filteredSettingsSections: {
+        var q = String(sectionQuery || "").trim().toLowerCase()
+        if (q.length === 0) return settingsSections
+        var out = []
+        for (var i = 0; i < settingsSections.length; ++i) {
+            var item = settingsSections[i]
+            var hay = (item.label + " " + item.keywords).toLowerCase()
+            if (hay.indexOf(q) >= 0) out.push(item)
+        }
+        return out
+    }
+
+    function findSettingsItem(name) {
+        function walk(node) {
+            if (!node || !node.children) return null
+            for (var i = 0; i < node.children.length; ++i) {
+                var child = node.children[i]
+                if (child.objectName === name) return child
+                var hit = walk(child)
+                if (hit) return hit
+            }
+            return null
+        }
+        return walk(contentItem)
+    }
+
+    function jumpTo(sectionId) {
+        if (!sectionId) return
+        var item = findSettingsItem("settingsSection_" + sectionId)
+        if (!item) {
+            requestedSection = sectionId
+            return
+        }
+        var flick = contentItem
+        if (flick && flick.contentY === undefined && flick.contentItem) flick = flick.contentItem
+        var p = item.mapToItem(flick ? flick : contentItem, 0, 0)
+        if (flick && flick.contentY !== undefined) flick.contentY = Math.max(0, p.y - 16)
+        activeSection = sectionId
+        requestedSection = ""
+    }
+
+    function openSection(sectionId) {
+        if (!sectionId) return
+        activeSection = sectionId
+        requestedSection = sectionId
+        Qt.callLater(function() {
+            if (settingsView.requestedSection.length > 0) settingsView.jumpTo(settingsView.requestedSection)
+        })
+    }
+
     // Bound metadata provider fields
     property bool musicbrainzEnabled: true
     property bool coverArtArchiveEnabled: true
@@ -2031,6 +2102,74 @@ ScrollView {
             }
         }
 
+        // UI M72: searchable section index.
+        Rectangle {
+            objectName: "settingsSectionIndexCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            implicitHeight: indexCol.implicitHeight + Theme.spaceMd * 2
+            radius: Theme.radiusMd
+            color: Theme.bgElevated
+            border.color: Theme.borderSubtle
+            border.width: 1
+
+            ColumnLayout {
+                id: indexCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Jump to a setting")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                }
+
+                TextField {
+                    objectName: "settingsIndexSearch"
+                    property string helpKey: "settings.index_search"
+                    Layout.fillWidth: true
+                    text: settingsView.sectionQuery
+                    placeholderText: qsTr("Search settings (e.g. scrobble, crossfade, storage)")
+                    Accessible.name: qsTr("Search settings")
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    onTextChanged: settingsView.sectionQuery = text
+                }
+
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "settings.index_search"
+                }
+
+                ComboBox {
+                    id: settingsSectionPicker
+                    objectName: "settingsIndexSectionPicker"
+                    property string helpKey: "settings.index_picker"
+                    Layout.fillWidth: true
+                    model: settingsView.filteredSettingsSections
+                    textRole: "label"
+                    valueRole: "id"
+                    Accessible.name: qsTr("Jump to a setting section")
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    onActivated: settingsView.openSection(currentValue)
+                }
+
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "settings.index_picker"
+                }
+
+                Label {
+                    visible: settingsView.filteredSettingsSections.length === 0
+                    text: qsTr("No settings match your search.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                }
+            }
+        }
+
         // Status Feedback Banner
         Rectangle {
             visible: settingsView.statusMessage.length > 0
@@ -2079,6 +2218,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("PeerPolis Daemon (peerpolisd)")
+                        objectName: "settingsSection_daemon"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -2256,6 +2396,7 @@ ScrollView {
                 Label {
                     Layout.fillWidth: true
                     text: qsTr("Identity & Linked Devices")
+                        objectName: "settingsSection_identity"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg
                     font.bold: true
@@ -2378,6 +2519,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Bandwidth Governance & Schedules")
+                        objectName: "settingsSection_bandwidth"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -2811,6 +2953,7 @@ ScrollView {
 
                 Label {
                     text: qsTr("Playback & Stream Resolution Preferences")
+                        objectName: "settingsSection_playback"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg
                     font.bold: true
@@ -3718,6 +3861,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Audiophile Playback")
+                        objectName: "settingsSection_audiophile"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -4188,6 +4332,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Offline Mode & Network Profiles")
+                        objectName: "settingsSection_network"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -4450,6 +4595,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Content Library (peerpolisd)")
+                        objectName: "settingsSection_library"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -5867,6 +6013,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Daemon Storage (peerpolisd)")
+                        objectName: "settingsSection_storage"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -6135,6 +6282,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("AcoustID / Chromaprint Tag Enricher")
+                        objectName: "settingsSection_acoustid"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -6275,6 +6423,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Scrobbling (ListenBrainz & Last.fm)")
+                        objectName: "settingsSection_scrobbling"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -6482,6 +6631,7 @@ ScrollView {
 
                 Label {
                     text: qsTr("Metadata Providers")
+                        objectName: "settingsSection_metadata"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg
                     font.bold: true
@@ -6992,6 +7142,7 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Local SQLite & Artwork Cache")
+                        objectName: "settingsSection_cache"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
                         font.bold: true
@@ -7224,6 +7375,7 @@ ScrollView {
                 Label {
                     Layout.fillWidth: true
                     text: qsTr("Keyboard Shortcuts")
+                        objectName: "settingsSection_shortcuts"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontLg
                     font.bold: true
@@ -7301,6 +7453,7 @@ ScrollView {
 
                         Label {
                             text: qsTr("Diagnostics & Debug Mode")
+                        objectName: "settingsSection_diagnostics"
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontMd
                             font.bold: true

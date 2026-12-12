@@ -1143,6 +1143,7 @@ ApplicationWindow {
             diagnosticsView.refresh()
         } else if (route.view === "Settings") {
             settingsView.loadAll()
+            settingsView.openSection(route.section ? route.section : "")
         } else if (route.view === "Home") {
             homeView.refresh()
         }
@@ -1248,7 +1249,8 @@ ApplicationWindow {
             view: normalizeRouteView(viewName),
             id: params && params.id ? params.id : "",
             query: params && params.query ? params.query : "",
-            hint: sanitizeHint(params ? params.hint : null)
+            hint: sanitizeHint(params ? params.hint : null),
+            section: params && params.section ? params.section : ""
         }
         if (currentRoute.view === nextRoute.view &&
             currentRoute.id === nextRoute.id &&
@@ -1262,6 +1264,11 @@ ApplicationWindow {
         backStack = nextBack
         forwardStack = []
         applyRoute(nextRoute)
+    }
+
+    // UI M72: direct navigation to one settings section (sidebar/search/deep link).
+    function openSettingsSection(section) {
+        navigateTo("Settings", { section: section })
     }
 
     function goBack() {

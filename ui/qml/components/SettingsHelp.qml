@@ -17,6 +17,14 @@ QtObject {
     })
 
     readonly property var catalog: ({
+        "settings.index_search": {
+            text: qsTr("Filter the settings index by section name or keyword."),
+            note: qsTr("Matching sections stay in the jump list; clear the field to show all.")
+        },
+        "settings.index_picker": {
+            text: qsTr("Jump directly to a settings section."),
+            note: qsTr("The selected section is scrolled into view and remembered while Settings is open.")
+        },
         "daemon.grpc_addr": {
             text: qsTr("Unix socket or TCP address used to reach peerpolisd."),
             note: qsTr("Reconnect applies the new address.")
