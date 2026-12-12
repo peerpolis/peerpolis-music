@@ -365,9 +365,18 @@ func (m *PrefetchManager) warm(ctx context.Context, entry *prefetchEntry) {
 	default:
 		// Auto: leave nil so the resolver applies its own prefer-group/fallback policy.
 	}
-	applyPrefetchAffinity(&opts, entry.request.SourceAffinity)
-	if entry.request.SourceAffinity != nil {
-		if cand, aerr := m.resolver.ResolveAffinityCandidate(workCtx, track, entry.request.SourceAffinity); aerr == nil && cand != nil {
+	affinity := entry.request.SourceAffinity
+	if affinity == nil || strings.EqualFold(affinity.Kind, "local") || strings.EqualFold(affinity.Kind, "offline") {
+		// A cached/local current track must keep using the provider it was
+		// originally downloaded from.
+		if stored := m.resolver.StoredTrackAffinity(workCtx, entry.request.Track); stored != nil {
+			affinity = stored
+		}
+	}
+	applyPrefetchAffinity(&opts, affinity)
+	if affinity != nil {
+		if cand, aerr := m.resolver.ResolveAffinityCandidate(workCtx, track, affinity); aerr == nil && cand != nil {
+			m.resolver.StoreTrackAffinity(workCtx, track, *cand)
 			m.finishCandidate(workCtx, entry, *cand, nil, allowOpen, albumKey)
 			return
 		}
@@ -426,6 +435,7 @@ func (m *PrefetchManager) finishCandidate(ctx context.Context, entry *prefetchEn
 				ttl = untilExpiry
 			}
 		}
+		m.resolver.StoreTrackAffinity(ctx, entry.request.NextTrack, openedCandidate)
 		entry.muSetCandidate(&openedCandidate, "ready")
 		entry.muSetReady(true, "ready")
 	} else if best.Tier >= TierExternal && albumKey != "" {

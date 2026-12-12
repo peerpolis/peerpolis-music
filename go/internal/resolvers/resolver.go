@@ -206,6 +206,7 @@ type StreamResolver struct {
 	externalResolvers     []ExternalResolver
 	offlinePins           OfflinePinLookup
 	trackSourceCache      *library.TrackSourceCache
+	affinityStore         SourceAffinityStore
 	albumTracksLookup     func(ctx context.Context, albumMBID, artistName, albumTitle string) []metadata.TrackMeta
 	cacheMu               sync.Mutex
 	expandInFlight        map[string]bool

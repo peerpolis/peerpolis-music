@@ -419,6 +419,7 @@ public:
     // UI Milestone 70: explicit "take back control" for the remote-controller chip.
     // It reports owner input so the daemon clears the controller lease immediately.
     Q_INVOKABLE void takeBackRemoteControl();
+    Q_INVOKABLE void setEarlyPrefetchEnabledForTest(bool enabled);
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -780,6 +781,7 @@ private:
     QVariantMap m_currentTrack;
     QVariantMap m_activeSourceAffinity;
     bool m_prefetchFallbackTried = false;
+    bool m_earlyPrefetchEnabled = true;
     // UI Milestone 18: reactive now-playing contract state.
     quint64 m_currentTrackRevision{0};
     bool m_nowPlayingActive{false};

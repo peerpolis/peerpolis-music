@@ -2788,15 +2788,13 @@ void AudioController::maybeTriggerPrefetch(qint64 posMs) {
     beginPrefetch(nextTrack, posMs, durMs);
 }
 
+void AudioController::setEarlyPrefetchEnabledForTest(bool enabled) {
+    m_earlyPrefetchEnabled = enabled;
+}
+
 void AudioController::maybeStartEarlyPrefetch() {
-    if (m_partyModeActive || m_preloadState != PreloadState::Idle || !hasCurrentTrack()
+    if (!m_earlyPrefetchEnabled || m_partyModeActive || m_preloadState != PreloadState::Idle || !hasCurrentTrack()
         || m_currentStreamUrl.isEmpty()) {
-        return;
-    }
-    const QString kind = m_activeSourceAffinity.value(QStringLiteral("kind")).toString();
-    if (kind != QStringLiteral("youtube_music") && kind != QStringLiteral("public_swarm")
-        && kind != QStringLiteral("peerpolis_group") && kind != QStringLiteral("debrid_cached")
-        && kind != QStringLiteral("archive")) {
         return;
     }
     const QVariantMap nextTrack = peekNextTrack();

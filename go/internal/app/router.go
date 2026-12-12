@@ -788,6 +788,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.metainfoCache = metainfoCache
 	r.metainfoLookup = metainfoLookup
 	streamResolver := resolvers.NewStreamResolver(daemonClient, curSettings.Playback.QualityProfile)
+	streamResolver.SetSourceAffinityStore(libStore)
 	streamResolver.SetLogger(r.logger)
 	streamResolver.SetTrackerProvider(trackerRuntime)
 	streamResolver.SetTrackerObserver(trackerRuntime)
@@ -3153,6 +3154,9 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 		}
 		return EncodeErrorCode("stream_open_failed", errors.New("Could not open the stream source."))
 	}
+	// Remember the original provider even if this track later becomes a local
+	// library/cache hit, so the next-track prefetch can stay on that provider.
+	resolver.StoreTrackAffinity(ctx, req.Track, res.Candidate)
 	r.recordPlaybackTransfer(res, req.Track)
 	return EncodeOK(streamOpenCandidateResponse{
 		OpenCandidateResult: res,

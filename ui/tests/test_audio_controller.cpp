@@ -403,6 +403,7 @@ void TestAudioController::prefetchTriggerAndStaleTokenInvalidation() {
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
 
     QVariantList tracks;
     tracks.append(makeTrack(QStringLiteral("g1"), QStringLiteral("Track One"), QStringLiteral("Artist"), 200000));
@@ -486,6 +487,7 @@ void TestAudioController::prefetchShortTrackHalfTriggerAndSeamlessCommit() {
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
 
     QVariantList tracks;
     // Short 10s interlude (<= 40s) -> must trigger at 50% of duration (5000ms).
@@ -530,6 +532,7 @@ void TestAudioController::prefetchTriggersTwentySecondsBeforeEofWithoutGaplessOr
     auto mockOwner = std::make_unique<MockAudioBackend>(false, false, false);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
 
     QVariantList tracks;
     tracks.append(makeTrack(QStringLiteral("p1"), QStringLiteral("Prefetch One"), QStringLiteral("Artist"), 200000));
@@ -575,6 +578,7 @@ void TestAudioController::prefetchTriggersTwentySecondsBeforeEofWithoutGaplessOr
 void TestAudioController::prefetchPartyModeDoesNotTrigger() {
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
 
     QVariantList tracks;
     tracks.append(makeTrack(QStringLiteral("party-p1"), QStringLiteral("Party One"), QStringLiteral("Artist"), 200000));
@@ -605,6 +609,7 @@ void TestAudioController::prefetchQueueKindsForContextRadioAndManual() {
     // Context queue (playTrackList) -> "context".
     {
         AudioController ctrl(std::make_unique<MockAudioBackend>());
+    ctrl.setEarlyPrefetchEnabledForTest(false);
         ctrl.playTrackList(makeAlbum(), 0, false);
         ctrl.applyResolvedStream(candidate);
         ctrl.setSimulatedPositionMs(180000);
@@ -641,6 +646,7 @@ void TestAudioController::prefetchUpdatedEventAppliesCandidateOnlyForGaplessHand
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
     ctrl.attachCoreBridge(&bridge);
 
     QVariantList tracks;
@@ -679,6 +685,7 @@ void TestAudioController::prefetchReadyEventWithoutGaplessHandoffStaysDataOnly()
     auto mockOwner = std::make_unique<MockAudioBackend>(false, false, false);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
     ctrl.attachCoreBridge(&bridge);
 
     QVariantList tracks;
@@ -708,6 +715,7 @@ void TestAudioController::prefetchTimeoutReturnsToIdleAndIgnoresLateEvent() {
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
     ctrl.attachCoreBridge(&bridge);
     ctrl.setPrefetchTimeoutIntervalMsForTest(40);
 
@@ -746,6 +754,7 @@ void TestAudioController::prefetchCancellationSemantics() {
     auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
     auto* mock = mockOwner.get();
     AudioController ctrl(std::move(mockOwner));
+    ctrl.setEarlyPrefetchEnabledForTest(false);
     ctrl.attachCoreBridge(&bridge);
 
     QSignalSpy callSpy(&bridge, &CoreBridge::callFinished);

@@ -6,6 +6,27 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.105.0] - 2026-12-12
+
+### Fixed
+
+- Source affinity is now **persisted per track** (`track_source_affinity`,
+  migration `027`) when a provider candidate is opened. A track that later
+  becomes a local/library/cache hit still remembers that it came from YouTube,
+  torrent, archive or Debrid, so the next-track prefetch keeps using that
+  provider instead of resolving locally and falling back to a global search.
+- Early next-track prefetch now runs for every source (including local/cached
+  current tracks); the stored affinity overrides a local affinity in the
+  prefetch manager.
+- A prefetched candidate records its own affinity, so the chain continues after
+  the track is cached.
+
+### Verification
+
+- `TestM85StoredAffinityOutlivesLocalCandidate`,
+  `TestM85CTrackAffinitySurvivesCache`, `TestAudioController` 54/54,
+  `CGO_ENABLED=0`, `-race`, `make verify`.
+
 ## [0.104.0] - 2026-12-12
 
 ### Fixed
