@@ -33,6 +33,7 @@ public:
     virtual void refreshStatus() = 0;
     virtual void discover() = 0;
     virtual void prepare(const QVariantMap& track) = 0;
+    virtual void connectDevice(const QString& deviceUdn) = 0;
     virtual void start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
                        bool localPaused) = 0;
     virtual void stop(const QString& reason) = 0;
@@ -45,6 +46,8 @@ signals:
     void devicesChanged(const QVariantList& devices);
     void discoveryFailed(const QString& code, const QString& message);
     void prepared(const QString& prepareId, const QString& title, qint64 durationMs);
+    void connected(const QString& deviceName);
+    void connectFailed(const QString& code, const QString& message);
     void prepareFailed(const QString& code, const QString& message);
     void started(const QString& deviceName, qint64 positionMs);
     void startFailed(const QString& code, const QString& message, qint64 fallbackPositionMs);
@@ -95,6 +98,7 @@ public:
     void refreshStatus() override;
     void discover() override;
     void prepare(const QVariantMap& track) override;
+    void connectDevice(const QString& deviceUdn) override;
     void start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
                bool localPaused) override;
     void stop(const QString& reason) override;

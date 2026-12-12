@@ -111,6 +111,17 @@ void GoCastBackend::prepare(const QVariantMap& track) {
     m_bridge->callAsyncParams(QStringLiteral("cast.prepare"), params);
 }
 
+void GoCastBackend::connectDevice(const QString& deviceUdn) {
+    if (m_bridge == nullptr) {
+        emit connectFailed(QStringLiteral("not_connected"),
+                           QStringLiteral("Connect to PeerPolis Core to cast."));
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("device_udn"), deviceUdn);
+    m_bridge->callAsyncParams(QStringLiteral("cast.connect"), params);
+}
+
 void GoCastBackend::start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
                             bool localPaused) {
     if (m_bridge == nullptr) {
@@ -156,6 +167,8 @@ void GoCastBackend::forgetLastDevice() {
 void GoCastBackend::failForMethod(const QString& method, const QString& code, const QString& message) {
     if (method == QLatin1String("cast.discover")) {
         emit discoveryFailed(code, message);
+    } else if (method == QLatin1String("cast.connect")) {
+        emit connectFailed(code, message);
     } else if (method == QLatin1String("cast.prepare")) {
         emit prepareFailed(code, message);
     } else if (method == QLatin1String("cast.start")) {
@@ -182,6 +195,14 @@ void GoCastBackend::onCallCompleted(const QString&, const QString& method, bool 
         }
         const QVariantList devices = listValue(payload, "devices");
         emit devicesChanged(devices);
+        return;
+    }
+    if (method == QLatin1String("cast.connect")) {
+        if (!boolValue(payload, "connected")) {
+            emit connectFailed(stringValue(payload, "code"), stringValue(payload, "message"));
+            return;
+        }
+        emit connected(stringValue(payload, "device_name"));
         return;
     }
     if (method == QLatin1String("cast.prepare")) {

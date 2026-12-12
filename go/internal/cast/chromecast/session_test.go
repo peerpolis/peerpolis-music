@@ -128,6 +128,72 @@ func TestM66_1ChromecastStartLoadsTrack(t *testing.T) {
 	}
 }
 
+func TestM66_7ConnectThenLoadKeepsSession(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, events := newTestSession(t, fake)
+	session.SetPollInterval(10 * time.Millisecond)
+	defer session.Close()
+
+	req := testRequest()
+	if err := session.Connect(context.Background(), req.Device); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if !session.Connected() {
+		t.Fatal("not connected after Connect")
+	}
+	if snapshot := session.Snapshot(); snapshot.State != cast.StateIdle || snapshot.DeviceName != "Living Room TV" {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	types := fake.Types()
+	if !stringInSlice(types, "LAUNCH") || stringInSlice(types, "LOAD") {
+		t.Fatalf("connect must launch without loading: %v", types)
+	}
+
+	if err := session.Load(context.Background(), req); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !session.Active() || fake.URL() != req.MediaURL {
+		t.Fatalf("load did not start: active=%v url=%q", session.Active(), fake.URL())
+	}
+	if loads := countTypes(types, "LAUNCH"); loads != 1 {
+		t.Fatalf("launch count = %d", loads)
+	}
+
+	// End of track keeps the connection: the queue can load the next track.
+	fake.SetState("IDLE", "FINISHED")
+	ev := waitEvent(t, events, cast.EventEnded, 2*time.Second)
+	if ev.EndedReason != cast.EndedTrackEnd {
+		t.Fatalf("ended reason = %q", ev.EndedReason)
+	}
+	if !session.Connected() {
+		t.Fatal("connection dropped at end of track")
+	}
+
+	next := req
+	next.Track.Title = "Song B"
+	next.MediaURL = "http://192.168.1.42:17424/media/trnext"
+	if err := session.Load(context.Background(), next); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	if fake.URL() != next.MediaURL {
+		t.Fatalf("second load URL = %q", fake.URL())
+	}
+	if countTypes(fake.Types(), "LAUNCH") != 1 {
+		t.Fatal("second load relaunched the receiver")
+	}
+}
+
+func countTypes(types []string, want string) int {
+	count := 0
+	for _, kind := range types {
+		if kind == want {
+			count++
+		}
+	}
+	return count
+}
+
 func TestM66_4BufferingStartIsAccepted(t *testing.T) {
 	t.Parallel()
 	fake := casttest.NewFakeConn()

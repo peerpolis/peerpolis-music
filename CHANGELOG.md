@@ -6,6 +6,31 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.7 — Connect-first Casting
+([SPEC.md §8 UI M66.7](SPEC.md#ui-milestone-667-connect-first-casting)).
+
+### Added
+
+- **Connect before you play.** Selecting a cast device now opens the receiver
+  immediately (`cast.connect`) even with nothing loaded or while a track is
+  still resolving; the old "Wait until the track starts playing, then cast."
+  restriction is gone. The device shows as connected, local playback stays
+  paused, and the first track the user plays is loaded on that receiver.
+- **Persistent cast session.** End of track (and end of queue) keeps the
+  receiver connected; the next track is `LOAD`ed on the same session without
+  relaunching the receiver, Spotify-style. `Stop cast` disconnects.
+
+### Verification
+
+- `TestM66_7ConnectThenLoadKeepsSession`,
+  `TestM66_7ConnectCommandThenStartLoads`, `connectFirstThenPlayStarts`
+  (`m66_1_ui`), the full ctest suite, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, `make verify`.
+
 ## [0.95.1] - 2026-12-12
 
 ### Fixed

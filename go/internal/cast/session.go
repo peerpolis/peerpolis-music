@@ -211,6 +211,23 @@ func (s *Session) Active() bool {
 	return s.state != StateIdle
 }
 
+// Connect is the logical "select this device" step for DLNA: there is no
+// receiver application to launch, so the target is armed and the first Load
+// opens the AVTransport session.
+func (s *Session) Connect(ctx context.Context, device Device) error {
+	return nil
+}
+
+// Load loads a track into the connected target. DLNA has no persistent cast
+// session, so it is the same operation as Start.
+func (s *Session) Load(ctx context.Context, req StartRequest) error {
+	return s.Start(ctx, req)
+}
+
+// Connected reports a live persistent session. DLNA's AVTransport session is
+// per-track, so it is always false here.
+func (s *Session) Connected() bool { return false }
+
 // Start runs the full handoff: SetAVTransportURI, Seek, Play, verify PLAYING.
 // On any failure it best-effort Stops the renderer and returns a cast Error
 // carrying the fallback position the caller must resume locally.

@@ -126,6 +126,9 @@ private:
     void onStartFailed(const QString& code, const QString& message, qint64 fallbackPositionMs);
     void onStopFinished(qint64 lastPositionMs);
     void onCastState(const QVariantMap& state);
+    void onConnected(const QString& deviceName);
+    void onConnectFailed(const QString& code, const QString& message);
+    void beginArmedHandoff();
     void onCastStreamReady(const QVariantMap& track, const QString& streamUrl,
                            const QString& contentType, qint64 durationMs);
     void beginQueueAdvance(bool forward);
@@ -158,6 +161,11 @@ private:
     QString m_queueAction;
     bool m_queueAdvance = false;
     bool m_queueStart = false;
+    bool m_armedStart = false;
+    QVariantMap m_armedTrack;
+    QString m_armedStreamUrl;
+    QString m_armedContentType;
+    qint64 m_armedDurationMs = 0;
 
     qint64 m_capturedMs = 0;
     qint64 m_positionMs = 0;

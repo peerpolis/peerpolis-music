@@ -43,6 +43,15 @@ public:
         }
         emit prepared(m_prepareId, m_title, m_durationMs);
     }
+    void connectDevice(const QString& deviceUdn) override {
+        calls.append(QStringLiteral("connect"));
+        lastConnectUdn = deviceUdn;
+        if (m_connectFail) {
+            emit connectFailed(m_failCode, m_failMessage);
+            return;
+        }
+        emit connected(m_deviceName);
+    }
     void start(const QString& prepareId, const QString& deviceUdn, qint64 positionMs,
                bool localPaused) override {
         calls.append(QStringLiteral("start"));
@@ -79,6 +88,7 @@ public:
     void setDeferDiscovery(bool value) { m_deferDiscovery = value; }
     void setPrepareFail(bool value) { m_prepareFail = value; }
     void setStartFail(bool value) { m_startFail = value; }
+    void setConnectFail(bool value) { m_connectFail = value; }
     void setFailCode(const QString& code, const QString& message) {
         m_failCode = code;
         m_failMessage = message;
@@ -96,6 +106,7 @@ public:
     QVariantMap lastTrack;
     QString lastPrepareId;
     QString lastDeviceUdn;
+    QString lastConnectUdn;
     QString lastStopReason;
     qint64 lastStartPosition = -1;
     qint64 lastTransportPosition = -1;
@@ -110,6 +121,7 @@ private:
     bool m_deferDiscovery = false;
     bool m_prepareFail = false;
     bool m_startFail = false;
+    bool m_connectFail = false;
     QString m_failCode{QStringLiteral("renderer_unreachable")};
     QString m_failMessage{QStringLiteral("Could not reach the device.")};
     qint64 m_failFallbackMs = 0;
@@ -154,6 +166,10 @@ public:
     void setCastActive(bool active) override {
         calls.append(QStringLiteral("castActive:%1").arg(active ? 1 : 0));
         castActive = active;
+    }
+    void emitStreamReady(const QVariantMap& track, const QString& url, const QString& mime,
+                         qint64 durationMs) {
+        emit castStreamReady(track, url, mime, durationMs);
     }
     bool repeatOne() const override { return repeatOneFlag; }
     bool canGoNext() const override { return nextAvailable; }

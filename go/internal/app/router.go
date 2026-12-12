@@ -1702,6 +1702,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleCastDiscover(callCtx, reqJSON)
 		case "cast.prepare":
 			return r.handleCastPrepare(callCtx, reqJSON)
+		case "cast.connect":
+			return r.handleCastConnect(callCtx, reqJSON)
 		case "cast.start":
 			return r.handleCastStart(callCtx, reqJSON)
 		case "cast.transport":

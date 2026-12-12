@@ -1296,6 +1296,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Deliverables:** `fn`/`md`/instance TXT values are decoded from the DNS `\DDD` decimal escapes (e.g., "Escritório" instead of `Escrit\195\179rio`); discovery browses 5 s and keeps devices seen in the last 90 s when a refresh misses them; the cast stream proxy URL uses the LAN interface on the target device's /24 instead of the first URL (hosts with virbr0/VPN interfaces were handing TVs an unreachable address).
 * **Verification:** `TestM66_6DiscoveryUnescapesTXTBytes`, `TestM66_6DiscoveryKeepsFreshDevices`, `TestM66_6MediaBaseMatchesDeviceSubnet`, `TestM66_5NonLibraryTrackUsesCastProxy`, the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
+### UI Milestone 66.7: Connect-first Casting
+* **Goal:** Selecting a cast device connects immediately, even with nothing playing; the device stays connected and receives every track the user plays afterwards, Spotify-style.
+* **Packages & Files:** `go/internal/cast/chromecast/session.go` (`Connect`/`Load` and a receiver that survives track end), `go/internal/cast/session.go` (DLNA shims), `go/internal/app/cast.go` (`cast.connect`, load-on-connected), `ui/cpp/cast_backend.*`, `ui/cpp/cast_controller.*`, `ui/tests/`.
+* **Deliverables:** `cast.connect` launches the Default Media Receiver without media; picking a device no longer requires a loaded/playing track and no longer shows "Wait until the track starts playing"; the device stays connected after a track ends and after the queue ends; the next track the user plays is loaded on the same session (no receiver relaunch); `cast.stop` disconnects.
+* **Verification:** `TestM66_7ConnectThenLoadKeepsSession`, `TestM66_7ConnectCommandThenStartLoads`, offscreen `connectFirstThenPlayStarts` (`m66_1_ui`), the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ### UI Milestone 67: Library Curation UI
 * **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36 and reusing the existing client-side `library.playlists.export` (M3U/JSON) instead of adding a core surface.
 * **Packages & Files:** `ui/qml/views/LibraryView.qml`, new `ui/qml/components/TagEditDialog.qml` and `ui/qml/components/DuplicateReviewDialog.qml`, `go/internal/daemon/` RPC wrappers, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/test_m67_ui.cpp`.
