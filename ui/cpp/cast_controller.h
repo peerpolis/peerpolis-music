@@ -37,6 +37,16 @@ public:
     virtual void nextLocal() = 0;
     virtual void previousLocal() = 0;
     virtual void setCastActive(bool active) = 0;
+    virtual bool repeatOne() const = 0;
+    virtual bool canGoNext() const = 0;
+    virtual bool canGoPrevious() const = 0;
+    virtual void setCastQueueAdvance(bool active) = 0;
+    virtual void advanceNextForCast() = 0;
+    virtual void advancePreviousForCast() = 0;
+
+signals:
+    void castStreamReady(const QVariantMap& track, const QString& streamUrl,
+                         const QString& contentType, qint64 durationMs);
 };
 
 // CastController owns the local half of the handoff and the UI-facing state.
@@ -114,6 +124,10 @@ private:
     void onStartFailed(const QString& code, const QString& message, qint64 fallbackPositionMs);
     void onStopFinished(qint64 lastPositionMs);
     void onCastState(const QVariantMap& state);
+    void onCastStreamReady(const QVariantMap& track, const QString& streamUrl,
+                           const QString& contentType, qint64 durationMs);
+    void beginQueueAdvance(bool forward);
+    void endCastQueue();
     void confirmPausedAndStart();
     void failBeforePause(const QString& message);
     void resetSession();
@@ -139,6 +153,9 @@ private:
     QString m_capabilityMessage;
     QString m_transport;
     QString m_pendingAfterStop;
+    QString m_queueAction;
+    bool m_queueAdvance = false;
+    bool m_queueStart = false;
 
     qint64 m_capturedMs = 0;
     qint64 m_positionMs = 0;

@@ -128,6 +128,64 @@ func TestM66_1ChromecastStartLoadsTrack(t *testing.T) {
 	}
 }
 
+func TestM66_4BufferingStartIsAccepted(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	fake.NeverPlaying = true
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	if err := session.Start(context.Background(), testRequest()); err != nil {
+		t.Fatalf("a buffering receiver must be accepted: %v", err)
+	}
+	if !session.Active() {
+		t.Fatal("session is not active")
+	}
+	if snapshot := session.Snapshot(); snapshot.Transport != "BUFFERING" {
+		// The LOAD reply may already carry the transport name; PLAYING is also fine
+		// if a status arrived first.
+		if snapshot.Transport != "PLAYING" {
+			t.Fatalf("snapshot = %+v", snapshot)
+		}
+	}
+}
+
+func TestM66_4RejectedLoadStopsRemote(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	fake.RejectLoad = true
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	err := session.Start(context.Background(), testRequest())
+	if code := cast.ErrorCode(err); code != "renderer_rejected_load" {
+		t.Fatalf("code = %q", code)
+	}
+	if session.Active() {
+		t.Fatal("session active after a rejected load")
+	}
+	if !fake.Closed() {
+		t.Fatal("connection not closed after a rejected load")
+	}
+}
+
+func TestM66_4UnconfirmedStopReportsMaybePlaying(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	fake.SilentOnLoad = true
+	session, _ := newTestSession(t, fake)
+	session.SetTimeouts(50*time.Millisecond, 100*time.Millisecond)
+	defer session.Close()
+
+	err := session.Start(context.Background(), testRequest())
+	if code := cast.ErrorCode(err); code != "renderer_maybe_playing" {
+		t.Fatalf("code = %q", code)
+	}
+	if session.Active() {
+		t.Fatal("session active after an unconfirmed stop")
+	}
+}
+
 func TestM66_1ChromecastRejectedLoadFallsBack(t *testing.T) {
 	t.Parallel()
 	fake := casttest.NewFakeConn()
@@ -158,12 +216,13 @@ func TestM66_1ChromecastNeverPlaying(t *testing.T) {
 	session.SetTimeouts(100*time.Millisecond, 150*time.Millisecond)
 	defer session.Close()
 
-	err := session.Start(context.Background(), testRequest())
-	if err == nil {
-		t.Fatal("expected start failure")
+	// A receiver that stays in BUFFERING is a valid handoff: the poller keeps
+	// watching instead of failing and resuming local playback.
+	if err := session.Start(context.Background(), testRequest()); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
-	if code := cast.ErrorCode(err); code != "renderer_not_playing" {
-		t.Fatalf("code = %q", code)
+	if !session.Active() {
+		t.Fatal("session is not active")
 	}
 }
 

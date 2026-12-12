@@ -138,6 +138,10 @@ private slots:
     void initTestCase();
     void pickerListsBothKinds();
     void selectingChromecastPreservesOrder();
+    void maybePlayingDoesNotResumeLocal();
+    void queueContinuesOnTrackEnd();
+    void nextStaysRemote();
+    void repeatOneReplaysCurrent();
     void qmlSelectionUsesChromecastUdn();
 };
 
@@ -199,6 +203,96 @@ void TestM66_1Ui::selectingChromecastPreservesOrder() {
     QVERIFY2(pauseAt >= 0, "local playback was not paused");
     QVERIFY2(!player.calls.contains(QStringLiteral("play")), "local playback restarted");
     QVERIFY(player.castActive);
+}
+
+void TestM66_1Ui::maybePlayingDoesNotResumeLocal() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+
+    backend.setDevices(QVariantList{chromecastDevice()});
+    backend.setStartFail(true);
+    backend.setStartFallback(87'400);
+    backend.setFailCode(QStringLiteral("renderer_maybe_playing"),
+                        QStringLiteral("The TV may still be playing. Stop it on the device."));
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+
+    QVERIFY(!controller.casting());
+    QVERIFY(!player.castActive);
+    QVERIFY2(!player.calls.contains(QStringLiteral("play")),
+             "local playback resumed while the TV may still be playing");
+    QVERIFY2(!player.calls.contains(QStringLiteral("seek:87400")),
+             "local playhead moved after an unconfirmed remote stop");
+    QVERIFY(controller.notice().contains(QStringLiteral("may still be playing")));
+}
+
+void TestM66_1Ui::queueContinuesOnTrackEnd() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    const int startsBefore = backend.calls.count(QStringLiteral("start"));
+
+    backend.emitCastState(QVariantMap{{QStringLiteral("state"), QStringLiteral("ended")},
+                                      {QStringLiteral("ended_reason"), QStringLiteral("track_end")}});
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsBefore + 1, 4000);
+    QVERIFY(controller.casting());
+    QVERIFY2(!player.calls.contains(QStringLiteral("play")),
+             "local playback resumed during the queue transition");
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("stream_url")).toString(),
+             QStringLiteral("http://127.0.0.1:17420/stream/youtube/token"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("content_type")).toString(),
+             QStringLiteral("audio/ogg"));
+}
+
+void TestM66_1Ui::nextStaysRemote() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    const int startsBefore = backend.calls.count(QStringLiteral("start"));
+
+    controller.next();
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsBefore + 1, 4000);
+    QCOMPARE(backend.lastStopReason, QStringLiteral("queue"));
+    QVERIFY(player.calls.contains(QStringLiteral("advanceNextForCast")));
+    QVERIFY2(!player.calls.contains(QStringLiteral("play")),
+             "next started local playback while casting");
+    QVERIFY(!player.calls.contains(QStringLiteral("next")));
+}
+
+void TestM66_1Ui::repeatOneReplaysCurrent() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+    player.repeatOneFlag = true;
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    const int startsBefore = backend.calls.count(QStringLiteral("start"));
+
+    backend.emitCastState(QVariantMap{{QStringLiteral("state"), QStringLiteral("ended")},
+                                      {QStringLiteral("ended_reason"), QStringLiteral("track_end")}});
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsBefore + 1, 4000);
+    QVERIFY(!player.calls.contains(QStringLiteral("advanceNextForCast")));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("title")).toString(), QStringLiteral("Song A"));
 }
 
 void TestM66_1Ui::qmlSelectionUsesChromecastUdn() {

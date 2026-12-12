@@ -153,6 +153,25 @@ public:
         calls.append(QStringLiteral("castActive:%1").arg(active ? 1 : 0));
         castActive = active;
     }
+    bool repeatOne() const override { return repeatOneFlag; }
+    bool canGoNext() const override { return nextAvailable; }
+    bool canGoPrevious() const override { return prevAvailable; }
+    void setCastQueueAdvance(bool active) override {
+        queueAdvance = active;
+        calls.append(QStringLiteral("castQueueAdvance:%1").arg(active ? 1 : 0));
+    }
+    void advanceNextForCast() override {
+        calls.append(QStringLiteral("advanceNextForCast"));
+        if (nextTrackReady) {
+            emit castStreamReady(nextTrack, nextStreamUrl, nextContentType, nextDurationMs);
+        }
+    }
+    void advancePreviousForCast() override {
+        calls.append(QStringLiteral("advancePreviousForCast"));
+        if (nextTrackReady) {
+            emit castStreamReady(nextTrack, nextStreamUrl, nextContentType, nextDurationMs);
+        }
+    }
 
     bool isPlaying = true;
     bool isBuffering = false;
@@ -160,6 +179,18 @@ public:
     bool hasTrack = true;
     bool pauseSucceeds = true;
     bool castActive = false;
+    bool repeatOneFlag = false;
+    bool nextAvailable = true;
+    bool prevAvailable = true;
+    bool queueAdvance = false;
+    bool nextTrackReady = true;
+    QVariantMap nextTrack{{QStringLiteral("title"), QStringLiteral("Song B")},
+                          {QStringLiteral("artist_name"), QStringLiteral("Artist A")},
+                          {QStringLiteral("album_title"), QStringLiteral("Test Album")},
+                          {QStringLiteral("duration_ms"), 180000}};
+    QString nextStreamUrl{QStringLiteral("http://127.0.0.1:17420/stream/youtube/token")};
+    QString nextContentType{QStringLiteral("audio/ogg")};
+    qint64 nextDurationMs = 180000;
     qint64 position = 87400;
     qint64 duration = 240000;
     QVariantMap track{{QStringLiteral("title"), QStringLiteral("Song A")},

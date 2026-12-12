@@ -68,6 +68,8 @@ type Session struct {
 	pollEvery      time.Duration
 	requestTimeout time.Duration
 	loadTimeout    time.Duration
+	loadSent       bool
+	loadRejected   bool
 
 	pending   map[int]chan *pb.CastMessage
 	requestID int
@@ -193,6 +195,8 @@ func (s *Session) Start(ctx context.Context, req cast.StartRequest) error {
 	s.lastMessage = ""
 	s.transportName = ""
 	s.mediaSessionID = 0
+	s.loadSent = false
+	s.loadRejected = false
 	s.failures = 0
 	s.mu.Unlock()
 
@@ -215,12 +219,16 @@ func (s *Session) Start(ctx context.Context, req cast.StartRequest) error {
 
 	if err := s.connectReceiver(ctx); err != nil {
 		s.cmd.Unlock()
-		s.rollback()
+		if !s.rollback() {
+			return cast.NewError("renderer_maybe_playing", "The TV may still be playing. Stop it on the device or wait for it to finish.")
+		}
 		return err
 	}
 	if err := s.load(ctx, req); err != nil {
 		s.cmd.Unlock()
-		s.rollback()
+		if !s.rollback() {
+			return cast.NewError("renderer_maybe_playing", "The TV may still be playing. Stop it on the device or wait for it to finish.")
+		}
 		return err
 	}
 	s.cmd.Unlock()
@@ -309,6 +317,9 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 		Artist:       strings.TrimSpace(req.Track.Artist),
 		Subtitle:     strings.TrimSpace(req.Track.Album),
 	}
+	s.mu.Lock()
+	s.loadSent = true
+	s.mu.Unlock()
 	load := &vcast.LoadMediaCommand{
 		PayloadHeader: vcast.LoadHeader,
 		CurrentTime:   int(req.PositionMS / 1000),
@@ -331,6 +342,9 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 		return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
 	}
 	if strings.EqualFold(strings.TrimSpace(status[0].PlayerState), "IDLE") {
+		s.mu.Lock()
+		s.loadRejected = true
+		s.mu.Unlock()
 		return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
 	}
 	deadline := s.now().Add(s.loadBudget())
@@ -338,9 +352,12 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 		media := status[0]
 		s.adoptMedia(media)
 		switch strings.ToUpper(strings.TrimSpace(media.PlayerState)) {
-		case "PLAYING":
+		case "PLAYING", "BUFFERING":
 			return nil
 		case "IDLE":
+			s.mu.Lock()
+			s.loadRejected = true
+			s.mu.Unlock()
 			return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
 		}
 		if s.now().After(deadline) {
@@ -674,11 +691,15 @@ func (s *Session) endSession(ev cast.Event) {
 	s.emit(ev)
 }
 
-// rollback tears down a partially started session.
-func (s *Session) rollback() {
+// rollback tears down a partially started session. It reports whether the
+// remote was confirmed stopped (true when there was nothing to stop); when the
+// STOP cannot be confirmed the caller must not resume local playback.
+func (s *Session) rollback() bool {
 	s.mu.Lock()
 	s.state = cast.StateIdle
 	s.transportName = ""
+	transport := s.transportID
+	mediaSessionID := s.mediaSessionID
 	conn := s.conn
 	s.conn = nil
 	cancelRead := s.cancelRead
@@ -686,6 +707,21 @@ func (s *Session) rollback() {
 	s.cancelRead = nil
 	s.cancelPoll = nil
 	s.mu.Unlock()
+
+	stopped := true
+	if conn != nil {
+		if s.loadSent && mediaSessionID == 0 && !s.loadRejected {
+			// LOAD was sent but the receiver never reported a media session; it may
+			// be playing and cannot be addressed by STOP.
+			stopped = false
+		} else {
+			stopped = s.stopRemote(conn, transport, mediaSessionID)
+		}
+		if transport != "" {
+			_ = conn.Send(s.nextID(), &vcast.PayloadHeader{Type: "CLOSE"}, senderID, transport, namespaceConnection)
+		}
+		_ = conn.Send(s.nextID(), &vcast.PayloadHeader{Type: "CLOSE"}, senderID, receiverID, namespaceConnection)
+	}
 	if cancelPoll != nil {
 		cancelPoll()
 	}
@@ -694,6 +730,41 @@ func (s *Session) rollback() {
 	}
 	if conn != nil {
 		_ = conn.Close()
+	}
+	return stopped
+}
+
+// stopRemote sends STOP and waits briefly for the receiver to report IDLE.
+// A timeout or send error means the remote may still be playing.
+func (s *Session) stopRemote(conn vcast.Conn, transport string, mediaSessionID int) bool {
+	if conn == nil || transport == "" || mediaSessionID == 0 {
+		return true
+	}
+	id := s.nextID()
+	reply := make(chan *pb.CastMessage, 1)
+	s.mu.Lock()
+	s.pending[id] = reply
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+	}()
+	if err := conn.Send(id, &vcast.MediaHeader{
+		PayloadHeader:  vcast.StopHeader,
+		MediaSessionId: mediaSessionID,
+	}, senderID, transport, namespaceMedia); err != nil {
+		return false
+	}
+	select {
+	case msg := <-reply:
+		status, err := decodeMediaStatus(msg)
+		if err != nil || len(status) == 0 {
+			return true
+		}
+		return strings.EqualFold(strings.TrimSpace(status[0].PlayerState), "IDLE")
+	case <-time.After(1500 * time.Millisecond):
+		return false
 	}
 }
 

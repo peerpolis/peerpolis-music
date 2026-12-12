@@ -6,6 +6,42 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.86.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.4 — Cast Queue & Remote Control
+([SPEC.md §8 UI M66.4](SPEC.md#ui-milestone-664-cast-queue--remote-control)).
+
+### Added
+
+- **Queue continuation on the renderer**: when the cast track ends, the client
+  advances the queue and hands the next track to the same device (repeat-one
+  replays the current track; the end of the queue stops the cast). The local
+  player never starts during the transition.
+- **Remote transport**: Next and Previous act on the renderer while casting
+  (Previous restarts the track when past 3 s, matching the local rule), and
+  shuffle/repeat drive which track the queue advance picks.
+- **Explicit unconfirmed-stop state**: the core reports `renderer_maybe_playing`
+  when a failed handoff could not be stopped; the UI then keeps local audio
+  paused instead of double-playing.
+
+### Fixed
+
+- A receiver that accepts LOAD but is still BUFFERING is no longer treated as a
+  failed handoff; the local player used to resume while the TV was starting,
+  producing simultaneous playback.
+- A failed handoff now sends STOP/CLOSE and waits briefly for the receiver to
+  report IDLE before local playback resumes.
+
+### Verification
+
+- `TestM66_4BufferingStartIsAccepted`, `TestM66_4RejectedLoadStopsRemote`,
+  `TestM66_4UnconfirmedStopReportsMaybePlaying`, offscreen
+  `queueContinuesOnTrackEnd`, `nextStaysRemote`, `repeatOneReplaysCurrent`,
+  `maybePlayingDoesNotResumeLocal`, `m66_ui`, 70/70 ctest, `CGO_ENABLED=0`,
+  `-race`, `make release-check`, `make verify`.
+
 ## [0.85.0] - 2026-12-12
 
 ### Milestone
@@ -28,6 +64,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - `m74_ui` (`TestM74ErrorDetailsRedacted`, `TestM74DebridErrorNavigatesToDiagnostics`,
   diagnostics context show/clear), `m24_ui`, `m24_1_ui`, `m73_ui`,
   `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify` pass.
+
 
 ## [0.84.0] - 2026-12-11
 
@@ -53,6 +90,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - `m73_ui` (contrast guard, row hit targets, radio feedback), `m24_ui`,
   `m24_1_ui`, `m72_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
   `make verify` pass.
+
 
 ## [0.83.0] - 2026-12-11
 

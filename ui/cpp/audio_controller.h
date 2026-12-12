@@ -409,6 +409,9 @@ public:
 
     // UI Milestone 66: called by CastController before/after a handoff.
     void setCastActive(bool active);
+    // While casting, a queue advance resolves the next stream without starting
+    // local audio; castStreamReady carries the URL to the cast orchestrator.
+    void setCastQueueAdvance(bool active);
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -532,6 +535,8 @@ signals:
     void sourcesChanged();
     void shuffleChanged();
     void repeatModeChanged();
+    void castStreamReady(const QVariantMap& track, const QString& streamUrl,
+                         const QString& contentType, qint64 durationMs);
     void queueChanged();
     void sessionRestoreChanged();
     void sessionRestoreSettledChanged();
@@ -852,6 +857,7 @@ private:
     QList<QVariantMap> m_history;
     bool m_shuffle{false};
     QString m_repeatMode{QStringLiteral("off")};
+    bool m_castQueueAdvance = false;
 
     // UI Milestone 56: persisted playback session state.
     bool m_sessionRestored{false};

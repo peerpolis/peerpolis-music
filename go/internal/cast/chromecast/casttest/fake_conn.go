@@ -47,6 +47,9 @@ type FakeConn struct {
 	RejectLoad   bool
 	NeverPlaying bool
 	Silent       bool
+	// SilentOnLoad accepts the connection and the receiver status but never
+	// replies to LOAD (the receiver may still start playing).
+	SilentOnLoad bool
 }
 
 // NewFakeConn builds a fake connection in the STOPPED state.
@@ -117,6 +120,9 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 		return errors.New("connection closed")
 	}
 	if silent {
+		return nil
+	}
+	if kind == "LOAD" && f.SilentOnLoad {
 		return nil
 	}
 

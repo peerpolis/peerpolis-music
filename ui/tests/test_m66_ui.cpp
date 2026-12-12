@@ -335,18 +335,24 @@ void TestM66Ui::lostAndEndedReturnLocally() {
     QVERIFY2(player.calls.contains(QStringLiteral("seek:91000")), "lost did not restore position");
     QVERIFY2(player.calls.contains(QStringLiteral("play")), "lost did not resume local playback");
 
-    // A second session that ends at end-of-track advances the local queue.
+    // A second session that ends at end-of-track keeps the cast alive and hands
+    // the next queue track to the same device (UI M66.4), never local playback.
+    const int startsBefore = backend.calls.count(QStringLiteral("start"));
     player.calls.clear();
     controller.startCast(QStringLiteral("uuid:test"));
     QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QCOMPARE(backend.calls.count(QStringLiteral("start")), startsBefore + 1);
     player.calls.clear();
     backend.emitCastState(QVariantMap{
         {QStringLiteral("state"), QStringLiteral("ended")},
         {QStringLiteral("ended_reason"), QStringLiteral("track_end")},
         {QStringLiteral("position_ms"), qint64(240000)}});
-    QTRY_VERIFY(!controller.casting());
-    QVERIFY2(player.calls.contains(QStringLiteral("next")),
-             "end-of-track did not advance local playback");
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsBefore + 2, 4000);
+    QVERIFY(controller.casting());
+    QVERIFY2(!player.calls.contains(QStringLiteral("next")),
+             "end-of-track fell back to local playback");
+    QVERIFY2(!player.calls.contains(QStringLiteral("play")),
+             "end-of-track resumed local playback while the cast continued");
 }
 
 void TestM66Ui::engineGuardBlocksLocalTransport() {

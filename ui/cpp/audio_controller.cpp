@@ -627,6 +627,10 @@ void AudioController::pause() {
     scheduleContinuityPublish(QStringLiteral("pause"));
 }
 
+void AudioController::setCastQueueAdvance(bool active) {
+    m_castQueueAdvance = active;
+}
+
 void AudioController::setCastActive(bool active) {
     if (m_castActive == active) {
         return;
@@ -1879,6 +1883,18 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     const bool doFadeIn = m_pendingFadeInOnNextStream && m_crossfadeSec > 0.0 && supportsCrossfade();
     m_pendingFadeInOnNextStream = false;
 
+    if (m_castQueueAdvance) {
+        // The queue advanced while casting: hand the resolved URL to the cast
+        // controller and never start local audio (that would double-play).
+        m_castQueueAdvance = false;
+        const QString contentType = candidate.value(QStringLiteral("mime_type")).toString();
+        emit castStreamReady(m_currentTrack, m_currentStreamUrl.toString(), contentType,
+                             durationMs());
+        recordCurrentPlayHistory();
+        sendScrobbleNowPlaying();
+        return;
+    }
+
     if (m_backend) {
         if (doFadeIn) {
             const qint64 dur = durationMs();
@@ -1901,6 +1917,7 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
 }
 
 void AudioController::applyResolveError(const QString& errorMessage) {
+    m_castQueueAdvance = false;
     if (!errorMessage.isEmpty()) {
         qCWarning(lcPeerPolisAudio) << "stream resolve/open error:" << errorMessage;
     }
