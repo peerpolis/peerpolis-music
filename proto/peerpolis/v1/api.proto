@@ -102,6 +102,10 @@ service DaemonService {
   // (DLNA/UPnP AV + Subsonic-compatible subset).
   rpc GetMediaServerInfo(GetMediaServerInfoRequest) returns (GetMediaServerInfoResponse);
 
+  // Core M34.3: register a currently playable stream (external/YouTube/torrent)
+  // so the LAN media server can expose it to a cast receiver.
+  rpc RegisterCastStream(RegisterCastStreamRequest) returns (RegisterCastStreamResponse);
+
   // Core M35: opt-in, token-authenticated HTTP control console. Token lifecycle
   // runs over the local socket only; the secret is returned exactly once.
   rpc CreateRemoteToken(CreateRemoteTokenRequest) returns (CreateRemoteTokenResponse);
@@ -1013,6 +1017,13 @@ message NetworkPolicy {
   uint64 effective_download_bps = 8;
   string active_window_label = 9;
   int64  updated_at = 10;
+  // Core M39: address-family preference. ip_preference is read/write
+  // (restart-only to apply); the remaining fields are read-only status.
+  string ip_preference = 11;
+  bool   ip_fallback = 12;
+  repeated string listen_families = 13;
+  repeated string announce_families = 14;
+  bool   restart_required = 15;
 }
 
 message SwarmQueueDepth {
@@ -1057,6 +1068,8 @@ message SetNetworkPolicyRequest {
 
 message SetNetworkPolicyResponse {
   NetworkPolicy policy = 1;
+  // True when the accepted change (ip_preference) applies after a restart.
+  bool restart_required = 2;
 }
 
 message SetSwarmSeedGoalRequest {
@@ -1622,6 +1635,17 @@ message GetStremioBridgeInfoResponse {
 
 // Core M34: opt-in, local-network-only, read-only media server.
 message GetMediaServerInfoRequest {}
+
+message RegisterCastStreamRequest {
+  string stream_url = 1;
+  string content_type = 2;
+  int64 duration_ms = 3;
+}
+
+message RegisterCastStreamResponse {
+  string path = 1;
+  int64 expires_at_unix = 2;
+}
 
 message GetMediaServerInfoResponse {
   MediaServerStatus status = 1;
