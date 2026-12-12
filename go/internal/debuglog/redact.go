@@ -92,6 +92,10 @@ func IsSensitiveCommand(cmd string) bool {
 		// UI M71: the continuity payloads carry device names, queue titles and
 		// artists; debug traces and exports must never retain them.
 		return true
+	case strings.HasPrefix(c, "remote."):
+		// UI M70: remote playback payloads carry device/controller names and the
+		// now-playing title/artist; debug traces and exports must never retain them.
+		return true
 	case strings.HasPrefix(c, "library.playlists.import"):
 		// UI M57: the import payload carries a local_path and the file's
 		// artist/title entries; debug traces and exports must never retain it.

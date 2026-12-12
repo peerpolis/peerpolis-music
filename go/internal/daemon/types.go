@@ -60,6 +60,20 @@ type DaemonStatus struct {
 	Capabilities           Capabilities        `json:"capabilities"`
 	CapabilityMessages     map[string]string   `json:"capability_messages,omitempty"`
 	Compatibility          DaemonCompatibility `json:"compatibility"`
+	// RemoteControl is the Core M35 console status (UI M70 reads it to decide
+	// whether a player may attach). Nil when the daemon predates it.
+	RemoteControl *RemoteControlStatus `json:"remote_control,omitempty"`
+}
+
+// RemoteControlStatus is the redacted console status exposed by GetNodeStatus.
+type RemoteControlStatus struct {
+	Enabled             bool     `json:"enabled"`
+	Bind                string   `json:"bind,omitempty"`
+	LANURLs             []string `json:"lan_urls,omitempty"`
+	TLSEnabled          bool     `json:"tls_enabled"`
+	LANExposed          bool     `json:"lan_exposed"`
+	PlayersOnline       uint32   `json:"players_online"`
+	PlayerCommandsTotal uint64   `json:"player_commands_total"`
 }
 
 // GroupEventSummary is the JSON projection of a WatchEvent group_event.

@@ -48,6 +48,9 @@ const (
 	// FeatureContinuity gates Core M37.1's durable cross-device continuity RPCs.
 	// Appended last so existing feature ordering stays stable.
 	FeatureContinuity Feature = "continuity"
+	// FeatureRemotePlayer gates Core M38's remote player stream and registry
+	// (the daemon half of UI M70).
+	FeatureRemotePlayer Feature = "remote_player"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -64,6 +67,7 @@ var AllFeatures = []Feature{
 	FeatureYouTube,
 	FeatureLibraryCuration,
 	FeatureContinuity,
+	FeatureRemotePlayer,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -154,6 +158,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "Library curation (tag editing, artwork and duplicate merge) requires peerpolisd 0.56.0 or newer (Core M36). This daemon keeps its library read-only from the client."
 	case FeatureContinuity:
 		return "Cross-device continuity requires peerpolisd 0.55.0 or newer (Core M37.1). Update PeerPolis Core to see and continue playback from your other devices."
+	case FeatureRemotePlayer:
+		return "Remote playback control requires peerpolisd 0.58.0 or newer (Core M38). This daemon cannot accept commands for this player."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -318,6 +324,13 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 			// separates "daemon predates M37.1" (Unimplemented) from an empty
 			// account without touching the event log.
 			_, err := svc.GetContinuityState(ctx, &pbv1.GetContinuityStateRequest{MaxAgeDays: 1})
+			return err
+		}},
+		{FeatureRemotePlayer, func(ctx context.Context) error {
+			// Cheap, unary, and successful even when the console is disabled:
+			// it separates "daemon predates M38" (Unimplemented) from an
+			// intentionally disabled console (enabled=false).
+			_, err := svc.ListRemotePlayers(ctx, &pbv1.ListRemotePlayersRequest{})
 			return err
 		}},
 	}

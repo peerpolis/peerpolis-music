@@ -402,6 +402,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("PairingWizard"), QStringLiteral("RecoveryDialog"),
         QStringLiteral("NowPlayingSheet"), QStringLiteral("ContinuitySheet"),
         QStringLiteral("ContinuityPrompt"), QStringLiteral("ContinuityConfirmDialog"),
+        QStringLiteral("RemoteConsentDialog"),
         QStringLiteral("TransferStatusPopover"),
         QStringLiteral("MiniPlayer"), QStringLiteral("DesktopSettingsSection"),
         QStringLiteral("UpdateCard"), QStringLiteral("DiagnosticsBundleDialog"),

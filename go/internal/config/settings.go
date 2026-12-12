@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -443,6 +444,9 @@ type Settings struct {
 	PlaybackSession PlaybackSessionSettings `json:"playback_session"`
 	// Continuity is the UI M71 client-local cross-device continuity configuration.
 	Continuity ContinuitySettings `json:"continuity"`
+	// RemoteControl is the UI M70 client-local remote playback target policy:
+	// the master switch and the controllers this device allowed.
+	RemoteControl RemoteControlSettings `json:"remote_control"`
 	// Cast is the UI M66 client-local recall of the last used DLNA renderer.
 	Cast CastSettings `json:"cast"`
 	// Desktop is the UI M68 client-local desktop integration policy.
@@ -552,6 +556,88 @@ const (
 // list, preserving insertion order (oldest first) and dropping the oldest id
 // when the cap is exceeded. It is applied on every settings write so a caller
 // cannot grow the persisted list without bound.
+// RemoteControlSettings is the UI M70 client-local remote playback target policy.
+// It never stores a token secret: consents are keyed by the public token id.
+type RemoteControlSettings struct {
+	// Enabled lets other devices control this player after they are allowed.
+	// Default true; off detaches the player stream within one heartbeat.
+	Enabled bool `json:"enabled"`
+	// ShowCommandToasts shows a short notification when another device acts.
+	ShowCommandToasts bool `json:"show_command_toasts"`
+	// Consents is the bounded controller allow-list.
+	Consents []RemoteControlConsent `json:"consents"`
+}
+
+// RemoteControlConsent is one controller this device allowed.
+type RemoteControlConsent struct {
+	TokenID         string   `json:"token_id"`
+	Label           string   `json:"label"`
+	Scopes          []string `json:"scopes"`
+	GrantedAtUnixMS int64    `json:"granted_at_unix_ms"`
+	ExpiresAtUnixMS int64    `json:"expires_at_unix_ms"`
+}
+
+const (
+	// RemoteControlMaxConsents bounds the persisted controller allow-list.
+	RemoteControlMaxConsents = 16
+	// RemoteControlMaxLabelLen bounds one controller label in runes.
+	RemoteControlMaxLabelLen = 64
+	// RemoteControlMaxTokenIDLen bounds one controller token id.
+	RemoteControlMaxTokenIDLen = 64
+	// RemoteControlConsentDays is the consent lifetime; the user can revoke
+	// earlier from Settings or from the console.
+	RemoteControlConsentDays = 90
+)
+
+// NormalizeRemoteControlConsents trims, dedupes, bounds and drops expired
+// consents. It runs on every settings write so a stale payload cannot grow the
+// list or resurrect an expired grant.
+func NormalizeRemoteControlConsents(raw []RemoteControlConsent, nowMS int64) []RemoteControlConsent {
+	out := make([]RemoteControlConsent, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, c := range raw {
+		id := strings.TrimSpace(c.TokenID)
+		if id == "" || len(id) > RemoteControlMaxTokenIDLen || seen[id] {
+			continue
+		}
+		if c.ExpiresAtUnixMS > 0 && c.ExpiresAtUnixMS <= nowMS {
+			continue
+		}
+		seen[id] = true
+		label := truncateRunes(strings.TrimSpace(c.Label), RemoteControlMaxLabelLen)
+		scopes := make([]string, 0, 2)
+		for _, scope := range c.Scopes {
+			scope = strings.TrimSpace(scope)
+			if (scope == "transport" || scope == "volume") && !containsString(scopes, scope) {
+				scopes = append(scopes, scope)
+			}
+		}
+		if !containsString(scopes, "transport") {
+			continue
+		}
+		out = append(out, RemoteControlConsent{
+			TokenID:         id,
+			Label:           label,
+			Scopes:          scopes,
+			GrantedAtUnixMS: c.GrantedAtUnixMS,
+			ExpiresAtUnixMS: c.ExpiresAtUnixMS,
+		})
+	}
+	if len(out) > RemoteControlMaxConsents {
+		out = out[len(out)-RemoteControlMaxConsents:]
+	}
+	return out
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
 func NormalizeContinuityNeverAsk(raw []string) []string {
 	out := make([]string, 0, len(raw))
 	seen := make(map[string]bool, len(raw))
@@ -742,6 +828,11 @@ func DefaultSettings() Settings {
 			Enabled:           true,
 			PromptOnLaunch:    true,
 			NeverAskDeviceIDs: []string{},
+		},
+		RemoteControl: RemoteControlSettings{
+			Enabled:           true,
+			ShowCommandToasts: true,
+			Consents:          []RemoteControlConsent{},
 		},
 		Desktop: DesktopSettings{
 			TrayEnabled:                  true,
@@ -975,6 +1066,7 @@ func normalizeSettings(s Settings) Settings {
 	s.HomeDiscover.SelectedGenre = NormalizeHomeGenre(s.HomeDiscover.SelectedGenre)
 	s.HomeDiscover.SelectedDecade = NormalizeHomeDecade(s.HomeDiscover.SelectedDecade)
 	s.Continuity.NeverAskDeviceIDs = NormalizeContinuityNeverAsk(s.Continuity.NeverAskDeviceIDs)
+	s.RemoteControl.Consents = NormalizeRemoteControlConsents(s.RemoteControl.Consents, time.Now().UnixMilli())
 	s.Cast = normalizeCastSettings(s.Cast)
 	s.Desktop.UpdateChannel = normalizeUpdateChannel(s.Desktop.UpdateChannel)
 	s.Desktop.UpdateNoticeDismissedVersion = normalizeDismissedVersion(s.Desktop.UpdateNoticeDismissedVersion)

@@ -414,6 +414,10 @@ public:
     // local audio; castStreamReady carries the URL to the cast orchestrator.
     void setCastQueueAdvance(bool active);
 
+    // UI Milestone 70: explicit "take back control" for the remote-controller chip.
+    // It reports owner input so the daemon clears the controller lease immediately.
+    Q_INVOKABLE void takeBackRemoteControl();
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
@@ -674,6 +678,18 @@ private:
 
     void onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
     void onCoreEvent(const QString& eventType, const QString& payloadJson);
+
+    // UI Milestone 70: remote playback target. A remote command applies through the
+    // same invokables as the local UI, so m_remoteApplying suppresses owner reporting
+    // and m_internalTransport suppresses it for internal seeks (e.g. previous()).
+    void applyRemoteCommand(const QString& payloadJson);
+    void reportRemoteOwnerInput(const QString& action);
+    void scheduleRemoteStatePublish();
+    void publishRemoteStateNow();
+    bool m_remoteApplying{false};
+    bool m_internalTransport{false};
+    QTimer m_remotePublishDebounce;
+    quint64 m_remoteStateRevision{0};
 
     std::unique_ptr<AudioBackend> m_backend;
     bool m_customBackendInjected{false};

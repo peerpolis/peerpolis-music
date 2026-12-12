@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.93.0" date="2026-12-12">
+      <description>
+        <p>
+          Lets a phone browser with a console token drive this desktop player
+          after you allow it once: play, pause, next, previous, seek and
+          optional volume, with a single controller at a time, owner input
+          always taking back control, and an expiring queue that never replays
+          a stale action.
+        </p>
+      </description>
+    </release>
     <release version="0.92.0" date="2026-12-12">
       <description>
         <p>

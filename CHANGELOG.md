@@ -6,6 +6,61 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.93.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 70 — Remote Playback Control of a Connected Client
+([SPEC.md §8 UI M70](SPEC.md#ui-milestone-70-remote-playback-control-of-a-connected-client)).
+The daemon half is Core M38 (`0.58.0`).
+
+### Added
+
+- **Remote player target**: the client opens the additive `AttachRemotePlayer`
+  stream on its existing daemon connection, announces its daemon-issued device
+  id/name, the seven supported actions, a bounded now-playing snapshot and the
+  controllers this device allowed, and heartbeats every 5 s. Commands execute
+  through the existing `AudioController` and are acked with a truthful
+  `remote.player.result` (`applied`, or a rejection for casting, no track, out of
+  range or an unsupported action).
+- **Consent prompt**: an explicit "ask to control" from the console opens a modal
+  on the target. Play/pause/next/previous/seek are always included, volume is an
+  opt-in checkbox, and the grant expires after 90 days. The dialog states that
+  access can be revoked at any time.
+- **Controller allow-list**: grants live in `settings.json` (bounded to 16,
+  deduped, expired entries pruned). A generic `settings.update` payload can never
+  overwrite them, daemon token revocation removes the grant, and Settings offers
+  per-controller and "revoke all" actions.
+- **Owner input always wins**: local transport actions report owner input so the
+  daemon clears the controller lease immediately. Remote-applied transitions and
+  internal seeks are excluded, so applying a remote command never revokes its own
+  lease. A **Take back control** action on the player chip does the same
+  explicitly.
+- **Settings → Remote control**: master switch ("Allow other devices to control
+  playback on this device"), notification toggle, console URL/LAN warning and the
+  allowed-controller list.
+- **Capability gate**: daemons older than Core M38 show an upgrade explanation
+  instead of an inert switch; the stream is only opened when the console reports
+  enabled and the `remote_player` probe succeeds.
+
+### Changed
+
+- `DaemonStatus` now carries the redacted console status read from
+  `GetRemoteControlInfo`, which the player target and Settings use to decide
+  whether the console is on and whether it is LAN-exposed.
+- Remote playback commands and events use the `remote.player.*` family and are
+  fully redacted in debug traces because they carry device names and now-playing
+  titles/artists.
+
+### Verification
+
+- `TestM70AttachPlayerRegistersCapabilities`, `TestM70ConsentPromptAndGrant`,
+  `TestM70CommandExecutionAcks`, `TestM70OwnerPreemptsController`,
+  `TestM70OldDaemonCapabilityGate`, `TestM70ConsentGrantPersistsAndRevokes`,
+  `TestM70ConsentRequestExpiryAndScopes`, `TestM70RemoteCommandsAreSensitive`,
+  offscreen `m70_ui`, `m24_1_ui`, `m24_ui`, `CGO_ENABLED=0`, `-race`,
+  `make proto-check`, `make version-check`, `make release-check`, `make verify`.
+
 ## [0.92.0] - 2026-12-12
 
 ### Milestone

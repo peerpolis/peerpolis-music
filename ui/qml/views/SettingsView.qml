@@ -256,6 +256,38 @@ ScrollView {
         if (continuityNeverAskIds.length === 0) return qsTr("Devices you sign in to with this account can continue from here, and this device can continue from them — always paused.")
         return qsTr("%1 device(s) won't offer a launch prompt. You can allow them again below.").arg(continuityNeverAskIds.length)
     }
+    // UI Milestone 70: remote playback target policy and controller allow-list.
+    property bool remoteControlEnabled: true
+    property bool remoteControlToasts: true
+    property var remoteControlConsents: []
+    property bool remoteControlCapability: false
+    property string remoteControlCapabilityMessage: ""
+    property bool remoteControlLoaded: false
+    property bool remoteControlDaemonKnown: false
+    property bool remoteControlConsoleEnabled: false
+    property var remoteControlLanUrls: []
+    property bool remoteControlLanExposed: false
+    property bool remoteControlTlsEnabled: false
+    property string pendingRemoteControlReqId: ""
+    readonly property string remoteControlStatusText: {
+        if (!hasBridge || !coreBridge.coreConnected) return qsTr("Connect to peerpolisd to control this player remotely.")
+        if (!remoteControlCapability) {
+            return remoteControlCapabilityMessage.length > 0
+                ? remoteControlCapabilityMessage
+                : qsTr("This daemon does not support remote playback control yet.")
+        }
+        if (!remoteControlDaemonKnown) return qsTr("Remote control is unavailable on this daemon.")
+        if (!remoteControlConsoleEnabled) return qsTr("The remote console is turned off on this daemon. Enable [remote] on peerpolisd to control this player.")
+        if (remoteControlLanExposed && !remoteControlTlsEnabled) return qsTr("Remote control is reachable on the LAN over unencrypted HTTP. Anyone with a console token can see what is playing here.")
+        if (remoteControlLanUrls.length > 0) return qsTr("Remote console: %1").arg(remoteControlLanUrls[0])
+        return qsTr("Remote control is available on this daemon (local only).")
+    }
+    readonly property string remoteControlConsentSummary: {
+        if (!remoteControlLoaded) return qsTr("Loading allowed controllers…")
+        if (remoteControlConsents.length === 0) return qsTr("No device has been allowed to control this player.")
+        return qsTr("%1 controller(s) can control this player.").arg(remoteControlConsents.length)
+    }
+
     property bool playbackSessionPresent: false
     property int playbackSessionContextCount: 0
     property int playbackSessionManualCount: 0
@@ -576,6 +608,7 @@ ScrollView {
         pendingBwGetReqId = coreBridge.callAsyncParams("network.bandwidth.get", {})
         pendingAlbumCacheStatusReqId = coreBridge.callAsyncParams("cache.album.status", {})
         refreshContinuityDevices()
+        loadRemoteControl()
         coreBridge.fetchDaemonStatus()
         trackerSettings.load()
     }
@@ -583,6 +616,49 @@ ScrollView {
     function refreshContinuityDevices() {
         if (!hasBridge || !coreBridge.coreConnected) return
         pendingContinuityListReqId = coreBridge.callAsyncParams("continuity.list", { max_age_days: 30 })
+    }
+
+    function loadRemoteControl() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingRemoteControlReqId = coreBridge.callAsyncParams("remote.player.get", {})
+    }
+
+    function applyRemoteControlData(data) {
+        if (!data || typeof data !== "object") return
+        remoteControlEnabled = data.enabled === true
+        remoteControlToasts = data.show_command_toasts === true
+        remoteControlCapability = data.capability === true
+        remoteControlCapabilityMessage = data.capability_message ? String(data.capability_message) : ""
+        remoteControlConsents = data.consents && data.consents.length !== undefined ? data.consents : []
+        var daemon = data.daemon && typeof data.daemon === "object" ? data.daemon : null
+        remoteControlDaemonKnown = daemon !== null
+        remoteControlConsoleEnabled = !!(daemon && daemon.console_enabled)
+        remoteControlLanUrls = daemon && daemon.lan_urls && daemon.lan_urls.length !== undefined ? daemon.lan_urls : []
+        remoteControlLanExposed = !!(daemon && daemon.lan_exposed)
+        remoteControlTlsEnabled = !!(daemon && daemon.tls_enabled)
+        remoteControlLoaded = true
+    }
+
+    function saveRemoteControlSettings() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingRemoteControlReqId = coreBridge.callAsyncParams("remote.player.set", {
+            enabled: remoteControlEnabled,
+            show_command_toasts: remoteControlToasts
+        })
+    }
+
+    function revokeRemoteConsent(tokenId) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingRemoteControlReqId = coreBridge.callAsyncParams("remote.player.consentRevoke", {
+            token_id: String(tokenId)
+        })
+        loadRemoteControl()
+    }
+
+    function revokeAllRemoteConsents() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingRemoteControlReqId = coreBridge.callAsyncParams("remote.player.consentRevokeAll", {})
+        loadRemoteControl()
     }
 
     function continuityDeviceName(deviceId) {
@@ -1734,7 +1810,13 @@ ScrollView {
         function onCoreEvent(eventType, payloadJson) {
             // Only the event type is inspected; the view re-queries cache.album.status,
             // so no JSON is parsed in QML.
-            if (eventType === "cache.album.updated") {
+            if (eventType === "remote.player.updated") {
+                try {
+                    settingsView.applyRemoteControlData(JSON.parse(payloadJson))
+                } catch (remoteError) {
+                    // A malformed event keeps the last known state.
+                }
+            } else if (eventType === "cache.album.updated") {
                 settingsView.refreshAlbumCacheStatus()
             } else if (eventType === "library.mirror.updated") {
                 settingsView.loadLibraryMirrorStatus()
@@ -1765,6 +1847,9 @@ ScrollView {
                 } else {
                     settingsView.ipStatusMessage = error || qsTr("Could not save the address-family preference.")
                 }
+            } else if (method === "remote.player.get" || method === "remote.player.set"
+                || method === "remote.player.consentRevoke" || method === "remote.player.consentRevokeAll") {
+                if (ok) settingsView.applyRemoteControlData(data)
             } else if (requestId === settingsView.pendingSettingsReqId && method === "settings.get") {
                 if (ok) settingsView.applySettingsData(data)
             } else if (requestId === settingsView.pendingContinuityListReqId && method === "continuity.list") {
@@ -3789,6 +3874,164 @@ ScrollView {
                     Layout.fillWidth: true
                     Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "action.continuity_devices"
+                }
+
+                // UI Milestone 70: remote playback target
+                Label {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    Layout.topMargin: Theme.spaceMd
+                    text: qsTr("Remote control")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+
+                SettingsToggle {
+                    objectName: "settingsRemoteControlToggle"
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "remote_control.enabled"
+                    Accessible.description: SettingsHelp.describe("remote_control.enabled")
+                    toggleText: qsTr("Allow other devices to control playback on this device")
+                    checked: settingsView.remoteControlEnabled
+                    enabled: settingsView.remoteControlCapability
+                    onToggled: {
+                        settingsView.remoteControlEnabled = checked
+                        settingsView.saveRemoteControlSettings()
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "remote_control.enabled"
+                }
+
+                Label {
+                    objectName: "settingsRemoteControlStatusLabel"
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    text: settingsView.remoteControlStatusText
+                    color: settingsView.remoteControlCapability ? Theme.textSecondary : Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                    readonly property string stateName: text
+                    readonly property string stateHint: qsTr("Remote playback control lets a phone browser with a console token drive this player after you allow it. You can revoke access at any time.")
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: stateName
+                    Accessible.description: stateHint
+
+                    HoverToolTip { text: parent.stateHint }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "remote_control.status"
+                }
+
+                SettingsToggle {
+                    objectName: "settingsRemoteControlToastsToggle"
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "remote_control.toasts"
+                    Accessible.description: SettingsHelp.describe("remote_control.toasts")
+                    toggleText: qsTr("Notify me when another device controls playback")
+                    checked: settingsView.remoteControlToasts
+                    enabled: settingsView.remoteControlCapability
+                    onToggled: {
+                        settingsView.remoteControlToasts = checked
+                        settingsView.saveRemoteControlSettings()
+                    }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "remote_control.toasts"
+                }
+
+                Label {
+                    objectName: "settingsRemoteControlConsentSummary"
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    text: settingsView.remoteControlConsentSummary
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    visible: settingsView.remoteControlConsents.length > 0
+                    spacing: Theme.spaceXs
+
+                    Repeater {
+                        model: settingsView.remoteControlConsents
+
+                        delegate: RowLayout {
+                            id: remoteConsentRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: {
+                                    var label = remoteConsentRow.modelData && remoteConsentRow.modelData.label
+                                        ? String(remoteConsentRow.modelData.label) : qsTr("Unknown controller")
+                                    var scopes = remoteConsentRow.modelData && remoteConsentRow.modelData.scopes
+                                        ? remoteConsentRow.modelData.scopes.join(", ") : qsTr("transport")
+                                    return qsTr("%1 — %2").arg(label).arg(scopes)
+                                }
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontXs
+                                elide: Text.ElideRight
+                            }
+
+                            Button {
+                                objectName: "settingsRemoteControlRevokeButton_" + (remoteConsentRow.modelData && remoteConsentRow.modelData.token_id
+                                                                                     ? remoteConsentRow.modelData.token_id : "")
+                                property string helpKey: "action.remote_control_revoke"
+                                text: qsTr("Revoke")
+                                implicitHeight: Theme.touchTargetMin
+                                Accessible.name: qsTr("Revoke remote control for %1").arg(remoteConsentRow.modelData && remoteConsentRow.modelData.label
+                                                                                         ? remoteConsentRow.modelData.label : qsTr("this controller"))
+                                Accessible.description: qsTr("The controller must ask again before it can control this player")
+                                onClicked: settingsView.revokeRemoteConsent(remoteConsentRow.modelData.token_id)
+                                HoverToolTip { text: qsTr("Revoke this controller") }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+
+                        Button {
+                            objectName: "settingsRemoteControlRevokeAll"
+                            property string helpKey: "action.remote_control_revoke_all"
+                            text: qsTr("Revoke all controllers")
+                            implicitHeight: Theme.touchTargetMin
+                            Accessible.name: text
+                            Accessible.description: qsTr("Every controller must ask again before it can control this player")
+                            onClicked: settingsView.revokeAllRemoteConsents()
+                            HoverToolTip { text: qsTr("Remove every allowed controller") }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "action.remote_control_revoke"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                    helpKey: "action.remote_control_revoke_all"
                 }
 
                 ColumnLayout {

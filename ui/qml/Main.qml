@@ -1157,6 +1157,29 @@ ApplicationWindow {
         }
     }
 
+    // UI Milestone 70: remote playback target state (consent prompt + controller chip).
+    property var remoteConsentRequest: ({})
+    property bool remoteControlled: false
+    property string remoteControllerLabel: ""
+
+    function allowRemoteControl(scopes) {
+        var req = root.remoteConsentRequest
+        if (!req || !req.request_id || !hasBridge) return
+        coreBridge.callAsyncParams("remote.player.consentGrant", {
+            request_id: String(req.request_id),
+            scopes: scopes && scopes.length > 0 ? scopes : ["transport"]
+        })
+        root.remoteConsentRequest = ({})
+        ToastService.show(qsTr("Remote control allowed"), "info", "remote")
+    }
+
+    function denyRemoteControl() {
+        var req = root.remoteConsentRequest
+        if (!req || !req.request_id || !hasBridge) return
+        coreBridge.callAsyncParams("remote.player.consentDeny", { request_id: String(req.request_id) })
+        root.remoteConsentRequest = ({})
+    }
+
     // UI Milestone 71: launch continuation offer and the continuation flow.
     property var continuityPromptCandidate: ({})
     property bool continuityPromptDismissed: false
@@ -1877,6 +1900,28 @@ Timer {
         }
 
         function onCoreEvent(eventType, payloadJson) {
+            if (eventType === "remote.player.consentRequest") {
+                var consentPayload = ({})
+                try { consentPayload = JSON.parse(payloadJson) } catch (consentError) { consentPayload = ({}) }
+                root.remoteConsentRequest = consentPayload
+                remoteConsentDialog.openFor(consentPayload)
+                return
+            }
+            if (eventType === "remote.player.lease") {
+                var leasePayload = ({})
+                try { leasePayload = JSON.parse(payloadJson) } catch (leaseError) { leasePayload = ({}) }
+                root.remoteControlled = !!(leasePayload && leasePayload.active)
+                root.remoteControllerLabel = leasePayload && leasePayload.label ? String(leasePayload.label) : ""
+                return
+            }
+            if (eventType === "remote.command.result") {
+                var resultPayload = ({})
+                try { resultPayload = JSON.parse(payloadJson) } catch (resultError) { resultPayload = ({}) }
+                if (resultPayload && resultPayload.status === "applied") {
+                    ToastService.show(qsTr("Controlled by %1").arg(resultPayload.controller_label || qsTr("another device")), "info", "remote")
+                }
+                return
+            }
             if (eventType === "library.updated") {
                 root.refreshSharedLibraryState()
                 root.refreshLocalAvailability(false)
@@ -2082,6 +2127,13 @@ Timer {
             root.performContinuityContinue(device)
         }
         onCancelled: root.continuityPendingDevice = null
+    }
+
+    RemoteConsentDialog {
+        id: remoteConsentDialog
+        parent: Overlay.overlay
+        onAllowRequested: function(scopes) { root.allowRemoteControl(scopes) }
+        onDenyRequested: root.denyRemoteControl()
     }
 
     // Mobile Full-Screen Now Playing Sheet
@@ -2713,6 +2765,8 @@ Timer {
             onOpenDownloadsRequested: root.navigateTo("Transfers", {})
             onOpenContinuityRequested: root.openContinuitySheet()
             onOpenCastRequested: root.openCastSheet()
+            remoteControlled: root.remoteControlled
+            remoteControllerLabel: root.remoteControllerLabel
         }
 
         // Mobile Bottom Navigation Bar (Compact / Narrow Viewports < 720px)

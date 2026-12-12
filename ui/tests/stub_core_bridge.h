@@ -650,6 +650,8 @@ public:
     // UI Milestone 63: one external-search action replaces the two old buttons.
     Q_INVOKABLE void searchAllSources() { ++searchAllCalls; emit propertyChanged(); }
     Q_INVOKABLE void playWeakAnyway() { ++playWeakAnywayCalls; emit propertyChanged(); }
+    // UI Milestone 70: take back control from a remote controller.
+    Q_INVOKABLE void takeBackRemoteControl() { ++takeBackCalls; }
     Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress) {
         sourcesPhase = progress.value(QStringLiteral("phase")).toString();
         sourcesLoading = sourcesPhase != QStringLiteral("done")
@@ -971,6 +973,7 @@ public:
     int resolveCalls = 0;
     int searchAllCalls = 0;
     int playWeakAnywayCalls = 0;
+    int takeBackCalls = 0;
     int selectCandidateCalls = 0;
     QVariantMap selectedCandidate;
     int playTrackCalls = 0;

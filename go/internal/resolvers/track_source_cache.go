@@ -700,9 +700,9 @@ func (r *StreamResolver) expandTorrentContainer(
 		return false
 	}
 	inspectResp, err := bridge.InspectExternalTorrent(ctx, &pbv1.InspectExternalTorrentRequest{
-		InfoHash:   normalizeInfoHash(cand.InfoHash),
-		MagnetUri:  cand.MagnetURI,
-		TimeoutMs:  defaultInspectTimeout,
+		InfoHash:  normalizeInfoHash(cand.InfoHash),
+		MagnetUri: cand.MagnetURI,
+		TimeoutMs: defaultInspectTimeout,
 	})
 	if err != nil || inspectResp == nil || len(inspectResp.GetFiles()) < 2 {
 		return false
