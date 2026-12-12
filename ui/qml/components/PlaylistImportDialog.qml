@@ -296,6 +296,7 @@ Dialog {
         switch (String(tier || "")) {
         case "peerpolis_key": return qsTr("PeerPolis key")
         case "json_mbid": return qsTr("MBID")
+        case "provider_id": return qsTr("Provider ID")
         case "library_metadata": return qsTr("library metadata")
         case "track_source_cache": return qsTr("Track Source Cache")
         default: return ""
@@ -307,6 +308,7 @@ Dialog {
         case "url_not_fetched": return qsTr("URL entry, never fetched")
         case "missing_location": return qsTr("no location line")
         case "missing_title": return qsTr("no title or MBID")
+        case "metadata_missing": return qsTr("no metadata in this export")
         case "no_local_match": return qsTr("no local match")
         default: return qsTr("no local match")
         }

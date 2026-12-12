@@ -171,19 +171,23 @@ func TestM69YouTubeMusicExportImportPreview(t *testing.T) {
 		byName[playlist.Name] = playlist
 	}
 	first := byName["Road Trip"]
-	if len(first.Entries) != 3 {
+	if len(first.Entries) != 4 {
 		t.Fatalf("first playlist name=%q entries=%d", first.Name, len(first.Entries))
 	}
-	if first.Skipped["metadata_missing"] != 1 {
-		t.Fatalf("metadata_missing = %d, want 1", first.Skipped["metadata_missing"])
+	if first.Skipped["metadata_missing"] != 0 {
+		t.Fatalf("metadata_missing skip = %d, want 0 (rows are provider-id candidates)", first.Skipped["metadata_missing"])
 	}
 	plan := mustPlanM69(t, store, "youtube_music", first.Entries, PlaylistImportRequest{AllowNoTarget: true})
-	if plan.WouldAdd() != 2 || plan.DuplicatesInFile != 1 {
-		t.Fatalf("plan add=%d dup=%d", plan.WouldAdd(), plan.DuplicatesInFile)
+	if plan.WouldAdd() != 2 || plan.DuplicatesInFile != 1 || plan.Unmatched != 1 {
+		t.Fatalf("plan add=%d dup=%d unmatched=%d", plan.WouldAdd(), plan.DuplicatesInFile, plan.Unmatched)
 	}
 	second := byName["Empty"]
-	if len(second.Entries) != 0 || second.Skipped["metadata_missing"] != 1 {
-		t.Fatalf("empty playlist entries=%d skipped=%#v", len(second.Entries), second.Skipped)
+	if len(second.Entries) != 1 || second.Entries[0].MetadataMissing != true {
+		t.Fatalf("empty playlist entries=%d %+v", len(second.Entries), second.Entries)
+	}
+	secondPlan := mustPlanM69(t, store, "youtube_music", second.Entries, PlaylistImportRequest{AllowNoTarget: true})
+	if secondPlan.Unmatched != 1 || secondPlan.UnmatchedEntries[0].Reason != "metadata_missing" {
+		t.Fatalf("empty playlist plan = unmatched %d samples %+v", secondPlan.Unmatched, secondPlan.UnmatchedEntries)
 	}
 }
 

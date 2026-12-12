@@ -6,6 +6,59 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 69.1 — Provider-ID Matching for Migration
+([SPEC.md §8 UI M69.1](SPEC.md#ui-milestone-691-provider-id-matching-for-migration)).
+
+### Added
+
+- **Exact provider-ID tier**: a YouTube Music Takeout playlist row that has only
+  a video id is now matched against the client's own
+  `track_source_cache.youtube_video_id` and resolved to the local track, with
+  `match_tier = provider_id`. The cache lookup is bounded (eight live rows), uses
+  the new partial index and never touches `last_used_at`.
+- **Takeout rows without library CSV metadata are no longer hidden**: they become
+  provider-ID candidates; when the id cannot be resolved they appear in the
+  unmatched sample with reason `metadata_missing` (never fetched, never guessed).
+- Migration `026_provider_id_matching.sql` with the partial YouTube-index.
+
+### Changed
+
+- Matcher order is now MBID → **provider ID** → PeerPolis key → canonical
+  metadata → `track_source_cache` normalized. The provider tier applies only to
+  `youtube_music` entries whose cached key is present in the local pools, so a
+  provider hit always imports real local metadata.
+- M57's import preview now labels the `provider_id` tier and `metadata_missing`
+  reason.
+- Repaired parallel-landing migration numbering: `024_migration_interop.sql` is
+  renamed `025_migration_interop.sql` (idempotent on existing databases, which
+  re-run it once and record the new version) because UI M83 already shipped
+  `024_recently_played_hidden.sql`.
+
+### Fixed
+
+- Adapter entries now receive stable zero-based indices, so preview lists and the
+  unmatched sample number entries correctly instead of showing all rows as `1.`.
+
+### Verification
+
+- `TestM69_1ProviderIDMatchesYouTubeTakeoutPlaylist`,
+  `TestM69_1ProviderIDRequiresLocalTrack`, `TestM69_1ProviderTierPrecedence`,
+  `TestM69_1SpotifyProviderIDIgnored`,
+  `TestM69_1LookupYouTubeVideoIgnoresExpiredAndFailed`,
+  `TestM69_1LookupYouTubeVideoDedupesSources`,
+  `TestM69_1LookupYouTubeVideoDoesNotTouchLastUsedAt`,
+  `TestM69_1LookupErrorIsNonFatal`, `TestM69_1MetadataMissingIsUnmatched`,
+  `TestM69_1MigrationNumbering`, `TestM69_1ProviderIndexExists`,
+  `TestM69_1ExistingDatabaseRerunsRenamedMigration`,
+  `TestM69_1ProviderCommandPreviewAndApply`,
+  `TestM69YouTubeMusicExportImportPreview` (updated), `m69_ui`, `m57_ui`,
+  `m59_1_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make proto-check`,
+  `make version-check`, `make release-check` and `make verify`.
+
 ### Changed
 
 - Version policy: pre-1.0 milestones derive the next number with

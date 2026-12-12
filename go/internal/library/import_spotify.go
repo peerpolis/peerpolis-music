@@ -157,6 +157,9 @@ func parseSpotifyPlaylists(name string, data []byte) (*ParsedImport, error) {
 		if missingProviderID {
 			out.Warnings = append(out.Warnings, "missing_provider_id")
 		}
+		for entryIndex := range playlist.Entries {
+			playlist.Entries[entryIndex].Index = entryIndex
+		}
 		playlist.Fingerprint = playlistFingerprint(out.Source, playlist)
 		out.Playlists = append(out.Playlists, playlist)
 	}

@@ -382,6 +382,49 @@ func (c *TrackSourceCache) LookupTrackForMatch(ctx context.Context, recordingMBI
 	return c.lookupTrack(ctx, recordingMBID, artist, title, false)
 }
 
+// trackSourceCacheSelectColumns is the canonical row shape shared by every
+// cache lookup. Keep it in sync with scanTrackSourceEntry.
+const trackSourceCacheSelectColumns = `
+    track_key, norm_key, recording_mbid, album_key, album_mbid,
+    source_kind, source_key, provider_id, provider_kind, provider_name,
+    delivery, tier, visibility, group_id, group_name,
+    youtube_video_id, youtube_album_id, youtube_video_type, youtube_official_album,
+    archive_identifier, archive_file_name, archive_transport, archive_seedable,
+    info_hash, info_hash_v2, pieces_root, file_index, file_name, release_title,
+    debrid_provider_id, debrid_provider_name, debrid_provider_kind,
+    codec, mime_type, bitrate_kbps, sample_rate_hz, bit_depth, channels,
+    quality_probed, size_bytes, seeders, score,
+    created_at, updated_at, last_used_at, expires_at, fail_count`
+
+func scanTrackSourceEntry(rows *sql.Rows) (TrackSourceEntry, error) {
+	var e TrackSourceEntry
+	var officialInt, seedableInt, probedInt int
+	var fileIdx int64
+	var sizeBytes int64
+	if err := rows.Scan(
+		&e.TrackKey, &e.NormKey, &e.RecordingMBID, &e.AlbumKey, &e.AlbumMBID,
+		&e.SourceKind, &e.SourceKey, &e.ProviderID, &e.ProviderKind, &e.ProviderName,
+		&e.Delivery, &e.Tier, &e.Visibility, &e.GroupID, &e.GroupName,
+		&e.YouTubeVideoID, &e.YouTubeAlbumID, &e.YouTubeVideoType, &officialInt,
+		&e.ArchiveIdentifier, &e.ArchiveFileName, &e.ArchiveTransport, &seedableInt,
+		&e.InfoHash, &e.InfoHashV2, &e.PiecesRoot, &fileIdx, &e.FileName, &e.ReleaseTitle,
+		&e.DebridProviderID, &e.DebridProviderName, &e.DebridProviderKind,
+		&e.Codec, &e.MimeType, &e.BitrateKbps, &e.SampleRateHz, &e.BitDepth, &e.Channels,
+		&probedInt, &sizeBytes, &e.Seeders, &e.Score,
+		&e.CreatedAt, &e.UpdatedAt, &e.LastUsedAt, &e.ExpiresAt, &e.FailCount,
+	); err != nil {
+		return TrackSourceEntry{}, err
+	}
+	e.YouTubeOfficialAlbum = officialInt != 0
+	e.ArchiveSeedable = seedableInt != 0
+	e.QualityProbed = probedInt != 0
+	e.FileIndex = int32(fileIdx)
+	if sizeBytes > 0 {
+		e.SizeBytes = uint64(sizeBytes)
+	}
+	return e, nil
+}
+
 func (c *TrackSourceCache) lookupTrack(ctx context.Context, recordingMBID, artist, title string, touch bool) ([]TrackSourceEntry, error) {
 	if err := c.ready(); err != nil {
 		return nil, err
@@ -395,17 +438,7 @@ func (c *TrackSourceCache) lookupTrack(ctx context.Context, recordingMBID, artis
 	nowUnix := c.now().Unix()
 
 	rows, err := c.db.SQL().QueryContext(ctx, `
-SELECT
-    track_key, norm_key, recording_mbid, album_key, album_mbid,
-    source_kind, source_key, provider_id, provider_kind, provider_name,
-    delivery, tier, visibility, group_id, group_name,
-    youtube_video_id, youtube_album_id, youtube_video_type, youtube_official_album,
-    archive_identifier, archive_file_name, archive_transport, archive_seedable,
-    info_hash, info_hash_v2, pieces_root, file_index, file_name, release_title,
-    debrid_provider_id, debrid_provider_name, debrid_provider_kind,
-    codec, mime_type, bitrate_kbps, sample_rate_hz, bit_depth, channels,
-    quality_probed, size_bytes, seeders, score,
-    created_at, updated_at, last_used_at, expires_at, fail_count
+SELECT `+trackSourceCacheSelectColumns+`
 FROM track_source_cache
 WHERE expires_at > ?
   AND fail_count < 2
@@ -424,30 +457,9 @@ ORDER BY fail_count ASC, score DESC, updated_at DESC`,
 	out := make([]TrackSourceEntry, 0, 4)
 	seenSource := make(map[string]struct{}, 4)
 	for rows.Next() {
-		var e TrackSourceEntry
-		var officialInt, seedableInt, probedInt int
-		var fileIdx int64
-		var sizeBytes int64
-		if err := rows.Scan(
-			&e.TrackKey, &e.NormKey, &e.RecordingMBID, &e.AlbumKey, &e.AlbumMBID,
-			&e.SourceKind, &e.SourceKey, &e.ProviderID, &e.ProviderKind, &e.ProviderName,
-			&e.Delivery, &e.Tier, &e.Visibility, &e.GroupID, &e.GroupName,
-			&e.YouTubeVideoID, &e.YouTubeAlbumID, &e.YouTubeVideoType, &officialInt,
-			&e.ArchiveIdentifier, &e.ArchiveFileName, &e.ArchiveTransport, &seedableInt,
-			&e.InfoHash, &e.InfoHashV2, &e.PiecesRoot, &fileIdx, &e.FileName, &e.ReleaseTitle,
-			&e.DebridProviderID, &e.DebridProviderName, &e.DebridProviderKind,
-			&e.Codec, &e.MimeType, &e.BitrateKbps, &e.SampleRateHz, &e.BitDepth, &e.Channels,
-			&probedInt, &sizeBytes, &e.Seeders, &e.Score,
-			&e.CreatedAt, &e.UpdatedAt, &e.LastUsedAt, &e.ExpiresAt, &e.FailCount,
-		); err != nil {
+		e, err := scanTrackSourceEntry(rows)
+		if err != nil {
 			return nil, err
-		}
-		e.YouTubeOfficialAlbum = officialInt != 0
-		e.ArchiveSeedable = seedableInt != 0
-		e.QualityProbed = probedInt != 0
-		e.FileIndex = int32(fileIdx)
-		if sizeBytes > 0 {
-			e.SizeBytes = uint64(sizeBytes)
 		}
 		if _, dup := seenSource[e.SourceKey]; dup {
 			continue
@@ -466,6 +478,51 @@ SET last_used_at = ?
 WHERE expires_at > ?
   AND (track_key = ? OR (? != '' AND recording_mbid = ?) OR (? != '' AND (track_key = ? OR norm_key = ?)))`,
 			nowUnix, nowUnix, primaryKey, mbid, mbid, normKey, normKey, normKey)
+	}
+	return out, nil
+}
+
+// LookupYouTubeVideo returns live cache rows for one exact YouTube video id.
+// It is the only provider identity the client stores, and it is matched only
+// when the caller opts in (UI M69.1). The lookup never touches last_used_at and
+// never contacts the network.
+func (c *TrackSourceCache) LookupYouTubeVideo(ctx context.Context, videoID string) ([]TrackSourceEntry, error) {
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return nil, nil
+	}
+	if err := c.ready(); err != nil {
+		return nil, err
+	}
+	nowUnix := c.now().Unix()
+	rows, err := c.db.SQL().QueryContext(ctx, `
+SELECT `+trackSourceCacheSelectColumns+`
+FROM track_source_cache
+WHERE youtube_video_id = ?
+  AND expires_at > ?
+  AND fail_count < 2
+ORDER BY score DESC, updated_at DESC
+LIMIT 8`, videoID, nowUnix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]TrackSourceEntry, 0, 2)
+	seenSource := make(map[string]struct{}, 2)
+	for rows.Next() {
+		e, scanErr := scanTrackSourceEntry(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if _, dup := seenSource[e.SourceKey]; dup {
+			continue
+		}
+		seenSource[e.SourceKey] = struct{}{}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

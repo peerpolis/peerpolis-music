@@ -128,7 +128,16 @@ func buildTakeoutPlaylist(fileName string, videoOrder []string, library map[stri
 		seen[video] = struct{}{}
 		row, ok := library[video]
 		if !ok {
-			addImportSkip(playlist.Skipped, "metadata_missing")
+			// UI M69.1: keep the row as a provider-id candidate instead of
+			// hiding it. The matcher resolves it through the YouTube cache or
+			// reports metadata_missing; nothing is guessed here.
+			playlist.Entries = append(playlist.Entries, ImportEntry{
+				ProviderID:      video,
+				SourceKind:      "youtube_music",
+				MetadataMissing: true,
+				Display:         "(no title)",
+			})
+			total++
 			continue
 		}
 		if len(playlist.Entries) >= ImportMaxLikedEntries {
@@ -137,6 +146,9 @@ func buildTakeoutPlaylist(fileName string, videoOrder []string, library map[stri
 		}
 		playlist.Entries = append(playlist.Entries, newImportEntry(row.Artist, row.Title, row.Album, video, "youtube_music"))
 		total++
+	}
+	for i := range playlist.Entries {
+		playlist.Entries[i].Index = i
 	}
 	playlist.Fingerprint = playlistFingerprint("youtube_music", playlist)
 	return playlist, total

@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.100.0" date="2026-12-12">
+      <description>
+        <p>
+          YouTube Music Takeout playlist rows can now be resolved by their exact
+          video id against the client's own source cache, and unresolved rows are
+          reported instead of hidden; migration numbering is repaired.
+        </p>
+      </description>
+    </release>
     <release version="0.99.0" date="2026-12-12">
       <description>
         <p>

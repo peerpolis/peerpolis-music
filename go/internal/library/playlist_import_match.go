@@ -21,6 +21,7 @@ const (
 
 	ImportTierPeerpolisKey = "peerpolis_key"
 	ImportTierMBID         = "json_mbid"
+	ImportTierProvider     = "provider_id"
 	ImportTierMetadata     = "library_metadata"
 	ImportTierCache        = "track_source_cache"
 )
@@ -313,6 +314,26 @@ func matchImportEntry(ctx context.Context, store *LibraryStore, cache *TrackSour
 		identityTier = ImportTierMBID
 	}
 
+	// T2b: an exact provider id from the export. Only the YouTube video id has
+	// a cache column; Spotify URIs have no stored identity and never match here.
+	// The cached key must exist in the local pools so the row imports with real
+	// metadata instead of falling back to the key as a title.
+	if entry.SourceKind == "youtube_music" && cache != nil {
+		if videoID := strings.TrimSpace(entry.ProviderID); videoID != "" {
+			if cached, err := cache.LookupYouTubeVideo(ctx, videoID); err == nil {
+				for _, row := range cached {
+					key := strings.TrimSpace(row.TrackKey)
+					if key == "" {
+						continue
+					}
+					if _, ok := index.refs[key]; ok {
+						return resolveImportKey(ctx, store, index, key, ImportTierProvider)
+					}
+				}
+			}
+		}
+	}
+
 	// T1: an explicit key that exists in the local pools wins.
 	if key := strings.TrimSpace(entry.TrackKey); key != "" && validImportTrackKey(key) {
 		if _, ok := index.refs[key]; ok {
@@ -360,6 +381,9 @@ func matchImportEntry(ctx context.Context, store *LibraryStore, cache *TrackSour
 		}
 	}
 
+	if entry.MetadataMissing {
+		return importMatch{Reason: "metadata_missing"}
+	}
 	if identityKey != "" {
 		return importMatch{Key: identityKey, Tier: identityTier}
 	}
