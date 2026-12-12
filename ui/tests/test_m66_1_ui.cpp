@@ -140,6 +140,7 @@ private slots:
     void selectingChromecastPreservesOrder();
     void maybePlayingDoesNotResumeLocal();
     void nonLibraryTrackCarriesStreamUrl();
+    void connectFirstThenPlayStarts();
     void queueContinuesOnTrackEnd();
     void nextStaysRemote();
     void repeatOneReplaysCurrent();
@@ -229,6 +230,36 @@ void TestM66_1Ui::maybePlayingDoesNotResumeLocal() {
     QVERIFY2(!player.calls.contains(QStringLiteral("seek:87400")),
              "local playhead moved after an unconfirmed remote stop");
     QVERIFY(controller.notice().contains(QStringLiteral("may still be playing")));
+}
+
+void TestM66_1Ui::connectFirstThenPlayStarts() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+    player.hasTrack = false;
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QVERIFY(player.castActive);
+    QCOMPARE(backend.calls.count(QStringLiteral("connect")), 1);
+    QVERIFY(controller.notice().contains(QStringLiteral("Connected to")));
+
+    // The first track the user plays is handed to the already connected device.
+    player.hasTrack = true;
+    QVariantMap track{{QStringLiteral("title"), QStringLiteral("Song B")},
+                      {QStringLiteral("artist_name"), QStringLiteral("Artist A")},
+                      {QStringLiteral("album_title"), QStringLiteral("Test Album")},
+                      {QStringLiteral("duration_ms"), 180000}};
+    player.emitStreamReady(track, QStringLiteral("http://127.0.0.1:17420/stream/youtube/token"),
+                           QStringLiteral("audio/ogg"), 180000);
+    QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("start")), 4000);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("stream_url")).toString(),
+             QStringLiteral("http://127.0.0.1:17420/stream/youtube/token"));
+    QVERIFY2(!player.calls.contains(QStringLiteral("play")),
+             "local playback started while connecting");
 }
 
 void TestM66_1Ui::queueContinuesOnTrackEnd() {

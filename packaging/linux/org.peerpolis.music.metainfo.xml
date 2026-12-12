@@ -34,12 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.96.0" date="2026-12-12">
+    <release version="0.97.0" date="2026-12-12">
       <description>
         <p>
           Bring your library from Spotify or YouTube Music: a six-step wizard
           previews exactly what matches, imports playlists and liked songs
           without duplicates, and saves playlists back out as M3U8 or JSON.
+        </p>
+      </description>
+    </release>
+    <release version="0.96.0" date="2026-12-12">
+      <description>
+        <p>
+          Pick a Chromecast first and play afterwards: the receiver connects
+          immediately, stays connected between tracks and receives everything
+          you play until you stop casting.
         </p>
       </description>
     </release>

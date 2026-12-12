@@ -139,6 +139,9 @@ type castGate struct {
 // castSession is the transport-neutral session contract implemented by the DLNA
 // session and the Chromecast session.
 type castSession interface {
+	Connect(context.Context, cast.Device) error
+	Load(context.Context, cast.StartRequest) error
+	Connected() bool
 	Start(context.Context, cast.StartRequest) error
 	Snapshot() cast.Snapshot
 	Active() bool
@@ -897,7 +900,7 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 	}
 	startCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	err := session.Start(startCtx, cast.StartRequest{
+	req := cast.StartRequest{
 		Device:      entry.device,
 		Track:       entry.handoff.track,
 		MediaURL:    entry.handoff.mediaURL,
@@ -905,7 +908,13 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 		PositionMS:  positionMS,
 		DurationMS:  entry.durationMS,
 		LocalPaused: localPaused,
-	})
+	}
+	var err error
+	if session.Connected() && session.Snapshot().DeviceUDN == entry.device.UDN {
+		err = session.Load(startCtx, req)
+	} else {
+		err = session.Start(startCtx, req)
+	}
 	if err != nil {
 		code := cast.ErrorCode(err)
 		if code == "" {
@@ -998,6 +1007,10 @@ type castTrackRequest struct {
 type castPrepareRequest struct {
 	DeviceUDN string           `json:"device_udn"`
 	Track     castTrackRequest `json:"track"`
+}
+
+type castConnectRequest struct {
+	DeviceUDN string `json:"device_udn"`
 }
 
 type castStartRequest struct {
@@ -1218,6 +1231,50 @@ func (r *Router) handleCastPrepare(ctx context.Context, reqJSON []byte) []byte {
 		"title":         entry.title,
 		"duration_ms":   entry.durationMS,
 		"expires_at_ms": entry.expires.UnixMilli(),
+	})
+}
+
+// handleCastConnect selects a device and launches the receiver without media,
+// so the TV is ready before the user plays anything.
+func (r *Router) handleCastConnect(ctx context.Context, reqJSON []byte) []byte {
+	m := r.castManagerOrNil()
+	if m == nil {
+		return EncodeErrorCode("not_connected", errors.New(castCopyNotConnected))
+	}
+	var req castConnectRequest
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid cast.connect request."))
+	}
+	devices, _ := m.devicesSnapshot()
+	device, ok := m.pickDevice(devices, strings.TrimSpace(req.DeviceUDN))
+	if !ok {
+		return EncodeOK(map[string]any{"connected": false, "code": "renderer_unreachable", "message": "This cast device is no longer available."})
+	}
+	gate := m.gateFor(ctx)
+	if !gate.Supported {
+		code := gate.Reason
+		if code == "" {
+			code = "media_server_unreachable"
+		}
+		return EncodeOK(map[string]any{"connected": false, "code": code, "message": gate.Message})
+	}
+	session := m.sessionFor(device.TransportKind())
+	callCtx, cancel := context.WithTimeout(ctx, castStartTimeout)
+	defer cancel()
+	if err := session.Connect(callCtx, device); err != nil {
+		code := cast.ErrorCode(err)
+		if code == "" {
+			code = "renderer_unreachable"
+		}
+		return EncodeOK(map[string]any{"connected": false, "code": code, "message": err.Error()})
+	}
+	m.mu.Lock()
+	m.activeKind = device.TransportKind()
+	m.mu.Unlock()
+	return EncodeOK(map[string]any{
+		"connected":   true,
+		"device_name": device.Name,
+		"device_udn":  device.UDN,
 	})
 }
 

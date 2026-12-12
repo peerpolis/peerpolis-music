@@ -158,42 +158,44 @@ func (s *Session) Active() bool {
 	return s.state != cast.StateIdle
 }
 
-// Start runs the CASTV2 handoff: dial, launch the Default Media Receiver, load
-// the track with metadata and position, then verify playback started.
+// Start connects when needed and loads the track (compatibility path).
 func (s *Session) Start(ctx context.Context, req cast.StartRequest) error {
 	if !req.LocalPaused {
 		return cast.NewError("local_playing", "Local playback must be paused before casting.")
 	}
+	if !s.Connected() {
+		if err := s.Connect(ctx, req.Device); err != nil {
+			return err
+		}
+	}
+	return s.Load(ctx, req)
+}
+
+// Connect opens the receiver and leaves the session ready for a later LOAD.
+// It is the "connect first" primitive behind the picker's device selection.
+func (s *Session) Connect(ctx context.Context, device cast.Device) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	host, port, err := splitCastAddr(req.Device.Addr)
+	host, port, err := splitCastAddr(device.Addr)
 	if err != nil {
 		return cast.NewError("renderer_unreachable", "This device did not advertise a reachable address.")
 	}
-	req.MediaURL = strings.TrimSpace(req.MediaURL)
-	if req.MediaURL == "" || !strings.HasPrefix(strings.ToLower(req.MediaURL), "http://") {
-		return cast.NewError("invalid_argument", "A valid media URL is required to cast.")
-	}
-	position := req.PositionMS
-	if position < 0 {
-		position = 0
-	}
-	if req.DurationMS > 0 && position > req.DurationMS {
-		position = req.DurationMS
-	}
-
 	s.mu.Lock()
+	if s.conn != nil {
+		s.mu.Unlock()
+		return nil
+	}
 	if s.state != cast.StateIdle {
 		s.mu.Unlock()
 		return cast.NewError("already_casting", "Already casting to another device.")
 	}
-	s.device = req.Device
-	s.positionMS = position
-	s.durationMS = req.DurationMS
+	s.device = device
+	s.positionMS = 0
+	s.durationMS = 0
 	s.lastErrorCode = ""
 	s.lastMessage = ""
-	s.transportName = ""
+	s.transportName = "IDLE"
 	s.mediaSessionID = 0
 	s.loadSent = false
 	s.loadRejected = false
@@ -219,11 +221,55 @@ func (s *Session) Start(ctx context.Context, req cast.StartRequest) error {
 
 	if err := s.connectReceiver(ctx); err != nil {
 		s.cmd.Unlock()
-		if !s.rollback() {
-			return cast.NewError("renderer_maybe_playing", "The TV may still be playing. Stop it on the device or wait for it to finish.")
-		}
+		_ = s.rollback()
 		return err
 	}
+	s.cmd.Unlock()
+	s.mu.Lock()
+	s.startedAt = s.now()
+	s.lastUpdate = s.now()
+	s.mu.Unlock()
+	return nil
+}
+
+// Load hands one track to the already connected receiver without reconnecting.
+func (s *Session) Load(ctx context.Context, req cast.StartRequest) error {
+	if !req.LocalPaused {
+		return cast.NewError("local_playing", "Local playback must be paused before casting.")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req.MediaURL = strings.TrimSpace(req.MediaURL)
+	if req.MediaURL == "" || !strings.HasPrefix(strings.ToLower(req.MediaURL), "http://") {
+		return cast.NewError("invalid_argument", "A valid media URL is required to cast.")
+	}
+	position := req.PositionMS
+	if position < 0 {
+		position = 0
+	}
+	if req.DurationMS > 0 && position > req.DurationMS {
+		position = req.DurationMS
+	}
+
+	s.mu.Lock()
+	if s.conn == nil {
+		s.mu.Unlock()
+		return cast.NewError("renderer_unreachable", "Not connected to a device.")
+	}
+	if s.state != cast.StateIdle {
+		s.mu.Unlock()
+		return cast.NewError("already_casting", "Already casting to another device.")
+	}
+	s.positionMS = position
+	s.durationMS = req.DurationMS
+	s.loadSent = false
+	s.loadRejected = false
+	s.failures = 0
+	s.mu.Unlock()
+
+	s.resetPoller()
+	s.cmd.Lock()
 	if err := s.load(ctx, req); err != nil {
 		s.cmd.Unlock()
 		if !s.rollback() {
@@ -236,21 +282,18 @@ func (s *Session) Start(ctx context.Context, req cast.StartRequest) error {
 	s.mu.Lock()
 	s.state = cast.StateActive
 	s.transportName = "PLAYING"
-	// The receiver reports whole seconds; keep the captured playhead as the
-	// snapshot value until the first poll refines it.
 	s.positionMS = position
 	s.durationMS = req.DurationMS
 	s.lastUpdate = s.now()
-	s.startedAt = s.now()
 	s.lastPoll = s.now()
 	device := s.device
+	pollEvery := s.pollEvery
+	done := make(chan struct{})
+	s.pollDone = done
 	pollCtx, cancelPoll := context.WithCancel(context.Background())
 	s.cancelPoll = cancelPoll
-	s.pollDone = make(chan struct{})
-	pollEvery := s.pollEvery
 	s.mu.Unlock()
-
-	go s.pollLoop(pollCtx, pollEvery)
+	go s.pollLoop(pollCtx, pollEvery, done)
 	s.emit(cast.Event{
 		State:      cast.EventActive,
 		DeviceName: device.Name,
@@ -259,6 +302,33 @@ func (s *Session) Start(ctx context.Context, req cast.StartRequest) error {
 		Transport:  "PLAYING",
 	})
 	return nil
+}
+
+// Connected reports a live CASTV2 connection (idle or playing).
+func (s *Session) Connected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn != nil
+}
+
+// resetPoller stops a previous poll loop and waits briefly for it before a new
+// LOAD starts a fresh one.
+func (s *Session) resetPoller() {
+	s.mu.Lock()
+	cancel := s.cancelPoll
+	done := s.pollDone
+	s.cancelPoll = nil
+	s.pollDone = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 }
 
 // connectReceiver connects to the receiver, launches the Default Media Receiver
@@ -506,15 +576,8 @@ func (s *Session) sendMedia(ctx context.Context, header vcast.PayloadHeader, pos
 }
 
 // pollLoop samples the receiver until the session ends.
-func (s *Session) pollLoop(ctx context.Context, every time.Duration) {
-	defer func() {
-		s.mu.Lock()
-		if s.pollDone != nil {
-			close(s.pollDone)
-			s.pollDone = nil
-		}
-		s.mu.Unlock()
-	}()
+func (s *Session) pollLoop(ctx context.Context, every time.Duration, done chan struct{}) {
+	defer close(done)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -619,14 +682,44 @@ func (s *Session) handleMedia(media vcast.Media) {
 		s.mu.Lock()
 		position, duration, name := s.positionMS, s.durationMS, s.device.Name
 		s.mu.Unlock()
-		s.endSession(cast.Event{
+		ev := cast.Event{
 			State:       cast.EventEnded,
 			DeviceName:  name,
 			PositionMS:  position,
 			DurationMS:  duration,
 			EndedReason: reason,
-		})
+		}
+		if reason == cast.EndedTrackEnd {
+			// Keep the receiver connected: the queue can LOAD the next track on
+			// the same session (Spotify-like continuation).
+			s.endTrack(ev)
+			return
+		}
+		s.endSession(ev)
 	}
+}
+
+// endTrack finishes the current media but keeps the CASTV2 connection alive for
+// the next LOAD.
+func (s *Session) endTrack(ev cast.Event) {
+	s.mu.Lock()
+	s.state = cast.StateIdle
+	s.transportName = "IDLE"
+	if ev.PositionMS > 0 {
+		s.positionMS = ev.PositionMS
+	}
+	s.lastUpdate = s.now()
+	name := s.device.Name
+	cancelPoll := s.cancelPoll
+	s.cancelPoll = nil
+	s.mu.Unlock()
+	if cancelPoll != nil {
+		cancelPoll()
+	}
+	if ev.DeviceName == "" {
+		ev.DeviceName = name
+	}
+	s.emit(ev)
 }
 
 // adoptMedia stores the receiver-reported session id, time and duration.

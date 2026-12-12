@@ -8,6 +8,58 @@ import (
 	chromecasttest "github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast/casttest"
 )
 
+// UI M66.7: selecting a device connects immediately; the first start loads on
+// the same session instead of relaunching the receiver.
+func TestM66_7ConnectCommandThenStartLoads(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = false
+	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
+	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	conn := chromecasttest.NewFakeConn()
+	r, _, _, _ := m661Router(t, fake, nil, mdns, conn)
+
+	callM66(t, r, "cast.discover", map[string]any{})
+	connected := decodeM66[struct {
+		Connected  bool   `json:"connected"`
+		DeviceName string `json:"device_name"`
+	}](t, callM66(t, r, "cast.connect", map[string]any{"device_udn": m661ChromecastID}), "connect")
+	if !connected.Connected || connected.DeviceName != "Living Room TV" {
+		t.Fatalf("connect = %+v", connected)
+	}
+	prepared := decodeM66[struct {
+		PrepareID string `json:"prepare_id"`
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"track": m66Track()}), "prepare")
+	started := decodeM66[struct {
+		Started bool `json:"started"`
+	}](t, callM66(t, r, "cast.start", map[string]any{
+		"prepare_id":   prepared.PrepareID,
+		"position_ms":  0,
+		"local_paused": true,
+	}), "start")
+	if !started.Started {
+		t.Fatal("start failed")
+	}
+	types := conn.Types()
+	if countString(types, "LOAD") != 1 {
+		t.Fatalf("LOAD count = %d", countString(types, "LOAD"))
+	}
+	if countString(types, "LAUNCH") != 1 {
+		t.Fatalf("LAUNCH count = %d (receiver relaunched)", countString(types, "LAUNCH"))
+	}
+}
+
+func countString(values []string, want string) int {
+	count := 0
+	for _, value := range values {
+		if value == want {
+			count++
+		}
+	}
+	return count
+}
+
 // UI M66.5: a track that is playing locally but is not in the shared library is
 // registered with the core cast proxy and handed to the receiver.
 func TestM66_5NonLibraryTrackUsesCastProxy(t *testing.T) {
