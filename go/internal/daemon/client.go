@@ -431,6 +431,26 @@ func (c *Client) Ping(ctx context.Context) (*pbv1.PingResponse, error) {
 }
 
 // GetNodeStatus executes DaemonService.GetNodeStatus and refreshes cached status metadata.
+// GetNetworkPolicy returns the daemon's effective network policy, including the
+// Core M39 address-family preference and status.
+func (c *Client) GetNetworkPolicy(ctx context.Context) (*pbv1.GetNetworkPolicyResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.GetNetworkPolicy(ctx, &pbv1.GetNetworkPolicyRequest{})
+}
+
+// SetNetworkPolicy applies the live-changeable policy fields and persists a
+// restart-only ip_preference change.
+func (c *Client) SetNetworkPolicy(ctx context.Context, policy *pbv1.NetworkPolicy) (*pbv1.SetNetworkPolicyResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.SetNetworkPolicy(ctx, &pbv1.SetNetworkPolicyRequest{Policy: policy})
+}
+
 func (c *Client) GetNodeStatus(ctx context.Context) (*pbv1.GetNodeStatusResponse, error) {
 	svc, err := c.activeService()
 	if err != nil {

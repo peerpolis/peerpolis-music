@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-12
+
+### Milestone
+
+- [UI M78 — Network Preference & Dual-Stack UI](SPEC.md#ui-milestone-78-network-preference--dual-stack-ui)
+
+### Added
+
+- Settings → Offline Mode & Network Profiles exposes the Core M39 **address
+  family** selector (Auto / Prefer IPv4 / Prefer IPv6), the daemon's effective
+  listen/announce families, a fallback warning, and a restart-required message
+  after saving.
+- `network.ip_preference.get/set` client commands over
+  `GetNetworkPolicy`/`SetNetworkPolicy`; older daemons show "Update peerpolisd".
+
+### Verification
+
+- `m78_ui`, `m24_ui`, `m24_1_ui`, proto gate, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.89.0] - 2026-12-12
 
 ### Milestone

@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.90.0" date="2026-12-12">
+      <description>
+        <p>
+          Settings can choose the daemon's IPv4/IPv6 address-family preference
+          and shows effective families and fallback.
+        </p>
+      </description>
+    </release>
     <release version="0.89.0" date="2026-12-12">
       <description>
         <p>

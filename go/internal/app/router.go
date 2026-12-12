@@ -2071,6 +2071,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleDiagnosticsRunGC(callCtx, daemonClient, reqJSON)
 		case "diagnostics.runAudit":
 			return r.handleDiagnosticsRunAudit(callCtx, daemonClient, reqJSON)
+		case "network.ip_preference.get":
+			return r.handleNetworkIPPreferenceGet(callCtx, daemonClient, reqJSON)
+		case "network.ip_preference.set":
+			return r.handleNetworkIPPreferenceSet(callCtx, daemonClient, reqJSON)
 		case "diagnostics.runReachabilityTest":
 			return r.handleDiagnosticsRunReachabilityTest(callCtx, daemonClient, reqJSON)
 		case "update.check":
