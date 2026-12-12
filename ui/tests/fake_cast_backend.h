@@ -97,6 +97,7 @@ public:
     void setLastPosition(qint64 ms) { m_lastPosition = ms; }
     void setDeviceName(const QString& name) { m_deviceName = name; }
     void emitCastState(const QVariantMap& state) { emit castStateChanged(state); }
+    void emitStatus(const QVariantMap& status) { emit statusChanged(status); }
     void failDiscovery(const QString& code, const QString& message) {
         emit discoveryFailed(code, message);
     }

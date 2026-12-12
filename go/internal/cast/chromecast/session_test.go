@@ -516,3 +516,40 @@ func stringInSlice(values []string, want string) bool {
 	}
 	return false
 }
+
+func TestM66_9PollerPublishesPosition(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, events := newTestSession(t, fake)
+	session.SetPollInterval(10 * time.Millisecond)
+	defer session.Close()
+	if err := session.Start(context.Background(), testRequest()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	fake.SetCurrentTime(10)
+	ev := waitEventPosition(t, events, 10_000, 2*time.Second)
+	if ev.State != cast.EventActive {
+		t.Fatalf("state = %q", ev.State)
+	}
+	fake.SetCurrentTime(12)
+	ev = waitEventPosition(t, events, 12_000, 2*time.Second)
+	if ev.PositionMS != 12_000 {
+		t.Fatalf("position = %d", ev.PositionMS)
+	}
+}
+
+func waitEventPosition(t *testing.T, events chan cast.Event, position int64, timeout time.Duration) cast.Event {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-events:
+			if ev.PositionMS == position {
+				return ev
+			}
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	t.Fatalf("event with position %d never arrived", position)
+	return cast.Event{}
+}

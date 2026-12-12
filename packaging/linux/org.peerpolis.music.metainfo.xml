@@ -34,12 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.98.0" date="2026-12-12">
+    <release version="0.99.0" date="2026-12-12">
       <description>
         <p>
           Bring your library from Spotify or YouTube Music: a six-step wizard
           previews exactly what matches, imports playlists and liked songs
           without duplicates, and saves playlists back out as M3U8 or JSON.
+        </p>
+      </description>
+    </release>
+    <release version="0.98.0" date="2026-12-12">
+      <description>
+        <p>
+          While a TV is casting it stays in the picker longer, its controls and
+          progress bar stay bound to the TV, and brief status silence no longer
+          drops the session.
         </p>
       </description>
     </release>

@@ -651,7 +651,7 @@ func (s *Session) pollOnce(ctx context.Context) bool {
 		duration := s.durationMS
 		name := s.device.Name
 		s.mu.Unlock()
-		if failures < 3 {
+		if failures < 5 {
 			return true
 		}
 		fallback := last
@@ -689,12 +689,16 @@ func (s *Session) pollOnce(ctx context.Context) bool {
 
 // handleMedia applies one MEDIA_STATUS entry and emits changes.
 func (s *Session) handleMedia(media vcast.Media) {
+	s.mu.Lock()
+	previousPosition := s.positionMS
+	s.mu.Unlock()
 	s.adoptMedia(media)
+	positionMoved := s.Snapshot().PositionMS/1000 != previousPosition/1000
 	state := strings.ToUpper(strings.TrimSpace(media.PlayerState))
 	switch state {
 	case "PLAYING":
 		s.mu.Lock()
-		changed := s.state != cast.StateActive || s.transportName != "PLAYING"
+		changed := s.state != cast.StateActive || s.transportName != "PLAYING" || positionMoved
 		s.state = cast.StateActive
 		s.transportName = "PLAYING"
 		position, duration, name := s.positionMS, s.durationMS, s.device.Name
@@ -704,7 +708,7 @@ func (s *Session) handleMedia(media vcast.Media) {
 		}
 	case "PAUSED":
 		s.mu.Lock()
-		changed := s.state != cast.StatePaused
+		changed := s.state != cast.StatePaused || positionMoved
 		s.state = cast.StatePaused
 		s.transportName = "PAUSED"
 		position, duration, name := s.positionMS, s.durationMS, s.device.Name

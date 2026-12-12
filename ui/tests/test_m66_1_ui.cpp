@@ -141,6 +141,7 @@ private slots:
     void maybePlayingDoesNotResumeLocal();
     void nonLibraryTrackCarriesStreamUrl();
     void connectFirstThenPlayStarts();
+    void idleConnectedStatusKeepsOwnership();
     void queueContinuesOnTrackEnd();
     void nextStaysRemote();
     void repeatOneReplaysCurrent();
@@ -260,6 +261,39 @@ void TestM66_1Ui::connectFirstThenPlayStarts() {
              QStringLiteral("http://127.0.0.1:17420/stream/youtube/token"));
     QVERIFY2(!player.calls.contains(QStringLiteral("play")),
              "local playback started while connecting");
+}
+
+void TestM66_1Ui::idleConnectedStatusKeepsOwnership() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    player.calls.clear();
+
+    // The receiver being idle but connected must not release local ownership.
+    backend.emitStatus(QVariantMap{
+        {QStringLiteral("capability"), QVariantMap{{QStringLiteral("supported"), true}}},
+        {QStringLiteral("session"),
+         QVariantMap{{QStringLiteral("state"), QStringLiteral("idle")},
+                     {QStringLiteral("device_name"), QStringLiteral("Living Room TV")},
+                     {QStringLiteral("device_udn"),
+                      QStringLiteral("abcdef0123456789abcdef0123456789")}}}});
+    QVERIFY(controller.casting());
+    QVERIFY(player.castActive);
+    QVERIFY2(!player.calls.contains(QStringLiteral("castActive:0")),
+             "idle connected status released local ownership");
+
+    // Without a device there is no session: release.
+    backend.emitStatus(QVariantMap{
+        {QStringLiteral("capability"), QVariantMap{{QStringLiteral("supported"), true}}},
+        {QStringLiteral("session"), QVariantMap{{QStringLiteral("state"), QStringLiteral("idle")}}}});
+    QVERIFY(!controller.casting());
+    QVERIFY(!player.castActive);
 }
 
 void TestM66_1Ui::queueContinuesOnTrackEnd() {
