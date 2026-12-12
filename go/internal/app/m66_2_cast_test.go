@@ -280,3 +280,30 @@ func TestM66_8BackgroundDiscoveryMerges(t *testing.T) {
 		t.Fatalf("background devices = %+v", list)
 	}
 }
+
+func TestM66_9DeviceRetentionWindows(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = false
+	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
+	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	conn := chromecasttest.NewFakeConn()
+	r, mgr, _, _ := m661Router(t, fake, nil, mdns, conn)
+
+	if got := mgr.deviceRetention(m661ChromecastID); got != 5*time.Minute {
+		t.Fatalf("idle retention = %v, want 5m", got)
+	}
+	callM66(t, r, "cast.discover", map[string]any{})
+	prepared := decodeM66[struct {
+		PrepareID string `json:"prepare_id"`
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"track": m66Track()}), "prepare")
+	callM66(t, r, "cast.start", map[string]any{
+		"prepare_id":   prepared.PrepareID,
+		"position_ms":  0,
+		"local_paused": true,
+	})
+	if got := mgr.deviceRetention(m661ChromecastID); got != 10*time.Minute {
+		t.Fatalf("active retention = %v, want 10m", got)
+	}
+}

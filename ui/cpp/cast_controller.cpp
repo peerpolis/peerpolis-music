@@ -497,23 +497,41 @@ void CastController::applyStatus(const QVariantMap& status) {
     }
     const QVariantMap session = status.value(QStringLiteral("session")).toMap();
     const QString sessionState = mapString(session, "state");
-    if ((sessionState == QLatin1String("active") || sessionState == QLatin1String("paused"))
-        && !m_casting) {
-        // Adopt a live renderer session (e.g. the sheet was reopened).
-        m_casting = true;
-        m_phase = Phase::Casting;
-        m_deviceName = mapString(session, "device_name");
+    const QString sessionDevice = mapString(session, "device_name");
+    if (sessionState == QLatin1String("active") || sessionState == QLatin1String("paused")) {
         m_positionMs = mapLong(session, "position_ms");
-        m_durationMs = mapLong(session, "duration_ms");
-        m_transport = mapString(session, "transport");
-        if (m_player != nullptr) {
-            m_player->setCastActive(true);
+        if (const qint64 duration = mapLong(session, "duration_ms"); duration > 0) {
+            m_durationMs = duration;
         }
-    } else if (sessionState == QLatin1String("idle") && m_casting) {
-        m_casting = false;
-        m_deviceName.clear();
-        if (m_player != nullptr) {
-            m_player->setCastActive(false);
+        m_transport = mapString(session, "transport");
+        if (!m_casting) {
+            // Adopt a live renderer session (e.g. the sheet was reopened).
+            m_casting = true;
+            m_phase = Phase::Casting;
+            m_deviceName = sessionDevice;
+            if (m_player != nullptr) {
+                m_player->setCastActive(true);
+            }
+        }
+        emit positionChanged();
+    } else if (sessionState == QLatin1String("idle")) {
+        if (!sessionDevice.isEmpty()) {
+            // Connected but idle (receiver open between tracks). The renderer is
+            // still the owner: keep local transport blocked and controls remote.
+            m_casting = true;
+            if (m_phase == Phase::Idle || m_phase == Phase::Casting) {
+                m_phase = Phase::Casting;
+            }
+            m_deviceName = sessionDevice;
+            if (m_player != nullptr) {
+                m_player->setCastActive(true);
+            }
+        } else if (m_casting) {
+            m_casting = false;
+            m_deviceName.clear();
+            if (m_player != nullptr) {
+                m_player->setCastActive(false);
+            }
         }
     }
     emit stateChanged();

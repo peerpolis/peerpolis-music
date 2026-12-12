@@ -39,7 +39,8 @@ const (
 	castDiscoveryWall      = 8 * time.Second
 	castMDNSWindow         = 1500 * time.Millisecond
 	castBackgroundMDNSWait = 3 * time.Second
-	castDeviceGrace        = 90 * time.Second
+	castDeviceGrace        = 300 * time.Second
+	castActiveDeviceGrace  = 600 * time.Second
 	castDiscoveryConc      = 8
 	castMaxDevices         = 32
 	castStatusTimeout      = 2 * time.Second
@@ -266,10 +267,22 @@ func (m *castManager) Close() {
 
 // onEvent forwards session events to the UI as the single cast.state event.
 func (m *castManager) onEvent(ev cast.Event) {
-	if ev.State == cast.EventLost || ev.State == cast.EventEnded {
+	if ev.State == cast.EventLost {
 		m.mu.Lock()
 		m.activeKind = ""
 		m.mu.Unlock()
+	}
+	if ev.State == cast.EventEnded {
+		m.mu.Lock()
+		kind := m.activeKind
+		m.mu.Unlock()
+		// A Chromecast session stays connected after end-of-track; only release
+		// the active kind when the transport really disconnected.
+		if kind != "" && !m.sessionFor(kind).Connected() {
+			m.mu.Lock()
+			m.activeKind = ""
+			m.mu.Unlock()
+		}
 	}
 	m.emit("cast.state", map[string]any{
 		"state":                ev.State,
@@ -480,7 +493,7 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 	m.devices = merged
 	m.devicesAt = m.now()
 	m.mu.Unlock()
-	grace := m.now().Add(-castDeviceGrace)
+	now := m.now()
 	for _, old := range previous {
 		if old.TransportKind() == cast.KindChromecast && !chromecastEnabled {
 			continue
@@ -489,7 +502,7 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 		if _, dup := seen[key]; dup {
 			continue
 		}
-		if old.LastSeen.Before(grace) {
+		if old.LastSeen.Before(now.Add(-m.deviceRetention(old.UDN))) {
 			continue
 		}
 		if len(merged) >= castMaxDevices {
@@ -973,6 +986,19 @@ func (m *castManager) devicesSnapshot() ([]cast.Device, time.Time) {
 		out = append(out, device)
 	}
 	return out, m.devicesAt
+}
+
+// deviceRetention returns how long a discovered device stays in the list when a
+// refresh misses it. The device that owns the live cast is kept twice as long.
+func (m *castManager) deviceRetention(udn string) time.Duration {
+	activeUDN := ""
+	if session := m.activeSession(); session != nil {
+		activeUDN = session.Snapshot().DeviceUDN
+	}
+	if activeUDN != "" && udn == activeUDN {
+		return castActiveDeviceGrace
+	}
+	return castDeviceGrace
 }
 
 // chromecastEnabled reports the user preference (default on).

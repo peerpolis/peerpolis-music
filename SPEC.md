@@ -1308,6 +1308,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Deliverables:** before every `LOAD` the receiver is checked and relaunched/reconnected when it closed while idle; a rejected first `LOAD` is retried once; the error carries the receiver's idle reason; the picker shows fast responders after ~1.5 s and pushes late arrivals through `cast.devices` without reopening; the failure toast shows the core's message instead of only the generic copy.
 * **Verification:** `TestM66_8LoadRelaunchesClosedReceiver`, `TestM66_8LoadRetriesRejectedOnce`, `TestM66_8BackgroundDiscoveryMerges`, the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
+### UI Milestone 66.9: Cast Session Ownership & Device Retention
+* **Goal:** Keep the renderer as the single owner once connected, keep the device visible much longer, and make the local transport and progress bar follow the TV.
+* **Packages & Files:** `go/internal/app/cast.go` (active kind across track end, 300 s/600 s retention, position events), `go/internal/cast/chromecast/session.go` (poll position events, five-failure tolerance), `ui/cpp/cast_controller.cpp` (idle-but-connected status keeps ownership; active/paused status refreshes position), tests.
+* **Deliverables:** discovered devices stay 300 s after their last sighting, 600 s while they own the live cast; a connected idle receiver keeps local controls routed to the renderer and the progress bar follows the TV's position on every poll; `cast.status` after end-of-track still reports the connected Chromecast; up to five transient poll failures no longer drop the session.
+* **Verification:** `TestM66_9DeviceRetentionWindows`, `TestM66_9StatusKeepsSessionAfterTrackEnd`, `TestM66_9PollerPublishesPosition`, offscreen `idleConnectedStatusKeepsOwnership` (`m66_1_ui`), the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ### UI Milestone 67: Library Curation UI
 * **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36 and reusing the existing client-side `library.playlists.export` (M3U/JSON) instead of adding a core surface.
 * **Packages & Files:** `ui/qml/views/LibraryView.qml`, new `ui/qml/components/TagEditDialog.qml` and `ui/qml/components/DuplicateReviewDialog.qml`, `go/internal/daemon/` RPC wrappers, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/test_m67_ui.cpp`.

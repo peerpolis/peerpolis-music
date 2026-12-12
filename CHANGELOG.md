@@ -6,6 +6,36 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.9 — Cast Session Ownership & Device Retention
+([SPEC.md §8 UI M66.9](SPEC.md#ui-milestone-669-cast-session-ownership--device-retention)).
+
+### Fixed
+
+- **Controls stayed local after the handoff.** A `cast.status` with the receiver
+  idle-but-connected no longer clears the cast ownership in the UI, and
+  end-of-track no longer forgets the active Chromecast. Play/pause/next/previous
+  keep acting on the TV, and the progress bar follows the TV position, which is
+  now published on every poll.
+- **Session dropped on transient silence.** The renderer poller tolerates up to
+  five silent polls before declaring the device lost.
+
+### Changed
+
+- **Longer device retention.** Discovered devices stay in the picker for 300 s
+  after their last sighting, and for 600 s while they own the live cast, so a
+  missed mDNS advertisement no longer removes the TV you are using.
+
+### Verification
+
+- `TestM66_9DeviceRetentionWindows`, `TestM66_9StatusKeepsSessionAfterTrackEnd`,
+  `TestM66_9PollerPublishesPosition`, `idleConnectedStatusKeepsOwnership`
+  (`m66_1_ui`), the full ctest suite, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, `make verify`.
+
 ## [0.97.0] - 2026-12-12
 
 ### Milestone

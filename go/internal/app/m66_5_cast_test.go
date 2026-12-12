@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/cast"
 	chromecasttest "github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast/casttest"
@@ -118,4 +119,36 @@ func TestM66_5NonLibraryTrackUsesCastProxy(t *testing.T) {
 	if got := conn.Metadata()["title"]; got != "Streamed Song" {
 		t.Fatalf("metadata title = %v", got)
 	}
+}
+
+func TestM66_9StatusKeepsSessionAfterTrackEnd(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = false
+	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
+	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	conn := chromecasttest.NewFakeConn()
+	r, _, session, _ := m661Router(t, fake, nil, mdns, conn)
+	session.SetPollInterval(10 * time.Millisecond)
+	callM66(t, r, "cast.discover", map[string]any{})
+	prepared := decodeM66[struct {
+		PrepareID string `json:"prepare_id"`
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"track": m66Track()}), "prepare")
+	callM66(t, r, "cast.start", map[string]any{
+		"prepare_id":   prepared.PrepareID,
+		"position_ms":  0,
+		"local_paused": true,
+	})
+	conn.SetState("IDLE", "FINISHED")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status := decodeM66[castStatusResponse](t, callM66(t, r, "cast.status", map[string]any{}), "status")
+		if status.Session.State == cast.StateIdle && status.Session.DeviceName == "Living Room TV" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("cast.status lost the connected session after track end")
 }
