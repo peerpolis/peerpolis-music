@@ -184,6 +184,7 @@ ScrollView {
     // UI Milestone 64: persisted playback comforts.
     property double playbackSpeed: 1.0
     property bool silenceSkip: false
+    property bool pauseOnMute: false
     property string replayGainMode: "track"
     property double replayGainPreampDb: 0.0
     property bool replayGainPreventClipping: true
@@ -1536,6 +1537,7 @@ ScrollView {
                 crossfade_sec: crossfadeSec,
                 speed: playbackSpeed,
                 silence_skip: silenceSkip,
+                pause_on_mute: pauseOnMute,
                 replaygain_mode: replayGainMode,
                 replaygain_preamp_db: replayGainPreampDb,
                 replaygain_prevent_clipping: replayGainPreventClipping,
@@ -1705,6 +1707,7 @@ ScrollView {
             playbackSpeed = data.playback.speed !== undefined
                 ? Math.max(0.5, Math.min(2.0, Number(data.playback.speed))) : 1.0
             silenceSkip = data.playback.silence_skip !== undefined ? !!data.playback.silence_skip : false
+            pauseOnMute = data.playback.pause_on_mute !== undefined ? !!data.playback.pause_on_mute : false
             replayGainMode = data.playback.replaygain_mode ? data.playback.replaygain_mode : "track"
             replayGainPreampDb = data.playback.replaygain_preamp_db !== undefined ? Number(data.playback.replaygain_preamp_db) : 0.0
             replayGainPreventClipping = data.playback.replaygain_prevent_clipping !== undefined ? !!data.playback.replaygain_prevent_clipping : true
@@ -4460,6 +4463,44 @@ ScrollView {
                         Layout.fillWidth: true
                         Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                         helpKey: "playback.silence_skip"
+                    }
+
+                    // UI M84: pause when the user mutes, so silence is intentional.
+                    Label {
+                        id: pauseOnMuteLabel
+                        Layout.preferredWidth: settingsView.narrowLayout ? -1 : 180
+                        Layout.fillWidth: settingsView.narrowLayout
+                        text: qsTr("Pause When Muted:")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                    }
+
+                    Switch {
+                        id: pauseOnMuteSwitch
+                        objectName: "settingsPauseOnMuteSwitch"
+                        property string helpKey: "playback.pause_on_mute"
+                        Accessible.labelledBy: pauseOnMuteLabel
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        text: qsTr("Pause playback when muted")
+                        checked: settingsView.pauseOnMute
+                        onToggled: {
+                            settingsView.pauseOnMute = checked
+                            if (settingsView.hasCtrl) audioController.pauseOnMute = checked
+                            settingsView.saveSettings()
+                        }
+                        contentItem: Label {
+                            text: pauseOnMuteSwitch.text
+                            color: settingsView.pauseOnMute ? Theme.textPrimary : Theme.textSecondary
+                            font.pixelSize: Theme.fontSm
+                            leftPadding: pauseOnMuteSwitch.indicator.width + pauseOnMuteSwitch.spacing
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    HelpText {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
+                        helpKey: "playback.pause_on_mute"
                     }
 
                     Label {

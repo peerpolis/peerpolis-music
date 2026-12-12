@@ -130,11 +130,13 @@ func NormalizeSourceOrder(order []string) []string {
 // PlaybackSettings configures preferred audio quality, stream resolution preferences,
 // output device, default volume, and UI Milestone 6 audiophile playback controls.
 type PlaybackSettings struct {
-	QualityProfile            string   `json:"quality_profile"`         // "lossless", "balanced", or "fastest"
-	PreferPeerPolisGroups     bool     `json:"prefer_peerpolis_groups"` // default true
-	ExternalFallbackMode      string   `json:"external_fallback_mode"`  // "auto" or "ask"
-	AudioOutputDeviceID       string   `json:"audio_output_device_id"`
-	Volume                    float64  `json:"volume"`
+	QualityProfile        string  `json:"quality_profile"`         // "lossless", "balanced", or "fastest"
+	PreferPeerPolisGroups bool    `json:"prefer_peerpolis_groups"` // default true
+	ExternalFallbackMode  string  `json:"external_fallback_mode"`  // "auto" or "ask"
+	AudioOutputDeviceID   string  `json:"audio_output_device_id"`
+	Volume                float64 `json:"volume"`
+	// PauseOnMute pauses playback when the user mutes the player (UI M84).
+	PauseOnMute               bool     `json:"pause_on_mute"`
 	AudioBackend              string   `json:"audio_backend"`               // "auto", "mpv", or "qt"
 	GaplessEnabled            bool     `json:"gapless_enabled"`             // default true
 	CrossfadeSec              float64  `json:"crossfade_sec"`               // 0..12 seconds, default 0
@@ -744,6 +746,7 @@ func DefaultSettings() Settings {
 			ExternalFallbackMode:      ExternalFallbackAuto,
 			AudioOutputDeviceID:       "",
 			Volume:                    0.8,
+			PauseOnMute:               false,
 			AudioBackend:              AudioBackendAuto,
 			GaplessEnabled:            true,
 			CrossfadeSec:              0.0,

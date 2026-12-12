@@ -1654,6 +1654,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handlePlaybackStateClear(callCtx, playbackStateStore, reqJSON)
 		case "playback.queue.saveAsPlaylist":
 			return r.handlePlaybackQueueSaveAsPlaylist(callCtx, libStore, reqJSON)
+		case "playback.volume.get":
+			return r.handlePlaybackVolumeGet(store, reqJSON)
+		case "playback.volume.set":
+			return r.handlePlaybackVolumeSet(store, reqJSON)
 		case "playback.comforts.get":
 			return r.handlePlaybackComfortsGet(comforts, reqJSON)
 		case "playback.comforts.set":

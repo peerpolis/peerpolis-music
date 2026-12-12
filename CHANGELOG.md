@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.94.0] - 2026-12-12
+
+### Milestone
+
+- [UI M84 — Volume Persistence & Mute UX](SPEC.md#ui-milestone-84-volume-persistence--mute-ux)
+
+### Added
+
+- Player restores the last-session volume (`playback.volume.get`), saves changes
+  (debounced, flushed on exit) via `playback.volume.set`, clamped to 0–1.
+- Visible **Muted** indicator when playback is muted or the volume is zero.
+- **Pause when muted** (`playback.pause_on_mute`) Settings switch; when enabled,
+  `AudioController` pauses on mute.
+
+### Verification
+
+- `TestM84VolumeRestoredAndClamped`, `TestM84MuteIndicatorAndPauseOnMute`,
+  `m84_ui`, `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.93.0] - 2026-12-12
 
 ### Milestone

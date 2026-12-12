@@ -769,9 +769,22 @@ void AudioController::setMuted(bool muted) {
     if (m_backend) {
         m_backend->setMuted(m_muted);
     }
+    // UI M84: muting can be treated as an intentional pause, so silence is not
+    // mistaken for a playback failure.
+    if (m_muted && m_pauseOnMute && playing()) {
+        pause();
+    }
     emit mutedChanged();
     reportRemoteOwnerInput(QStringLiteral("mute"));
     scheduleRemoteStatePublish();
+}
+
+void AudioController::setPauseOnMute(bool enabled) {
+    if (m_pauseOnMute == enabled) {
+        return;
+    }
+    m_pauseOnMute = enabled;
+    emit pauseOnMuteChanged();
 }
 
 void AudioController::toggleMute() {

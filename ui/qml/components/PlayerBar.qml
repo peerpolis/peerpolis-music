@@ -29,6 +29,53 @@ Rectangle {
     property bool partyActive: false
     property bool partyIsHost: false
     property string partyGroupName: ""
+    // UI M84: volume is restored from and persisted to the playback settings.
+    property string pendingVolumeGetReqId: ""
+    property string pendingVolumeSetReqId: ""
+    property bool volumeDirty: false
+
+    function loadVolumeSettings() {
+        if (!playerBar.hasBridge || !playerBar.hasCtrl) return
+        pendingVolumeGetReqId = coreBridge.callAsyncParams("playback.volume.get", {})
+    }
+
+    function scheduleVolumeSave() {
+        volumeDirty = true
+        volumeSaveTimer.restart()
+    }
+
+    function saveVolumeNow() {
+        if (!playerBar.hasBridge || !playerBar.hasCtrl) return
+        volumeDirty = false
+        pendingVolumeSetReqId = coreBridge.callAsyncParams("playback.volume.set", {
+            volume: audioController.volume,
+            pause_on_mute: audioController.pauseOnMute
+        })
+    }
+
+    Component.onCompleted: loadVolumeSettings()
+    Component.onDestruction: if (volumeDirty) saveVolumeNow()
+
+    Timer {
+        id: volumeSaveTimer
+        interval: 350
+        onTriggered: playerBar.saveVolumeNow()
+    }
+
+    Connections {
+        target: (typeof coreBridge !== "undefined" && coreBridge) ? coreBridge : null
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === playerBar.pendingVolumeGetReqId && method === "playback.volume.get") {
+                playerBar.pendingVolumeGetReqId = ""
+                if (ok && data) {
+                    audioController.volume = Math.max(0, Math.min(1, Number(data.volume)))
+                    audioController.pauseOnMute = !!data.pause_on_mute
+                }
+            } else if (requestId === playerBar.pendingVolumeSetReqId && method === "playback.volume.set") {
+                playerBar.pendingVolumeSetReqId = ""
+            }
+        }
+    }
 
     signal openArtist(string mbid, var hint)
     signal openAlbum(string mbid, var hint)
@@ -1491,6 +1538,16 @@ Rectangle {
                 }
             }
 
+            Label {
+                objectName: "playerMutedLabel"
+                visible: playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01)
+                text: qsTr("Muted")
+                color: Theme.statusWarning
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                Accessible.name: qsTr("Audio is muted")
+            }
+
             Slider {
                 id: volumeSlider
                 objectName: "volumeSlider"
@@ -1506,6 +1563,7 @@ Rectangle {
                     if (playerBar.hasCtrl) {
                         audioController.setMuted(false)
                         audioController.setVolume(value)
+                        playerBar.scheduleVolumeSave()
                     }
                 }
 

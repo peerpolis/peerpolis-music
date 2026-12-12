@@ -223,6 +223,10 @@ QtObject {
             text: qsTr("Playback rate between 0.5× and 2×. The preference is stored on this device and applied again on the next launch."),
             note: qsTr("Speeds other than 1× can change pitch on some platforms; libmpv preserves pitch.")
         },
+        "playback.pause_on_mute": {
+            text: qsTr("Pause playback when the player is muted."),
+            note: qsTr("Useful when muting replaces pausing; unmuting leaves playback paused until you press play.")
+        },
         "playback.silence_skip": {
             text: qsTr("Trim leading and interior near-silent passages while playing. Files are never modified."),
             note: qsTr("Requires the libmpv backend; the Qt Multimedia fallback cannot filter audio.")

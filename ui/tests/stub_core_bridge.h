@@ -487,6 +487,7 @@ class StubAudioController : public QObject {
     Q_PROPERTY(qint64 durationMs MEMBER durationMs NOTIFY propertyChanged)
     Q_PROPERTY(qreal volume MEMBER volume NOTIFY propertyChanged)
     Q_PROPERTY(bool muted MEMBER muted NOTIFY propertyChanged)
+    Q_PROPERTY(bool pauseOnMute MEMBER pauseOnMute NOTIFY propertyChanged)
     Q_PROPERTY(bool shuffle MEMBER shuffle NOTIFY propertyChanged)
     Q_PROPERTY(QString repeatMode MEMBER repeatMode NOTIFY propertyChanged)
     Q_PROPERTY(bool canGoNext MEMBER canGoNext NOTIFY propertyChanged)
@@ -930,6 +931,7 @@ public:
     qint64 durationMs = 0;
     qreal volume = 0.8;
     bool muted = false;
+    bool pauseOnMute = false;
     bool shuffle = false;
     QString repeatMode = QStringLiteral("off");
     bool canGoNext = false;
