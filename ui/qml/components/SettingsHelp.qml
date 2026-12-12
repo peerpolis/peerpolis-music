@@ -21,6 +21,10 @@ QtObject {
             text: qsTr("Filter the settings index by section name or keyword."),
             note: qsTr("Matching sections stay in the jump list; clear the field to show all.")
         },
+        "settings.back_to_top": {
+            text: qsTr("Scroll back to the settings index."),
+            note: qsTr("The floating button appears after you scroll down.")
+        },
         "settings.index_picker": {
             text: qsTr("Jump directly to a settings section."),
             note: qsTr("The selected section is scrolled into view and remembered while Settings is open.")

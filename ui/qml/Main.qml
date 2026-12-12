@@ -1143,16 +1143,25 @@ ApplicationWindow {
             diagnosticsView.refresh()
         } else if (route.view === "Settings") {
             settingsView.loadAll()
-            settingsView.openSection(route.section ? route.section : "")
+            settingsView.openSection(route.section ? route.section : root.lastSettingsSection)
         } else if (route.view === "Home") {
             homeView.refresh()
         }
         root.ensureVisibleFocus()
     }
 
+    Connections {
+        target: settingsView
+        function onActiveSectionChanged() {
+            if (settingsView.activeSection.length > 0) root.lastSettingsSection = settingsView.activeSection
+        }
+    }
+
     // UI Milestone 71: launch continuation offer and the continuation flow.
     property var continuityPromptCandidate: ({})
     property bool continuityPromptDismissed: false
+    // UI M72: last settings section, restored when Settings is reopened.
+    property string lastSettingsSection: "daemon"
     property string continuityListReqId: ""
     property int continuityListRetries: 0
     property string continuityContinueReqId: ""
@@ -1268,7 +1277,12 @@ ApplicationWindow {
 
     // UI M72: direct navigation to one settings section (sidebar/search/deep link).
     function openSettingsSection(section) {
-        navigateTo("Settings", { section: section })
+        var target = (section && section.length > 0) ? section : root.lastSettingsSection
+        if (root.currentRoute.view === "Settings") {
+            settingsView.openSection(target)
+            return
+        }
+        navigateTo("Settings", { section: target })
     }
 
     function goBack() {
@@ -2188,8 +2202,21 @@ Timer {
                 partyActive: root.partyActive
                 debugMode: root.hasBridge ? coreBridge.debugMode : false
                 downloadsActive: root.downloadsActiveCount
+                settingsSections: settingsView.settingsSections
+                settingsActiveSection: settingsView.activeSection
                 onSectionSelected: function(sectionId) {
+                    if (sectionId === "Settings") {
+                        if (root.currentRoute.view === "Settings") {
+                            settingsView.scrollToTop()
+                            return
+                        }
+                        root.openSettingsSection(root.lastSettingsSection)
+                        return
+                    }
                     root.navigateTo(sectionId, {})
+                }
+                onSettingsSectionSelected: function(sectionId) {
+                    root.openSettingsSection(sectionId)
                 }
                 onToggleCollapsed: root.sidebarCollapsed = !root.sidebarCollapsed
             }

@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.82.1] - 2026-12-11
+
+### Added
+
+- **Settings submenu in the sidebar.** While Settings is open, the sidebar lists
+  the 14 sections underneath the Settings entry; selecting one calls
+  `openSettingsSection()` and scrolls to that card. The list is hidden on every
+  other screen and while the sidebar is collapsed.
+- **Remembered section.** Reopening Settings (including via the sidebar or a deep
+  link without a section) restores the last section that was displayed.
+- **Floating back-to-top button.** A round button appears after scrolling past
+  the index and returns to the top; clicking the sidebar Settings entry while
+  Settings is already open also scrolls to the top.
+
+### Verification
+
+- `m72_ui` (submenu only while Settings is open, back-to-top reset), `m24_ui`,
+  `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify`
+  pass.
+
 ## [0.82.0] - 2026-12-11
 
 ### Milestone
@@ -287,35 +307,6 @@ UI Milestone 66 — Casting & Output Devices
 - `TestM63ColdStartGraceWidensFirstResolve`, adjusted M29/M35/M60/M63 budget
   assertions, `CGO_ENABLED=0`, `-race`, `make version-check`, and `make verify`
   pass.
-
-### Documentation
-
-- Registered UI Milestone 59 (YouTube Music public playlist import and loudness metadata on local
-  indexing) and UI Milestone 60 (measured, configurable album and track source-resolution budgets) in
-  `SPEC.md` §8. Documentation only — no shipped behaviour changed.
-- Split UI Milestone 59 into 59.1 (Core M29 playlist import after the proto re-pin) and 59.2
-  (loudness metadata for local indexing, with its owner decided by its own plan). The umbrella is
-  marked superseded.
-- Registered **UI Milestone 61** (Transfers surface: downloads and uploads with per-peer detail,
-  dependent on core M32) and **UI Milestone 62** (one Active/Seeding/offline classifier so offline
-  and playing content is never listed as an active transfer). Documentation only — no shipped
-  behaviour changed.
-- Registered **UI M61.1** (upload row catalog identity, with the client-side vs core identity
-  decision deferred to its plan), **UI M61.2** (retire the Downloads aliases one release later),
-  **UI M62.1** (the missing offscreen regression for the Active classifier) and **UI M63**
-  (source-search policy: bounded silence before YouTube fallback, parallel fan-out across all
-  enabled addons and one unified external-search action). Documentation only — no shipped
-  behaviour changed.
-- Registered UI Milestone 60.1: persist the BEP 9/metainfo inspection cache across sessions and
-  count cold inspections that overrun the source budgets. Documentation only — no shipped behaviour
-  changed.
-- Registered UI milestones **64** (playback comforts: sleep timer, speed, silence skip), **65**
-  (smart playlists and personal queue editing), **66** (casting and output devices), **67**
-  (library curation UI), **68** (desktop integration and update safety) and **69** (migration and
-  interop) from the feature gap analysis (`FEATURE_GAP_ANALYSIS.md`). Documentation only — no
-  shipped behaviour changed.
-
-- Registered **UI M71** (cross-device continuity UI) from the core M37 design: device list with freshness, "Continue on this device", launch prompt, paused until play, and a daemon capability gate. Documentation only — no shipped behaviour changed.
 
 ## [0.77.0] - 2026-12-11
 

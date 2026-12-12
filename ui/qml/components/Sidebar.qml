@@ -8,6 +8,10 @@ Rectangle {
 
     property bool collapsed: false
     property string activeSection: "Home"
+    // UI M72: settings sub-index, shown only while the Settings screen is open.
+    property var settingsSections: []
+    property string settingsActiveSection: ""
+    readonly property bool settingsOpen: sidebar.activeSection === "Settings"
     property bool coreConnected: false
     property bool daemonConnected: false
     property string daemonState: "disconnected"
@@ -23,6 +27,7 @@ Rectangle {
     readonly property string footerAccessibleName: qsTr("Connection: %1").arg(sidebar.daemonStatusName)
 
     signal sectionSelected(string sectionId)
+    signal settingsSectionSelected(string sectionId)
     signal toggleCollapsed()
 
     readonly property var navItems: {
@@ -207,6 +212,38 @@ Rectangle {
                         ? Shortcuts.label("openSettings")
                         : (navBtn.modelData.id === "Party" ? Shortcuts.label("openPartyView") : "")
                     tooltipEnabled: sidebar.collapsed || navBtn.modelData.id === "Settings" || navBtn.modelData.id === "Party"
+                }
+            }
+        }
+
+        // UI M72: settings sub-index, visible only while Settings is open.
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            visible: sidebar.settingsOpen && !sidebar.collapsed
+
+            Repeater {
+                objectName: "settingsSectionsRepeater"
+                model: sidebar.settingsSections
+
+                delegate: ItemDelegate {
+                    id: settingsSubnavBtn
+                    required property var modelData
+                    readonly property bool isCurrent: sidebar.settingsActiveSection === modelData.id
+                    objectName: "settingsSubnavButton"
+                    Layout.fillWidth: true
+                    implicitHeight: 30
+                    leftPadding: Theme.touchTargetMin + Theme.spaceSm
+                    text: modelData.label
+                    Accessible.name: qsTr("Open %1 settings").arg(modelData.label)
+                    Accessible.selected: settingsSubnavBtn.isCurrent
+                    onClicked: sidebar.settingsSectionSelected(modelData.id)
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: settingsSubnavBtn.isCurrent
+                            ? Theme.bgHover
+                            : (settingsSubnavBtn.hovered ? Theme.bgElevated : "transparent")
+                    }
                 }
             }
         }

@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.82.1" date="2026-12-11">
+      <description>
+        <p>
+          The sidebar now lists Settings sections while Settings is open and
+          remembers the last section; a floating button returns to the top.
+        </p>
+      </description>
+    </release>
     <release version="0.82.0" date="2026-12-11">
       <description>
         <p>

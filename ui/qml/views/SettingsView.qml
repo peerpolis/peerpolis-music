@@ -100,6 +100,19 @@ ScrollView {
         })
     }
 
+    function scrollToTop() {
+        var flick = contentItem
+        if (flick && flick.contentY === undefined && flick.contentItem) flick = flick.contentItem
+        if (flick && flick.contentY !== undefined) flick.contentY = 0
+        requestedSection = ""
+    }
+
+    readonly property real scrollOffset: {
+        var flick = contentItem
+        if (flick && flick.contentY === undefined && flick.contentItem) flick = flick.contentItem
+        return (flick && flick.contentY !== undefined) ? flick.contentY : 0
+    }
+
     // Bound metadata provider fields
     property bool musicbrainzEnabled: true
     property bool coverArtArchiveEnabled: true
@@ -2159,6 +2172,11 @@ ScrollView {
                 HelpText {
                     Layout.fillWidth: true
                     helpKey: "settings.index_picker"
+                }
+
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "settings.back_to_top"
                 }
 
                 Label {
@@ -7843,4 +7861,25 @@ ScrollView {
             wrapMode: Text.Wrap
         }
     }
+    // UI M72: floating back-to-top button, only after scrolling away from the index.
+    RoundButton {
+        objectName: "settingsBackToTopButton"
+        property string helpKey: "settings.back_to_top"
+        visible: settingsView.scrollOffset > 320
+        width: 48
+        height: 48
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Theme.spaceLg
+        z: 50
+        text: "↑"
+        Accessible.name: qsTr("Back to top of settings")
+        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+        onClicked: settingsView.scrollToTop()
+
+        HoverToolTip {
+            text: qsTr("Back to top")
+        }
+    }
+
 }

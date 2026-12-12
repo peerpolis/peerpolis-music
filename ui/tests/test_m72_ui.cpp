@@ -5,6 +5,7 @@
 #include "stub_core_bridge.h"
 #include "test_keyboard_harness.h"
 
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QtTest/QtTest>
@@ -84,6 +85,8 @@ private slots:
     void openSectionUpdatesActiveSection();
     void settingsSearchFilters();
     void searchFieldDrivesTheFilter();
+    void sidebarSubmenuOnlyWhileSettingsOpen();
+    void backToTopButtonAndScrollReset();
 };
 
 void TestM72Ui::settingsIndexAndDeepLinks()
@@ -167,6 +170,56 @@ void TestM72Ui::searchFieldDrivesTheFilter()
     field->setProperty("text", QStringLiteral("storage"));
     QTRY_COMPARE(settings->property("sectionQuery").toString(), QStringLiteral("storage"));
     QTRY_COMPARE(settings->property("filteredSettingsSections").toList().size(), 1);
+}
+
+void TestM72Ui::sidebarSubmenuOnlyWhileSettingsOpen()
+{
+    Harness harness;
+    Host host;
+    QVERIFY(host.ready());
+    QQuickItem* sidebar = createItem(harness, host, QStringLiteral("Sidebar"));
+    QVERIFY(sidebar != nullptr);
+
+    QQmlExpression setup(harness.engine.rootContext(), sidebar,
+        "settingsSections = [{ id: 'daemon', label: 'Daemon' }, { id: 'playback', label: 'Playback' }]");
+    QVERIFY2(!setup.hasError(), qPrintable(setup.error().toString()));
+    setup.evaluate();
+    sidebar->setProperty("activeSection", QStringLiteral("Home"));
+    QTest::qWait(30);
+
+    QObject* rep = sidebar->findChild<QObject*>(QStringLiteral("settingsSectionsRepeater"));
+    QVERIFY(rep != nullptr);
+    auto visibleSubnav = [rep]() {
+        int count = 0;
+        const int total = rep->property("count").toInt();
+        for (int i = 0; i < total; ++i) {
+            QQuickItem* item = nullptr;
+            QMetaObject::invokeMethod(rep, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i));
+            if (item != nullptr && item->isVisible()) ++count;
+        }
+        return count;
+    };
+    QCOMPARE(visibleSubnav(), 0);
+
+    sidebar->setProperty("activeSection", QStringLiteral("Settings"));
+    QTest::qWait(30);
+    QCOMPARE(visibleSubnav(), 2);
+}
+
+void TestM72Ui::backToTopButtonAndScrollReset()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QVERIFY(findByName(settings, QStringLiteral("settingsBackToTopButton")) != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(settings, "scrollToTop"));
+    QCOMPARE(settings->property("scrollOffset").toReal(), 0.0);
 }
 
 QTEST_MAIN(TestM72Ui)
