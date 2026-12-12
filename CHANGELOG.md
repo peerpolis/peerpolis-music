@@ -6,6 +6,28 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.88.0] - 2026-12-12
+
+### Milestone
+
+- [UI M77 — Artist Popular Tracks](SPEC.md#ui-milestone-77-artist-popular-tracks)
+
+### Added
+
+- The artist page now shows the catalog's popular tracks above the discography:
+  the **first ten** in catalog rank order, deduplicated by recording MBID/track
+  key, with **"Show N more"** revealing ten at a time until the list is
+  exhausted.
+- A **Top N** count, a **no-popularity-data** empty state, and a footnote that
+  explains rankings come from the catalog while unavailable tracks fall back to
+  other sources. No score is invented; catalog order is the stable rank.
+
+### Verification
+
+- `m77_ui` (`TestM77ArtistTopTracksRanking`, `TestM77TopTracksBatchExpansion`,
+  empty state), `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.87.0] - 2026-12-12
 
 ### Milestone

@@ -146,8 +146,8 @@ ScrollView {
 
     function popularTracksList() {
         var list = []
-        for (var i = 0; i < popularTracksModel.count; ++i) {
-            list.push(popularTracksModel.get(i))
+        for (var i = 0; i < popularTracksAll.length; ++i) {
+            list.push(popularTracksAll[i])
         }
         return list
     }
@@ -177,7 +177,42 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
 
-    JsonListModel { id: popularTracksModel }
+    JsonListModel { id: popularTracksModel; objectName: "artistPopularModel" }
+
+    // UI M77: the catalog returns popular tracks in rank order. Show the first
+    // ten above the discography and reveal ten more per request; never invent a
+    // score, and keep the catalog order as the stable rank.
+    property var popularTracksAll: []
+    property int popularVisibleCount: 10
+    readonly property int popularBatchSize: 10
+    readonly property bool popularHasMore: popularVisibleCount < popularTracksAll.length
+    readonly property bool popularEmpty: loaded && !loading && popularTracksAll.length === 0
+
+    function normalizePopularTracks(items) {
+        var out = []
+        var seen = ({})
+        var list = items ? items : []
+        for (var i = 0; i < list.length; ++i) {
+            var it = list[i]
+            if (!it) continue
+            var key = it.recording_mbid ? String(it.recording_mbid) : ""
+            if (key.length === 0) key = artistView.canonicalTrackKey(it)
+            if (key.length === 0) key = String(it.title || "") + "|" + String(it.artist_name || "")
+            if (seen[key]) continue
+            seen[key] = true
+            out.push(it)
+        }
+        return out
+    }
+
+    function refreshPopularModel() {
+        popularTracksModel.setItems(popularTracksAll.slice(0, popularVisibleCount))
+    }
+
+    function showMorePopular() {
+        popularVisibleCount = Math.min(popularTracksAll.length, popularVisibleCount + popularBatchSize)
+        refreshPopularModel()
+    }
     JsonListModel { id: albumsModel }
     JsonListModel { id: singlesModel }
     JsonListModel { id: compilationsModel }
@@ -224,6 +259,8 @@ ScrollView {
         cardMenuKind = ""
         cardMenuMbid = ""
         cardMenuTitle = ""
+        popularTracksAll = []
+        popularVisibleCount = 10
         popularTracksModel.clear()
         artistPopularList.reset()
         albumsModel.clear()
@@ -254,7 +291,9 @@ ScrollView {
             followStateFailed = false
         }
         if (artistName.length === 0 && data && data.name) artistName = data.name
-        popularTracksModel.setItems(data && data.popular_tracks ? data.popular_tracks : [])
+        popularTracksAll = normalizePopularTracks(data && data.popular_tracks ? data.popular_tracks : [])
+        popularVisibleCount = Math.min(popularBatchSize, popularTracksAll.length)
+        refreshPopularModel()
         albumsModel.setItems(data && data.albums ? data.albums : [])
         singlesModel.setItems(data && data.singles_and_eps ? data.singles_and_eps : [])
         compilationsModel.setItems(data && data.compilations ? data.compilations : [])
@@ -625,17 +664,49 @@ ScrollView {
 
         // Popular Tracks
         ColumnLayout {
-            visible: popularTracksModel.count > 0
+            visible: popularTracksAll.length > 0 || popularEmpty
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
             Layout.rightMargin: Theme.spaceLg
             spacing: Theme.spaceSm
 
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Popular Tracks")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontLg
+                    font.bold: true
+                }
+
+                Label {
+                    objectName: "artistPopularCountLabel"
+                    visible: popularTracksAll.length > 0
+                    text: qsTr("Top %1").arg(popularTracksAll.length)
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                }
+
+                Button {
+                    objectName: "artistPopularShowMore"
+                    visible: artistView.popularHasMore
+                    text: qsTr("Show %1 more").arg(Math.min(artistView.popularBatchSize, artistView.popularTracksAll.length - artistView.popularVisibleCount))
+                    Accessible.name: qsTr("Show more popular tracks")
+                    onClicked: artistView.showMorePopular()
+                }
+            }
+
             Label {
-                text: qsTr("Popular Tracks")
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontLg
-                font.bold: true
+                objectName: "artistPopularEmpty"
+                visible: artistView.popularEmpty
+                Layout.fillWidth: true
+                text: qsTr("No popularity data for this artist yet. Browse the discography below.")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSm
+                wrapMode: Text.Wrap
             }
 
             KeyboardList {
@@ -714,6 +785,15 @@ ScrollView {
                         onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) artistView.openArtist(mbid, hint) }
                     }
                 }
+            }
+
+            Label {
+                visible: artistView.popularTracksAll.length > 0
+                Layout.fillWidth: true
+                text: qsTr("Rankings come from the catalog; tracks not available locally fall back to other sources.")
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontXs
+                wrapMode: Text.Wrap
             }
         }
 
