@@ -71,7 +71,15 @@ proto:
 proto-check:
 	./scripts/proto-gate.sh --check
 
-core-lib:
+# Rebuild the shared core only when its Go inputs changed. Otherwise the
+# resulting library mtime would relink every UI test on each `make test-ui`,
+# defeating the UI test cache.
+GO_CORE_SOURCES := $(shell find go pkg -type f -name '*.go' 2>/dev/null) go.mod go.sum
+ifneq ($(wildcard ../peerpolis),)
+GO_CORE_SOURCES += $(shell find ../peerpolis -type f -name '*.go' 2>/dev/null)
+endif
+
+build/lib/libmusiccore.so: $(GO_CORE_SOURCES)
 	mkdir -p build/lib/.staging
 	CGO_ENABLED=1 go build -buildmode=c-shared -ldflags='-extldflags=-Wl,-soname,libmusiccore.so' -o build/lib/.staging/libmusiccore.so ./go/capi
 	mv -f build/lib/.staging/libmusiccore.so build/lib/libmusiccore.so
@@ -79,6 +87,8 @@ core-lib:
 		mv -f build/lib/.staging/libmusiccore.h build/lib/libmusiccore.h; \
 	fi
 	rm -rf build/lib/.staging
+
+core-lib: build/lib/libmusiccore.so
 
 core-lib-android:
 	@if [ -z "$(ANDROID_NDK_CC)" ] || [ ! -x "$(ANDROID_NDK_CC)" ]; then \
@@ -169,8 +179,10 @@ test-go-embedded:
 	go test -race -tags embedded_node $(TEST_COUNT) ./go/internal/...
 	go vet -tags embedded_node ./pkg/... ./go/...
 
+UI_TEST_CACHE ?= 1
+
 test-ui: build-ui
-	QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --parallel $(CTEST_JOBS) --output-on-failure
+	UI_TEST_CACHE=$(UI_TEST_CACHE) ./scripts/ui-test-run.sh --all
 
 validate-packaging: build-app
 	@if command -v desktop-file-validate >/dev/null 2>&1; then \
@@ -189,7 +201,7 @@ verify:
 	./scripts/verify-state.sh write lib+ui
 
 verify-full:
-	VERIFY_FULL=1 TEST_COUNT=-count=1 $(MAKE) check
+	VERIFY_FULL=1 TEST_COUNT=-count=1 UI_TEST_CACHE=0 $(MAKE) check
 	./scripts/verify-state.sh write lib+ui
 
 clean:

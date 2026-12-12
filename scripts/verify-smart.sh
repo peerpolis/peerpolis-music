@@ -552,7 +552,9 @@ CTEST_JOBS="${CTEST_PARALLEL:-$(nproc 2>/dev/null || echo 4)}"
 
 if [[ "${has_ui}" -eq 1 ]]; then
   if [[ "${UI_MODE}" == "full" ]]; then
-    make build-ui test-ui version-surfaces
+    make build-ui
+    ./scripts/ui-test-run.sh --all
+    make version-surfaces
   else
     make core-lib
     configure_ui_build
@@ -562,8 +564,7 @@ if [[ "${has_ui}" -eq 1 ]]; then
       UI_CTEST_NAMES+=(bridge_smoke)
     fi
     cmake --build build/ui --target "${targets[@]}"
-    ctest_regex="$(IFS='|'; echo "${UI_CTEST_NAMES[*]}")"
-    QT_QPA_PLATFORM=offscreen ctest --test-dir build/ui --parallel "${CTEST_JOBS}" --output-on-failure -R "^(${ctest_regex})$"
+    ./scripts/ui-test-run.sh "${UI_CTEST_NAMES[@]}"
     make version-surfaces
   fi
 else
