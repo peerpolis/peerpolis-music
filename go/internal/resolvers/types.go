@@ -209,15 +209,18 @@ type ProviderTestResult struct {
 
 // ResolveOptions tunes stream ranking, fallback behavior, and candidate limits.
 type ResolveOptions struct {
-	QualityProfile         string        `json:"quality_profile,omitempty"` // "lossless", "balanced", "fastest"
-	PreferredGroupIDs      []string      `json:"preferred_group_ids,omitempty"`
-	MaxCandidates          int           `json:"max_candidates,omitempty"`
-	IncludeExternal        *bool         `json:"include_external,omitempty"`
-	PreferPeerPolisGroups  *bool         `json:"prefer_peerpolis_groups,omitempty"`
-	SourceOrder            []string      `json:"source_order,omitempty"`
-	MinTorrentSeeders      int           `json:"min_torrent_seeders,omitempty"`
-	AllowWeakTorrents      bool          `json:"allow_weak_torrents,omitempty"`
-	ForceYouTube           bool          `json:"force_youtube,omitempty"`
+	QualityProfile        string   `json:"quality_profile,omitempty"` // "lossless", "balanced", "fastest"
+	PreferredGroupIDs     []string `json:"preferred_group_ids,omitempty"`
+	MaxCandidates         int      `json:"max_candidates,omitempty"`
+	IncludeExternal       *bool    `json:"include_external,omitempty"`
+	PreferPeerPolisGroups *bool    `json:"prefer_peerpolis_groups,omitempty"`
+	SourceOrder           []string `json:"source_order,omitempty"`
+	MinTorrentSeeders     int      `json:"min_torrent_seeders,omitempty"`
+	AllowWeakTorrents     bool     `json:"allow_weak_torrents,omitempty"`
+	ForceYouTube          bool     `json:"force_youtube,omitempty"`
+	// OnlyProviderKinds restricts the external fan-out to these provider kinds
+	// (used by source-affinity prefetch so it never searches other sources).
+	OnlyProviderKinds      []string      `json:"only_provider_kinds,omitempty"`
 	BypassTrackSourceCache bool          `json:"bypass_track_source_cache,omitempty"`
 	ExternalFallbackMode   string        `json:"external_fallback_mode,omitempty"` // "auto" or "ask"
 	ProviderTimeout        time.Duration `json:"-"`

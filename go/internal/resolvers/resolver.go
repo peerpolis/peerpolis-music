@@ -2063,6 +2063,10 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 		candidates []StreamCandidate
 		err        *ProviderError
 	}
+	allowedKinds := make(map[string]struct{}, len(opts.OnlyProviderKinds))
+	for _, kind := range opts.OnlyProviderKinds {
+		allowedKinds[kind] = struct{}{}
+	}
 	batches := make([]providerBatch, len(providers))
 	sem := make(chan struct{}, providerFanOutConcurrency)
 	seen := make(map[string]struct{}, len(providers))
@@ -2074,6 +2078,11 @@ func (r *StreamResolver) queryExternalProvidersBatch(
 		}
 		if _, dup := seen[prov.ID()]; dup {
 			continue
+		}
+		if len(allowedKinds) > 0 {
+			if _, ok := allowedKinds[prov.Kind()]; !ok {
+				continue
+			}
 		}
 		seen[prov.ID()] = struct{}{}
 		if !r.providerAvailable(prov) {
