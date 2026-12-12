@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
@@ -28,9 +29,9 @@ const (
 	namespaceReceiver   = "urn:x-cast:com.google.cast.receiver"
 	namespaceMedia      = "urn:x-cast:com.google.cast.media"
 
-	requestTimeout   = 3 * time.Second
+	requestTimeout   = 4 * time.Second
 	launchTimeout    = 6 * time.Second
-	loadTimeout      = 6 * time.Second
+	loadTimeout      = 10 * time.Second
 	controlTimeout   = 4 * time.Second
 	defaultPollEvery = 2 * time.Second
 )
@@ -270,6 +271,10 @@ func (s *Session) Load(ctx context.Context, req cast.StartRequest) error {
 
 	s.resetPoller()
 	s.cmd.Lock()
+	if err := s.ensureReceiver(ctx); err != nil {
+		s.cmd.Unlock()
+		return err
+	}
 	if err := s.load(ctx, req); err != nil {
 		s.cmd.Unlock()
 		if !s.rollback() {
@@ -375,6 +380,34 @@ func (s *Session) connectReceiver(ctx context.Context) error {
 	return nil
 }
 
+// ensureReceiver verifies that the Default Media Receiver is still running and
+// relaunches it when it closed while the target sat idle (common on TVs after a
+// period with no media). It also reconnects the transport when its id changed.
+func (s *Session) ensureReceiver(ctx context.Context) error {
+	status, err := s.getReceiverStatus(ctx)
+	if err != nil {
+		return cast.NewError("renderer_unreachable", "This device did not answer the status request.")
+	}
+	app := findDefaultReceiver(status)
+	transport := s.transport()
+	if app == nil {
+		if err := s.connectReceiver(ctx); err != nil {
+			return err
+		}
+		return nil
+	}
+	if app.TransportId == transport {
+		return nil
+	}
+	s.mu.Lock()
+	s.transportID = app.TransportId
+	s.mu.Unlock()
+	if err := s.send(&vcast.PayloadHeader{Type: "CONNECT"}, app.TransportId, namespaceConnection); err != nil {
+		return cast.NewError("renderer_unreachable", "Could not connect to the media receiver.")
+	}
+	return nil
+}
+
 // load sends LOAD and waits for the receiver to reach PLAYING.
 func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 	contentType := strings.TrimSpace(req.Track.MimeType)
@@ -401,52 +434,64 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 			Metadata:    metadata,
 		},
 	}
-	loadCtx, cancel := context.WithTimeout(ctx, s.loadBudget())
-	defer cancel()
-	msg, err := s.sendWait(loadCtx, load, s.transport(), namespaceMedia)
-	if err != nil {
-		return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
-	}
-	status, err := decodeMediaStatus(msg)
-	if err != nil || len(status) == 0 {
-		return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
-	}
-	if strings.EqualFold(strings.TrimSpace(status[0].PlayerState), "IDLE") {
-		s.mu.Lock()
-		s.loadRejected = true
-		s.mu.Unlock()
-		return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
-	}
-	deadline := s.now().Add(s.loadBudget())
-	for {
+	lastErr := error(nil)
+	for attempt := 0; attempt < 2; attempt++ {
+		loadCtx, cancel := context.WithTimeout(ctx, s.loadBudget())
+		msg, err := s.sendWait(loadCtx, load, s.transport(), namespaceMedia)
+		cancel()
+		if err != nil {
+			lastErr = err
+			if attempt == 0 {
+				time.Sleep(300 * time.Millisecond)
+				continue
+			}
+			break
+		}
+		status, derr := decodeMediaStatus(msg)
+		if derr != nil || len(status) == 0 {
+			lastErr = derr
+			if attempt == 0 {
+				time.Sleep(300 * time.Millisecond)
+				continue
+			}
+			break
+		}
 		media := status[0]
 		s.adoptMedia(media)
 		switch strings.ToUpper(strings.TrimSpace(media.PlayerState)) {
 		case "PLAYING", "BUFFERING":
 			return nil
 		case "IDLE":
+			reason := strings.TrimSpace(media.IdleReason)
+			if attempt == 0 {
+				// A receiver that was just (re)launched can miss the first LOAD.
+				time.Sleep(400 * time.Millisecond)
+				continue
+			}
 			s.mu.Lock()
 			s.loadRejected = true
 			s.mu.Unlock()
-			return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
+			message := "This device rejected the track."
+			if reason != "" {
+				message = fmt.Sprintf("This device rejected the track (%s).", reason)
+			}
+			return cast.NewError("renderer_rejected_load", message)
 		}
-		if s.now().After(deadline) {
-			return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
+		// Unknown state: give the receiver one short window, then retry.
+		if attempt == 0 {
+			select {
+			case <-ctx.Done():
+				return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
+			case <-time.After(300 * time.Millisecond):
+			}
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
-		case <-time.After(300 * time.Millisecond):
-		}
-		next, err := s.getMediaStatus(ctx)
-		if err != nil {
-			return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
-		}
-		if len(next) == 0 {
-			return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
-		}
-		status = next
+		return cast.NewError("renderer_not_playing", "This device did not start playing the track.")
 	}
+	if lastErr != nil {
+		return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
+	}
+	return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
 }
 
 // Pause pauses playback on the receiver.

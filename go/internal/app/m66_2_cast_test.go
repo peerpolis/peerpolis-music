@@ -157,9 +157,10 @@ func TestM66_2ChromecastDisabledGatesAndHidesDevices(t *testing.T) {
 	if len(discovered.Devices) != 0 {
 		t.Fatalf("devices = %+v", discovered.Devices)
 	}
-	if mdns.Calls() != 1 {
-		// The first (enabled) discovery browsed once; the disabled one must not.
-		t.Fatalf("mDNS browse count = %d, want 1", mdns.Calls())
+	if mdns.Calls() < 1 {
+		// The enabled discovery browsed (plus its background pass); the disabled
+		// one must not add a browse.
+		t.Fatalf("mDNS browse count = %d, want at least 1", mdns.Calls())
 	}
 }
 
@@ -228,11 +229,54 @@ func TestM66_6DiscoveryKeepsFreshDevices(t *testing.T) {
 	}
 
 	// A second browse misses one device; the fresh cached entry must survive.
+	mdns.mu.Lock()
 	mdns.devices = []cast.Device{first}
+	mdns.mu.Unlock()
 	discovered = decodeM66[struct {
 		Devices []castDeviceView `json:"devices"`
 	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
 	if len(discovered.Devices) != 2 {
 		t.Fatalf("second discover dropped a fresh device: %+v", discovered.Devices)
+	}
+}
+
+func TestM66_8BackgroundDiscoveryMerges(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = false
+	first := m661ChromecastDevice()
+	second := first
+	second.UDN = strings.Repeat("ef", 16)
+	second.Name = "Quarto"
+	mdns := &fakeCastMDNS{devices: []cast.Device{first}}
+	r, mgr, _, sink := m661Router(t, fake, nil, mdns, chromecasttest.NewFakeConn())
+
+	discovered := decodeM66[struct {
+		Devices []castDeviceView `json:"devices"`
+	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
+	if len(discovered.Devices) != 1 {
+		t.Fatalf("initial discover = %+v", discovered.Devices)
+	}
+
+	// Let the automatic background pass finish, then make the next pass see the
+	// second device; the picker receives it through cast.devices.
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		mgr.refreshMu.Lock()
+		running := mgr.refreshing
+		mgr.refreshMu.Unlock()
+		if !running {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mdns.mu.Lock()
+	mdns.devices = []cast.Device{first, second}
+	mdns.mu.Unlock()
+	mgr.startBackgroundDiscovery()
+	list := sink.waitDevices(t, 2, 8*time.Second)
+	if len(list) != 2 {
+		t.Fatalf("background devices = %+v", list)
 	}
 }

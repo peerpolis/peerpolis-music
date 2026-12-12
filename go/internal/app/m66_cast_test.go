@@ -120,21 +120,49 @@ func m66MediaServer(t *testing.T, mediaStatus int) *httptest.Server {
 }
 
 type m66EventSink struct {
-	mu     sync.Mutex
-	states []map[string]any
+	mu          sync.Mutex
+	states      []map[string]any
+	deviceLists [][]castDeviceView
 }
 
 func (s *m66EventSink) emit(eventType string, payload any) {
-	if eventType != "cast.state" {
-		return
-	}
-	state, ok := payload.(map[string]any)
+	body, ok := payload.(map[string]any)
 	if !ok {
 		return
 	}
-	s.mu.Lock()
-	s.states = append(s.states, state)
-	s.mu.Unlock()
+	switch eventType {
+	case "cast.state":
+		s.mu.Lock()
+		s.states = append(s.states, body)
+		s.mu.Unlock()
+	case "cast.devices":
+		devices, ok := body["devices"].([]castDeviceView)
+		if !ok {
+			return
+		}
+		s.mu.Lock()
+		s.deviceLists = append(s.deviceLists, devices)
+		s.mu.Unlock()
+	}
+}
+
+func (s *m66EventSink) waitDevices(t *testing.T, want int, timeout time.Duration) []castDeviceView {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		for _, list := range s.deviceLists {
+			if len(list) >= want {
+				out := append([]castDeviceView(nil), list...)
+				s.mu.Unlock()
+				return out
+			}
+		}
+		s.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("device list with %d entries never arrived", want)
+	return nil
 }
 
 func (s *m66EventSink) waitState(t *testing.T, want string, timeout time.Duration) map[string]any {

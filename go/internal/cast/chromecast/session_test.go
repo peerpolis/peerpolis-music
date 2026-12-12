@@ -92,7 +92,7 @@ func TestM66_1ChromecastStartLoadsTrack(t *testing.T) {
 	}
 
 	types := fake.Types()
-	want := []string{"CONNECT", "GET_STATUS", "LAUNCH", "GET_STATUS", "CONNECT", "LOAD"}
+	want := []string{"CONNECT", "GET_STATUS", "LAUNCH", "GET_STATUS", "CONNECT", "GET_STATUS", "LOAD"}
 	if len(types) < len(want) {
 		t.Fatalf("types = %v", types)
 	}
@@ -125,6 +125,45 @@ func TestM66_1ChromecastStartLoadsTrack(t *testing.T) {
 	}
 	if session.Active() {
 		t.Fatal("session still active after stop")
+	}
+}
+
+func TestM66_8LoadRelaunchesClosedReceiver(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+	req := testRequest()
+	if err := session.Connect(context.Background(), req.Device); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	fake.SetReceiverClosed(true)
+	if err := session.Load(context.Background(), req); err != nil {
+		t.Fatalf("Load after receiver close: %v", err)
+	}
+	if got := countTypes(fake.Types(), "LAUNCH"); got != 2 {
+		t.Fatalf("LAUNCH count = %d, want 2 (relaunch)", got)
+	}
+	if fake.URL() != req.MediaURL {
+		t.Fatalf("loaded URL = %q", fake.URL())
+	}
+}
+
+func TestM66_8LoadRetriesRejectedOnce(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	fake.RejectLoadOnce = true
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+	req := testRequest()
+	if err := session.Connect(context.Background(), req.Device); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := session.Load(context.Background(), req); err != nil {
+		t.Fatalf("Load after one rejection: %v", err)
+	}
+	if got := countTypes(fake.Types(), "LOAD"); got != 2 {
+		t.Fatalf("LOAD count = %d, want 2", got)
 	}
 }
 

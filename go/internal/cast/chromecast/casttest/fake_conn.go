@@ -50,6 +50,10 @@ type FakeConn struct {
 	// SilentOnLoad accepts the connection and the receiver status but never
 	// replies to LOAD (the receiver may still start playing).
 	SilentOnLoad bool
+	// ReceiverClosed simulates the Default Media Receiver closing while idle.
+	ReceiverClosed bool
+	// RejectLoadOnce rejects exactly one LOAD, then accepts the retry.
+	RejectLoadOnce bool
 }
 
 // NewFakeConn builds a fake connection in the STOPPED state.
@@ -140,6 +144,7 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 		if !f.FailLaunch {
 			f.appID = "CC1AD845"
 			f.transportID = "transport-1"
+			f.ReceiverClosed = false
 		}
 		f.mu.Unlock()
 		f.push(f.receiverStatus(requestID))
@@ -154,6 +159,10 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 			f.currentTime = current
 		}
 		if f.RejectLoad {
+			f.playerState = "IDLE"
+			f.idleReason = "ERROR"
+		} else if f.RejectLoadOnce {
+			f.RejectLoadOnce = false
 			f.playerState = "IDLE"
 			f.idleReason = "ERROR"
 		} else if f.NeverPlaying {
@@ -197,6 +206,13 @@ func (f *FakeConn) setState(state, reason string) {
 // SetState forces a player state (tests simulate end-of-track and stop).
 func (f *FakeConn) SetState(state, reason string) { f.setState(state, reason) }
 
+// SetReceiverClosed simulates the receiver app closing while the session idles.
+func (f *FakeConn) SetReceiverClosed(closed bool) {
+	f.mu.Lock()
+	f.ReceiverClosed = closed
+	f.mu.Unlock()
+}
+
 // SetSilent stops replying (tests simulate a vanished device).
 func (f *FakeConn) SetSilent(silent bool) {
 	f.mu.Lock()
@@ -224,7 +240,11 @@ func (f *FakeConn) push(msg *pb.CastMessage) {
 func (f *FakeConn) receiverStatus(requestID int) *pb.CastMessage {
 	f.mu.Lock()
 	appID, transportID := f.appID, f.transportID
+	closed := f.ReceiverClosed
 	f.mu.Unlock()
+	if closed {
+		appID, transportID = "", ""
+	}
 	status := vcast.ReceiverStatusResponse{
 		PayloadHeader: vcast.PayloadHeader{Type: "RECEIVER_STATUS", RequestId: requestID},
 	}

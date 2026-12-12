@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.97.0" date="2026-12-12">
+      <description>
+        <p>
+          Casting recovers when a TV closes its receiver while idle, reports the
+          receiver's real error, and lists Chromecast devices faster with
+          late arrivals filling in automatically.
+        </p>
+      </description>
+    </release>
     <release version="0.96.1" date="2026-12-12">
       <description>
         <p>

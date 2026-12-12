@@ -1302,6 +1302,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Deliverables:** `cast.connect` launches the Default Media Receiver without media; picking a device no longer requires a loaded/playing track and no longer shows "Wait until the track starts playing"; the device stays connected after a track ends and after the queue ends; the next track the user plays is loaded on the same session (no receiver relaunch); `cast.stop` disconnects.
 * **Verification:** `TestM66_7ConnectThenLoadKeepsSession`, `TestM66_7ConnectCommandThenStartLoads`, offscreen `connectFirstThenPlayStarts` (`m66_1_ui`), the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
+### UI Milestone 66.8: Cast Load Reliability & Fast Discovery
+* **Goal:** Keep a connected-but-idle receiver usable until the first track, and list Chromecast devices as fast as native cast apps.
+* **Packages & Files:** `go/internal/cast/chromecast/session.go` (receiver health check before `LOAD`, one retry, longer LOAD budget, idle reason in the error), `go/internal/app/cast.go` (1.5 s first mDNS pass plus a background pass that emits `cast.devices`), `ui/cpp/cast_backend.cpp` (devices event), `ui/cpp/cast_controller.cpp` (surface the core error message), tests.
+* **Deliverables:** before every `LOAD` the receiver is checked and relaunched/reconnected when it closed while idle; a rejected first `LOAD` is retried once; the error carries the receiver's idle reason; the picker shows fast responders after ~1.5 s and pushes late arrivals through `cast.devices` without reopening; the failure toast shows the core's message instead of only the generic copy.
+* **Verification:** `TestM66_8LoadRelaunchesClosedReceiver`, `TestM66_8LoadRetriesRejectedOnce`, `TestM66_8BackgroundDiscoveryMerges`, the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ### UI Milestone 67: Library Curation UI
 * **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36 and reusing the existing client-side `library.playlists.export` (M3U/JSON) instead of adding a core surface.
 * **Packages & Files:** `ui/qml/views/LibraryView.qml`, new `ui/qml/components/TagEditDialog.qml` and `ui/qml/components/DuplicateReviewDialog.qml`, `go/internal/daemon/` RPC wrappers, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/test_m67_ui.cpp`.
