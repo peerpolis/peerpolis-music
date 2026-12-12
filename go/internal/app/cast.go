@@ -68,6 +68,7 @@ const (
 	castCopyNotLibrary   = "This track isn't in your shared library, so it can't be cast. Casting works for tracks in your PeerPolis library."
 	castCopyOldManifest  = "Casting this track needs peerpolisd 0.56.0 or newer (library manifest)."
 	castCopyNoMedia      = "The media server can't serve this track right now."
+	castCopyStreamFailed = "This track can't be cast right now. Keep it playing here and try again."
 	castCopyNoDiscovery  = "Couldn't search for cast devices."
 	castCopyExpired      = "Cast information expired. Try again."
 	castCopyDisconnected = "Lost the connection to PeerPolis Core."
@@ -79,6 +80,7 @@ type castRPCClient interface {
 	IsConnected() bool
 	GetMediaServerInfo(ctx context.Context) (*pbv1.GetMediaServerInfoResponse, error)
 	ResolveLibraryPath(ctx context.Context, key *pbv1.LibraryKey) (*pbv1.ResolveLibraryPathResponse, error)
+	RegisterCastStream(ctx context.Context, req *pbv1.RegisterCastStreamRequest) (*pbv1.RegisterCastStreamResponse, error)
 	ExportLibraryManifest(ctx context.Context, req *pbv1.ExportLibraryManifestRequest) (*pbv1.ExportLibraryManifestResponse, error)
 }
 
@@ -94,6 +96,13 @@ func (d daemonCastClient) GetMediaServerInfo(ctx context.Context) (*pbv1.GetMedi
 		return nil, errors.New("daemon client is not initialized")
 	}
 	return d.client.GetMediaServerInfo(ctx)
+}
+
+func (d daemonCastClient) RegisterCastStream(ctx context.Context, req *pbv1.RegisterCastStreamRequest) (*pbv1.RegisterCastStreamResponse, error) {
+	if d.client == nil {
+		return nil, errors.New("daemon client is not initialized")
+	}
+	return d.client.RegisterCastStream(ctx, req)
 }
 
 func (d daemonCastClient) ResolveLibraryPath(ctx context.Context, key *pbv1.LibraryKey) (*pbv1.ResolveLibraryPathResponse, error) {
@@ -548,6 +557,9 @@ func (m *castManager) prepare(ctx context.Context, device cast.Device, in castTr
 		return "", castPrepare{}, cast.NewError(code, gate.Message)
 	}
 	handoff, cerr := m.resolveHandoff(ctx, status, device, in)
+	if cerr != nil && cast.ErrorCode(cerr) == "track_not_in_library" && strings.TrimSpace(in.StreamURL) != "" {
+		handoff, cerr = m.registerCastSource(ctx, status, device, in)
+	}
 	if cerr != nil {
 		return "", castPrepare{}, cerr
 	}
@@ -698,6 +710,51 @@ func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServ
 		sizeBytes:  castSizeBytes(item.GetSizeBytes()),
 	}
 	return handoff, nil
+}
+
+// registerCastSource exposes the track the local player is already streaming
+// through the core's loopback stream proxy, so non-library sources can cast.
+func (m *castManager) registerCastSource(ctx context.Context, status *pbv1.MediaServerStatus, device cast.Device, in castTrackRequest) (*castHandoff, *cast.Error) {
+	if len(status.GetLanUrls()) == 0 {
+		return nil, cast.NewError("media_server_loopback", castCopyLoopback)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, castResolveTimeout)
+	defer cancel()
+	resp, err := m.client.RegisterCastStream(callCtx, &pbv1.RegisterCastStreamRequest{
+		StreamUrl:   strings.TrimSpace(in.StreamURL),
+		ContentType: strings.TrimSpace(in.ContentType),
+		DurationMs:  in.DurationMS,
+	})
+	if err != nil {
+		return nil, cast.NewError("stream_not_castable", castCopyStreamFailed)
+	}
+	path := strings.TrimSpace(resp.GetPath())
+	if path == "" || !strings.HasPrefix(path, "/") {
+		return nil, cast.NewError("stream_not_castable", castCopyStreamFailed)
+	}
+	base := strings.TrimRight(strings.TrimSpace(status.GetLanUrls()[0]), "/")
+	mediaURL := base + path
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = "Now playing"
+	}
+	track := cast.Track{
+		Title:      title,
+		Artist:     in.ArtistName,
+		Album:      in.Album,
+		MimeType:   strings.TrimSpace(in.ContentType),
+		DurationMS: in.DurationMS,
+		MediaURL:   mediaURL,
+	}
+	return &castHandoff{
+		device:     device,
+		track:      track,
+		mediaURL:   mediaURL,
+		metadata:   cast.DIDL(track),
+		title:      title,
+		durationMS: in.DurationMS,
+		mimeType:   strings.TrimSpace(in.ContentType),
+	}, nil
 }
 
 func castResolveError(err error) *cast.Error {
@@ -906,6 +963,10 @@ type castTrackRequest struct {
 	DurationMS int64  `json:"duration_ms"`
 	ContentID  string `json:"content_id"`
 	PiecesRoot string `json:"pieces_root"`
+	// StreamURL lets a non-library track that is already playing locally be
+	// proxied by the core's cast stream endpoint (UI M66.5).
+	StreamURL   string `json:"stream_url"`
+	ContentType string `json:"content_type"`
 }
 
 type castPrepareRequest struct {

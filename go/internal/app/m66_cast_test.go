@@ -50,6 +50,10 @@ type fakeCastDaemon struct {
 	manifestErr   error
 	manifestPages []*pbv1.ExportLibraryManifestResponse
 	manifestCalls int
+
+	streamPath  string
+	streamErr   error
+	streamCalls []*pbv1.RegisterCastStreamRequest
 }
 
 func (f *fakeCastDaemon) IsConnected() bool { return f.connected }
@@ -70,6 +74,18 @@ func (f *fakeCastDaemon) ResolveLibraryPath(_ context.Context, key *pbv1.Library
 		return &pbv1.ResolveLibraryPathResponse{Found: true, Item: item}, nil
 	}
 	return &pbv1.ResolveLibraryPathResponse{Found: false}, nil
+}
+
+func (f *fakeCastDaemon) RegisterCastStream(_ context.Context, req *pbv1.RegisterCastStreamRequest) (*pbv1.RegisterCastStreamResponse, error) {
+	f.streamCalls = append(f.streamCalls, req)
+	if f.streamErr != nil {
+		return nil, f.streamErr
+	}
+	path := f.streamPath
+	if path == "" {
+		path = "/cast/test-token"
+	}
+	return &pbv1.RegisterCastStreamResponse{Path: path, ExpiresAtUnix: time.Now().Add(time.Hour).Unix()}, nil
 }
 
 func (f *fakeCastDaemon) ExportLibraryManifest(context.Context, *pbv1.ExportLibraryManifestRequest) (*pbv1.ExportLibraryManifestResponse, error) {

@@ -105,6 +105,8 @@ void GoCastBackend::prepare(const QVariantMap& track) {
     trackPayload.insert(QStringLiteral("duration_ms"), track.value(QStringLiteral("duration_ms")));
     trackPayload.insert(QStringLiteral("content_id"), track.value(QStringLiteral("content_id")));
     trackPayload.insert(QStringLiteral("pieces_root"), track.value(QStringLiteral("pieces_root")));
+    trackPayload.insert(QStringLiteral("stream_url"), track.value(QStringLiteral("stream_url")));
+    trackPayload.insert(QStringLiteral("content_type"), track.value(QStringLiteral("content_type")));
     params.insert(QStringLiteral("track"), trackPayload);
     m_bridge->callAsyncParams(QStringLiteral("cast.prepare"), params);
 }

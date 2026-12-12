@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
-core_commit=a4a022f76be0873c4ca2707c7e237986e20b2929
-core_commit_subject=feat(m38): remote player registry and command stream (daemon half of UI M70)
-api_proto_sha256=743310591e75e598b4e187599688d6cc10b0b1d53055160bf6550f53366372c6
+core_repo=../peerpolis
+core_commit=df4e158b2a53aebf519fb544b9765f8b93cf9882
+core_commit_subject=feat(m34-3): cast stream proxy for non-library tracks
+api_proto_sha256=bd426d2253faba64303bbaf49ad7ea92f8a411e30805b711ef87a4432b842e09
 core_proto_sha256=a5c213e03a0dcf18b13fa326968b0d708c6e568fa163530b8216c4f61424e04a
-rpc_count=142
+rpc_count=143

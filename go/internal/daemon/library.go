@@ -111,6 +111,23 @@ func (c *Client) ResolveLibraryPath(ctx context.Context, key *pbv1.LibraryKey) (
 	return resp, nil
 }
 
+// RegisterCastStream exposes a loopback stream URL through the media server so a
+// cast receiver can fetch a track that is not in the shared library.
+func (c *Client) RegisterCastStream(ctx context.Context, req *pbv1.RegisterCastStreamRequest) (*pbv1.RegisterCastStreamResponse, error) {
+	if req == nil {
+		return nil, errors.New("cast stream request is required")
+	}
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.RegisterCastStream(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
 // ScanLibraryRoot re-attaches moved files, marks missing items and reports counts.
 func (c *Client) ScanLibraryRoot(ctx context.Context, dryRun bool) (*pbv1.ScanLibraryRootResponse, error) {
 	svc, err := c.activeService()

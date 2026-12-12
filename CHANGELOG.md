@@ -6,6 +6,36 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.5 — Cast Non-Library Tracks
+([SPEC.md §8 UI M66.5](SPEC.md#ui-milestone-665-cast-non-library-tracks)).
+
+### Added
+
+- **Cast the track that is playing locally** even when it is not in the shared
+  library. When the library resolve fails, `cast.prepare` registers the player's
+  current loopback stream URL through the core's new `RegisterCastStream` RPC,
+  builds the LAN `/cast/<token>` URL and casts it with the title/artist/album
+  metadata. Library tracks keep using `/media/<id>`.
+- The local player's current stream URL and content type now travel through the
+  C++ cast prepare payload, so the receiver loads the exact source the local
+  player is using.
+
+### Security
+
+- The core proxy only accepts `http://<daemon-stream-base>/stream/...` URLs,
+  issues 128-bit tokens, expires them after 2 hours and caps the registry; no
+  arbitrary loopback/admin URL is exposed.
+
+### Verification
+
+- `TestM66_5NonLibraryTrackUsesCastProxy`, `nonLibraryTrackCarriesStreamUrl`
+  (`m66_1_ui`), the core `TestM34_3*`, the full ctest suite, `CGO_ENABLED=0`,
+  `-race`, `make release-check`, `make verify`.
+
 ## [0.88.0] - 2026-12-12
 
 ### Milestone
@@ -27,6 +57,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - `m77_ui` (`TestM77ArtistTopTracksRanking`, `TestM77TopTracksBatchExpansion`,
   empty state), `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
   `make release-check`, and `make verify` pass.
+
 
 ## [0.87.0] - 2026-12-12
 

@@ -279,6 +279,7 @@ public:
     bool castActive() const { return m_castActive; }
     bool paused() const { return m_playbackState == QStringLiteral("paused"); }
     QUrl currentStreamUrl() const { return m_currentStreamUrl; }
+    QString currentStreamContentType() const { return m_currentStreamContentType; }
     QString streamVisibility() const { return m_streamVisibility; }
     QString streamGroupName() const { return m_streamGroupName; }
     QString streamCodec() const { return m_streamCodec; }
@@ -759,6 +760,7 @@ private:
     bool m_nowPlayingActive{false};
     bool m_castActive{false};
     QUrl m_currentStreamUrl;
+    QString m_currentStreamContentType;
     QString m_streamGroupId;
     QString m_streamInfoHash;
     QString m_streamInfoHashV2;

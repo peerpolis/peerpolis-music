@@ -26,6 +26,12 @@ public:
     QVariantMap currentTrack() const override {
         return m_audio != nullptr ? m_audio->currentTrack() : QVariantMap();
     }
+    QString currentStreamUrl() const override {
+        return m_audio != nullptr ? m_audio->currentStreamUrl().toString() : QString();
+    }
+    QString currentStreamContentType() const override {
+        return m_audio != nullptr ? m_audio->currentStreamContentType() : QString();
+    }
     void pauseLocal() override {
         if (m_audio != nullptr) {
             m_audio->pause();
@@ -260,6 +266,8 @@ void CastController::startCast(const QString& deviceUdn) {
     setPhase(Phase::Preparing);
     QVariantMap track = m_player->currentTrack();
     track.insert(QStringLiteral("device_udn"), deviceUdn);
+    track.insert(QStringLiteral("stream_url"), m_player->currentStreamUrl());
+    track.insert(QStringLiteral("content_type"), m_player->currentStreamContentType());
     m_backend->prepare(track);
 }
 

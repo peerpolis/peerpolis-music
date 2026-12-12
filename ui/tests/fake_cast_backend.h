@@ -133,6 +133,8 @@ public:
     qint64 positionMs() const override { return position; }
     qint64 durationMs() const override { return duration; }
     QVariantMap currentTrack() const override { return track; }
+    QString currentStreamUrl() const override { return streamUrl; }
+    QString currentStreamContentType() const override { return streamContentType; }
 
     void pauseLocal() override {
         calls.append(QStringLiteral("pause"));
@@ -191,6 +193,8 @@ public:
     QString nextStreamUrl{QStringLiteral("http://127.0.0.1:17420/stream/youtube/token")};
     QString nextContentType{QStringLiteral("audio/ogg")};
     qint64 nextDurationMs = 180000;
+    QString streamUrl{QStringLiteral("http://127.0.0.1:17420/stream/youtube/token")};
+    QString streamContentType{QStringLiteral("audio/ogg")};
     qint64 position = 87400;
     qint64 duration = 240000;
     QVariantMap track{{QStringLiteral("title"), QStringLiteral("Song A")},

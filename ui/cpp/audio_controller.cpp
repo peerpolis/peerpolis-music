@@ -1386,6 +1386,7 @@ void AudioController::applyPartyTrack(
         m_positionMs = 0;
         m_currentTrack.clear();
         m_currentStreamUrl.clear();
+    m_currentStreamContentType.clear();
         if (m_partyDriftMs != 0) {
             m_partyDriftMs = 0;
             emit partyDriftMsChanged();
@@ -1881,6 +1882,7 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     recomputeAndApplyReplayGain();
 
     const bool doFadeIn = m_pendingFadeInOnNextStream && m_crossfadeSec > 0.0 && supportsCrossfade();
+    m_currentStreamContentType = candidate.value(QStringLiteral("mime_type")).toString();
     m_pendingFadeInOnNextStream = false;
 
     if (m_castQueueAdvance) {
