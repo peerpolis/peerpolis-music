@@ -48,6 +48,9 @@ const (
 	// FeatureContinuity gates Core M37.1's durable cross-device continuity RPCs.
 	// Appended last so existing feature ordering stays stable.
 	FeatureContinuity Feature = "continuity"
+	// FeatureRemotePlayer gates Core M38's remote player stream and registry
+	// (the daemon half of UI M70).
+	FeatureRemotePlayer Feature = "remote_player"
 )
 
 // AllFeatures is the stable order used for messages and UI flags.
@@ -64,6 +67,7 @@ var AllFeatures = []Feature{
 	FeatureYouTube,
 	FeatureLibraryCuration,
 	FeatureContinuity,
+	FeatureRemotePlayer,
 }
 
 // Capabilities is the per-connection capability snapshot exposed in daemon.status.
@@ -154,6 +158,8 @@ func FeatureDisabledMessage(f Feature) string {
 		return "Library curation (tag editing, artwork and duplicate merge) requires peerpolisd 0.56.0 or newer (Core M36). This daemon keeps its library read-only from the client."
 	case FeatureContinuity:
 		return "Cross-device continuity requires peerpolisd 0.55.0 or newer (Core M37.1). Update PeerPolis Core to see and continue playback from your other devices."
+	case FeatureRemotePlayer:
+		return "Remote playback control requires peerpolisd 0.58.0 or newer (Core M38). This daemon cannot accept commands for this player."
 	default:
 		return "This peerpolisd build does not support the requested feature. Upgrade peerpolisd."
 	}
@@ -249,7 +255,10 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 	if svc == nil {
 		return
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// YouTube extraction can be slow on a loaded machine (the daemon allows up
+	// to 20 s for the yt-dlp probe); give the probe batch enough room instead of
+	// misclassifying a transient timeout as an old daemon.
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	type result struct {
@@ -320,12 +329,23 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 			_, err := svc.GetContinuityState(ctx, &pbv1.GetContinuityStateRequest{MaxAgeDays: 1})
 			return err
 		}},
+		{FeatureRemotePlayer, func(ctx context.Context) error {
+			// Cheap, unary, and successful even when the console is disabled:
+			// it separates "daemon predates M38" (Unimplemented) from an
+			// intentionally disabled console (enabled=false).
+			_, err := svc.ListRemotePlayers(ctx, &pbv1.ListRemotePlayersRequest{})
+			return err
+		}},
 	}
 
 	results := make(chan result, len(probes)+1)
 	run := func(p probe) {
 		go func() {
-			callCtx, callCancel := context.WithTimeout(probeCtx, 2*time.Second)
+			callTimeout := 2 * time.Second
+			if p.feature == FeatureYouTube {
+				callTimeout = 12 * time.Second
+			}
+			callCtx, callCancel := context.WithTimeout(probeCtx, callTimeout)
 			defer callCancel()
 			err := p.call(callCtx)
 			if err == nil {
@@ -345,8 +365,10 @@ func (c *Client) probeCapabilities(ctx context.Context, svc pbv1.DaemonServiceCl
 				return
 			}
 			if code == codes.Unavailable || code == codes.DeadlineExceeded || code == codes.Canceled {
-				// Ambiguous transport failure: keep the feature unprobed for this epoch.
-				results <- result{feature: p.feature, ok: false}
+				// Ambiguous transport/probe failure. A daemon whose reported
+				// version proves the feature exists must not be downgraded just
+				// because one probe was slow (e.g. ProbeYouTube under CPU load).
+				results <- result{feature: p.feature, ok: ambiguousProbeSupport(p.feature, version)}
 				return
 			}
 			// Any other status proves the RPC exists (InvalidArgument, FailedPrecondition, ...).
@@ -418,4 +440,20 @@ func (c *Client) resetCapabilities() {
 	c.status.CapabilityMessages = c.capabilities.Messages()
 	c.status.Compatibility = EvaluateCompatibility(false, "", c.capabilities)
 	c.mu.Unlock()
+}
+
+// ambiguousProbeSupport decides whether a probe that failed for transport/timing
+// reasons should still count as supported. It only trusts the semantic version
+// when the daemon reported a known, non-legacy version at or above the feature
+// minimum; otherwise the feature stays unprobed.
+func ambiguousProbeSupport(feature Feature, daemonVersion string) bool {
+	min, known := FeatureMinimumVersion(feature)
+	if !known {
+		return false
+	}
+	parsed, ok := ParseDaemonVersion(daemonVersion)
+	if !ok || IsLegacyVersion(parsed) {
+		return false
+	}
+	return CompareCore(parsed, min) >= 0
 }

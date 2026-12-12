@@ -34,12 +34,48 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.93.0" date="2026-12-12">
+    <release version="0.96.0" date="2026-12-12">
       <description>
         <p>
           Bring your library from Spotify or YouTube Music: a six-step wizard
           previews exactly what matches, imports playlists and liked songs
           without duplicates, and saves playlists back out as M3U8 or JSON.
+        </p>
+      </description>
+    </release>
+    <release version="0.95.1" date="2026-12-12">
+      <description>
+        <p>
+          Fixes YouTube Music being disabled after a slow capability probe on a
+          current daemon.
+        </p>
+      </description>
+    </release>
+    <release version="0.95.0" date="2026-12-12">
+      <description>
+        <p>
+          Chromecast names with accents display correctly, TVs no longer vanish
+          from the picker between refreshes, and cast media URLs follow the
+          device's own network interface.
+        </p>
+      </description>
+    </release>
+    <release version="0.94.0" date="2026-12-12">
+      <description>
+        <p>
+          Volume is remembered across sessions, muted/zero volume is visible,
+          and playback can pause automatically when muted.
+        </p>
+      </description>
+    </release>
+    <release version="0.93.0" date="2026-12-12">
+      <description>
+        <p>
+          Lets a phone browser with a console token drive this desktop player
+          after you allow it once: play, pause, next, previous, seek and
+          optional volume, with a single controller at a time, owner input
+          always taking back control, and an expiring queue that never replays
+          a stale action.
         </p>
       </description>
     </release>

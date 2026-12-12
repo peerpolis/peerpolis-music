@@ -15,8 +15,8 @@ import (
 const (
 	serviceName        = "_googlecast._tcp"
 	serviceDomain      = "local."
-	defaultBrowse      = 3 * time.Second
-	maxBrowse          = 6 * time.Second
+	defaultBrowse      = 5 * time.Second
+	maxBrowse          = 8 * time.Second
 	maxDiscoveryDevice = 32
 	maxTextLen         = 256
 	defaultCastPort    = 8009
@@ -89,7 +89,7 @@ func deviceFromEntry(entry *zeroconf.ServiceEntry) (cast.Device, bool) {
 	}
 	name := boundText(txtValue(entry.Text, "fn"))
 	if name == "" {
-		name = boundText(entry.Instance)
+		name = boundText(unescapeDNSText(entry.Instance))
 	}
 	if name == "" {
 		name = "Chromecast"
@@ -162,11 +162,40 @@ func txtValue(text []string, key string) string {
 	prefix := key + "="
 	for _, entry := range text {
 		if strings.HasPrefix(entry, prefix) {
-			return boundText(entry[len(prefix):])
+			return boundText(unescapeDNSText(entry[len(prefix):]))
 		}
 	}
 	return ""
 }
+
+// unescapeDNSText decodes the DNS presentation escapes that miekg/dns applies
+// to TXT strings (`\DDD` decimal for every non-ASCII byte, plus `\\` and `\"`).
+// Without this, a UTF-8 name such as "Escritório" surfaces as "Escrit\195\179rio".
+func unescapeDNSText(value string) string {
+	if !strings.Contains(value, "\\") {
+		return value
+	}
+	out := make([]byte, 0, len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] != '\\' || i+1 >= len(value) {
+			out = append(out, value[i])
+			continue
+		}
+		if i+3 < len(value) && isDecimalDigit(value[i+1]) && isDecimalDigit(value[i+2]) && isDecimalDigit(value[i+3]) {
+			decoded := int(value[i+1]-'0')*100 + int(value[i+2]-'0')*10 + int(value[i+3]-'0')
+			if decoded <= 255 {
+				out = append(out, byte(decoded))
+				i += 3
+				continue
+			}
+		}
+		out = append(out, value[i+1])
+		i++
+	}
+	return string(out)
+}
+
+func isDecimalDigit(b byte) bool { return b >= '0' && b <= '9' }
 
 func boundText(value string) string {
 	value = strings.TrimSpace(value)

@@ -112,6 +112,7 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureYouTube:            true,
 			FeatureLibraryCuration:    true,
 			FeatureContinuity:         true,
+			FeatureRemotePlayer:       true,
 		},
 	}
 	missingTwo := Capabilities{
@@ -129,6 +130,7 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 			FeatureYouTube:            true,
 			FeatureLibraryCuration:    true,
 			FeatureContinuity:         true,
+			FeatureRemotePlayer:       true,
 		},
 	}
 
@@ -137,11 +139,11 @@ func TestEvaluateCompatibilityStates(t *testing.T) {
 		t.Fatalf("unexpected disconnected compat: %+v", dis)
 	}
 
-	okCompat := EvaluateCompatibility(true, "0.15.0+dev", allOK)
-	if okCompat.State != CompatStateOK || okCompat.ParsedVersion != "0.15.0" || okCompat.Legacy {
+	okCompat := EvaluateCompatibility(true, "0.58.0+dev", allOK)
+	if okCompat.State != CompatStateOK || okCompat.ParsedVersion != "0.58.0" || okCompat.Legacy {
 		t.Fatalf("unexpected ok compat: %+v", okCompat)
 	}
-	if okCompat.Message != "Compatible with peerpolisd 0.15.0+dev." {
+	if okCompat.Message != "Compatible with peerpolisd 0.58.0+dev." {
 		t.Fatalf("unexpected ok message: %q", okCompat.Message)
 	}
 

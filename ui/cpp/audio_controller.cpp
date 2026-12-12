@@ -423,6 +423,11 @@ void AudioController::attachCoreBridge(CoreBridge* bridge) {
         disconnect(m_coreBridge, nullptr, this, nullptr);
     }
     m_coreBridge = bridge;
+    if (m_coreBridge != nullptr && m_remotePublishDebounce.interval() == 0) {
+        m_remotePublishDebounce.setSingleShot(true);
+        m_remotePublishDebounce.setInterval(400);
+        connect(&m_remotePublishDebounce, &QTimer::timeout, this, &AudioController::publishRemoteStateNow);
+    }
     if (m_coreBridge != nullptr) {
         connect(m_coreBridge, &CoreBridge::callCompleted, this, &AudioController::onCoreCallCompleted);
         connect(m_coreBridge, &CoreBridge::coreEvent, this, &AudioController::onCoreEvent);
@@ -610,6 +615,7 @@ void AudioController::play() {
         m_backend->play();
     }
     scheduleContinuityPublish(QStringLiteral("play"));
+    scheduleRemoteStatePublish();
 }
 
 void AudioController::pause() {
@@ -625,6 +631,7 @@ void AudioController::pause() {
     }
     schedulePlaybackSessionSave(false);
     scheduleContinuityPublish(QStringLiteral("pause"));
+    scheduleRemoteStatePublish();
 }
 
 void AudioController::setCastQueueAdvance(bool active) {
@@ -643,6 +650,7 @@ void AudioController::togglePlayPause() {
     if (m_castActive) {
         return;
     }
+    reportRemoteOwnerInput(QStringLiteral("play_pause"));
     if (playing()) {
         pause();
     } else {
@@ -679,6 +687,7 @@ void AudioController::stop() {
     setSessionRestored(false);
     schedulePlaybackSessionSave(false);
     scheduleContinuityPublish(QStringLiteral("stop"));
+    scheduleRemoteStatePublish();
 }
 
 void AudioController::seekToMs(qint64 posMs) {
@@ -686,6 +695,7 @@ void AudioController::seekToMs(qint64 posMs) {
         // The renderer is the single owner of the playhead while casting.
         return;
     }
+    reportRemoteOwnerInput(QStringLiteral("seek"));
     if (m_partyModeActive && !m_partySyncInProgress) {
         const qint64 dur = durationMs();
         qint64 clamped = std::max<qint64>(0, posMs);
@@ -727,6 +737,7 @@ void AudioController::seekToMsInternal(qint64 posMs) {
     emit seeked(clamped);
     updateActiveLyricForPosition(clamped);
     scheduleContinuityPublish(QStringLiteral("seek_settle"));
+    scheduleRemoteStatePublish();
 }
 
 void AudioController::seekRelativeMs(qint64 deltaMs) {
@@ -746,6 +757,8 @@ void AudioController::setVolume(qreal vol) {
         m_backend->setVolume(m_volume);
     }
     emit volumeChanged();
+    reportRemoteOwnerInput(QStringLiteral("volume"));
+    scheduleRemoteStatePublish();
 }
 
 void AudioController::setMuted(bool muted) {
@@ -756,7 +769,22 @@ void AudioController::setMuted(bool muted) {
     if (m_backend) {
         m_backend->setMuted(m_muted);
     }
+    // UI M84: muting can be treated as an intentional pause, so silence is not
+    // mistaken for a playback failure.
+    if (m_muted && m_pauseOnMute && playing()) {
+        pause();
+    }
     emit mutedChanged();
+    reportRemoteOwnerInput(QStringLiteral("mute"));
+    scheduleRemoteStatePublish();
+}
+
+void AudioController::setPauseOnMute(bool enabled) {
+    if (m_pauseOnMute == enabled) {
+        return;
+    }
+    m_pauseOnMute = enabled;
+    emit pauseOnMuteChanged();
 }
 
 void AudioController::toggleMute() {
@@ -1623,6 +1651,7 @@ void AudioController::next() {
     if (m_castActive) {
         return;
     }
+    reportRemoteOwnerInput(QStringLiteral("next"));
     if (m_partyModeActive && !m_partySyncInProgress) {
         if (m_partyIsHost) {
             emit partyTransportRequested(QStringLiteral("next"), m_positionMs);
@@ -1637,11 +1666,14 @@ void AudioController::previous() {
     if (m_castActive) {
         return;
     }
+    reportRemoteOwnerInput(QStringLiteral("prev"));
     if (!hasCurrentTrack()) {
         return;
     }
     if (m_positionMs > 3000) {
+        m_internalTransport = true;
         seekToMs(0);
+        m_internalTransport = false;
         return;
     }
     cancelCrossfade();
@@ -1666,7 +1698,9 @@ void AudioController::previous() {
         activateTrack(m_contextTracks.at(m_playOrder.at(m_orderCursor)));
         return;
     }
+    m_internalTransport = true;
     seekToMs(0);
+    m_internalTransport = false;
 }
 
 void AudioController::setShuffle(bool enabled) {
@@ -4345,6 +4379,7 @@ void AudioController::emitCurrentTrackChanged() {
     // UI Milestone 71: every activation (play list, next, gapless handoff, restore) funnels
     // through here; the restore/continuation guard inside suppresses the echo.
     scheduleContinuityPublish(QStringLiteral("track_change"));
+    scheduleRemoteStatePublish();
 }
 
 void AudioController::setNowPlayingActive(bool active) {
@@ -4555,6 +4590,10 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
 }
 
 void AudioController::onCoreEvent(const QString& eventType, const QString& payloadJson) {
+    if (eventType == QStringLiteral("remote.player.command")) {
+        applyRemoteCommand(payloadJson);
+        return;
+    }
     if (eventType == QStringLiteral("stream.resolve.progress")) {
         const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
         if (doc.isObject()) {
@@ -4643,5 +4682,127 @@ void AudioController::onCoreEvent(const QString& eventType, const QString& paylo
         if (changed) {
             emit currentStreamChanged();
         }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// UI Milestone 70: remote playback target
+// ---------------------------------------------------------------------------
+
+void AudioController::reportRemoteOwnerInput(const QString& action) {
+    if (m_remoteApplying || m_internalTransport) {
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("action"), action);
+    m_coreBridge->callAsyncParams(QStringLiteral("remote.player.ownerInput"), params);
+}
+
+void AudioController::scheduleRemoteStatePublish() {
+    if (m_remoteApplying) {
+        return;
+    }
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    m_remotePublishDebounce.start();
+}
+
+void AudioController::publishRemoteStateNow() {
+    if (m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    QVariantMap params;
+    params.insert(QStringLiteral("playing"), playing());
+    params.insert(QStringLiteral("title"), m_currentTrack.value(QStringLiteral("title")).toString());
+    params.insert(QStringLiteral("artist"), m_currentTrack.value(QStringLiteral("artist_name")).toString());
+    params.insert(QStringLiteral("position_ms"), m_positionMs);
+    params.insert(QStringLiteral("duration_ms"), durationMs());
+    params.insert(QStringLiteral("volume"), static_cast<int>(std::lround(std::clamp(m_volume, 0.0, 1.0) * 100.0)));
+    params.insert(QStringLiteral("revision"), QVariant::fromValue<qulonglong>(++m_remoteStateRevision));
+    m_coreBridge->callAsyncParams(QStringLiteral("remote.player.statePublish"), params);
+}
+
+void AudioController::takeBackRemoteControl() {
+    reportRemoteOwnerInput(QStringLiteral("take_back"));
+}
+
+void AudioController::applyRemoteCommand(const QString& payloadJson) {
+    const QJsonDocument doc = QJsonDocument::fromJson(payloadJson.toUtf8());
+    if (!doc.isObject()) {
+        return;
+    }
+    const QJsonObject obj = doc.object();
+    const QString commandId = obj.value(QStringLiteral("command_id")).toString();
+    const QString action = obj.value(QStringLiteral("action")).toString();
+    if (commandId.isEmpty() || action.isEmpty()) {
+        return;
+    }
+    QString status = QStringLiteral("applied");
+    QString code;
+    if (m_castActive) {
+        status = QStringLiteral("rejected");
+        code = QStringLiteral("cast_active");
+    } else if (action == QStringLiteral("set_volume")) {
+        const int volume = obj.value(QStringLiteral("volume")).toInt(-1);
+        if (volume < 0 || volume > 100) {
+            status = QStringLiteral("rejected");
+            code = QStringLiteral("out_of_range");
+        } else {
+            m_remoteApplying = true;
+            setVolume(static_cast<qreal>(volume) / 100.0);
+            m_remoteApplying = false;
+        }
+    } else if (!hasCurrentTrack()) {
+        status = QStringLiteral("rejected");
+        code = QStringLiteral("no_track");
+    } else if (action == QStringLiteral("play")) {
+        m_remoteApplying = true;
+        play();
+        m_remoteApplying = false;
+    } else if (action == QStringLiteral("pause")) {
+        m_remoteApplying = true;
+        pause();
+        m_remoteApplying = false;
+    } else if (action == QStringLiteral("play_pause")) {
+        m_remoteApplying = true;
+        togglePlayPause();
+        m_remoteApplying = false;
+    } else if (action == QStringLiteral("next")) {
+        m_remoteApplying = true;
+        next();
+        m_remoteApplying = false;
+    } else if (action == QStringLiteral("prev")) {
+        m_remoteApplying = true;
+        previous();
+        m_remoteApplying = false;
+    } else if (action == QStringLiteral("seek")) {
+        const qint64 position = obj.value(QStringLiteral("position_ms")).toVariant().toLongLong();
+        const qint64 duration = durationMs();
+        if (position < 0 || (duration > 0 && position > duration)) {
+            status = QStringLiteral("rejected");
+            code = QStringLiteral("out_of_range");
+        } else {
+            m_remoteApplying = true;
+            seekToMs(position);
+            m_remoteApplying = false;
+        }
+    } else {
+        status = QStringLiteral("rejected");
+        code = QStringLiteral("unsupported_action");
+    }
+    publishRemoteStateNow();
+    if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        QVariantMap result;
+        result.insert(QStringLiteral("command_id"), commandId);
+        result.insert(QStringLiteral("status"), status);
+        result.insert(QStringLiteral("error_code"), code);
+        result.insert(QStringLiteral("action"), action);
+        result.insert(QStringLiteral("controller_label"), obj.value(QStringLiteral("controller_label")).toString());
+        m_coreBridge->callAsyncParams(QStringLiteral("remote.player.result"), result);
     }
 }

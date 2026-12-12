@@ -211,8 +211,9 @@ func TestCapabilitiesCompatibilityProbePrecedenceAndHints(t *testing.T) {
 		}
 
 		st := client.Status()
-		if st.Compatibility.State != CompatStateLimited || len(st.Compatibility.MissingFeatures) != 8 {
-			t.Fatalf("expected limited compatibility with 8 missing features, got %+v", st.Compatibility)
+		// Core M38 appends remote_player, so the 0.11.0 daemon is missing nine features.
+		if st.Compatibility.State != CompatStateLimited || len(st.Compatibility.MissingFeatures) != 9 {
+			t.Fatalf("expected limited compatibility with 9 missing features, got %+v", st.Compatibility)
 		}
 		if !strings.Contains(st.CapabilityMessages[string(FeatureGlobalShares)], "requires peerpolisd 0.12.0 or newer") {
 			t.Fatalf("expected version upgrade hint for 0.11.0 global_shares, got %q", st.CapabilityMessages[string(FeatureGlobalShares)])

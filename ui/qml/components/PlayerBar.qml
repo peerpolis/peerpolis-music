@@ -29,6 +29,53 @@ Rectangle {
     property bool partyActive: false
     property bool partyIsHost: false
     property string partyGroupName: ""
+    // UI M84: volume is restored from and persisted to the playback settings.
+    property string pendingVolumeGetReqId: ""
+    property string pendingVolumeSetReqId: ""
+    property bool volumeDirty: false
+
+    function loadVolumeSettings() {
+        if (!playerBar.hasBridge || !playerBar.hasCtrl) return
+        pendingVolumeGetReqId = coreBridge.callAsyncParams("playback.volume.get", {})
+    }
+
+    function scheduleVolumeSave() {
+        volumeDirty = true
+        volumeSaveTimer.restart()
+    }
+
+    function saveVolumeNow() {
+        if (!playerBar.hasBridge || !playerBar.hasCtrl) return
+        volumeDirty = false
+        pendingVolumeSetReqId = coreBridge.callAsyncParams("playback.volume.set", {
+            volume: audioController.volume,
+            pause_on_mute: audioController.pauseOnMute
+        })
+    }
+
+    Component.onCompleted: loadVolumeSettings()
+    Component.onDestruction: if (volumeDirty) saveVolumeNow()
+
+    Timer {
+        id: volumeSaveTimer
+        interval: 350
+        onTriggered: playerBar.saveVolumeNow()
+    }
+
+    Connections {
+        target: (typeof coreBridge !== "undefined" && coreBridge) ? coreBridge : null
+        function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === playerBar.pendingVolumeGetReqId && method === "playback.volume.get") {
+                playerBar.pendingVolumeGetReqId = ""
+                if (ok && data) {
+                    audioController.volume = Math.max(0, Math.min(1, Number(data.volume)))
+                    audioController.pauseOnMute = !!data.pause_on_mute
+                }
+            } else if (requestId === playerBar.pendingVolumeSetReqId && method === "playback.volume.set") {
+                playerBar.pendingVolumeSetReqId = ""
+            }
+        }
+    }
 
     signal openArtist(string mbid, var hint)
     signal openAlbum(string mbid, var hint)
@@ -53,6 +100,9 @@ Rectangle {
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     // UI Milestone 66: casting state. When castController is absent (stub-based tests)
     // every property below degrades to the existing local-only behavior.
+    // UI Milestone 70: true while another device holds the remote-control lease.
+    property bool remoteControlled: false
+    property string remoteControllerLabel: ""
     readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
     readonly property bool castActive: hasCast && castController.casting
     readonly property bool castBusy: hasCast && castController.busy
@@ -1300,6 +1350,58 @@ Rectangle {
                 }
             }
 
+            Rectangle {
+                id: remoteChip
+                objectName: "playerRemoteChip"
+                visible: playerBar.remoteControlled
+                implicitHeight: 24
+                implicitWidth: remoteChipRow.implicitWidth + Theme.spaceSm * 2
+                radius: Theme.radiusSm
+                color: Theme.bgElevated
+                border.color: Theme.accent
+                border.width: 1
+                Accessible.role: Accessible.StaticText
+                Accessible.name: qsTr("Controlled by %1").arg(playerBar.remoteControllerLabel.length > 0
+                                                               ? playerBar.remoteControllerLabel
+                                                               : qsTr("another device"))
+                Accessible.description: qsTr("Another device is controlling this player. Using this device's controls takes control back.")
+
+                RowLayout {
+                    id: remoteChipRow
+                    anchors.centerIn: parent
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        objectName: "playerRemoteChipLabel"
+                        text: qsTr("Controlled by %1").arg(playerBar.remoteControllerLabel.length > 0
+                                                            ? playerBar.remoteControllerLabel
+                                                            : qsTr("another device"))
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: 150
+                    }
+
+                    ToolButton {
+                        objectName: "playerRemoteTakeBack"
+                        text: qsTr("Take back")
+                        implicitHeight: 20
+                        Accessible.name: qsTr("Take back control")
+                        Accessible.description: qsTr("Stops remote commands and returns control to this device")
+                        onClicked: {
+                            if (playerBar.hasCtrl) audioController.takeBackRemoteControl()
+                        }
+                        HoverToolTip {
+                            text: qsTr("Return control to this device")
+                        }
+                    }
+                }
+
+                HoverToolTip {
+                    text: qsTr("Another device is controlling this player. Using this device's controls takes control back.")
+                }
+            }
+
             ToolButton {
                 id: devicesBtn
                 objectName: "playerDevicesButton"
@@ -1436,6 +1538,16 @@ Rectangle {
                 }
             }
 
+            Label {
+                objectName: "playerMutedLabel"
+                visible: playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01)
+                text: qsTr("Muted")
+                color: Theme.statusWarning
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                Accessible.name: qsTr("Audio is muted")
+            }
+
             Slider {
                 id: volumeSlider
                 objectName: "volumeSlider"
@@ -1451,6 +1563,7 @@ Rectangle {
                     if (playerBar.hasCtrl) {
                         audioController.setMuted(false)
                         audioController.setVolume(value)
+                        playerBar.scheduleVolumeSave()
                     }
                 }
 

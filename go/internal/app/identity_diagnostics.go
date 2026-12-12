@@ -381,18 +381,18 @@ type DiagnosticsDTO struct {
 
 // YouTubeDiagnosticsDTO projects Core M20.3 YouTubeTelemetry for Diagnostics.
 type YouTubeDiagnosticsDTO struct {
-	Enabled             bool   `json:"enabled"`
-	CapabilityState     string `json:"capability_state"`
-	YtDlpVersion        string `json:"yt_dlp_version,omitempty"`
-	FFmpegAvailable     bool   `json:"ffmpeg_available"`
-	ActiveJobs          uint64 `json:"active_jobs"`
-	QueuedJobs          uint64 `json:"queued_jobs"`
-	SearchesTotal       uint64 `json:"searches_total"`
-	SearchFailuresTotal uint64 `json:"search_failures_total"`
-	DownloadsReadyTotal uint64 `json:"downloads_ready_total"`
-	DownloadsErrorTotal uint64 `json:"downloads_error_total"`
-	BytesDownloaded     uint64 `json:"bytes_downloaded"`
-	RateLimitedTotal    uint64 `json:"rate_limited_total"`
+	Enabled              bool   `json:"enabled"`
+	CapabilityState      string `json:"capability_state"`
+	YtDlpVersion         string `json:"yt_dlp_version,omitempty"`
+	FFmpegAvailable      bool   `json:"ffmpeg_available"`
+	ActiveJobs           uint64 `json:"active_jobs"`
+	QueuedJobs           uint64 `json:"queued_jobs"`
+	SearchesTotal        uint64 `json:"searches_total"`
+	SearchFailuresTotal  uint64 `json:"search_failures_total"`
+	DownloadsReadyTotal  uint64 `json:"downloads_ready_total"`
+	DownloadsErrorTotal  uint64 `json:"downloads_error_total"`
+	BytesDownloaded      uint64 `json:"bytes_downloaded"`
+	RateLimitedTotal     uint64 `json:"rate_limited_total"`
 	StreamRefreshesTotal uint64 `json:"stream_refreshes_total"`
 }
 

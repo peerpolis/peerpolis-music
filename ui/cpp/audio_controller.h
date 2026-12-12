@@ -53,6 +53,7 @@ class AudioController : public QObject {
 
     Q_PROPERTY(qreal volume READ volume WRITE setVolume NOTIFY volumeChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY mutedChanged)
+    Q_PROPERTY(bool pauseOnMute READ pauseOnMute WRITE setPauseOnMute NOTIFY pauseOnMuteChanged)
     Q_PROPERTY(QVariantList audioDevices READ audioDevices NOTIFY audioDevicesChanged)
     Q_PROPERTY(QString currentAudioDeviceId READ currentAudioDeviceId NOTIFY currentAudioDeviceIdChanged)
     Q_PROPERTY(QString currentAudioDeviceName READ currentAudioDeviceName NOTIFY currentAudioDeviceIdChanged)
@@ -240,6 +241,7 @@ public:
 
     qreal volume() const { return m_volume; }
     bool muted() const { return m_muted; }
+    bool pauseOnMute() const { return m_pauseOnMute; }
     QVariantList audioDevices() const { return m_audioDevices; }
     QString currentAudioDeviceId() const { return m_currentAudioDeviceId; }
     QString currentAudioDeviceName() const { return m_currentAudioDeviceName; }
@@ -414,6 +416,10 @@ public:
     // local audio; castStreamReady carries the URL to the cast orchestrator.
     void setCastQueueAdvance(bool active);
 
+    // UI Milestone 70: explicit "take back control" for the remote-controller chip.
+    // It reports owner input so the daemon clears the controller lease immediately.
+    Q_INVOKABLE void takeBackRemoteControl();
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
@@ -423,6 +429,7 @@ public:
 
     Q_INVOKABLE void setVolume(qreal volume);
     Q_INVOKABLE void setMuted(bool muted);
+    Q_INVOKABLE void setPauseOnMute(bool enabled);
     Q_INVOKABLE void toggleMute();
     Q_INVOKABLE void selectAudioDevice(const QString& deviceId);
 
@@ -514,6 +521,7 @@ signals:
     void durationMsChanged();
     void volumeChanged();
     void mutedChanged();
+    void pauseOnMuteChanged();
     void audioDevicesChanged();
     void currentAudioDeviceIdChanged();
     void backendChanged();
@@ -675,6 +683,18 @@ private:
     void onCoreCallCompleted(const QString& requestId, const QString& method, bool ok, const QVariant& data, const QString& error);
     void onCoreEvent(const QString& eventType, const QString& payloadJson);
 
+    // UI Milestone 70: remote playback target. A remote command applies through the
+    // same invokables as the local UI, so m_remoteApplying suppresses owner reporting
+    // and m_internalTransport suppresses it for internal seeks (e.g. previous()).
+    void applyRemoteCommand(const QString& payloadJson);
+    void reportRemoteOwnerInput(const QString& action);
+    void scheduleRemoteStatePublish();
+    void publishRemoteStateNow();
+    bool m_remoteApplying{false};
+    bool m_internalTransport{false};
+    QTimer m_remotePublishDebounce;
+    quint64 m_remoteStateRevision{0};
+
     std::unique_ptr<AudioBackend> m_backend;
     bool m_customBackendInjected{false};
     QMediaDevices m_mediaDevices;
@@ -695,6 +715,7 @@ private:
     qint64 m_playerDurationMs{0};
     qreal m_volume{0.8};
     bool m_muted{false};
+    bool m_pauseOnMute{false};
     QVariantList m_audioDevices;
     QString m_currentAudioDeviceId;
     QString m_currentAudioDeviceName;

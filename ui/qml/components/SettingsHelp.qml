@@ -176,6 +176,25 @@ QtObject {
         "continuity.status": {
             text: qsTr("Shows whether cross-device continuity is available and how many devices will not offer a launch prompt.")
         },
+        "remote_control.enabled": {
+            text: qsTr("Let another device that knows this daemon's console token control this player after you allow it."),
+            note: qsTr("Turning this off detaches this player from the daemon within a few seconds. Allowed controllers stay listed until you revoke them.")
+        },
+        "remote_control.status": {
+            text: qsTr("Shows whether this daemon exposes remote playback control and whether the console is reachable on the LAN."),
+            note: qsTr("A LAN console without TLS is reachable by anyone on the network who obtains a token.")
+        },
+        "remote_control.toasts": {
+            text: qsTr("Show a short notification when another allowed device changes playback here.")
+        },
+        "action.remote_control_revoke": {
+            text: qsTr("Revoke one controller's access to this player."),
+            note: qsTr("The controller must ask again before it can control this player.")
+        },
+        "action.remote_control_revoke_all": {
+            text: qsTr("Revoke every controller's access to this player."),
+            note: qsTr("Every controller must ask again before it can control this player.")
+        },
         "action.continuity_devices": {
             text: qsTr("Open the list of devices that last reported playback so you can continue from one of them, paused.")
         },
@@ -203,6 +222,10 @@ QtObject {
         "playback.speed": {
             text: qsTr("Playback rate between 0.5× and 2×. The preference is stored on this device and applied again on the next launch."),
             note: qsTr("Speeds other than 1× can change pitch on some platforms; libmpv preserves pitch.")
+        },
+        "playback.pause_on_mute": {
+            text: qsTr("Pause playback when the player is muted."),
+            note: qsTr("Useful when muting replaces pausing; unmuting leaves playback paused until you press play.")
         },
         "playback.silence_skip": {
             text: qsTr("Trim leading and interior near-silent passages while playing. Files are never modified."),

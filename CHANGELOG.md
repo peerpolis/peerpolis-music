@@ -6,7 +6,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.93.0] - 2026-12-12
+## [0.96.0] - 2026-12-12
 
 ### Milestone
 
@@ -82,213 +82,124 @@ UI Milestone 69 — Migration & Interop
   `-race`, `make proto-check`, `make version-check`, `make release-check` and
   `make verify`.
 
-## [0.88.0] - 2026-12-12
-
-### Milestone
-
-- [UI M77 — Artist Popular Tracks](SPEC.md#ui-milestone-77-artist-popular-tracks)
-
-### Added
-
-- The artist page now shows the catalog's popular tracks above the discography:
-  the **first ten** in catalog rank order, deduplicated by recording MBID/track
-  key, with **"Show N more"** revealing ten at a time until the list is
-  exhausted.
-- A **Top N** count, a **no-popularity-data** empty state, and a footnote that
-  explains rankings come from the catalog while unavailable tracks fall back to
-  other sources. No score is invented; catalog order is the stable rank.
-
-### Verification
-
-- `m77_ui` (`TestM77ArtistTopTracksRanking`, `TestM77TopTracksBatchExpansion`,
-  empty state), `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
-  `make release-check`, and `make verify` pass.
-
-## [0.87.0] - 2026-12-12
-
-### Milestone
-
-- [UI M76 — Hover Hint Coverage](SPEC.md#ui-milestone-76-hover-hint-coverage)
-
-### Added
-
-- **Keyboard-focus hints.** `HoverToolTip` shows the same explanation when its
-  control gains keyboard focus (`focusEnabled`, `focusDelay`) and hides it on
-  focus loss.
-- **Coverage inventory test.** `m76_ui` scans every QML file for glyph/icon-only
-  `Button`/`ToolButton`/`ItemDelegate` without a `HoverToolTip`; the last
-  uncovered control (Now Playing close) now has one.
-
-### Verification
-
-- `m76_ui`, `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
-  `make release-check`, and `make verify` pass.
-
-## [0.86.0] - 2026-12-12
-
-### Milestone
-
-UI Milestone 66.4 — Cast Queue & Remote Control
-([SPEC.md §8 UI M66.4](SPEC.md#ui-milestone-664-cast-queue--remote-control)).
-
-### Added
-
-- **Queue continuation on the renderer**: when the cast track ends, the client
-  advances the queue and hands the next track to the same device (repeat-one
-  replays the current track; the end of the queue stops the cast). The local
-  player never starts during the transition.
-- **Remote transport**: Next and Previous act on the renderer while casting
-  (Previous restarts the track when past 3 s, matching the local rule), and
-  shuffle/repeat drive which track the queue advance picks.
-- **Explicit unconfirmed-stop state**: the core reports `renderer_maybe_playing`
-  when a failed handoff could not be stopped; the UI then keeps local audio
-  paused instead of double-playing.
+## [0.95.1] - 2026-12-12
 
 ### Fixed
 
-- A receiver that accepts LOAD but is still BUFFERING is no longer treated as a
-  failed handoff; the local player used to resume while the TV was starting,
-  producing simultaneous playback.
-- A failed handoff now sends STOP/CLOSE and waits briefly for the receiver to
-  report IDLE before local playback resumes.
+- YouTube Music is no longer reported as "requires peerpolisd 0.35.0 or newer"
+  on a current daemon. The capability probe gave `ProbeYouTube` only 2 s while
+  the daemon's yt-dlp probe may take up to 20 s; a timeout was cached as
+  unsupported for the whole connection. The probe now allows 12 s for YouTube
+  and falls back to the reported daemon version (known, non-legacy, at or above
+  the feature minimum) on transient timeout/unavailable.
 
 ### Verification
 
-- `TestM66_4BufferingStartIsAccepted`, `TestM66_4RejectedLoadStopsRemote`,
-  `TestM66_4UnconfirmedStopReportsMaybePlaying`, offscreen
-  `queueContinuesOnTrackEnd`, `nextStaysRemote`, `repeatOneReplaysCurrent`,
-  `maybePlayingDoesNotResumeLocal`, `m66_ui`, 70/70 ctest, `CGO_ENABLED=0`,
-  `-race`, `make release-check`, `make verify`.
+- `TestYouTubeAmbiguousProbeUsesVersionFallback`, `go test ./go/internal/daemon/`,
+  `CGO_ENABLED=0`, `-race`, `make version-check`, and `make verify` pass.
 
-## [0.85.0] - 2026-12-12
+## [0.95.0] - 2026-12-12
 
 ### Milestone
 
-- [UI M74 — Transfers Failure Debug Affordance](SPEC.md#ui-milestone-74-transfers-failure-debug-affordance)
-
-### Added
-
-- **Actionable transfer errors.** A failed "Cache on Debrid" now shows a
-  persistent red banner with **Open diagnostics** (and the message itself is
-  tappable). The action routes to Diagnostics, pre-selects the Debrid tab and
-  shows a context banner with the provider and transfer hash — nothing is
-  uploaded.
-- **Redaction before display.** Error text strips URLs, API keys/tokens and
-  `Bearer` credentials, and is clamped to 400 characters before it reaches the
-  banner or the diagnostics context.
-
-### Verification
-
-- `m74_ui` (`TestM74ErrorDetailsRedacted`, `TestM74DebridErrorNavigatesToDiagnostics`,
-  diagnostics context show/clear), `m24_ui`, `m24_1_ui`, `m73_ui`,
-  `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify` pass.
-
-
-## [0.84.0] - 2026-12-11
-
-### Milestone
-
-- [UI M73 — Interaction & Visual Defect Batch](SPEC.md#ui-milestone-73-interaction--visual-defect-batch)
+UI Milestone 66.6 — Cast Discovery & Media URL Fixes
+([SPEC.md §8 UI M66.6](SPEC.md#ui-milestone-666-cast-discovery--media-url-fixes)).
 
 ### Fixed
 
-- **Discography album lists are readable again.** The expanded rows in
-  Transfers → Discographies (and alternating peer rows) used `Theme.bgBase`, a
-  token that does not exist; Qt fell back to white on the dark theme. Both now use
-  `Theme.bgSurface`, with a WCAG AA contrast test.
-- **Album-row hit targets are precise.** The artist link in `TrackRow` covered the
-  whole subtitle line, so the lower half of a row opened the artist instead of
-  playing. The link now spans only the artist-name width.
-- **Asynchronous actions acknowledge the press immediately.** `RadioActionButton`
-  shows a busy state ("Starting…", disabled) in the same frame and resets after
-  3 s if the station never arrives.
+- **Accented device names.** mDNS TXT values use DNS presentation escapes for
+  non-ASCII bytes; they are now decoded, so "Escritório" no longer appears as
+  `Escrit\195\179rio` (same for the instance name).
+- **Disappearing Chromecasts.** Discovery now browses for 5 s and keeps devices
+  seen in the last 90 s when a refresh misses their advertisement, instead of
+  replacing the whole list with a partial response.
+- **Unreachable media URL on multi-interface hosts.** The cast stream proxy now
+  builds its URL from the LAN interface on the target device's /24 instead of
+  the first URL. Hosts with a virbr0/VPN interface were handing the TV an
+  address it could not reach, so the receiver opened and closed immediately.
 
 ### Verification
 
-- `m73_ui` (contrast guard, row hit targets, radio feedback), `m24_ui`,
-  `m24_1_ui`, `m72_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
-  `make verify` pass.
+- `TestM66_6DiscoveryUnescapesTXTBytes`, `TestM66_6DiscoveryKeepsFreshDevices`,
+  `TestM66_6MediaBaseMatchesDeviceSubnet`,
+  `TestM66_5NonLibraryTrackUsesCastProxy`, the full ctest suite,
+  `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
-
-## [0.83.0] - 2026-12-11
+## [0.94.0] - 2026-12-12
 
 ### Milestone
 
-UI Milestone 66.3 — Casting Settings
-([SPEC.md §8 UI M66.3](SPEC.md#ui-milestone-663-casting-settings)).
+- [UI M84 — Volume Persistence & Mute UX](SPEC.md#ui-milestone-84-volume-persistence--mute-ux)
+
+### Added
+
+- Player restores the last-session volume (`playback.volume.get`), saves changes
+  (debounced, flushed on exit) via `playback.volume.set`, clamped to 0–1.
+- Visible **Muted** indicator when playback is muted or the volume is zero.
+- **Pause when muted** (`playback.pause_on_mute`) Settings switch; when enabled,
+  `AudioController` pauses on mute.
+
+### Verification
+
+- `TestM84VolumeRestoredAndClamped`, `TestM84MuteIndicatorAndPauseOnMute`,
+  `m84_ui`, `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
+
+## [0.93.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 70 — Remote Playback Control of a Connected Client
+([SPEC.md §8 UI M70](SPEC.md#ui-milestone-70-remote-playback-control-of-a-connected-client)).
+The daemon half is Core M38 (`0.58.0`).
+
+### Added
+
+- **Remote player target**: the client opens the additive `AttachRemotePlayer`
+  stream on its existing daemon connection, announces its daemon-issued device
+  id/name, the seven supported actions, a bounded now-playing snapshot and the
+  controllers this device allowed, and heartbeats every 5 s. Commands execute
+  through the existing `AudioController` and are acked with a truthful
+  `remote.player.result` (`applied`, or a rejection for casting, no track, out of
+  range or an unsupported action).
+- **Consent prompt**: an explicit "ask to control" from the console opens a modal
+  on the target. Play/pause/next/previous/seek are always included, volume is an
+  opt-in checkbox, and the grant expires after 90 days. The dialog states that
+  access can be revoked at any time.
+- **Controller allow-list**: grants live in `settings.json` (bounded to 16,
+  deduped, expired entries pruned). A generic `settings.update` payload can never
+  overwrite them, daemon token revocation removes the grant, and Settings offers
+  per-controller and "revoke all" actions.
+- **Owner input always wins**: local transport actions report owner input so the
+  daemon clears the controller lease immediately. Remote-applied transitions and
+  internal seeks are excluded, so applying a remote command never revokes its own
+  lease. A **Take back control** action on the player chip does the same
+  explicitly.
+- **Settings → Remote control**: master switch ("Allow other devices to control
+  playback on this device"), notification toggle, console URL/LAN warning and the
+  allowed-controller list.
+- **Capability gate**: daemons older than Core M38 show an upgrade explanation
+  instead of an inert switch; the stream is only opened when the console reports
+  enabled and the `remote_player` probe succeeds.
 
 ### Changed
 
-- The "Enable casting to Chromecast and Google TV devices" switch moved out of the
-  Playback card into a dedicated **Casting** section above it, so the opt-out is
-  visible without scrolling through playback preferences. The switch stays on by
-  default and keeps persisting `cast.chromecast_enabled`.
-- The help text now explains that casting uses the LAN media server, which
-  peerpolisd enables by default since Core M34.2 (`0.59.0`), and how to turn that
-  server off (`[mediaserver] enabled = false`). The opt-out copy points to
-  Settings → Casting.
-
-### Fixed
-
-- Casting now works out of the box: Core M34.2 enables the LAN media server by
-  default (ephemeral port, DLNA still off, read-only faces). **Restart
-  peerpolisd after upgrading** so the new default takes effect; a running daemon
-  keeps its previous configuration until restarted.
+- `DaemonStatus` now carries the redacted console status read from
+  `GetRemoteControlInfo`, which the player target and Settings use to decide
+  whether the console is on and whether it is LAN-exposed.
+- Remote playback commands and events use the `remote.player.*` family and are
+  fully redacted in debug traces because they carry device names and now-playing
+  titles/artists.
 
 ### Verification
 
-- `m24_1_ui` (hint/help coverage), `m66_1_ui`, `TestM66_2*`, the full ctest
-  suite, `make release-check`, `make verify`.
-
-## [0.82.1] - 2026-12-11
-
-### Added
-
-- **Settings submenu in the sidebar.** While Settings is open, the sidebar lists
-  the 14 sections underneath the Settings entry; selecting one calls
-  `openSettingsSection()` and scrolls to that card. The list is hidden on every
-  other screen and while the sidebar is collapsed.
-- **Remembered section.** Reopening Settings (including via the sidebar or a deep
-  link without a section) restores the last section that was displayed.
-- **Floating back-to-top button.** A round button appears after scrolling past
-  the index and returns to the top; clicking the sidebar Settings entry while
-  Settings is already open also scrolls to the top.
-
-### Verification
-
-- `m72_ui` (submenu only while Settings is open, back-to-top reset), `m24_ui`,
-  `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and `make verify`
-  pass.
-
-
-## [0.82.0] - 2026-12-11
-
-### Milestone
-
-- [UI M72 — Settings Information Architecture](SPEC.md#ui-milestone-72-settings-information-architecture)
-
-### Added
-
-- A searchable "Jump to a setting" index at the top of Settings: 14 named
-  sections with labels and keyword aliases, a live filter that reports "No
-  settings match your search", and a section picker that scrolls to the chosen
-  card and tracks the active section.
-- Deep links: `navigateTo("Settings", { section })` / `openSettingsSection()`
-  scroll directly to a section, so sidebar entries and future shortcuts can open
-  a specific panel instead of the top of the page.
-
-### Changed
-
-- Section headings gained stable anchors (`settingsSection_<id>`); the settings
-  cards and their persistence semantics are unchanged.
-- New controls have schema-v2 hint entries (`settingsIndexSearch`,
-  `settingsIndexSectionPicker`), keeping the `m24_1_ui` inventory green.
-
-### Verification
-
-- `m72_ui` (index coverage, jump/active section, filter, search-field binding),
-  `m24_1_ui`, `m68_ui`, `CGO_ENABLED=0`, `-race`, `make release-check`, and
-  `make verify` pass.
+- `TestM70AttachPlayerRegistersCapabilities`, `TestM70ConsentPromptAndGrant`,
+  `TestM70CommandExecutionAcks`, `TestM70OwnerPreemptsController`,
+  `TestM70OldDaemonCapabilityGate`, `TestM70ConsentGrantPersistsAndRevokes`,
+  `TestM70ConsentRequestExpiryAndScopes`, `TestM70RemoteCommandsAreSensitive`,
+  offscreen `m70_ui`, `m24_1_ui`, `m24_ui`, `CGO_ENABLED=0`, `-race`,
+  `make proto-check`, `make version-check`, `make release-check`, `make verify`.
 
 ## [0.92.0] - 2026-12-12
 

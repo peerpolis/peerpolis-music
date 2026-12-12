@@ -1542,6 +1542,29 @@ set_target_properties(test_m71_ui PROPERTIES
 
 add_test(NAME m71_ui COMMAND test_m71_ui)
 
+# UI Milestone 70: remote consent dialog and the controlled-by player chip.
+qt_add_executable(test_m70_ui
+    test_m70_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m70_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m70_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m70_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m70_ui COMMAND test_m70_ui)
+
 # UI Milestone 68: tray actions, update-check presentation and single instance.
 qt_add_executable(test_m68_desktop
     test_m68_desktop.cpp
@@ -1806,6 +1829,29 @@ set_target_properties(test_m83_ui PROPERTIES
 )
 
 add_test(NAME m83_ui COMMAND test_m83_ui)
+
+qt_add_executable(test_m84_ui
+    test_m84_ui.cpp
+    stub_core_bridge.h
+)
+
+target_compile_options(test_m84_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m84_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m84_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m84_ui COMMAND test_m84_ui)
+
 
 
 

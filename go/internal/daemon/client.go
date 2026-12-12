@@ -56,6 +56,10 @@ type Client struct {
 	sessionCancel context.CancelFunc
 	reconnectCh   chan struct{}
 	wg            sync.WaitGroup
+
+	// remotePlayer holds the UI M70 stream runtime (master switch, consent
+	// grants, latest state, outbox). Guarded by its own mutex.
+	remotePlayer remotePlayerRuntime
 }
 
 // NewClient constructs a new PeerPolis daemon gRPC client without blocking on network I/O.
@@ -707,6 +711,7 @@ func (c *Client) lifecycleLoop(loopCtx context.Context) {
 			c.mu.Unlock()
 		}
 		c.setConnectedStatus(conn, svc, connectedAddr, nodeStatus, pingResp)
+		c.refreshRemoteControlStatus(sessionCtx, svc)
 		snap := c.Status()
 		mode := "explicit"
 		if isAuto {
@@ -720,6 +725,13 @@ func (c *Client) lifecycleLoop(loopCtx context.Context) {
 			"stream_base_url", snap.StreamBaseURL,
 		)
 
+		playerDone := make(chan struct{})
+		go func() {
+			defer close(playerDone)
+			if perr := c.remotePlayerLoop(sessionCtx, svc); perr != nil {
+				c.logger.Warn("remote player stream ended", "error", perr)
+			}
+		}()
 		watchErr := c.watchLoop(sessionCtx, svc)
 
 		// Tear down the dead/replaced session before reconnecting.
@@ -731,6 +743,11 @@ func (c *Client) lifecycleLoop(loopCtx context.Context) {
 		c.sessionCancel = nil
 		c.mu.Unlock()
 		sessionCancel()
+		select {
+		case <-playerDone:
+		case <-time.After(2 * time.Second):
+			c.logger.Warn("remote player stream did not stop within 2s")
+		}
 		_ = conn.Close()
 
 		if loopCtx.Err() != nil {

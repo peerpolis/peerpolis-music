@@ -263,6 +263,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/CastStatusChip.qml
         ui/qml/components/ContinuityPrompt.qml
         ui/qml/components/ContinuityConfirmDialog.qml
+        ui/qml/components/RemoteConsentDialog.qml
         ui/qml/components/MiniPlayer.qml
         ui/qml/components/DesktopSettingsSection.qml
         ui/qml/components/UpdateCard.qml

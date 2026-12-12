@@ -61,6 +61,9 @@ func m661Router(t *testing.T, fake castRPCClient, ssdp cast.Searcher, mdns chrom
 	mgr := newCastManager(fake, nil, nil, sink.emit)
 	if ssdp != nil {
 		mgr.searcher = ssdp
+	} else {
+		// Keep tests hermetic: never browse the real SSDP network.
+		mgr.searcher = &casttest.Searcher{}
 	}
 	if mdns != nil {
 		mgr.mdns = mdns

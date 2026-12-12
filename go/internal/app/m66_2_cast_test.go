@@ -5,11 +5,13 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/cast"
 	casttest "github.com/peerpolis/peerpolis-music/go/internal/cast/casttest"
+
 	"github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast"
 	chromecasttest "github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast/casttest"
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
@@ -34,6 +36,9 @@ func m662Router(t *testing.T, fake castRPCClient, store *config.SettingsStore, s
 	mgr := newCastManager(fake, store, nil, sink.emit)
 	if ssdp != nil {
 		mgr.searcher = ssdp
+	} else {
+		// Keep tests hermetic: never browse the real SSDP network.
+		mgr.searcher = &casttest.Searcher{}
 	}
 	mgr.mdns = mdns
 	if conn != nil {
@@ -190,5 +195,44 @@ func TestM66_2ChromecastDisabledKeepsDLNA(t *testing.T) {
 	}
 	if mdns.Calls() != 0 {
 		t.Fatalf("mDNS browsed while Chromecast is disabled: %d", mdns.Calls())
+	}
+}
+
+func TestM66_6MediaBaseMatchesDeviceSubnet(t *testing.T) {
+	t.Parallel()
+	urls := []string{"http://192.168.122.1:17424", "http://192.168.100.136:17424"}
+	if got := pickCastMediaBase(urls, "192.168.100.60"); got != "http://192.168.100.136:17424" {
+		t.Fatalf("base = %q, want the Wi-Fi URL", got)
+	}
+	if got := pickCastMediaBase(urls, "192.168.122.20"); got != "http://192.168.122.1:17424" {
+		t.Fatalf("base = %q, want the virbr0 URL", got)
+	}
+}
+
+func TestM66_6DiscoveryKeepsFreshDevices(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	first := m661ChromecastDevice()
+	second := first
+	second.UDN = strings.Repeat("ef", 16)
+	second.Name = "Quarto"
+	mdns := &fakeCastMDNS{devices: []cast.Device{first, second}}
+	r, _, _, _ := m661Router(t, fake, nil, mdns, chromecasttest.NewFakeConn())
+
+	discovered := decodeM66[struct {
+		Devices []castDeviceView `json:"devices"`
+	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
+	if len(discovered.Devices) != 2 {
+		t.Fatalf("first discover = %+v", discovered.Devices)
+	}
+
+	// A second browse misses one device; the fresh cached entry must survive.
+	mdns.devices = []cast.Device{first}
+	discovered = decodeM66[struct {
+		Devices []castDeviceView `json:"devices"`
+	}](t, callM66(t, r, "cast.discover", map[string]any{}), "discover")
+	if len(discovered.Devices) != 2 {
+		t.Fatalf("second discover dropped a fresh device: %+v", discovered.Devices)
 	}
 }

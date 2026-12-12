@@ -54,7 +54,9 @@ Item {
         if (controlFocused) {
             showTimer.interval = Math.max(0, focusDelay)
             showTimer.restart()
-        } else if (!hovered) {
+        } else {
+            // Focus moved away: hide immediately, even if the pointer happens to
+            // rest over the control (the keyboard hint belongs to the focus).
             showTimer.stop()
             hideTimer.stop()
             tip.visible = false

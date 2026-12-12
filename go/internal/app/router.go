@@ -514,6 +514,10 @@ type Router struct {
 	ytMetaStore       *library.YouTubeMetaStore
 	libraryMigration  *library.LibraryMigrationStore
 	availability      *availabilityTracker
+	// UI M70: daemon-reported player lease and the bounded set of pending
+	// consent prompts the target must answer.
+	remoteLease    daemon.RemoteLease
+	remoteRequests map[string]daemon.RemoteConsentRequest
 	// UI M71: bounded pieces_root -> content_id cache used when publishing a
 	// continuity state for a track that is already in the daemon library.
 	continuityMu     sync.Mutex
@@ -1177,6 +1181,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.addonHTTPClient = addonHTTPClient
 	r.embeddedCtrl = embeddedCtrl
 	r.daemonClient = daemonClient
+	// UI M70: the local remote-playback policy and controller allow-list are
+	// announced by the player stream the daemon client opens per session.
+	daemonClient.SetRemotePlayerEnabled(curSettings.RemoteControl.Enabled)
+	daemonClient.SetRemotePlayerGrants(remoteGrantsFromSettings(curSettings.RemoteControl.Consents))
+	daemonClient.SetRemotePlayerHandler(remotePlayerEventHandler{router: r})
 	r.castMgr = newCastManager(daemonCastClient{client: daemonClient}, settingsStore, r.logger, func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
 	})
@@ -1651,6 +1660,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handlePlaybackStateClear(callCtx, playbackStateStore, reqJSON)
 		case "playback.queue.saveAsPlaylist":
 			return r.handlePlaybackQueueSaveAsPlaylist(callCtx, libStore, reqJSON)
+		case "playback.volume.get":
+			return r.handlePlaybackVolumeGet(store, reqJSON)
+		case "playback.volume.set":
+			return r.handlePlaybackVolumeSet(store, reqJSON)
 		case "playback.comforts.get":
 			return r.handlePlaybackComfortsGet(comforts, reqJSON)
 		case "playback.comforts.set":
@@ -1669,6 +1682,24 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleContinuityContinue(callCtx, daemonClient, store, reqJSON)
 		case "continuity.setNeverAsk":
 			return r.handleContinuitySetNeverAsk(store, reqJSON)
+		case "remote.player.get":
+			return r.handleRemoteControlGet(daemonClient, store, reqJSON)
+		case "remote.player.set":
+			return r.handleRemoteControlSet(daemonClient, store, reqJSON)
+		case "remote.player.consentGrant":
+			return r.handleRemoteConsentGrant(daemonClient, store, reqJSON)
+		case "remote.player.consentDeny":
+			return r.handleRemoteConsentDeny(daemonClient, store, reqJSON)
+		case "remote.player.consentRevoke":
+			return r.handleRemoteConsentRevoke(daemonClient, store, reqJSON)
+		case "remote.player.consentRevokeAll":
+			return r.handleRemoteConsentRevokeAll(daemonClient, store, reqJSON)
+		case "remote.player.statePublish":
+			return r.handleRemoteStatePublish(daemonClient, reqJSON)
+		case "remote.player.ownerInput":
+			return r.handleRemoteOwnerInput(daemonClient, reqJSON)
+		case "remote.player.result":
+			return r.handleRemoteCommandResult(daemonClient, reqJSON)
 		case "cast.status":
 			return r.handleCastStatus(callCtx, reqJSON)
 		case "cast.devices":
@@ -2573,6 +2604,10 @@ func (r *Router) handleSettingsUpdate(
 		// offline.dir is only writable through offline.setDir so every value
 		// that reaches the pin manager has been validated first.
 		delete(envelopeMap, "offline")
+		// remote_control is only writable through remote.player.set and the
+		// remote.consent.* commands, so a stale full-settings payload can never
+		// overwrite the controller allow-list.
+		delete(envelopeMap, "remote_control")
 		if reb, rerr := json.Marshal(envelopeMap); rerr == nil {
 			payload = reb
 		}

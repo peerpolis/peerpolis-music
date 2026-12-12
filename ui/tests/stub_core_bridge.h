@@ -487,6 +487,7 @@ class StubAudioController : public QObject {
     Q_PROPERTY(qint64 durationMs MEMBER durationMs NOTIFY propertyChanged)
     Q_PROPERTY(qreal volume MEMBER volume NOTIFY propertyChanged)
     Q_PROPERTY(bool muted MEMBER muted NOTIFY propertyChanged)
+    Q_PROPERTY(bool pauseOnMute MEMBER pauseOnMute NOTIFY propertyChanged)
     Q_PROPERTY(bool shuffle MEMBER shuffle NOTIFY propertyChanged)
     Q_PROPERTY(QString repeatMode MEMBER repeatMode NOTIFY propertyChanged)
     Q_PROPERTY(bool canGoNext MEMBER canGoNext NOTIFY propertyChanged)
@@ -650,6 +651,8 @@ public:
     // UI Milestone 63: one external-search action replaces the two old buttons.
     Q_INVOKABLE void searchAllSources() { ++searchAllCalls; emit propertyChanged(); }
     Q_INVOKABLE void playWeakAnyway() { ++playWeakAnywayCalls; emit propertyChanged(); }
+    // UI Milestone 70: take back control from a remote controller.
+    Q_INVOKABLE void takeBackRemoteControl() { ++takeBackCalls; }
     Q_INVOKABLE void applyResolveProgress(const QVariantMap& progress) {
         sourcesPhase = progress.value(QStringLiteral("phase")).toString();
         sourcesLoading = sourcesPhase != QStringLiteral("done")
@@ -928,6 +931,7 @@ public:
     qint64 durationMs = 0;
     qreal volume = 0.8;
     bool muted = false;
+    bool pauseOnMute = false;
     bool shuffle = false;
     QString repeatMode = QStringLiteral("off");
     bool canGoNext = false;
@@ -971,6 +975,7 @@ public:
     int resolveCalls = 0;
     int searchAllCalls = 0;
     int playWeakAnywayCalls = 0;
+    int takeBackCalls = 0;
     int selectCandidateCalls = 0;
     QVariantMap selectedCandidate;
     int playTrackCalls = 0;

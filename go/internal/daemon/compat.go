@@ -83,7 +83,8 @@ var (
 	minVersionYouTubeOfficial = SemVer{Major: 0, Minor: 39, Patch: 0}
 	// minVersionContinuity is Core M37.1 (durable cross-device continuity:
 	// Publish/GetContinuityState and CONTINUITY_STATE self-group events).
-	minVersionContinuity = SemVer{Major: 0, Minor: 55, Patch: 0}
+	minVersionRemotePlayer = SemVer{Major: 0, Minor: 58, Patch: 0}
+	minVersionContinuity   = SemVer{Major: 0, Minor: 55, Patch: 0}
 
 	// Non-probed protocol milestones documented for reference:
 	//   Tracker inspection (InspectExternalTorrent.trackers / tracker_group_merge_guard): 0.13.0
@@ -274,6 +275,8 @@ func FeatureMinimumVersion(f Feature) (SemVer, bool) {
 		return minVersionYouTube, true
 	case FeatureContinuity:
 		return minVersionContinuity, true
+	case FeatureRemotePlayer:
+		return minVersionRemotePlayer, true
 	default:
 		return SemVer{}, false
 	}

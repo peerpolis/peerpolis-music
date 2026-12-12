@@ -89,10 +89,11 @@ func TestM25NetworkDiagnosticsFeatureContract(t *testing.T) {
 	}
 	// Core M18 appends debrid_source, UI M27 appends library, UI M28 appends
 	// Core M18 appends debrid_source, UI M27 appends library, UI M28 appends
-	// archive, UI M38 appends youtube, UI M67 appends library_curation and UI M71
-	// appends continuity after this feature; M25's entry stays seventh-to-last.
-	if index != len(AllFeatures)-7 {
-		t.Fatalf("network_diagnostics must stay seventh-to-last for stable ordering, got index %d", index)
+	// archive, UI M38 appends youtube, UI M67 appends library_curation, UI M71
+	// appends continuity and UI M70 appends remote_player after this feature;
+	// M25's entry stays eighth-to-last.
+	if index != len(AllFeatures)-8 {
+		t.Fatalf("network_diagnostics must stay eighth-to-last for stable ordering, got index %d", index)
 	}
 
 	message := FeatureDisabledMessage(FeatureNetworkDiagnostics)
