@@ -205,6 +205,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/theme/Theme.qml
         ui/qml/components/TopBar.qml
         ui/qml/components/Sidebar.qml
+        ui/qml/components/SettingsSubSidebar.qml
         ui/qml/components/MediaCard.qml
         ui/qml/components/LibrarySectionCard.qml
         ui/qml/components/Skeleton.qml

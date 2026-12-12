@@ -25,6 +25,10 @@ QtObject {
             text: qsTr("Choose which address family the daemon listens on and prefers when dialing."),
             note: qsTr("Auto prefers a usable IPv6 address and falls back to IPv4. Changing this requires a peerpolisd restart.")
         },
+        "settings.index_search_clear": {
+            text: qsTr("Clear the settings search and show all sections."),
+            note: qsTr("You can also press Esc while the search field is focused.")
+        },
         "settings.index_search": {
             text: qsTr("Filter the settings index by section name or keyword."),
             note: qsTr("Matching sections stay in the jump list; clear the field to show all.")

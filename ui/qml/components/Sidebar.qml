@@ -230,54 +230,6 @@ Rectangle {
             }
         }
 
-        // UI M72 fix: settings sub-index, grouped and scrollable so every title
-        // remains reachable on short windows.
-        ScrollView {
-            id: settingsSubnavScroll
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: sidebar.settingsOpen && !sidebar.collapsed
-            clip: true
-            ScrollBar.vertical.policy: ScrollBar.AsNeeded
-
-            ColumnLayout {
-                width: settingsSubnavScroll.width
-                spacing: 0
-
-                Repeater {
-                    objectName: "settingsSectionsRepeater"
-                    model: sidebar.settingsMenuModel
-
-                    delegate: ItemDelegate {
-                        id: settingsSubnavBtn
-                        required property var modelData
-                        readonly property bool isCurrent: !modelData.header && sidebar.settingsActiveSection === modelData.id
-                        objectName: "settingsSubnavButton"
-                        Layout.fillWidth: true
-                        implicitHeight: modelData.header ? 26 : 30
-                        enabled: !modelData.header
-                        leftPadding: modelData.header
-                            ? Theme.spaceSm
-                            : Theme.touchTargetMin + Theme.spaceSm
-                        text: modelData.header ? String(modelData.label).toUpperCase() : modelData.label
-                        font.pixelSize: modelData.header ? Theme.fontXs : Theme.fontSm
-                        font.bold: modelData.header
-                        Accessible.name: modelData.header ? modelData.label : qsTr("Open %1 settings").arg(modelData.label)
-                        Accessible.selected: settingsSubnavBtn.isCurrent
-                        onClicked: if (!modelData.header) sidebar.settingsSectionSelected(modelData.id)
-                        background: Rectangle {
-                            radius: Theme.radiusSm
-                            color: modelData.header
-                                ? "transparent"
-                                : (settingsSubnavBtn.isCurrent
-                                    ? Theme.bgHover
-                                    : (settingsSubnavBtn.hovered ? Theme.bgElevated : "transparent"))
-                        }
-                    }
-                }
-            }
-        }
-
         Item { Layout.fillHeight: true }
 
         // Go Core & peerpolisd status footer (click opens Diagnostics)

@@ -4,8 +4,9 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import PeerPolis.Music
 
-ScrollView {
+Item {
     id: settingsView
+    property alias contentItem: contentScroll.contentItem
 
     function closeInlineOverlays() {
         if (typeof trackerSettings !== "undefined" && trackerSettings) {
@@ -58,6 +59,7 @@ ScrollView {
         { id: "scrobbling", category: qsTr("Metadata & Services"), label: qsTr("Scrobbling"), keywords: "listenbrainz lastfm scrobble" },
         { id: "metadata", category: qsTr("Metadata & Services"), label: qsTr("Metadata Providers"), keywords: "musicbrainz cover art fanart deezer lrclib" },
         { id: "cache", category: qsTr("Library & Network"), label: qsTr("Local Cache"), keywords: "sqlite artwork cache database" },
+        { id: "desktop", category: qsTr("Desktop"), label: qsTr("Desktop Integration"), keywords: "tray close notifications update crash reports" },
         { id: "shortcuts", category: qsTr("System"), label: qsTr("Keyboard Shortcuts"), keywords: "keys bindings" },
         { id: "diagnostics", category: qsTr("System"), label: qsTr("Diagnostics & Debug"), keywords: "logs debug level metrics" }
     ]
@@ -119,6 +121,12 @@ ScrollView {
     }
 
     onSectionQueryChanged: settingSearchTimer.restart()
+
+    function clearSettingSearch() {
+        sectionQuery = ""
+        settingSearchResults = []
+        if (searchField) searchField.text = ""
+    }
 
     function findSettingsItem(name) {
         function walk(node) {
@@ -623,7 +631,6 @@ ScrollView {
     property var trackSourceCacheByKind: ({})
     property var trackSourceCacheProviders: []
 
-    contentWidth: availableWidth
     clip: true
 
     function refreshPlaybackSessionStatus() {
@@ -2290,8 +2297,14 @@ ScrollView {
         }
     }
 
+    ScrollView {
+        id: contentScroll
+        anchors.fill: parent
+        clip: true
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
     ColumnLayout {
-        width: settingsView.availableWidth
+        width: settingsView.width
         spacing: Theme.spaceLg
 
         // Header
@@ -2342,20 +2355,49 @@ ScrollView {
                     font.bold: true
                 }
 
-                TextField {
-                    objectName: "settingsIndexSearch"
-                    property string helpKey: "settings.index_search"
+                RowLayout {
                     Layout.fillWidth: true
-                    text: settingsView.sectionQuery
-                    placeholderText: qsTr("Search settings (e.g. scrobble, crossfade, storage)")
-                    Accessible.name: qsTr("Search settings")
-                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
-                    onTextChanged: settingsView.sectionQuery = text
+                    spacing: Theme.spaceXs
+
+                    TextField {
+                        id: searchField
+                        objectName: "settingsIndexSearch"
+                        property string helpKey: "settings.index_search"
+                        Layout.fillWidth: true
+                        text: settingsView.sectionQuery
+                        placeholderText: qsTr("Search settings and their controls")
+                        Accessible.name: qsTr("Search settings")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        onTextChanged: settingsView.sectionQuery = text
+                        Keys.onEscapePressed: {
+                            settingsView.clearSettingSearch()
+                            event.accepted = true
+                        }
+                    }
+
+                    ToolButton {
+                        id: clearSearchBtn
+                        objectName: "settingsIndexSearchClear"
+                        property string helpKey: "settings.index_search_clear"
+                        visible: settingsView.sectionQuery.length > 0
+                        implicitWidth: 30
+                        implicitHeight: 30
+                        text: "✕"
+                        Accessible.name: qsTr("Clear settings search")
+                        Accessible.description: SettingsHelp.describe(helpKey)
+                        onClicked: settingsView.clearSettingSearch()
+                        HoverToolTip { text: qsTr("Clear search") }
+                    }
                 }
 
                 HelpText {
                     Layout.fillWidth: true
                     helpKey: "settings.index_search"
+                }
+
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "settings.index_search_clear"
                 }
 
                 Repeater {
@@ -8161,6 +8203,17 @@ ScrollView {
             }
         }
 
+        Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            text: qsTr("Desktop Integration")
+            objectName: "settingsSection_desktop"
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontLg
+            font.bold: true
+        }
+
         DesktopSettingsSection {
             id: desktopSettingsSection
             objectName: "desktopSettingsSectionCard"
@@ -8448,17 +8501,21 @@ ScrollView {
             wrapMode: Text.Wrap
         }
     }
+    }
+
     // UI M72: floating back-to-top button, only after scrolling away from the index.
     RoundButton {
+        id: backToTopButton
         objectName: "settingsBackToTopButton"
         property string helpKey: "settings.back_to_top"
         visible: settingsView.scrollOffset > 320
         width: 48
         height: 48
-        // The button is declared inside the ScrollView's content item: pin it to
-        // the viewport by compensating contentY, otherwise it scrolls away.
-        x: settingsView.width - width - Theme.spaceLg
-        y: settingsView.scrollOffset + settingsView.height - height - Theme.spaceLg
+        // Declared inside SettingsView but moved out of the ScrollView content so
+        // it floats over the viewport and the ScrollView keeps one content child.
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Theme.spaceLg
         z: 50
         text: "↑"
         Accessible.name: qsTr("Back to top of settings")

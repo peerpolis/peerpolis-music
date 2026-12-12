@@ -6,6 +6,44 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.104.0] - 2026-12-12
+
+### Fixed
+
+- Settings scroll works again: the page is an `Item` with a single `ScrollView`
+  content child (real scrollbar); the back-to-top button is pinned outside the
+  scroll content.
+- A dedicated, scrollable settings sub-sidebar (visible only in Settings)
+  replaces the in-app submenu and groups sections by category, including
+  Desktop Integration.
+- Settings search gains an ✕ clear button and Esc-to-clear; Desktop Integration
+  has its own category/submenu.
+- The right context drawer is hidden while Settings is displayed.
+
+### Verification
+
+- `test_m72_ui` 9/9, `test_m24_ui` 14/14, `test_m24_1_ui` 13/13, `make verify`.
+
+## [0.103.0] - 2026-12-12
+
+### Fixed
+
+- Settings scroll works again: the page is now an `Item` hosting a single
+  `ScrollView` content child (and therefore a real scrollbar); the back-to-top
+  button no longer breaks the ScrollView and is pinned to the viewport.
+- A dedicated, independently scrollable settings sub-sidebar replaces the
+  in-app sidebar submenu; it is visible only while Settings is open and groups
+  sections by category (including Desktop Integration).
+- Settings search gains an ✕ clear button and Esc-to-clear; **Desktop
+  Integration** now has its own category and submenu entry.
+- The right context drawer is hidden while Settings is displayed and cannot be
+  opened from Settings.
+
+### Verification
+
+- `test_m72_ui` 9/9 (scroll/AX, button, sub-sidebar, component search),
+  `test_m24_ui` 14/14, `test_m24_1_ui` 13/13, `make verify`.
+
 ## [0.103.0] - 2026-12-12
 
 ### Milestone

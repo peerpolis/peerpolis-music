@@ -808,6 +808,7 @@ ApplicationWindow {
     }
 
     function toggleDrawerTab(tabName) {
+        if (root.currentRoute.view === "Settings") return
         if (compactLayout) {
             if (nowPlayingSheet.opened && nowPlayingSheet.activeTab === tabName) {
                 if (tabName === "Sources") cancelSourceSearch()
@@ -1147,6 +1148,7 @@ ApplicationWindow {
         } else if (route.view === "Diagnostics") {
             diagnosticsView.refresh()
         } else if (route.view === "Settings") {
+            root.rightDrawerOpen = false
             settingsView.loadAll()
             settingsView.openSection(route.section ? route.section : root.lastSettingsSection)
         } else if (route.view === "Home") {
@@ -2288,6 +2290,17 @@ Timer {
                     root.openSettingsSection(sectionId)
                 }
                 onToggleCollapsed: root.sidebarCollapsed = !root.sidebarCollapsed
+            }
+
+            SettingsSubSidebar {
+                id: settingsSubSidebar
+                visible: !root.compactLayout && root.currentRoute.view === "Settings"
+                Layout.fillHeight: true
+                Layout.topMargin: Theme.spaceSm
+                Layout.preferredWidth: 220
+                sections: settingsView.filteredSettingsSections
+                activeSection: settingsView.activeSection
+                onSectionSelected: function(sectionId) { root.openSettingsSection(sectionId) }
             }
 
             // Center Column: TopBar + Main Views

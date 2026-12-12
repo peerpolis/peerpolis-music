@@ -392,7 +392,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("PartyView"), QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"),
         QStringLiteral("DiagnosticsView"),
         QStringLiteral("DebugView"), QStringLiteral("SettingsView"), QStringLiteral("PlayerBar"),
-        QStringLiteral("TopBar"), QStringLiteral("Sidebar"), QStringLiteral("QueuePanel"),
+        QStringLiteral("TopBar"), QStringLiteral("Sidebar"), QStringLiteral("SettingsSubSidebar"), QStringLiteral("QueuePanel"),
         QStringLiteral("SourcesPanel"), QStringLiteral("AlbumSourcesDialog"), QStringLiteral("ArchiveDialog"),
         QStringLiteral("DebridSourceConfigDialog"), QStringLiteral("GroupDiscoveryDialog"),
         QStringLiteral("SourcePeerDialog"), QStringLiteral("PlaylistImportDialog"),
@@ -464,7 +464,7 @@ void TestM24_1Ui::runtimeSurfacesLoadAndResolve() {
         QStringLiteral("PartyView"), QStringLiteral("ChannelsView"), QStringLiteral("AddonsView"),
         QStringLiteral("DiagnosticsView"), QStringLiteral("DebugView"), QStringLiteral("SettingsView"),
         QStringLiteral("PlayerBar"),
-        QStringLiteral("TopBar"), QStringLiteral("Sidebar"), QStringLiteral("QueuePanel"),
+        QStringLiteral("TopBar"), QStringLiteral("Sidebar"), QStringLiteral("SettingsSubSidebar"), QStringLiteral("QueuePanel"),
         QStringLiteral("SourcesPanel")
     };
     QStringList failures;

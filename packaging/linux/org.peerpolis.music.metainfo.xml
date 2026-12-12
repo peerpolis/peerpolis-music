@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.104.0" date="2026-12-12">
+      <description>
+        <p>
+          Settings gets a real scrollbar, a dedicated categorized sub-sidebar,
+          clearer search controls and a hidden context drawer.
+        </p>
+      </description>
+    </release>
     <release version="0.103.0" date="2026-12-12">
       <description>
         <p>

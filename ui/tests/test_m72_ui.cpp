@@ -103,7 +103,7 @@ void TestM72Ui::settingsIndexAndDeepLinks()
     QVERIFY(settings != nullptr);
     QTest::qWait(100);
     const QVariantList sections = settings->property("settingsSections").toList();
-    QCOMPARE(sections.size(), 15);
+    QCOMPARE(sections.size(), 16);
     const QVariantMap first = sections.first().toMap();
     QVERIFY(!first.value(QStringLiteral("id")).toString().isEmpty());
     QVERIFY(!first.value(QStringLiteral("label")).toString().isEmpty());
@@ -141,7 +141,7 @@ void TestM72Ui::settingsSearchFilters()
 
     QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
     QVERIFY(settings != nullptr);
-    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 15);
+    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 16);
 
     settings->setProperty("sectionQuery", QStringLiteral("scrobble"));
     const QVariantList filtered = settings->property("filteredSettingsSections").toList();
@@ -152,7 +152,7 @@ void TestM72Ui::settingsSearchFilters()
     QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 0);
 
     settings->setProperty("sectionQuery", QString());
-    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 15);
+    QCOMPARE(settings->property("filteredSettingsSections").toList().size(), 16);
 }
 
 void TestM72Ui::searchFieldDrivesTheFilter()
@@ -178,33 +178,26 @@ void TestM72Ui::sidebarSubmenuOnlyWhileSettingsOpen()
     Harness harness;
     Host host;
     QVERIFY(host.ready());
-    QQuickItem* sidebar = createItem(harness, host, QStringLiteral("Sidebar"));
-    QVERIFY(sidebar != nullptr);
+    QQuickItem* sub = createItem(harness, host, QStringLiteral("SettingsSubSidebar"));
+    QVERIFY(sub != nullptr);
 
-    QQmlExpression setup(harness.engine.rootContext(), sidebar,
-        "settingsSections = [{ id: 'daemon', label: 'Daemon' }, { id: 'playback', label: 'Playback' }]");
+    QQmlExpression setup(harness.engine.rootContext(), sub,
+        "sections = [{ id: 'daemon', category: 'Connection', label: 'Daemon' }, { id: 'desktop', category: 'Desktop', label: 'Desktop Integration' }, { id: 'playback', category: 'Playback', label: 'Playback' }]");
     QVERIFY2(!setup.hasError(), qPrintable(setup.error().toString()));
     setup.evaluate();
-    sidebar->setProperty("activeSection", QStringLiteral("Home"));
+    sub->setProperty("activeSection", QStringLiteral("desktop"));
     QTest::qWait(30);
 
-    QObject* rep = sidebar->findChild<QObject*>(QStringLiteral("settingsSectionsRepeater"));
+    QObject* rep = sub->findChild<QObject*>(QStringLiteral("settingsSubSidebarSections"));
     QVERIFY(rep != nullptr);
-    auto visibleSubnav = [rep]() {
-        int count = 0;
-        const int total = rep->property("count").toInt();
-        for (int i = 0; i < total; ++i) {
-            QQuickItem* item = nullptr;
-            QMetaObject::invokeMethod(rep, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i));
-            if (item != nullptr && item->isVisible()) ++count;
-        }
-        return count;
-    };
-    QCOMPARE(visibleSubnav(), 0);
-
-    sidebar->setProperty("activeSection", QStringLiteral("Settings"));
-    QTest::qWait(30);
-    QCOMPARE(visibleSubnav(), 2);
+    QCOMPARE(rep->property("count").toInt(), 6); // 3 category headers + 3 sections
+    int visibleButtons = 0;
+    for (int i = 0; i < rep->property("count").toInt(); ++i) {
+        QQuickItem* item = nullptr;
+        QMetaObject::invokeMethod(rep, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i));
+        if (item != nullptr && item->isVisible() && item->isEnabled()) ++visibleButtons;
+    }
+    QCOMPARE(visibleButtons, 3);
 }
 
 void TestM72Ui::backToTopButtonAndScrollReset()
@@ -218,7 +211,7 @@ void TestM72Ui::backToTopButtonAndScrollReset()
 
     QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
     QVERIFY(settings != nullptr);
-    QQuickItem* button = findByName(settings, QStringLiteral("settingsBackToTopButton"));
+    QQuickItem* button = settings->findChild<QQuickItem*>(QStringLiteral("settingsBackToTopButton"));
     QVERIFY(button != nullptr);
     QQuickItem* content = qvariant_cast<QQuickItem*>(settings->property("contentItem"));
     QVERIFY(content != nullptr);
