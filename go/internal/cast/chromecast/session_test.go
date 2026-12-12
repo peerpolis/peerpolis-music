@@ -338,6 +338,25 @@ func TestM66_1ChromecastRequiresLocalPause(t *testing.T) {
 	}
 }
 
+func TestM66_6DiscoveryUnescapesTXTBytes(t *testing.T) {
+	t.Parallel()
+	id := strings.Repeat("cd", 16)
+	entry := &zeroconf.ServiceEntry{
+		ServiceRecord: zeroconf.ServiceRecord{Instance: "Chromecast-escritorio"},
+		Port:          8009,
+		Text:          []string{"id=" + id, `fn=Escrit\195\179rio`, "md=Chromecast"},
+		AddrIPv4:      []net.IP{net.ParseIP("192.168.100.60")},
+		Expiry:        time.Now().Add(30 * time.Minute),
+	}
+	device, ok := deviceFromEntry(entry)
+	if !ok {
+		t.Fatal("entry rejected")
+	}
+	if device.Name != "Escritório" {
+		t.Fatalf("name = %q, want Escritório", device.Name)
+	}
+}
+
 func TestM66_1DiscoveryEntryParsing(t *testing.T) {
 	t.Parallel()
 	id := strings.Repeat("ab", 16)

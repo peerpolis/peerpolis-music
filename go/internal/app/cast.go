@@ -35,8 +35,9 @@ const (
 	castGateTTL          = 5 * time.Second
 	castPrepareTTL       = 30 * time.Second
 	castPrepareMax       = 8
-	castDiscoveryWindow  = 3 * time.Second
-	castDiscoveryWall    = 6 * time.Second
+	castDiscoveryWindow  = 5 * time.Second
+	castDiscoveryWall    = 8 * time.Second
+	castDeviceGrace      = 90 * time.Second
 	castDiscoveryConc    = 8
 	castMaxDevices       = 32
 	castStatusTimeout    = 2 * time.Second
@@ -468,8 +469,30 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 		}
 	}
 	m.mu.Lock()
+	previous := append([]cast.Device(nil), m.devices...)
 	m.devices = merged
 	m.devicesAt = m.now()
+	m.mu.Unlock()
+	grace := m.now().Add(-castDeviceGrace)
+	for _, old := range previous {
+		if old.TransportKind() == cast.KindChromecast && !chromecastEnabled {
+			continue
+		}
+		key := old.TransportKind() + "|" + old.UDN
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		if old.LastSeen.Before(grace) {
+			continue
+		}
+		if len(merged) >= castMaxDevices {
+			break
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, old)
+	}
+	m.mu.Lock()
+	m.devices = merged
 	m.mu.Unlock()
 	if len(merged) == 0 && len(errs) == ran && len(errs) > 0 {
 		return nil, errs[0]
@@ -732,7 +755,10 @@ func (m *castManager) registerCastSource(ctx context.Context, status *pbv1.Media
 	if path == "" || !strings.HasPrefix(path, "/") {
 		return nil, cast.NewError("stream_not_castable", castCopyStreamFailed)
 	}
-	base := strings.TrimRight(strings.TrimSpace(status.GetLanUrls()[0]), "/")
+	base := pickCastMediaBase(status.GetLanUrls(), device.IP)
+	if base == "" {
+		return nil, cast.NewError("media_server_loopback", castCopyLoopback)
+	}
 	mediaURL := base + path
 	title := strings.TrimSpace(in.Title)
 	if title == "" {

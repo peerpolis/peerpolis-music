@@ -1290,6 +1290,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Deliverables:** when the library resolve fails but the player has a stream URL, `cast.prepare` registers it through the core, builds the LAN `/cast/<token>` URL and casts with the title/artist/album metadata; library tracks keep using `/media/<id>`; the core only exposes the daemon's own `/stream/` URLs; the receiver plays the exact source the local player is using.
 * **Verification:** `TestM66_5NonLibraryTrackUsesCastProxy`, `nonLibraryTrackCarriesStreamUrl` (`m66_1_ui`), the core `TestM34_3*`, the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
+### UI Milestone 66.6: Cast Discovery & Media URL Fixes
+* **Goal:** Fix Chromecast names containing accents, keep every discovered device across refreshes, and hand the receiver a media URL that is reachable from its own subnet.
+* **Packages & Files:** `go/internal/cast/chromecast/discovery.go` (DNS TXT unescape, 5 s window), `go/internal/app/cast.go` (fresh-device grace, media base by subnet for the cast stream proxy), tests.
+* **Deliverables:** `fn`/`md`/instance TXT values are decoded from the DNS `\DDD` decimal escapes (e.g., "Escritório" instead of `Escrit\195\179rio`); discovery browses 5 s and keeps devices seen in the last 90 s when a refresh misses them; the cast stream proxy URL uses the LAN interface on the target device's /24 instead of the first URL (hosts with virbr0/VPN interfaces were handing TVs an unreachable address).
+* **Verification:** `TestM66_6DiscoveryUnescapesTXTBytes`, `TestM66_6DiscoveryKeepsFreshDevices`, `TestM66_6MediaBaseMatchesDeviceSubnet`, `TestM66_5NonLibraryTrackUsesCastProxy`, the full ctest suite, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ### UI Milestone 67: Library Curation UI
 * **Goal:** Let users fix their library without leaving the app: edit tags/artwork, review duplicate groups and merge them, and export playlists — consuming Core M36 and reusing the existing client-side `library.playlists.export` (M3U/JSON) instead of adding a core surface.
 * **Packages & Files:** `ui/qml/views/LibraryView.qml`, new `ui/qml/components/TagEditDialog.qml` and `ui/qml/components/DuplicateReviewDialog.qml`, `go/internal/daemon/` RPC wrappers, `go/internal/app/` commands, `HintRegistry.qml`, `ui/tests/test_m67_ui.cpp`.

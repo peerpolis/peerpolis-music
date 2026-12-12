@@ -6,6 +6,33 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.95.0] - 2026-12-12
+
+### Milestone
+
+UI Milestone 66.6 — Cast Discovery & Media URL Fixes
+([SPEC.md §8 UI M66.6](SPEC.md#ui-milestone-666-cast-discovery--media-url-fixes)).
+
+### Fixed
+
+- **Accented device names.** mDNS TXT values use DNS presentation escapes for
+  non-ASCII bytes; they are now decoded, so "Escritório" no longer appears as
+  `Escrit\195\179rio` (same for the instance name).
+- **Disappearing Chromecasts.** Discovery now browses for 5 s and keeps devices
+  seen in the last 90 s when a refresh misses their advertisement, instead of
+  replacing the whole list with a partial response.
+- **Unreachable media URL on multi-interface hosts.** The cast stream proxy now
+  builds its URL from the LAN interface on the target device's /24 instead of
+  the first URL. Hosts with a virbr0/VPN interface were handing the TV an
+  address it could not reach, so the receiver opened and closed immediately.
+
+### Verification
+
+- `TestM66_6DiscoveryUnescapesTXTBytes`, `TestM66_6DiscoveryKeepsFreshDevices`,
+  `TestM66_6MediaBaseMatchesDeviceSubnet`,
+  `TestM66_5NonLibraryTrackUsesCastProxy`, the full ctest suite,
+  `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ## [0.94.0] - 2026-12-12
 
 ### Milestone
@@ -25,6 +52,7 @@ All notable changes to PeerPolis Music are documented here. The format follows
 - `TestM84VolumeRestoredAndClamped`, `TestM84MuteIndicatorAndPauseOnMute`,
   `m84_ui`, `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
   `make release-check`, and `make verify` pass.
+
 
 ## [0.93.0] - 2026-12-12
 
