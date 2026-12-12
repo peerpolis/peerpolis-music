@@ -151,6 +151,7 @@ Popup {
                 implicitHeight: Theme.touchTargetMin
                 text: "v"
                 Accessible.name: qsTr("Close Now Playing")
+                HoverToolTip { text: qsTr("Close Now Playing") }
                 onClicked: sheet.close()
                 background: Rectangle {
                     radius: Theme.radiusPill

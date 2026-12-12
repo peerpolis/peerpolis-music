@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.87.0" date="2026-12-12">
+      <description>
+        <p>
+          Hover hints now also appear for keyboard focus, with a coverage test
+          for icon-only actions.
+        </p>
+      </description>
+    </release>
     <release version="0.86.0" date="2026-12-12">
       <description>
         <p>

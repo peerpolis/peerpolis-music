@@ -19,12 +19,16 @@ Item {
     property string text: ""
     property string shortcut: ""
     property bool tooltipEnabled: true
+    property bool focusEnabled: true
     property int delay: 500
+    property int focusDelay: 0
     property int timeout: 6000
     property int maxWidth: 320
 
     readonly property bool hovered: hover.hovered
     readonly property bool tooltipShown: tip.visible
+    // UI M76: keyboard users get the same explanation a mouse user gets.
+    readonly property bool controlFocused: focusEnabled && parent !== null && parent.activeFocus === true
     readonly property int contentWidth: contentLabel.width
 
     anchors.fill: parent
@@ -40,6 +44,17 @@ Item {
         if (hover.hovered) {
             showTimer.restart()
         } else {
+            showTimer.stop()
+            hideTimer.stop()
+            tip.visible = false
+        }
+    }
+
+    onControlFocusedChanged: {
+        if (controlFocused) {
+            showTimer.interval = Math.max(0, focusDelay)
+            showTimer.restart()
+        } else if (!hovered) {
             showTimer.stop()
             hideTimer.stop()
             tip.visible = false

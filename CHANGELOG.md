@@ -6,6 +6,26 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.87.0] - 2026-12-12
+
+### Milestone
+
+- [UI M76 — Hover Hint Coverage](SPEC.md#ui-milestone-76-hover-hint-coverage)
+
+### Added
+
+- **Keyboard-focus hints.** `HoverToolTip` shows the same explanation when its
+  control gains keyboard focus (`focusEnabled`, `focusDelay`) and hides it on
+  focus loss.
+- **Coverage inventory test.** `m76_ui` scans every QML file for glyph/icon-only
+  `Button`/`ToolButton`/`ItemDelegate` without a `HoverToolTip`; the last
+  uncovered control (Now Playing close) now has one.
+
+### Verification
+
+- `m76_ui`, `m24_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make release-check`, and `make verify` pass.
+
 ## [0.86.0] - 2026-12-12
 
 ### Milestone
