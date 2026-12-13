@@ -6,6 +6,20 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.110.0] - 2026-12-13
+
+### Fixed
+
+- Desktop Integration help captions sit next to the switch they describe.
+- Settings section jumps are race-free: stale queued jumps are ignored and the
+  anchor is re-applied after layout settles.
+- Desktop Integration is grouped under **System** in the settings sub-sidebar.
+
+### Verification
+
+- `test_m72_ui` 11/11, `test_m24_ui` 14/14, `test_m24_1_ui` 13/13,
+  `make verify`.
+
 ## [0.109.0] - 2026-12-13
 
 ### Milestone

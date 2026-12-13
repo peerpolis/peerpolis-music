@@ -88,6 +88,8 @@ private slots:
     void sidebarSubmenuOnlyWhileSettingsOpen();
     void backToTopButtonAndScrollReset();
     void settingsSearchFindsComponentText();
+    void rapidSectionClicksKeepLastTarget();
+    void desktopIntegrationIsUnderSystem();
 };
 
 void TestM72Ui::settingsIndexAndDeepLinks()
@@ -232,6 +234,50 @@ void TestM72Ui::backToTopButtonAndScrollReset()
 
     QVERIFY(QMetaObject::invokeMethod(settings, "scrollToTop"));
     QCOMPARE(settings->property("scrollOffset").toReal(), 0.0);
+}
+
+void TestM72Ui::rapidSectionClicksKeepLastTarget()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSection", Q_ARG(QVariant, QVariant(QStringLiteral("scrobbling")))));
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSection", Q_ARG(QVariant, QVariant(QStringLiteral("daemon")))));
+    QTest::qWait(80);
+    QCOMPARE(settings->property("activeSection").toString(), QStringLiteral("daemon"));
+    // The queued jump for "scrobbling" must not win after the second click.
+    QQuickItem* content = qvariant_cast<QQuickItem*>(settings->property("contentItem"));
+    QVERIFY(content != nullptr);
+    QVERIFY(content->property("contentY").toReal() < 500);
+}
+
+void TestM72Ui::desktopIntegrationIsUnderSystem()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    const QVariantList sections = settings->property("settingsSections").toList();
+    bool found = false;
+    for (const QVariant& value : sections) {
+        const QVariantMap section = value.toMap();
+        if (section.value(QStringLiteral("id")).toString() == QStringLiteral("desktop")) {
+            QCOMPARE(section.value(QStringLiteral("category")).toString(), QStringLiteral("System"));
+            found = true;
+        }
+    }
+    QVERIFY(found);
 }
 
 void TestM72Ui::settingsSearchFindsComponentText()

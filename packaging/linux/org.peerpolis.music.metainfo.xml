@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.110.0" date="2026-12-13">
+      <description>
+        <p>
+          Desktop Integration help follows each control, section navigation is
+          race-free, and Desktop Integration is grouped under System.
+        </p>
+      </description>
+    </release>
     <release version="0.109.0" date="2026-12-13">
       <description>
         <p>

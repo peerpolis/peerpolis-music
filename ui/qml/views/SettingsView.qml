@@ -59,7 +59,7 @@ Item {
         { id: "scrobbling", category: qsTr("Metadata & Services"), label: qsTr("Scrobbling"), keywords: "listenbrainz lastfm scrobble" },
         { id: "metadata", category: qsTr("Metadata & Services"), label: qsTr("Metadata Providers"), keywords: "musicbrainz cover art fanart deezer lrclib" },
         { id: "cache", category: qsTr("Library & Network"), label: qsTr("Local Cache"), keywords: "sqlite artwork cache database" },
-        { id: "desktop", category: qsTr("Desktop"), label: qsTr("Desktop Integration"), keywords: "tray close notifications update crash reports" },
+        { id: "desktop", category: qsTr("System"), label: qsTr("Desktop Integration"), keywords: "tray close notifications update crash reports" },
         { id: "shortcuts", category: qsTr("System"), label: qsTr("Keyboard Shortcuts"), keywords: "keys bindings" },
         { id: "diagnostics", category: qsTr("System"), label: qsTr("Diagnostics & Debug"), keywords: "logs debug level metrics" }
     ]
@@ -173,6 +173,18 @@ Item {
         if (flick && flick.contentY !== undefined) flick.contentY = Math.max(0, p.y - 16)
         activeSection = sectionId
         requestedSection = ""
+        // Section heights can settle after the first layout pass (help text,
+        // async stats); re-anchor once if the user has not scrolled meanwhile.
+        var anchor = flick ? flick.contentY : -1
+        Qt.callLater(function() {
+            if (!flick || flick.contentY !== anchor || settingsView.activeSection !== sectionId) return
+            const item2 = settingsView.findSettingsItem("settingsSection_" + sectionId)
+            if (!item2) return
+            const p2 = item2.mapToItem(flick, 0, 0)
+            if (Math.abs(flick.contentY - Math.max(0, p2.y - 16)) > 2) {
+                flick.contentY = Math.max(0, p2.y - 16)
+            }
+        })
     }
 
     function openSectionInternal(sectionId, force) {
@@ -185,8 +197,11 @@ Item {
         }
         activeSection = sectionId
         requestedSection = sectionId
+        var target = sectionId
+        // A second click must not be moved by a callback queued for the first
+        // section; only jump if this is still the requested target.
         Qt.callLater(function() {
-            if (settingsView.requestedSection.length > 0) settingsView.jumpTo(settingsView.requestedSection)
+            if (settingsView.requestedSection === target) settingsView.jumpTo(target)
         })
     }
 

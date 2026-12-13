@@ -83,6 +83,7 @@ Rectangle {
             Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             onToggled: desktopSection.settingChanged("tray_enabled", checked)
         }
+        HelpText { Layout.fillWidth: true; helpKey: "desktop.tray" }
 
         Switch {
             id: desktopCloseToTraySwitch
@@ -96,6 +97,7 @@ Rectangle {
             Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             onToggled: desktopSection.settingChanged("close_to_tray", checked)
         }
+        HelpText { Layout.fillWidth: true; helpKey: "desktop.close_to_tray" }
 
         Rectangle {
             Layout.fillWidth: true
@@ -170,6 +172,7 @@ Rectangle {
             Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             onToggled: desktopSection.settingChanged("notify_update_available", checked)
         }
+        HelpText { Layout.fillWidth: true; helpKey: "desktop.notifications" }
 
         Switch {
             id: desktopNotificationTitlesSwitch
@@ -183,6 +186,7 @@ Rectangle {
             Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             onToggled: desktopSection.settingChanged("notifications_include_titles", checked)
         }
+        HelpText { Layout.fillWidth: true; helpKey: "desktop.notification_titles" }
 
         Label {
             Layout.fillWidth: true
@@ -216,6 +220,7 @@ Rectangle {
             Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
             onToggled: desktopSection.requestCrashToggle(checked)
         }
+        HelpText { Layout.fillWidth: true; helpKey: "desktop.crash_reports" }
 
         Label {
             Layout.fillWidth: true
@@ -224,12 +229,6 @@ Rectangle {
             font.pixelSize: Theme.fontXs
             wrapMode: Text.Wrap
         }
-
-        HelpText { Layout.fillWidth: true; helpKey: "desktop.tray" }
-        HelpText { Layout.fillWidth: true; helpKey: "desktop.close_to_tray" }
-        HelpText { Layout.fillWidth: true; helpKey: "desktop.notifications" }
-        HelpText { Layout.fillWidth: true; helpKey: "desktop.notification_titles" }
-        HelpText { Layout.fillWidth: true; helpKey: "desktop.crash_reports" }
 
         Rectangle {
             visible: desktopSection.crashReportAvailable
