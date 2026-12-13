@@ -515,6 +515,10 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool lyricsLoading MEMBER lyricsLoading NOTIFY propertyChanged)
     Q_PROPERTY(QString plainLyrics MEMBER plainLyrics NOTIFY propertyChanged)
     Q_PROPERTY(QVariantList syncedLines MEMBER syncedLines NOTIFY propertyChanged)
+    // UI Milestone 81 lyrics state contract (mirrors the real controller).
+    Q_PROPERTY(QString lyricsStatus MEMBER lyricsStatus NOTIFY propertyChanged)
+    Q_PROPERTY(QString lyricsErrorCode MEMBER lyricsErrorCode NOTIFY propertyChanged)
+    Q_PROPERTY(QString lyricsErrorMessage MEMBER lyricsErrorMessage NOTIFY propertyChanged)
     Q_PROPERTY(qint64 partyDriftMs MEMBER partyDriftMs NOTIFY propertyChanged)
     Q_PROPERTY(QString replayGainMode MEMBER replayGainMode NOTIFY propertyChanged)
     Q_PROPERTY(bool replayGainApplied MEMBER replayGainApplied NOTIFY propertyChanged)
@@ -743,6 +747,37 @@ public:
         ++seekToLyricCalls;
         lastLyricIndex = idx.toInt();
     }
+    // UI Milestone 81: explicit retry verb used by the fullscreen surface.
+    Q_INVOKABLE void reloadLyrics() {
+        ++reloadLyricsCalls;
+    }
+    Q_INVOKABLE int lyricLineIndexAt(qint64 ms) const {
+        Q_UNUSED(ms);
+        return activeLyricIndex;
+    }
+    Q_INVOKABLE void setActiveLyricIndex(int index) {
+        activeLyricIndex = index;
+        emit propertyChanged();
+    }
+    // UI Milestone 81 test fixture: drive the renderer through every lyrics state.
+    void setLyricsFixture(const QString& status, const QVariantList& lines, const QString& plain,
+                          bool instrumental, const QString& errorCode = QString()) {
+        lyricsStatus = status;
+        syncedLines = lines;
+        hasSyncedLyrics = !lines.isEmpty();
+        plainLyrics = plain;
+        isInstrumental = instrumental;
+        hasLyrics = !lines.isEmpty() || !plain.isEmpty() || instrumental;
+        lyricsLoading = status == QStringLiteral("loading");
+        lyricsErrorCode = errorCode;
+        lyricsErrorMessage = errorCode.isEmpty() ? QString() : QStringLiteral("stub failure");
+        if (lines.isEmpty()) {
+            activeLyricIndex = -1;
+        } else if (activeLyricIndex < 0) {
+            activeLyricIndex = 0;
+        }
+        emit propertyChanged();
+    }
     Q_INVOKABLE void setEqBand(int, double) {}
     Q_INVOKABLE void setEqBands(const QVariantList&, double) {}
     Q_INVOKABLE void setEqEnabled(bool) {}
@@ -959,6 +994,10 @@ public:
     bool lyricsLoading = false;
     QString plainLyrics;
     QVariantList syncedLines;
+    QString lyricsStatus = QStringLiteral("idle");
+    QString lyricsErrorCode;
+    QString lyricsErrorMessage;
+    int reloadLyricsCalls = 0;
     qint64 partyDriftMs = 0;
     QString replayGainMode = QStringLiteral("off");
     bool replayGainApplied = false;

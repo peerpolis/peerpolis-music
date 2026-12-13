@@ -142,6 +142,8 @@ qt_add_library(peerpolis_music_ui STATIC
     ui/cpp/single_instance.cpp
     ui/cpp/desktop_integration.h
     ui/cpp/desktop_integration.cpp
+    ui/cpp/platform_accessibility.h
+    ui/cpp/platform_accessibility.cpp
 )
 
 if(PEERPOLIS_HAS_MPV)
@@ -295,6 +297,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/views/MusicTasteView.qml
         ui/qml/views/DiagnosticsView.qml
         ui/qml/views/DebugView.qml
+        ui/qml/views/FullscreenLyrics.qml
         ui/qml/views/PairingWizard.qml
         ui/qml/views/RecoveryDialog.qml
         ui/qml/views/SettingsView.qml

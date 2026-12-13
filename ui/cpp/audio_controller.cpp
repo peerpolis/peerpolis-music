@@ -1775,6 +1775,19 @@ void AudioController::setLyricsData(const QVariantMap& lyricsData) {
         m_syncedLines.append(entry);
     }
 
+    m_lyricsErrorCode.clear();
+    m_lyricsErrorMessage.clear();
+    rebuildLyricStops();
+    if (!m_syncedLines.isEmpty()) {
+        m_lyricsStatus = QStringLiteral("synced");
+    } else if (m_isInstrumental) {
+        m_lyricsStatus = QStringLiteral("instrumental");
+    } else if (!m_plainLyrics.trimmed().isEmpty()) {
+        m_lyricsStatus = QStringLiteral("plain");
+    } else {
+        m_lyricsStatus = QStringLiteral("not_found");
+    }
+
     emit lyricsChanged();
     updateActiveLyricForPosition(m_positionMs);
 }
@@ -1785,6 +1798,11 @@ void AudioController::clearLyrics() {
     m_syncedLines.clear();
     m_plainLyrics.clear();
     m_isInstrumental = false;
+    m_lyricStopTimestamps.clear();
+    m_lyricStopIndexes.clear();
+    m_lyricsStatus = QStringLiteral("idle");
+    m_lyricsErrorCode.clear();
+    m_lyricsErrorMessage.clear();
     const bool idxChanged = (m_activeLyricIndex != -1);
     m_activeLyricIndex = -1;
     emit lyricsChanged();
@@ -1798,6 +1816,64 @@ void AudioController::seekToLyric(int index) {
         return;
     }
     seekToMs(m_parsedLyrics.at(index).timestampMs);
+}
+
+void AudioController::reloadLyrics() {
+    if (!hasCurrentTrack() || m_lyricsLoading) {
+        return;
+    }
+    requestLyricsForTrack(m_currentTrack);
+}
+
+int AudioController::lyricLineIndexAt(qint64 positionMs) const {
+    return activeLineIndexForPosition(positionMs);
+}
+
+void AudioController::rebuildLyricStops() {
+    m_lyricStopTimestamps.clear();
+    m_lyricStopIndexes.clear();
+    m_lyricStopTimestamps.reserve(m_parsedLyrics.size());
+    m_lyricStopIndexes.reserve(m_parsedLyrics.size());
+    for (int i = 0; i < m_parsedLyrics.size(); ++i) {
+        if (m_parsedLyrics.at(i).text.trimmed().isEmpty()) {
+            continue;
+        }
+        m_lyricStopTimestamps.append(m_parsedLyrics.at(i).timestampMs);
+        m_lyricStopIndexes.append(i);
+    }
+}
+
+int AudioController::activeLineIndexForPosition(qint64 posMs) const {
+    if (m_lyricStopTimestamps.isEmpty() || posMs < m_lyricStopTimestamps.first()) {
+        return -1;
+    }
+    const auto it = std::upper_bound(m_lyricStopTimestamps.cbegin(), m_lyricStopTimestamps.cend(), posMs);
+    if (it == m_lyricStopTimestamps.cbegin()) {
+        return -1;
+    }
+    const int stop = static_cast<int>(std::distance(m_lyricStopTimestamps.cbegin(), it)) - 1;
+    return m_lyricStopIndexes.at(stop);
+}
+
+void AudioController::applyLyricsFailure(const QString& errorCode, const QString& message) {
+    m_lyricsLoading = false;
+    m_parsedLyrics.clear();
+    m_syncedLines.clear();
+    m_plainLyrics.clear();
+    m_isInstrumental = false;
+    m_lyricStopTimestamps.clear();
+    m_lyricStopIndexes.clear();
+    const bool idxChanged = (m_activeLyricIndex != -1);
+    m_activeLyricIndex = -1;
+    m_lyricsErrorCode = errorCode;
+    m_lyricsErrorMessage = message.left(200);
+    m_lyricsStatus = (errorCode == QStringLiteral("lyrics_not_found"))
+        ? QStringLiteral("not_found")
+        : QStringLiteral("unavailable");
+    emit lyricsChanged();
+    if (idxChanged) {
+        emit activeLyricIndexChanged();
+    }
 }
 
 void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
@@ -3234,6 +3310,9 @@ void AudioController::applyResolvedDeviceEq(const QVariantMap& resolved) {
 
 void AudioController::requestLyricsForTrack(const QVariantMap& track) {
     m_lyricsLoading = true;
+    m_lyricsStatus = QStringLiteral("loading");
+    m_lyricsErrorCode.clear();
+    m_lyricsErrorMessage.clear();
     emit lyricsChanged();
     emit lyricsRequested(track);
 
@@ -3250,8 +3329,8 @@ void AudioController::requestLyricsForTrack(const QVariantMap& track) {
         m_pendingLyricsReqId = m_coreBridge->callAsyncParams(QStringLiteral("catalog.lyrics"), lyricsParams);
     } else {
         m_pendingLyricsReqId.clear();
-        m_lyricsLoading = false;
-        emit lyricsChanged();
+        applyLyricsFailure(QStringLiteral("core_offline"),
+                           QStringLiteral("The Go core is not connected."));
     }
 }
 
@@ -4167,21 +4246,9 @@ void AudioController::refreshAudioDevices() {
 }
 
 void AudioController::updateActiveLyricForPosition(qint64 posMs) {
-    int nextIdx = -1;
-    if (!m_parsedLyrics.isEmpty() && posMs >= m_parsedLyrics.first().timestampMs) {
-        auto it = std::upper_bound(
-            m_parsedLyrics.cbegin(),
-            m_parsedLyrics.cend(),
-            posMs,
-            [](qint64 targetMs, const SyncedLine& line) {
-                return targetMs < line.timestampMs;
-            }
-        );
-        if (it != m_parsedLyrics.cbegin()) {
-            nextIdx = static_cast<int>(std::distance(m_parsedLyrics.cbegin(), it)) - 1;
-        }
-    }
-
+    // UI Milestone 81: the stop table skips empty-text LRC gap markers, so the
+    // highlighted line stays on the last sung line through instrumental gaps.
+    const int nextIdx = activeLineIndexForPosition(posMs);
     if (m_activeLyricIndex != nextIdx) {
         m_activeLyricIndex = nextIdx;
         emit activeLyricIndexChanged();
@@ -4635,7 +4702,12 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
     if (method == QStringLiteral("catalog.lyrics") && requestId == m_pendingLyricsReqId) {
         m_pendingLyricsReqId.clear();
         if (!ok) {
-            clearLyrics();
+            // UI Milestone 81: the Go core attaches a stable code to lyrics
+            // failures. CoreBridge::handleCallResult sets lastErrorCode()
+            // immediately before emitting callCompleted, and this slot is a
+            // direct same-thread connection, so the code belongs to this reply.
+            const QString code = (m_coreBridge != nullptr) ? m_coreBridge->lastErrorCode() : QString();
+            applyLyricsFailure(code.isEmpty() ? QStringLiteral("lyrics_unavailable") : code, error);
             return;
         }
         setLyricsData(data.toMap());

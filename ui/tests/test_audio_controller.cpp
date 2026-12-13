@@ -82,6 +82,9 @@ private slots:
     void shufflePreservesActiveTrackAndCoversAll();
     void volumeClampAndMuteToggle();
     void syncedLyricsTrackingAndSeekToLyric();
+    // UI Milestone 81: karaoke line timing + truthful lyrics state.
+    void m81KaraokeLineMapping();
+    void m81LyricsStatusContract();
     void multiTierSourcesFallbackAndStreamTelemetry();
     void m43LiveAudioParamsAndHintOverride();
     void seekRelativeClampsAndEmitsSeeked();
@@ -303,6 +306,117 @@ void TestAudioController::syncedLyricsTrackingAndSeekToLyric() {
     ctrl.clearLyrics();
     QVERIFY(!ctrl.hasLyrics());
     QCOMPARE(ctrl.activeLyricIndex(), -1);
+}
+
+void TestAudioController::m81KaraokeLineMapping() {
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+
+    QVariantList lines;
+    auto addLine = [&lines](qint64 ts, const QString& text) {
+        QVariantMap l;
+        l.insert(QStringLiteral("timestamp_ms"), ts);
+        l.insert(QStringLiteral("text"), text);
+        lines.append(l);
+    };
+    // UI M81: the empty-text entry is an LRC gap marker; it is rendered as
+    // spacing but must never become the highlighted line.
+    addLine(2000, QStringLiteral("Line A"));
+    addLine(3000, QString());
+    addLine(4000, QStringLiteral("Line B"));
+    addLine(20000, QStringLiteral("Line C"));
+
+    QVariantMap lyrics;
+    lyrics.insert(QStringLiteral("synced_lines"), lines);
+    lyrics.insert(QStringLiteral("plain_text"), QString());
+    lyrics.insert(QStringLiteral("is_instrumental"), false);
+    ctrl.setLyricsData(lyrics);
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("synced"));
+    QCOMPARE(ctrl.hasSyncedLyrics(), true);
+
+    ctrl.setSimulatedPositionMs(1999);
+    QCOMPARE(ctrl.activeLyricIndex(), -1);
+    ctrl.setSimulatedPositionMs(2000);
+    QCOMPARE(ctrl.activeLyricIndex(), 0);
+    // Inside the gap marker the previous sung line stays highlighted.
+    ctrl.setSimulatedPositionMs(3500);
+    QCOMPARE(ctrl.activeLyricIndex(), 0);
+    QCOMPARE(ctrl.lyricLineIndexAt(3500), 0);
+    ctrl.setSimulatedPositionMs(4000);
+    QCOMPARE(ctrl.activeLyricIndex(), 2);
+    QCOMPARE(ctrl.lyricLineIndexAt(4000), 2);
+    ctrl.setSimulatedPositionMs(20000);
+    QCOMPARE(ctrl.activeLyricIndex(), 3);
+    ctrl.setSimulatedPositionMs(999999);
+    QCOMPARE(ctrl.activeLyricIndex(), 3);
+
+    // Seek by raw index stays valid for gap markers (it jumps to their time).
+    ctrl.seekToLyric(1);
+    QCOMPARE(ctrl.positionMs(), 3000LL);
+    QCOMPARE(ctrl.activeLyricIndex(), 0);
+    ctrl.seekToLyric(2);
+    QCOMPARE(ctrl.positionMs(), 4000LL);
+    QCOMPARE(ctrl.activeLyricIndex(), 2);
+    ctrl.seekToLyric(99);
+    QCOMPARE(ctrl.positionMs(), 4000LL);
+
+    // A backward seek re-evaluates the line immediately.
+    ctrl.setSimulatedPositionMs(1000);
+    QCOMPARE(ctrl.activeLyricIndex(), -1);
+
+    // Pause does not move the line.
+    ctrl.setSimulatedPositionMs(5000);
+    QCOMPARE(ctrl.activeLyricIndex(), 2);
+    QSignalSpy indexSpy(&ctrl, &AudioController::activeLyricIndexChanged);
+    ctrl.pause();
+    QTest::qWait(5);
+    QCOMPARE(ctrl.activeLyricIndex(), 2);
+    QCOMPARE(indexSpy.count(), 0);
+
+    // Repeat/loop start clears the highlight until the first line arrives.
+    ctrl.setSimulatedPositionMs(0);
+    QCOMPARE(ctrl.activeLyricIndex(), -1);
+
+    // A track change clears the previous track's lyrics and marks the request.
+    ctrl.playTrack(makeTrack(QStringLiteral("t2"), QStringLiteral("Other"), QStringLiteral("Band")));
+    QCOMPARE(ctrl.hasSyncedLyrics(), false);
+    QCOMPARE(ctrl.activeLyricIndex(), -1);
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("unavailable"));
+    QCOMPARE(ctrl.lyricsErrorCode(), QStringLiteral("core_offline"));
+}
+
+void TestAudioController::m81LyricsStatusContract() {
+    AudioController ctrl(std::make_unique<MockAudioBackend>());
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("idle"));
+
+    QVariantMap plainOnly;
+    plainOnly.insert(QStringLiteral("synced_lines"), QVariantList{});
+    plainOnly.insert(QStringLiteral("plain_text"), QStringLiteral("Line one\nLine two"));
+    plainOnly.insert(QStringLiteral("is_instrumental"), false);
+    ctrl.setLyricsData(plainOnly);
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("plain"));
+
+    QVariantMap instrumental;
+    instrumental.insert(QStringLiteral("synced_lines"), QVariantList{});
+    instrumental.insert(QStringLiteral("plain_text"), QString());
+    instrumental.insert(QStringLiteral("is_instrumental"), true);
+    ctrl.setLyricsData(instrumental);
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("instrumental"));
+
+    QVariantMap empty;
+    empty.insert(QStringLiteral("synced_lines"), QVariantList{});
+    empty.insert(QStringLiteral("plain_text"), QString());
+    empty.insert(QStringLiteral("is_instrumental"), false);
+    ctrl.setLyricsData(empty);
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("not_found"));
+
+    ctrl.clearLyrics();
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("idle"));
+    QVERIFY(ctrl.lyricsErrorCode().isEmpty());
+    QVERIFY(ctrl.lyricsErrorMessage().isEmpty());
+
+    // Explicit retry is a no-op without a current track (never a stray request).
+    ctrl.reloadLyrics();
+    QCOMPARE(ctrl.lyricsStatus(), QStringLiteral("idle"));
 }
 
 void TestAudioController::multiTierSourcesFallbackAndStreamTelemetry() {

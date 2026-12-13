@@ -12,7 +12,7 @@ QtObject {
     id: shortcuts
 
     // Keep the order stable: the dialog renders sections in first-seen order:
-    // Playback (11), Navigation (16), Drawers (3), Library & Downloads (2), Help (2).
+    // Playback (11), Navigation (16), Drawers (4), Library & Downloads (3), Help (2).
     readonly property var bindings: [
         // --- Playback (9) ---
         { id: "playPause",        section: "Playback", sequence: "Space",       alternates: [],
@@ -126,11 +126,18 @@ QtObject {
           scope: "list", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "none", note: qsTr("When a list or card has focus") },
 
-        // --- Drawers (3) ---
+        // --- Drawers (4) ---
         { id: "toggleLyrics",     section: "Drawers", sequence: "Ctrl+L",       alternates: [],
           label: qsTr("Toggle the Synced Lyrics drawer"),
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "none", note: "" },
+        // UI Milestone 81: fullscreen karaoke lyrics. Ctrl+L keeps owning the
+        // compact drawer; F11 opens the separate fullscreen window.
+        { id: "toggleFullscreenLyrics", section: "Drawers", sequence: "F11", alternates: [],
+          macSequence: "Ctrl+Meta+F", macAlternates: [],
+          label: qsTr("Toggle fullscreen karaoke lyrics"),
+          scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
+          requires: "none", note: qsTr("Opens on the screen with the main window") },
         { id: "toggleQueue",      section: "Drawers", sequence: "Ctrl+Q",       alternates: ["Ctrl+Shift+Q"],
           macSequence: "Ctrl+Shift+Q", macAlternates: [],
           label: qsTr("Toggle the Play Queue drawer"),

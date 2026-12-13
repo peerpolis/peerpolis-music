@@ -732,7 +732,7 @@ func (a *MetadataAggregator) GetLyrics(ctx context.Context, query LyricsQuery) (
 		ctx = context.Background()
 	}
 	if !a.Settings().LRCLIBEnabled {
-		return nil, errors.New("LRCLIB lyrics provider is disabled")
+		return nil, ErrLyricsProviderDisabled
 	}
 	return a.lrc.GetLyrics(ctx, query)
 }

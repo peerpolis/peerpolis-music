@@ -39,6 +39,7 @@ ApplicationWindow {
     }
 
     function showMainWindowFromTray() {
+        if (fullscreenLyrics.visible) fullscreenLyrics.requestClose()
         miniPlayerWindow.visible = false
         root.show()
         root.raise()
@@ -46,6 +47,7 @@ ApplicationWindow {
     }
 
     function toggleMiniPlayerFromTray() {
+        if (fullscreenLyrics.visible) fullscreenLyrics.requestClose()
         if (miniPlayerWindow.visible) {
             miniPlayerWindow.visible = false
             return
@@ -202,6 +204,29 @@ ApplicationWindow {
     property bool sidebarCollapsed: false
     property bool rightDrawerOpen: true
     property string activeDrawerTab: "Queue"
+
+    // UI Milestone 81: OS accessibility hints for the fullscreen karaoke surface.
+    // The adapter is absent in older Qt builds and in most offscreen harnesses,
+    // where the surface falls back to its always-accessible presentation.
+    readonly property bool hasPlatformAccessibility: typeof platformAccessibility !== "undefined"
+        && platformAccessibility !== null
+    readonly property bool platformReduceMotion: hasPlatformAccessibility ? platformAccessibility.reduceMotion : false
+    readonly property bool platformHighContrast: hasPlatformAccessibility ? platformAccessibility.highContrast : false
+    readonly property bool fullscreenLyricsOpen: fullscreenLyrics.visible
+
+    function openFullscreenLyrics() {
+        if (nowPlayingSheet.opened) nowPlayingSheet.close()
+        fullscreenLyrics.requestOpen()
+    }
+
+    function closeFullscreenLyrics() {
+        fullscreenLyrics.requestClose()
+    }
+
+    function toggleFullscreenLyrics() {
+        if (fullscreenLyrics.visible) fullscreenLyrics.requestClose()
+        else openFullscreenLyrics()
+    }
 
     // Shared reactive library state across views
     property var likedKeys: ({})
@@ -1630,6 +1655,13 @@ Timer {
     }
 
     Shortcut {
+        objectName: "shortcut_toggleFullscreenLyrics"
+        sequences: Shortcuts.sequences("toggleFullscreenLyrics")
+        enabled: Shortcuts.isEnabled("toggleFullscreenLyrics", root.shortcutContext)
+        onActivated: root.toggleFullscreenLyrics()
+    }
+
+    Shortcut {
         objectName: "shortcut_toggleQueue"
         sequences: Shortcuts.sequences("toggleQueue")
         enabled: Shortcuts.isEnabled("toggleQueue", root.shortcutContext)
@@ -2824,6 +2856,7 @@ Timer {
                             objectName: "lyricsPanel"
                             anchors.fill: parent
                             visible: root.activeDrawerTab === "Lyrics"
+                            onFullscreenRequested: root.openFullscreenLyrics()
                         }
 
                         SourcesPanel {
@@ -2888,6 +2921,7 @@ Timer {
             onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
             onToggleDrawerTab: function(tabName) { root.toggleDrawerTab(tabName) }
+            onOpenFullscreenLyricsRequested: root.openFullscreenLyrics()
             onExpandNowPlaying: root.openNowPlaying("Player")
             onOpenEqualizer: root.openEqualizerDialog()
             onOpenPartyView: root.navigateTo("Party", {})
@@ -3029,6 +3063,27 @@ Timer {
             if (root.hasDesktopIntegration && root.desktopUpdateCheckEnabled) {
                 desktopIntegration.checkForUpdates(false)
             }
+        }
+    }
+
+    // UI Milestone 81: independent fullscreen karaoke window. It shares the one
+    // AudioController and never fetches lyrics by itself.
+    FullscreenLyrics {
+        id: fullscreenLyrics
+        targetScreen: root.screen
+        offline: root.offlineModeForced || root.networkConnectionType === "offline"
+        reduceMotion: root.platformReduceMotion
+        highContrast: root.platformHighContrast
+        onClosed: {
+            if (root.visible) {
+                root.raise()
+                root.requestActivate()
+                playerBar.focusLyricsEntry()
+            }
+        }
+        onOpenSettingsRequested: {
+            fullscreenLyrics.requestClose()
+            root.navigateTo("Settings", {})
         }
     }
 

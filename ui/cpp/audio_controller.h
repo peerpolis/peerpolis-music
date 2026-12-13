@@ -194,6 +194,13 @@ class AudioController : public QObject {
     Q_PROPERTY(bool hasSyncedLyrics READ hasSyncedLyrics NOTIFY lyricsChanged)
     Q_PROPERTY(bool hasLyrics READ hasLyrics NOTIFY lyricsChanged)
     Q_PROPERTY(int activeLyricIndex READ activeLyricIndex NOTIFY activeLyricIndexChanged)
+    // UI Milestone 81: truthful lyrics state for the fullscreen karaoke surface.
+    // idle -> no attempt yet, loading, synced, plain, instrumental, not_found,
+    // unavailable (network/offline/provider error). errors never surface raw
+    // network diagnostics: lyricsStatus drives the copy, lyricsErrorCode the action.
+    Q_PROPERTY(QString lyricsStatus READ lyricsStatus NOTIFY lyricsChanged)
+    Q_PROPERTY(QString lyricsErrorCode READ lyricsErrorCode NOTIFY lyricsChanged)
+    Q_PROPERTY(QString lyricsErrorMessage READ lyricsErrorMessage NOTIFY lyricsChanged)
 
     // UI Milestone 7: Auto-Radio Queue Mode
     Q_PROPERTY(bool radioActive READ radioActive NOTIFY radioStateChanged)
@@ -351,6 +358,9 @@ public:
     bool hasSyncedLyrics() const { return !m_syncedLines.isEmpty(); }
     bool hasLyrics() const { return !m_syncedLines.isEmpty() || !m_plainLyrics.isEmpty() || m_isInstrumental; }
     int activeLyricIndex() const { return m_activeLyricIndex; }
+    QString lyricsStatus() const { return m_lyricsStatus; }
+    QString lyricsErrorCode() const { return m_lyricsErrorCode; }
+    QString lyricsErrorMessage() const { return m_lyricsErrorMessage; }
 
     bool radioActive() const { return m_radioActive; }
     QString radioSeedLabel() const { return m_radioSeedLabel; }
@@ -476,6 +486,13 @@ public:
     Q_INVOKABLE void setLyricsData(const QVariantMap& lyricsData);
     Q_INVOKABLE void clearLyrics();
     Q_INVOKABLE void seekToLyric(int index);
+    // UI Milestone 81: the single explicit retry verb for the lyrics surfaces.
+    // Views must never call it from construct/visibility changes, so opening the
+    // fullscreen cannot trigger a network fetch on its own.
+    Q_INVOKABLE void reloadLyrics();
+    // UI Milestone 81: read-only line lookup for seek-drag preview. Uses the same
+    // algorithm as activeLyricIndex (never a second source of truth).
+    Q_INVOKABLE int lyricLineIndexAt(qint64 positionMs) const;
 
     Q_INVOKABLE void applyResolvedStream(const QVariantMap& candidate);
     Q_INVOKABLE void applyResolveError(const QString& errorMessage);
@@ -640,6 +657,9 @@ private:
     void syncQueueModels(bool checkRadioRefill = true);
     void refreshAudioDevices();
     void updateActiveLyricForPosition(qint64 posMs);
+    int activeLineIndexForPosition(qint64 posMs) const;
+    void rebuildLyricStops();
+    void applyLyricsFailure(const QString& errorCode, const QString& message);
     void setErrorString(const QString& err);
     void setResolving(bool resolving);
     void setBuffering(bool buffering);
@@ -934,6 +954,14 @@ private:
     QString m_plainLyrics;
     bool m_isInstrumental{false};
     int m_activeLyricIndex{-1};
+    QString m_lyricsStatus{QStringLiteral("idle")};
+    QString m_lyricsErrorCode;
+    QString m_lyricsErrorMessage;
+    // UI Milestone 81: selectable line stops (timestamps of non-empty lines and
+    // their raw indices into m_parsedLyrics/syncedLines). Empty-text LRC lines
+    // are gap markers: rendered as spacing, never highlighted.
+    QList<qint64> m_lyricStopTimestamps;
+    QList<int> m_lyricStopIndexes;
 
     QString m_pendingResolveReqId;
     QString m_pendingSourcesReqId;

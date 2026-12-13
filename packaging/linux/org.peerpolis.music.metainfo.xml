@@ -34,6 +34,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.111.0" date="2026-12-13">
+      <description>
+        <p>
+          Fullscreen karaoke lyrics with line-level highlighting, truthful
+          fallback states, explicit-only retry, and OS reduce-motion/high-contrast
+          support.
+        </p>
+      </description>
+    </release>
     <release version="0.110.0" date="2026-12-13">
       <description>
         <p>

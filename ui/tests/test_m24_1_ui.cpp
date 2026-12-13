@@ -410,6 +410,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("UpdateCard"), QStringLiteral("DiagnosticsBundleDialog"),
         QStringLiteral("CrashReportDialog"), QStringLiteral("DesktopQuitDialog"),
         QStringLiteral("TransferDetailSheet"), QStringLiteral("TransferPeerRow"),
+        QStringLiteral("FullscreenLyrics"),
         QStringLiteral("ToastHost"), QStringLiteral("TrackRow"), QStringLiteral("RadioActionButton"), QStringLiteral("MediaCard"),
         QStringLiteral("LibrarySectionCard"),
         QStringLiteral("VisibilityBadge"), QStringLiteral("AlbumCacheBadge"),

@@ -10,7 +10,7 @@ Rectangle {
     function focusTransport() {
         var candidates = playerBar.compactLayout
             ? [miniPlayBtn, miniNextBtn]
-            : [playPauseBtn, prevBtn, nextBtn, shuffleBtn, repeatBtn, eqBtn, sourcesBtn, lyricsBtn, queueBtn, muteBtn]
+            : [playPauseBtn, prevBtn, nextBtn, shuffleBtn, repeatBtn, eqBtn, sourcesBtn, lyricsBtn, fullscreenLyricsBtn, queueBtn, muteBtn]
         for (var i = 0; i < candidates.length; ++i) {
             var btn = candidates[i]
             if (btn && btn.visible && btn.enabled) {
@@ -33,6 +33,15 @@ Rectangle {
     property string pendingVolumeGetReqId: ""
     property string pendingVolumeSetReqId: ""
     property bool volumeDirty: false
+
+    // UI Milestone 81: keyboard focus returns here when the fullscreen closes.
+    function focusLyricsEntry() {
+        if (fullscreenLyricsBtn && fullscreenLyricsBtn.visible && fullscreenLyricsBtn.enabled) {
+            fullscreenLyricsBtn.forceActiveFocus()
+            return true
+        }
+        return false
+    }
 
     function loadVolumeSettings() {
         if (!playerBar.hasBridge || !playerBar.hasCtrl) return
@@ -81,6 +90,8 @@ Rectangle {
     signal openAlbum(string mbid, var hint)
     signal toggleLikeTrack(var track)
     signal toggleDrawerTab(string tabName)
+    // UI Milestone 81: opens the independent fullscreen karaoke window.
+    signal openFullscreenLyricsRequested()
     signal expandNowPlaying()
     signal openEqualizer()
     signal openPartyView()
@@ -1347,6 +1358,35 @@ Rectangle {
                 HoverToolTip {
                     text: qsTr("Synced Lyrics")
                     shortcut: Shortcuts.label("toggleLyrics")
+                }
+            }
+
+            ToolButton {
+                id: fullscreenLyricsBtn
+                objectName: "playerFullscreenLyricsButton"
+                readonly property string accessibleName: qsTr("Open fullscreen lyrics")
+                Accessible.name: accessibleName
+                Accessible.description: qsTr("Opens the karaoke-style lyrics window on this screen. Escape closes it.")
+                implicitWidth: 28
+                implicitHeight: 28
+                text: "⛶"
+                enabled: playerBar.hasCtrl
+                onClicked: playerBar.openFullscreenLyricsRequested()
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: fullscreenLyricsBtn.hovered ? Theme.bgElevated : "transparent"
+                }
+                contentItem: Label {
+                    text: fullscreenLyricsBtn.text
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                HoverToolTip {
+                    text: qsTr("Fullscreen karaoke lyrics")
+                    shortcut: Shortcuts.label("toggleFullscreenLyrics")
                 }
             }
 

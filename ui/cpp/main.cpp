@@ -3,6 +3,7 @@
 #include "core_bridge.h"
 #include "crash_handler.h"
 #include "desktop_integration.h"
+#include "platform_accessibility.h"
 #include "peerpolis_version.h"
 #include "single_instance.h"
 #ifdef PEERPOLIS_HAS_DBUS
@@ -266,6 +267,8 @@ int main(int argc, char* argv[]) {
     // reporting. The tray presenter is the only Widgets-touching object and is
     // injected here, so the QML-facing integration stays testable offscreen.
     DesktopIntegration desktopIntegration(&coreBridge, &audioController, &app);
+    // UI Milestone 81: OS reduce-motion/high-contrast hints for the karaoke surface.
+    PlatformAccessibility platformAccessibility;
 #ifdef PEERPOLIS_HAS_TRAY
     desktopIntegration.attachTrayPresenter(std::make_unique<QtTrayPresenter>());
 #endif
@@ -357,6 +360,7 @@ int main(int argc, char* argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("audioController"), &audioController);
     engine.rootContext()->setContextProperty(QStringLiteral("castController"), &castController);
     engine.rootContext()->setContextProperty(QStringLiteral("desktopIntegration"), &desktopIntegration);
+    engine.rootContext()->setContextProperty(QStringLiteral("platformAccessibility"), &platformAccessibility);
 
 #ifdef PEERPOLIS_HAS_DBUS
     MprisController mprisController(&audioController, &app);

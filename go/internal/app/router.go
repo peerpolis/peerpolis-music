@@ -2633,16 +2633,31 @@ func (r *Router) handleCatalogLyrics(ctx context.Context, agg *metadata.Metadata
 	var req metadata.LyricsQuery
 	if trimmed := bytes.TrimSpace(reqJSON); len(trimmed) > 0 {
 		if err := json.Unmarshal(trimmed, &req); err != nil {
-			return EncodeError(fmt.Errorf("invalid catalog.lyrics request: %w", err))
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("invalid catalog.lyrics request: %w", err))
 		}
 	}
 	if agg == nil {
-		return EncodeError(errors.New("metadata aggregator is not initialized"))
+		return EncodeErrorCode("not_initialized", errors.New("metadata aggregator is not initialized"))
+	}
+	// UI Milestone 81: provider outcomes carry stable codes so the lyrics surface
+	// can tell "not found" from "unreachable" from "turned off" without parsing
+	// English messages.
+	if strings.TrimSpace(req.ArtistName) == "" || strings.TrimSpace(req.TrackName) == "" {
+		return EncodeErrorCode("invalid_argument",
+			errors.New("catalog.lyrics requires artist_name and track_name"))
 	}
 
 	lyrics, err := agg.GetLyrics(ctx, req)
 	if err != nil {
-		return EncodeError(fmt.Errorf("catalog.lyrics: %w", err))
+		wrapped := fmt.Errorf("catalog.lyrics: %w", err)
+		switch {
+		case errors.Is(err, metadata.ErrLyricsNotFound):
+			return EncodeErrorCode("lyrics_not_found", wrapped)
+		case errors.Is(err, metadata.ErrLyricsProviderDisabled):
+			return EncodeErrorCode("lyrics_provider_disabled", wrapped)
+		default:
+			return EncodeErrorCode("lyrics_unavailable", wrapped)
+		}
 	}
 	return EncodeOK(lyrics)
 }

@@ -6,6 +6,58 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.111.0] - 2026-12-13
+
+### Added
+
+- [UI Milestone 81](SPEC.md#ui-milestone-81-fullscreen-karaoke-lyrics): fullscreen
+  karaoke lyrics. A dedicated, non-modal `FullscreenLyrics` window opens on the screen
+  that hosts the main window, highlights the line that matches playback, auto-follows
+  it, and lets you click (or Enter) a line or drag the seek slider to jump — the drag
+  preview uses the controller's own lookup, never a second timestamp search.
+- The window degrades truthfully: synced lyrics, plain-only lyrics, instrumental,
+  not-found, provider-disabled and unreachable-service states each have their own
+  copy and action. Opening or resizing the window performs **no** network request;
+  "Load lyrics" and "Try again" are the only verbs that fetch, and only when pressed.
+- Accessibility by design: OS reduce-motion and high-contrast preferences are honored
+  through a thin `PlatformAccessibility` adapter (Qt 6.10+ contrast, Qt 6.12+ motion;
+  `false` on older builds), the active line is emphasized by weight and an indicator
+  bar rather than hue alone, the list exposes `Accessible.List`/`ListItem` semantics,
+  and screen-reader announcements are throttled to one per line and suppressed while
+  reviewing. Chrome and cursor auto-hide while playing and return on any input.
+- `F11` (`toggleFullscreenLyrics`, `Ctrl+Meta+F` on macOS) toggles the window from the
+  main window; `Esc`, the Close button and the compositor close all exit. `Ctrl+L` and
+  the compact drawer keep their existing behavior, and PlayerBar plus the lyrics
+  drawer gain explicit fullscreen entries.
+- Text-size controls (session-local, bounded), and an explicit "Follow playback"
+  affordance appears when you scroll away from the current line.
+
+### Changed
+
+- `AudioController` gains an additive lyrics-state contract (`lyricsStatus`,
+  `lyricsErrorCode`, `lyricsErrorMessage`), `reloadLyrics()`, and `lyricLineIndexAt()`
+  for seek-drag preview. `activeLyricIndex` now skips empty-text LRC gap markers, so
+  the last sung line stays highlighted through instrumental gaps; the raw line index
+  is unchanged, so click-to-seek keeps working for every rendered line.
+- `catalog.lyrics` failures now carry stable envelope codes: `lyrics_not_found`,
+  `lyrics_provider_disabled`, `lyrics_unavailable`, plus `invalid_argument` for
+  malformed or incomplete requests. The lyrics drawer no longer claims "no lyrics"
+  for a request that actually failed to reach the service.
+
+### Fixed
+
+- LRC `[offset:+/-ms]` is applied file-wide. A tag placed after the lyrics used to
+  shift only the lines that followed it; now every timestamp moves, negative offsets
+  clamp at zero, and the file stays ordered.
+- Gap markers are preserved by the parser but never highlighted, eliminating the
+  "blank line flashes as current" behavior during instrumental breaks.
+
+### Verification
+
+- `TestM81KaraokeLineSync`, `TestM81PlainLyricsFallback`, offscreen `m81_ui` (10/10),
+  `test_audio_controller`, `m16_shortcuts`, `m24_ui`, `m24_1_ui`, `m76_ui`,
+  `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ## [0.110.0] - 2026-12-13
 
 ### Fixed
@@ -64,7 +116,6 @@ UI Milestone 80 — Hashtag Navigation
   `TestM80HashtagQueryPlanUsesIndexes`, `TestM80HashtagLabelIsStable`,
   offscreen `m80_ui` (8 cases),
   `m24_1_ui`, `m15_navigation`, `m76_ui`, `m77_ui`, `m72_ui`,
-  `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
 ## [0.108.0] - 2026-12-13
 

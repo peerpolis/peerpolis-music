@@ -10,6 +10,10 @@ Item {
     readonly property int activeIndex: hasCtrl ? audioController.activeLyricIndex : -1
     property bool userScrolling: false
 
+    // UI Milestone 81: the drawer stays the compact reader; fullscreen is a
+    // separate window owned by Main.qml (it never fetches lyrics itself).
+    signal fullscreenRequested()
+
     function focusFirst() {
         if (!syncedList.visible || syncedList.count <= 0) return false
         if (syncedList.currentIndex < 0) {
@@ -36,6 +40,29 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         spacing: Theme.spaceSm
+
+        // UI Milestone 81: explicit entry to the fullscreen karaoke surface.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: lyricsPanel.hasCtrl && (audioController.hasLyrics || audioController.lyricsStatus === "unavailable")
+            spacing: Theme.spaceXs
+
+            Item { Layout.fillWidth: true }
+
+            ToolButton {
+                id: fullscreenButton
+                objectName: "lyricsPanelFullscreenButton"
+                text: "⛶"
+                implicitWidth: Theme.touchTargetMin
+                implicitHeight: Theme.touchTargetMin
+                Accessible.name: qsTr("Open fullscreen lyrics")
+                Accessible.description: qsTr("Opens the karaoke-style lyrics window on this screen. Escape closes it.")
+                onClicked: lyricsPanel.fullscreenRequested()
+                HoverToolTip {
+                    text: qsTr("Open fullscreen karaoke lyrics")
+                }
+            }
+        }
 
         // Loading state
         RowLayout {
@@ -253,9 +280,20 @@ Item {
 
             Label {
                 Layout.fillWidth: true
-                text: (lyricsPanel.hasCtrl && audioController.hasCurrentTrack)
-                    ? qsTr("No synced or plain lyrics were found on LRCLIB for this track.")
-                    : qsTr("Play a track to view time-synced lyrics. Click any lyric line to seek directly.")
+                text: {
+                    if (!lyricsPanel.hasCtrl || !audioController.hasCurrentTrack) {
+                        return qsTr("Play a track to view time-synced lyrics. Click any lyric line to seek directly.")
+                    }
+                    // UI Milestone 81: never claim "not found" for a request that
+                    // actually failed to reach the lyrics service.
+                    if (audioController.lyricsStatus === "unavailable") {
+                        return qsTr("Lyrics couldn't be loaded from LRCLIB. Open fullscreen lyrics to try again.")
+                    }
+                    if (audioController.lyricsStatus === "idle") {
+                        return qsTr("Lyrics haven't been loaded for this track yet.")
+                    }
+                    return qsTr("No synced or plain lyrics were found on LRCLIB for this track.")
+                }
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontXs
                 wrapMode: Text.Wrap

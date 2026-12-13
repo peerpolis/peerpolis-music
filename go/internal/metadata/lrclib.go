@@ -22,6 +22,19 @@ var (
 	lrcMetaTagRe   = regexp.MustCompile(`^\[[a-zA-Z]+:.*\]$`)
 )
 
+// Lyrics lookup outcomes are typed (UI Milestone 81) so the application layer
+// can answer with stable error codes instead of parsing English messages.
+var (
+	// ErrLyricsNotFound means the provider searched successfully but has no
+	// lyrics for the requested recording.
+	ErrLyricsNotFound = errors.New("lyrics not found")
+	// ErrLyricsProviderDisabled means lyrics lookup is turned off in settings.
+	ErrLyricsProviderDisabled = errors.New("LRCLIB lyrics provider is disabled")
+	// ErrLyricsUnavailable means the provider could not be reached or answered
+	// with an unusable payload (offline, timeout, HTTP error, malformed body).
+	ErrLyricsUnavailable = errors.New("lyrics service unavailable")
+)
+
 // LRCLIBClient fetches synced (.lrc) and plain lyrics from LRCLIB and caches permanently in SQLite.
 type LRCLIBClient struct {
 	baseURL string
@@ -61,7 +74,7 @@ func (l *LRCLIBClient) GetLyrics(ctx context.Context, query LyricsQuery) (*Lyric
 	}
 
 	if l.http == nil {
-		return nil, errors.New("http client is nil")
+		return nil, fmt.Errorf("%w: http client is nil", ErrLyricsUnavailable)
 	}
 
 	params := url.Values{}
@@ -80,12 +93,12 @@ func (l *LRCLIBClient) GetLyrics(ctx context.Context, query LyricsQuery) (*Lyric
 
 	if err == nil {
 		if unmarshalErr := json.Unmarshal(resp.Body, &record); unmarshalErr != nil {
-			return nil, fmt.Errorf("parse lrclib /get response: %w", unmarshalErr)
+			return nil, fmt.Errorf("%w: parse lrclib /get response: %v", ErrLyricsUnavailable, unmarshalErr)
 		}
 	} else {
 		var statusErr *HTTPStatusError
 		if !errors.As(err, &statusErr) || statusErr.StatusCode != 404 {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrLyricsUnavailable, err)
 		}
 		// Fallback to /search when exact /get returns 404.
 		searchParams := url.Values{}
@@ -94,14 +107,14 @@ func (l *LRCLIBClient) GetLyrics(ctx context.Context, query LyricsQuery) (*Lyric
 		searchURL := fmt.Sprintf("%s/search?%s", l.baseURL, searchParams.Encode())
 		sResp, sErr := l.http.Get(ctx, searchURL, RequestOptions{Accept: "application/json"})
 		if sErr != nil {
-			return nil, sErr
+			return nil, fmt.Errorf("%w: %v", ErrLyricsUnavailable, sErr)
 		}
 		var matches []lrclibRecord
 		if unmarshalErr := json.Unmarshal(sResp.Body, &matches); unmarshalErr != nil {
-			return nil, fmt.Errorf("parse lrclib /search response: %w", unmarshalErr)
+			return nil, fmt.Errorf("%w: parse lrclib /search response: %v", ErrLyricsUnavailable, unmarshalErr)
 		}
 		if len(matches) == 0 {
-			return nil, errors.New("lyrics not found")
+			return nil, ErrLyricsNotFound
 		}
 		record = pickBestLRCLIBRecord(matches)
 	}
@@ -131,13 +144,31 @@ func (l *LRCLIBClient) GetLyrics(ctx context.Context, query LyricsQuery) (*Lyric
 }
 
 // ParseLRC parses standard LRC synced lyrics ([mm:ss.xx] or [mm:ss.xxx]) into sorted LyricLines.
+//
+// A file-level [offset:+/-ms] tag shifts every timestamp no matter where it
+// appears in the file (standard LRC semantics). Timestamped lines whose text is
+// empty are preserved as gap markers; the UI never highlights them but uses
+// their timestamps to know when a sung line ends. Non-timestamped lines and
+// [ar:]/[ti:]/[al:]/[by:] metadata tags are ignored.
 func ParseLRC(raw string) []LyricLine {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
 
-	var offsetMS int64
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+
+	// The offset is file-wide: collect it before parsing any timestamp so a tag
+	// placed after the lyrics still shifts them (UI Milestone 81 fix).
+	var offsetMS int64
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if m := lrcOffsetRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			if parsedOffset, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				offsetMS = parsedOffset
+			}
+		}
+	}
+
 	parsed := make([]LyricLine, 0, len(lines))
 
 	for _, line := range lines {
@@ -145,10 +176,7 @@ func ParseLRC(raw string) []LyricLine {
 		if trimmed == "" {
 			continue
 		}
-		if m := lrcOffsetRe.FindStringSubmatch(trimmed); len(m) == 2 {
-			if parsedOffset, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-				offsetMS = parsedOffset
-			}
+		if lrcOffsetRe.MatchString(trimmed) {
 			continue
 		}
 
