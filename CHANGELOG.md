@@ -6,6 +6,8 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.109.0] - 2026-12-13
+
 ### Milestone
 
 UI Milestone 80 — Hashtag Navigation
