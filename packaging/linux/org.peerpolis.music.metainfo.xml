@@ -34,6 +34,13 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.108.0" date="2026-12-13">
+      <description>
+        <p>
+          Albums use Favorite/Favorites wording consistently instead of Save.
+        </p>
+      </description>
+    </release>
     <release version="0.107.0" date="2026-12-13">
       <description>
         <p>

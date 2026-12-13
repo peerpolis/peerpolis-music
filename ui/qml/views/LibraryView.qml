@@ -1655,7 +1655,7 @@ ScrollView {
                         Label {
                             Layout.fillWidth: true
                             text: {
-                                if (!libraryView.syncStatus) return qsTr("Exports Liked Songs, Playlists, Saved Albums & Followed Artists strictly to GROUP_TIER_SELF.")
+                                if (!libraryView.syncStatus) return qsTr("Exports Liked Songs, Playlists, Favorite Albums & Followed Artists strictly to GROUP_TIER_SELF.")
                                 var last = libraryView.syncStatus.last_sync_at_unix && libraryView.hasBridge
                                     ? coreBridge.formatUnixTimestamp(libraryView.syncStatus.last_sync_at_unix)
                                     : qsTr("Not synced yet")
@@ -1676,7 +1676,7 @@ ScrollView {
                         enabled: !libraryView.syncRunning && libraryView.hasBridge && coreBridge.coreConnected
                         text: libraryView.syncRunning ? qsTr("Syncing...") : qsTr("Sync Across My Devices")
                         Accessible.name: qsTr("Sync your library across your devices")
-                        Accessible.description: qsTr("Exports liked songs, playlists, saved albums, and followed artists to your Tier 0 Self-Group and merges remote changes")
+                        Accessible.description: qsTr("Exports liked songs, playlists, favorite albums, and followed artists to your Tier 0 Self-Group and merges remote changes")
                         onClicked: libraryView.runTier0Sync()
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -1735,7 +1735,7 @@ ScrollView {
                         { key: "all", label: qsTr("All") },
                         { key: "liked", label: qsTr("Liked Songs (%1)").arg(likedSongsModel.count) },
                         { key: "playlists", label: qsTr("Playlists (%1)").arg(playlistsModel.count) },
-                        { key: "albums", label: qsTr("Saved Albums (%1)").arg(savedAlbumsModel.count) },
+                        { key: "albums", label: qsTr("Favorite Albums (%1)").arg(savedAlbumsModel.count) },
                         { key: "artists", label: qsTr("Followed Artists (%1)").arg(followedArtistsModel.count) }
                     ]
 
@@ -2701,15 +2701,15 @@ ScrollView {
                 }
             }
 
-            // SECTION 3: Saved Albums
+            // SECTION 3: Favorite Albums
             LibrarySectionCard {
                 id: albumsSectionCard
                 visible: libraryView.activeTab === "all" || libraryView.activeTab === "albums"
                 sectionKey: "albums"
-                title: qsTr("Saved Albums")
+                title: qsTr("Favorite Albums")
                 itemCount: savedAlbumsModel.count
                 previewLimit: libraryView.allPreviewLimit
-                emptyText: qsTr("No saved albums yet. Click 'Save Album' on any Album page.")
+                emptyText: qsTr("No favorite albums yet. Click 'Favorite' on any Album page.")
                 filteredEmpty: savedAlbumsModel.count > 0 && libraryView.visibleAlbumCount() === 0
                 collapsed: libraryView.isSectionCollapsed("albums")
                 collapsible: libraryView.activeTab === "all"
@@ -2728,8 +2728,8 @@ ScrollView {
                         delegate: MediaCard {
                             objectName: "librarySavedAlbumCard"
                             Accessible.name: artistName.length > 0
-                                ? qsTr("Saved album %1 by %2, open album").arg(title).arg(artistName)
-                                : qsTr("Saved album %1, open album").arg(title)
+                                ? qsTr("Favorite album %1 by %2, open album").arg(title).arg(artistName)
+                                : qsTr("Favorite album %1, open album").arg(title)
                             required property int index
                             required property string itemId
                             required title

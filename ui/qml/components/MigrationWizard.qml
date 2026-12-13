@@ -382,7 +382,7 @@ Dialog {
         if (addedPlaylists === 0 && addedTracks === 0 && addedLikes === 0) {
             lines[0] = qsTr("Nothing new was imported: every readable row was already present.")
         }
-        lines.push(qsTr("Saved albums, followed artists and play history aren't imported yet."))
+        lines.push(qsTr("Favorite albums, followed artists and play history aren't imported yet."))
         return lines.join("\n")
     }
 

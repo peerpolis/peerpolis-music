@@ -6,6 +6,21 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.108.0] - 2026-12-13
+
+### Changed
+
+- Album actions now use **Favorite** terminology throughout: the Album page
+  button reads “Favorite” / “Favorited ✓” (with copy clarifying that it does not
+  download), the Library section and tab are “Favorite Albums”, and migration/
+  sync descriptions use the same wording. Backend command and schema names stay
+  `library.savedAlbums.*` for compatibility.
+
+### Verification
+
+- `test_m15_ui` (Favorite button state), `test_m31_ui`, `test_m24_1_ui`,
+  `make verify`.
+
 ## [0.107.0] - 2026-12-13
 
 ### Fixed

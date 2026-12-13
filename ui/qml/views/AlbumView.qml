@@ -977,17 +977,17 @@ ScrollView {
                             id: saveAlbumBtn
                             objectName: "albumSaveButton"
                             enabled: albumView.canUseHeaderActions
-                            text: albumView.isSaved ? qsTr("Saved ✓") : qsTr("Save Album")
+                            text: albumView.isSaved ? qsTr("Favorited ✓") : qsTr("Favorite")
                             Accessible.name: albumView.isSaved
-                                ? qsTr("Remove this album from your library")
-                                : qsTr("Add this album to your library")
+                                ? qsTr("Remove this album from favorites")
+                                : qsTr("Add this album to favorites")
                             Accessible.description: albumView.isSaved
-                                ? qsTr("Removes the album from your library; local files stay on disk")
-                                : qsTr("Saves the album to your library on this device")
+                                ? qsTr("Removes the album from favorites; downloaded or shared files stay on disk")
+                                : qsTr("Marks this album as a favorite; this does not download it")
                             HoverToolTip {
                                 text: albumView.isSaved
-                                    ? qsTr("Remove this album from your library")
-                                    : qsTr("Add this album to your library")
+                                    ? qsTr("Remove this album from favorites")
+                                    : qsTr("Favorite this album (does not download it)")
                             }
                             onClicked: albumView.toggleSaveAlbum()
                             background: Rectangle {

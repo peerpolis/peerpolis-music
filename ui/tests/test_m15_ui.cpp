@@ -222,7 +222,10 @@ private slots:
         QVERIFY(containsText(view, QStringLiteral("Track B")));
         QVERIFY(view->property("loaded").toBool());
         QVERIFY(view->property("isSaved").toBool());
-        QVERIFY(findFirst(view, QStringLiteral("albumSaveButton"))->property("enabled").toBool());
+        QQuickItem* savedButton = findFirst(view, QStringLiteral("albumSaveButton"));
+        QVERIFY(savedButton != nullptr);
+        QVERIFY(savedButton->property("enabled").toBool());
+        QVERIFY(savedButton->property("text").toString().contains(QStringLiteral("Favorited")));
 
         // Warmup starts after data; resolve-only state pill accepts events.
         const StubCoreBridge::Call* warmCall = bridge.lastCallFor(QStringLiteral("album.warmup"));
