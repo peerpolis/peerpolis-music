@@ -881,10 +881,6 @@ func (r *Router) handleLibraryOfflineInventory(ctx context.Context, reqJSON []by
 		return EncodeErrorCode("invalid_argument", err)
 	}
 
-	// Publishing is best-effort and rate-limited; it must never delay or fail a
-	// read of the inventory.
-	go r.publishOfflineInventory(r.ctxOrBackground())
-
 	idx := r.offlineDaemonIndex(ctx)
 	now := time.Now().UTC()
 	devices, selfDevice := r.offlineDeviceViews(ctx, idx)
@@ -998,7 +994,6 @@ func (r *Router) handleLibraryOfflineSummary(ctx context.Context, reqJSON []byte
 	if err := validateOptionalObject(reqJSON, "library.offline.summary"); err != nil {
 		return EncodeErrorCode("invalid_argument", err)
 	}
-	go r.publishOfflineInventory(r.ctxOrBackground())
 	idx := r.offlineDaemonIndex(ctx)
 	items, _, _, err := r.buildSelfInventory(ctx, library.OfflineSortKey{}, 0)
 	if err != nil {

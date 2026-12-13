@@ -566,6 +566,7 @@ type Router struct {
 	inventoryPublishAt          time.Time
 	inventoryPublishSum         [32]byte
 	inventoryPublishUnsupported bool
+	inventoryPublisherWG        sync.WaitGroup
 	playbackTransfers           []playbackTransfer
 	activeMirrorContentID       string
 	activeMirrorPath            string
@@ -1270,7 +1271,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	sourceMgr.Start(rootCtx)
 	// UI Milestone 75.1: keep this device's offline inventory published to the
 	// Tier 0 self-group so other devices can show it (Core M42).
-	go r.offlineInventoryPublisher(rootCtx)
+	r.inventoryPublisherWG.Add(1)
+	go func() {
+		defer r.inventoryPublisherWG.Done()
+		r.offlineInventoryPublisher(rootCtx)
+	}()
 
 	res := StartResult{
 		App:               AppName,
@@ -1305,6 +1310,16 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 // Stop cancels all active Go contexts, closes/checkpoints SQLite, and disables event delivery.
 func (r *Router) Stop() {
+	// Stop the inventory publisher before any store or daemon field is cleared:
+	// a publish reads those fields and must not race the shutdown sequence.
+	r.mu.RLock()
+	earlyCancel := r.cancel
+	r.mu.RUnlock()
+	if earlyCancel != nil {
+		earlyCancel()
+	}
+	r.inventoryPublisherWG.Wait()
+
 	if r.debridSource != nil {
 		r.debridSource.Close()
 	}
