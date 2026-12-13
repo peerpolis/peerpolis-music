@@ -417,6 +417,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("WarmupStatePill"), QStringLiteral("NowPlayingIndicator"),
         QStringLiteral("GlobalShareStateChip"), QStringLiteral("PartyBanner"),
         QStringLiteral("CastPicker"), QStringLiteral("CastStatusChip"),
+        QStringLiteral("OfflineInventoryPanel"), QStringLiteral("LocalFilesSheet"),
         QStringLiteral("OfflineDownloadProgress"), QStringLiteral("ConnectionTable"),
         QStringLiteral("TrackerTable"), QStringLiteral("PortMappingCard")
     };

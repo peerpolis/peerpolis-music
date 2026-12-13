@@ -1419,6 +1419,30 @@ set_target_properties(test_m62_ui PROPERTIES
 
 add_test(NAME m62_ui COMMAND test_m62_ui)
 
+# UI Milestone 75: offline inventory and local file inspector.
+qt_add_executable(test_m75_ui
+    test_m75_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m75_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m75_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m75_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m75_ui COMMAND test_m75_ui)
+
 # UI Milestone 64: playback comforts (sleep timer, speed, silence skip).
 qt_add_executable(test_m64_ui
     test_m64_ui.cpp
@@ -1922,7 +1946,6 @@ set_target_properties(test_m81_ui PROPERTIES
 )
 
 add_test(NAME m81_ui COMMAND test_m81_ui)
-
 
 
 

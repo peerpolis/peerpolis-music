@@ -1381,7 +1381,7 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Goal:** Show what is actually available offline — discs/tracks on this device and on other devices of the same user — and, for the playing track, list every local file associated with it (including which one is playing) when multiple sources produced versions.
 * **Packages & Files:** `go/internal/library/` (offline/pin and local-file queries), `go/internal/app/` (`library.offline.*`, `library.files.*`), `ui/qml/views/LibraryView.qml`, `NowPlayingSheet.qml`, `HintRegistry.qml`, `ui/tests/`.
 * **Deliverables:** "Available offline" filter/list with per-device origin and size; playing-track file inspector showing all local matches, the active file, codec/size/path-free labels; empty state explains how to make content offline; no filesystem paths or tokens exposed; other devices' availability respects the Tier 0 sync state.
-* **Verification:** `TestM75OfflineInventoryList`, `TestM75PlayingTrackLocalFiles`, `TestM75EmptyOfflineState`, offscreen `m75_ui` (plus `m62_1_ui`), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+* **Verification:** `TestM75OfflineInventoryList`, `TestM75PlayingTrackLocalFiles`, `TestM75EmptyOfflineState`, offscreen `m75_ui` (plus `m62_ui`, the M62.1 active-classifier regression), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
 ### UI Milestone 76: Hover Hint Coverage
 * **Goal:** Every interactive element explains itself on hover (and on long-press/focus where hover does not exist), extending the M24 hint system beyond its current coverage.
@@ -1456,4 +1456,3 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Packages & Files:** `ui/cpp/audio_controller.*` (active-candidate affinity, early prefetch trigger, handoff), `go/internal/resolvers/prefetch.go` (`source_affinity`, YouTube-only options), `go/internal/resolvers/resolver.go` (provider-kind filter), tests.
 * **Deliverables:** Phase 1 covers offline/local (never network) and YouTube Music (only the YouTube provider, `ForceYouTube`); the affinity payload already carries torrent/archive/debrid locators for Phases 2–3. Prefetch starts at stream-ready instead of T-20 s, reuses the existing warm handoff, and keeps the T-20 s path as a fallback.
 * **Verification:** `TestM85YouTubeAffinityNarrowsPrefetch`, `TestM85LocalAffinityNeverQueriesProviders`, `TestAudioController::m85YoutubeAffinityWarmsNextImmediately`, existing prefetch tests, `CGO_ENABLED=0`, `-race`, `make verify`.
-

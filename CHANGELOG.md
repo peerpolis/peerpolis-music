@@ -6,6 +6,63 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.112.0] - 2026-12-13
+
+### Milestone
+
+UI Milestone 75 — Offline Inventory & Local File Inspector
+([SPEC.md §8 UI M75](SPEC.md#ui-milestone-75-offline-inventory--local-file-inspector)).
+
+### Added
+
+- **Derived offline inventory** (`030_offline_inventory.sql`): the Library gains
+  an **Offline** tab backed by `library.offline.inventory` and
+  `library.offline.summary`. Rows are one track each, deduplicated by content,
+  with per-device origin, aggregated size, version count, pin-kind badge and a
+  state (`available_here`, `available_on_device`, `pending`, `paused`, `missing`,
+  `stale`, `unknown`). The projection is computed from `offline_pins`, the local
+  library mirror and the connected daemon's pins; there is no second source of
+  truth and no background writer.
+- **Local file inspector** for the playing track: `library.files.track` lists
+  every local file associated with the track (deliberate pin, auto-cache,
+  prefetch, mirrored copy, canonical daemon library file), their release,
+  codec/bitrate/sample-rate/bit-depth, size and verification state, and marks
+  the one the player actually opened. `library.files.verify` re-checks one file
+  and refreshes its state.
+- Entry points from Now Playing (`sheetLocalFilesButton`) and the Player Bar
+  (`playerLocalFilesButton`), plus the Library panel's **Files** action.
+- Empty, filtered-empty, loading, error and "connected device unreachable"
+  states; an explicit explanation of how content becomes available offline and
+  of the difference between downloaded, auto-cache and prefetch.
+- Hint-registry entries and accessible names/descriptions for every new control.
+
+### Changed
+
+- `offline.list` and `offline.pin` no longer serialize `local_path`,
+  `root_path` or `rel_path`; a `file_present` boolean replaces them for the
+  Transfers "play offline" path. This removes an existing filesystem-path leak
+  without changing what the UI can do.
+- `library_verified_at` records when a pin's daemon state was last observed, so
+  an old observation degrades to `stale` instead of an unverified "available".
+
+### Fixed
+
+- `EnsurePin` now persists `pin_kind`, `daemon_pin_id`, `content_id`,
+  `rel_path` and `library_state`; auto-cache and prefetch rows created through
+  the pin planner are no longer silently stored as deliberate downloads.
+- The migration index set now covers `offline_pins.content_id`/`daemon_pin_id`
+  and the inventory ordering, avoiding full scans and per-row lookups.
+
+### Verification
+
+- `TestM75OfflineInventoryList`, `TestM75PlayingTrackLocalFiles`,
+  `TestM75EmptyOfflineState`, `TestM75InventoryRedaction`,
+  `TestM75InventoryPaginationStable`, `TestM75VerifyUpdatesFreshness`,
+  `TestM75StaleAndFailedVerificationAreNotAvailable`,
+  `TestM75ClassifyOfflineStatePrecedence`, `TestM75EnsurePinPreservesPinKind`,
+  `TestM75InventoryQueryPlanUsesIndexes`, offscreen `m75_ui` (plus `m62_ui`,
+  `m24_1_ui`), `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ## [0.111.0] - 2026-12-13
 
 ### Added

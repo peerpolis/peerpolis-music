@@ -13,6 +13,7 @@ Popup {
     signal openAlbum(string mbid, var hint)
     signal toggleLikeTrack(var track)
     signal openAddons()
+    signal openLocalFilesRequested(var track)
     signal escapePressed()
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -465,6 +466,43 @@ Popup {
                             visibilityMode: sheet.hasCtrl ? audioController.streamVisibility : ""
                             seeders: sheet.hasCtrl ? audioController.streamSeeders : -1
                             compact: true
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    // UI Milestone 75: local file inspector entry point.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        spacing: Theme.spaceSm
+                        visible: sheet.hasTrack
+
+                        Button {
+                            id: sheetLocalFilesButton
+                            objectName: "sheetLocalFilesButton"
+                            text: qsTr("Local files")
+                            implicitHeight: 28
+                            Accessible.name: qsTr("Inspect local files for the current track")
+                            Accessible.description: qsTr("Lists every local file for this track and which one is playing.")
+                            HoverToolTip { text: qsTr("Show every local file for this track and which one is playing") }
+                            onClicked: sheet.openLocalFilesRequested(sheet.currentTrack)
+                            background: Rectangle {
+                                radius: Theme.radiusPill
+                                color: sheetLocalFilesButton.hovered ? Theme.bgHover : Theme.bgElevated
+                                border.color: Theme.borderSubtle
+                            }
+                            contentItem: Label {
+                                text: sheetLocalFilesButton.text
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                font.bold: true
+                                leftPadding: 10
+                                rightPadding: 10
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
                         }
 
                         Item { Layout.fillWidth: true }

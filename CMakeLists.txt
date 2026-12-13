@@ -210,6 +210,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/SettingsSubSidebar.qml
         ui/qml/components/MediaCard.qml
         ui/qml/components/LibrarySectionCard.qml
+        ui/qml/components/OfflineInventoryPanel.qml
+        ui/qml/components/LocalFilesSheet.qml
         ui/qml/components/Skeleton.qml
         ui/qml/components/WarmupStatePill.qml
         ui/qml/components/TrackRow.qml

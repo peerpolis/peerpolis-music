@@ -254,6 +254,9 @@ ApplicationWindow {
     property int offlineStartingWatchdogMs: 90000
     readonly property var offlineScopes: hasBridge ? coreBridge.offlineScopes : ({})
     property string reqOfflineListId: ""
+    // UI Milestone 75: local file inspector request ids.
+    property string reqLocalFilesId: ""
+    property string reqLocalFilesVerifyId: ""
     // UI Milestone 59.2: one bounded, debounced loudness-index request. Go owns
     // tag parsing, EBU R128 measurement and the never-remeasure invariant.
     property string reqReplayGainIndexId: ""
@@ -358,6 +361,62 @@ ApplicationWindow {
         if (force !== true && nowMs - lastAvailabilityRefreshMs < 1500) return
         lastAvailabilityRefreshMs = nowMs
         reqAvailabilityId = coreBridge.callAsyncParams("library.availability", {})
+    }
+
+    // UI Milestone 75: local file inspector. The core resolves every local file
+    // for the track and maps the opened candidate id to the active one; QML only
+    // forwards the identity it already has and renders the sanitized labels.
+    function normalizeInspectorTrack(track) {
+        var source = track && typeof track === "object" ? track : ({})
+        return {
+            track_key: source.track_key ? String(source.track_key) : "",
+            recording_mbid: source.recording_mbid ? String(source.recording_mbid) : "",
+            title: source.title ? String(source.title) : (source.name ? String(source.name) : ""),
+            artist: source.artist ? String(source.artist) : (source.artist_name ? String(source.artist_name) : ""),
+            artist_name: source.artist_name ? String(source.artist_name) : (source.artist ? String(source.artist) : ""),
+            album: source.album ? String(source.album) : (source.album_title ? String(source.album_title) : ""),
+            album_title: source.album_title ? String(source.album_title) : (source.album ? String(source.album) : ""),
+            duration_ms: source.duration_ms ? Number(source.duration_ms) : 0,
+            cover_path: source.cover_path ? String(source.cover_path) : ""
+        }
+    }
+
+    function openLocalFiles(track) {
+        var normalized = normalizeInspectorTrack(track)
+        if (normalized.title.length === 0 && normalized.track_key.length === 0
+                && normalized.recording_mbid.length === 0) {
+            return
+        }
+        localFilesSheet.openFor(normalized)
+        refreshLocalFiles()
+    }
+
+    function refreshLocalFiles() {
+        if (!localFilesSheet.opened || !hasBridge || !coreBridge.coreConnected) return
+        localFilesSheet.loading = true
+        localFilesSheet.errorText = ""
+        var track = localFilesSheet.track
+        reqLocalFilesId = coreBridge.callAsyncParams("library.files.track", {
+            track_key: track.track_key || "",
+            recording_mbid: track.recording_mbid || "",
+            title: track.title || "",
+            artist: track.artist || track.artist_name || "",
+            album: track.album || track.album_title || "",
+            active_candidate_id: hasCtrl ? String(audioController.activeCandidateId || "") : ""
+        })
+    }
+
+    function verifyLocalFile(fileId, track) {
+        if (!hasBridge || !coreBridge.coreConnected || String(fileId).length === 0) return
+        var normalized = normalizeInspectorTrack(track)
+        reqLocalFilesVerifyId = coreBridge.callAsyncParams("library.files.verify", {
+            file_id: String(fileId),
+            track_key: normalized.track_key,
+            recording_mbid: normalized.recording_mbid,
+            title: normalized.title,
+            artist: normalized.artist,
+            album: normalized.album
+        })
     }
 
     function applyAvailabilityDelta(payloadJson) {
@@ -1731,6 +1790,33 @@ Timer {
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (requestId === root.reqLocalFilesId && method === "library.files.track") {
+                root.reqLocalFilesId = ""
+                localFilesSheet.loading = false
+                if (ok && data) {
+                    localFilesSheet.files = data.files ? data.files : []
+                    localFilesSheet.activeFileId = data.active ? String(data.active.file_id || "") : ""
+                    localFilesSheet.activeDeterminedBy = data.active
+                        ? String(data.active.determined_by || "none") : "none"
+                    if (data.track) localFilesSheet.track = root.normalizeInspectorTrack(data.track)
+                    localFilesSheet.errorText = ""
+                } else {
+                    localFilesSheet.errorText = error && String(error).length > 0
+                        ? String(error) : qsTr("Could not read the local files for this track.")
+                }
+                return
+            }
+            if (requestId === root.reqLocalFilesVerifyId && method === "library.files.verify") {
+                root.reqLocalFilesVerifyId = ""
+                if (!ok) {
+                    ToastService.show(error && String(error).length > 0
+                        ? String(error) : qsTr("Could not verify the local file."), "error")
+                    return
+                }
+                ToastService.show(qsTr("Local file verified."), "info")
+                root.refreshLocalFiles()
+                return
+            }
             if (method === "library.hashtags.status" && requestId === root.hashtagStatusRequestId) {
                 root.hashtagStatusRequestId = ""
                 if (ok && data && data.stale === true) root.runHashtagRebuild()
@@ -2046,6 +2132,7 @@ Timer {
                 root.scheduleHashtagIndex()
             } else if (eventType === "library.availability.updated") {
                 root.applyAvailabilityDelta(payloadJson)
+                if (localFilesSheet.opened) root.refreshLocalFiles()
             } else if (eventType === "offline.progress") {
                 // CoreBridge owns the per-scope progress snapshot; no list refresh per byte event.
             } else if (eventType === "offline.updated") {
@@ -2053,8 +2140,10 @@ Timer {
                 root.refreshDownloadsBadge()
                 root.refreshLocalAvailability(false)
                 root.scheduleReplayGainIndex(1800)
+                if (localFilesSheet.opened) root.refreshLocalFiles()
             } else if (eventType === "library.mirror.updated") {
                 root.scheduleReplayGainIndex(1800)
+                if (localFilesSheet.opened) root.refreshLocalFiles()
             } else if (eventType === "downloads.updated" || eventType === "debrid.cloud.updated" || eventType === "transfers.updated") {
                 root.refreshDownloadsBadge()
             } else if (eventType === "settings.updated") {
@@ -2277,7 +2366,40 @@ Timer {
         onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
         onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
         onOpenAddons: root.navigateTo("Addons", {})
+        onOpenLocalFilesRequested: function(track) { root.openLocalFiles(track) }
         onEscapePressed: root.handleEscape()
+    }
+
+    // UI Milestone 75: local file inspector for the current track.
+    LocalFilesSheet {
+        id: localFilesSheet
+        objectName: "localFilesSheetHost"
+        parent: Overlay.overlay
+        onPlayTrackRequested: function(track) {
+            if (root.hasCtrl && track) audioController.playTrack(track)
+            localFilesSheet.close()
+        }
+        onVerifyRequested: function(fileId, track) { root.verifyLocalFile(fileId, track) }
+        onPanelClosed: root.reqLocalFilesId = ""
+    }
+
+    Connections {
+        target: root.hasCtrl ? audioController : null
+        ignoreUnknownSignals: true
+        function onActiveCandidateIdChanged() {
+            if (localFilesSheet.opened) root.refreshLocalFiles()
+        }
+        function onCurrentTrackChanged() {
+            if (!localFilesSheet.opened) return
+            var next = root.normalizeInspectorTrack(audioController.currentTrack)
+            if (next.track_key !== localFilesSheet.track.track_key
+                    || next.recording_mbid !== localFilesSheet.track.recording_mbid) {
+                localFilesSheet.track = next
+                localFilesSheet.files = []
+                localFilesSheet.activeFileId = ""
+                root.refreshLocalFiles()
+            }
+        }
     }
 
     // Shared Add-to-Playlist Dialog
@@ -2652,6 +2774,8 @@ Timer {
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                             onOpenMigrationWizardRequested: root.openMigrationWizard()
+                            onInspectTrackFilesRequested: function(track) { root.openLocalFiles(track) }
+                            onOpenDownloadSettingsRequested: root.navigateTo("Settings", {})
                         }
 
                         TransfersView {
@@ -2935,6 +3059,7 @@ Timer {
             onOpenDownloadsRequested: root.navigateTo("Transfers", {})
             onOpenContinuityRequested: root.openContinuitySheet()
             onOpenCastRequested: root.openCastSheet()
+            onOpenLocalFilesRequested: function(track) { root.openLocalFiles(track) }
             remoteControlled: root.remoteControlled
             remoteControllerLabel: root.remoteControllerLabel
         }

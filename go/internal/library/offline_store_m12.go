@@ -55,11 +55,16 @@ func (s *OfflinePinStore) EnsurePin(ctx context.Context, pin OfflinePin) (Offlin
 		`INSERT INTO offline_pins (
 			pin_id, scope_type, scope_id, track_key, recording_mbid,
 			title, artist, album, group_id, pieces_root,
-			local_path, root_path, size_bytes, status, last_error, pinned_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', '', ?, 0, ?, '', 0)
+			local_path, root_path, size_bytes, status, last_error, pinned_at,
+			pin_kind, daemon_pin_id, content_id, rel_path, library_state,
+			library_verified_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', '', ?, 0, ?, '', 0, ?, ?, ?, ?, ?, 0)
 		ON CONFLICT(scope_type, scope_id, track_key) DO NOTHING`,
 		pin.PinID, pin.ScopeType, pin.ScopeID, pin.TrackKey, pin.RecordingMBID,
 		pin.Title, pin.Artist, pin.Album, pin.RootPath, OfflineStatusPending,
+		NormalizePinKind(pin.PinKind), strings.TrimSpace(pin.DaemonPinID),
+		strings.TrimSpace(pin.ContentID), strings.TrimSpace(pin.RelPath),
+		strings.TrimSpace(pin.LibraryState),
 	)
 	if err != nil {
 		return OfflinePin{}, fmt.Errorf("ensure offline pin: %w", err)
@@ -85,7 +90,8 @@ func (s *OfflinePinStore) GetPin(ctx context.Context, scopeType, scopeID, trackK
 		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 		        title, artist, album, group_id, pieces_root,
 		        local_path, root_path, size_bytes, status, last_error, pinned_at,
-		        pin_kind, daemon_pin_id, content_id, rel_path, library_state
+		        pin_kind, daemon_pin_id, content_id, rel_path, library_state,
+		        library_verified_at
 		 FROM offline_pins
 		 WHERE scope_type = ? AND scope_id = ? AND track_key = ? LIMIT 1`,
 		scopeType, scopeID, trackKey,
@@ -94,6 +100,7 @@ func (s *OfflinePinStore) GetPin(ctx context.Context, scopeType, scopeID, trackK
 		&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
 		&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 		&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
+		&p.LibraryVerifiedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OfflinePin{}, false, nil

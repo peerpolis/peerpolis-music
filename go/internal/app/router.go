@@ -2031,6 +2031,14 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryMirrorEvict(callCtx, reqJSON)
 		case "library.mirror.items":
 			return r.handleLibraryMirrorItems(callCtx, reqJSON)
+		case "library.offline.inventory":
+			return r.handleLibraryOfflineInventory(callCtx, reqJSON)
+		case "library.offline.summary":
+			return r.handleLibraryOfflineSummary(callCtx, reqJSON)
+		case "library.files.track":
+			return r.handleLibraryFilesTrack(callCtx, reqJSON)
+		case "library.files.verify":
+			return r.handleLibraryFilesVerify(callCtx, reqJSON)
 		case "channels.list":
 			return r.handleChannelsList(callCtx, daemonClient, reqJSON)
 		case "channels.create":

@@ -91,10 +91,11 @@ func (s *OfflinePinStore) SetPinLibraryState(ctx context.Context, pinID, daemonP
 		     rel_path = CASE WHEN ? != '' THEN ? ELSE rel_path END,
 		     local_path = CASE WHEN ? != '' THEN ? ELSE local_path END,
 		     size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END,
-		     library_state = CASE WHEN ? != '' THEN ? ELSE library_state END
+		     library_state = CASE WHEN ? != '' THEN ? ELSE library_state END,
+		     library_verified_at = CASE WHEN ? != '' THEN strftime('%s','now') ELSE library_verified_at END
 		 WHERE pin_id = ?`,
 		daemonPinID, daemonPinID, contentID, contentID, relPath, relPath,
-		localPath, localPath, sizeBytes, sizeBytes, state, state, pinID,
+		localPath, localPath, sizeBytes, sizeBytes, state, state, state, pinID,
 	)
 	if err != nil {
 		return err
@@ -110,7 +111,9 @@ func (s *OfflinePinStore) SetPinLibraryHealth(ctx context.Context, pinID, state 
 		return errors.New("offline pin store is not initialized")
 	}
 	_, err := s.db.SQL().ExecContext(ctx,
-		`UPDATE offline_pins SET library_state = ? WHERE pin_id = ?`,
+		`UPDATE offline_pins
+		 SET library_state = ?, library_verified_at = strftime('%s','now')
+		 WHERE pin_id = ?`,
 		strings.TrimSpace(state), strings.TrimSpace(pinID))
 	return err
 }
@@ -128,13 +131,18 @@ func (s *OfflinePinStore) MarkMirrorContentMissing(ctx context.Context, contentI
 	}
 	if clearLocalPath {
 		_, err := s.db.SQL().ExecContext(ctx,
-			`UPDATE offline_pins SET library_state = 'missing', local_path = '' WHERE content_id = ?`,
+			`UPDATE offline_pins
+			 SET library_state = 'missing', local_path = '',
+			     library_verified_at = strftime('%s','now')
+			 WHERE content_id = ?`,
 			cid,
 		)
 		return err
 	}
 	_, err := s.db.SQL().ExecContext(ctx,
-		`UPDATE offline_pins SET library_state = 'missing' WHERE content_id = ?`,
+		`UPDATE offline_pins
+		 SET library_state = 'missing', library_verified_at = strftime('%s','now')
+		 WHERE content_id = ?`,
 		cid,
 	)
 	return err
@@ -156,12 +164,14 @@ func (s *OfflinePinStore) SyncMirrorContentLocation(ctx context.Context, content
 		 SET local_path    = CASE WHEN ? != '' THEN ? ELSE local_path END,
 		     rel_path      = CASE WHEN ? != '' THEN ? ELSE rel_path END,
 		     root_path     = CASE WHEN ? != '' THEN ? ELSE root_path END,
-		     library_state = CASE WHEN ? != '' THEN ? ELSE library_state END
+		     library_state = CASE WHEN ? != '' THEN ? ELSE library_state END,
+		     library_verified_at = CASE WHEN ? != '' THEN strftime('%s','now') ELSE library_verified_at END
 		 WHERE content_id = ?`,
 		strings.TrimSpace(localPath), strings.TrimSpace(localPath),
 		strings.TrimSpace(relPath), strings.TrimSpace(relPath),
 		strings.TrimSpace(rootPath), strings.TrimSpace(rootPath),
 		strings.TrimSpace(libraryState), strings.TrimSpace(libraryState),
+		strings.TrimSpace(libraryState),
 		cid,
 	)
 	return err

@@ -65,6 +65,15 @@ ScrollView {
     property string reqSharePlaylistId: ""
     property string reqOfflinePinsId: ""
     property string reqMirrorStatusId: ""
+    // UI Milestone 75: derived offline inventory (library.offline.*).
+    property var offlineInventory: []
+    property var offlineDevices: []
+    property var offlineSummary: null
+    property var offlineFreshness: null
+    property bool offlineLoading: false
+    property string offlineError: ""
+    property string reqOfflineSummaryId: ""
+    property string reqOfflineInventoryId: ""
     // UI Milestone 65: playlist folders and smart-playlist editing.
     property var folderRows: []
     property var expandedFolderIds: ({})
@@ -118,6 +127,8 @@ ScrollView {
     signal unpinOfflineRequested(string scopeType, string scopeId, string trackKey)
     signal startRadioFromTrack(var track)
     signal openMigrationWizardRequested()
+    signal inspectTrackFilesRequested(var track)
+    signal openDownloadSettingsRequested()
 
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
@@ -168,10 +179,43 @@ ScrollView {
         reqSyncStatusId = coreBridge.callAsyncParams("library.sync.status", {})
         reqOfflinePinsId = coreBridge.callAsyncParams("offline.list", {})
         reqMirrorStatusId = coreBridge.callAsyncParams("library.mirror.status", {})
+        reqOfflineSummaryId = coreBridge.callAsyncParams("library.offline.summary", {})
+        if (activeTab === "offline") loadOfflineInventory()
         refreshYouTubePlaylistCapability()
         if (selectedPlaylistId.length > 0) {
             loadPlaylistTracks(selectedPlaylistId)
         }
+    }
+
+    // UI Milestone 75: the inventory is a Go projection; QML only pages it.
+    function loadOfflineInventory() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        offlineLoading = true
+        offlineError = ""
+        reqOfflineInventoryId = coreBridge.callAsyncParams("library.offline.inventory", {
+            device: "self",
+            limit: 100
+        })
+    }
+
+    function applyOfflineSummary(data) {
+        if (!data) return
+        offlineSummary = data.summary ? data.summary : null
+        offlineDevices = data.devices ? data.devices : []
+        offlineFreshness = data.freshness ? data.freshness : null
+    }
+
+    function applyOfflineInventory(data) {
+        if (!data) return
+        var items = data.items ? data.items : []
+        // A device section is only shown when it can be verified; the core
+        // already omits unverifiable rows, so this is a straight projection.
+        var merged = []
+        for (var i = 0; i < items.length; ++i) merged.push(items[i])
+        offlineInventory = merged
+        offlineDevices = data.devices ? data.devices : offlineDevices
+        offlineFreshness = data.freshness ? data.freshness : offlineFreshness
+        if (data.summary) offlineSummary = data.summary
     }
 
     function playlistRowFor(playlist, depth) {
@@ -232,6 +276,7 @@ ScrollView {
                     appendPlaylists(String(folder.id), depth + 1)
                 }
             }
+
         }
         walk("", 0)
         appendPlaylists("", 0)
@@ -692,6 +737,23 @@ ScrollView {
                 if (ok) {
                     libraryView.applyOfflinePinKinds(data)
                     libraryView.applyOfflinePinProvenances(data)
+                }
+                return
+            }
+            if (requestId === libraryView.reqOfflineSummaryId && method === "library.offline.summary") {
+                libraryView.reqOfflineSummaryId = ""
+                if (ok) libraryView.applyOfflineSummary(data)
+                return
+            }
+            if (requestId === libraryView.reqOfflineInventoryId && method === "library.offline.inventory") {
+                libraryView.reqOfflineInventoryId = ""
+                libraryView.offlineLoading = false
+                if (ok) {
+                    libraryView.offlineError = ""
+                    libraryView.applyOfflineInventory(data)
+                } else {
+                    libraryView.offlineError = error && String(error).length > 0
+                        ? String(error) : qsTr("Could not read the offline inventory.")
                 }
                 return
             }
@@ -1733,6 +1795,7 @@ ScrollView {
                 Repeater {
                     model: [
                         { key: "all", label: qsTr("All") },
+                        { key: "offline", label: qsTr("Offline (%1)").arg(libraryView.offlineSummary !== null && libraryView.offlineSummary.tracks !== undefined ? Number(libraryView.offlineSummary.tracks) : 0) },
                         { key: "liked", label: qsTr("Liked Songs (%1)").arg(likedSongsModel.count) },
                         { key: "playlists", label: qsTr("Playlists (%1)").arg(playlistsModel.count) },
                         { key: "albums", label: qsTr("Favorite Albums (%1)").arg(savedAlbumsModel.count) },
@@ -1749,7 +1812,10 @@ ScrollView {
                         implicitHeight: 32
                         Accessible.checkable: true
                         Accessible.checked: libTabBtn.selected
-                        onClicked: libraryView.activeTab = modelData.key
+                        onClicked: {
+                            libraryView.activeTab = modelData.key
+                            if (modelData.key === "offline") libraryView.loadOfflineInventory()
+                        }
 
                         background: Rectangle {
                             radius: Theme.radiusPill
@@ -2792,6 +2858,29 @@ ScrollView {
                         }
                     }
                 }
+            }
+
+            // SECTION 5: Available offline (UI Milestone 75).
+            // The inventory is a Go projection over pins, auto-cache, prefetch,
+            // the local mirror and the connected device's pinned library.
+            OfflineInventoryPanel {
+                id: offlineInventoryPanel
+                Layout.fillWidth: true
+                visible: libraryView.activeTab === "offline"
+                items: libraryView.offlineInventory
+                devices: libraryView.offlineDevices
+                summary: libraryView.offlineSummary
+                freshness: libraryView.offlineFreshness
+                loading: libraryView.offlineLoading
+                errorText: libraryView.offlineError
+                filteredEmpty: libraryView.offlineSummary !== null
+                    && Number(libraryView.offlineSummary.tracks || 0) > 0
+                    && libraryView.offlineInventory.length === 0
+                onInspectRequested: function(track) { libraryView.inspectTrackFilesRequested(track) }
+                onPlayRequested: function(track) { libraryView.playTrack(track) }
+                onBrowseRequested: libraryView.activeTab = "albums"
+                onSettingsRequested: libraryView.openDownloadSettingsRequested()
+                onRetryRequested: libraryView.loadOfflineInventory()
             }
         }
 

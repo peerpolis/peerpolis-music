@@ -567,6 +567,9 @@ func (r *Router) handleOfflineUnpin(ctx context.Context, mgr *library.OfflinePin
 type offlinePinProjection struct {
 	library.OfflinePin
 	StorageProvenance string `json:"storage_provenance"`
+	// FilePresent replaces the path fields that used to be serialized here:
+	// QML only ever needed to know whether a playable local file exists.
+	FilePresent bool `json:"file_present"`
 }
 
 func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePinStore, reqJSON []byte) []byte {
@@ -593,6 +596,7 @@ func (r *Router) handleOfflineList(ctx context.Context, store *library.OfflinePi
 		projectedPins = append(projectedPins, offlinePinProjection{
 			OfflinePin:        pins[i],
 			StorageProvenance: r.pinStorageProvenance(ctx, pins[i], mirrorSet),
+			FilePresent:       availabilityPinFilePresent(pins[i]),
 		})
 	}
 	stats, _ := store.Stats(ctx)

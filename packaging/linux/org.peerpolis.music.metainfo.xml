@@ -34,6 +34,20 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.112.0" date="2026-12-13">
+      <description>
+        <p>
+          The Library gains an Offline tab that lists what is actually available
+          without a network, grouped by device, with the pin kind, aggregated
+          size and an explicit state (available here, on another device,
+          downloading, paused, missing, stale or unknown). The now-playing track
+          gains a local file inspector that lists every local file associated
+          with it, marks the one the player actually opened, and shows its
+          release, codec, size and verification state without exposing file
+          paths, URLs or tokens.
+        </p>
+      </description>
+    </release>
     <release version="0.111.0" date="2026-12-13">
       <description>
         <p>

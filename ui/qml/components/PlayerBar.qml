@@ -102,6 +102,7 @@ Rectangle {
     signal openDownloadsRequested()
     signal openContinuityRequested()
     signal openCastRequested()
+    signal openLocalFilesRequested(var track)
 
     readonly property bool isPartyMode: partyActive || (hasCtrl && audioController.partyModeActive)
     readonly property bool isPartyHost: isPartyMode && (partyIsHost || (hasCtrl && audioController.partyIsHost))
@@ -1329,6 +1330,33 @@ Rectangle {
                 HoverToolTip {
                     text: qsTr("Sources & Swarm Telemetry")
                     shortcut: Shortcuts.label("toggleSources")
+                }
+            }
+
+            ToolButton {
+                id: localFilesBtn
+                objectName: "playerLocalFilesButton"
+                readonly property string accessibleName: qsTr("Local files for the current track")
+                Accessible.name: accessibleName
+                implicitWidth: 28
+                implicitHeight: 28
+                enabled: playerBar.hasCtrl && audioController.hasCurrentTrack
+                text: "F"
+                onClicked: playerBar.openLocalFilesRequested(playerBar.hasCtrl ? audioController.currentTrack : ({}))
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: localFilesBtn.hovered ? Theme.bgElevated : "transparent"
+                }
+                contentItem: Label {
+                    text: localFilesBtn.text
+                    color: localFilesBtn.enabled ? Theme.textSecondary : Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                HoverToolTip {
+                    text: qsTr("Local files for the current track")
                 }
             }
 

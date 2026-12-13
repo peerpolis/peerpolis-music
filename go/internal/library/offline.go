@@ -45,12 +45,14 @@ type OfflinePin struct {
 	Album         string `json:"album,omitempty"`
 	GroupID       string `json:"group_id,omitempty"`
 	PiecesRoot    string `json:"pieces_root,omitempty"`
-	LocalPath     string `json:"local_path,omitempty"`
-	RootPath      string `json:"root_path,omitempty"`
-	SizeBytes     int64  `json:"size_bytes"`
-	Status        string `json:"status"`
-	LastError     string `json:"last_error,omitempty"`
-	PinnedAt      int64  `json:"pinned_at"`
+	// LocalPath and RootPath are process-internal: they locate the file on this
+	// machine and must never reach QML, logs or diagnostics (UI M75).
+	LocalPath string `json:"-"`
+	RootPath  string `json:"-"`
+	SizeBytes int64  `json:"size_bytes"`
+	Status    string `json:"status"`
+	LastError string `json:"last_error,omitempty"`
+	PinnedAt  int64  `json:"pinned_at"`
 	// PinKind is the truthful reason the content is retained: deliberate,
 	// auto_cache, or prefetch. Empty is normalized to deliberate.
 	PinKind string `json:"pin_kind"`
@@ -60,10 +62,12 @@ type OfflinePin struct {
 	// ContentID is the daemon's "sha256:<hex>" identity for that canonical file.
 	ContentID string `json:"content_id,omitempty"`
 	// RelPath is the canonical path relative to the daemon library root.
-	RelPath string `json:"rel_path,omitempty"`
+	RelPath string `json:"-"`
 	// LibraryState is the last observed daemon state: present, missing, or empty
 	// for legacy client-side copies.
 	LibraryState string `json:"library_state,omitempty"`
+	// LibraryVerifiedAt is when LibraryState was last observed (unix seconds).
+	LibraryVerifiedAt int64 `json:"library_verified_at,omitempty"`
 }
 
 // Pin kinds mirrored from Core M19's library pins.
@@ -395,7 +399,8 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 			daemon_pin_id  = CASE WHEN excluded.daemon_pin_id != '' THEN excluded.daemon_pin_id ELSE offline_pins.daemon_pin_id END,
 			content_id     = CASE WHEN excluded.content_id != '' THEN excluded.content_id ELSE offline_pins.content_id END,
 			rel_path       = CASE WHEN excluded.rel_path != '' THEN excluded.rel_path ELSE offline_pins.rel_path END,
-			library_state  = CASE WHEN excluded.library_state != '' THEN excluded.library_state ELSE offline_pins.library_state END`,
+			library_state  = CASE WHEN excluded.library_state != '' THEN excluded.library_state ELSE offline_pins.library_state END,
+			library_verified_at = CASE WHEN excluded.library_state != '' THEN strftime('%s','now') ELSE offline_pins.library_verified_at END`,
 		pin.PinID, pin.ScopeType, pin.ScopeID, pin.TrackKey, pin.RecordingMBID,
 		pin.Title, pin.Artist, pin.Album, pin.GroupID, pin.PiecesRoot,
 		pin.LocalPath, pin.RootPath, pin.SizeBytes, pin.Status, pin.LastError, pin.PinnedAt,
@@ -481,7 +486,8 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 	query := `SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 	                 title, artist, album, group_id, pieces_root,
 	                 local_path, root_path, size_bytes, status, last_error, pinned_at,
-	                 pin_kind, daemon_pin_id, content_id, rel_path, library_state
+	                 pin_kind, daemon_pin_id, content_id, rel_path, library_state,
+	                 library_verified_at
 	          FROM offline_pins`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
@@ -502,6 +508,7 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 			&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
 			&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 			&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
+			&p.LibraryVerifiedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan offline pin: %w", err)
 		}
@@ -852,6 +859,7 @@ func (s *OfflinePinStore) ReconcilePinnedMatchingRows(ctx context.Context, src O
 			     content_id = CASE WHEN ? != '' THEN ? ELSE content_id END,
 			     rel_path = CASE WHEN ? != '' THEN ? ELSE rel_path END,
 			     library_state = 'present',
+			     library_verified_at = strftime('%s','now'),
 			     last_error = '',
 			     pinned_at = CASE WHEN ? > 0 THEN ? ELSE pinned_at END
 			 WHERE pin_id = ?`,

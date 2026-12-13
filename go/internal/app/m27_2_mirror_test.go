@@ -371,8 +371,18 @@ func TestM27_2ColocatedDaemonInvariantZeroMirrorFiles(t *testing.T) {
 		t.Fatalf("expected 1 pin, got %+v", offList)
 	}
 	p0, _ := pins[0].(map[string]any)
-	if p0["storage_provenance"] != "daemon_library" || p0["local_path"] != canonical {
-		t.Fatalf("unexpected co-located pin provenance/path: %+v", p0)
+	if p0["storage_provenance"] != "daemon_library" || p0["file_present"] != true {
+		t.Fatalf("unexpected co-located pin provenance/presence: %+v", p0)
+	}
+	// UI M75: offline.list must never serialize a filesystem path.
+	if _, leaked := p0["local_path"]; leaked {
+		t.Fatalf("offline.list leaked local_path: %+v", p0)
+	}
+	if _, leaked := p0["root_path"]; leaked {
+		t.Fatalf("offline.list leaked root_path: %+v", p0)
+	}
+	if _, leaked := p0["rel_path"]; leaked {
+		t.Fatalf("offline.list leaked rel_path: %+v", p0)
 	}
 
 	dlList := m27_2CallOK(t, r, "transfers.list", map[string]any{"tab": "completed"})

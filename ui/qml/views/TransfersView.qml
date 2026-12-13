@@ -573,15 +573,16 @@ Item {
                 var pins = data.pins
                 for (var i = 0; i < pins.length; ++i) {
                     var p = pins[i]
-                    if (p.status !== "pinned" || !p.local_path) continue
+                    // UI M75: the core no longer serializes local paths; a
+                    // playable pin is reported through file_present instead.
+                    if (p.status !== "pinned" || !p.file_present) continue
                     playable.push({
                         recording_mbid: p.recording_mbid || "",
                         track_key: p.track_key || "",
                         title: p.title || "",
                         artist_name: p.artist || "",
                         album_title: p.album || "",
-                        duration_ms: 0,
-                        local_path: p.local_path
+                        duration_ms: 0
                     })
                 }
                 if (playable.length > 0) transfersView.playOfflineRequested(playable)
