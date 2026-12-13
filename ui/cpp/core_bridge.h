@@ -103,6 +103,10 @@ public:
     Q_INVOKABLE void setDebugMode(bool enabled);
     Q_INVOKABLE void appendClientLog(const QString& level, const QString& source, const QString& component, const QString& message);
     Q_INVOKABLE bool openLocalPath(const QString& localPath) const;
+    // UI M79: opens a scrobbling authorization page in the browser. Restricted to
+    // https://www.last.fm/api/auth/ (with only api_key/token) and
+    // https://www.last.fm/settings/applications; returns false for anything else.
+    Q_INVOKABLE bool openAuthUrl(const QString& authUrl) const;
     Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const;
     Q_INVOKABLE QString toLocalPath(const QUrl& url) const;
     Q_INVOKABLE bool copyToClipboard(const QString& text) const;

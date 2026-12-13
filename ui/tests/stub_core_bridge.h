@@ -141,6 +141,10 @@ public:
     Q_INVOKABLE void fetchDebugStatus() {}
     Q_INVOKABLE void appendClientLog(const QString&, const QString&, const QString&, const QString&) {}
     Q_INVOKABLE bool openLocalPath(const QString&) const { return true; }
+    Q_INVOKABLE bool openAuthUrl(const QString& authUrl) const {
+        m_authUrls.append(authUrl);
+        return true;
+    }
     Q_INVOKABLE QUrl toFileUrl(const QString& localPath) const { return QUrl::fromLocalFile(localPath); }
     Q_INVOKABLE QString toLocalPath(const QUrl& url) const { return url.toLocalFile(); }
     Q_INVOKABLE bool copyToClipboard(const QString& text) const {
@@ -148,6 +152,8 @@ public:
         return true;
     }
     Q_INVOKABLE void clearClipboard() const {}
+    QStringList authUrls() const { return m_authUrls; }
+    void clearAuthUrls() { m_authUrls.clear(); }
     Q_INVOKABLE QString formatDurationMs(qint64 ms) const { return QStringLiteral("%1:%2").arg(ms / 60000).arg((ms / 1000) % 60, 2, 10, QChar('0')); }
     Q_INVOKABLE QString formatBytes(qint64 bytes) const { return QStringLiteral("%1 B").arg(bytes); }
     Q_INVOKABLE QString formatUnixTimestamp(qint64 unixSeconds) const { return QStringLiteral("%1").arg(unixSeconds); }
@@ -276,6 +282,7 @@ public:
     QString debugLogDir;
     qint64 debugLogFileSizeBytes = 0;
     QVariantMap transferTelemetry;
+    mutable QStringList m_authUrls;
     QVariantMap offlineScopes;
     mutable QStringList clipboardWrites;
 

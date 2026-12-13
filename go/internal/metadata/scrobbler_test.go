@@ -125,11 +125,14 @@ func TestScrobblerOfflineQueueFlushBackoffAndNowPlaying(t *testing.T) {
 		Store:               store,
 		Settings: config.ScrobbleSettings{
 			ListenBrainzEnabled: true,
-			ListenBrainzToken:   "secret-lb-token-xyz",
 			LastFMEnabled:       true,
-			LastFMAPIKey:        "secret-lfm-key",
-			LastFMAPISecret:     "secret-lfm-secret",
-			LastFMSessionKey:    "secret-lfm-sk",
+		},
+		// UI M79: credentials come from the secret store, never from settings.
+		Secrets: NewStaticSecrets(LastFMCredentials{Session: "secret-lfm-sk"}, "secret-lb-token-xyz"),
+		AppCredential: AppCredential{
+			APIKey:    "secret-lfm-key",
+			APISecret: "secret-lfm-secret",
+			Source:    AppCredentialSourceBuild,
 		},
 		IsOffline:        func() bool { return offline },
 		BaseRetryBackoff: 10 * time.Second,

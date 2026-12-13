@@ -26,6 +26,7 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
+	"github.com/peerpolis/peerpolis-music/go/internal/secretstore"
 	"github.com/peerpolis/peerpolis-music/go/internal/version"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
@@ -57,6 +58,10 @@ type Config struct {
 	EmbeddedPassphrase     string             `json:"embedded_passphrase,omitempty"`
 	EmbeddedDisableNetwork bool               `json:"embedded_disable_network,omitempty"`
 	Endpoints              metadata.Endpoints `json:"endpoints,omitempty"`
+	// SecretStore overrides the scrobbling secret backend. Production leaves it nil
+	// (OS keyring, then the consented 0600 file); tests inject an in-memory store so
+	// they never touch the real keyring.
+	SecretStore secretstore.Store `json:"-"`
 }
 
 // EmbeddedStartRequest is the optional payload for embedded.start.
@@ -501,11 +506,13 @@ type Router struct {
 	acoustidClient    *metadata.AcoustIDClient
 	daemonConnectedFn func() bool
 	scrobbler         *metadata.Scrobbler
-	radioGen          *metadata.RadioGenerator
-	candidateCache    *candidateCache
-	telemetry         *transferTelemetryHub
-	albumWarmup       *albumWarmupManager
-	albumSources      *resolvers.AlbumSourceResolver
+	// UI M79: browser authorization flows and credential state for scrobbling.
+	scrobbleAuth   *metadata.ScrobbleAuth
+	radioGen       *metadata.RadioGenerator
+	candidateCache *candidateCache
+	telemetry      *transferTelemetryHub
+	albumWarmup    *albumWarmupManager
+	albumSources   *resolvers.AlbumSourceResolver
 	// UI M61.1: bounded hash -> album identity index for upload/seeding rows.
 	uploadIdentity    uploadIdentityCache
 	uploadIdentityNow func() time.Time
@@ -870,13 +877,55 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		_, dec, _ := r.currentNetworkDecision(settingsStore, netTracker)
 		return dec.EffectiveOffline
 	}
+	// UI M79: credentials live in the OS keyring (or an explicitly consented 0600
+	// file), never in settings.json or the C-ABI payload.
+	var scrobbleSecretStore secretstore.Store
+	if r.cfg.SecretStore != nil {
+		scrobbleSecretStore = r.cfg.SecretStore
+	} else {
+		scrobbleSecretStore = secretstore.Resolve(paths.ConfigDir, func() bool {
+			return settingsStore.Get().Scrobble.AllowFileSecretFallback
+		})
+	}
+	scrobbleSecrets := metadata.NewCachedSecrets(scrobbleSecretStore)
+	r.migrateLegacyScrobbleSecrets(rootCtx, settingsStore, scrobbleSecretStore, scrobbleSecrets)
+
+	appCredential, appCredentialErr := metadata.ResolveAppCredential(paths.ConfigDir)
+	if appCredentialErr != nil {
+		// Never echo the credential; the error only names the file and the rule.
+		r.logWarn("scrobble application credential is unusable; Last.fm connect is disabled", "error", appCredentialErr)
+	}
+	var scrobbleAuth *metadata.ScrobbleAuth
 	scrobbler := metadata.NewScrobbler(metadata.ScrobblerOptions{
 		ListenBrainzBaseURL: endpoints.ListenBrainz,
 		LastFMBaseURL:       endpoints.LastFM,
 		HTTPClient:          httpClient,
 		Store:               scrobbleStore,
 		Settings:            curSettings.Scrobble,
+		Secrets:             scrobbleSecrets,
+		AppCredential:       appCredential,
 		IsOffline:           isOfflineFn,
+		OnSessionExpired: func(reason string) {
+			if scrobbleAuth != nil {
+				scrobbleAuth.MarkSessionExpired(reason)
+			}
+		},
+		OnCredentialFailure: func(state, reason string) {
+			if scrobbleAuth != nil {
+				scrobbleAuth.MarkCredentialFailure(state, reason)
+			}
+		},
+	})
+	scrobbleAuth = metadata.NewScrobbleAuth(metadata.ScrobbleAuthOptions{
+		HTTPClient:    httpClient,
+		LastFMBaseURL: endpoints.LastFM,
+		AppCredential: appCredential,
+		Secrets:       scrobbleSecrets,
+		Store:         scrobbleSecretStore,
+		Queue:         scrobbleStore,
+		Emit: func(eventType string, payload any) {
+			_ = r.Emit(eventType, payload)
+		},
 	})
 	radioGen := metadata.NewRadioGenerator(metadata.RadioOptions{
 		ListenBrainz:  aggregator.ListenBrainzClient(),
@@ -1175,6 +1224,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.prefetchMgr = prefetchMgr
 	r.transferWatcher = transferWatcher
 	r.scrobbleStore = scrobbleStore
+	r.scrobbleAuth = scrobbleAuth
 	r.tier0Sync = tier0Sync
 	r.addonsStore = addonsStore
 	r.trackerStore = trackerStore
@@ -2078,7 +2128,25 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 		case "scrobble.flush":
 			return r.handleScrobbleFlush(callCtx, scrobbler, reqJSON)
 		case "scrobble.status":
-			return r.handleScrobbleStatus(callCtx, scrobbler, reqJSON)
+			return r.handleScrobbleStatus(callCtx, scrobbler, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.begin":
+			return r.handleScrobbleAuthBegin(callCtx, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.complete":
+			return r.handleScrobbleAuthComplete(callCtx, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.cancel":
+			return r.handleScrobbleAuthCancel(r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.disconnect":
+			return r.handleScrobbleAuthDisconnect(callCtx, store, scrobbler, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.setUserCredential":
+			return r.handleScrobbleAuthSetUserCredential(callCtx, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.clearUserCredential":
+			return r.handleScrobbleAuthClearUserCredential(callCtx, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.setToken":
+			return r.handleScrobbleAuthSetToken(callCtx, store, scrobbler, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.auth.clearToken":
+			return r.handleScrobbleAuthClearToken(callCtx, store, scrobbler, r.scrobbleAuthValue(), reqJSON)
+		case "scrobble.queue.purge":
+			return r.handleScrobbleQueuePurge(callCtx, r.scrobbleAuthValue(), reqJSON)
 		case "radio.start":
 			return r.handleRadioStart(callCtx, radioGen, reqJSON)
 		case "radio.nextBatch":
@@ -2572,7 +2640,8 @@ func (r *Router) handleSettingsGet(store *config.SettingsStore, reqJSON []byte) 
 	if store == nil {
 		return EncodeError(errors.New("settings store is not initialized"))
 	}
-	return EncodeOK(config.SettingsBridgePayload(store.Get()))
+	// UI M79: credentials never cross the ABI; only presence booleans do.
+	return EncodeOK(config.SettingsBridgePayloadWithPresence(store.Get(), r.scrobblePresence()))
 }
 
 func (r *Router) handleSettingsUpdate(
@@ -2611,6 +2680,23 @@ func (r *Router) handleSettingsUpdate(
 		// remote.consent.* commands, so a stale full-settings payload can never
 		// overwrite the controller allow-list.
 		delete(envelopeMap, "remote_control")
+		// scrobbling credentials are only writable through scrobble.auth.*; strip
+		// them from a (possibly stale) full-settings payload so settings.json can
+		// never become a credential store again.
+		if rawScrobble, ok := envelopeMap["scrobble"]; ok {
+			var scrobbleFields map[string]json.RawMessage
+			if jerr := json.Unmarshal(rawScrobble, &scrobbleFields); jerr == nil {
+				delete(scrobbleFields, "listenbrainz_token")
+				delete(scrobbleFields, "lastfm_api_key")
+				delete(scrobbleFields, "lastfm_api_secret")
+				delete(scrobbleFields, "lastfm_session_key")
+				if re, jerr := json.Marshal(scrobbleFields); jerr == nil {
+					envelopeMap["scrobble"] = re
+				}
+			} else {
+				delete(envelopeMap, "scrobble")
+			}
+		}
 		if reb, rerr := json.Marshal(envelopeMap); rerr == nil {
 			payload = reb
 		}
@@ -2772,13 +2858,13 @@ func (r *Router) handleSettingsUpdate(
 		"listenbrainz_scrobble", redacted.Scrobble.ListenBrainzEnabled,
 		"lastfm_scrobble", redacted.Scrobble.LastFMEnabled,
 	)
-	_ = r.Emit("settings.updated", config.SettingsBridgePayload(updated))
+	_ = r.Emit("settings.updated", config.SettingsBridgePayloadWithPresence(updated, r.scrobblePresence()))
 	_ = r.Emit("network.state.updated", map[string]any{
 		"state":               state,
 		"policy":              dec,
 		"offline_mode_forced": updated.Network.OfflineModeForced,
 	})
-	return EncodeOK(config.SettingsBridgePayload(updated))
+	return EncodeOK(config.SettingsBridgePayloadWithPresence(updated, r.scrobblePresence()))
 }
 
 func (r *Router) handleEmbeddedStatus(embeddedCtrl *embedded.Controller, reqJSON []byte) []byte {

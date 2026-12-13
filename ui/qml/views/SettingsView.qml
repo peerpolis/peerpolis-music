@@ -120,6 +120,24 @@ Item {
         onTriggered: settingsView.updateSettingSearch()
     }
 
+    // UI M79: the browser flow is polled from the UI (2 s), and the remaining time is
+    // recomputed locally every second so the countdown never needs a network call.
+    Timer {
+        id: scrobbleAuthPollTimer
+        interval: 2000
+        repeat: true
+        running: settingsView.scrobbleWaiting && settingsView.hasBridge && coreBridge.coreConnected
+        onTriggered: settingsView.completeScrobbleAuth()
+    }
+
+    Timer {
+        id: scrobbleAuthCountdownTimer
+        interval: 1000
+        repeat: true
+        running: settingsView.scrobbleWaiting
+        onTriggered: settingsView.updateScrobbleCountdown()
+    }
+
     onSectionQueryChanged: settingSearchTimer.restart()
 
     function clearSettingSearch() {
@@ -446,15 +464,59 @@ Item {
     property string acoustidResolvedPath: ""
     property string acoustidHint: ""
 
+    // UI M79: scrobbling credentials live in the OS keyring, never in settings.json
+    // or in a QML property. The view only ever sees state, hints and counts.
     property bool scrobbleLbEnabled: false
-    property string scrobbleLbToken: ""
+    property bool scrobbleLbConfigured: false
+    property string scrobbleLbHint: ""
+    property string scrobbleLbTokenDraft: ""
     property bool scrobbleLfmEnabled: false
-    property string scrobbleLfmApiKey: ""
-    property string scrobbleLfmApiSecret: ""
-    property string scrobbleLfmSessionKey: ""
+    property bool scrobbleLfmConfigured: false
+    property string scrobbleLfmAccount: ""
+    property string scrobbleLfmState: "disconnected"
+    property string scrobbleLfmCredentialSource: "none"
+    property string scrobbleLfmCredentialState: "missing"
+    property string scrobbleLfmKeyHint: ""
+    property bool scrobbleAuthPending: false
+    property string scrobbleAuthFlowId: ""
+    property int scrobbleAuthExpiresAt: 0
+    property int scrobbleAuthRemainingSec: 0
+    property bool scrobbleAuthBusy: false
+    property string scrobbleAuthError: ""
+    property string scrobbleAuthUrl: ""
+    property bool scrobbleByoKeyOpen: false
+    property bool scrobblePurgeArmed: false
+    property string scrobbleByoApiKey: ""
+    property string scrobbleByoApiSecret: ""
+    property string scrobbleKeyringBackend: "unsupported"
+    property bool scrobbleKeyringAvailable: false
+    property bool scrobbleFileFallbackConsent: false
+    property bool scrobbleAllowFileFallback: false
+    property var scrobbleFailedRows: []
     property int scrobblePendingCount: 0
     property int scrobbleSentCount: 0
     property int scrobbleFailedCount: 0
+    property string pendingScrobbleAuthBeginReqId: ""
+    property string pendingScrobbleAuthCompleteReqId: ""
+    property string pendingScrobbleAuthCancelReqId: ""
+    property string pendingScrobbleDisconnectReqId: ""
+    property string pendingScrobbleTokenReqId: ""
+    property string pendingScrobblePurgeReqId: ""
+    property string pendingScrobbleUserKeyReqId: ""
+    readonly property bool scrobbleConnected: scrobbleLfmState === "connected"
+    readonly property bool scrobbleWaiting: scrobbleLfmState === "pending"
+    readonly property string scrobbleStateLabel: {
+        switch (scrobbleLfmState) {
+        case "connected": return qsTr("Connected")
+        case "pending": return qsTr("Waiting for browser")
+        case "expired": return qsTr("Session expired")
+        case "suspended": return qsTr("Application credential suspended")
+        case "invalid": return qsTr("Application credential rejected")
+        case "credential_missing": return qsTr("No application credential")
+        case "keyring_unavailable": return qsTr("No secure storage")
+        default: return qsTr("Not connected")
+        }
+    }
 
     // UI Milestone 8: Bandwidth Governance & Day/Night Schedules
     property int bwUploadKib: 0
@@ -1466,6 +1528,210 @@ Item {
         pendingScrobbleFlushReqId = coreBridge.callAsyncParams("scrobble.flush", {})
     }
 
+    // ----- UI M79: scrobbling authorization (browser flow + secret store) -----
+
+    function refreshScrobbleStatus() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        pendingScrobbleStatusReqId = coreBridge.callAsyncParams("scrobble.status", {})
+    }
+
+    function applyScrobbleStatus(data) {
+        if (!data) return
+        var queue = data.queue || ({})
+        scrobblePendingCount = Number(queue.pending_count || 0)
+        scrobbleSentCount = Number(queue.sent_count || 0)
+        scrobbleFailedCount = Number(queue.failed_count || 0)
+        scrobbleLbEnabled = !!data.listenbrainz_enabled
+        scrobbleLbConfigured = !!(data.listenbrainz && data.listenbrainz.configured)
+        scrobbleLbHint = (data.listenbrainz && data.listenbrainz.token_hint) ? String(data.listenbrainz.token_hint) : ""
+        scrobbleLfmEnabled = !!data.lastfm_enabled
+        var lfm = data.lastfm || ({})
+        scrobbleLfmConfigured = !!lfm.configured
+        scrobbleLfmState = lfm.state ? String(lfm.state) : "disconnected"
+        scrobbleLfmAccount = lfm.account ? String(lfm.account) : ""
+        var cred = lfm.credential || ({})
+        scrobbleLfmCredentialSource = cred.source ? String(cred.source) : "none"
+        scrobbleLfmCredentialState = cred.state ? String(cred.state) : "missing"
+        scrobbleLfmKeyHint = cred.key_hint ? String(cred.key_hint) : ""
+        var flow = lfm.auth_flow || ({})
+        scrobbleAuthPending = !!flow.pending
+        scrobbleAuthFlowId = flow.flow_id ? String(flow.flow_id) : ""
+        scrobbleAuthExpiresAt = Number(flow.expires_at || 0)
+        var keyring = data.keyring || ({})
+        scrobbleKeyringBackend = keyring.backend ? String(keyring.backend) : "unsupported"
+        scrobbleKeyringAvailable = !!keyring.available
+        scrobbleFileFallbackConsent = !!keyring.file_fallback_consent
+        updateScrobbleCountdown()
+    }
+
+    function updateScrobbleCountdown() {
+        if (!scrobbleWaiting || scrobbleAuthExpiresAt <= 0) {
+            scrobbleAuthRemainingSec = 0
+            return
+        }
+        var remaining = Math.floor(scrobbleAuthExpiresAt - Date.now() / 1000)
+        scrobbleAuthRemainingSec = remaining > 0 ? remaining : 0
+    }
+
+    function scrobbleCountdownText() {
+        var total = scrobbleAuthRemainingSec
+        if (total <= 0) return qsTr("time is up — start over")
+        var minutes = Math.floor(total / 60)
+        var seconds = total % 60
+        return (seconds < 10 ? minutes + ":0" + seconds : minutes + ":" + seconds)
+    }
+
+    function scrobbleStorageLabel() {
+        switch (scrobbleKeyringBackend) {
+        case "secret_service": return qsTr("system keyring (Secret Service)")
+        case "windows_credential_manager": return qsTr("Windows Credential Manager")
+        case "macos_keychain": return qsTr("macOS Keychain")
+        case "file": return qsTr("local 0600 file")
+        case "memory": return qsTr("in-memory (tests only)")
+        default: return qsTr("unavailable")
+        }
+    }
+
+    function scrobbleStateExplanation() {
+        switch (scrobbleLfmState) {
+        case "connected":
+            return scrobbleLfmEnabled
+                ? qsTr("Scrobbles are queued on this device and sent when online.")
+                : qsTr("Authorized, but Last.fm scrobbling is turned off. Turn it on to send plays.")
+        case "pending":
+            return qsTr("Waiting for you to authorize in the browser. The page must show this app's name, and Last.fm must still be logged in as the account you want.")
+        case "expired":
+            return qsTr("Last.fm no longer accepts this session (it was revoked elsewhere or expired). Reconnect to resume; queued plays are kept.")
+        case "suspended":
+            return qsTr("Last.fm suspended this build's application credential. Scrobbling is paused and your queue is kept.")
+        case "invalid":
+            return qsTr("Last.fm rejected this build's application credential. Scrobbling is paused and your queue is kept.")
+        case "credential_missing":
+            return qsTr("This build has no Last.fm application credential, so browser sign-in is unavailable. Connect with your own API key, or use ListenBrainz.")
+        case "keyring_unavailable":
+            return qsTr("No system keyring is available, so a session cannot be stored safely yet.")
+        default:
+            return qsTr("Authorize once in your browser. PeerPolis Music never sees your Last.fm password.")
+        }
+    }
+
+    function scrobbleAuthErrorText(errorText) {
+        var code = hasBridge ? String(coreBridge.lastErrorCode || "") : ""
+        switch (code) {
+        case "scrobble_app_credential_missing":
+            return qsTr("This build has no Last.fm application credential. Use your own API key or ListenBrainz.")
+        case "scrobble_keyring_unavailable":
+            return qsTr("No secure storage available. Enable the local file fallback or install a system keyring.")
+        case "scrobble_provider_unsupported":
+            return qsTr("This provider does not use browser sign-in.")
+        default:
+            return errorText ? errorText : qsTr("Last.fm connection failed.")
+        }
+    }
+
+    function beginScrobbleAuth() {
+        if (!hasBridge || !coreBridge.coreConnected || scrobbleAuthBusy) return
+        scrobbleAuthBusy = true
+        scrobbleAuthError = ""
+        pendingScrobbleAuthBeginReqId = coreBridge.callAsyncParams("scrobble.auth.begin", { provider: "lastfm" })
+    }
+
+    function completeScrobbleAuth() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (scrobbleAuthFlowId.length === 0) return
+        if (pendingScrobbleAuthCompleteReqId.length > 0) return
+        pendingScrobbleAuthCompleteReqId = coreBridge.callAsyncParams("scrobble.auth.complete", {
+            flow_id: scrobbleAuthFlowId
+        })
+    }
+
+    function cancelScrobbleAuth() {
+        if (!hasBridge || !coreBridge.coreConnected) {
+            scrobbleAuthPending = false
+            scrobbleAuthFlowId = ""
+            return
+        }
+        pendingScrobbleAuthCancelReqId = coreBridge.callAsyncParams("scrobble.auth.cancel", {
+            flow_id: scrobbleAuthFlowId
+        })
+    }
+
+    function disconnectScrobbling(provider, purgeQueue, forgetUserCredential) {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        scrobbleAuthBusy = true
+        pendingScrobbleDisconnectReqId = coreBridge.callAsyncParams("scrobble.auth.disconnect", {
+            provider: provider,
+            purge_queue: !!purgeQueue,
+            forget_user_credential: !!forgetUserCredential
+        })
+    }
+
+    function saveListenBrainzToken() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var token = String(scrobbleLbTokenDraft || "").trim()
+        if (token.length === 0) {
+            statusMessage = qsTr("Paste your ListenBrainz user token first.")
+            statusIsError = true
+            return
+        }
+        scrobbleAuthBusy = true
+        pendingScrobbleTokenReqId = coreBridge.callAsyncParams("scrobble.auth.setToken", {
+            provider: "listenbrainz",
+            token: token
+        })
+    }
+
+    function clearListenBrainzToken() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        scrobbleLbTokenDraft = ""
+        pendingScrobbleTokenReqId = coreBridge.callAsyncParams("scrobble.auth.clearToken", {
+            provider: "listenbrainz"
+        })
+    }
+
+    function purgeScrobbleQueue() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        // Destructive: the first click arms the action, the second deletes.
+        if (!scrobblePurgeArmed) {
+            scrobblePurgeArmed = true
+            statusMessage = qsTr("Press Delete Local Queue again to remove the local scrobble history.")
+            statusIsError = true
+            return
+        }
+        scrobblePurgeArmed = false
+        pendingScrobblePurgeReqId = coreBridge.callAsyncParams("scrobble.queue.purge", {})
+    }
+
+    function saveLastFMUserCredential() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        var apiKey = String(scrobbleByoApiKey || "").trim()
+        var apiSecret = String(scrobbleByoApiSecret || "").trim()
+        if (apiKey.length !== 32 || apiSecret.length !== 32) {
+            statusMessage = qsTr("A Last.fm API key and secret are both 32 hexadecimal characters.")
+            statusIsError = true
+            return
+        }
+        pendingScrobbleUserKeyReqId = coreBridge.callAsyncParams("scrobble.auth.setUserCredential", {
+            provider: "lastfm",
+            api_key: apiKey,
+            api_secret: apiSecret
+        })
+    }
+
+    function clearLastFMUserCredential() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        scrobbleByoApiKey = ""
+        scrobbleByoApiSecret = ""
+        pendingScrobbleUserKeyReqId = coreBridge.callAsyncParams("scrobble.auth.clearUserCredential", {
+            provider: "lastfm"
+        })
+    }
+
+    function enableFileFallback() {
+        scrobbleAllowFileFallback = true
+        saveSettings()
+    }
+
     function defaultSourceOrder() {
         return ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
     }
@@ -1655,12 +1921,10 @@ Item {
                 fpcalc_path: acoustidFpcalcPath
             },
             scrobble: {
+                // UI M79: credentials are never part of settings.update. They are
+                // written only by scrobble.auth.* and stored in the secret backend.
                 listenbrainz_enabled: scrobbleLbEnabled,
-                listenbrainz_token: scrobbleLbToken,
-                lastfm_enabled: scrobbleLfmEnabled,
-                lastfm_api_key: scrobbleLfmApiKey,
-                lastfm_api_secret: scrobbleLfmApiSecret,
-                lastfm_session_key: scrobbleLfmSessionKey
+                lastfm_enabled: scrobbleLfmEnabled
             },
             home_discover: {
                 fresh_releases_enabled: homeFreshReleasesEnabled,
@@ -1812,13 +2076,12 @@ Item {
             acoustidFpcalcPath = data.acoustid.fpcalc_path ? data.acoustid.fpcalc_path : ""
         }
         if (data.scrobble) {
+            // Compressed payload: only toggles and non-secret preferences. Credential
+            // presence comes from scrobble.status (secret store), never from settings.
             var s = data.scrobble
             scrobbleLbEnabled = !!s.listenbrainz_enabled
-            scrobbleLbToken = s.listenbrainz_token ? s.listenbrainz_token : ""
             scrobbleLfmEnabled = !!s.lastfm_enabled
-            scrobbleLfmApiKey = s.lastfm_api_key ? s.lastfm_api_key : ""
-            scrobbleLfmApiSecret = s.lastfm_api_secret ? s.lastfm_api_secret : ""
-            scrobbleLfmSessionKey = s.lastfm_session_key ? s.lastfm_session_key : ""
+            scrobbleAllowFileFallback = !!s.allow_file_secret_fallback
         }
         if (data.home_discover) {
             var hd = data.home_discover
@@ -1894,6 +2157,9 @@ Item {
                 settingsView.loadLibraryMirrorStatus()
             } else if (eventType === "youtube.capability.updated") {
                 settingsView.loadYouTubeConfig()
+            } else if (eventType === "scrobble.auth.updated") {
+                // A background flush can expire the session; re-query the status.
+                settingsView.refreshScrobbleStatus()
             }
         }
         function onCallCompleted(requestId, method, ok, data, error) {
@@ -2021,9 +2287,149 @@ Item {
                 }
             } else if (requestId === settingsView.pendingScrobbleStatusReqId && method === "scrobble.status") {
                 if (ok && data && data.queue) {
-                    settingsView.scrobblePendingCount = Number(data.queue.pending_count || 0)
-                    settingsView.scrobbleSentCount = Number(data.queue.sent_count || 0)
-                    settingsView.scrobbleFailedCount = Number(data.queue.failed_count || 0)
+                    settingsView.applyScrobbleStatus(data)
+                }
+            } else if (requestId === settingsView.pendingScrobbleAuthBeginReqId && method === "scrobble.auth.begin") {
+                settingsView.pendingScrobbleAuthBeginReqId = ""
+                settingsView.scrobbleAuthBusy = false
+                if (ok && data) {
+                    settingsView.scrobbleAuthFlowId = data.flow_id ? String(data.flow_id) : ""
+                    settingsView.scrobbleAuthUrl = data.auth_url ? String(data.auth_url) : ""
+                    settingsView.scrobbleAuthExpiresAt = Number(data.expires_at || 0)
+                    settingsView.scrobbleAuthPending = true
+                    settingsView.scrobbleLfmState = "pending"
+                    settingsView.scrobbleAuthError = ""
+                    settingsView.updateScrobbleCountdown()
+                    if (settingsView.hasBridge && data.auth_url) {
+                        // Only an https URL on the Last.fm host is ever handed to the
+                        // OS; the C++ side re-validates scheme, host and path.
+                        var opened = coreBridge.openAuthUrl(String(data.auth_url))
+                        settingsView.statusMessage = opened
+                            ? qsTr("Authorize PeerPolis Music in your browser, then come back here.")
+                            : qsTr("Could not open the browser. Use Copy link and paste it into your browser.")
+                        settingsView.statusIsError = !opened
+                    }
+                } else {
+                    settingsView.scrobbleAuthError = settingsView.scrobbleAuthErrorText(error)
+                    settingsView.statusMessage = settingsView.scrobbleAuthError
+                    settingsView.statusIsError = true
+                    settingsView.refreshScrobbleStatus()
+                }
+            } else if (requestId === settingsView.pendingScrobbleAuthCompleteReqId && method === "scrobble.auth.complete") {
+                settingsView.pendingScrobbleAuthCompleteReqId = ""
+                if (ok && data) {
+                    var authState = data.state ? String(data.state) : "none"
+                    if (authState === "connected") {
+                        settingsView.scrobbleAuthPending = false
+                        settingsView.scrobbleAuthFlowId = ""
+                        settingsView.scrobbleAuthUrl = ""
+                        settingsView.scrobbleLfmState = "connected"
+                        settingsView.scrobbleLfmAccount = data.account ? String(data.account) : ""
+                        settingsView.scrobbleLfmEnabled = true
+                        settingsView.statusMessage = qsTr("Connected to Last.fm as %1.").arg(settingsView.scrobbleLfmAccount)
+                        settingsView.statusIsError = false
+                        settingsView.refreshScrobbleStatus()
+                    } else if (authState === "expired") {
+                        settingsView.scrobbleAuthPending = false
+                        settingsView.scrobbleAuthFlowId = ""
+                        settingsView.scrobbleAuthUrl = ""
+                        settingsView.scrobbleLfmState = "expired"
+                        settingsView.scrobbleAuthError = qsTr("The authorization window expired. Start over to get a new link.")
+                        settingsView.statusMessage = settingsView.scrobbleAuthError
+                        settingsView.statusIsError = true
+                    } else if (authState === "none") {
+                        settingsView.scrobbleAuthPending = false
+                        settingsView.scrobbleAuthFlowId = ""
+                        settingsView.scrobbleAuthError = qsTr("This authorization request is no longer active. Start over.")
+                        settingsView.statusMessage = settingsView.scrobbleAuthError
+                        settingsView.statusIsError = true
+                    }
+                    // "pending" keeps polling; nothing to change.
+                } else {
+                    settingsView.scrobbleAuthError = settingsView.scrobbleAuthErrorText(error)
+                    settingsView.statusMessage = settingsView.scrobbleAuthError
+                    settingsView.statusIsError = true
+                    settingsView.scrobbleAuthPending = false
+                }
+            } else if (requestId === settingsView.pendingScrobbleAuthCancelReqId && method === "scrobble.auth.cancel") {
+                settingsView.pendingScrobbleAuthCancelReqId = ""
+                settingsView.scrobbleAuthPending = false
+                settingsView.scrobbleAuthFlowId = ""
+                settingsView.scrobbleAuthUrl = ""
+                settingsView.scrobbleAuthExpiresAt = 0
+                settingsView.scrobbleLfmState = settingsView.scrobbleLfmConfigured ? "connected" : "disconnected"
+                settingsView.statusMessage = qsTr("Authorization canceled. Nothing was stored.")
+                settingsView.statusIsError = false
+                settingsView.refreshScrobbleStatus()
+            } else if (requestId === settingsView.pendingScrobbleDisconnectReqId && method === "scrobble.auth.disconnect") {
+                settingsView.pendingScrobbleDisconnectReqId = ""
+                settingsView.scrobbleAuthBusy = false
+                if (ok && data) {
+                    var retained = Number(data.queue_retained || 0)
+                    settingsView.statusMessage = retained > 0
+                        ? qsTr("Disconnected. %1 queued scrobbles were kept on this device.").arg(retained)
+                        : qsTr("Disconnected. The session was removed from this device.")
+                    settingsView.statusIsError = false
+                    settingsView.scrobbleLfmState = "disconnected"
+                    settingsView.scrobbleLfmAccount = ""
+                    settingsView.scrobbleAuthUrl = ""
+                    settingsView.refreshScrobbleStatus()
+                } else {
+                    settingsView.statusMessage = settingsView.scrobbleAuthErrorText(error)
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingScrobbleUserKeyReqId
+                       && (method === "scrobble.auth.setUserCredential" || method === "scrobble.auth.clearUserCredential")) {
+                settingsView.pendingScrobbleUserKeyReqId = ""
+                if (ok) {
+                    settingsView.scrobbleByoApiKey = ""
+                    settingsView.scrobbleByoApiSecret = ""
+                    settingsView.statusMessage = method === "scrobble.auth.setUserCredential"
+                        ? qsTr("Your Last.fm API key is stored in the system keyring.")
+                        : qsTr("Your Last.fm API key was removed from this device.")
+                    settingsView.statusIsError = false
+                    settingsView.refreshScrobbleStatus()
+                } else {
+                    settingsView.statusMessage = settingsView.scrobbleAuthErrorText(error)
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingScrobbleTokenReqId && method === "scrobble.auth.setToken") {
+                settingsView.pendingScrobbleTokenReqId = ""
+                settingsView.scrobbleAuthBusy = false
+                if (ok && data) {
+                    settingsView.scrobbleLbTokenDraft = ""
+                    settingsView.scrobbleLbConfigured = true
+                    settingsView.scrobbleLbHint = data.token_hint ? String(data.token_hint) : ""
+                    settingsView.statusMessage = qsTr("ListenBrainz token stored in your system keyring.")
+                    settingsView.statusIsError = false
+                    settingsView.refreshScrobbleStatus()
+                } else {
+                    settingsView.statusMessage = settingsView.scrobbleAuthErrorText(error)
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingScrobbleTokenReqId && method === "scrobble.auth.clearToken") {
+                settingsView.pendingScrobbleTokenReqId = ""
+                settingsView.scrobbleAuthBusy = false
+                if (ok) {
+                    settingsView.scrobbleLbConfigured = false
+                    settingsView.scrobbleLbHint = ""
+                    settingsView.scrobbleLbEnabled = false
+                    settingsView.statusMessage = qsTr("ListenBrainz token removed from this device.")
+                    settingsView.statusIsError = false
+                    settingsView.refreshScrobbleStatus()
+                } else {
+                    settingsView.statusMessage = settingsView.scrobbleAuthErrorText(error)
+                    settingsView.statusIsError = true
+                }
+            } else if (requestId === settingsView.pendingScrobblePurgeReqId && method === "scrobble.queue.purge") {
+                settingsView.pendingScrobblePurgeReqId = ""
+                if (ok && data) {
+                    settingsView.statusMessage = qsTr("Removed %1 local scrobble records.").arg(Number(data.purged || 0))
+                    settingsView.statusIsError = false
+                    settingsView.refreshScrobbleStatus()
+                } else {
+                    settingsView.statusMessage = error || qsTr("Could not purge the scrobble queue.")
+                    settingsView.statusIsError = true
                 }
             } else if (requestId === settingsView.pendingScrobbleFlushReqId && method === "scrobble.flush") {
                 if (ok && data) {
@@ -7046,7 +7452,13 @@ Item {
             }
         }
 
-        // Scrobbling (ListenBrainz & Last.fm) Card (UI Milestone 7)
+        // Scrobbling Card (UI Milestone 79)
+        //
+        // Credentials never live in this view: the session/token is stored by the Go
+        // core in the OS keyring (or a consented 0600 file) and only presence, state
+        // and queue counters cross the ABI. The browser step is a single Last.fm
+        // authorization; there is no revoke endpoint, so disconnecting is local and
+        // the real revocation link is offered explicitly.
         Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceLg
@@ -7069,7 +7481,7 @@ Item {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Scrobbling (ListenBrainz & Last.fm)")
+                        text: qsTr("Scrobbling (Last.fm & ListenBrainz)")
                         objectName: "settingsSection_scrobbling"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontLg
@@ -7094,70 +7506,265 @@ Item {
                     }
                 }
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Rectangle {
+                        objectName: "settingsScrobbleStateChip"
+                        implicitHeight: 26
+                        implicitWidth: scrobStateLbl.implicitWidth + 20
+                        radius: Theme.radiusPill
+                        color: Theme.bgSurface
+                        border.color: settingsView.scrobbleConnected ? Theme.accent
+                            : (settingsView.scrobbleWaiting ? Theme.statusWarning : Theme.borderSubtle)
+                        Accessible.name: qsTr("Last.fm state: %1").arg(settingsView.scrobbleStateLabel)
+
+                        Label {
+                            id: scrobStateLbl
+                            anchors.centerIn: parent
+                            text: settingsView.scrobbleStateLabel
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: settingsView.scrobbleLfmAccount.length > 0
+                            ? qsTr("Account: %1").arg(settingsView.scrobbleLfmAccount)
+                            : settingsView.scrobbleStateExplanation()
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+                }
+
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("Scrobbles are persisted in SQLite first and retried automatically when back online. Tokens are never logged.")
+                    text: settingsView.scrobbleConnected && settingsView.scrobbleLfmAccount.length > 0
+                        ? settingsView.scrobbleStateExplanation()
+                        : ""
+                    visible: text.length > 0
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
                 }
 
-                CheckBox {
-                    objectName: "settingsScrobbleListenBrainzToggle"
-                    property string helpKey: "scrobble.listenbrainz_enabled"
-                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
-                    text: qsTr("Enable ListenBrainz Scrobbling (with MusicBrainz Recording MBIDs)")
-                    checked: settingsView.scrobbleLbEnabled
-                    onToggled: settingsView.scrobbleLbEnabled = checked
-                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
-                }
-                HelpText {
+                Label {
                     Layout.fillWidth: true
-                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
-                    helpKey: "scrobble.listenbrainz_enabled"
+                    text: qsTr("Scrobbles are saved locally first and retried with backoff when online. Sent plays are your listening history on the provider — nothing else is shared, and no PeerPolis server is involved in this path.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
                 }
 
-                TextField {
-                    objectName: "settingsScrobbleListenBrainzTokenField"
-                    property string helpKey: "scrobble.listenbrainz_token"
-                    Accessible.name: qsTr("ListenBrainz user token")
-                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                // ---- Last.fm connection ----
+                RowLayout {
                     Layout.fillWidth: true
-                    enabled: settingsView.scrobbleLbEnabled
-                    text: settingsView.scrobbleLbToken
-                    onTextEdited: settingsView.scrobbleLbToken = text
-                    echoMode: TextInput.Password
-                    placeholderText: qsTr("ListenBrainz User Token")
-                    placeholderTextColor: Theme.textMuted
-                    color: Theme.textPrimary
-                    background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    spacing: Theme.spaceSm
+
+                    Button {
+                        objectName: "settingsScrobbleLastFmConnectButton"
+                        property string helpKey: "action.scrobble_lastfm_connect"
+                        Accessible.name: qsTr("Connect with Last.fm")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        visible: !settingsView.scrobbleConnected && !settingsView.scrobbleWaiting
+                            && settingsView.scrobbleLfmState !== "credential_missing"
+                            && settingsView.scrobbleLfmState !== "keyring_unavailable"
+                        enabled: settingsView.hasBridge && coreBridge.coreConnected
+                            && settingsView.scrobbleLfmState !== "credential_missing"
+                            && settingsView.scrobbleLfmState !== "keyring_unavailable"
+                        text: qsTr("Connect with Last.fm")
+                        onClicked: settingsView.beginScrobbleAuth()
+                        background: Rectangle { radius: Theme.radiusPill; color: parent.enabled ? Theme.accent : Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobbleLastFmReconnectButton"
+                        property string helpKey: "action.scrobble_lastfm_reconnect"
+                        Accessible.name: qsTr("Reconnect Last.fm")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        visible: settingsView.scrobbleLfmState === "expired"
+                            || settingsView.scrobbleLfmState === "suspended"
+                            || settingsView.scrobbleLfmState === "invalid"
+                        text: qsTr("Reconnect")
+                        onClicked: settingsView.beginScrobbleAuth()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.accent }
+                        contentItem: Label { text: parent.text; color: Theme.bgCanvas; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobbleLastFmCancelButton"
+                        property string helpKey: "action.scrobble_auth_cancel"
+                        Accessible.name: qsTr("Cancel Last.fm authorization")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        visible: settingsView.scrobbleWaiting
+                        text: qsTr("Cancel")
+                        onClicked: settingsView.cancelScrobbleAuth()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobbleLastFmCopyLinkButton"
+                        property string helpKey: "action.scrobble_auth_copy_link"
+                        Accessible.name: qsTr("Copy the authorization link")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        visible: settingsView.scrobbleWaiting && settingsView.scrobbleAuthUrl.length > 0
+                        text: qsTr("Copy link")
+                        onClicked: {
+                            if (settingsView.hasBridge && coreBridge.copyToClipboard(settingsView.scrobbleAuthUrl)) {
+                                settingsView.statusMessage = qsTr("Authorization link copied. It contains a one-time token — paste it only into www.last.fm.")
+                                settingsView.statusIsError = false
+                            }
+                        }
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobbleLastFmDisconnectButton"
+                        property string helpKey: "action.scrobble_lastfm_disconnect"
+                        Accessible.name: qsTr("Disconnect Last.fm on this device")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        visible: settingsView.scrobbleLfmConfigured
+                        text: qsTr("Disconnect")
+                        onClicked: settingsView.disconnectScrobbling("lastfm", false, false)
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobbleLastFmRevokeButton"
+                        property string helpKey: "action.scrobble_lastfm_revoke"
+                        Accessible.name: qsTr("Open Last.fm application settings to revoke access")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        visible: settingsView.scrobbleConnected
+                        text: qsTr("Revoke on Last.fm…")
+                        onClicked: {
+                            if (settingsView.hasBridge) {
+                                coreBridge.openAuthUrl("https://www.last.fm/settings/applications")
+                            }
+                        }
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: settingsView.scrobbleWaiting
+                    text: qsTr("Open the browser window and allow access. Waiting… %1").arg(settingsView.scrobbleCountdownText())
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: settingsView.scrobbleAuthError.length > 0
+                    text: settingsView.scrobbleAuthError
+                    color: Theme.statusError
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.scrobble_lastfm_connect"
                 }
                 HelpText {
                     Layout.fillWidth: true
-                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
-                    helpKey: "scrobble.listenbrainz_token"
+                    helpKey: "action.scrobble_lastfm_reconnect"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.scrobble_auth_cancel"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.scrobble_auth_copy_link"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.scrobble_lastfm_disconnect"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.scrobble_lastfm_revoke"
                 }
 
                 CheckBox {
                     objectName: "settingsScrobbleLastFmToggle"
                     property string helpKey: "scrobble.lastfm_enabled"
                     Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
-                    text: qsTr("Enable Last.fm Scrobbling (MD5 signed track.scrobble)")
+                    text: qsTr("Send plays to Last.fm")
                     checked: settingsView.scrobbleLfmEnabled
                     onToggled: settingsView.scrobbleLfmEnabled = checked
                     contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
                 }
                 HelpText {
                     Layout.fillWidth: true
-                    Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
                     helpKey: "scrobble.lastfm_enabled"
                 }
 
-                GridLayout {
+                // ---- Storage fallback (explicit consent) ----
+                Label {
                     Layout.fillWidth: true
-                    columns: settingsView.narrowLayout ? 1 : 3
-                    columnSpacing: Theme.spaceSm
-                    rowSpacing: Theme.spaceXs
+                    text: qsTr("Credential storage: %1%2").arg(settingsView.scrobbleStorageLabel())
+                        .arg(settingsView.scrobbleFileFallbackConsent && settingsView.scrobbleKeyringBackend !== "file"
+                             ? qsTr(" — with the local 0600 fallback approved") : "")
+                    color: settingsView.scrobbleKeyringAvailable ? Theme.textSecondary : Theme.statusWarning
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+                Button {
+                    objectName: "settingsScrobbleFileFallbackButton"
+                    property string helpKey: "action.scrobble_file_fallback"
+                    Accessible.name: qsTr("Store scrobbling credentials in a local file")
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    visible: !settingsView.scrobbleKeyringAvailable && !settingsView.scrobbleFileFallbackConsent
+                    text: qsTr("Use a local file (0600) instead of a keyring")
+                    onClicked: settingsView.enableFileFallback()
+                    background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.scrobble_file_fallback"
+                }
+
+                // ---- Bring your own application credential ----
+                CheckBox {
+                    objectName: "settingsScrobbleByoKeyToggle"
+                    property string helpKey: "scrobble.lastfm_byo_key"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    text: qsTr("Use my own Last.fm API key instead")
+                    checked: settingsView.scrobbleByoKeyOpen
+                    onToggled: settingsView.scrobbleByoKeyOpen = checked
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "scrobble.lastfm_byo_key"
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: settingsView.scrobbleByoKeyOpen
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Current credential source: %1").arg(settingsView.scrobbleLfmCredentialSource)
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                    }
 
                     TextField {
                         objectName: "settingsScrobbleLastFmApiKeyField"
@@ -7165,20 +7772,15 @@ Item {
                         Accessible.name: qsTr("Last.fm API key")
                         Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
-                        enabled: settingsView.scrobbleLfmEnabled
-                        text: settingsView.scrobbleLfmApiKey
-                        onTextEdited: settingsView.scrobbleLfmApiKey = text
+                        text: settingsView.scrobbleByoApiKey
+                        onTextEdited: settingsView.scrobbleByoApiKey = text
                         echoMode: TextInput.Password
-                        placeholderText: qsTr("Last.fm API Key")
+                        placeholderText: qsTr("32-character Last.fm API key")
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
-                    HelpText {
-                        Layout.fillWidth: true
-                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
-                        helpKey: "scrobble.lastfm_api_key"
-                    }
+                    HelpText { Layout.fillWidth: true; helpKey: "scrobble.lastfm_api_key" }
 
                     TextField {
                         objectName: "settingsScrobbleLastFmApiSecretField"
@@ -7186,43 +7788,123 @@ Item {
                         Accessible.name: qsTr("Last.fm API secret")
                         Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         Layout.fillWidth: true
-                        enabled: settingsView.scrobbleLfmEnabled
-                        text: settingsView.scrobbleLfmApiSecret
-                        onTextEdited: settingsView.scrobbleLfmApiSecret = text
+                        text: settingsView.scrobbleByoApiSecret
+                        onTextEdited: settingsView.scrobbleByoApiSecret = text
                         echoMode: TextInput.Password
-                        placeholderText: qsTr("Last.fm API Secret")
+                        placeholderText: qsTr("32-character Last.fm shared secret")
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                     }
-                    HelpText {
-                        Layout.fillWidth: true
-                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
-                        helpKey: "scrobble.lastfm_api_secret"
-                    }
+                    HelpText { Layout.fillWidth: true; helpKey: "scrobble.lastfm_api_secret" }
 
-                    TextField {
-                        objectName: "settingsScrobbleLastFmSessionKeyField"
-                        property string helpKey: "scrobble.lastfm_session_key"
-                        Accessible.name: qsTr("Last.fm session key")
-                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    RowLayout {
                         Layout.fillWidth: true
-                        enabled: settingsView.scrobbleLfmEnabled
-                        text: settingsView.scrobbleLfmSessionKey
-                        onTextEdited: settingsView.scrobbleLfmSessionKey = text
-                        echoMode: TextInput.Password
-                        placeholderText: qsTr("Last.fm Session Key")
-                        placeholderTextColor: Theme.textMuted
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        spacing: Theme.spaceSm
+
+                        Button {
+                            objectName: "settingsScrobbleSaveUserKeyButton"
+                            property string helpKey: "action.scrobble_save_user_key"
+                            Accessible.name: qsTr("Store my Last.fm API key")
+                            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                            text: qsTr("Store my key")
+                            onClicked: settingsView.saveLastFMUserCredential()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        }
+
+                        Button {
+                            objectName: "settingsScrobbleClearUserKeyButton"
+                            property string helpKey: "action.scrobble_clear_user_key"
+                            Accessible.name: qsTr("Forget my Last.fm API key")
+                            Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                            visible: settingsView.scrobbleLfmCredentialSource === "user"
+                            text: qsTr("Forget my key")
+                            onClicked: settingsView.clearLastFMUserCredential()
+                            background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                            contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        }
+
+                        Item { Layout.fillWidth: true }
                     }
-                    HelpText {
-                        Layout.fillWidth: true
-                        Layout.columnSpan: settingsView.narrowLayout ? 1 : 2
-                        helpKey: "scrobble.lastfm_session_key"
-                    }
+                    HelpText { Layout.fillWidth: true; helpKey: "action.scrobble_save_user_key" }
+                    HelpText { Layout.fillWidth: true; helpKey: "action.scrobble_clear_user_key" }
                 }
 
+                // ---- ListenBrainz (token, no browser step) ----
+                CheckBox {
+                    objectName: "settingsScrobbleListenBrainzToggle"
+                    property string helpKey: "scrobble.listenbrainz_enabled"
+                    Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                    text: qsTr("Send plays to ListenBrainz")
+                    checked: settingsView.scrobbleLbEnabled
+                    onToggled: settingsView.scrobbleLbEnabled = checked
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontSm; leftPadding: parent.indicator.width + parent.spacing; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap }
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "scrobble.listenbrainz_enabled"
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: settingsView.scrobbleLbConfigured
+                        ? qsTr("Token stored (%1). It never leaves the system keyring.").arg(settingsView.scrobbleLbHint)
+                        : qsTr("ListenBrainz uses a user token, not an API key. Create one at listenbrainz.org/settings and paste it here once.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    TextField {
+                        objectName: "settingsScrobbleListenBrainzTokenField"
+                        property string helpKey: "scrobble.listenbrainz_token"
+                        Accessible.name: qsTr("ListenBrainz user token")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        Layout.fillWidth: true
+                        enabled: settingsView.scrobbleLbEnabled
+                        text: settingsView.scrobbleLbTokenDraft
+                        onTextEdited: settingsView.scrobbleLbTokenDraft = text
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Paste your ListenBrainz user token")
+                        placeholderTextColor: Theme.textMuted
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: Theme.radiusSm; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobbleSaveListenBrainzButton"
+                        property string helpKey: "action.scrobble_save_listenbrainz_token"
+                        Accessible.name: qsTr("Store the ListenBrainz token")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        enabled: settingsView.scrobbleLbEnabled && !settingsView.scrobbleAuthBusy
+                        text: qsTr("Store token")
+                        onClicked: settingsView.saveListenBrainzToken()
+                        background: Rectangle { radius: Theme.radiusPill; color: parent.enabled ? Theme.bgSurface : Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobbleClearListenBrainzButton"
+                        property string helpKey: "action.scrobble_clear_listenbrainz_token"
+                        Accessible.name: qsTr("Forget the ListenBrainz token")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        visible: settingsView.scrobbleLbConfigured
+                        text: qsTr("Forget token")
+                        onClicked: settingsView.clearListenBrainzToken()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+                }
+                HelpText { Layout.fillWidth: true; helpKey: "scrobble.listenbrainz_token" }
+                HelpText { Layout.fillWidth: true; helpKey: "action.scrobble_save_listenbrainz_token" }
+                HelpText { Layout.fillWidth: true; helpKey: "action.scrobble_clear_listenbrainz_token" }
+
+                // ---- Queue controls ----
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spaceSm
@@ -7233,9 +7915,23 @@ Item {
                         property string helpKey: "action.flush_scrobbles"
                         Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
                         text: qsTr("Flush Queue Now")
+                        enabled: settingsView.hasBridge && coreBridge.coreConnected
                         onClicked: settingsView.flushScrobbleQueue()
                         background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
                         contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                    }
+
+                    Button {
+                        objectName: "settingsScrobblePurgeButton"
+                        property string helpKey: "action.purge_scrobbles"
+                        Accessible.name: qsTr("Delete local scrobble records")
+                        Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
+                        text: settingsView.scrobblePurgeArmed
+                            ? qsTr("Confirm: delete local queue")
+                            : qsTr("Delete Local Queue")
+                        onClicked: settingsView.purgeScrobbleQueue()
+                        background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                        contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
                     }
 
                     Button {
@@ -7251,6 +7947,10 @@ Item {
                 HelpText {
                     Layout.fillWidth: true
                     helpKey: "action.flush_scrobbles"
+                }
+                HelpText {
+                    Layout.fillWidth: true
+                    helpKey: "action.purge_scrobbles"
                 }
                 HelpText {
                     Layout.fillWidth: true

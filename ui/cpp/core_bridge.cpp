@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QUrlQuery>
 
 #include <memory>
 
@@ -273,6 +274,46 @@ bool CoreBridge::openLocalPath(const QString& localPath) const {
         return false;
     }
     return QDesktopServices::openUrl(QUrl::fromLocalFile(trimmed));
+}
+
+bool CoreBridge::openAuthUrl(const QString& authUrl) const {
+    const QString trimmed = authUrl.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+    const QUrl parsed(trimmed, QUrl::StrictMode);
+    if (!parsed.isValid() || parsed.scheme() != QStringLiteral("https")) {
+        return false;
+    }
+    if (parsed.host() != QStringLiteral("www.last.fm")) {
+        return false;
+    }
+    // No userinfo, no fragment, no port, and no redirect tricks: only the two
+    // documented Last.fm pages the scrobbling flow needs.
+    if (!parsed.userInfo().isEmpty() || !parsed.fragment().isEmpty()) {
+        return false;
+    }
+    if (parsed.port() != -1) {
+        return false;
+    }
+    const QString path = parsed.path();
+    if (path != QStringLiteral("/api/auth/") && path != QStringLiteral("/api/auth")) {
+        if (path != QStringLiteral("/settings/applications")) {
+            return false;
+        }
+        if (!parsed.query().isEmpty()) {
+            return false;
+        }
+        return QDesktopServices::openUrl(parsed);
+    }
+    const QUrlQuery query(parsed);
+    for (const auto& pair : query.queryItems(QUrl::FullyDecoded)) {
+        if (pair.first != QStringLiteral("api_key") && pair.first != QStringLiteral("token")) {
+            return false;
+        }
+    }
+    // Never log the URL: it carries a single-use authorization token.
+    return QDesktopServices::openUrl(parsed);
 }
 
 QUrl CoreBridge::toFileUrl(const QString& localPath) const {

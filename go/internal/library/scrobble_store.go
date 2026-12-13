@@ -32,6 +32,13 @@ type ScrobbleRecord struct {
 	NextRetryAt   int64  `json:"next_retry_at"`
 	LastError     string `json:"last_error,omitempty"`
 	Status        string `json:"status"`
+	// AccountTag identifies the account a row was recorded under without storing
+	// the account or the session key: it is sha256(session_key)[:8]. A row is never
+	// delivered to a different account (UI M79).
+	AccountTag string `json:"account_tag,omitempty"`
+	// IgnoreReason holds a stable reason when a provider permanently rejected a row
+	// (for example "timestamp_too_old"), so the UI never says "retrying" forever.
+	IgnoreReason string `json:"ignore_reason,omitempty"`
 }
 
 // ScrobbleQueueStats summarizes pending, sent, and failed scrobble queue rows.
@@ -117,10 +124,10 @@ func (s *ScrobbleStore) Enqueue(ctx context.Context, rec ScrobbleRecord) (Scrobb
 	res, err := s.db.SQL().ExecContext(ctx,
 		`INSERT INTO scrobble_queue (
 			provider, recording_mbid, artist, track, album,
-			duration_ms, listened_at, attempts, next_retry_at, last_error, status
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '', 'pending')`,
+			duration_ms, listened_at, attempts, next_retry_at, last_error, status, account_tag
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '', 'pending', ?)`,
 		rec.Provider, rec.RecordingMBID, rec.Artist, rec.Track, rec.Album,
-		rec.DurationMS, rec.ListenedAt, rec.NextRetryAt,
+		rec.DurationMS, rec.ListenedAt, rec.NextRetryAt, strings.TrimSpace(rec.AccountTag),
 	)
 	if err != nil {
 		return ScrobbleRecord{}, fmt.Errorf("enqueue scrobble: %w", err)
@@ -144,7 +151,8 @@ func (s *ScrobbleStore) ListDuePending(ctx context.Context, nowUnix int64, limit
 
 	rows, err := s.db.SQL().QueryContext(ctx,
 		`SELECT id, provider, recording_mbid, artist, track, album,
-		        duration_ms, listened_at, attempts, next_retry_at, last_error, status
+		        duration_ms, listened_at, attempts, next_retry_at, last_error, status,
+		        account_tag, ignore_reason
 		 FROM scrobble_queue
 		 WHERE status = 'pending' AND next_retry_at <= ?
 		 ORDER BY listened_at ASC, id ASC
@@ -162,6 +170,7 @@ func (s *ScrobbleStore) ListDuePending(ctx context.Context, nowUnix int64, limit
 		if err := rows.Scan(
 			&r.ID, &r.Provider, &r.RecordingMBID, &r.Artist, &r.Track, &r.Album,
 			&r.DurationMS, &r.ListenedAt, &r.Attempts, &r.NextRetryAt, &r.LastError, &r.Status,
+			&r.AccountTag, &r.IgnoreReason,
 		); err != nil {
 			return nil, fmt.Errorf("scan scrobble record: %w", err)
 		}
@@ -177,13 +186,104 @@ func (s *ScrobbleStore) MarkSent(ctx context.Context, id int64) error {
 		return errors.New("scrobble store is not initialized")
 	}
 	_, err := s.db.SQL().ExecContext(ctx,
-		`UPDATE scrobble_queue SET status = 'sent', last_error = '' WHERE id = ?`,
+		`UPDATE scrobble_queue SET status = 'sent', last_error = '', ignore_reason = '' WHERE id = ?`,
 		id,
 	)
 	if err != nil {
 		return fmt.Errorf("mark scrobble %d sent: %w", id, err)
 	}
 	return nil
+}
+
+// MarkIgnored marks a row the provider permanently refused for a row-specific
+// reason (for example an ignored Last.fm scrobble). The row is never retried.
+func (s *ScrobbleStore) MarkIgnored(ctx context.Context, id int64, reason string) error {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return errors.New("scrobble store is not initialized")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "ignored"
+	}
+	_, err := s.db.SQL().ExecContext(ctx,
+		`UPDATE scrobble_queue
+		 SET status = 'failed', attempts = attempts + 1, next_retry_at = 0,
+		     last_error = ?, ignore_reason = ?
+		 WHERE id = ?`,
+		"Ignored by provider: "+reason, reason, id,
+	)
+	if err != nil {
+		return fmt.Errorf("mark scrobble %d ignored: %w", id, err)
+	}
+	return nil
+}
+
+// AssignAccountTag tags every untagged pending row of a provider with tag. Rows
+// are tagged lazily the first time they are delivered, which migrates a pre-M79
+// queue without guessing.
+func (s *ScrobbleStore) AssignAccountTag(ctx context.Context, provider, tag string) (int64, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return 0, errors.New("scrobble store is not initialized")
+	}
+	provider, err := normalizeScrobbleProvider(provider)
+	if err != nil {
+		return 0, err
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return 0, errors.New("account tag must not be empty")
+	}
+	res, err := s.db.SQL().ExecContext(ctx,
+		`UPDATE scrobble_queue SET account_tag = ?
+		 WHERE provider = ? AND status = 'pending' AND account_tag = ''`,
+		tag, provider,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("assign scrobble account tag: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// Purge deletes local scrobble rows. Empty provider or status mean "any".
+func (s *ScrobbleStore) Purge(ctx context.Context, provider, status string) (int64, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return 0, errors.New("scrobble store is not initialized")
+	}
+	var (
+		clauses []string
+		args    []any
+	)
+	if strings.TrimSpace(provider) != "" {
+		normalized, err := normalizeScrobbleProvider(provider)
+		if err != nil {
+			return 0, err
+		}
+		clauses = append(clauses, "provider = ?")
+		args = append(args, normalized)
+	}
+	if strings.TrimSpace(status) != "" {
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case ScrobbleStatusPending, ScrobbleStatusSent, ScrobbleStatusFailed:
+			clauses = append(clauses, "status = ?")
+			args = append(args, strings.ToLower(strings.TrimSpace(status)))
+		default:
+			return 0, fmt.Errorf("unsupported scrobble status %q", status)
+		}
+	}
+	query := "DELETE FROM scrobble_queue"
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	res, err := s.db.SQL().ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("purge scrobbles: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // RecordFailure increments attempts and schedules next retry or marks the scrobble permanently failed.
@@ -253,4 +353,43 @@ func (s *ScrobbleStore) PurgeSent(ctx context.Context, olderThanUnix int64) (int
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// ListFailed returns failed rows (newest first) so the UI can explain why a play
+// was never delivered instead of showing a silent gap.
+func (s *ScrobbleStore) ListFailed(ctx context.Context, limit int) ([]ScrobbleRecord, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return nil, errors.New("scrobble store is not initialized")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT id, provider, recording_mbid, artist, track, album,
+		        duration_ms, listened_at, attempts, next_retry_at, last_error, status,
+		        account_tag, ignore_reason
+		 FROM scrobble_queue
+		 WHERE status = 'failed'
+		 ORDER BY id DESC
+		 LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list failed scrobbles: %w", err)
+	}
+	defer rows.Close()
+	out := make([]ScrobbleRecord, 0)
+	for rows.Next() {
+		var r ScrobbleRecord
+		if err := rows.Scan(
+			&r.ID, &r.Provider, &r.RecordingMBID, &r.Artist, &r.Track, &r.Album,
+			&r.DurationMS, &r.ListenedAt, &r.Attempts, &r.NextRetryAt, &r.LastError, &r.Status,
+			&r.AccountTag, &r.IgnoreReason,
+		); err != nil {
+			return nil, fmt.Errorf("scan failed scrobble: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

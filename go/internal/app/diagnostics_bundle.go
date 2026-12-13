@@ -15,6 +15,7 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/debuglog"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/version"
 )
 
@@ -197,6 +198,17 @@ type bundleScrobbleEnabled struct {
 	LastFM       bool `json:"lastfm"`
 }
 
+// bundleScrobbleAuth reports scrobbling authorization state without any credential
+// value and without the Connected account identifier (which is user PII).
+type bundleScrobbleAuth struct {
+	LastFMState         string `json:"lastfm_state"`
+	CredentialSource    string `json:"credential_source"`
+	CredentialState     string `json:"credential_state"`
+	SecretBackend       string `json:"secret_backend"`
+	SecretAvailable     bool   `json:"secret_available"`
+	FileFallbackConsent bool   `json:"file_fallback_consent"`
+}
+
 type bundleDebridSettings struct {
 	Enabled       bool `json:"enabled"`
 	ProviderCount int  `json:"provider_count"`
@@ -209,6 +221,7 @@ type bundleSettings struct {
 	Continuity      bundleContinuitySettings `json:"continuity"`
 	MetadataEnabled bundleMetadataEnabled    `json:"metadata_enabled"`
 	ScrobbleEnabled bundleScrobbleEnabled    `json:"scrobble_enabled"`
+	ScrobbleAuth    bundleScrobbleAuth       `json:"scrobble_auth"`
 	Debrid          bundleDebridSettings     `json:"debrid"`
 }
 
@@ -473,6 +486,7 @@ func (r *Router) buildDiagnosticsBundle(store *config.SettingsStore, client bund
 				ListenBrainz: s.Scrobble.ListenBrainzEnabled,
 				LastFM:       s.Scrobble.LastFMEnabled,
 			},
+			ScrobbleAuth: r.scrobbleAuthBundle(),
 			Debrid: bundleDebridSettings{
 				Enabled:       s.Debrid.Enabled,
 				ProviderCount: len(s.Debrid.Providers),
@@ -672,4 +686,22 @@ func (r *Router) resetBundlePreviewForTest() {
 	r.bundleMu.Lock()
 	r.bundlePreview = nil
 	r.bundleMu.Unlock()
+}
+
+// scrobbleAuthBundle projects the authorization state for the diagnostics bundle.
+// It never includes a session key, token, secret, or the Last.fm username.
+func (r *Router) scrobbleAuthBundle() bundleScrobbleAuth {
+	auth := r.scrobbleAuthValue()
+	if auth == nil {
+		return bundleScrobbleAuth{LastFMState: metadata.AuthStateDisconnected}
+	}
+	status := auth.Status(context.Background(), true)
+	return bundleScrobbleAuth{
+		LastFMState:         status.LastFM.State,
+		CredentialSource:    status.LastFM.Credential.Source,
+		CredentialState:     status.LastFM.Credential.State,
+		SecretBackend:       status.Keyring.Backend,
+		SecretAvailable:     status.Keyring.Available,
+		FileFallbackConsent: status.Keyring.FileFallbackConsent,
+	}
 }

@@ -842,7 +842,7 @@ func (r *Router) handleScrobbleFlush(ctx context.Context, scrobbler *metadata.Sc
 	return EncodeOK(res)
 }
 
-func (r *Router) handleScrobbleStatus(ctx context.Context, scrobbler *metadata.Scrobbler, reqJSON []byte) []byte {
+func (r *Router) handleScrobbleStatus(ctx context.Context, scrobbler *metadata.Scrobbler, auth *metadata.ScrobbleAuth, reqJSON []byte) []byte {
 	if err := validateOptionalObject(reqJSON, "scrobble.status"); err != nil {
 		return EncodeError(err)
 	}
@@ -852,6 +852,15 @@ func (r *Router) handleScrobbleStatus(ctx context.Context, scrobbler *metadata.S
 	st, err := scrobbler.Status(ctx)
 	if err != nil {
 		return EncodeError(fmt.Errorf("scrobble.status: %w", err))
+	}
+	// The auth service owns the credential state machine and the keyring status;
+	// the scrobbler owns the queue and provider toggles. Merge both into the one
+	// status surface the UI reads.
+	if auth != nil {
+		authStatus := auth.Status(ctx, st.LastFMEnabled)
+		st.LastFM = authStatus.LastFM
+		st.Keyring = authStatus.Keyring
+		st.ListenBrainz = auth.ListenBrainzStatus(ctx, st.ListenBrainzEnabled)
 	}
 	return EncodeOK(st)
 }

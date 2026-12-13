@@ -333,33 +333,86 @@ QtObject {
             text: qsTr("Send your listening history to ListenBrainz.")
         },
         "scrobble.listenbrainz_token": {
-            text: qsTr("User token from your ListenBrainz settings."),
-            note: qsTr("Stored locally in settings.json with owner-only permissions."),
-            noteLevel: "warning"
+            text: qsTr("User token from your ListenBrainz settings page."),
+            note: qsTr("Kept in your system keyring (or a local 0600 file you approve), never in settings.json."),
+            noteLevel: "info"
         },
         "scrobble.lastfm_enabled": {
-            text: qsTr("Send your listening history to Last.fm.")
+            text: qsTr("Send your listening history to Last.fm."),
+            note: qsTr("Turning this off stops sending but keeps the authorization on this device.")
         },
         "scrobble.lastfm_api_key": {
-            text: qsTr("Last.fm API key."),
-            note: qsTr("Stored locally; never shown again after saving."),
-            noteLevel: "warning"
+            text: qsTr("Your own Last.fm API key (32 hexadecimal characters)."),
+            note: qsTr("Only needed when this build ships no application credential, or when you prefer your own API account."),
+            noteLevel: "info"
         },
         "scrobble.lastfm_api_secret": {
-            text: qsTr("Last.fm API secret."),
-            note: qsTr("Stored locally; never shown again after saving."),
+            text: qsTr("The shared secret of your own Last.fm API account."),
+            note: qsTr("Kept in your system keyring; it is never written to settings.json or logs."),
+            noteLevel: "info"
+        },
+        "scrobble.lastfm_byo_key": {
+            text: qsTr("Use your own Last.fm API key instead of this build's application credential."),
+            note: qsTr("Useful for self-hosted builds and for anyone who already has an API account.")
+        },
+        "action.scrobble_lastfm_connect": {
+            text: qsTr("Open Last.fm in your browser and authorize this app once."),
+            note: qsTr("The page must show this app's name. If it does not, close it and do not allow access — anyone can register an app with the same name."),
             noteLevel: "warning"
         },
-        "scrobble.lastfm_session_key": {
-            text: qsTr("Last.fm session key from the authorization flow."),
-            note: qsTr("Stored locally; never shown again after saving."),
+        "action.scrobble_lastfm_reconnect": {
+            text: qsTr("Start a new authorization because Last.fm no longer accepts the stored session."),
+            note: qsTr("Queued plays are kept and sent after you reconnect.")
+        },
+        "action.scrobble_auth_cancel": {
+            text: qsTr("Stop waiting for the browser and forget the one-time link."),
+            note: qsTr("Nothing is stored when you cancel.")
+        },
+        "action.scrobble_auth_copy_link": {
+            text: qsTr("Copy the one-time authorization link."),
+            note: qsTr("The link contains a single-use token. Paste it only into www.last.fm, never into another app or chat."),
             noteLevel: "warning"
+        },
+        "action.scrobble_lastfm_disconnect": {
+            text: qsTr("Remove the Last.fm session from this device."),
+            note: qsTr("This cannot revoke the authorization on Last.fm's side; queued plays are kept."),
+            noteLevel: "warning"
+        },
+        "action.scrobble_lastfm_revoke": {
+            text: qsTr("Open Last.fm's application settings, where the authorization can really be revoked."),
+            note: qsTr("Only Last.fm can revoke it. Revoking there signs this app out everywhere."),
+            noteLevel: "warning"
+        },
+        "action.scrobble_file_fallback": {
+            text: qsTr("Store scrobbling credentials in a local file instead of the system keyring."),
+            note: qsTr("The file is readable only by your user account (0600). Prefer a keyring when one is available."),
+            noteLevel: "warning"
+        },
+        "action.scrobble_save_user_key": {
+            text: qsTr("Store your own Last.fm API key and secret in the system keyring.")
+        },
+        "action.scrobble_clear_user_key": {
+            text: qsTr("Forget your own Last.fm API key on this device."),
+            note: qsTr("Plays already queued are kept.")
+        },
+        "action.scrobble_save_listenbrainz_token": {
+            text: qsTr("Store the ListenBrainz token in the system keyring.")
+        },
+        "action.scrobble_clear_listenbrainz_token": {
+            text: qsTr("Forget the ListenBrainz token on this device.")
         },
         "action.flush_scrobbles": {
-            text: qsTr("Send queued scrobbles now.")
+            text: qsTr("Send queued scrobbles now."),
+            note: qsTr("Offline flushes are deferred; nothing is lost.")
+        },
+        "action.purge_scrobbles": {
+            text: qsTr("Delete the local scrobble queue."),
+            note: qsTr("This removes your listening history stored on this device. Plays already sent to a provider stay there."),
+            noteLevel: "warning"
         },
         "action.save_scrobbles": {
-            text: qsTr("Save these scrobbling credentials.")
+            text: qsTr("Save the scrobbling toggles."),
+            note: qsTr("Credentials are never part of this save; they are stored when you connect.")
         },
         "metadata.musicbrainz_enabled": {
             text: qsTr("Use MusicBrainz as the canonical artist and release catalog.")

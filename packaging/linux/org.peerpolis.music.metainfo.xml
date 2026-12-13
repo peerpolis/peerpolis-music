@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.106.0" date="2026-12-12">
+      <description>
+        <p>
+          Scrobbling no longer requires a user-created API key: a provisioned
+          Last.fm application credential plus a single browser authorization,
+          session keys stored in the OS keyring (0600 file fallback by explicit
+          consent), batched offline delivery, and a connect/disconnect panel with
+          honest privacy and failure states.
+        </p>
+      </description>
+    </release>
     <release version="0.105.0" date="2026-12-12">
       <description>
         <p>

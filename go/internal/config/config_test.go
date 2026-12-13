@@ -276,17 +276,30 @@ func TestM7SettingsRedactionAndNetworkPolicy(t *testing.T) {
 		t.Fatalf("Update failed: %v", err)
 	}
 	if updated.Network.WiFiQualityProfile != "fastest" || updated.AcoustID.APIKey != "acoust-secret" ||
-		updated.AcoustID.FpcalcPath != "/usr/bin/fpcalc" || updated.Scrobble.ListenBrainzToken != "lb-token-xyz" ||
-		updated.Scrobble.LastFMSessionKey != "lfm-sk" {
+		updated.AcoustID.FpcalcPath != "/usr/bin/fpcalc" {
 		t.Fatalf("unexpected normalized M7 settings: %+v", updated)
 	}
 
-	redacted := updated.RedactedForLog()
+	// UI M79: scrobbling credentials are normalized out of the persisted fields and
+	// handed to the secret-store migration instead of being written to settings.json.
+	if updated.Scrobble.ListenBrainzToken != "" || updated.Scrobble.LastFMAPIKey != "" ||
+		updated.Scrobble.LastFMAPISecret != "" || updated.Scrobble.LastFMSessionKey != "" {
+		t.Fatalf("scrobbling credentials must not remain on the persisted fields: %+v", updated.Scrobble)
+	}
+	legacy := updated.Scrobble.TakeLegacySecrets()
+	if legacy.ListenBrainzToken != "lb-token-xyz" || legacy.LastFMAPIKey != "lfm-key" ||
+		legacy.LastFMAPISecret != "lfm-sec" || legacy.LastFMSessionKey != "lfm-sk" {
+		t.Fatalf("expected migrated legacy secrets, got %+v", legacy)
+	}
+
+	toRedact := updated
+	toRedact.Scrobble.LegacySecrets = legacy
+	redacted := toRedact.RedactedForLog()
 	if redacted.AcoustID.APIKey != "[REDACTED]" ||
-		redacted.Scrobble.ListenBrainzToken != "[REDACTED]" ||
-		redacted.Scrobble.LastFMAPIKey != "[REDACTED]" ||
-		redacted.Scrobble.LastFMAPISecret != "[REDACTED]" ||
-		redacted.Scrobble.LastFMSessionKey != "[REDACTED]" {
+		redacted.Scrobble.LegacySecrets.ListenBrainzToken != "[REDACTED]" ||
+		redacted.Scrobble.LegacySecrets.LastFMAPIKey != "[REDACTED]" ||
+		redacted.Scrobble.LegacySecrets.LastFMAPISecret != "[REDACTED]" ||
+		redacted.Scrobble.LegacySecrets.LastFMSessionKey != "[REDACTED]" {
 		t.Fatalf("expected secrets redacted: %+v", redacted)
 	}
 

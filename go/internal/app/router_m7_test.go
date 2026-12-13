@@ -15,6 +15,7 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	"github.com/peerpolis/peerpolis-music/go/internal/secretstore"
 )
 
 func TestRouterMilestone7AllCommandsAndSecretRedaction(t *testing.T) {
@@ -45,18 +46,40 @@ func TestRouterMilestone7AllCommandsAndSecretRedaction(t *testing.T) {
 
 	lfmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"scrobbles":{"@attr":{"accepted":1}}}`))
+		_ = r.ParseForm()
+		switch r.FormValue("method") {
+		case "auth.getToken":
+			_, _ = w.Write([]byte(`{"token":"0123456789abcdef0123456789abcdef"}`))
+		case "auth.getSession":
+			_, _ = w.Write([]byte(`{"session":{"name":"tester","key":"fedcba9876543210fedcba9876543210"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"scrobbles":{"@attr":{"accepted":1}}}`))
+		}
 	}))
 	defer lfmSrv.Close()
 
+	// UI M79: the application credential is provisioned by the operator, never
+	// committed or typed by the user. A 0600 file next to settings.json is the
+	// self-hosted path; release builds inject the same values at link time.
+	configDir := filepath.Join(tmp, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	credentialPath := filepath.Join(configDir, "scrobble-app-credential.json")
+	if err := os.WriteFile(credentialPath, []byte(`{"api_key":"0123456789abcdef0123456789abcdef","api_secret":"fedcba9876543210fedcba9876543210"}`), 0o600); err != nil {
+		t.Fatalf("write operator credential: %v", err)
+	}
+
 	router := NewRouter(Config{
 		LogLevel:      "debug",
-		ConfigDir:     filepath.Join(tmp, "config"),
+		ConfigDir:     configDir,
 		CacheDir:      filepath.Join(tmp, "cache"),
 		DataDir:       filepath.Join(tmp, "data"),
 		PluginsDir:    filepath.Join(tmp, "plugins"),
 		OfflineMode:   true,
 		DisableDaemon: true,
+		// Never touch the developer's real OS keyring from a test.
+		SecretStore: secretstore.NewMemory(),
 		Endpoints: metadata.Endpoints{
 			ListenBrainz: lbSrv.URL,
 			LastFM:       lfmSrv.URL,
@@ -121,20 +144,68 @@ func TestRouterMilestone7AllCommandsAndSecretRedaction(t *testing.T) {
 		t.Fatalf("settings.update missing M7 sections: %+v", updData)
 	}
 
-	// Confirm settings.RedactedForLog and actual router logs contain zero raw secrets.
+	// UI M79: scrobbling credentials cannot be written through settings.update, and
+	// they never appear in the settings payload (the ABI used to carry them).
 	getData := mustCall("settings.get", nil)
 	rawGet, _ := json.Marshal(getData)
 	var loaded config.Settings
 	_ = json.Unmarshal(rawGet, &loaded)
 	redacted := loaded.RedactedForLog()
-	if redacted.Scrobble.ListenBrainzToken == secretLB || redacted.Scrobble.LastFMAPISecret == secretLFM || redacted.AcoustID.APIKey == secretAcoustID {
-		t.Fatalf("Settings.RedactedForLog failed to redact secrets: %+v", redacted)
+	if redacted.AcoustID.APIKey == secretAcoustID {
+		t.Fatalf("Settings.RedactedForLog failed to redact the AcoustID key: %+v", redacted)
+	}
+	scrobbleView, _ := getData["scrobble"].(map[string]any)
+	if scrobbleView == nil {
+		t.Fatalf("settings payload must keep the scrobble section: %s", string(rawGet))
+	}
+	for _, keyName := range []string{"lastfm_api_secret", "lastfm_session_key", "listenbrainz_token", "lastfm_api_key"} {
+		if _, found := scrobbleView[keyName]; found {
+			t.Fatalf("scrobble settings payload must not contain %q: %s", keyName, string(rawGet))
+		}
 	}
 	logsStr := logBuf.String()
 	for _, secret := range []string{secretLB, secretLFM, secretAcoustID} {
 		if strings.Contains(logsStr, secret) {
 			t.Fatalf("CRITICAL: secret %q leaked into router logs:\n%s", secret, logsStr)
 		}
+	}
+
+	// Nothing is configured until the user authorizes: the status is honest.
+	statusBefore := mustCall("scrobble.status", nil)
+	if statusBefore["lastfm_configured"] != false || statusBefore["listenbrainz_configured"] != false {
+		t.Fatalf("expected no provider configured before authorization: %+v", statusBefore)
+	}
+	lastFMView, _ := statusBefore["lastfm"].(map[string]any)
+	if lastFMView == nil || lastFMView["state"] == "" {
+		t.Fatalf("scrobble.status must expose the Last.fm state: %+v", statusBefore)
+	}
+
+	// UI M79: opt into the local secret file (no OS keyring in the test sandbox),
+	// store the ListenBrainz user token, and authorize Last.fm once in the browser flow.
+	_ = mustCall("settings.update", map[string]any{
+		"scrobble": map[string]any{"allow_file_secret_fallback": true},
+	})
+	setToken := mustCall("scrobble.auth.setToken", map[string]any{
+		"provider": "listenbrainz",
+		"token":    secretLB,
+	})
+	if setToken["configured"] != true {
+		t.Fatalf("expected ListenBrainz token stored: %+v", setToken)
+	}
+	beginRes := mustCall("scrobble.auth.begin", map[string]any{"provider": "lastfm"})
+	flowID, _ := beginRes["flow_id"].(string)
+	if flowID == "" || !strings.HasPrefix(beginRes["auth_url"].(string), "https://www.last.fm/api/auth/") {
+		t.Fatalf("unexpected scrobble.auth.begin response: %+v", beginRes)
+	}
+	completeRes := mustCall("scrobble.auth.complete", map[string]any{"flow_id": flowID})
+	if completeRes["state"] != "connected" || completeRes["account"] != "tester" {
+		t.Fatalf("expected a connected Last.fm session: %+v", completeRes)
+	}
+
+	// The stored session never appears in any settings payload either.
+	rawAfterAuth, _ := json.Marshal(mustCall("settings.get", nil))
+	if strings.Contains(string(rawAfterAuth), "fedcba9876543210fedcba9876543210") {
+		t.Fatalf("session key leaked into settings payload: %s", string(rawAfterAuth))
 	}
 
 	// 2. network.state.get & network.state.update & offline.setMode
@@ -218,6 +289,10 @@ func TestRouterMilestone7AllCommandsAndSecretRedaction(t *testing.T) {
 	scrobStatus := mustCall("scrobble.status", nil)
 	if scrobStatus["listenbrainz_configured"] != true || scrobStatus["lastfm_configured"] != true {
 		t.Fatalf("unexpected scrobble.status response: %+v", scrobStatus)
+	}
+	keyringView, _ := scrobStatus["keyring"].(map[string]any)
+	if keyringView == nil || keyringView["backend"] == "" {
+		t.Fatalf("scrobble.status must report the secret backend: %+v", scrobStatus)
 	}
 	_ = mustCall("scrobble.nowPlaying", map[string]any{
 		"recording_mbid": "rec-scrob-1",

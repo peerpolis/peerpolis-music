@@ -3,10 +3,12 @@ package metadata
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
 	"net/url"
 	"sort"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/secretstore"
 )
 
 const (
@@ -24,6 +27,21 @@ const (
 	maxScrobbleAttempts   = 8
 	defaultRetryBackoff   = 30 * time.Second
 	maxRetryBackoff       = 6 * time.Hour
+	// rateLimitBackoffFloor is used when Last.fm answers 29 (per-IP rate limit) or
+	// the HTTP call returns 429: backing off for seconds would only burn more quota.
+	rateLimitBackoffFloor = 15 * time.Minute
+	// flushDueLimit bounds how many due rows one Flush pass considers. Last.fm rows
+	// are then submitted in batches of maxLastFMScrobblesPerBatch.
+	flushDueLimit = 200
+)
+
+// Deferred flush reasons reported instead of an error.
+const (
+	DeferredOffline            = "offline"
+	DeferredSessionExpired     = "auth_expired"
+	DeferredCredentialDead     = "credential_dead"
+	DeferredSecretsUnavailable = "secrets_unavailable"
+	DeferredKeyringNoConsent   = "keyring_unavailable"
 )
 
 // ScrobbleTrack carries canonical track metadata for Now Playing & Scrobble submissions.
@@ -49,18 +67,36 @@ type ScrobbleFlushResult struct {
 	Sent            int                        `json:"sent"`
 	Retried         int                        `json:"retried"`
 	Failed          int                        `json:"failed"`
+	Ignored         int                        `json:"ignored,omitempty"`
+	Batches         int                        `json:"batches,omitempty"`
+	Orphaned        int                        `json:"orphaned,omitempty"`
 	DeferredOffline bool                       `json:"deferred_offline,omitempty"`
+	DeferredReason  string                     `json:"deferred_reason,omitempty"`
 	Stats           library.ScrobbleQueueStats `json:"stats"`
+}
+
+// RequestBudget reports how many provider requests this process issued. It is a
+// diagnostic for the shared-credential quota in the API terms, not a limiter.
+type RequestBudget struct {
+	Requests int64  `json:"requests"`
+	Since    string `json:"since,omitempty"`
 }
 
 // ScrobbleStatus exposes safe scrobbling status without ever returning raw tokens or secrets.
 type ScrobbleStatus struct {
+	// Flat fields kept for compatibility with the UI Milestone 7 payload.
 	ListenBrainzEnabled    bool                       `json:"listenbrainz_enabled"`
 	ListenBrainzConfigured bool                       `json:"listenbrainz_configured"`
 	LastFMEnabled          bool                       `json:"lastfm_enabled"`
 	LastFMConfigured       bool                       `json:"lastfm_configured"`
 	Offline                bool                       `json:"offline"`
 	Queue                  library.ScrobbleQueueStats `json:"queue"`
+
+	// UI Milestone 79 surfaces.
+	LastFM        LastFMStatusView       `json:"lastfm"`
+	ListenBrainz  ListenBrainzStatusView `json:"listenbrainz"`
+	Keyring       secretstore.Status     `json:"keyring"`
+	RequestBudget RequestBudget          `json:"request_budget"`
 }
 
 // ScrobblerOptions configures a pure-Go Scrobbler.
@@ -70,24 +106,42 @@ type ScrobblerOptions struct {
 	HTTPClient          *RateLimitedHTTPClient
 	Store               *library.ScrobbleStore
 	Settings            config.ScrobbleSettings
+	// Secrets is the only source of scrobbling credentials. A nil value means
+	// "nothing is configured": the scrobbler then queues nothing and reports no
+	// provider as configured.
+	Secrets ScrobbleSecrets
+	// AppCredential is the shipped Last.fm application credential.
+	AppCredential AppCredential
+	// OnSessionExpired and OnCredentialFailure are invoked when Last.fm reports a
+	// terminal authentication problem so the UI can move to expired/suspended.
+	OnSessionExpired    func(reason string)
+	OnCredentialFailure func(state, reason string)
 	IsOffline           func() bool
 	BaseRetryBackoff    time.Duration
 	Clock               func() time.Time
 }
 
 // Scrobbler handles standard eligibility checks, non-blocking Now Playing updates,
-// persistence-first SQLite scrobble queuing, and exponential backoff delivery to
-// ListenBrainz and optional Last.fm.
+// persistence-first SQLite scrobble queuing, and batched exponential-backoff
+// delivery to ListenBrainz and Last.fm.
 type Scrobbler struct {
-	mu          sync.RWMutex
-	lbBaseURL   string
-	lfmBaseURL  string
-	http        *RateLimitedHTTPClient
-	store       *library.ScrobbleStore
-	settings    config.ScrobbleSettings
-	isOfflineFn func() bool
-	baseBackoff time.Duration
-	now         func() time.Time
+	mu            sync.RWMutex
+	lbBaseURL     string
+	lfmBaseURL    string
+	http          *RateLimitedHTTPClient
+	store         *library.ScrobbleStore
+	settings      config.ScrobbleSettings
+	secrets       ScrobbleSecrets
+	appCred       AppCredential
+	onSessionGone func(reason string)
+	onCredDead    func(state, reason string)
+	isOfflineFn   func() bool
+	baseBackoff   time.Duration
+	now           func() time.Time
+
+	budgetMu   sync.Mutex
+	requests   int64
+	budgetFrom time.Time
 }
 
 // NewScrobbler creates a pure-Go Scrobbler.
@@ -114,22 +168,30 @@ func NewScrobbler(opts ScrobblerOptions) *Scrobbler {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &Scrobbler{
-		lbBaseURL:   lbURL,
-		lfmBaseURL:  lfmURL,
-		http:        httpClient,
-		store:       opts.Store,
-		settings:    opts.Settings,
-		isOfflineFn: opts.IsOffline,
-		baseBackoff: backoff,
-		now:         clock,
+		lbBaseURL:     lbURL,
+		lfmBaseURL:    lfmURL,
+		http:          httpClient,
+		store:         opts.Store,
+		settings:      opts.Settings,
+		secrets:       opts.Secrets,
+		appCred:       opts.AppCredential,
+		onSessionGone: opts.OnSessionExpired,
+		onCredDead:    opts.OnCredentialFailure,
+		isOfflineFn:   opts.IsOffline,
+		baseBackoff:   backoff,
+		now:           clock,
+		budgetFrom:    clock(),
 	}
 }
 
-// UpdateSettings atomically updates scrobbling provider credentials/toggles.
+// UpdateSettings atomically updates scrobbling provider toggles.
 func (s *Scrobbler) UpdateSettings(cfg config.ScrobbleSettings) {
 	s.mu.Lock()
 	s.settings = cfg
 	s.mu.Unlock()
+	if s.secrets != nil {
+		s.secrets.Invalidate()
+	}
 }
 
 // IsScrobbleEligible enforces standard scrobble rules:
@@ -144,7 +206,9 @@ func IsScrobbleEligible(durationMS, playedMS int64) bool {
 
 // ComputeLastFMSignature computes the deterministic Last.fm API MD5 signature.
 // Keys are sorted alphabetically excluding "format" and "callback", concatenated as key+value,
-// followed by apiSecret, then MD5-hashed as lowercase hex.
+// followed by apiSecret, then MD5-hashed as lowercase hex. Sorting the literal
+// parameter names is what makes array notation (artist[10] before artist[1]) match
+// the documented ASCII ordering.
 func ComputeLastFMSignature(params map[string]string, apiSecret string) string {
 	keys := make([]string, 0, len(params))
 	for k := range params {
@@ -183,15 +247,74 @@ func (s *Scrobbler) getSettings() config.ScrobbleSettings {
 	return s.settings
 }
 
-func listenBrainzConfigured(cfg config.ScrobbleSettings) bool {
-	return cfg.ListenBrainzEnabled && strings.TrimSpace(cfg.ListenBrainzToken) != ""
+func (s *Scrobbler) secretsView() ScrobbleSecrets {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.secrets
 }
 
-func lastFMConfigured(cfg config.ScrobbleSettings) bool {
-	return cfg.LastFMEnabled &&
-		strings.TrimSpace(cfg.LastFMAPIKey) != "" &&
-		strings.TrimSpace(cfg.LastFMAPISecret) != "" &&
-		strings.TrimSpace(cfg.LastFMSessionKey) != ""
+func (s *Scrobbler) appCredential() AppCredential {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appCred
+}
+
+// lastFMSelection resolves the signing credential and session for a Last.fm call.
+// ok is false when the user has not connected Last.fm.
+func (s *Scrobbler) lastFMSelection(ctx context.Context) (creds LastFMCredentials, apiKey, apiSecret, state string, ok bool) {
+	view := s.secretsView()
+	if view == nil {
+		return LastFMCredentials{}, "", "", CredentialStateMissing, false
+	}
+	creds, err := view.LastFM(ctx)
+	if err != nil {
+		return LastFMCredentials{}, "", "", DeferredSecretsUnavailable, false
+	}
+	key, secret, source := creds.SigningCredential(s.appCredential())
+	if creds.Empty() || strings.TrimSpace(key) == "" || strings.TrimSpace(secret) == "" {
+		return creds, key, secret, CredentialStateMissing, false
+	}
+	return creds, key, secret, source, true
+}
+
+// listenBrainzToken resolves the stored user token.
+func (s *Scrobbler) listenBrainzToken(ctx context.Context) (string, bool) {
+	view := s.secretsView()
+	if view == nil {
+		return "", false
+	}
+	token, err := view.ListenBrainz(ctx)
+	if err != nil || strings.TrimSpace(token) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(token), true
+}
+
+// accountTagFor derives the non-reversible account label stored on queue rows.
+func accountTagFor(sessionKey string) string {
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(sessionKey))
+	return hex.EncodeToString(sum[:4])
+}
+
+func (s *Scrobbler) noteRequest() {
+	s.budgetMu.Lock()
+	s.requests++
+	s.budgetMu.Unlock()
+}
+
+// requestBudget snapshot.
+func (s *Scrobbler) requestBudget() RequestBudget {
+	s.budgetMu.Lock()
+	defer s.budgetMu.Unlock()
+	since := ""
+	if !s.budgetFrom.IsZero() {
+		since = s.budgetFrom.UTC().Format(time.RFC3339)
+	}
+	return RequestBudget{Requests: s.requests, Since: since}
 }
 
 // NowPlaying sends best-effort "Now Playing" updates to configured providers when online.
@@ -210,14 +333,18 @@ func (s *Scrobbler) NowPlaying(ctx context.Context, track ScrobbleTrack) error {
 
 	cfg := s.getSettings()
 	var errs []string
-	if listenBrainzConfigured(cfg) {
-		if err := s.sendListenBrainz(ctx, cfg.ListenBrainzToken, "playing_now", track, 0); err != nil {
-			errs = append(errs, "listenbrainz: "+err.Error())
+	if cfg.ListenBrainzEnabled {
+		if token, ok := s.listenBrainzToken(ctx); ok {
+			if err := s.sendListenBrainz(ctx, token, "playing_now", track, 0); err != nil {
+				errs = append(errs, "listenbrainz: "+err.Error())
+			}
 		}
 	}
-	if lastFMConfigured(cfg) {
-		if err := s.sendLastFMNowPlaying(ctx, cfg, track); err != nil {
-			errs = append(errs, "lastfm: "+err.Error())
+	if cfg.LastFMEnabled {
+		if creds, apiKey, apiSecret, _, ok := s.lastFMSelection(ctx); ok {
+			if err := s.sendLastFMNowPlaying(ctx, apiKey, apiSecret, creds.Session, track); err != nil {
+				errs = append(errs, "lastfm: "+err.Error())
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -257,33 +384,39 @@ func (s *Scrobbler) RecordPlay(ctx context.Context, track ScrobbleTrack, playedM
 	cfg := s.getSettings()
 	res.Eligible = true
 
-	if listenBrainzConfigured(cfg) {
-		if _, err := s.store.Enqueue(ctx, library.ScrobbleRecord{
-			Provider:      library.ScrobbleProviderListenBrainz,
-			RecordingMBID: strings.TrimSpace(track.RecordingMBID),
-			Artist:        track.Artist,
-			Track:         track.Track,
-			Album:         strings.TrimSpace(track.Album),
-			DurationMS:    track.DurationMS,
-			ListenedAt:    listenedAtUnix,
-		}); err != nil {
-			return res, err
+	if cfg.ListenBrainzEnabled {
+		if _, ok := s.listenBrainzToken(ctx); ok {
+			if _, err := s.store.Enqueue(ctx, library.ScrobbleRecord{
+				Provider:      library.ScrobbleProviderListenBrainz,
+				RecordingMBID: strings.TrimSpace(track.RecordingMBID),
+				Artist:        track.Artist,
+				Track:         track.Track,
+				Album:         strings.TrimSpace(track.Album),
+				DurationMS:    track.DurationMS,
+				ListenedAt:    listenedAtUnix,
+			}); err != nil {
+				return res, err
+			}
+			res.Enqueued++
 		}
-		res.Enqueued++
 	}
-	if lastFMConfigured(cfg) {
-		if _, err := s.store.Enqueue(ctx, library.ScrobbleRecord{
-			Provider:      library.ScrobbleProviderLastFM,
-			RecordingMBID: strings.TrimSpace(track.RecordingMBID),
-			Artist:        track.Artist,
-			Track:         track.Track,
-			Album:         strings.TrimSpace(track.Album),
-			DurationMS:    track.DurationMS,
-			ListenedAt:    listenedAtUnix,
-		}); err != nil {
-			return res, err
+	if cfg.LastFMEnabled {
+		creds, _, _, _, ok := s.lastFMSelection(ctx)
+		if ok {
+			if _, err := s.store.Enqueue(ctx, library.ScrobbleRecord{
+				Provider:      library.ScrobbleProviderLastFM,
+				RecordingMBID: strings.TrimSpace(track.RecordingMBID),
+				Artist:        track.Artist,
+				Track:         track.Track,
+				Album:         strings.TrimSpace(track.Album),
+				DurationMS:    track.DurationMS,
+				ListenedAt:    listenedAtUnix,
+				AccountTag:    accountTagFor(creds.Session),
+			}); err != nil {
+				return res, err
+			}
+			res.Enqueued++
 		}
-		res.Enqueued++
 	}
 
 	if res.Enqueued > 0 && !s.offline() {
@@ -295,8 +428,11 @@ func (s *Scrobbler) RecordPlay(ctx context.Context, track ScrobbleTrack, playedM
 	return res, nil
 }
 
-// Flush attempts to deliver all due pending scrobbles from SQLite scrobble_queue,
-// scheduling exponential backoff retries on transient failures.
+// Flush attempts to deliver pending scrobbles from SQLite scrobble_queue.
+//
+// Last.fm rows are submitted in batches of up to 50 (the documented limit), which
+// keeps a shared application credential inside the API request budget. ListenBrainz
+// rows are submitted one per request, as before.
 func (s *Scrobbler) Flush(ctx context.Context) (ScrobbleFlushResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -309,78 +445,216 @@ func (s *Scrobbler) Flush(ctx context.Context) (ScrobbleFlushResult, error) {
 		stats, _ := s.store.Stats(ctx)
 		return ScrobbleFlushResult{
 			DeferredOffline: true,
+			DeferredReason:  DeferredOffline,
 			Stats:           stats,
 		}, nil
 	}
 
 	now := s.now().UTC()
-	due, err := s.store.ListDuePending(ctx, now.Unix(), 50)
+	due, err := s.store.ListDuePending(ctx, now.Unix(), flushDueLimit)
 	if err != nil {
 		return ScrobbleFlushResult{}, err
 	}
 
 	cfg := s.getSettings()
-	var res ScrobbleFlushResult
+	res := ScrobbleFlushResult{}
+	lbToken, lbOK := s.listenBrainzToken(ctx)
+	lbConfigured := cfg.ListenBrainzEnabled && lbOK
+
+	lfmCreds, lfmKey, lfmSecret, lfmState, lfmOK := s.lastFMSelection(ctx)
+	lfmConfigured := cfg.LastFMEnabled && lfmOK
+	currentTag := accountTagFor(lfmCreds.Session)
+
+	// Deferred reasons are reported instead of silently pretending rows were sent.
+	if cfg.ListenBrainzEnabled && !lbOK && len(due) > 0 {
+		res.DeferredReason = DeferredSecretsUnavailable
+	}
+	if cfg.LastFMEnabled && !lfmOK {
+		switch lfmState {
+		case DeferredSecretsUnavailable:
+			res.DeferredReason = DeferredSecretsUnavailable
+		case CredentialStateMissing:
+			// Not connected: rows stay queued, which is the honest state.
+		}
+	}
+
+	stopLastFM := false
+	lastFMQueue := make([]library.ScrobbleRecord, 0, len(due))
 	for _, rec := range due {
 		if ctx.Err() != nil {
 			break
 		}
+		if rec.Provider == library.ScrobbleProviderLastFM {
+			lastFMQueue = append(lastFMQueue, rec)
+			continue
+		}
+		if rec.Provider != library.ScrobbleProviderListenBrainz {
+			res.Attempted++
+			_ = s.store.RecordFailure(ctx, rec.ID, "unsupported provider", 0, true)
+			res.Failed++
+			continue
+		}
 		res.Attempted++
-
-		tr := ScrobbleTrack{
+		if !lbConfigured {
+			// Keep queued until the user re-enables/configures ListenBrainz.
+			continue
+		}
+		sendErr := s.sendListenBrainz(ctx, lbToken, "single", ScrobbleTrack{
 			RecordingMBID: rec.RecordingMBID,
 			Artist:        rec.Artist,
 			Track:         rec.Track,
 			Album:         rec.Album,
 			DurationMS:    rec.DurationMS,
-		}
-
-		var (
-			sendErr   error
-			permanent bool
-		)
-		switch rec.Provider {
-		case library.ScrobbleProviderListenBrainz:
-			if !listenBrainzConfigured(cfg) {
-				// Keep queued until user re-enables/configures ListenBrainz.
-				continue
-			}
-			sendErr = s.sendListenBrainz(ctx, cfg.ListenBrainzToken, "single", tr, rec.ListenedAt)
-			permanent = isPermanentHTTPScrobbleError(sendErr)
-		case library.ScrobbleProviderLastFM:
-			if !lastFMConfigured(cfg) {
-				continue
-			}
-			sendErr, permanent = s.sendLastFMScrobble(ctx, cfg, tr, rec.ListenedAt)
-		default:
-			sendErr = fmt.Errorf("unsupported provider %q", rec.Provider)
-			permanent = true
-		}
-
+		}, rec.ListenedAt)
 		if sendErr == nil {
 			_ = s.store.MarkSent(ctx, rec.ID)
 			res.Sent++
 			continue
 		}
-
 		nextAttempts := rec.Attempts + 1
-		if nextAttempts >= maxScrobbleAttempts {
-			permanent = true
-		}
-		var nextRetry int64
+		delay := s.retryBackoffForAttempt(rec.Attempts)
+		permanent := isPermanentHTTPScrobbleError(sendErr) || nextAttempts >= maxScrobbleAttempts
+		nextRetry := int64(0)
 		if !permanent {
-			delay := s.retryBackoffForAttempt(rec.Attempts)
 			nextRetry = now.Add(delay).Unix()
 			res.Retried++
 		} else {
 			res.Failed++
 		}
-		_ = s.store.RecordFailure(ctx, rec.ID, sanitizeScrobbleErr(sendErr, cfg), nextRetry, permanent)
+		_ = s.store.RecordFailure(ctx, rec.ID, s.sanitizeErr(sendErr, lbToken, lfmKey, lfmSecret, lfmCreds.Session), nextRetry, permanent)
+	}
+
+	if len(lastFMQueue) > 0 {
+		if lfmConfigured {
+			// Tag untagged rows once so a later account switch cannot misattribute them.
+			_, _ = s.store.AssignAccountTag(ctx, library.ScrobbleProviderLastFM, currentTag)
+			for start := 0; start < len(lastFMQueue) && !stopLastFM; start += maxLastFMScrobblesPerBatch {
+				end := start + maxLastFMScrobblesPerBatch
+				if end > len(lastFMQueue) {
+					end = len(lastFMQueue)
+				}
+				batch := lastFMQueue[start:end]
+				res.Attempted += len(batch)
+				stopLastFM = s.flushLastFMBatch(ctx, batch, lfmKey, lfmSecret, lfmCreds.Session, currentTag, now, &res)
+			}
+		}
 	}
 
 	stats, _ := s.store.Stats(ctx)
 	res.Stats = stats
 	return res, nil
+}
+
+// flushLastFMBatch submits one track.scrobble request for up to 50 rows and applies
+// the per-row outcome. It returns true when further Last.fm attempts must stop for
+// this flush (expired session, dead credential, rate limit).
+func (s *Scrobbler) flushLastFMBatch(
+	ctx context.Context,
+	batch []library.ScrobbleRecord,
+	apiKey, apiSecret, sessionKey, currentTag string,
+	now time.Time,
+	res *ScrobbleFlushResult,
+) bool {
+	rows := make([]lastFMBatchRow, 0, len(batch))
+	deliverable := make([]library.ScrobbleRecord, 0, len(batch))
+	for _, rec := range batch {
+		if rec.AccountTag != "" && currentTag != "" && rec.AccountTag != currentTag {
+			// Recorded under another account: never deliver it as this one.
+			res.Orphaned++
+			continue
+		}
+		rows = append(rows, lastFMBatchRow{
+			Artist:        rec.Artist,
+			Track:         rec.Track,
+			Album:         rec.Album,
+			RecordingMBID: rec.RecordingMBID,
+			DurationMS:    rec.DurationMS,
+			ListenedAt:    rec.ListenedAt,
+		})
+		deliverable = append(deliverable, rec)
+	}
+	if len(rows) == 0 {
+		return false
+	}
+
+	params := buildLastFMBatchParams(rows, apiKey, sessionKey)
+	s.noteRequest()
+	body, err := postLastFMSigned(ctx, s.http, s.lfmBaseURL, params, apiSecret)
+	res.Batches++
+	if err != nil {
+		code, isAPI := lastFMErrorCode(err)
+		if isAPI {
+			switch {
+			case IsLastFMSessionExpired(code):
+				res.DeferredReason = DeferredSessionExpired
+				if s.onSessionGone != nil {
+					s.onSessionGone(fmt.Sprintf("last.fm error %d", code))
+				}
+				return true
+			case IsLastFMCredentialDead(code):
+				state := AuthStateInvalid
+				if code == lastFMErrSuspendedAPIKey {
+					state = AuthStateSuspended
+				}
+				res.DeferredReason = DeferredCredentialDead
+				if s.onCredDead != nil {
+					s.onCredDead(state, fmt.Sprintf("last.fm error %d", code))
+				}
+				return true
+			case code == lastFMErrRateLimited:
+				res.DeferredReason = "rate_limited"
+				delay := s.retryBackoffForAttempt(0)
+				if delay < rateLimitBackoffFloor {
+					delay = rateLimitBackoffFloor
+				}
+				nextRetry := now.Add(delay).Unix()
+				for _, rec := range deliverable {
+					_ = s.store.RecordFailure(ctx, rec.ID, "last.fm rate limit exceeded", nextRetry, false)
+					res.Retried++
+				}
+				return true
+			}
+		}
+		permanent := isPermanentHTTPScrobbleError(err)
+		nextRetry := int64(0)
+		if !permanent {
+			nextRetry = now.Add(s.retryBackoffForAttempt(batchAttempts(deliverable))).Unix()
+			res.Retried += len(deliverable)
+		} else {
+			res.Failed += len(deliverable)
+		}
+		msg := s.sanitizeErr(err, apiKey, apiSecret, sessionKey)
+		for _, rec := range deliverable {
+			_ = s.store.RecordFailure(ctx, rec.ID, msg, nextRetry, permanent)
+		}
+		return false
+	}
+
+	outcome := parseLastFMBatchResponse(body, len(deliverable))
+	for i, rec := range deliverable {
+		code := 0
+		if i < len(outcome.Ignored) {
+			code = outcome.Ignored[i]
+		}
+		if code != 0 {
+			_ = s.store.MarkIgnored(ctx, rec.ID, LastFMIgnoredReason(code))
+			res.Ignored++
+			continue
+		}
+		_ = s.store.MarkSent(ctx, rec.ID)
+		res.Sent++
+	}
+	return false
+}
+
+func batchAttempts(rows []library.ScrobbleRecord) int {
+	maxAttempts := 0
+	for _, rec := range rows {
+		if rec.Attempts > maxAttempts {
+			maxAttempts = rec.Attempts
+		}
+	}
+	return maxAttempts
 }
 
 // Status returns safe provider configuration flags and SQLite queue metrics.
@@ -397,13 +671,43 @@ func (s *Scrobbler) Status(ctx context.Context) (ScrobbleStatus, error) {
 		}
 		qStats = st
 	}
+	// "Configured" means the user authorized the provider (a session/token exists),
+	// independent of whether a signing credential is currently available: the
+	// credential state is reported separately so the UI can explain the difference.
+	creds := LastFMCredentials{}
+	if view := s.secretsView(); view != nil {
+		if stored, err := view.LastFM(ctx); err == nil {
+			creds = stored
+		}
+	}
+	lbToken, lbOK := s.listenBrainzToken(ctx)
+	state := AuthStateDisconnected
+	if !creds.Empty() {
+		state = AuthStateConnected
+	}
+	lbState := AuthStateDisconnected
+	if lbOK {
+		lbState = AuthStateConnected
+	}
 	return ScrobbleStatus{
 		ListenBrainzEnabled:    cfg.ListenBrainzEnabled,
-		ListenBrainzConfigured: listenBrainzConfigured(cfg),
+		ListenBrainzConfigured: cfg.ListenBrainzEnabled && lbOK,
 		LastFMEnabled:          cfg.LastFMEnabled,
-		LastFMConfigured:       lastFMConfigured(cfg),
+		LastFMConfigured:       cfg.LastFMEnabled && !creds.Empty(),
 		Offline:                s.offline(),
 		Queue:                  qStats,
+		LastFM: LastFMStatusView{
+			Enabled:    cfg.LastFMEnabled,
+			Configured: !creds.Empty(),
+			State:      state,
+		},
+		ListenBrainz: ListenBrainzStatusView{
+			Enabled:    cfg.ListenBrainzEnabled,
+			Configured: lbOK,
+			State:      lbState,
+			TokenHint:  config.TokenHint(lbToken),
+		},
+		RequestBudget: s.requestBudget(),
 	}, nil
 }
 
@@ -417,9 +721,12 @@ func (s *Scrobbler) retryBackoffForAttempt(attempts int) time.Duration {
 	}
 	d := s.baseBackoff << shift
 	if d > maxRetryBackoff {
-		return maxRetryBackoff
+		d = maxRetryBackoff
 	}
-	return d
+	// +/-20% jitter keeps a fleet of clients from retrying in lockstep, which
+	// matters when they share one application credential's request budget.
+	jitter := time.Duration(rand.Int63n(int64(d)/5+1)) - d/10
+	return d + jitter
 }
 
 func (s *Scrobbler) sendListenBrainz(ctx context.Context, token, listenType string, track ScrobbleTrack, listenedAt int64) error {
@@ -462,17 +769,18 @@ func (s *Scrobbler) sendListenBrainz(ctx context.Context, token, listenType stri
 	headers := map[string]string{
 		"Authorization": "Token " + strings.TrimSpace(token),
 	}
+	s.noteRequest()
 	_, err = s.http.Post(ctx, endpoint, "application/json", body, headers)
 	return err
 }
 
-func (s *Scrobbler) sendLastFMNowPlaying(ctx context.Context, cfg config.ScrobbleSettings, track ScrobbleTrack) error {
+func (s *Scrobbler) sendLastFMNowPlaying(ctx context.Context, apiKey, apiSecret, sessionKey string, track ScrobbleTrack) error {
 	params := map[string]string{
 		"method":  "track.updateNowPlaying",
 		"artist":  track.Artist,
 		"track":   track.Track,
-		"api_key": strings.TrimSpace(cfg.LastFMAPIKey),
-		"sk":      strings.TrimSpace(cfg.LastFMSessionKey),
+		"api_key": strings.TrimSpace(apiKey),
+		"sk":      strings.TrimSpace(sessionKey),
 	}
 	if strings.TrimSpace(track.Album) != "" {
 		params["album"] = strings.TrimSpace(track.Album)
@@ -480,55 +788,9 @@ func (s *Scrobbler) sendLastFMNowPlaying(ctx context.Context, cfg config.Scrobbl
 	if track.DurationMS > 0 {
 		params["duration"] = strconv.FormatInt(track.DurationMS/1000, 10)
 	}
-	err, _ := s.postLastFM(ctx, params, strings.TrimSpace(cfg.LastFMAPISecret))
+	s.noteRequest()
+	_, err := postLastFMSigned(ctx, s.http, s.lfmBaseURL, params, apiSecret)
 	return err
-}
-
-func (s *Scrobbler) sendLastFMScrobble(ctx context.Context, cfg config.ScrobbleSettings, track ScrobbleTrack, listenedAt int64) (error, bool) {
-	params := map[string]string{
-		"method":    "track.scrobble",
-		"artist":    track.Artist,
-		"track":     track.Track,
-		"timestamp": strconv.FormatInt(listenedAt, 10),
-		"api_key":   strings.TrimSpace(cfg.LastFMAPIKey),
-		"sk":        strings.TrimSpace(cfg.LastFMSessionKey),
-	}
-	if strings.TrimSpace(track.Album) != "" {
-		params["album"] = strings.TrimSpace(track.Album)
-	}
-	if strings.TrimSpace(track.RecordingMBID) != "" {
-		params["mbid"] = strings.TrimSpace(track.RecordingMBID)
-	}
-	if track.DurationMS > 0 {
-		params["duration"] = strconv.FormatInt(track.DurationMS/1000, 10)
-	}
-	return s.postLastFM(ctx, params, strings.TrimSpace(cfg.LastFMAPISecret))
-}
-
-func (s *Scrobbler) postLastFM(ctx context.Context, params map[string]string, apiSecret string) (error, bool) {
-	sig := ComputeLastFMSignature(params, apiSecret)
-	form := url.Values{}
-	for k, v := range params {
-		form.Set(k, v)
-	}
-	form.Set("api_sig", sig)
-	form.Set("format", "json")
-
-	resp, err := s.http.Post(ctx, s.lfmBaseURL+"/", "application/x-www-form-urlencoded", []byte(form.Encode()), nil)
-	if err != nil {
-		return err, isPermanentHTTPScrobbleError(err)
-	}
-
-	var lfmErr struct {
-		Error   int    `json:"error"`
-		Message string `json:"message"`
-	}
-	if len(resp.Body) > 0 && json.Unmarshal(resp.Body, &lfmErr) == nil && lfmErr.Error != 0 {
-		// Last.fm transient codes: 11 (service offline), 16 (temporary), 29 (rate limit)
-		isPermanent := lfmErr.Error == 4 || lfmErr.Error == 9 || lfmErr.Error == 10 || lfmErr.Error == 26
-		return fmt.Errorf("last.fm error %d: %s", lfmErr.Error, strings.TrimSpace(lfmErr.Message)), isPermanent
-	}
-	return nil, false
 }
 
 func isPermanentHTTPScrobbleError(err error) bool {
@@ -539,21 +801,37 @@ func isPermanentHTTPScrobbleError(err error) bool {
 	return false
 }
 
-func sanitizeScrobbleErr(err error, cfg config.ScrobbleSettings) string {
+// sanitizeErr removes every live credential value from an error string before it
+// can reach the queue's last_error, a log or a diagnostic bundle.
+func (s *Scrobbler) sanitizeErr(err error, secrets ...string) string {
 	if err == nil {
 		return ""
 	}
 	msg := err.Error()
-	for _, secret := range []string{
-		cfg.ListenBrainzToken,
-		cfg.LastFMAPIKey,
-		cfg.LastFMAPISecret,
-		cfg.LastFMSessionKey,
-	} {
-		s := strings.TrimSpace(secret)
-		if s != "" {
-			msg = strings.ReplaceAll(msg, s, "[REDACTED]")
+	app := s.appCredential()
+	candidates := []string{app.APISecret, app.APIKey}
+	candidates = append(candidates, secrets...)
+	for _, secret := range candidates {
+		trimmed := strings.TrimSpace(secret)
+		if len(trimmed) < 4 {
+			continue
 		}
+		msg = strings.ReplaceAll(msg, trimmed, "[REDACTED]")
+		// Form bodies and URLs are frequently logged percent-encoded.
+		msg = strings.ReplaceAll(msg, url.QueryEscape(trimmed), "[REDACTED]")
+	}
+	return msg
+}
+
+// SanitizeSecrets is the exported redaction helper used by the command layer.
+func SanitizeSecrets(msg string, secrets ...string) string {
+	for _, secret := range secrets {
+		trimmed := strings.TrimSpace(secret)
+		if len(trimmed) < 4 {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, trimmed, "[REDACTED]")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(trimmed), "[REDACTED]")
 	}
 	return msg
 }

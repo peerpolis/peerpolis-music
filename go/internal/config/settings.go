@@ -378,15 +378,92 @@ type AcoustIDSettings struct {
 	FpcalcPath string `json:"fpcalc_path"`
 }
 
-// ScrobbleSettings configures ListenBrainz and optional Last.fm scrobbling credentials.
-// Tokens and secrets must NEVER be written to application logs.
+// ScrobbleSettings configures ListenBrainz and Last.fm scrobbling.
+//
+// UI M79 moved every credential out of settings.json: the session key, the
+// ListenBrainz token and a user-supplied Last.fm key/secret live in the OS
+// keyring (or, with explicit consent, a 0600 file) behind secretstore. The
+// legacy fields below are still parsed so an existing installation migrates
+// without losing its session; normalizeSettings immediately moves them into
+// LegacySecrets, which is never marshalled, and RedactedForLog/SettingsBridgePayload
+// strip them as defence in depth.
 type ScrobbleSettings struct {
-	ListenBrainzEnabled bool   `json:"listenbrainz_enabled"`
-	ListenBrainzToken   string `json:"listenbrainz_token"`
-	LastFMEnabled       bool   `json:"lastfm_enabled"`
-	LastFMAPIKey        string `json:"lastfm_api_key"`
-	LastFMAPISecret     string `json:"lastfm_api_secret"`
-	LastFMSessionKey    string `json:"lastfm_session_key"`
+	ListenBrainzEnabled bool `json:"listenbrainz_enabled"`
+	LastFMEnabled       bool `json:"lastfm_enabled"`
+	// LastFMAccount is the Last.fm username reported by auth.getSession. It is a
+	// display name, not a credential, so it may be persisted for offline display.
+	LastFMAccount string `json:"lastfm_account,omitempty"`
+	// AllowFileSecretFallback records explicit consent to store credentials in a
+	// 0600 file when no OS keyring is available. It is a boolean, never a secret.
+	AllowFileSecretFallback bool `json:"allow_file_secret_fallback"`
+
+	// LegacySecrets carries credentials read from a pre-M79 settings.json until
+	// the app migrates them into the secret store. Never persisted, never logged,
+	// never sent across the ABI.
+	LegacySecrets LegacyScrobbleSecrets `json:"-"`
+
+	// Deprecated: parsed only to migrate into the secret store.
+	ListenBrainzToken string `json:"listenbrainz_token,omitempty"`
+	// Deprecated: parsed only to migrate into the secret store.
+	LastFMAPIKey string `json:"lastfm_api_key,omitempty"`
+	// Deprecated: parsed only to migrate into the secret store.
+	LastFMAPISecret string `json:"lastfm_api_secret,omitempty"`
+	// Deprecated: parsed only to migrate into the secret store.
+	LastFMSessionKey string `json:"lastfm_session_key,omitempty"`
+}
+
+// LegacyScrobbleSecrets is the one-shot payload handed to the migration code.
+type LegacyScrobbleSecrets struct {
+	ListenBrainzToken string
+	LastFMAPIKey      string
+	LastFMAPISecret   string
+	LastFMSessionKey  string
+}
+
+// Present reports whether any legacy credential was found.
+func (l LegacyScrobbleSecrets) Present() bool {
+	return strings.TrimSpace(l.ListenBrainzToken) != "" ||
+		strings.TrimSpace(l.LastFMAPIKey) != "" ||
+		strings.TrimSpace(l.LastFMAPISecret) != "" ||
+		strings.TrimSpace(l.LastFMSessionKey) != ""
+}
+
+// HasLastFMSession reports whether a Last.fm session key was migrated.
+func (l LegacyScrobbleSecrets) HasLastFMSession() bool {
+	return strings.TrimSpace(l.LastFMSessionKey) != ""
+}
+
+// HasLastFMUserCredential reports whether a user-supplied app key/secret was migrated.
+func (l LegacyScrobbleSecrets) HasLastFMUserCredential() bool {
+	return strings.TrimSpace(l.LastFMAPIKey) != "" && strings.TrimSpace(l.LastFMAPISecret) != ""
+}
+
+// TakeLegacySecrets returns the pending legacy credentials found in settings.json.
+// The caller migrates them and then clears Settings.Scrobble.LegacySecrets through
+// SettingsStore.Mutate, so a failed migration can be retried on the next start.
+func (s ScrobbleSettings) TakeLegacySecrets() LegacyScrobbleSecrets {
+	return s.LegacySecrets
+}
+
+// absorbLegacy moves any credential still present on the deprecated fields into
+// LegacySecrets and blanks the fields so they can never be marshalled again.
+func (s *ScrobbleSettings) absorbLegacy() {
+	if v := strings.TrimSpace(s.ListenBrainzToken); v != "" {
+		s.LegacySecrets.ListenBrainzToken = v
+	}
+	if v := strings.TrimSpace(s.LastFMAPIKey); v != "" {
+		s.LegacySecrets.LastFMAPIKey = v
+	}
+	if v := strings.TrimSpace(s.LastFMAPISecret); v != "" {
+		s.LegacySecrets.LastFMAPISecret = v
+	}
+	if v := strings.TrimSpace(s.LastFMSessionKey); v != "" {
+		s.LegacySecrets.LastFMSessionKey = v
+	}
+	s.ListenBrainzToken = ""
+	s.LastFMAPIKey = ""
+	s.LastFMAPISecret = ""
+	s.LastFMSessionKey = ""
 }
 
 // DebugSettings configures persistent verbose debug logging and in-app diagnostics.
@@ -673,6 +750,10 @@ func (s Settings) RedactedForLog() Settings {
 	s.Scrobble.LastFMAPIKey = redact(s.Scrobble.LastFMAPIKey)
 	s.Scrobble.LastFMAPISecret = redact(s.Scrobble.LastFMAPISecret)
 	s.Scrobble.LastFMSessionKey = redact(s.Scrobble.LastFMSessionKey)
+	s.Scrobble.LegacySecrets.ListenBrainzToken = redact(s.Scrobble.LegacySecrets.ListenBrainzToken)
+	s.Scrobble.LegacySecrets.LastFMAPIKey = redact(s.Scrobble.LegacySecrets.LastFMAPIKey)
+	s.Scrobble.LegacySecrets.LastFMAPISecret = redact(s.Scrobble.LegacySecrets.LastFMAPISecret)
+	s.Scrobble.LegacySecrets.LastFMSessionKey = redact(s.Scrobble.LegacySecrets.LastFMSessionKey)
 	for i := range s.Debrid.Providers {
 		s.Debrid.Providers[i].Token = redact(s.Debrid.Providers[i].Token)
 	}
@@ -979,10 +1060,8 @@ func normalizeSettings(s Settings) Settings {
 	s.AcoustID.APIKey = strings.TrimSpace(s.AcoustID.APIKey)
 	s.AcoustID.FpcalcPath = strings.TrimSpace(s.AcoustID.FpcalcPath)
 
-	s.Scrobble.ListenBrainzToken = strings.TrimSpace(s.Scrobble.ListenBrainzToken)
-	s.Scrobble.LastFMAPIKey = strings.TrimSpace(s.Scrobble.LastFMAPIKey)
-	s.Scrobble.LastFMAPISecret = strings.TrimSpace(s.Scrobble.LastFMAPISecret)
-	s.Scrobble.LastFMSessionKey = strings.TrimSpace(s.Scrobble.LastFMSessionKey)
+	s.Scrobble.LastFMAccount = strings.TrimSpace(s.Scrobble.LastFMAccount)
+	s.Scrobble.absorbLegacy()
 
 	if s.Debrid.Providers == nil {
 		s.Debrid.Providers = []DebridProviderSettings{}
@@ -1288,9 +1367,24 @@ func (st *SettingsStore) writeLocked(normalized Settings) error {
 	return nil
 }
 
+// ScrobblePresence reports which scrobbling credentials are stored, without
+// revealing any value. It is derived from the secret store, never persisted.
+type ScrobblePresence struct {
+	ListenBrainzConfigured bool `json:"listenbrainz_configured"`
+	LastFMConfigured       bool `json:"lastfm_configured"`
+	LastFMSessionStored    bool `json:"lastfm_session_stored"`
+}
+
 // SettingsBridgePayload projects Settings into the JSON shape delivered to QML/Debug Mode.
 // Debrid tokens are replaced with token_set/token_hint; the raw token never crosses the ABI.
 func SettingsBridgePayload(s Settings) map[string]any {
+	return SettingsBridgePayloadWithPresence(s, ScrobblePresence{})
+}
+
+// SettingsBridgePayloadWithPresence additionally projects scrobbling credential
+// presence. No scrobbling secret is ever included: the four credential fields are
+// deleted and replaced with booleans.
+func SettingsBridgePayloadWithPresence(s Settings, presence ScrobblePresence) map[string]any {
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return map[string]any{}
@@ -1298,6 +1392,16 @@ func SettingsBridgePayload(s Settings) map[string]any {
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return map[string]any{}
+	}
+	if scrobble, ok := out["scrobble"].(map[string]any); ok {
+		delete(scrobble, "listenbrainz_token")
+		delete(scrobble, "lastfm_api_key")
+		delete(scrobble, "lastfm_api_secret")
+		delete(scrobble, "lastfm_session_key")
+		scrobble["listenbrainz_configured"] = presence.ListenBrainzConfigured
+		scrobble["lastfm_configured"] = presence.LastFMConfigured
+		scrobble["lastfm_session_stored"] = presence.LastFMSessionStored
+		out["scrobble"] = scrobble
 	}
 	debrid, _ := out["debrid"].(map[string]any)
 	if debrid == nil {

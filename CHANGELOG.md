@@ -6,6 +6,72 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.106.0] - 2026-12-12
+
+### Added
+
+- Scrobbling no longer requires a user-created API key: the client ships (or is
+  provisioned with) a Last.fm application credential and connects the account through a
+  single browser authorization (`scrobble.auth.begin` / `complete` / `cancel`).
+- `go/internal/secretstore`: scrobbling session keys and tokens are stored in the OS
+  keyring (Secret Service, Windows Credential Manager, macOS Keychain) with an explicit
+  consent-gated 0600 file fallback; the backend is injectable and tests never touch the
+  real keyring.
+- Settings → Scrobbling is a connect/disconnect panel with seven credential states,
+  queue counters, a real "Revoke on Last.fm" link and state-driven privacy copy.
+- ListenBrainz uses a user token stored in the same secret store (`scrobble.auth.setToken`).
+- Batched `track.scrobble` delivery (up to 50 scrobbles per request, ASCII-sorted
+  array-notation signature) with a request budget surface.
+- `scrobble.auth.setUserCredential` / `clearUserCredential`: bring your own Last.fm API
+  key for builds that ship no application credential.
+- `scrobble.queue.purge`, `ScrobbleStore.ListFailed`, per-row ignore reasons and
+  non-reversible account tags (`migrations/028_scrobble_account_tag.sql`).
+- `docs/scrobbling-credential-runbook.md`: provisioning, rotation, suspension response and
+  terms checklist for distributors.
+
+### Changed
+
+- `scrobble.status` gained `lastfm`, `listenbrainz`, `keyring` and `request_budget`
+  sections; the Milestone 7 flat fields are unchanged.
+- Last.fm error codes now drive state: `9` → expired (no retries), `10`/`13`/`26` →
+  credential unusable (no retries), `29` → 15-minute floor, per-row `ignoredMessage` codes
+  → terminal with a reason.
+- Retry backoff gained ±20 % jitter so clients sharing an application credential do not
+  retry in lockstep.
+- `settings.update` rejects scrobbling credential fields; `settings.get` reports only
+  `*_configured` booleans.
+
+### Fixed
+
+- Scrobbling secrets no longer cross the C-ABI into QML properties, and no longer live in
+  `settings.json`, logs or diagnostics bundles. Existing credentials are migrated into the
+  secret store on first start and the settings file is rewritten without them.
+- The Last.fm `now-playing` call no longer omits the session key after the credential
+  refactor.
+
+### Security
+
+- Scrobbling credentials are never logged; `scrobble.lastfm_api_secret`,
+  `scrobble.lastfm_session_key` and `scrobble.listenbrainz_token` cannot be written
+  through `settings.update`. Only `https://www.last.fm/api/auth/` (with `api_key`/`token`)
+  and `https://www.last.fm/settings/applications` are accepted by the new
+  `CoreBridge::openAuthUrl` allow-list.
+
+### Verification
+
+- Go: `TestM79ScrobbleAuthWithoutUserKey`, `TestM79AuthCancelAndRestart`,
+  `TestM79AppCredentialSources`, `TestM79OfflineScrobbleQueue`,
+  `TestM79ScrobbleErrorTaxonomy`, `TestM79MultipleAccountQueueTag`,
+  `TestM79ScrobbleBatchSignatureSort`, `TestM79ScrobbleBatchesUpToFifty`,
+  `TestM79ScrobbleRedaction`, `TestM79FlushResultJSONHasNoSecrets`,
+  `TestM79ScrobbleQueueSchemaAndPurge`, `TestM79ScrobbleQueueRerunsRenamedMigration`,
+  `TestM79KeyringFallbackAndFailure`, `TestM79SecretStorePromotesToKeyring`,
+  `TestM79SecretKeyValidation`, `TestM79MemoryStoreInjection`,
+  `TestM79LegacySecretsMigratedAndScrubbed`, `TestM79ScrobbleAuthCommandsWithoutCredential`.
+- QML: offscreen `m79_ui`, plus `m24_1_ui`, `m72_ui`, `bridge_smoke` green.
+- `CGO_ENABLED=0`, `-race`, `make proto-check`, `make version-check`,
+  `make release-check`, `make verify`.
+
 ## [0.105.0] - 2026-12-12
 
 ### Fixed
