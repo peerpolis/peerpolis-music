@@ -6,6 +6,35 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.107.0] - 2026-12-13
+
+### Fixed
+
+- Hover hints appear on plain mouse-over again. `HoverToolTip` now uses a
+  hover-only `MouseArea` (`Qt.NoButton`) instead of a `HoverHandler` that only
+  activated after a pointer press on some Qt versions; clicks still reach the
+  control. Added a mouse-move regression test (`test_m76_ui` 6/6).
+
+### Verification
+
+- `test_m76_ui`, `test_m24_ui` 14/14, `test_m24_1_ui` 13/13, `make verify`.
+
+## [0.106.0] - 2026-12-13
+
+### Fixed
+
+- Hover hints now appear on plain mouse-over again. The tooltip relied on a
+  `HoverHandler` that only became active after a pointer press on some Qt
+  versions; it is replaced by a hover-only `MouseArea` (`Qt.NoButton`) that
+  receives plain hover and lets presses reach the control underneath.
+- Added a regression test that moves the mouse over a control and asserts the
+  tooltip appears and disappears without any click.
+
+### Verification
+
+- `test_m76_ui` 6/6 (new mouse-over test), `test_m24_ui` 14/14,
+  `test_m24_1_ui` 13/13, `make verify`.
+
 ## [0.106.0] - 2026-12-12
 
 ### Added

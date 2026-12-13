@@ -71,6 +71,7 @@ class TestM76Ui : public QObject {
 private slots:
     void hintCoverageInventory();
     void hoverHintsOnIconActions();
+    void mouseOverShowsHintWithoutPress();
     void focusShowsTheSameHint();
 };
 
@@ -132,6 +133,35 @@ void TestM76Ui::hoverHintsOnIconActions()
     QQuickItem* tip = close->findChild<QQuickItem*>(QStringLiteral("hoverToolTip"));
     QVERIFY(tip != nullptr);
     QVERIFY(!tip->property("text").toString().trimmed().isEmpty());
+}
+
+void TestM76Ui::mouseOverShowsHintWithoutPress()
+{
+    Harness harness;
+    Host host;
+    QVERIFY(host.ready());
+
+    QQmlComponent component(&harness.engine);
+    component.setData(
+        "import QtQuick\n"
+        "import QtQuick.Controls\n"
+        "import PeerPolis.Music\n"
+        "Button { objectName: 'm76HoverTarget'; text: 'Hover'; width: 140; height: 40\n"
+        "  HoverToolTip { text: 'Hover hint body'; delay: 10 } }",
+        QUrl());
+    QVERIFY2(component.status() == QQmlComponent::Ready, qPrintable(component.errorString()));
+    std::unique_ptr<QQuickItem> button(qobject_cast<QQuickItem*>(component.create(harness.engine.rootContext())));
+    QVERIFY(button != nullptr);
+    button->setParentItem(host.window.contentItem());
+    button->setPosition(QPointF(20, 20));
+    button->setSize(QSizeF(140, 40));
+    QQuickItem* tip = button->findChild<QQuickItem*>(QStringLiteral("hoverToolTip"));
+    QVERIFY(tip != nullptr);
+
+    QTest::mouseMove(&host.window, QPoint(90, 40));
+    QTRY_VERIFY(tip->property("tooltipShown").toBool());
+    QTest::mouseMove(&host.window, QPoint(400, 300));
+    QTRY_VERIFY(!tip->property("tooltipShown").toBool());
 }
 
 void TestM76Ui::focusShowsTheSameHint()

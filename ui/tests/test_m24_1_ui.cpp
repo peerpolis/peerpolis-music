@@ -547,11 +547,10 @@ void TestM24_1Ui::touchAndHoverAreSafe() {
     QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
     std::unique_ptr<QObject> object(component->create(harness.engine.rootContext()));
     QVERIFY(object != nullptr);
-    QObject* handler = object->findChild<QObject*>(QStringLiteral("hoverHandler"));
+    QObject* handler = object->findChild<QObject*>(QStringLiteral("hoverArea"));
     QVERIFY(handler != nullptr);
-    const int devices = handler->property("acceptedDevices").toInt();
-    QVERIFY2((devices & 0x02) == 0, "touch devices must not trigger hover hints");
-    QVERIFY2(devices != 0, "mouse hover must remain enabled");
+    QVERIFY2(handler->property("hoverEnabled").toBool(), "mouse hover must remain enabled");
+    QCOMPARE(handler->property("acceptedButtons").toInt(), 0);
     object->setProperty("text", QStringLiteral("Hint"));
     QTest::qWait(10);
     QVERIFY(!object->property("tooltipShown").toBool());

@@ -143,7 +143,7 @@ fi
 
 for name in "${SHARDED[@]}"; do
   bin="${TEST_BIN[${name}]}"
-  mapfile -t FUNCS < <("${bin}" -functions 2>/dev/null | sed 's/()$//' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | grep -vE '^(initTestCase|cleanupTestCase)$' || true)
+  mapfile -t FUNCS < <(QT_QPA_PLATFORM=offscreen "${bin}" -functions 2>/dev/null | sed 's/()$//' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | grep -vE '^(initTestCase|cleanupTestCase)$' || true)
   if [[ "${#FUNCS[@]}" -lt 2 ]]; then
     printf 'ui-test-run: %s has no shardable functions; running whole binary\n' "${name}"
     if QT_QPA_PLATFORM=offscreen "${bin}" >"${CACHE_DIR}/${name}.log" 2>&1; then

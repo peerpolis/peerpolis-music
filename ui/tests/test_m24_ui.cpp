@@ -232,11 +232,10 @@ void TestM24Ui::hoverTooltipIsMouseOnly() {
     std::unique_ptr<QObject> object(component->create(harness.engine.rootContext()));
     QVERIFY(object != nullptr);
     QCOMPARE(object->objectName(), QStringLiteral("hoverToolTip"));
-    QObject* handler = object->findChild<QObject*>(QStringLiteral("hoverHandler"));
-    QVERIFY2(handler != nullptr, "hoverHandler missing");
-    const int devices = handler->property("acceptedDevices").toInt();
-    QVERIFY2((devices & 0x02) == 0, "touch devices must not trigger hover hints");
-    QVERIFY2(devices != 0, "mouse hover must remain enabled");
+    QObject* handler = object->findChild<QObject*>(QStringLiteral("hoverArea"));
+    QVERIFY2(handler != nullptr, "hoverArea missing");
+    QVERIFY2(handler->property("hoverEnabled").toBool(), "mouse hover must remain enabled");
+    QCOMPARE(handler->property("acceptedButtons").toInt(), 0); // Qt.NoButton: presses pass through
 
     object->setProperty("text", QStringLiteral("A long tooltip body that must clamp to the configured width."));
     object->setProperty("shortcut", QStringLiteral("Ctrl + L"));

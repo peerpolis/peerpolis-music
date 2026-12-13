@@ -25,7 +25,7 @@ Item {
     property int timeout: 6000
     property int maxWidth: 320
 
-    readonly property bool hovered: hover.hovered
+    readonly property bool hovered: hoverArea.containsMouse
     readonly property bool tooltipShown: tip.visible
     // UI M76: keyboard users get the same explanation a mouse user gets.
     readonly property bool controlFocused: focusEnabled && parent !== null && parent.activeFocus === true
@@ -34,16 +34,18 @@ Item {
     anchors.fill: parent
     z: 1000
 
-    HoverHandler {
-        id: hover
-        objectName: "hoverHandler"
-        acceptedDevices: PointerDevice.Mouse
-    }
-
-    onHoveredChanged: {
-        if (hover.hovered) {
-            showTimer.restart()
-        } else {
+    // A HoverHandler here only activated after a pointer press in some Qt
+    // versions, so mouse-over hints were effectively dead. A hover-only
+    // MouseArea (NoButton) receives plain hover and lets presses reach the
+    // control underneath.
+    MouseArea {
+        id: hoverArea
+        objectName: "hoverArea"
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        onEntered: showTimer.restart()
+        onExited: {
             showTimer.stop()
             hideTimer.stop()
             tip.visible = false
