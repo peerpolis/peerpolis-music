@@ -6,6 +6,50 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+### Milestone
+
+UI Milestone 80 — Hashtag Navigation
+([SPEC.md §8 UI M80](SPEC.md#ui-milestone-80-hashtag-navigation)).
+
+### Added
+
+- **Local hashtag index** (`029_hashtag_navigation.sql`): normalized tag
+  vocabulary, one navigable reference per artist/album/track, source-ranked
+  links, a dirty-entity queue and resumable rebuild state. Tags are derived from
+  the MusicBrainz artist genre/tag cache and local `metadata_json` genres; the
+  daemon, proto and C ABI are unchanged.
+- `library.hashtags.status`, `library.hashtags.list`, `library.hashtags.page`,
+  `library.hashtags.forEntities` and `library.hashtags.rebuild`: bounded,
+  deterministic, parameterized commands with `invalid_tag`/`invalid_argument`
+  errors and an on-demand index for the entities on screen.
+- Clickable hashtag chips on artist and album pages and on track rows (album and
+  search lists), plus a `Tag` route and `TagView` grouping artists, albums and
+  tracks with counts, empty/invalid/indexing/error states, `Load more`, keyboard
+  focus and accessible names.
+- `docs/hashtag-navigation.md`: source precedence, normalization, command
+  contract and privacy notes.
+
+### Changed
+
+- `Main.qml` drives a bounded hashtag index refresh (status + 200-entity
+  batches) after startup and after `library.updated`; Tag pages use the existing
+  route/back-stack machinery and never duplicate the current tag.
+- Track rows accept optional compact chips and expose the same tags in the track
+  menu, so keyboard users reach them without focusing every chip.
+- The old non-interactive artist genre pills are now a fallback shown only while
+  the local index has not indexed that artist yet.
+
+### Verification
+
+- `TestM80HashtagExtractionAndQuery`, `TestM80HashtagNormalization`,
+  `TestM80TagPageNavigation`, `TestM80HashtagInvalidTagAndLimits`,
+  `TestM80HashtagInjectionAttemptsStayParameterized`,
+  `TestM80HashtagIndexMaintenance`, `TestM80HashtagIndexMigration`,
+  `TestM80HashtagQueryPlanUsesIndexes`, `TestM80HashtagLabelIsStable`,
+  offscreen `m80_ui` (8 cases),
+  `m24_1_ui`, `m15_navigation`, `m76_ui`, `m77_ui`, `m72_ui`,
+  `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
+
 ## [0.108.0] - 2026-12-13
 
 ### Changed

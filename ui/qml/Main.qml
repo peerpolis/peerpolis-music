@@ -277,7 +277,8 @@ ApplicationWindow {
     property var forwardStack: []
     property var currentRoute: ({ view: "Home", id: "", query: "", hint: null })
     readonly property string activeSection: {
-        if (currentRoute.view === "Artist" || currentRoute.view === "Album") {
+        if (currentRoute.view === "Artist" || currentRoute.view === "Album"
+                || currentRoute.view === "Tag") {
             return "Search"
         }
         return currentRoute.view
@@ -896,6 +897,7 @@ ApplicationWindow {
         if (currentRoute.view === "Album" && albumView.focusTracks()) return true
         if (currentRoute.view === "Search" && searchView.focusPrimaryResult()) return true
         if (currentRoute.view === "Artist" && artistView.focusPopular()) return true
+        if (currentRoute.view === "Tag" && tagView.focusPrimary()) return true
         if (currentRoute.view === "Library" && libraryView.focusActiveList()) return true
         contentFocusScope.forceActiveFocus()
         return true
@@ -1130,6 +1132,8 @@ ApplicationWindow {
             albumView.loadAlbum(route.id ? route.id : "", route.hint ? route.hint : null)
             // UI M27.1: keep the album missing state fresh when entering the route.
             root.refreshOfflineAndNetworkState()
+        } else if (route.view === "Tag") {
+            tagView.loadTag(route.id ? route.id : "")
         } else if (route.view === "Library") {
             libraryView.refreshAll()
         } else if (route.view === "Transfers") {
@@ -1315,6 +1319,41 @@ ApplicationWindow {
         navigateTo("Settings", { section: target })
     }
 
+    // UI Milestone 80: hashtag navigation shares the existing route/back stack.
+    // Clicking the tag you are already on is a no-op so the stack never grows.
+    function navigateToHashtag(key) {
+        var trimmed = String(key === undefined || key === null ? "" : key).trim().slice(0, 128)
+        if (trimmed.length === 0) return
+        if (root.currentRoute.view === "Tag" && root.currentRoute.id === trimmed) return
+        root.navigateTo("Tag", { id: trimmed })
+    }
+
+    // Hashtag index driver: status first, then bounded rebuild batches, mirroring
+    // the existing ReplayGain index loop. It never blocks the UI and never runs
+    // while the core is disconnected.
+    property string hashtagStatusRequestId: ""
+    property string hashtagRebuildRequestId: ""
+    property int hashtagIndexRounds: 0
+
+    function refreshHashtagIndex() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (hashtagStatusRequestId.length > 0 || hashtagRebuildRequestId.length > 0) return
+        hashtagStatusRequestId = coreBridge.callAsyncParams("library.hashtags.status", {})
+    }
+
+    function runHashtagRebuild() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        if (hashtagRebuildRequestId.length > 0) return
+        if (hashtagIndexRounds >= 40) return
+        hashtagIndexRounds += 1
+        hashtagRebuildRequestId = coreBridge.callAsyncParams("library.hashtags.rebuild", { limit: 200 })
+    }
+
+    function scheduleHashtagIndex() {
+        if (!hasBridge || !coreBridge.coreConnected) return
+        hashtagIndexTimer.restart()
+    }
+
     function goBack() {
         if (backStack.length === 0) return
         var nextBack = backStack.slice()
@@ -1343,6 +1382,7 @@ ApplicationWindow {
         refreshDownloadsBadge()
         refreshLocalAvailability(true)
         scheduleReplayGainIndex(2500)
+        hashtagStartupTimer.start()
         if (root.hasDesktopIntegration) {
             desktopIntegration.setWindowActive(root.active)
         }
@@ -1356,6 +1396,28 @@ ApplicationWindow {
         interval: 1500
         repeat: false
         onTriggered: root.runReplayGainIndex()
+    }
+
+    // UI Milestone 80: deferred, bounded hashtag index maintenance.
+    Timer {
+        id: hashtagStartupTimer
+        interval: 3000
+        repeat: false
+        onTriggered: root.refreshHashtagIndex()
+    }
+
+    Timer {
+        id: hashtagIndexTimer
+        interval: 1500
+        repeat: false
+        onTriggered: root.refreshHashtagIndex()
+    }
+
+    Timer {
+        id: hashtagBatchTimer
+        interval: 50
+        repeat: false
+        onTriggered: root.runHashtagRebuild()
     }
 
     // UI Milestone 29: bounded fallback poll only while downloads are active; live
@@ -1628,6 +1690,7 @@ Timer {
         function onCoreConnectedChanged() {
             if (coreBridge.coreConnected) {
                 root.scheduleReplayGainIndex(1500)
+                root.scheduleHashtagIndex()
                 // UI Milestone 71: capability probing is asynchronous, so a first list that
                 // arrives unprobed is retried by the reply handler.
                 root.continuityListRetries = 0
@@ -1636,6 +1699,21 @@ Timer {
         }
 
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "library.hashtags.status" && requestId === root.hashtagStatusRequestId) {
+                root.hashtagStatusRequestId = ""
+                if (ok && data && data.stale === true) root.runHashtagRebuild()
+                return
+            }
+            if (method === "library.hashtags.rebuild" && requestId === root.hashtagRebuildRequestId) {
+                root.hashtagRebuildRequestId = ""
+                if (!ok) return
+                if (data && data.done === true) {
+                    root.hashtagIndexRounds = 0
+                } else {
+                    hashtagBatchTimer.restart()
+                }
+                return
+            }
             if (requestId === root.desktopSettingsReqId && method === "settings.get") {
                 root.desktopSettingsReqId = ""
                 if (ok && data && data.desktop) {
@@ -1933,6 +2011,7 @@ Timer {
                 root.refreshSharedLibraryState()
                 root.refreshLocalAvailability(false)
                 root.scheduleReplayGainIndex(1800)
+                root.scheduleHashtagIndex()
             } else if (eventType === "library.availability.updated") {
                 root.applyAvailabilityDelta(payloadJson)
             } else if (eventType === "offline.progress") {
@@ -2406,6 +2485,7 @@ Timer {
                             // that produced it; follow-up actions (like/queue/pin/...) do not.
                             onOpenArtist: function(mbid, hint) { searchView.recordCurrentSearch(); root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onOpenAlbum: function(mbid, hint) { searchView.recordCurrentSearch(); root.navigateTo("Album", { id: mbid, hint: hint }) }
+                            onOpenHashtag: function(key) { root.navigateToHashtag(key) }
                             onPlayTrack: function(track) { searchView.recordCurrentSearch(); if (root.hasCtrl) audioController.playTrack(track) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
@@ -2433,6 +2513,7 @@ Timer {
                             localTrackStates: root.localTrackStates
                             onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
                             onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
+                            onOpenHashtag: function(key) { root.navigateToHashtag(key) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
@@ -2468,6 +2549,7 @@ Timer {
                             partyIsHost: root.partyIsHost
                             onLibraryRefreshRequested: root.refreshOfflineAndNetworkState()
                             onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+                            onOpenHashtag: function(key) { root.navigateToHashtag(key) }
                             onPlayTrackList: function(tracks, idx, shuf) { if (root.hasCtrl) audioController.playTrackList(tracks, idx, shuf) }
                             onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
                             onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
@@ -2488,6 +2570,28 @@ Timer {
                             onAddAllToQueueRequested: function(tracks) { if (root.hasCtrl) audioController.addToQueueList(tracks) }
                             onAddToPartyQueueRequested: function(track) { root.partyAddToQueue(track) }
                             onPlayInPartyRequested: function(track) { root.partySetTrack(track) }
+                        }
+
+                        TagView {
+                            id: tagView
+                            objectName: "tagView"
+                            anchors.fill: parent
+                            visible: root.currentRoute.view === "Tag"
+                            likedKeys: root.likedKeys
+                            pinnedTrackKeys: root.pinnedTrackKeys
+                            localTrackStates: root.localTrackStates
+                            onOpenArtist: function(mbid, hint) { root.navigateTo("Artist", { id: mbid, hint: hint }) }
+                            onOpenAlbum: function(mbid, hint) { root.navigateTo("Album", { id: mbid, hint: hint }) }
+                            onOpenHashtag: function(key) { root.navigateToHashtag(key) }
+                            onPlayTrack: function(track) { if (root.hasCtrl) audioController.playTrack(track) }
+                            onToggleLikeTrack: function(track) { root.toggleLikeTrack(track) }
+                            onPlayNextTrack: function(track) { if (root.hasCtrl) audioController.playNext(track) }
+                            onAddToQueueTrack: function(track) { if (root.hasCtrl) audioController.addToQueue(track) }
+                            onChooseStreamSourceRequested: function(track) { root.openSourcesForTrack(track) }
+                            onAddToPlaylistRequested: function(track) { root.openAddToPlaylistDialog(track) }
+                            onPinOfflineRequested: function(st, sid, trs) { root.pinOffline(st, sid, trs) }
+                            onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
+                            onStartRadioFromTrack: function(track) { root.startRadioFromTrack(track) }
                         }
 
                         LibraryView {

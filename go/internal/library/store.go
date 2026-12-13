@@ -202,6 +202,7 @@ func (s *LibraryStore) ToggleLikedSong(ctx context.Context, track LibraryTrack) 
 			return false, norm.TrackKey, fmt.Errorf("remove liked song: %w", err)
 		}
 		_ = s.recordTombstone(ctx, nil, TombstoneLikedSong, existingKey, nowUnix)
+		s.markHashtagDirty(ctx, hashtagEntityQueriesForTrack(norm)...)
 		return false, existingKey, nil
 	}
 
@@ -219,6 +220,7 @@ func (s *LibraryStore) ToggleLikedSong(ctx context.Context, track LibraryTrack) 
 		return false, norm.TrackKey, fmt.Errorf("insert liked song: %w", err)
 	}
 	_ = s.clearOlderTombstone(ctx, nil, TombstoneLikedSong, norm.TrackKey, nowUnix)
+	s.markHashtagDirty(ctx, hashtagEntityQueriesForTrack(norm)...)
 	return true, norm.TrackKey, nil
 }
 
@@ -602,6 +604,9 @@ func (s *LibraryStore) AddTrackToPlaylist(ctx context.Context, playlistID string
 		return PlaylistTrack{}, err
 	}
 	_ = s.clearOlderTombstone(ctx, tx, TombstonePlaylistTrack, playlistTrackTombstoneKey(id, norm.TrackKey), nowUnix)
+	for _, entry := range hashtagEntityQueriesForTrack(norm) {
+		_ = markHashtagDirtyAt(ctx, tx, entry.Kind, entry.ID, nowUnix)
+	}
 
 	if err := tx.Commit(); err != nil {
 		return PlaylistTrack{}, fmt.Errorf("commit add playlist track: %w", err)
@@ -875,6 +880,11 @@ func (s *LibraryStore) ToggleSavedAlbum(ctx context.Context, album SavedAlbum) (
 			return false, key, err
 		}
 		_ = s.recordTombstone(ctx, nil, TombstoneSavedAlbum, key, nowUnix)
+		s.markHashtagDirty(ctx,
+			HashtagEntityQuery{Kind: HashtagKindAlbum, ID: key},
+			HashtagEntityQuery{Kind: HashtagKindAlbum, ID: strings.TrimSpace(album.ReleaseGroupMBID)},
+			HashtagEntityQuery{Kind: HashtagKindArtist, ID: strings.TrimSpace(album.ArtistMBID)},
+		)
 		return false, key, nil
 	}
 
@@ -903,6 +913,10 @@ func (s *LibraryStore) ToggleSavedAlbum(ctx context.Context, album SavedAlbum) (
 		return false, key, fmt.Errorf("save album: %w", err)
 	}
 	_ = s.clearOlderTombstone(ctx, nil, TombstoneSavedAlbum, key, nowUnix)
+	s.markHashtagDirty(ctx,
+		HashtagEntityQuery{Kind: HashtagKindAlbum, ID: rgMBID},
+		HashtagEntityQuery{Kind: HashtagKindArtist, ID: strings.TrimSpace(album.ArtistMBID)},
+	)
 	return true, key, nil
 }
 
@@ -1020,6 +1034,7 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 			return false, effectiveKey, err
 		}
 		_ = s.recordTombstone(ctx, nil, TombstoneFollowedArtist, effectiveKey, nowUnix)
+		s.markHashtagDirty(ctx, HashtagEntityQuery{Kind: HashtagKindArtist, ID: strings.TrimSpace(artist.MBID)})
 		return false, effectiveKey, nil
 	}
 
@@ -1043,6 +1058,7 @@ func (s *LibraryStore) ToggleFollowedArtist(ctx context.Context, artist Followed
 		return false, key, fmt.Errorf("follow artist: %w", err)
 	}
 	_ = s.clearOlderTombstone(ctx, nil, TombstoneFollowedArtist, key, nowUnix)
+	s.markHashtagDirty(ctx, HashtagEntityQuery{Kind: HashtagKindArtist, ID: mbid})
 	return true, key, nil
 }
 
@@ -1125,6 +1141,7 @@ func (s *LibraryStore) RecordPlay(ctx context.Context, entry PlayHistoryEntry) (
 	if err != nil {
 		return PlayHistoryEntry{}, fmt.Errorf("record play history: %w", err)
 	}
+	s.markHashtagDirty(ctx, hashtagEntityQueriesForTrack(norm)...)
 	id, _ := res.LastInsertId()
 	return PlayHistoryEntry{
 		ID:              id,

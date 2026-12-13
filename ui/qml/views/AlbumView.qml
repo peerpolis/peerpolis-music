@@ -32,6 +32,10 @@ ScrollView {
     property bool isSaved: false
     property bool partyModeActive: false
     property bool partyIsHost: false
+    // UI Milestone 80: derived hashtags for the album header and its track rows.
+    property var hashtags: []
+    property var trackHashtags: ({})
+    property string pendingHashtagsRequestId: ""
 
     property bool loaded: false
     property string pendingSaveToggleRequestId: ""
@@ -123,6 +127,7 @@ ScrollView {
     }
 
     signal openArtist(string mbid, var hint)
+    signal openHashtag(string key)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
     signal toggleLikeTrack(var track)
     signal playNextTrack(var track)
@@ -574,6 +579,9 @@ ScrollView {
         pendingOpenSources = hint && hint.open_sources === true
         isSaved = false
         tracklistModel.clear()
+        hashtags = []
+        trackHashtags = ({})
+        pendingHashtagsRequestId = ""
         albumTracksList.reset()
         albumWarmup = ({ state: "idle", target_tracks: 0, ready_tracks: 0, resolved_tracks: 0, tier_mix: ({}) })
         warmupClientToken = ""
@@ -613,6 +621,7 @@ ScrollView {
         pendingRequestId = ""
         startWarmup(data && data.tracks ? data.tracks : [], albumTitle, artistName)
         requestAlbumCacheStatus()
+        requestHashtags()
         if (pendingOpenSources) {
             pendingOpenSources = false
             var appliedTracks = data && data.tracks ? data.tracks : []
@@ -622,6 +631,47 @@ ScrollView {
                 chooseSource()
             }
         }
+    }
+
+    // UI Milestone 80: ask Go for the album's and its visible tracks' tags. The
+    // payload's context fields only help Go name an entity it has not seen yet;
+    // tag values themselves always come from the local derived index.
+    function requestHashtags() {
+        hashtags = []
+        trackHashtags = ({})
+        pendingHashtagsRequestId = ""
+        if (albumMbid.length === 0) return
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        var entities = [{
+            kind: "album",
+            id: albumMbid,
+            title: albumTitle,
+            artist_mbid: artistMbid,
+            artist_name: artistName,
+            cover_path: coverThumbPath
+        }]
+        var seen = ({})
+        for (var i = 0; i < tracklistModel.count && entities.length < 32; ++i) {
+            var it = tracklistModel.get(i)
+            var key = canonicalTrackKey(it)
+            if (key.length === 0 || seen[key] === true) continue
+            seen[key] = true
+            entities.push({
+                kind: "track",
+                id: key,
+                artist_mbid: it.artist_mbid ? String(it.artist_mbid) : artistMbid,
+                album_mbid: albumMbid,
+                title: it.title ? String(it.title) : "",
+                artist_name: it.artist_name ? String(it.artist_name) : artistName,
+                album_title: albumTitle,
+                duration_ms: Number(it.duration_ms || 0),
+                cover_path: it.cover_path ? String(it.cover_path) : coverThumbPath
+            })
+        }
+        pendingHashtagsRequestId = coreBridge.callAsyncParams("library.hashtags.forEntities", {
+            entities: entities,
+            limit: 6
+        })
     }
 
     function loadAlbum(mbid, hint) {
@@ -655,6 +705,22 @@ ScrollView {
     Connections {
         target: (typeof coreBridge !== "undefined" && coreBridge !== null) ? coreBridge : null
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "library.hashtags.forEntities" && requestId === albumView.pendingHashtagsRequestId) {
+                albumView.pendingHashtagsRequestId = ""
+                if (ok && data && data.entities) {
+                    var albumTags = []
+                    var byTrack = ({})
+                    for (var h = 0; h < data.entities.length; ++h) {
+                        var entity = data.entities[h]
+                        if (!entity || !entity.hashtags) continue
+                        if (String(entity.kind) === "album") albumTags = entity.hashtags
+                        else if (String(entity.kind) === "track") byTrack[String(entity.id)] = entity.hashtags
+                    }
+                    albumView.hashtags = albumTags
+                    albumView.trackHashtags = byTrack
+                }
+                return
+            }
             if (method === "library.scan" && requestId === albumView.libraryScanRequestId) {
                 albumView.libraryScanRequestId = ""
                 albumView.libraryLocating = false
@@ -895,6 +961,14 @@ ScrollView {
                         text: qsTr("Label: %1").arg(albumView.labelName)
                         color: Theme.textMuted
                         font.pixelSize: Theme.fontXs
+                    }
+
+                    HashtagChipRow {
+                        objectName: "albumHashtagRow"
+                        Layout.fillWidth: true
+                        tags: albumView.hashtags
+                        maxVisible: 6
+                        onActivated: function(key) { albumView.openHashtag(key) }
                     }
 
                     Item {
@@ -1377,6 +1451,8 @@ ScrollView {
                         isLiked: albumView.isTrackLiked(item)
                         isPinned: albumView.isTrackPinned(item)
                         localState: albumView.localStateFor(item)
+                        hashtags: albumView.trackHashtags[albumView.canonicalTrackKey(item)] || []
+                        showHashtags: true
                         albumMbid: albumView.albumMbid
                         recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                         trackKey: albumView.canonicalTrackKey(item)
@@ -1403,6 +1479,7 @@ ScrollView {
                         onPinOfflineRequested: albumView.pinOfflineRequested("track", albumView.canonicalTrackKey(item), [item])
                         onUnpinOfflineRequested: albumView.unpinOfflineRequested("track", albumView.canonicalTrackKey(item), albumView.canonicalTrackKey(item))
                         onStartRadioRequested: albumView.startRadioFromTrack(item)
+                        onHashtagSelected: function(key) { albumView.openHashtag(key) }
                         onAddToPartyQueueRequested: albumView.addToPartyQueueRequested(item)
                         onPlayInPartyRequested: albumView.playInPartyRequested(item)
                     }

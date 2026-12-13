@@ -41,6 +41,9 @@ Rectangle {
     property bool partyIsHost: false
     property bool keyboardFocused: false
     property bool selected: false
+    // UI Milestone 80: optional derived hashtag chips for this track.
+    property var hashtags: []
+    property bool showHashtags: false
 
     readonly property string accessibleName: {
         var parts = []
@@ -112,6 +115,7 @@ Rectangle {
     signal playInPartyRequested()
     signal openAlbumRequested(string mbid, var hint)
     signal openArtistRequested(string mbid, var hint)
+    signal hashtagSelected(string key)
 
     function trackKeyValue() {
         if (row.trackKey.length > 0) return row.trackKey
@@ -146,6 +150,17 @@ Rectangle {
                        reason: qsTr("No album for this track.") })
         actions.push({ id: "go_artist", label: qsTr("Go to Artist"), enabled: row.artistMbid.length > 0,
                        reason: qsTr("No artist for this track.") })
+        if (row.hashtags && row.hashtags.length > 0) {
+            actions.push({ separator: true })
+            for (var tagIndex = 0; tagIndex < row.hashtags.length && tagIndex < 6; ++tagIndex) {
+                var tag = row.hashtags[tagIndex]
+                if (!tag || !tag.key) continue
+                actions.push({
+                    id: "tag:" + String(tag.key),
+                    label: "#" + String(tag.label || tag.key)
+                })
+            }
+        }
         actions.push({ separator: true })
         actions.push({ id: "copy_info", label: qsTr("Copy \"Artist - Title\""), enabled: row.title.length > 0 })
         actions.push({ id: "copy_mbid", label: qsTr("Copy MusicBrainz ID"), enabled: row.recordingMbid.length > 0 })
@@ -154,7 +169,8 @@ Rectangle {
 
 
     implicitWidth: 320
-    implicitHeight: 54
+    readonly property bool hasVisibleHashtags: row.showHashtags && row.hashtags.length > 0
+    implicitHeight: row.hasVisibleHashtags ? 72 : 54
     radius: Theme.radiusSm
     color: (rowHover.containsMouse || row.keyboardFocused) ? Theme.bgHover : (row.isPlaying ? Theme.tintColor(Theme.accent, 0.08) : "transparent")
 
@@ -206,6 +222,7 @@ Rectangle {
             else if (actionId === "radio") row.startRadioRequested()
             else if (actionId === "go_album") row.openAlbumRequested(row.albumMbid, { title: row.albumTitle, artist_name: row.artistName })
             else if (actionId === "go_artist") row.openArtistRequested(row.artistMbid, { title: row.artistName })
+            else if (actionId.indexOf("tag:") === 0) row.hashtagSelected(actionId.slice(4))
             else if (actionId === "copy_info") {
                 trackMenu.copyViaCore("clipboard.track", {
                     track_key: row.trackKey, recording_mbid: row.recordingMbid,
@@ -347,6 +364,16 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            HashtagChipRow {
+                objectName: "trackHashtagRow"
+                visible: row.hasVisibleHashtags
+                Layout.fillWidth: true
+                tags: row.hashtags
+                maxVisible: 2
+                compact: true
+                onActivated: function(key) { row.hashtagSelected(key) }
             }
         }
 

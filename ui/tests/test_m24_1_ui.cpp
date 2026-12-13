@@ -399,6 +399,7 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
         QStringLiteral("MigrationWizard"), QStringLiteral("MigrationWizardHost"),
         QStringLiteral("PlaylistDialog"), QStringLiteral("RatingDialog"),
         QStringLiteral("TagEditDialog"), QStringLiteral("DuplicateReviewDialog"),
+        QStringLiteral("TagView"), QStringLiteral("HashtagChip"), QStringLiteral("HashtagChipRow"),
         QStringLiteral("EqualizerDialog"), QStringLiteral("KeyboardShortcutsDialog"),
         QStringLiteral("PairingWizard"), QStringLiteral("RecoveryDialog"),
         QStringLiteral("NowPlayingSheet"), QStringLiteral("ContinuitySheet"),

@@ -162,6 +162,7 @@ inline QString surfaceFor(const QString& file) {
     if (base == QStringLiteral("ToastHost")) return QStringLiteral("toasts");
     if (base == QStringLiteral("PartyBanner")) return QStringLiteral("banner");
     if (base == QStringLiteral("TrackRow")) return QStringLiteral("trackrow");
+    if (base == QStringLiteral("HashtagChip")) return QStringLiteral("hashtag");
     if (base == QStringLiteral("MediaCard")) return QStringLiteral("card");
     if (base == QStringLiteral("OfflineDownloadProgress")) return QStringLiteral("offlineprogress");
     if (base == QStringLiteral("VisibilityBadge")) return QStringLiteral("badges");

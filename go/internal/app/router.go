@@ -462,6 +462,7 @@ type Router struct {
 	defaultLogger      *slog.Logger
 	db                 *library.DB
 	libraryStore       *library.LibraryStore
+	hashtagStore       *library.HashtagStore
 	searchHistoryStore *library.SearchHistoryStore
 	audioPrefsStore    *library.AudioPrefsStore
 	replayGainIndexer  *library.ReplayGainIndexer
@@ -1201,6 +1202,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.netTracker = netTracker
 	r.db = db
 	r.libraryStore = libStore
+	r.hashtagStore = library.NewHashtagStore(db)
 	r.searchHistoryStore = searchHistoryStore
 	r.audioPrefsStore = audioPrefsStore
 	r.replayGainIndexer = library.NewReplayGainIndexer(audioPrefsStore, offlineStore, mirrorStore, library.NewFFmpegLoudnessProbe())
@@ -1362,6 +1364,7 @@ func (r *Router) Stop() {
 	r.db = nil
 	r.debugMgr = nil
 	r.libraryStore = nil
+	r.hashtagStore = nil
 	r.searchHistoryStore = nil
 	r.audioPrefsStore = nil
 	r.replayGainIndexer = nil
@@ -1501,6 +1504,7 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 	store := r.settingsStore
 	netTracker := r.netTracker
 	libStore := r.libraryStore
+	hashtagStore := r.hashtagStore
 	trackSourceCache := r.trackSourceCache
 	searchHistoryStore := r.searchHistoryStore
 	audioPrefsStore := r.audioPrefsStore
@@ -1617,6 +1621,16 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleCatalogLyrics(callCtx, agg, reqJSON)
 		case "library.overview":
 			return r.handleLibraryOverview(callCtx, libStore, reqJSON)
+		case "library.hashtags.status":
+			return r.handleLibraryHashtagsStatus(callCtx, hashtagStore, reqJSON)
+		case "library.hashtags.list":
+			return r.handleLibraryHashtagsList(callCtx, hashtagStore, reqJSON)
+		case "library.hashtags.page":
+			return r.handleLibraryHashtagsPage(callCtx, hashtagStore, reqJSON)
+		case "library.hashtags.forEntities":
+			return r.handleLibraryHashtagsForEntities(callCtx, hashtagStore, reqJSON)
+		case "library.hashtags.rebuild":
+			return r.handleLibraryHashtagsRebuild(callCtx, hashtagStore, reqJSON)
 		case "library.liked.list":
 			return r.handleLibraryLikedList(callCtx, libStore, reqJSON)
 		case "library.liked.toggle":

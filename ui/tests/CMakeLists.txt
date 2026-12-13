@@ -107,6 +107,30 @@ set_target_properties(test_m79_ui PROPERTIES
 
 add_test(NAME m79_ui COMMAND test_m79_ui)
 
+# UI Milestone 80: hashtag navigation (chips, tag page, states, back stack).
+qt_add_executable(test_m80_ui
+    test_m80_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m80_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m80_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m80_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m80_ui COMMAND test_m80_ui)
+
 # UI Milestone 19: Debrid diagnostics.
 qt_add_executable(test_m19_ui
     test_m19_ui.cpp

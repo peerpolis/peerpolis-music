@@ -16,6 +16,8 @@ ScrollView {
     property string country: ""
     property string bio: ""
     property var genres: []
+    property var hashtags: []
+    property string pendingHashtagsRequestId: ""
     property url avatarUrl: ""
     property url bannerUrl: ""
     property string avatarLocalPath: ""
@@ -56,6 +58,7 @@ ScrollView {
     }
 
     signal openArtist(string mbid, var hint)
+    signal openHashtag(string key)
     signal openAlbum(string mbid, var hint)
     signal playTrackList(var tracks, int startIndex, bool shuffle)
     signal toggleLikeTrack(var track)
@@ -250,6 +253,8 @@ ScrollView {
         country = ""
         bio = ""
         genres = []
+        hashtags = []
+        pendingHashtagsRequestId = ""
         avatarLocalPath = hint && hint.cover_thumb_path ? hint.cover_thumb_path : ""
         avatarUrl = avatarLocalPath.length > 0 && coreBridge ? coreBridge.toFileUrl(avatarLocalPath) : ""
         bannerUrl = ""
@@ -305,6 +310,19 @@ ScrollView {
         else if (liveModel.count > 0) activeDiscographyTab = "Live"
         loaded = true
         pendingRequestId = ""
+        requestHashtags()
+    }
+
+    // UI Milestone 80: chips are derived locally by Go; the view only asks for
+    // this artist's tags and renders them. No tag text ever comes from QML.
+    function requestHashtags() {
+        hashtags = []
+        pendingHashtagsRequestId = ""
+        if (artistMbid.length === 0 || !bridgeReady) return
+        pendingHashtagsRequestId = coreBridge.callAsyncParams("library.hashtags.forEntities", {
+            entities: [{ kind: "artist", id: artistMbid }],
+            limit: 6
+        })
     }
 
     function loadArtist(mbid, hint) {
@@ -345,6 +363,14 @@ ScrollView {
                 } else {
                     ToastService.show(qsTr("Could not update follow state: %1").arg(error), "error",
                                       "artist-follow-" + artistView.artistMbid)
+                }
+                return
+            }
+            if (method === "library.hashtags.forEntities" && requestId === artistView.pendingHashtagsRequestId) {
+                artistView.pendingHashtagsRequestId = ""
+                if (ok && data && data.entities && data.entities.length > 0
+                        && data.entities[0].hashtags) {
+                    artistView.hashtags = data.entities[0].hashtags
                 }
                 return
             }
@@ -510,10 +536,20 @@ ScrollView {
                         }
                     }
 
+                    HashtagChipRow {
+                        objectName: "artistHashtagRow"
+                        Layout.fillWidth: true
+                        tags: artistView.hashtags
+                        maxVisible: 6
+                        onActivated: function(key) { artistView.openHashtag(key) }
+                    }
+
+                    // UI Milestone 80: until the local index has indexed this artist,
+                    // keep the MusicBrainz genres visible but non-navigable.
                     Flow {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXs
-                        visible: artistView.genres.length > 0
+                        visible: artistView.genres.length > 0 && artistView.hashtags.length === 0
 
                         Repeater {
                             model: artistView.genres
@@ -522,14 +558,14 @@ ScrollView {
                                 implicitHeight: 22
                                 implicitWidth: genreLbl.implicitWidth + 14
                                 radius: Theme.radiusPill
-                                color: "#66121212"
+                                color: Theme.bgSurface
                                 border.color: Theme.borderSubtle
 
                                 Label {
                                     id: genreLbl
                                     anchors.centerIn: parent
                                     text: modelData
-                                    color: Theme.textPrimary
+                                    color: Theme.textSecondary
                                     font.pixelSize: 11
                                 }
                             }

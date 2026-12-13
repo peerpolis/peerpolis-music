@@ -249,6 +249,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/components/PlaylistDialog.qml
         ui/qml/components/RatingDialog.qml
         ui/qml/components/TagEditDialog.qml
+        ui/qml/components/HashtagChip.qml
+        ui/qml/components/HashtagChipRow.qml
         ui/qml/components/DuplicateReviewDialog.qml
         ui/qml/components/AboutSection.qml
         ui/qml/components/GlobalShareStateChip.qml
@@ -283,6 +285,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/views/SearchView.qml
         ui/qml/views/ArtistView.qml
         ui/qml/views/AlbumView.qml
+        ui/qml/views/TagView.qml
         ui/qml/views/LibraryView.qml
         ui/qml/views/TransfersView.qml
         ui/qml/views/GroupsView.qml

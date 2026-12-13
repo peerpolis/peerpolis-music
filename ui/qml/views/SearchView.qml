@@ -16,6 +16,9 @@ ScrollView {
     property var likedKeys: ({})
     property var pinnedTrackKeys: ({})
     property var localTrackStates: ({})
+    // UI Milestone 80: derived hashtags for the visible track results.
+    property var trackHashtags: ({})
+    property string pendingHashtagsRequestId: ""
 
     // UI M30 client-local recent searches. The model is a projection of the Go
     // SQLite store; QML never normalizes, dedupes or caps on its own.
@@ -103,6 +106,7 @@ ScrollView {
     }
 
     signal openArtist(string mbid, var hint)
+    signal openHashtag(string key)
     signal openAlbum(string mbid, var hint)
 
     function resultHint(result) {
@@ -133,6 +137,39 @@ ScrollView {
     property string menuCardKind: ""
     property string menuCardMbid: ""
     property string menuCardTitle: ""
+
+    // UI Milestone 80: ask Go for the tags of the visible track results in one
+    // bounded batch. Tags always come from the local index; the extra context
+    // only lets Go name a search-only entity it has not indexed yet.
+    function requestTrackHashtags() {
+        trackHashtags = ({})
+        pendingHashtagsRequestId = ""
+        if (typeof coreBridge === "undefined" || !coreBridge || !coreBridge.coreConnected) return
+        var entities = []
+        var seen = ({})
+        for (var i = 0; i < tracksModel.count && entities.length < 20; ++i) {
+            var it = tracksModel.get(i)
+            var key = canonicalTrackKey(it)
+            if (key.length === 0 || seen[key] === true) continue
+            seen[key] = true
+            entities.push({
+                kind: "track",
+                id: key,
+                artist_mbid: it.artist_mbid ? String(it.artist_mbid) : "",
+                album_mbid: it.album_mbid ? String(it.album_mbid) : "",
+                title: it.title ? String(it.title) : "",
+                artist_name: it.artist_name ? String(it.artist_name) : "",
+                album_title: it.album_title ? String(it.album_title) : "",
+                duration_ms: Number(it.duration_ms || 0),
+                cover_path: it.cover_path ? String(it.cover_path) : ""
+            })
+        }
+        if (entities.length === 0) return
+        pendingHashtagsRequestId = coreBridge.callAsyncParams("library.hashtags.forEntities", {
+            entities: entities,
+            limit: 6
+        })
+    }
 
     function canonicalTrackKey(item) {
         if (!item) return ""
@@ -344,6 +381,7 @@ ScrollView {
             albumResultCount = snapshot.albums.length
         }
         resetTargetViews(snapshot.filter)
+        requestTrackHashtags()
     }
 
     // Instant, zero-request projection of a cached All snapshot onto a filtered
@@ -364,6 +402,7 @@ ScrollView {
             albumResultCount = allSnapshot.albums.length
         }
         resetTargetViews(category)
+        requestTrackHashtags()
     }
 
     // Keep the cached All snapshot in lockstep with a filtered response so the
@@ -455,6 +494,7 @@ ScrollView {
             }
         }
         resetTargetViews(echoedFilter)
+        requestTrackHashtags()
         loading = false
         pendingRequestId = ""
     }
@@ -691,6 +731,19 @@ ScrollView {
     Connections {
         target: coreBridge
         function onCallCompleted(requestId, method, ok, data, error) {
+            if (method === "library.hashtags.forEntities" && requestId === searchView.pendingHashtagsRequestId) {
+                searchView.pendingHashtagsRequestId = ""
+                if (!ok || !data || !data.entities) return
+                var byTrack = ({})
+                for (var h = 0; h < data.entities.length; ++h) {
+                    var entity = data.entities[h]
+                    if (entity && String(entity.kind) === "track" && entity.hashtags) {
+                        byTrack[String(entity.id)] = entity.hashtags
+                    }
+                }
+                searchView.trackHashtags = byTrack
+                return
+            }
             if (requestId !== searchView.pendingRequestId || method !== "catalog.search") {
                 return
             }
@@ -1882,6 +1935,8 @@ ScrollView {
                                 isPinned: searchView.pinnedTrackKeys && (searchView.pinnedTrackKeys[item.recording_mbid] === true
                                     || searchView.pinnedTrackKeys[item.track_key] === true)
                                 localState: searchView.localStateFor(item)
+                                hashtags: searchView.trackHashtags[searchView.canonicalTrackKey(item)] || []
+                                showHashtags: true
                                 recordingMbid: item && item.recording_mbid ? String(item.recording_mbid) : ""
                                 trackKey: searchView.canonicalTrackKey(item)
                                 onClicked: {
@@ -1902,6 +1957,7 @@ ScrollView {
                                 onPinOfflineRequested: searchView.pinOfflineRequested("track", searchView.canonicalTrackKey(item), [item])
                                 onUnpinOfflineRequested: searchView.unpinOfflineRequested("track", searchView.canonicalTrackKey(item), searchView.canonicalTrackKey(item))
                                 onStartRadioRequested: searchView.startRadioFromTrack(item)
+                                onHashtagSelected: function(key) { searchView.openHashtag(key) }
                                 onOpenAlbumRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openAlbum(mbid, hint) }
                                 onOpenArtistRequested: function(mbid, hint) { if (mbid.length > 0) searchView.openArtist(mbid, hint) }
                             }
