@@ -21,12 +21,14 @@ Rectangle {
     property bool loading: false
     property string errorText: ""
     property bool filteredEmpty: false
+    property string selectedDevice: "self"
 
     signal inspectRequested(var track)
     signal playRequested(var track)
     signal browseRequested()
     signal settingsRequested()
     signal retryRequested()
+    signal deviceSelected(string deviceRef)
 
     color: "transparent"
     implicitHeight: panelContent.implicitHeight
@@ -175,34 +177,46 @@ Rectangle {
             Repeater {
                 model: panel.devices
 
-                delegate: Rectangle {
+                delegate: Button {
+                    id: deviceChip
                     objectName: "offlineInventoryDeviceChip"
                     required property var modelData
+                    readonly property string deviceRef: modelData && modelData.device_ref
+                        ? String(modelData.device_ref) : "self"
                     readonly property string deviceLabel: modelData && modelData.label
                         ? String(modelData.label) : qsTr("This device")
                     readonly property int deviceCount: modelData ? Number(modelData.available_count || 0) : 0
                     readonly property string deviceState: modelData && modelData.state
                         ? String(modelData.state) : "online"
+                    readonly property bool selected: panel.selectedDevice === deviceRef
+                    text: deviceLabel + " · " + deviceCount
                     implicitHeight: 26
-                    implicitWidth: chipLabel.implicitWidth + 20
-                    radius: Theme.radiusPill
-                    color: Theme.bgElevated
-                    border.color: Theme.borderSubtle
-                    border.width: 1
-                    Accessible.role: Accessible.StaticText
                     Accessible.name: qsTr("%1: %2 item(s) available offline").arg(deviceLabel).arg(deviceCount)
                     Accessible.description: deviceState === "unavailable"
                         ? qsTr("This device cannot be reached, so its availability cannot be verified.")
-                        : qsTr("Available offline on this device.")
-
-                    Label {
-                        id: chipLabel
-                        anchors.centerIn: parent
-                        text: parent.deviceLabel + " · " + parent.deviceCount
-                        color: parent.deviceState === "unavailable" ? Theme.textMuted : Theme.textPrimary
-                        font.pixelSize: Theme.fontXs
-                        Accessible.ignored: true
+                        : qsTr("Shows the offline inventory published by this device.")
+                    Accessible.checkable: true
+                    Accessible.checked: selected
+                    onClicked: panel.deviceSelected(deviceRef)
+                    background: Rectangle {
+                        radius: Theme.radiusPill
+                        color: deviceChip.selected
+                            ? Theme.tintColor(Theme.accent, 0.22)
+                            : (deviceChip.hovered ? Theme.bgHover : Theme.bgElevated)
+                        border.color: deviceChip.selected ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
                     }
+                    contentItem: Label {
+                        text: deviceChip.text
+                        color: deviceChip.selected ? Theme.accent : Theme.textPrimary
+                        font.pixelSize: Theme.fontXs
+                        font.bold: deviceChip.selected
+                        leftPadding: 12
+                        rightPadding: 12
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    HoverToolTip { text: qsTr("Show what this device reports as available offline") }
                 }
             }
         }

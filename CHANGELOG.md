@@ -6,6 +6,57 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.113.0] - 2026-12-13
+
+### Milestone
+
+UI Milestone 75.1 — Offline Version Actions & Cross-Device Inventory
+([SPEC.md §8 UI M75.1](SPEC.md#ui-milestone-751-offline-version-actions--cross-device-inventory)).
+
+### Added
+
+- **Choose the local version:** the playing-track inspector's **Play this version**
+  stores only the opaque `file_id` on the queue item; `stream.resolve` resolves it
+  server-side to the exact pin/content identity and ranks that file first, falling
+  back to normal ranking when the file disappeared. No path or stream URL reaches
+  QML.
+- **Remove one downloaded version:** `library.files.remove` deletes exactly one
+  client-owned file after explicit confirmation. When the file is the active one
+  the UI stops playback first; mirror/daemon-library files are refused with an
+  explanation because their managers own them, and every other version remains.
+- **Cross-device offline inventory (Core M42):** each client publishes a bounded
+  (≤ 2 000 entries), path/URL/hash-free snapshot of its verified offline inventory
+  to the Tier 0 self-group on startup and on a rate-limited timer, and lists other
+  devices' latest snapshots as selectable device chips in the Library Offline tab,
+  with `available_on_device`/`stale` states and the publishing device's label.
+  Device ids never reach QML: peers are addressed by an opaque per-process token.
+  Older daemons degrade to this-device-only inventory.
+
+### Changed
+
+- `daemon` gains the Core M42 `PublishLibraryInventoryState`/`GetLibraryInventoryState`
+  wrappers; the proto mirror is synced to core `0.62.0`.
+- `ResolveOptions` gains `PreferredPinID`/`PreferredContentID` and the optional
+  `PreferredOfflinePinLookup` seam; local candidates are otherwise ranked exactly
+  as before.
+
+### Fixed
+
+- `library.offline.inventory` accepts opaque device references (previously only
+  `self`/`remote`), returns `unsupported` when the daemon predates Core M42, and
+  `not_found` for a device that is not currently publishing an inventory.
+
+### Verification
+
+- `TestM75_1PeerInventoryRequiresNoDeviceID`,
+  `TestM75_1PublishInventoryIsBoundedAndSanitized`,
+  `TestM75_1UnsupportedDaemonDegrades`,
+  `TestM75_1RemoveLocalFileRequiresConfirmAndDeletesPin`,
+  `TestM75_1RefusesToRemoveLibraryManagedFile`,
+  `TestM75_1PreferredVersionWinsResolution`, offscreen `m75_ui` (8/8), `m62_ui`,
+  `m24_1_ui`, `m81_ui`, `bridge_smoke`, `CGO_ENABLED=0`, `-race`,
+  `make proto-check`, `make release-check`, `make verify`.
+
 ## [0.112.0] - 2026-12-13
 
 ### Milestone

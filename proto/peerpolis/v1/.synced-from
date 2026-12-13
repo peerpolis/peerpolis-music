@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=822a6215eefe0fd09b8b7b031c604c2123d353a8
-core_commit_subject=feat(m39): dual-stack IPv6/IPv4 preference
-api_proto_sha256=b1ad1406fd5b92b0927a3db7bfcf426e7a3d18552fa6c6c6d8c6e475926dfe4f
+core_commit=a8ddab9a0cc15ab7e04f26e69b44e8fa9bd5bb57
+core_commit_subject=feat(core-m42): cross-device library inventory state
+api_proto_sha256=757be943d4c96dc951c768cc230f37b60a87090ae97f515ecc7bf153e5eef441
 core_proto_sha256=a5c213e03a0dcf18b13fa326968b0d708c6e568fa163530b8216c4f61424e04a
-rpc_count=143
+rpc_count=145

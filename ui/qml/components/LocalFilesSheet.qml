@@ -26,8 +26,13 @@ OverlayPanel {
     property bool loading: false
     property string errorText: ""
 
-    signal playTrackRequested(var track)
+    signal playFileRequested(var track, string fileId)
     signal verifyRequested(string fileId, var track)
+    signal removeRequested(string fileId, var track, bool active)
+
+    // Explicit confirmation: deleting the currently playing file stops playback.
+    property string pendingRemoveFileId: ""
+    property bool pendingRemoveActive: false
 
     readonly property string trackTitle: track && track.title ? String(track.title) : qsTr("Nothing playing")
     readonly property string trackArtist: track && track.artist ? String(track.artist) : ""
@@ -289,13 +294,13 @@ OverlayPanel {
                                 Button {
                                     id: playFileButton
                                     objectName: "localFilesPlayButton"
-                                    text: qsTr("Play track")
+                                    text: qsTr("Play this version")
                                     visible: String(modelData.state) === "available_here"
                                         || String(modelData.state) === "available_on_device"
-                                    Accessible.name: qsTr("Play this track")
-                                    Accessible.description: qsTr("Starts playback from the available local source and re-checks which file is active.")
-                                    HoverToolTip { text: qsTr("Play this track from its available local source") }
-                                    onClicked: sheet.playTrackRequested(sheet.track)
+                                    Accessible.name: qsTr("Play this version")
+                                    Accessible.description: qsTr("Plays this exact local file for the track instead of whichever version would normally be chosen.")
+                                    HoverToolTip { text: qsTr("Use this exact local file when the track plays") }
+                                    onClicked: sheet.playFileRequested(sheet.track, String(modelData.file_id))
                                     background: Rectangle {
                                         radius: Theme.radiusPill
                                         color: playFileButton.hovered ? Theme.accentHover : Theme.accent
@@ -338,6 +343,36 @@ OverlayPanel {
                                     }
                                 }
 
+                                Button {
+                                    id: removeFileButton
+                                    objectName: "localFilesRemoveButton"
+                                    text: qsTr("Remove")
+                                    visible: String(modelData.storage) === "pin"
+                                    Accessible.name: qsTr("Remove this local file")
+                                    Accessible.description: qsTr("Deletes this downloaded copy from this device after confirmation. Other versions stay available.")
+                                    HoverToolTip { text: qsTr("Delete this downloaded copy from this device") }
+                                    onClicked: {
+                                        sheet.pendingRemoveFileId = String(modelData.file_id)
+                                        sheet.pendingRemoveActive = String(modelData.file_id) === sheet.activeFileId
+                                        removeFileDialog.open()
+                                    }
+                                    background: Rectangle {
+                                        radius: Theme.radiusPill
+                                        color: removeFileButton.hovered ? Theme.bgHover : Theme.bgElevated
+                                        border.color: Theme.borderSubtle
+                                        border.width: 1
+                                    }
+                                    contentItem: Label {
+                                        text: removeFileButton.text
+                                        color: "#FF8A8A"
+                                        font.pixelSize: Theme.fontXs
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+
                                 Item { Layout.fillWidth: true }
                             }
                         }
@@ -371,6 +406,84 @@ OverlayPanel {
                             color: Theme.textSecondary
                             font.pixelSize: Theme.fontXs
                             wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+            }
+        }
+
+        Dialog {
+            id: removeFileDialog
+            objectName: "localFilesRemoveDialog"
+            modal: true
+            title: sheet.pendingRemoveActive
+                ? qsTr("Remove the file that is playing?")
+                : qsTr("Remove this local file?")
+            standardButtons: Dialog.NoButton
+            anchors.centerIn: Overlay.overlay
+
+            contentItem: ColumnLayout {
+                spacing: Theme.spaceSm
+                Label {
+                    Layout.fillWidth: true
+                    text: sheet.pendingRemoveActive
+                        ? qsTr("This file is playing right now. Playback stops and the copy is deleted from this device; other versions of the track stay available.")
+                        : qsTr("The downloaded copy is deleted from this device. Other versions of the track stay available.")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSm
+                    wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    spacing: Theme.spaceSm
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        id: removeCancelButton
+                        objectName: "localFilesRemoveCancelButton"
+                        text: qsTr("Cancel")
+                        Accessible.name: qsTr("Cancel removal")
+                        Accessible.description: qsTr("Keeps the local file.")
+                        HoverToolTip { text: qsTr("Keep this local file") }
+                        onClicked: removeFileDialog.close()
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: removeCancelButton.hovered ? Theme.bgHover : Theme.bgElevated
+                            border.color: Theme.borderSubtle
+                            border.width: 1
+                        }
+                        contentItem: Label {
+                            text: removeCancelButton.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            leftPadding: 12
+                            rightPadding: 12
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    Button {
+                        id: removeConfirmButton
+                        objectName: "localFilesRemoveConfirmButton"
+                        text: qsTr("Remove file")
+                        Accessible.name: qsTr("Remove the file")
+                        Accessible.description: qsTr("Deletes the file from this device. This cannot be undone.")
+                        HoverToolTip { text: qsTr("Delete this file from this device") }
+                        onClicked: {
+                            removeFileDialog.close()
+                            sheet.removeRequested(sheet.pendingRemoveFileId, sheet.track, sheet.pendingRemoveActive)
+                        }
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: "#B3261E"
+                        }
+                        contentItem: Label {
+                            text: removeConfirmButton.text
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                            leftPadding: 12
+                            rightPadding: 12
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
                         }
                     }
                 }

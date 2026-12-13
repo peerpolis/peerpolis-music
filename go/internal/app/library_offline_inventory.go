@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
 	"github.com/peerpolis/peerpolis-music/go/internal/resolvers"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
@@ -132,6 +133,7 @@ type offlineDeviceView struct {
 	State          string `json:"state"`
 	AvailableCount int    `json:"available_count"`
 	Bytes          int64  `json:"bytes"`
+	Truncated      bool   `json:"truncated,omitempty"`
 }
 
 type offlineTier0Freshness struct {
@@ -862,8 +864,8 @@ func (r *Router) handleLibraryOfflineInventory(ctx context.Context, reqJSON []by
 	if device == "" {
 		device = "self"
 	}
-	if device != "self" && device != "remote" {
-		return EncodeErrorCode("invalid_argument", errors.New("device must be 'self' or 'remote'."))
+	if len(device) > 64 {
+		return EncodeErrorCode("invalid_argument", errors.New("device is too long."))
 	}
 	scope := strings.ToLower(strings.TrimSpace(req.Scope))
 	if scope != "" && scope != "tracks" {
@@ -879,15 +881,38 @@ func (r *Router) handleLibraryOfflineInventory(ctx context.Context, reqJSON []by
 		return EncodeErrorCode("invalid_argument", err)
 	}
 
+	// Publishing is best-effort and rate-limited; it must never delay or fail a
+	// read of the inventory.
+	go r.publishOfflineInventory(r.ctxOrBackground())
+
 	idx := r.offlineDaemonIndex(ctx)
 	now := time.Now().UTC()
 	devices, selfDevice := r.offlineDeviceViews(ctx, idx)
+	peers, peersSupported := r.offlinePeerDevices(ctx)
+	devices = append(devices, offlinePeerViews(peers)...)
 	freshness := r.offlineFreshness(ctx, idx)
+
+	var peerDevice offlinePeerDevice
+	isPeer := false
+	if device != "self" && device != "remote" {
+		peerDevice, isPeer = offlinePeerByRef(peers, device)
+		if !isPeer {
+			if !peersSupported {
+				return EncodeErrorCode("unsupported", errors.New("The connected core does not support cross-device offline inventory."))
+			}
+			return EncodeErrorCode("not_found", errors.New("That device is not currently sharing an offline inventory."))
+		}
+	}
 
 	var items []offlineInventoryItem
 	var next string
 	var hasMore bool
-	if device == "remote" {
+	switch {
+	case isPeer:
+		items = offlinePeerInventoryItems(peerDevice, now)
+		next = ""
+		hasMore = false
+	case device == "remote":
 		items, next, hasMore, err = r.buildRemoteInventory(ctx, req.Cursor, query, limit)
 		if err != nil {
 			return EncodeErrorCode("daemon_error", fmt.Errorf("Could not read the connected device's library: %v", err))
@@ -915,7 +940,7 @@ func (r *Router) handleLibraryOfflineInventory(ctx context.Context, reqJSON []by
 				"generated_at_ms": now.UnixMilli(),
 			})
 		}
-	} else {
+	default:
 		items, cursorKey, hasMore, err = r.buildSelfInventory(ctx, cursorKey, limit)
 		if err != nil {
 			return EncodeErrorCode("internal", fmt.Errorf("Could not read the offline inventory: %v", err))
@@ -942,10 +967,19 @@ func (r *Router) handleLibraryOfflineInventory(ctx context.Context, reqJSON []by
 		}
 	}
 	deviceView := selfDevice
-	for _, d := range devices {
-		if (device == "remote" && d.DeviceRef == offlineDeviceRemote) ||
-			(device == "self" && d.DeviceRef == offlineDeviceSelf) {
-			deviceView = d
+	if isPeer {
+		for _, d := range devices {
+			if d.DeviceRef == peerDevice.ref {
+				deviceView = d
+				break
+			}
+		}
+	} else {
+		for _, d := range devices {
+			if (device == "remote" && d.DeviceRef == offlineDeviceRemote) ||
+				(device == "self" && d.DeviceRef == offlineDeviceSelf) {
+				deviceView = d
+			}
 		}
 	}
 	return EncodeOK(map[string]any{
@@ -964,6 +998,7 @@ func (r *Router) handleLibraryOfflineSummary(ctx context.Context, reqJSON []byte
 	if err := validateOptionalObject(reqJSON, "library.offline.summary"); err != nil {
 		return EncodeErrorCode("invalid_argument", err)
 	}
+	go r.publishOfflineInventory(r.ctxOrBackground())
 	idx := r.offlineDaemonIndex(ctx)
 	items, _, _, err := r.buildSelfInventory(ctx, library.OfflineSortKey{}, 0)
 	if err != nil {
@@ -971,6 +1006,9 @@ func (r *Router) handleLibraryOfflineSummary(ctx context.Context, reqJSON []byte
 	}
 	summary := offlineInventorySummaryOf(items)
 	devices, _ := r.offlineDeviceViews(ctx, idx)
+	if peers, _ := r.offlinePeerDevices(ctx); len(peers) > 0 {
+		devices = append(devices, offlinePeerViews(peers)...)
+	}
 	freshness := r.offlineFreshness(ctx, idx)
 	suggestions := make([]string, 0, 2)
 	empty := summary.Tracks == 0 && idx.pinned == 0
@@ -1484,4 +1522,148 @@ func (r *Router) handleLibraryFilesVerify(ctx context.Context, reqJSON []byte) [
 		})
 	}
 	return EncodeErrorCode("not_found", errors.New("That local file is no longer part of the inventory."))
+}
+
+// ---- Explicit local version choice ----
+
+// preferredOfflineFileID reads the opaque file choice from a stream.resolve
+// request. The audio layer forwards the whole track map, so the field may arrive
+// either top-level or inside "track"; both are accepted for compatibility.
+func preferredOfflineFileID(reqJSON []byte) string {
+	var raw struct {
+		PreferredFileID string `json:"preferred_file_id"`
+		Track           struct {
+			PreferredFileID string `json:"preferred_file_id"`
+		} `json:"track"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &raw); err != nil {
+		return ""
+	}
+	if id := strings.TrimSpace(raw.PreferredFileID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(raw.Track.PreferredFileID)
+}
+
+// offlinePreferredReference maps an opaque file id back to the identities the
+// resolver understands. It only reads rows already associated with the track.
+func (r *Router) offlinePreferredReference(ctx context.Context, fileID string, track metadata.TrackMeta) (pinID, contentID string) {
+	fileID = strings.TrimSpace(fileID)
+	if fileID == "" || r == nil || r.offlineStore == nil {
+		return "", ""
+	}
+	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+	pins, err := r.offlineStore.ListPinsByTrack(ctx, trackKey, track.RecordingMBID, track.ArtistName, track.Title, offlineInventoryTrackFiles)
+	if err != nil {
+		return "", ""
+	}
+	for _, pin := range pins {
+		identity := strings.TrimSpace(pin.ContentID)
+		if identity == "" {
+			identity = "pin:" + pin.PinID
+		}
+		if offlineFileID(offlineStoragePin, identity) == fileID {
+			return pin.PinID, pin.ContentID
+		}
+	}
+	if r.mirrorStore != nil {
+		keys := []string{trackKey}
+		if alt := library.CanonicalTrackKey("", track.ArtistName, track.Title); alt != trackKey {
+			keys = append(keys, alt)
+		}
+		if mirrors, mErr := r.mirrorStore.ListMirrorRefsByTrackKeys(ctx, keys, offlineInventoryTrackFiles); mErr == nil {
+			for _, row := range mirrors {
+				if offlineFileID(offlineStorageMirror, row.ContentID) == fileID {
+					return "", row.ContentID
+				}
+			}
+		}
+	}
+	idx := r.offlineDaemonIndex(ctx)
+	if idx != nil {
+		for cid := range idx.byContent {
+			if offlineFileID(offlineStorageDaemon, cid) == fileID {
+				return "", cid
+			}
+		}
+	}
+	return "", ""
+}
+
+// ---- Remove one local version ----
+
+type offlineFilesRemoveRequest struct {
+	FileID            string `json:"file_id,omitempty"`
+	TrackKey          string `json:"track_key,omitempty"`
+	RecordingMBID     string `json:"recording_mbid,omitempty"`
+	Title             string `json:"title,omitempty"`
+	Artist            string `json:"artist,omitempty"`
+	Album             string `json:"album,omitempty"`
+	ActiveCandidateID string `json:"active_candidate_id,omitempty"`
+	Confirm           bool   `json:"confirm,omitempty"`
+}
+
+// handleLibraryFilesRemove deletes exactly one client-owned local file. The
+// command is destructive and therefore requires confirm=true; files the daemon
+// library or the mirror owns are refused with an explanation instead of being
+// deleted behind their manager's back.
+func (r *Router) handleLibraryFilesRemove(ctx context.Context, reqJSON []byte) []byte {
+	var req offlineFilesRemoveRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid library.files.remove request."))
+	}
+	fileID := strings.TrimSpace(req.FileID)
+	if fileID == "" || len(fileID) > 32 {
+		return EncodeErrorCode("invalid_argument", errors.New("file_id is required."))
+	}
+	if !req.Confirm {
+		return EncodeErrorCode("confirm_required", errors.New("Removing a local file requires explicit confirmation."))
+	}
+	if r == nil || r.offlineStore == nil || r.offlineMgr == nil {
+		return EncodeErrorCode("internal", errors.New("Offline inventory is not initialized."))
+	}
+	trackKey := strings.TrimSpace(req.TrackKey)
+	if trackKey == "" {
+		trackKey = library.CanonicalTrackKey(req.RecordingMBID, req.Artist, req.Title)
+	}
+	pins, err := r.offlineStore.ListPinsByTrack(ctx, trackKey, req.RecordingMBID, req.Artist, req.Title, offlineInventoryTrackFiles)
+	if err != nil {
+		return EncodeErrorCode("internal", fmt.Errorf("Could not read local files: %v", err))
+	}
+	for _, pin := range pins {
+		identity := strings.TrimSpace(pin.ContentID)
+		if identity == "" {
+			identity = "pin:" + pin.PinID
+		}
+		if offlineFileID(offlineStoragePin, identity) != fileID {
+			continue
+		}
+		unpinRaw, _ := json.Marshal(map[string]any{"pin_id": pin.PinID})
+		result := r.handleOfflineUnpin(ctx, r.offlineMgr, unpinRaw)
+		var env struct {
+			OK   bool           `json:"ok"`
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(result, &env); err != nil || !env.OK {
+			return result
+		}
+		remaining := 0
+		if after, aErr := r.offlineStore.ListPinsByTrack(ctx, trackKey, req.RecordingMBID, req.Artist, req.Title, offlineInventoryTrackFiles); aErr == nil {
+			remaining = len(after)
+		}
+		activeRemoved := strings.EqualFold(strings.TrimSpace(req.ActiveCandidateID), "offline:"+pin.PinID)
+		reclaimed, _ := env.Data["reclaimed_bytes"].(float64)
+		return EncodeOK(map[string]any{
+			"removed":         true,
+			"file_id":         fileID,
+			"active_removed":  activeRemoved,
+			"remaining_files": remaining,
+			"reclaimed_bytes": int64(reclaimed),
+			"stats":           env.Data["stats"],
+		})
+	}
+	// A mirror or canonical daemon file is managed by the library/mirror
+	// managers; deleting it here could break other tracks that reference it.
+	return EncodeErrorCode("unsupported",
+		errors.New("Only downloaded copies on this device can be removed here. Use the album or Transfers screen for library-managed files."))
 }

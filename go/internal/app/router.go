@@ -559,10 +559,16 @@ type Router struct {
 	searchPassMu sync.Mutex
 	searchPasses map[string]*searchPass
 
-	playbackMu            sync.Mutex
-	playbackTransfers     []playbackTransfer
-	activeMirrorContentID string
-	activeMirrorPath      string
+	playbackMu sync.Mutex
+
+	// UI Milestone 75.1: cross-device inventory publication state.
+	inventoryPublishMu          sync.Mutex
+	inventoryPublishAt          time.Time
+	inventoryPublishSum         [32]byte
+	inventoryPublishUnsupported bool
+	playbackTransfers           []playbackTransfer
+	activeMirrorContentID       string
+	activeMirrorPath            string
 
 	daemonDialer func(context.Context, string) (net.Conn, error)
 
@@ -1262,6 +1268,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	}
 	cloudMgr.Start(rootCtx)
 	sourceMgr.Start(rootCtx)
+	// UI Milestone 75.1: keep this device's offline inventory published to the
+	// Tier 0 self-group so other devices can show it (Core M42).
+	go r.offlineInventoryPublisher(rootCtx)
 
 	res := StartResult{
 		App:               AppName,
@@ -2039,6 +2048,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryFilesTrack(callCtx, reqJSON)
 		case "library.files.verify":
 			return r.handleLibraryFilesVerify(callCtx, reqJSON)
+		case "library.files.remove":
+			return r.handleLibraryFilesRemove(callCtx, reqJSON)
 		case "channels.list":
 			return r.handleChannelsList(callCtx, daemonClient, reqJSON)
 		case "channels.create":
@@ -3111,6 +3122,11 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	}
 
 	resolveOpts := req.resolvedOptions()
+	if preferred := preferredOfflineFileID(reqJSON); preferred != "" {
+		pinID, contentID := r.offlinePreferredReference(ctx, preferred, track)
+		resolveOpts.PreferredPinID = pinID
+		resolveOpts.PreferredContentID = contentID
+	}
 	// UI Milestone 29 (D3): interactive stream.resolve calls are bounded so an
 	// automatic external phase (weak local candidates or a post-failure retry)
 	// can never stall the play interaction; background prefetch/album warmup call

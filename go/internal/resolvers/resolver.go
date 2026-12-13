@@ -707,16 +707,31 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	}
 
 	var candidates []StreamCandidate
-	if pinnedCand, ok := resolveOfflinePinnedCandidate(ctx, offlinePins, track); ok {
-		candidates = append(candidates, pinnedCand)
+	preferredSatisfied := false
+	if strings.TrimSpace(opts.PreferredPinID) != "" || strings.TrimSpace(opts.PreferredContentID) != "" {
+		if preferredCand, ok := resolvePreferredOfflineCandidate(ctx, offlinePins, opts, track); ok {
+			candidates = append(candidates, preferredCand)
+			preferredSatisfied = true
+		}
+	}
+	if !preferredSatisfied {
+		if pinnedCand, ok := resolveOfflinePinnedCandidate(ctx, offlinePins, track); ok {
+			candidates = append(candidates, pinnedCand)
+		}
 	}
 
 	daemonConnected := r.daemon != nil && r.daemon.IsConnected()
 	res.DaemonConnected = daemonConnected
 	res.ExternalSupportsLiveOpen = !effectiveOffline && daemonConnected && bridge != nil && bridge.SupportsExternalStreams()
 
+	if !preferredSatisfied && daemonConnected && strings.TrimSpace(opts.PreferredContentID) != "" {
+		if libCand, ok := r.resolveDaemonLocalLibraryCandidate(ctx, track, opts.PreferredContentID); ok {
+			candidates = append(candidates, libCand)
+			preferredSatisfied = true
+		}
+	}
 	if len(candidates) == 0 && daemonConnected && (effectiveOffline || (opts.IncludeExternal == nil && !opts.ForceYouTube)) {
-		if libCand, ok := r.resolveDaemonLocalLibraryCandidate(ctx, track); ok {
+		if libCand, ok := r.resolveDaemonLocalLibraryCandidate(ctx, track, ""); ok {
 			candidates = append(candidates, libCand)
 		}
 	}
@@ -3190,7 +3205,42 @@ func resolveOfflinePinnedCandidate(ctx context.Context, lookup OfflinePinLookup,
 	}
 	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
 	pin, found, err := lookup.FindPinnedTrack(ctx, trackKey, track.RecordingMBID, track.ArtistName, track.Title)
-	if err != nil || !found || pin == nil || strings.TrimSpace(pin.LocalPath) == "" {
+	if err != nil || !found || pin == nil {
+		return StreamCandidate{}, false
+	}
+	return offlineCandidateFromPin(pin)
+}
+
+// resolvePreferredOfflineCandidate honors an explicit local-version choice. It
+// only consults identities the core already owns (pin id / content id); a stale
+// or missing choice falls back to normal ranking.
+func resolvePreferredOfflineCandidate(ctx context.Context, lookup OfflinePinLookup, opts ResolveOptions, track metadata.TrackMeta) (StreamCandidate, bool) {
+	preferred, ok := lookup.(PreferredOfflinePinLookup)
+	if !ok {
+		return StreamCandidate{}, false
+	}
+	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+	if id := strings.TrimSpace(opts.PreferredPinID); id != "" {
+		pin, found, err := preferred.FindPinnedTrackByID(ctx, id)
+		if err == nil && found && pin != nil {
+			if cand, built := offlineCandidateFromPin(pin); built {
+				return cand, true
+			}
+		}
+	}
+	if cid := strings.TrimSpace(opts.PreferredContentID); cid != "" {
+		pin, found, err := preferred.FindPinnedTrackByContentID(ctx, cid, trackKey, track.RecordingMBID, track.ArtistName, track.Title)
+		if err == nil && found && pin != nil {
+			if cand, built := offlineCandidateFromPin(pin); built {
+				return cand, true
+			}
+		}
+	}
+	return StreamCandidate{}, false
+}
+
+func offlineCandidateFromPin(pin *library.OfflinePin) (StreamCandidate, bool) {
+	if pin == nil || strings.TrimSpace(pin.LocalPath) == "" {
 		return StreamCandidate{}, false
 	}
 	info, statErr := os.Stat(pin.LocalPath)
@@ -3252,7 +3302,7 @@ func normalizeFastPathToken(raw string) string {
 	return strings.Join(strings.Fields(folded), " ")
 }
 
-func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context, track metadata.TrackMeta) (StreamCandidate, bool) {
+func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context, track metadata.TrackMeta, preferredContentID string) (StreamCandidate, bool) {
 	if r == nil || r.daemon == nil {
 		return StreamCandidate{}, false
 	}
@@ -3270,6 +3320,7 @@ func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context,
 	if err != nil || pinsResp == nil {
 		return StreamCandidate{}, false
 	}
+	preferred := strings.TrimSpace(preferredContentID)
 	for _, pin := range pinsResp.GetPins() {
 		if pin == nil || pin.GetItem() == nil {
 			continue
@@ -3278,11 +3329,14 @@ func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context,
 		if !strings.EqualFold(strings.TrimSpace(it.GetState()), "present") || it.GetSizeBytes() == 0 {
 			continue
 		}
-		itTitle := normalizeFastPathToken(it.GetTitle())
-		if itTitle == "" || itTitle != wantTitle {
+		if preferred != "" && !strings.EqualFold(strings.TrimSpace(it.GetContentId()), preferred) {
 			continue
 		}
-		if wantArtist != "" {
+		itTitle := normalizeFastPathToken(it.GetTitle())
+		if preferred == "" && (itTitle == "" || itTitle != wantTitle) {
+			continue
+		}
+		if preferred == "" && wantArtist != "" {
 			itArtist := normalizeFastPathToken(it.GetArtist())
 			itAlbumArtist := normalizeFastPathToken(it.GetAlbumArtist())
 			if itArtist != "" && itArtist != wantArtist && itAlbumArtist != wantArtist &&

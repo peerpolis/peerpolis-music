@@ -723,6 +723,7 @@ public:
         ++playTrackCalls;
         lastTrack = track;
     }
+    Q_INVOKABLE void stop() { ++stopCalls; }
     Q_INVOKABLE void playTrackList(const QVariantList& tracks, int startIndex = 0, bool shuffle = false) {
         ++playTrackListCalls;
         lastListTracks = tracks;
@@ -1025,6 +1026,7 @@ public:
     int selectCandidateCalls = 0;
     QVariantMap selectedCandidate;
     int playTrackCalls = 0;
+    int stopCalls = 0;
     int playTrackListCalls = 0;
     int playNextListCalls = 0;
     int addToQueueListCalls = 0;

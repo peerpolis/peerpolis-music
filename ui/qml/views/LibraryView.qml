@@ -74,6 +74,7 @@ ScrollView {
     property string offlineError: ""
     property string reqOfflineSummaryId: ""
     property string reqOfflineInventoryId: ""
+    property string offlineSelectedDevice: "self"
     // UI Milestone 65: playlist folders and smart-playlist editing.
     property var folderRows: []
     property var expandedFolderIds: ({})
@@ -193,7 +194,7 @@ ScrollView {
         offlineLoading = true
         offlineError = ""
         reqOfflineInventoryId = coreBridge.callAsyncParams("library.offline.inventory", {
-            device: "self",
+            device: offlineSelectedDevice,
             limit: 100
         })
     }
@@ -2869,6 +2870,7 @@ ScrollView {
                 visible: libraryView.activeTab === "offline"
                 items: libraryView.offlineInventory
                 devices: libraryView.offlineDevices
+                selectedDevice: libraryView.offlineSelectedDevice
                 summary: libraryView.offlineSummary
                 freshness: libraryView.offlineFreshness
                 loading: libraryView.offlineLoading
@@ -2881,6 +2883,10 @@ ScrollView {
                 onBrowseRequested: libraryView.activeTab = "albums"
                 onSettingsRequested: libraryView.openDownloadSettingsRequested()
                 onRetryRequested: libraryView.loadOfflineInventory()
+                onDeviceSelected: function(deviceRef) {
+                    libraryView.offlineSelectedDevice = String(deviceRef)
+                    libraryView.loadOfflineInventory()
+                }
             }
         }
 

@@ -257,6 +257,7 @@ ApplicationWindow {
     // UI Milestone 75: local file inspector request ids.
     property string reqLocalFilesId: ""
     property string reqLocalFilesVerifyId: ""
+    property string reqLocalFilesRemoveId: ""
     // UI Milestone 59.2: one bounded, debounced loudness-index request. Go owns
     // tag parsing, EBU R128 measurement and the never-remeasure invariant.
     property string reqReplayGainIndexId: ""
@@ -404,6 +405,32 @@ ApplicationWindow {
             album: track.album || track.album_title || "",
             active_candidate_id: hasCtrl ? String(audioController.activeCandidateId || "") : ""
         })
+    }
+
+    function removeLocalFile(fileId, track, active) {
+        if (!hasBridge || !coreBridge.coreConnected || String(fileId).length === 0) return
+        // Deleting the file the player is currently reading would leave a dead
+        // playback handle; stop first so the next play resolves another version.
+        if (active && hasCtrl) audioController.stop()
+        var normalized = normalizeInspectorTrack(track)
+        reqLocalFilesRemoveId = coreBridge.callAsyncParams("library.files.remove", {
+            file_id: String(fileId),
+            track_key: normalized.track_key,
+            recording_mbid: normalized.recording_mbid,
+            title: normalized.title,
+            artist: normalized.artist,
+            album: normalized.album,
+            confirm: true,
+            active_candidate_id: hasCtrl ? String(audioController.activeCandidateId || "") : ""
+        })
+    }
+
+    function playLocalVersion(track, fileId) {
+        if (!hasCtrl || String(fileId).length === 0) return
+        var chosen = normalizeInspectorTrack(track)
+        chosen.preferred_file_id = String(fileId)
+        audioController.playTrack(chosen)
+        localFilesSheet.close()
     }
 
     function verifyLocalFile(fileId, track) {
@@ -1806,6 +1833,18 @@ Timer {
                 }
                 return
             }
+            if (requestId === root.reqLocalFilesRemoveId && method === "library.files.remove") {
+                root.reqLocalFilesRemoveId = ""
+                if (!ok) {
+                    ToastService.show(error && String(error).length > 0
+                        ? String(error) : qsTr("Could not remove the local file."), "error")
+                    return
+                }
+                ToastService.show(qsTr("Local file removed."), "info")
+                root.refreshLocalFiles()
+                root.refreshLocalAvailability(true)
+                return
+            }
             if (requestId === root.reqLocalFilesVerifyId && method === "library.files.verify") {
                 root.reqLocalFilesVerifyId = ""
                 if (!ok) {
@@ -2375,11 +2414,9 @@ Timer {
         id: localFilesSheet
         objectName: "localFilesSheetHost"
         parent: Overlay.overlay
-        onPlayTrackRequested: function(track) {
-            if (root.hasCtrl && track) audioController.playTrack(track)
-            localFilesSheet.close()
-        }
+        onPlayFileRequested: function(track, fileId) { root.playLocalVersion(track, fileId) }
         onVerifyRequested: function(fileId, track) { root.verifyLocalFile(fileId, track) }
+        onRemoveRequested: function(fileId, track, active) { root.removeLocalFile(fileId, track, active) }
         onPanelClosed: root.reqLocalFilesId = ""
     }
 

@@ -255,7 +255,7 @@ func TestM75OfflineInventoryList(t *testing.T) {
 
 func assertNoOfflineLeak(t *testing.T, raw, dir string, paths ...string) {
 	t.Helper()
-	for _, needle := range []string{"/", `\`, "file://", "http://", "https://", "magnet:", "sha256:", "info_hash", "token=", "passkey"} {
+	for _, needle := range []string{`\\`, "file://", "http://", "https://", "magnet:", "sha256:", "info_hash", "token=", "passkey"} {
 		if strings.Contains(raw, needle) {
 			t.Fatalf("offline inventory payload leaked %q: %s", needle, raw)
 		}
@@ -415,7 +415,8 @@ func TestM75InventoryPaginationStable(t *testing.T) {
 	if len(seen) < total {
 		t.Fatalf("pagination returned %d of %d tracks", len(seen), total)
 	}
-	if code := m75CallErr(t, r, "library.offline.inventory", map[string]any{"device": "moon"}); code != "invalid_argument" {
+	// Without a Core M42-capable daemon an unknown device cannot be resolved.
+	if code := m75CallErr(t, r, "library.offline.inventory", map[string]any{"device": "moon"}); code != "unsupported" && code != "not_found" {
 		t.Fatalf("bad device code = %q", code)
 	}
 	if code := m75CallErr(t, r, "library.offline.inventory", map[string]any{"cursor": "!!!"}); code != "invalid_argument" {

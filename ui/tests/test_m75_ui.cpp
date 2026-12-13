@@ -25,6 +25,13 @@ QQuickItem* findByName(QQuickItem* root, const QString& name)
     return nullptr;
 }
 
+void collectByName(QQuickItem* root, const QString& name, QList<QQuickItem*>& out)
+{
+    if (root == nullptr) return;
+    if (root->objectName() == name) out.append(root);
+    for (QQuickItem* child : root->childItems()) collectByName(child, name, out);
+}
+
 int countByName(QQuickItem* root, const QString& name, bool visibleOnly)
 {
     if (root == nullptr) return 0;
@@ -105,6 +112,8 @@ private slots:
     void inventoryPanelShowsDegradedBanner();
     void localFilesSheetListsVersionsAndActiveFile();
     void localFilesSheetEmptyStateAndNoPaths();
+    void inventoryDeviceChipsSelectAPeer();
+    void inspectorPlaysAndRemovesOneVersion();
 };
 
 void TestM75Ui::libraryOfflineTabRequestsAndRendersSummary()
@@ -384,6 +393,110 @@ void TestM75Ui::localFilesSheetEmptyStateAndNoPaths()
         }
     }
     QVERIFY2(!leaked, "the local file inspector must never render a filesystem path");
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+void TestM75Ui::inventoryDeviceChipsSelectAPeer()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+
+    auto component = harness.comp(QStringLiteral("OfflineInventoryPanel"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QQuickItem> panel(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+    QVERIFY(panel != nullptr);
+    panel->setParentItem(host.window.contentItem());
+    panel->setSize(QSizeF(900, 640));
+    QVERIFY(host.ready());
+    QTest::qWait(20);
+
+    panel->setProperty("devices", QVariantList{
+        QVariantMap{{QStringLiteral("device_ref"), QStringLiteral("d_self")},
+                    {QStringLiteral("label"), QStringLiteral("This device")},
+                    {QStringLiteral("kind"), QStringLiteral("self")},
+                    {QStringLiteral("state"), QStringLiteral("online")},
+                    {QStringLiteral("available_count"), 2}},
+        QVariantMap{{QStringLiteral("device_ref"), QStringLiteral("d_peer")},
+                    {QStringLiteral("label"), QStringLiteral("Studio laptop")},
+                    {QStringLiteral("kind"), QStringLiteral("peer_device")},
+                    {QStringLiteral("state"), QStringLiteral("online")},
+                    {QStringLiteral("available_count"), 7}},
+    });
+    QTest::qWait(20);
+
+    QList<QQuickItem*> chips;
+    collectByName(panel.get(), QStringLiteral("offlineInventoryDeviceChip"), chips);
+    QCOMPARE(chips.size(), 2);
+    QSignalSpy spy(panel.get(), SIGNAL(deviceSelected(QString)));
+    QVERIFY(QMetaObject::invokeMethod(chips.at(1), "click"));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.takeFirst().at(0).toString(), QStringLiteral("d_peer"));
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+void TestM75Ui::inspectorPlaysAndRemovesOneVersion()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+
+    auto component = harness.comp(QStringLiteral("LocalFilesSheet"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QObject> sheet(component->create(harness.engine.rootContext()));
+    QVERIFY(sheet != nullptr);
+    sheet->setProperty("parent", QVariant::fromValue<QObject*>(host.window.contentItem()));
+    sheet->setProperty("track", QVariantMap{
+        {QStringLiteral("track_key"), QStringLiteral("track:alpha")},
+        {QStringLiteral("title"), QStringLiteral("Alpha")},
+        {QStringLiteral("artist"), QStringLiteral("Artist")}});
+    QVariantList files{
+        localFile(QStringLiteral("f_pin"), QStringLiteral("Album"), QStringLiteral("available_here"),
+                  QStringLiteral("deliberate"), true, 4200),
+        localFile(QStringLiteral("f_mirror"), QStringLiteral("Single"), QStringLiteral("available_here"),
+                  QStringLiteral("deliberate"), false, 100),
+    };
+    // The mirror copy is library-managed and must not offer "Remove".
+    QVariantMap mirror = files.at(1).toMap();
+    mirror.insert(QStringLiteral("storage"), QStringLiteral("mirror"));
+    files[1] = mirror;
+    sheet->setProperty("files", files);
+    sheet->setProperty("activeFileId", QStringLiteral("f_pin"));
+    QVERIFY(QMetaObject::invokeMethod(sheet.get(), "open"));
+    QTest::qWait(40);
+
+    QQuickItem* root = qvariant_cast<QQuickItem*>(sheet->property("contentItem"));
+    QVERIFY(root != nullptr);
+    QList<QQuickItem*> playButtons;
+    collectByName(root, QStringLiteral("localFilesPlayButton"), playButtons);
+    QCOMPARE(playButtons.size(), 2);
+    QSignalSpy playSpy(sheet.get(), SIGNAL(playFileRequested(QVariant, QString)));
+    QVERIFY(QMetaObject::invokeMethod(playButtons.at(0), "click"));
+    QCOMPARE(playSpy.count(), 1);
+    const QList<QVariant> playArgs = playSpy.takeFirst();
+    QCOMPARE(playArgs.at(1).toString(), QStringLiteral("f_pin"));
+
+    QList<QQuickItem*> removeButtons;
+    collectByName(root, QStringLiteral("localFilesRemoveButton"), removeButtons);
+    QCOMPARE(removeButtons.size(), 2);
+    QVERIFY(removeButtons.at(0)->isVisible());
+    QVERIFY(!removeButtons.at(1)->isVisible());
+
+    QSignalSpy removeSpy(sheet.get(), SIGNAL(removeRequested(QString, QVariant, bool)));
+    QVERIFY(QMetaObject::invokeMethod(removeButtons.at(0), "click"));
+    QTest::qWait(30);
+    QQuickItem* confirm = sheet->findChild<QQuickItem*>(QStringLiteral("localFilesRemoveConfirmButton"));
+    QVERIFY(confirm != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(confirm, "click"));
+    QTest::qWait(20);
+    QCOMPARE(removeSpy.count(), 1);
+    const QList<QVariant> removeArgs = removeSpy.takeFirst();
+    QCOMPARE(removeArgs.at(0).toString(), QStringLiteral("f_pin"));
+    QCOMPARE(removeArgs.at(2).toBool(), true);
     m16::verifyNoWarnings(harness.warnings);
 }
 

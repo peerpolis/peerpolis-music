@@ -230,6 +230,10 @@ type ResolveOptions struct {
 	// Progress receives additive phase events for the interactive stream.resolve
 	// handler. Nil for background callers (prefetch, album warmup, tests).
 	Progress func(ResolveProgress) `json:"-"`
+	// PreferredPinID/PreferredContentID honor an explicit local-version choice
+	// made in the file inspector (UI M75.1). Empty means normal ranking.
+	PreferredPinID     string `json:"preferred_pin_id,omitempty"`
+	PreferredContentID string `json:"preferred_content_id,omitempty"`
 }
 
 // ResolvePhase identifies one progressive phase of a stream resolve.
@@ -330,6 +334,14 @@ const (
 // OfflinePinLookup abstracts SQLite offline_pins lookup for Tier 1 zero-network playback.
 type OfflinePinLookup interface {
 	FindPinnedTrack(ctx context.Context, trackKey, recordingMBID, artist, title string) (*library.OfflinePin, bool, error)
+}
+
+// PreferredOfflinePinLookup is the optional seam used when the user explicitly
+// chose one local version of a track. The reference was produced by the core, so
+// it is an identity, never a path.
+type PreferredOfflinePinLookup interface {
+	FindPinnedTrackByID(ctx context.Context, pinID string) (*library.OfflinePin, bool, error)
+	FindPinnedTrackByContentID(ctx context.Context, contentID, trackKey, recordingMBID, artist, title string) (*library.OfflinePin, bool, error)
 }
 
 // ManagedTrackerProvider is the narrow read seam for enabled managed trackers.

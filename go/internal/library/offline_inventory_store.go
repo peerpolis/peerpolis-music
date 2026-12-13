@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -286,4 +287,55 @@ func (s *OfflinePinStore) CountPinnedTracks(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("count pinned tracks: %w", err)
 	}
 	return n, nil
+}
+
+// FindPinnedTrackByID returns one present, dimension-aware pin by its pin id.
+// It backs "play this version": the opaque file reference is resolved to a pin
+// server-side, never from a client-supplied path.
+func (s *OfflinePinStore) FindPinnedTrackByID(ctx context.Context, pinID string) (*OfflinePin, bool, error) {
+	ctx = defaultCtx(ctx)
+	pinID = strings.TrimSpace(pinID)
+	if pinID == "" {
+		return nil, false, nil
+	}
+	pin, found, err := s.GetPinByID(ctx, pinID)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	if pin.Status != OfflineStatusPinned || strings.TrimSpace(pin.LocalPath) == "" {
+		return nil, false, nil
+	}
+	if info, statErr := os.Stat(pin.LocalPath); statErr != nil || info.IsDir() || info.Size() <= 0 {
+		return nil, false, nil
+	}
+	return &pin, true, nil
+}
+
+// FindPinnedTrackByContentID returns the present pin for one track that points
+// at a specific canonical content id. Used to honor a user's explicit version
+// choice without exposing paths to QML.
+func (s *OfflinePinStore) FindPinnedTrackByContentID(ctx context.Context, contentID, trackKey, recordingMBID, artist, title string) (*OfflinePin, bool, error) {
+	ctx = defaultCtx(ctx)
+	contentID = strings.TrimSpace(contentID)
+	if contentID == "" {
+		return nil, false, nil
+	}
+	rows, err := s.ListPinsByTrack(ctx, trackKey, recordingMBID, artist, title, 40)
+	if err != nil {
+		return nil, false, err
+	}
+	for i := range rows {
+		pin := rows[i]
+		if !strings.EqualFold(strings.TrimSpace(pin.ContentID), contentID) {
+			continue
+		}
+		if pin.Status != OfflineStatusPinned || strings.TrimSpace(pin.LocalPath) == "" {
+			continue
+		}
+		if info, statErr := os.Stat(pin.LocalPath); statErr != nil || info.IsDir() || info.Size() <= 0 {
+			continue
+		}
+		return &pin, true, nil
+	}
+	return nil, false, nil
 }
