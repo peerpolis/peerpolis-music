@@ -33,6 +33,7 @@ public:
     virtual QVariantMap currentTrack() const = 0;
     virtual QString currentStreamUrl() const = 0;
     virtual QString currentStreamContentType() const = 0;
+    virtual QString currentStreamCodec() const { return QString(); }
     virtual QString currentContentId() const { return QString(); }
     virtual QString currentPiecesRoot() const { return QString(); }
     virtual QString currentCandidateId() const { return QString(); }

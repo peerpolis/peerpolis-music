@@ -406,6 +406,7 @@ type DiagnosticsDTO struct {
 	LibraryPromotionSupported       bool                          `json:"library_promotion_supported"`
 	LibraryPromotion                *LibraryPromotionTelemetryDTO `json:"library_promotion,omitempty"`
 	YouTube                         *YouTubeDiagnosticsDTO        `json:"youtube,omitempty"`
+	Cast                            *CastDiagnosticsDTO           `json:"cast,omitempty"`
 }
 
 // YouTubeDiagnosticsDTO projects Core M20.3 YouTubeTelemetry for Diagnostics.
@@ -912,6 +913,10 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		TrackersLimit:     req.TrackersLimit,
 	})
 	debridSection := r.collectDebridDiagnostics(ctx)
+	var castSection *CastDiagnosticsDTO
+	if mgr := r.castManagerOrNil(); mgr != nil {
+		castSection = mgr.diagnosticsSnapshot(ctx)
+	}
 	if client == nil || !client.IsConnected() {
 		return EncodeOK(DiagnosticsDTO{
 			DaemonConnected:                 false,
@@ -936,6 +941,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 			Debrid:                          &debridSection,
 			LibraryPromotionSupported:       false,
 			LibraryPromotion:                nil,
+			Cast:                            castSection,
 		})
 	}
 	resp, err := client.GetDiagnosticsPage(ctx, pageReq)
@@ -1028,6 +1034,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		LibraryPromotionSupported:       libPromotion != nil,
 		LibraryPromotion:                libPromotion,
 		YouTube:                         ytDiag,
+		Cast:                            castSection,
 	})
 }
 

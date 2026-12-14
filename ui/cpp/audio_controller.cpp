@@ -2010,6 +2010,93 @@ QVariantMap AudioController::buildHistoryRecordPayload() const {
     return payload;
 }
 
+namespace {
+
+QString inferCastAudioMimeHint(const QString& mimeHint, const QString& codecHint,
+                               const QString& fileOrUrlHint) {
+    QString cleanMime = mimeHint.trimmed();
+    if (const qsizetype semi = cleanMime.indexOf(QLatin1Char(';')); semi >= 0) {
+        cleanMime = cleanMime.left(semi).trimmed();
+    }
+    const QString lowerMime = cleanMime.toLower();
+    if (lowerMime.startsWith(QStringLiteral("audio/")) &&
+        lowerMime != QStringLiteral("application/octet-stream")) {
+        return lowerMime;
+    }
+    const QString codec = codecHint.trimmed().toLower();
+    if (codec == QStringLiteral("flac")) {
+        return QStringLiteral("audio/flac");
+    }
+    if (codec == QStringLiteral("mp3") || codec == QStringLiteral("mpeg") ||
+        codec == QStringLiteral("mpga")) {
+        return QStringLiteral("audio/mpeg");
+    }
+    if (codec == QStringLiteral("opus") || codec == QStringLiteral("ogg") ||
+        codec == QStringLiteral("vorbis") || codec == QStringLiteral("oga")) {
+        return QStringLiteral("audio/ogg");
+    }
+    if (codec == QStringLiteral("aac") || codec == QStringLiteral("m4a") ||
+        codec == QStringLiteral("mp4") || codec == QStringLiteral("alac") ||
+        codec == QStringLiteral("mp4a")) {
+        return QStringLiteral("audio/mp4");
+    }
+    if (codec == QStringLiteral("webm")) {
+        return QStringLiteral("audio/webm");
+    }
+    if (codec == QStringLiteral("wav") || codec == QStringLiteral("pcm")) {
+        return QStringLiteral("audio/wav");
+    }
+    if (codec == QStringLiteral("aiff") || codec == QStringLiteral("aif")) {
+        return QStringLiteral("audio/aiff");
+    }
+    if (codec == QStringLiteral("wv") || codec == QStringLiteral("wavpack")) {
+        return QStringLiteral("audio/x-wavpack");
+    }
+    QString path = fileOrUrlHint.trimmed();
+    if (path.contains(QStringLiteral("://"))) {
+        path = QUrl(path).path();
+    }
+    if (const qsizetype q = path.indexOf(QLatin1Char('?')); q >= 0) {
+        path = path.left(q);
+    }
+    const QString lowerPath = path.toLower();
+    if (lowerPath.endsWith(QStringLiteral(".flac"))) {
+        return QStringLiteral("audio/flac");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".mp3"))) {
+        return QStringLiteral("audio/mpeg");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".opus")) ||
+        lowerPath.endsWith(QStringLiteral(".ogg")) ||
+        lowerPath.endsWith(QStringLiteral(".oga"))) {
+        return QStringLiteral("audio/ogg");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".m4a")) ||
+        lowerPath.endsWith(QStringLiteral(".mp4")) ||
+        lowerPath.endsWith(QStringLiteral(".alac"))) {
+        return QStringLiteral("audio/mp4");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".aac"))) {
+        return QStringLiteral("audio/aac");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".webm"))) {
+        return QStringLiteral("audio/webm");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".wav"))) {
+        return QStringLiteral("audio/wav");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".aif")) ||
+        lowerPath.endsWith(QStringLiteral(".aiff"))) {
+        return QStringLiteral("audio/aiff");
+    }
+    if (lowerPath.endsWith(QStringLiteral(".wv"))) {
+        return QStringLiteral("audio/x-wavpack");
+    }
+    return {};
+}
+
+} // namespace
+
 void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     setResolving(false);
     setOpeningCandidate(false);
@@ -2031,7 +2118,11 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     recomputeAndApplyReplayGain();
 
     const bool doFadeIn = m_pendingFadeInOnNextStream && m_crossfadeSec > 0.0 && supportsCrossfade();
-    m_currentStreamContentType = candidate.value(QStringLiteral("mime_type")).toString();
+    const QString fileHint = candidate.value(QStringLiteral("file_name")).toString().trimmed();
+    m_currentStreamContentType = inferCastAudioMimeHint(
+        candidate.value(QStringLiteral("mime_type")).toString(),
+        m_streamCodec,
+        fileHint.isEmpty() ? urlStr : fileHint);
     m_pendingFadeInOnNextStream = false;
 
     if (m_castQueueAdvance || m_castActive) {
@@ -2039,9 +2130,8 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
         // resolved URL directly to CastController and NEVER call m_backend->play(),
         // making simultaneous local + TV playback structurally impossible.
         m_castQueueAdvance = false;
-        const QString contentType = candidate.value(QStringLiteral("mime_type")).toString();
-        emit castStreamReady(m_currentTrack, m_currentStreamUrl.toString(), contentType,
-                             durationMs());
+        emit castStreamReady(m_currentTrack, m_currentStreamUrl.toString(),
+                             m_currentStreamContentType, durationMs());
         recordCurrentPlayHistory();
         sendScrobbleNowPlaying();
         return;

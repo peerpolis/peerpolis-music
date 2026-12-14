@@ -4,6 +4,7 @@
 #include "core_bridge.h"
 
 #include <QTimer>
+#include <QUrl>
 
 #include <algorithm>
 
@@ -36,6 +37,9 @@ public:
     }
     QString currentStreamContentType() const override {
         return m_audio != nullptr ? m_audio->currentStreamContentType() : QString();
+    }
+    QString currentStreamCodec() const override {
+        return m_audio != nullptr ? m_audio->streamCodec() : QString();
     }
     QString currentContentId() const override {
         return m_audio != nullptr ? m_audio->currentContentId() : QString();
@@ -138,6 +142,17 @@ qint64 mapLong(const QVariantMap& map, const char* key) {
 
 bool mapBool(const QVariantMap& map, const char* key) {
     return map.value(QString::fromLatin1(key)).toBool();
+}
+
+QString normalizeLocalCoverPath(const QString& raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    if (trimmed.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
+        return QUrl(trimmed).toLocalFile();
+    }
+    return trimmed;
 }
 
 } // namespace
@@ -387,6 +402,23 @@ void CastController::beginArmedHandoff() {
 }
 
 void CastController::enrichTrackIdentity(QVariantMap& track) const {
+    const auto firstNonEmptyCover = [&]() -> QString {
+        static const QStringList kKeys = {
+            QStringLiteral("cover_path"),
+            QStringLiteral("cover_full_path"),
+            QStringLiteral("cover_thumb_path"),
+        };
+        for (const QString& key : kKeys) {
+            const QString normalized = normalizeLocalCoverPath(track.value(key).toString());
+            if (!normalized.isEmpty()) {
+                return normalized;
+            }
+        }
+        return {};
+    };
+    if (const QString cover = firstNonEmptyCover(); !cover.isEmpty()) {
+        track.insert(QStringLiteral("cover_path"), cover);
+    }
     if (m_player == nullptr) {
         return;
     }
@@ -399,6 +431,9 @@ void CastController::enrichTrackIdentity(QVariantMap& track) const {
     setFromPlayer(QStringLiteral("content_id"), m_player->currentContentId());
     setFromPlayer(QStringLiteral("pieces_root"), m_player->currentPiecesRoot());
     setFromPlayer(QStringLiteral("candidate_id"), m_player->currentCandidateId());
+    if (track.value(QStringLiteral("codec")).toString().trimmed().isEmpty()) {
+        setFromPlayer(QStringLiteral("codec"), m_player->currentStreamCodec());
+    }
 }
 
 void CastController::onPrepared(const QString& prepareId, const QString&, qint64 durationMs) {

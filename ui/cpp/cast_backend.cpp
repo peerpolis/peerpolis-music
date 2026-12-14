@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QUrl>
 #include <QVariantMap>
 
 namespace {
@@ -103,6 +104,18 @@ void GoCastBackend::prepare(const QVariantMap& track) {
     trackPayload.insert(QStringLiteral("title"), track.value(QStringLiteral("title")));
     trackPayload.insert(QStringLiteral("artist_name"), track.value(QStringLiteral("artist_name")));
     trackPayload.insert(QStringLiteral("album_title"), track.value(QStringLiteral("album_title")));
+    trackPayload.insert(QStringLiteral("album_artist"), track.value(QStringLiteral("album_artist")));
+    if (const int trackNum = track.value(QStringLiteral("track_number")).toInt(); trackNum > 0) {
+        trackPayload.insert(QStringLiteral("track_number"), trackNum);
+    }
+    QString coverPath = track.value(QStringLiteral("cover_path")).toString().trimmed();
+    if (coverPath.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
+        coverPath = QUrl(coverPath).toLocalFile();
+    }
+    if (!coverPath.isEmpty()) {
+        trackPayload.insert(QStringLiteral("cover_path"), coverPath);
+    }
+    trackPayload.insert(QStringLiteral("codec"), track.value(QStringLiteral("codec")));
     trackPayload.insert(QStringLiteral("duration_ms"), track.value(QStringLiteral("duration_ms")));
     trackPayload.insert(QStringLiteral("track_key"), track.value(QStringLiteral("track_key")));
     trackPayload.insert(QStringLiteral("recording_mbid"), track.value(QStringLiteral("recording_mbid")));

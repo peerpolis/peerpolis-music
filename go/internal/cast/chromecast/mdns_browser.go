@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -479,6 +480,32 @@ func (t *udpMDNSTransport) Close() error {
 	t.closeSockets()
 	t.wg.Wait()
 	return nil
+}
+
+// InterfaceNames returns the sorted, deduplicated names of joined multicast
+// interfaces (interface names only, never IP addresses).
+func (t *udpMDNSTransport) InterfaceNames() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	seen := make(map[string]struct{}, len(t.v4Ifaces)+len(t.v6Ifaces))
+	out := make([]string, 0, len(t.v4Ifaces)+len(t.v6Ifaces))
+	add := func(ifaces []net.Interface) {
+		for _, iface := range ifaces {
+			name := strings.TrimSpace(iface.Name)
+			if name == "" {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	add(t.v4Ifaces)
+	add(t.v6Ifaces)
+	sort.Strings(out)
+	return out
 }
 
 func eligibleMulticastInterfaces(ifaces []net.Interface) []net.Interface {

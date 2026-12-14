@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.119.0" date="2026-12-14">
+      <description>
+        <p>
+          Cast cover art, rich track metadata, accurate audio MIME inference,
+          and strictly redacted cast diagnostics across Chromecast/Google TV and
+          DLNA renderers for daemon library, streamed proxy, and offline/local
+          feeder tracks, with graceful degradation on older daemons.
+        </p>
+      </description>
+    </release>
     <release version="0.118.0" date="2026-12-14">
       <description>
         <p>

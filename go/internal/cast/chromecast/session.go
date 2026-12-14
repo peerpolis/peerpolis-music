@@ -47,23 +47,24 @@ type Session struct {
 	mu  sync.Mutex
 	cmd sync.Mutex
 
-	state                string
-	device               cast.Device
-	conn                 vcast.Conn
-	factory              ConnFactory
-	transportID          string
-	mediaSessionID       int
-	activeMediaSessionID int
-	positionMS           int64
-	durationMS           int64
-	transportName        string
-	lastErrorCode        string
-	lastMessage          string
-	startedAt            time.Time
-	lastUpdate           time.Time
-	failures             int
-	emptyPolls           int
-	lastPoll             time.Time
+	state                 string
+	device                cast.Device
+	conn                  vcast.Conn
+	factory               ConnFactory
+	transportID           string
+	mediaSessionID        int
+	activeMediaSessionID  int
+	positionMS            int64
+	durationMS            int64
+	transportName         string
+	lastErrorCode         string
+	lastDetailedErrorCode int
+	lastMessage           string
+	startedAt             time.Time
+	lastUpdate            time.Time
+	failures              int
+	emptyPolls            int
+	lastPoll              time.Time
 
 	cancelRead       context.CancelFunc
 	cancelPoll       context.CancelFunc
@@ -151,6 +152,32 @@ func (s *Session) SetPollInterval(every time.Duration) {
 	s.mu.Lock()
 	s.pollEvery = every
 	s.mu.Unlock()
+}
+
+// SessionDiagnostics is a strictly redacted read-only view of the CASTV2
+// session suitable for diagnostics.get and support bundles (zero URLs/paths/IPs).
+type SessionDiagnostics struct {
+	State                 string
+	Connected             bool
+	Transport             string
+	LastErrorCode         string
+	LastDetailedErrorCode int
+}
+
+// DiagnosticsSnapshot returns a redacted copy of session health and last error.
+func (s *Session) DiagnosticsSnapshot() SessionDiagnostics {
+	if s == nil {
+		return SessionDiagnostics{State: cast.StateIdle}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return SessionDiagnostics{
+		State:                 s.state,
+		Connected:             s.conn != nil && s.transportID != "",
+		Transport:             s.transportName,
+		LastErrorCode:         s.lastErrorCode,
+		LastDetailedErrorCode: s.lastDetailedErrorCode,
+	}
 }
 
 // Snapshot returns a consistent copy of the session state.
@@ -489,6 +516,10 @@ func (s *Session) connectReceiver(ctx context.Context) error {
 			case <-ctx.Done():
 				return cast.NewError("renderer_launch_failed", "This device could not start the media receiver.")
 			case reason := <-s.launchErrCh:
+				s.mu.Lock()
+				s.lastErrorCode = "launch_error"
+				s.lastDetailedErrorCode = 0
+				s.mu.Unlock()
 				msg := "This device could not start the media receiver."
 				if reason != "" {
 					msg = fmt.Sprintf("This device could not start the media receiver (%s).", reason)
@@ -548,32 +579,91 @@ func (s *Session) ensureReceiver(ctx context.Context) error {
 	return nil
 }
 
+type castImage struct {
+	URL string `json:"url"`
+}
+
+type musicTrackMetadata struct {
+	MetadataType int         `json:"metadataType"`
+	Title        string      `json:"title,omitempty"`
+	Artist       string      `json:"artist,omitempty"`
+	AlbumName    string      `json:"albumName,omitempty"`
+	AlbumArtist  string      `json:"albumArtist,omitempty"`
+	Subtitle     string      `json:"subtitle,omitempty"`
+	TrackNumber  int         `json:"trackNumber,omitempty"`
+	Images       []castImage `json:"images,omitempty"`
+}
+
+type castMediaItem struct {
+	ContentId   string             `json:"contentId"`
+	ContentType string             `json:"contentType"`
+	StreamType  string             `json:"streamType"`
+	Duration    float64            `json:"duration,omitempty"`
+	Metadata    musicTrackMetadata `json:"metadata"`
+}
+
+type castLoadMediaCommand struct {
+	vcast.PayloadHeader
+	Media       castMediaItem `json:"media"`
+	CurrentTime float64       `json:"currentTime"`
+	Autoplay    bool          `json:"autoplay"`
+}
+
 // load sends LOAD and waits for the receiver to reach PLAYING or BUFFERING.
 // It inspects explicit LOAD_FAILED / LOAD_CANCELLED / INVALID_REQUEST /
 // INVALID_PLAYER_STATE replies before decoding MEDIA_STATUS so real receiver
 // errors surface their detailedErrorCode and reason.
 func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
-	contentType := strings.TrimSpace(req.Track.MimeType)
-	if contentType == "" {
-		contentType = "audio/mpeg"
+	contentType := cast.InferAudioMIME(req.Track.MimeType, "", req.MediaURL)
+	title := strings.TrimSpace(req.Track.Title)
+	artist := strings.TrimSpace(req.Track.Artist)
+	album := strings.TrimSpace(req.Track.Album)
+	albumArtist := strings.TrimSpace(req.Track.AlbumArtist)
+	subtitle := album
+	if subtitle == "" {
+		subtitle = artist
 	}
-	metadata := vcast.MediaMetadata{
+	metadata := musicTrackMetadata{
 		MetadataType: 3, // MusicTrack
-		Title:        strings.TrimSpace(req.Track.Title),
-		Artist:       strings.TrimSpace(req.Track.Artist),
-		Subtitle:     strings.TrimSpace(req.Track.Album),
+		Title:        title,
+		Artist:       artist,
+		AlbumName:    album,
+		AlbumArtist:  albumArtist,
+		Subtitle:     subtitle,
+	}
+	if req.Track.TrackNumber > 0 {
+		metadata.TrackNumber = req.Track.TrackNumber
+	}
+	if artURL := strings.TrimSpace(req.Track.ArtURL); artURL != "" {
+		lowerArt := strings.ToLower(artURL)
+		if strings.HasPrefix(lowerArt, "http://") || strings.HasPrefix(lowerArt, "https://") {
+			metadata.Images = []castImage{{URL: artURL}}
+		}
+	}
+	durMS := req.Track.DurationMS
+	if durMS <= 0 {
+		durMS = req.DurationMS
+	}
+	var durSec float64
+	if durMS > 0 {
+		durSec = float64(durMS) / 1000.0
+	}
+	posSec := float64(req.PositionMS) / 1000.0
+	if posSec < 0 {
+		posSec = 0
 	}
 	s.mu.Lock()
 	s.loadSent = true
 	s.mu.Unlock()
-	load := &vcast.LoadMediaCommand{
+	load := &castLoadMediaCommand{
 		PayloadHeader: vcast.LoadHeader,
-		CurrentTime:   int(req.PositionMS / 1000),
+		CurrentTime:   posSec,
 		Autoplay:      true,
-		Media: vcast.MediaItem{
+		Media: castMediaItem{
 			ContentId:   req.MediaURL,
 			ContentType: contentType,
 			StreamType:  "BUFFERED",
+			Duration:    durSec,
 			Metadata:    metadata,
 		},
 	}
@@ -593,9 +683,11 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 			}
 			break
 		}
-		if rejectErr := parseLoadError(msg); rejectErr != nil {
+		if rejectErr, errCode, detailedCode := parseLoadError(msg); rejectErr != nil {
 			s.mu.Lock()
 			s.loadRejected = true
+			s.lastErrorCode = errCode
+			s.lastDetailedErrorCode = detailedCode
 			s.mu.Unlock()
 			return rejectErr
 		}
@@ -619,6 +711,8 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 			s.loadConfirmed = true
 			s.activeMediaSessionID = media.MediaSessionId
 			s.transportName = strings.ToUpper(strings.TrimSpace(media.PlayerState))
+			s.lastErrorCode = ""
+			s.lastDetailedErrorCode = 0
 			s.mu.Unlock()
 			return nil
 		case "IDLE":
@@ -633,6 +727,8 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 			}
 			s.mu.Lock()
 			s.loadRejected = true
+			s.lastErrorCode = "renderer_rejected_load"
+			s.lastDetailedErrorCode = 0
 			s.mu.Unlock()
 			message := "This device rejected the track."
 			if reason != "" {
@@ -657,9 +753,9 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 	return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
 }
 
-func parseLoadError(msg *pb.CastMessage) *cast.Error {
+func parseLoadError(msg *pb.CastMessage) (*cast.Error, string, int) {
 	if msg == nil || msg.PayloadUtf8 == nil {
-		return nil
+		return nil, "", 0
 	}
 	var head struct {
 		Type              string `json:"type"`
@@ -667,24 +763,25 @@ func parseLoadError(msg *pb.CastMessage) *cast.Error {
 		DetailedErrorCode int    `json:"detailedErrorCode"`
 	}
 	if err := json.Unmarshal([]byte(*msg.PayloadUtf8), &head); err != nil {
-		return nil
+		return nil, "", 0
 	}
 	kind := strings.ToUpper(strings.TrimSpace(head.Type))
 	switch kind {
 	case "LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST", "INVALID_PLAYER_STATE":
+		code := strings.ToLower(kind)
 		reason := strings.TrimSpace(head.Reason)
 		switch {
 		case reason != "" && head.DetailedErrorCode != 0:
-			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s, code %d).", reason, head.DetailedErrorCode))
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s, code %d).", reason, head.DetailedErrorCode)), code, head.DetailedErrorCode
 		case head.DetailedErrorCode != 0:
-			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (code %d).", head.DetailedErrorCode))
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (code %d).", head.DetailedErrorCode)), code, head.DetailedErrorCode
 		case reason != "":
-			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s).", reason))
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s).", reason)), code, 0
 		default:
-			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s).", kind))
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s).", kind)), code, 0
 		}
 	}
-	return nil
+	return nil, "", 0
 }
 
 // Pause pauses playback on the receiver.

@@ -156,6 +156,7 @@ private slots:
     void TestM66_11LostNeverTriggersSimultaneousLocalPlayback();
     void TestM66_11ChromecastPausedStateReflectedInPickerAndChip();
     void TestM66_11AllControlSurfacesRouteToCast();
+    void TestM66_12PrepareForwardsRichMetadataCoverAndCodec();
 };
 
 void TestM66_1Ui::initTestCase() {
@@ -918,6 +919,51 @@ void TestM66_1Ui::TestM66_11AllControlSurfacesRouteToCast() {
     }
 
     QVERIFY(harness.warnings.isEmpty());
+}
+
+void TestM66_1Ui::TestM66_12PrepareForwardsRichMetadataCoverAndCodec() {
+    auto audioBackend = std::make_unique<MockAudioBackend>();
+    auto* rawBackend = audioBackend.get();
+    AudioController audio(std::move(audioBackend));
+    FakeCastBackend backend;
+    CastController controller(nullptr, &audio);
+    controller.setBackendForTest(&backend);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    // Connect first so the next played track goes straight through
+    // AudioController::applyResolvedStream -> AudioCastPlayer -> CastController::enrichTrackIdentity.
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+
+    const QVariantMap track{
+        {QStringLiteral("title"), QStringLiteral("Time")},
+        {QStringLiteral("artist_name"), QStringLiteral("Pink Floyd")},
+        {QStringLiteral("album_title"), QStringLiteral("The Dark Side of the Moon")},
+        {QStringLiteral("album_artist"), QStringLiteral("Pink Floyd")},
+        {QStringLiteral("track_number"), 4},
+        {QStringLiteral("cover_path"), QStringLiteral("file:///tmp/peerpolis-artwork/dsotm.jpg")},
+        {QStringLiteral("recording_mbid"), QStringLiteral("mbid-time")},
+        {QStringLiteral("duration_ms"), 413000},
+    };
+    audio.playTrack(track);
+    QVERIFY(audio.resolving());
+    // Intentionally omit mime_type and provide codec="flac" so C++ infers audio/flac
+    // instead of sending empty or silently falling back to audio/mpeg.
+    audio.applyResolvedStream(QVariantMap{
+        {QStringLiteral("candidate_id"), QStringLiteral("cand-time")},
+        {QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/time")},
+        {QStringLiteral("codec"), QStringLiteral("flac")},
+    });
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), 1, 3000);
+    QCOMPARE(rawBackend->playCalls, 0);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("album_artist")).toString(),
+             QStringLiteral("Pink Floyd"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("track_number")).toInt(), 4);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("cover_path")).toString(),
+             QStringLiteral("/tmp/peerpolis-artwork/dsotm.jpg"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("codec")).toString(), QStringLiteral("flac"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("content_type")).toString(),
+             QStringLiteral("audio/flac"));
 }
 
 QTEST_MAIN(TestM66_1Ui)

@@ -246,12 +246,49 @@ type bundleIntegrity struct {
 	Digest    string `json:"digest"`
 }
 
+type bundleCastDiscovery struct {
+	AvahiActive       bool     `json:"avahi_active"`
+	MDNSActive        bool     `json:"mdns_active"`
+	ContinuousRunning bool     `json:"continuous_running"`
+	Interfaces        []string `json:"interfaces,omitempty"`
+	DevicesCount      int      `json:"devices_count"`
+	ChromecastCount   int      `json:"chromecast_count"`
+	DLNACount         int      `json:"dlna_count"`
+	LastErrorCode     string   `json:"last_error_code,omitempty"`
+}
+
+type bundleCastMediaServer struct {
+	DaemonLANAvailable  bool `json:"daemon_lan_available"`
+	DaemonPort          int  `json:"daemon_port,omitempty"`
+	ClientFeederRunning bool `json:"client_feeder_running"`
+	ClientFeederPort    int  `json:"client_feeder_port,omitempty"`
+}
+
+type bundleCastSession struct {
+	ActiveKind            string `json:"active_kind,omitempty"`
+	State                 string `json:"state"`
+	Connected             bool   `json:"connected"`
+	Transport             string `json:"transport,omitempty"`
+	LastErrorCode         string `json:"last_error_code,omitempty"`
+	LastDetailedErrorCode int    `json:"last_detailed_error_code,omitempty"`
+}
+
+type bundleCast struct {
+	ChromecastEnabled bool                  `json:"chromecast_enabled"`
+	Supported         bool                  `json:"supported"`
+	GateReason        string                `json:"gate_reason,omitempty"`
+	Discovery         bundleCastDiscovery   `json:"discovery"`
+	MediaServer       bundleCastMediaServer `json:"media_server"`
+	Session           bundleCastSession     `json:"session"`
+}
+
 type diagnosticsBundle struct {
 	BundleVersion int               `json:"bundle_version"`
 	GeneratedAt   string            `json:"generated_at"`
 	Application   bundleApplication `json:"application"`
 	Desktop       bundleDesktop     `json:"desktop"`
 	Daemon        bundleDaemon      `json:"daemon"`
+	Cast          *bundleCast       `json:"cast,omitempty"`
 	Settings      bundleSettings    `json:"settings"`
 	Logs          bundleLogs        `json:"logs"`
 	Integrity     bundleIntegrity   `json:"integrity"`
@@ -584,6 +621,44 @@ func (r *Router) buildDiagnosticsBundle(store *config.SettingsStore, client bund
 				CapabilityState:     boundBundleText(dto.YouTube.CapabilityState),
 				ActiveJobs:          dto.YouTube.ActiveJobs,
 				SearchFailuresTotal: dto.YouTube.SearchFailuresTotal,
+			}
+		}
+		if dto.Cast != nil {
+			ifaces := make([]string, 0, len(dto.Cast.Discovery.Interfaces))
+			for _, name := range dto.Cast.Discovery.Interfaces {
+				clean := sanitizeCastDiagCode(name)
+				if clean != "" {
+					ifaces = append(ifaces, clean)
+				}
+			}
+			b.Cast = &bundleCast{
+				ChromecastEnabled: dto.Cast.ChromecastEnabled,
+				Supported:         dto.Cast.Supported,
+				GateReason:        sanitizeCastDiagCode(dto.Cast.GateReason),
+				Discovery: bundleCastDiscovery{
+					AvahiActive:       dto.Cast.Discovery.AvahiActive,
+					MDNSActive:        dto.Cast.Discovery.MDNSActive,
+					ContinuousRunning: dto.Cast.Discovery.ContinuousRunning,
+					Interfaces:        ifaces,
+					DevicesCount:      dto.Cast.Discovery.DevicesCount,
+					ChromecastCount:   dto.Cast.Discovery.ChromecastCount,
+					DLNACount:         dto.Cast.Discovery.DLNACount,
+					LastErrorCode:     sanitizeCastDiagCode(dto.Cast.Discovery.LastErrorCode),
+				},
+				MediaServer: bundleCastMediaServer{
+					DaemonLANAvailable:  dto.Cast.MediaServer.DaemonLANAvailable,
+					DaemonPort:          dto.Cast.MediaServer.DaemonPort,
+					ClientFeederRunning: dto.Cast.MediaServer.ClientFeederRunning,
+					ClientFeederPort:    dto.Cast.MediaServer.ClientFeederPort,
+				},
+				Session: bundleCastSession{
+					ActiveKind:            sanitizeCastDiagCode(dto.Cast.Session.ActiveKind),
+					State:                 sanitizeCastDiagCode(dto.Cast.Session.State),
+					Connected:             dto.Cast.Session.Connected,
+					Transport:             sanitizeCastDiagCode(dto.Cast.Session.Transport),
+					LastErrorCode:         sanitizeCastDiagCode(dto.Cast.Session.LastErrorCode),
+					LastDetailedErrorCode: dto.Cast.Session.LastDetailedErrorCode,
+				},
 			}
 		}
 	}

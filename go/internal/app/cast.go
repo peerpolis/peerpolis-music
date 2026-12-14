@@ -440,6 +440,7 @@ type castManager struct {
 	emit       func(eventType string, payload any)
 	localLib   castLocalLibrary
 	localSrv   *cast.LocalMediaServer
+	artworkDir string
 
 	devices    []cast.Device
 	devicesAt  time.Time
@@ -547,6 +548,74 @@ func (m *castManager) setLocalLibrary(lib castLocalLibrary) {
 	m.localLib = lib
 	m.gateAt = time.Time{}
 	m.mu.Unlock()
+}
+
+// setArtworkDir configures the sole directory from which client-cached cover
+// art may be read and served during cast.prepare.
+func (m *castManager) setArtworkDir(dir string) {
+	m.mu.Lock()
+	m.artworkDir = strings.TrimSpace(dir)
+	m.mu.Unlock()
+}
+
+func (m *castManager) getArtworkDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.artworkDir
+}
+
+// readVerifiedCover validates that coverPath resolves (after EvalSymlinks) to a
+// regular file strictly contained inside m.artworkDir, within 512 KiB, and
+// matching JPEG/PNG/WebP magic bytes. It never logs or echoes coverPath.
+func (m *castManager) readVerifiedCover(coverPath string) ([]byte, string, string, bool) {
+	raw := strings.TrimSpace(coverPath)
+	if raw == "" {
+		return nil, "", "", false
+	}
+	if strings.HasPrefix(strings.ToLower(raw), "file://") {
+		raw = castFileURLToPath(raw)
+		if raw == "" {
+			return nil, "", "", false
+		}
+	}
+	artDir := m.getArtworkDir()
+	if artDir == "" {
+		return nil, "", "", false
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(filepath.Clean(artDir))
+	if err != nil {
+		return nil, "", "", false
+	}
+	resolvedRoot, err = filepath.Abs(resolvedRoot)
+	if err != nil {
+		return nil, "", "", false
+	}
+	resolvedFile, err := filepath.EvalSymlinks(filepath.Clean(raw))
+	if err != nil {
+		return nil, "", "", false
+	}
+	resolvedFile, err = filepath.Abs(resolvedFile)
+	if err != nil {
+		return nil, "", "", false
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedFile)
+	if err != nil || rel == "" || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, "", "", false
+	}
+	info, err := os.Stat(resolvedFile)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > cast.MaxCastCoverBytes {
+		return nil, "", "", false
+	}
+	data, err := os.ReadFile(resolvedFile)
+	if err != nil {
+		return nil, "", "", false
+	}
+	mime, ok := cast.ValidateCoverImageBytes(data)
+	if !ok {
+		return nil, "", "", false
+	}
+	return data, mime, resolvedFile, true
 }
 
 // Close stops any live renderer session, local media feeder, and continuous discovery (core shutdown).
@@ -1250,10 +1319,12 @@ func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServ
 		return nil, cast.NewError("media_server_unreachable", fmt.Sprintf(castCopyNoServer, strings.Join(lanURLs, ", ")))
 	}
 	mediaURL := ""
+	selectedBase := ""
 	for _, candidate := range ranked {
 		probe := candidate + "/media/" + url.PathEscape(objectID)
 		if m.preflightMedia(ctx, probe) {
 			mediaURL = probe
+			selectedBase = candidate
 			break
 		}
 	}
@@ -1264,20 +1335,56 @@ func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServ
 	title := firstNonEmpty(item.GetTitle(), in.Title)
 	artist := firstNonEmpty(item.GetArtist(), in.ArtistName)
 	album := firstNonEmpty(item.GetAlbum(), in.Album)
+	albumArtist := firstNonEmpty(item.GetAlbumArtist(), in.AlbumArtist)
+	trackNum := int(item.GetTrackNo())
+	if trackNum <= 0 && in.TrackNumber > 0 {
+		trackNum = in.TrackNumber
+	}
 	duration := in.DurationMS
 	if duration <= 0 {
 		duration = 0
 	}
-	mimeType := firstNonEmpty(item.GetMimeType(), "audio/mpeg")
+	mimeType := cast.InferAudioMIME(
+		firstNonEmpty(item.GetMimeType(), in.ContentType),
+		firstNonEmpty(item.GetCodec(), in.Codec),
+		firstNonEmpty(item.GetRelPath(), mediaURL),
+	)
+
+	artURL := ""
+	if selectedBase != "" {
+		artProbe := selectedBase + "/art/" + url.PathEscape(objectID)
+		if m.preflightMedia(ctx, artProbe) {
+			artURL = artProbe
+		}
+	}
+	if artURL == "" {
+		if _, coverMime, resolvedCover, ok := m.readVerifiedCover(in.CoverPath); ok {
+			m.mu.Lock()
+			localSrv := m.localSrv
+			artDir := m.artworkDir
+			m.mu.Unlock()
+			if localSrv != nil && localSrv.HasLAN() && artDir != "" {
+				if artRel, _, _, _, artErr := localSrv.RegisterArt(resolvedCover, []string{artDir}, coverMime); artErr == nil {
+					if localBase := pickCastMediaBaseWithNets(localSrv.LANURLs(), device.IP, m.ifaceNets()); localBase != "" {
+						artURL = localBase + artRel
+					}
+				}
+			}
+		}
+	}
+
 	track := cast.Track{
-		ObjectID:   objectID,
-		Title:      title,
-		Artist:     artist,
-		Album:      album,
-		MimeType:   mimeType,
-		SizeBytes:  castSizeBytes(item.GetSizeBytes()),
-		DurationMS: duration,
-		MediaURL:   mediaURL,
+		ObjectID:    objectID,
+		Title:       title,
+		Artist:      artist,
+		Album:       album,
+		AlbumArtist: albumArtist,
+		TrackNumber: trackNum,
+		ArtURL:      artURL,
+		MimeType:    mimeType,
+		SizeBytes:   castSizeBytes(item.GetSizeBytes()),
+		DurationMS:  duration,
+		MediaURL:    mediaURL,
 	}
 	handoff := &castHandoff{
 		device:     device,
@@ -1301,11 +1408,24 @@ func (m *castManager) registerCastSource(ctx context.Context, status *pbv1.Media
 	}
 	callCtx, cancel := context.WithTimeout(ctx, castResolveTimeout)
 	defer cancel()
+	mimeType := cast.InferAudioMIME(in.ContentType, in.Codec, in.StreamURL)
+	artBytes, artMime, _, hasArt := m.readVerifiedCover(in.CoverPath)
 	resp, err := m.client.RegisterCastStream(callCtx, &pbv1.RegisterCastStreamRequest{
 		StreamUrl:   strings.TrimSpace(in.StreamURL),
-		ContentType: strings.TrimSpace(in.ContentType),
+		ContentType: mimeType,
 		DurationMs:  in.DurationMS,
+		ArtBytes:    artBytes,
+		ArtMime:     artMime,
 	})
+	if err != nil && hasArt {
+		// Older daemon or strict validation rejected artwork bytes: retry once
+		// without artwork so audio playback always succeeds.
+		resp, err = m.client.RegisterCastStream(callCtx, &pbv1.RegisterCastStreamRequest{
+			StreamUrl:   strings.TrimSpace(in.StreamURL),
+			ContentType: mimeType,
+			DurationMs:  in.DurationMS,
+		})
+	}
 	if err != nil {
 		return nil, cast.NewError("stream_not_castable", castCopyStreamFailed)
 	}
@@ -1327,17 +1447,28 @@ func (m *castManager) registerCastSource(ctx context.Context, status *pbv1.Media
 		}
 	}
 	mediaURL := base + path
+	artURL := ""
+	if artPath := strings.TrimSpace(resp.GetArtPath()); strings.HasPrefix(artPath, "/") {
+		artURL = base + artPath
+	}
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		title = "Now playing"
 	}
+	trackNum := in.TrackNumber
+	if trackNum < 0 {
+		trackNum = 0
+	}
 	track := cast.Track{
-		Title:      title,
-		Artist:     in.ArtistName,
-		Album:      in.Album,
-		MimeType:   strings.TrimSpace(in.ContentType),
-		DurationMS: in.DurationMS,
-		MediaURL:   mediaURL,
+		Title:       title,
+		Artist:      in.ArtistName,
+		Album:       in.Album,
+		AlbumArtist: strings.TrimSpace(in.AlbumArtist),
+		TrackNumber: trackNum,
+		ArtURL:      artURL,
+		MimeType:    mimeType,
+		DurationMS:  in.DurationMS,
+		MediaURL:    mediaURL,
 	}
 	return &castHandoff{
 		device:     device,
@@ -1346,7 +1477,7 @@ func (m *castManager) registerCastSource(ctx context.Context, status *pbv1.Media
 		metadata:   cast.DIDL(track),
 		title:      title,
 		durationMS: in.DurationMS,
-		mimeType:   strings.TrimSpace(in.ContentType),
+		mimeType:   mimeType,
 	}, nil
 }
 
@@ -1368,10 +1499,11 @@ func (m *castManager) prepareLocalFile(ctx context.Context, device cast.Device, 
 	if !localSrv.HasLAN() {
 		return nil, cast.NewError("media_server_loopback", castCopyLoopback)
 	}
+	mimeHint := cast.InferAudioMIME(firstNonEmpty(in.ContentType, localFile.MimeType), in.Codec, localFile.AbsPath)
 	relPath, mimeType, sizeBytes, _, err := localSrv.RegisterFile(
 		localFile.AbsPath,
 		localFile.Roots,
-		firstNonEmpty(strings.TrimSpace(in.ContentType), localFile.MimeType),
+		mimeHint,
 	)
 	if err != nil {
 		return nil, cast.NewError("stream_not_castable", castCopyStreamFailed)
@@ -1382,6 +1514,14 @@ func (m *castManager) prepareLocalFile(ctx context.Context, device cast.Device, 
 		return nil, cast.NewError("media_server_loopback", castCopyLoopback)
 	}
 	mediaURL := base + relPath
+	artURL := ""
+	if _, coverMime, resolvedCover, ok := m.readVerifiedCover(in.CoverPath); ok {
+		if artDir := m.getArtworkDir(); artDir != "" {
+			if artRel, _, _, _, artErr := localSrv.RegisterArt(resolvedCover, []string{artDir}, coverMime); artErr == nil {
+				artURL = base + artRel
+			}
+		}
+	}
 	title := firstNonEmpty(in.Title, localFile.Title, "Now playing")
 	artist := firstNonEmpty(in.ArtistName, localFile.Artist)
 	album := firstNonEmpty(in.Album, localFile.Album)
@@ -1389,14 +1529,21 @@ func (m *castManager) prepareLocalFile(ctx context.Context, device cast.Device, 
 	if duration < 0 {
 		duration = 0
 	}
+	trackNum := in.TrackNumber
+	if trackNum < 0 {
+		trackNum = 0
+	}
 	track := cast.Track{
-		Title:      title,
-		Artist:     artist,
-		Album:      album,
-		MimeType:   mimeType,
-		SizeBytes:  sizeBytes,
-		DurationMS: duration,
-		MediaURL:   mediaURL,
+		Title:       title,
+		Artist:      artist,
+		Album:       album,
+		AlbumArtist: strings.TrimSpace(in.AlbumArtist),
+		TrackNumber: trackNum,
+		ArtURL:      artURL,
+		MimeType:    mimeType,
+		SizeBytes:   sizeBytes,
+		DurationMS:  duration,
+		MediaURL:    mediaURL,
 	}
 	return &castHandoff{
 		device:     device,
@@ -1714,6 +1861,10 @@ type castTrackRequest struct {
 	Title         string `json:"title"`
 	ArtistName    string `json:"artist_name"`
 	Album         string `json:"album_title"`
+	AlbumArtist   string `json:"album_artist"`
+	TrackNumber   int    `json:"track_number"`
+	CoverPath     string `json:"cover_path"`
+	Codec         string `json:"codec"`
 	DurationMS    int64  `json:"duration_ms"`
 	TrackKey      string `json:"track_key"`
 	RecordingMBID string `json:"recording_mbid"`
@@ -1725,6 +1876,191 @@ type castTrackRequest struct {
 	// verified client-local file (UI M66.10.1).
 	StreamURL   string `json:"stream_url"`
 	ContentType string `json:"content_type"`
+}
+
+// CastDiscoveryDiagnosticsDTO is the redacted casting discovery projection
+// exposed in diagnostics.get and support bundles (zero IPs, URLs, or names).
+type CastDiscoveryDiagnosticsDTO struct {
+	AvahiActive       bool     `json:"avahi_active"`
+	MDNSActive        bool     `json:"mdns_active"`
+	ContinuousRunning bool     `json:"continuous_running"`
+	Interfaces        []string `json:"interfaces,omitempty"`
+	DevicesCount      int      `json:"devices_count"`
+	ChromecastCount   int      `json:"chromecast_count"`
+	DLNACount         int      `json:"dlna_count"`
+	LastErrorCode     string   `json:"last_error_code,omitempty"`
+}
+
+// CastMediaServerDiagnosticsDTO exposes port hints only (never hosts, IPs, or URLs).
+type CastMediaServerDiagnosticsDTO struct {
+	DaemonLANAvailable  bool `json:"daemon_lan_available"`
+	DaemonPort          int  `json:"daemon_port,omitempty"`
+	ClientFeederRunning bool `json:"client_feeder_running"`
+	ClientFeederPort    int  `json:"client_feeder_port,omitempty"`
+}
+
+// CastSessionDiagnosticsDTO exposes redacted cast session health.
+type CastSessionDiagnosticsDTO struct {
+	ActiveKind            string `json:"active_kind,omitempty"`
+	State                 string `json:"state"`
+	Connected             bool   `json:"connected"`
+	Transport             string `json:"transport,omitempty"`
+	LastErrorCode         string `json:"last_error_code,omitempty"`
+	LastDetailedErrorCode int    `json:"last_detailed_error_code,omitempty"`
+}
+
+// CastDiagnosticsDTO is the strictly redacted casting diagnostics summary.
+type CastDiagnosticsDTO struct {
+	ChromecastEnabled bool                          `json:"chromecast_enabled"`
+	Supported         bool                          `json:"supported"`
+	GateReason        string                        `json:"gate_reason,omitempty"`
+	Discovery         CastDiscoveryDiagnosticsDTO   `json:"discovery"`
+	MediaServer       CastMediaServerDiagnosticsDTO `json:"media_server"`
+	Session           CastSessionDiagnosticsDTO     `json:"session"`
+}
+
+func (m *castManager) diagnosticsSnapshot(ctx context.Context) *CastDiagnosticsDTO {
+	if m == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	gate := m.gateFor(ctx)
+	devices, _ := m.devicesSnapshot()
+	ccCount, dlnaCount := 0, 0
+	for _, dev := range devices {
+		if dev.TransportKind() == cast.KindChromecast {
+			ccCount++
+		} else {
+			dlnaCount++
+		}
+	}
+
+	m.mu.Lock()
+	status := m.status
+	activeKind := m.activeKind
+	localSrv := m.localSrv
+	mdns := m.mdns
+	chrome := m.chrome
+	m.mu.Unlock()
+
+	m.liveMu.Lock()
+	liveRunning := m.liveRunning
+	m.liveMu.Unlock()
+
+	disc := CastDiscoveryDiagnosticsDTO{
+		ContinuousRunning: liveRunning,
+		DevicesCount:      len(devices),
+		ChromecastCount:   ccCount,
+		DLNACount:         dlnaCount,
+	}
+	if diagProvider, ok := mdns.(interface {
+		DiagnosticsSnapshot() chromecast.DiscoveryDiagnostics
+	}); ok {
+		dd := diagProvider.DiagnosticsSnapshot()
+		disc.AvahiActive = dd.AvahiActive
+		disc.MDNSActive = dd.MDNSActive
+		if dd.ContinuousRunning {
+			disc.ContinuousRunning = true
+		}
+		if len(dd.Interfaces) > 0 {
+			disc.Interfaces = append([]string(nil), dd.Interfaces...)
+		}
+		disc.LastErrorCode = sanitizeCastDiagCode(dd.LastErrorCode)
+	}
+
+	ms := CastMediaServerDiagnosticsDTO{}
+	if status != nil && status.GetEnabled() && len(status.GetLanUrls()) > 0 {
+		for _, raw := range status.GetLanUrls() {
+			if p := extractURLPort(raw); p > 0 {
+				ms.DaemonLANAvailable = true
+				ms.DaemonPort = p
+				break
+			}
+		}
+	}
+	if localSrv != nil {
+		if port := localSrv.Port(); port > 0 {
+			ms.ClientFeederRunning = true
+			ms.ClientFeederPort = port
+		}
+	}
+
+	sessDiag := CastSessionDiagnosticsDTO{
+		ActiveKind: sanitizeCastDiagCode(activeKind),
+		State:      cast.StateIdle,
+	}
+	if chromeDiag, ok := chrome.(interface {
+		DiagnosticsSnapshot() chromecast.SessionDiagnostics
+	}); ok &&
+		(activeKind == cast.KindChromecast || activeKind == "") {
+		sd := chromeDiag.DiagnosticsSnapshot()
+		sessDiag.State = sanitizeCastDiagCode(sd.State)
+		if sessDiag.State == "" {
+			sessDiag.State = cast.StateIdle
+		}
+		sessDiag.Connected = sd.Connected
+		sessDiag.Transport = sanitizeCastDiagCode(sd.Transport)
+		sessDiag.LastErrorCode = sanitizeCastDiagCode(sd.LastErrorCode)
+		sessDiag.LastDetailedErrorCode = sd.LastDetailedErrorCode
+		if sd.Connected && sessDiag.ActiveKind == "" {
+			sessDiag.ActiveKind = cast.KindChromecast
+		}
+	} else if active := m.activeSession(); active != nil {
+		snap := active.Snapshot()
+		sessDiag.State = sanitizeCastDiagCode(snap.State)
+		if sessDiag.State == "" {
+			sessDiag.State = cast.StateIdle
+		}
+		sessDiag.Connected = active.Connected() || active.Active()
+		sessDiag.Transport = sanitizeCastDiagCode(snap.Transport)
+		sessDiag.LastErrorCode = sanitizeCastDiagCode(snap.ErrorCode)
+	}
+
+	return &CastDiagnosticsDTO{
+		ChromecastEnabled: m.chromecastEnabled(),
+		Supported:         gate.Supported,
+		GateReason:        sanitizeCastDiagCode(gate.Reason),
+		Discovery:         disc,
+		MediaServer:       ms,
+		Session:           sessDiag,
+	}
+}
+
+func extractURLPort(raw string) int {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return 0
+	}
+	portStr := parsed.Port()
+	if portStr == "" {
+		return 0
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 || p > 65535 {
+		return 0
+	}
+	return p
+}
+
+// sanitizeCastDiagCode restricts diagnostics enum/error codes to short
+// alphanumeric/underscore tokens so raw paths, URLs, or tokens can never slip in.
+func sanitizeCastDiagCode(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if len(raw) > 48 {
+		raw = raw[:48]
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return ""
+		}
+	}
+	return raw
 }
 
 type castPrepareRequest struct {
@@ -2006,8 +2342,15 @@ func (r *Router) handleCastPrepare(ctx context.Context, reqJSON []byte) []byte {
 		return EncodeErrorCode("invalid_argument", errors.New("Invalid cast.prepare request."))
 	}
 	track := req.Track
-	if len(track.Title) > castMaxTextBytes || len(track.ArtistName) > castMaxTextBytes || len(track.Album) > castMaxTextBytes {
+	if len(track.Title) > castMaxTextBytes || len(track.ArtistName) > castMaxTextBytes ||
+		len(track.Album) > castMaxTextBytes || len(track.AlbumArtist) > castMaxTextBytes {
 		return EncodeErrorCode("invalid_argument", errors.New("Track metadata is too long to cast."))
+	}
+	if len(track.Codec) > 64 {
+		track.Codec = track.Codec[:64]
+	}
+	if len(track.CoverPath) > 4096 {
+		track.CoverPath = ""
 	}
 	devices, _ := m.devicesSnapshot()
 	device, ok := m.pickDevice(devices, req.DeviceUDN)

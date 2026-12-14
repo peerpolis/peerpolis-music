@@ -265,20 +265,31 @@ type mdnsOptions struct {
 	minWindow       time.Duration
 }
 
+// DiscoveryDiagnostics is a strictly redacted read-only view of Chromecast
+// discovery backends (interface names only, zero IPs/URLs/paths/device names).
+type DiscoveryDiagnostics struct {
+	AvahiActive       bool
+	MDNSActive        bool
+	ContinuousRunning bool
+	Interfaces        []string
+	LastErrorCode     string
+}
+
 // MDNS discovers _googlecast._tcp.local devices using a continuous pure-Go
 // RFC 6762 stateful mDNS browser combined with an opportunistic Linux Avahi
 // D-Bus listener. Zero value is ready for production use.
 type MDNS struct {
 	opts *mdnsOptions
 
-	mu       sync.Mutex
-	started  bool
-	store    *deviceStore
-	browser  *mdnsBrowser
-	avahi    avahiRunner
-	onUpdate func([]cast.Device)
-	startErr error
-	cancel   context.CancelFunc
+	mu            sync.Mutex
+	started       bool
+	store         *deviceStore
+	browser       *mdnsBrowser
+	avahi         avahiRunner
+	onUpdate      func([]cast.Device)
+	startErr      error
+	lastErrorCode string
+	cancel        context.CancelFunc
 }
 
 func newMDNSWithOptions(opts mdnsOptions) *MDNS {
@@ -353,11 +364,14 @@ func (m *MDNS) Start(ctx context.Context, onUpdate func([]cast.Device)) {
 	var (
 		startedBackends int
 		errs            []error
+		mdnsFailed      bool
+		avahiFailed     bool
 	)
 
 	if err := browser.Start(runCtx); err != nil {
 		logger.Warn("chromecast discovery: mDNS browser failed to start", "err", err)
 		errs = append(errs, err)
+		mdnsFailed = true
 	} else {
 		startedBackends++
 		m.mu.Lock()
@@ -375,6 +389,7 @@ func (m *MDNS) Start(ctx context.Context, onUpdate func([]cast.Device)) {
 			if err := av.Start(runCtx); err != nil {
 				logger.Debug("chromecast discovery: avahi backend unavailable", "err", err)
 				errs = append(errs, err)
+				avahiFailed = true
 			} else {
 				startedBackends++
 				m.mu.Lock()
@@ -384,11 +399,18 @@ func (m *MDNS) Start(ctx context.Context, onUpdate func([]cast.Device)) {
 		}
 	}
 
+	m.mu.Lock()
 	if startedBackends == 0 && len(errs) > 0 {
-		m.mu.Lock()
 		m.startErr = errors.Join(errs...)
-		m.mu.Unlock()
+		m.lastErrorCode = "discovery_unavailable"
+	} else if mdnsFailed {
+		m.lastErrorCode = "mdns_bind_failed"
+	} else if avahiFailed {
+		m.lastErrorCode = "avahi_unavailable"
+	} else {
+		m.lastErrorCode = ""
 	}
+	m.mu.Unlock()
 }
 
 // Browse implements Discoverer. When the continuous browser is already running,
@@ -479,6 +501,34 @@ func (m *MDNS) TriggerProbe() {
 	m.mu.Unlock()
 	if browser != nil {
 		browser.TriggerProbe()
+	}
+}
+
+// DiagnosticsSnapshot returns a strictly redacted view of discovery backend state.
+func (m *MDNS) DiagnosticsSnapshot() DiscoveryDiagnostics {
+	if m == nil {
+		return DiscoveryDiagnostics{}
+	}
+	m.mu.Lock()
+	started := m.started
+	browser := m.browser
+	avahiActive := m.avahi != nil
+	mdnsActive := browser != nil
+	lastErr := m.lastErrorCode
+	m.mu.Unlock()
+
+	var ifaces []string
+	if browser != nil {
+		if lister, ok := browser.transport.(interface{ InterfaceNames() []string }); ok {
+			ifaces = lister.InterfaceNames()
+		}
+	}
+	return DiscoveryDiagnostics{
+		AvahiActive:       avahiActive,
+		MDNSActive:        mdnsActive,
+		ContinuousRunning: started,
+		Interfaces:        ifaces,
+		LastErrorCode:     lastErr,
 	}
 }
 

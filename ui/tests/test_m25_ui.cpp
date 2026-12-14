@@ -1177,6 +1177,80 @@ private slots:
         }
         verifyNoWarnings(harness.warnings);
     }
+
+    void m66_12CastDiagnosticsCardRendersRedactedSummary()
+    {
+        StubCoreBridge bridge;
+        bridge.setDaemonConnected(true);
+        bridge.setCapabilities(true,
+                               QVariantMap { {QStringLiteral("network_diagnostics"), true} },
+                               QVariantMap {});
+        Harness harness;
+        harness.expose(&bridge);
+        Host host;
+        QVERIFY(host.ready());
+
+        auto component = harness.comp(QStringLiteral("DiagnosticsView"));
+        QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+        std::unique_ptr<QQuickItem> view(
+            qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+        QVERIFY(view != nullptr);
+        host.attach(view.get());
+        QTest::qWait(30);
+
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "refresh"));
+        QTest::qWait(30);
+        const QString diagId = bridge.lastRequestIdFor(QStringLiteral("diagnostics.get"));
+        QVERIFY2(!diagId.isEmpty(), "diagnostics.get was not requested");
+
+        QVariantMap reply = networkDiagnosticsReply(QVariantList {}, 0, QVariantList {}, 0,
+                                                    QStringLiteral("empty"));
+        reply.insert(QStringLiteral("cast"), QVariantMap {
+            {QStringLiteral("chromecast_enabled"), true},
+            {QStringLiteral("supported"), true},
+            {QStringLiteral("discovery"), QVariantMap {
+                {QStringLiteral("avahi_active"), true},
+                {QStringLiteral("mdns_active"), true},
+                {QStringLiteral("continuous_running"), true},
+                {QStringLiteral("interfaces"), QStringList { QStringLiteral("wlp0s20f3") }},
+                {QStringLiteral("devices_count"), 2},
+                {QStringLiteral("chromecast_count"), 1},
+                {QStringLiteral("dlna_count"), 1},
+            }},
+            {QStringLiteral("media_server"), QVariantMap {
+                {QStringLiteral("daemon_lan_available"), true},
+                {QStringLiteral("daemon_port"), 18420},
+                {QStringLiteral("client_feeder_running"), true},
+                {QStringLiteral("client_feeder_port"), 49201},
+            }},
+            {QStringLiteral("session"), QVariantMap {
+                {QStringLiteral("state"), QStringLiteral("active")},
+                {QStringLiteral("connected"), true},
+                {QStringLiteral("active_kind"), QStringLiteral("chromecast")},
+                {QStringLiteral("transport"), QStringLiteral("PLAYING")},
+                {QStringLiteral("last_error_code"), QStringLiteral("load_failed")},
+                {QStringLiteral("last_detailed_error_code"), 104},
+            }},
+        });
+        bridge.reply(diagId, QStringLiteral("diagnostics.get"), reply);
+        QTest::qWait(50);
+
+        const QList<QQuickItem*> cards = findItems(view.get(), QStringLiteral("castDiagnosticsCard"));
+        QCOMPARE(cards.size(), 1);
+        QVERIFY(cards.first()->isVisible());
+
+        const QString cardText = labelTexts(cards.first()).join(QStringLiteral(" | "));
+        QVERIFY2(cardText.contains(QStringLiteral("Enabled")), qPrintable(cardText));
+        QVERIFY2(cardText.contains(QStringLiteral("Supported")), qPrintable(cardText));
+        QVERIFY2(cardText.contains(QStringLiteral("wlp0s20f3")), qPrintable(cardText));
+        QVERIFY2(cardText.contains(QStringLiteral("port 18420")), qPrintable(cardText));
+        QVERIFY2(cardText.contains(QStringLiteral("port 49201")), qPrintable(cardText));
+        QVERIFY2(cardText.contains(QStringLiteral("load_failed (104)")), qPrintable(cardText));
+        QVERIFY2(!cardText.contains(QStringLiteral("http://")), qPrintable(cardText));
+        QVERIFY2(!cardText.contains(QStringLiteral("file://")), qPrintable(cardText));
+        QVERIFY2(!cardText.contains(QStringLiteral("/cast/")), qPrintable(cardText));
+        verifyNoWarnings(harness.warnings);
+    }
 };
 
 QTEST_MAIN(TestM25Ui)

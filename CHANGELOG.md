@@ -6,6 +6,57 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.119.0] - 2026-12-14
+
+### Milestone
+
+- UI Milestone 66.12 — Cast Cover Art, Rich Metadata & Redacted Diagnostics
+  ([SPEC.md §8 UI M66.12](SPEC.md#ui-milestone-6612-cast-cover-art-rich-metadata--redacted-diagnostics)).
+
+### Added
+
+- Shared pure-Go `cast.InferAudioMIME`, `cast.ValidateCoverImageBytes`, and
+  `cast.MaxCastCoverBytes` (`512 KiB`) helpers in `go/internal/cast/didl.go`
+  plus `AlbumArtist`, `TrackNumber`, and `ArtURL` on `cast.Track`.
+- 3-tier cast cover art resolution in `go/internal/app/cast.go` (wired to
+  `paths.ArtworkDir` in `router.go`): Tier 1 daemon `/art/tr<hash>` (`HEAD`
+  probe with fallback to verified local cover), Tier 2 daemon `/cast-art/<token>`
+  via `RegisterCastStream` `art_bytes`/`art_mime` (with single retry without art
+  and clean omission on older daemons `< Core M34.4`), and Tier 3 client local
+  feeder `/client-art/<token>` after `filepath.EvalSymlinks` containment inside
+  `ArtworkDir`.
+- Strictly redacted cast diagnostics (`CastDiagnosticsDTO` in `diagnostics.get`
+  for both connected and offline modes, `bundleCast` in
+  `diagnostics.bundle.preview`/`save`, `Session.DiagnosticsSnapshot()`,
+  `MDNS.DiagnosticsSnapshot()`, and a read-only `castDiagnosticsCard` in
+  `ui/qml/views/DiagnosticsView.qml`) exposing Avahi/mDNS backend flags,
+  interface names, device counts, daemon/client media port hints, and sanitized
+  last error / detailed error codes with zero filesystem paths, URLs, tokens,
+  device names, or LAN IP addresses.
+- Go and offscreen UI tests covering DIDL cover art & MIME, CASTV2
+  `MusicTrackMediaMetadata`, 3-tier art registration & containment rejection,
+  old-daemon degradation, diagnostics redaction, C++ metadata/cover/codec
+  propagation, and `DiagnosticsView` rendering (`TestM66_12*`, `m66_1_ui`,
+  `m25_ui`, `m24_1_ui`).
+
+### Changed
+
+- Replaced `vcast.LoadMediaCommand`/`vcast.MediaMetadata` in
+  `go/internal/cast/chromecast/session.go` with full CASTV2
+  `MusicTrackMediaMetadata` (`metadataType: 3`, `title`, `artist`, `albumName`,
+  `albumArtist`, `subtitle`, `trackNumber`, `images: [{url}]`), `media.duration`,
+  float `currentTime`, and inferred `contentType`.
+- Updated `cast.DIDL` (`go/internal/cast/didl.go`) to emit
+  `<upnp:albumArtURI>` and `<upnp:originalTrackNumber>` with accurate inferred
+  `protocolInfo` MIME while keeping `parentID="-1"`.
+- Hardened `LocalMediaServer.RegisterArt` (`go/internal/cast/local_server.go`)
+  to enforce the `512 KiB` cap and JPEG/PNG/WebP magic-byte validation,
+  matching Core M34.4 `/cast-art/<token>` invariants.
+- Forwarded `album_artist`, `track_number`, normalized `cover_path` (`file://`
+  converted to local path), inferred `content_type`, and `codec` across
+  `AudioController`, `AudioCastPlayer`, `CastController`, and
+  `GoCastBackend::prepare`.
+
 ## [0.118.0] - 2026-12-14
 
 ### Milestone

@@ -58,6 +58,7 @@ Item {
     property var bandwidthPolicy: null
     property bool headlessSeedbox: false
     property string metricsAddr: ""
+    property var castDiagnostics: null
 
     // Port mapping & internet reachability (UI M25 / Core M16)
     property string internetReachability: "unknown"
@@ -364,6 +365,7 @@ Item {
         trackersTotal = Number(data.trackers_total || 0)
         trackersLimit = Number(data.trackers_limit || 0)
         trackerStates = data.tracker_states || []
+        castDiagnostics = data.cast !== undefined ? data.cast : null
     }
 
     onVisibleChanged: {
@@ -1861,6 +1863,129 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // UI M66.12: Read-only redacted Casting diagnostics summary card
+            // (zero filesystem paths, URLs, tokens, device names, or LAN IPs).
+            Rectangle {
+                id: castDiagnosticsCard
+                objectName: "castDiagnosticsCard"
+                visible: diagnosticsView.castDiagnostics !== null
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceLg
+                Layout.rightMargin: Theme.spaceLg
+                Layout.bottomMargin: Theme.spaceLg
+                implicitHeight: castDiagCol.implicitHeight + Theme.spaceLg * 2
+                radius: Theme.radiusMd
+                color: Theme.bgElevated
+                border.color: Theme.borderSubtle
+                border.width: 1
+
+                readonly property var castData: diagnosticsView.castDiagnostics || ({})
+                readonly property var discoveryData: castData.discovery || ({})
+                readonly property var mediaServerData: castData.media_server || ({})
+                readonly property var sessionData: castData.session || ({})
+
+                ColumnLayout {
+                    id: castDiagCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Casting")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontLg
+                        font.bold: true
+                        Accessible.role: Accessible.StaticText
+                    }
+
+                    Label {
+                        objectName: "castDiagnosticsSupportLabel"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        Accessible.role: Accessible.StaticText
+                        text: {
+                            var enabledText = castDiagnosticsCard.castData.chromecast_enabled ? qsTr("Enabled") : qsTr("Disabled")
+                            var supportedText = castDiagnosticsCard.castData.supported ? qsTr("Supported") : qsTr("Unavailable")
+                            var gate = String(castDiagnosticsCard.castData.gate_reason || "")
+                            var base = qsTr("Chromecast: %1  •  Status: %2").arg(enabledText).arg(supportedText)
+                            return gate.length > 0 ? (base + " (" + gate + ")") : base
+                        }
+                    }
+
+                    Label {
+                        objectName: "castDiagnosticsDiscoveryLabel"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        Accessible.role: Accessible.StaticText
+                        text: {
+                            var d = castDiagnosticsCard.discoveryData
+                            var avahi = d.avahi_active ? qsTr("active") : qsTr("off")
+                            var mdns = d.mdns_active ? qsTr("active") : qsTr("off")
+                            var ifaces = (d.interfaces && d.interfaces.length > 0) ? d.interfaces.join(", ") : qsTr("none")
+                            var base = qsTr("Discovery: Avahi %1  •  mDNS %2  •  Interfaces: %3  •  Devices: %4 (%5 Chromecast, %6 DLNA)")
+                                .arg(avahi)
+                                .arg(mdns)
+                                .arg(ifaces)
+                                .arg(Number(d.devices_count || 0))
+                                .arg(Number(d.chromecast_count || 0))
+                                .arg(Number(d.dlna_count || 0))
+                            var errCode = String(d.last_error_code || "")
+                            return errCode.length > 0 ? (base + "  •  " + qsTr("Last error: %1").arg(errCode)) : base
+                        }
+                    }
+
+                    Label {
+                        objectName: "castDiagnosticsMediaServerLabel"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSm
+                        Accessible.role: Accessible.StaticText
+                        text: {
+                            var m = castDiagnosticsCard.mediaServerData
+                            var daemonPort = Number(m.daemon_port || 0) > 0
+                                ? qsTr("port %1").arg(Number(m.daemon_port))
+                                : (m.daemon_lan_available ? qsTr("available") : qsTr("unavailable"))
+                            var feederPort = Number(m.client_feeder_port || 0) > 0
+                                ? qsTr("port %1").arg(Number(m.client_feeder_port))
+                                : qsTr("idle")
+                            return qsTr("Media ports: Daemon LAN %1  •  Client feeder %2").arg(daemonPort).arg(feederPort)
+                        }
+                    }
+
+                    Label {
+                        objectName: "castDiagnosticsSessionLabel"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontXs
+                        Accessible.role: Accessible.StaticText
+                        text: {
+                            var s = castDiagnosticsCard.sessionData
+                            var parts = [
+                                qsTr("Session: %1").arg(String(s.state || "idle")),
+                                s.connected ? qsTr("connected") : qsTr("disconnected")
+                            ]
+                            if (s.active_kind) parts.push(String(s.active_kind))
+                            if (s.transport) parts.push(String(s.transport))
+                            var errCode = String(s.last_error_code || "")
+                            if (errCode.length > 0) {
+                                var detail = Number(s.last_detailed_error_code || 0)
+                                parts.push(detail > 0
+                                    ? qsTr("last error: %1 (%2)").arg(errCode).arg(detail)
+                                    : qsTr("last error: %1").arg(errCode))
+                            }
+                            return parts.join("  •  ")
                         }
                     }
                 }

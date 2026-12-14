@@ -1250,6 +1250,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		_ = r.Emit(eventType, payload)
 	})
 	r.castMgr.setLocalLibrary(newStoreCastLocalLibrary(offlineStore, offlineMgr, mirrorStore, mirrorMgr))
+	r.castMgr.setArtworkDir(paths.ArtworkDir)
 	r.daemonConnectedFn = func() bool { return daemonClient != nil && daemonClient.IsConnected() }
 	r.debridSource = sourceMgr
 	r.partyMgr = partyMgr

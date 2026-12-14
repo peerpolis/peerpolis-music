@@ -817,3 +817,68 @@ func TestM66_11CloseAndReceiverStatusHandled(t *testing.T) {
 		}
 	})
 }
+
+func TestM66_12ChromecastLoadIncludesAlbumNameAndCoverArt(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	req := testRequest()
+	req.Track.Title = "Digital Love"
+	req.Track.Artist = "Daft Punk"
+	req.Track.Album = "Discovery"
+	req.Track.AlbumArtist = "Daft Punk"
+	req.Track.TrackNumber = 3
+	req.Track.ArtURL = "http://192.168.1.42:17424/art/tr2d26df985c269c3b7894e902"
+	req.Track.MimeType = "audio/flac"
+	req.Track.DurationMS = 301_000
+	req.DurationMS = 301_000
+	req.PositionMS = 45_500
+
+	if err := session.Start(context.Background(), req); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	load, ok := fake.Find("LOAD")
+	if !ok {
+		t.Fatalf("LOAD not sent: %v", fake.Types())
+	}
+	media, _ := load.Payload["media"].(map[string]any)
+	if media == nil {
+		t.Fatalf("LOAD missing media object: %+v", load.Payload)
+	}
+	if got, _ := media["contentType"].(string); got != "audio/flac" {
+		t.Fatalf("contentType = %q, want audio/flac", got)
+	}
+	if dur, _ := media["duration"].(float64); dur < 300.9 || dur > 301.1 {
+		t.Fatalf("media.duration = %v, want 301", media["duration"])
+	}
+	meta, _ := media["metadata"].(map[string]any)
+	if meta == nil {
+		t.Fatalf("media missing metadata: %+v", media)
+	}
+	if kind, _ := meta["metadataType"].(float64); kind != 3 {
+		t.Fatalf("metadataType = %v, want 3", meta["metadataType"])
+	}
+	if meta["title"] != "Digital Love" || meta["artist"] != "Daft Punk" {
+		t.Fatalf("title/artist = %+v", meta)
+	}
+	if meta["albumName"] != "Discovery" {
+		t.Fatalf("albumName = %v, want Discovery", meta["albumName"])
+	}
+	if meta["albumArtist"] != "Daft Punk" {
+		t.Fatalf("albumArtist = %v, want Daft Punk", meta["albumArtist"])
+	}
+	if num, _ := meta["trackNumber"].(float64); int(num) != 3 {
+		t.Fatalf("trackNumber = %v, want 3", meta["trackNumber"])
+	}
+	images, _ := meta["images"].([]any)
+	if len(images) != 1 {
+		t.Fatalf("images = %+v, want 1 entry", meta["images"])
+	}
+	img0, _ := images[0].(map[string]any)
+	if img0["url"] != req.Track.ArtURL {
+		t.Fatalf("images[0].url = %v, want %q", img0["url"], req.Track.ArtURL)
+	}
+}

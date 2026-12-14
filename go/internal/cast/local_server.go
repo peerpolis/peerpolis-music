@@ -116,7 +116,29 @@ func (s *LocalMediaServer) registerPath(absPath string, allowedRoots []string, c
 	if err != nil {
 		return "", "", 0, time.Time{}, err
 	}
-	mimeType := inferLocalMediaMIME(resolved, contentType, isArt)
+	var mimeType string
+	if isArt {
+		if info.Size() <= 0 || info.Size() > MaxCastCoverBytes {
+			return "", "", 0, time.Time{}, errors.New("cover artwork exceeds 512 KiB size limit")
+		}
+		f, oerr := os.Open(resolved)
+		if oerr != nil {
+			return "", "", 0, time.Time{}, fmt.Errorf("open cover artwork: %w", oerr)
+		}
+		var hdr [16]byte
+		n, rerr := io.ReadFull(f, hdr[:])
+		_ = f.Close()
+		if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return "", "", 0, time.Time{}, fmt.Errorf("read cover artwork header: %w", rerr)
+		}
+		detected, ok := ValidateCoverImageBytes(hdr[:n])
+		if !ok {
+			return "", "", 0, time.Time{}, errors.New("cover artwork is not a valid JPEG, PNG, or WebP image")
+		}
+		mimeType = detected
+	} else {
+		mimeType = inferLocalMediaMIME(resolved, contentType, false)
+	}
 
 	if err := s.ensureStarted(); err != nil {
 		return "", "", 0, time.Time{}, err
