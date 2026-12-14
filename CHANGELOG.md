@@ -6,6 +6,21 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+### Milestone
+
+- UI Milestone 86 — Upload Row Core Display Metadata Adoption
+  ([SPEC.md §8 UI M86](SPEC.md#ui-milestone-86-upload-row-core-display-metadata-adoption)).
+  Registered in this preparation worktree; the mirrored contract and generated
+  stubs are synced with Core M40 (`cf194a7`, core `0.63.0`). Implementation and
+  the `0.114.0` release record land with the milestone.
+
+### Added
+
+- Mirrored the Core M40 `SwarmBottleneckSummary`
+  `display_title`/`display_artist`/`display_album` fields in the client contract
+  and registered their display-only adoption for upload rows; the local UI M61.1
+  identity index keeps precedence and "Open album" still requires an MBID.
+
 ## [0.113.0] - 2026-12-13
 
 ### Milestone

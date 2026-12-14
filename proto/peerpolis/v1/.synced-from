@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
 core_repo=../peerpolis
-core_commit=a8ddab9a0cc15ab7e04f26e69b44e8fa9bd5bb57
-core_commit_subject=feat(core-m42): cross-device library inventory state
-api_proto_sha256=757be943d4c96dc951c768cc230f37b60a87090ae97f515ecc7bf153e5eef441
+core_commit=cf194a7066740d9380a23ebf4b0eb524f2b180e5
+core_commit_subject=feat(m40): swarm bottleneck display metadata
+api_proto_sha256=c41a24b300a8640440da6c6e9928a64f22391857b1702abc2d46b5351f9bc68f
 core_proto_sha256=a5c213e03a0dcf18b13fa326968b0d708c6e568fa163530b8216c4f61424e04a
 rpc_count=145
