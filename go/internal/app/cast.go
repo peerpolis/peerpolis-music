@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/cast/chromecast"
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
@@ -72,10 +75,11 @@ const (
 	castCopyCastingOff   = "Casting is turned off. Enable Chromecast in Settings, or turn on the media server's DLNA face in peerpolisd."
 	castCopyNoServer     = "Could not reach PeerPolis's media server at %s."
 	castCopyNoDevices    = "No cast devices found. Make sure your TV or speaker is on the same network."
-	castCopyNotLibrary   = "This track isn't in your shared library, so it can't be cast. Casting works for tracks in your PeerPolis library."
+	castCopyNotLibrary   = "Couldn't prepare this track for casting. Check your connection or try playing it first."
 	castCopyOldManifest  = "Casting this track needs peerpolisd 0.56.0 or newer (library manifest)."
 	castCopyNoMedia      = "The media server can't serve this track right now."
-	castCopyStreamFailed = "This track can't be cast right now. Keep it playing here and try again."
+	castCopyStreamFailed = "Couldn't prepare this track for casting. Check your connection or try playing it first."
+	castCopyOfflineOnly  = "This track isn't available offline. Connect to PeerPolis Core to cast it."
 	castCopyNoDiscovery  = "Couldn't search for cast devices."
 	castCopyExpired      = "Cast information expired. Try again."
 	castCopyDisconnected = "Lost the connection to PeerPolis Core."
@@ -158,6 +162,267 @@ type castSession interface {
 	Close()
 }
 
+// castLocalFile is a verified client-owned local audio file eligible to be fed
+// over cast.LocalMediaServer (/client-cast/<token>).
+type castLocalFile struct {
+	AbsPath   string
+	ContentID string
+	Title     string
+	Artist    string
+	Album     string
+	MimeType  string
+	SizeBytes int64
+	Roots     []string
+}
+
+// castLocalLibrary is the narrow testable seam over OfflinePinStore and
+// MirrorStore used by Tier 3 universal cast resolution (UI M66.10.1).
+type castLocalLibrary interface {
+	HasLocalMedia(ctx context.Context) bool
+	FindForTrack(ctx context.Context, req castTrackRequest) (*castLocalFile, bool)
+}
+
+type storeCastLocalLibrary struct {
+	offlineStore *library.OfflinePinStore
+	offlineMgr   *library.OfflinePinManager
+	mirrorStore  *library.MirrorStore
+	mirrorMgr    *library.MirrorManager
+}
+
+func newStoreCastLocalLibrary(
+	offlineStore *library.OfflinePinStore,
+	offlineMgr *library.OfflinePinManager,
+	mirrorStore *library.MirrorStore,
+	mirrorMgr *library.MirrorManager,
+) castLocalLibrary {
+	if offlineStore == nil && mirrorStore == nil {
+		return nil
+	}
+	return &storeCastLocalLibrary{
+		offlineStore: offlineStore,
+		offlineMgr:   offlineMgr,
+		mirrorStore:  mirrorStore,
+		mirrorMgr:    mirrorMgr,
+	}
+}
+
+func (l *storeCastLocalLibrary) HasLocalMedia(ctx context.Context) bool {
+	if l == nil {
+		return false
+	}
+	if l.offlineStore != nil {
+		if stats, err := l.offlineStore.Stats(ctx); err == nil && stats.PinnedCount > 0 {
+			return true
+		}
+	}
+	if l.mirrorStore != nil {
+		if stats, err := l.mirrorStore.Stats(ctx); err == nil && stats.PresentItems > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *storeCastLocalLibrary) allowedRoots(extra ...string) []string {
+	seen := make(map[string]struct{}, 4)
+	roots := make([]string, 0, 4)
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+	if l.offlineMgr != nil {
+		add(l.offlineMgr.OfflineDir())
+	}
+	if l.mirrorMgr != nil {
+		add(l.mirrorMgr.MirrorDir())
+	}
+	for _, dir := range extra {
+		add(dir)
+	}
+	return roots
+}
+
+func (l *storeCastLocalLibrary) FindForTrack(ctx context.Context, req castTrackRequest) (*castLocalFile, bool) {
+	if l == nil {
+		return nil, false
+	}
+	reqStreamPath := castFileURLToPath(req.StreamURL)
+
+	fromPin := func(p library.OfflinePin) (*castLocalFile, bool) {
+		if !strings.EqualFold(strings.TrimSpace(p.Status), library.OfflineStatusPinned) {
+			return nil, false
+		}
+		if strings.EqualFold(strings.TrimSpace(p.LibraryState), "missing") {
+			return nil, false
+		}
+		absPath := strings.TrimSpace(p.LocalPath)
+		if absPath == "" {
+			return nil, false
+		}
+		info, ok := castExistingRegularFile(absPath)
+		if !ok {
+			return nil, false
+		}
+		roots := l.allowedRoots(p.RootPath)
+		if len(roots) == 0 {
+			return nil, false
+		}
+		return &castLocalFile{
+			AbsPath:   absPath,
+			ContentID: strings.TrimSpace(p.ContentID),
+			Title:     strings.TrimSpace(p.Title),
+			Artist:    strings.TrimSpace(p.Artist),
+			Album:     strings.TrimSpace(p.Album),
+			SizeBytes: info.Size(),
+			Roots:     roots,
+		}, true
+	}
+
+	fromMirror := func(it *library.MirrorItem) (*castLocalFile, bool) {
+		if it == nil || !strings.EqualFold(strings.TrimSpace(it.State), library.MirrorStatePresent) {
+			return nil, false
+		}
+		absPath := strings.TrimSpace(it.LocalPath)
+		if absPath == "" {
+			return nil, false
+		}
+		info, ok := castExistingRegularFile(absPath)
+		if !ok {
+			return nil, false
+		}
+		roots := l.allowedRoots(it.MirrorRoot)
+		if len(roots) == 0 {
+			return nil, false
+		}
+		return &castLocalFile{
+			AbsPath:   absPath,
+			ContentID: strings.TrimSpace(it.ContentID),
+			Title:     strings.TrimSpace(it.Title),
+			Artist:    strings.TrimSpace(it.Artist),
+			Album:     strings.TrimSpace(it.Album),
+			SizeBytes: info.Size(),
+			Roots:     roots,
+		}, true
+	}
+
+	// 1. Exact candidate_id lookup ("offline:<pin_id>").
+	if l.offlineStore != nil && strings.HasPrefix(strings.TrimSpace(req.CandidateID), "offline:") {
+		pinID := strings.TrimPrefix(strings.TrimSpace(req.CandidateID), "offline:")
+		if pin, found, err := l.offlineStore.GetPinByID(ctx, pinID); err == nil && found {
+			if f, ok := fromPin(pin); ok {
+				return f, true
+			}
+		}
+	}
+
+	// 2. ContentID lookup in MirrorStore and OfflinePinStore.
+	if cid := normalizeCastContentID(req.ContentID); cid != "" {
+		if l.mirrorStore != nil {
+			if it, found, err := l.mirrorStore.GetItem(ctx, cid); err == nil && found {
+				if f, ok := fromMirror(it); ok {
+					return f, true
+				}
+			}
+		}
+		if l.offlineStore != nil {
+			if pins, err := l.offlineStore.ListPinsByTrack(ctx, req.TrackKey, req.RecordingMBID, req.ArtistName, req.Title, 16); err == nil {
+				for _, pin := range pins {
+					if normalizeCastContentID(pin.ContentID) == cid {
+						if f, ok := fromPin(pin); ok {
+							return f, true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Track-key / recording_mbid / artist+title lookup in OfflinePinStore.
+	if l.offlineStore != nil {
+		if pins, err := l.offlineStore.ListPinsByTrack(ctx, req.TrackKey, req.RecordingMBID, req.ArtistName, req.Title, 16); err == nil && len(pins) > 0 {
+			var best *castLocalFile
+			bestRank := 99
+			for _, pin := range pins {
+				f, ok := fromPin(pin)
+				if !ok {
+					continue
+				}
+				// Prefer the exact verified file matching the player's file:// stream URL.
+				if reqStreamPath != "" && filepath.Clean(f.AbsPath) == reqStreamPath {
+					return f, true
+				}
+				rank := 3
+				switch library.NormalizePinKind(pin.PinKind) {
+				case library.PinKindDeliberate:
+					rank = 1
+				case library.PinKindAutoCache:
+					rank = 2
+				}
+				if best == nil || rank < bestRank {
+					best = f
+					bestRank = rank
+				}
+			}
+			if best != nil {
+				return best, true
+			}
+		}
+	}
+
+	// 4. MirrorStore lookup by track identity or verified mirror path.
+	if l.mirrorStore != nil {
+		if reqStreamPath != "" {
+			if it, found, err := l.mirrorStore.GetItemByPath(ctx, reqStreamPath); err == nil && found {
+				if f, ok := fromMirror(it); ok {
+					return f, true
+				}
+			}
+		}
+		if it, found, err := l.mirrorStore.FindPresentByTrack(ctx, req.TrackKey, req.RecordingMBID, req.ArtistName, req.Title); err == nil && found {
+			if f, ok := fromMirror(it); ok {
+				return f, true
+			}
+		}
+	}
+
+	return nil, false
+}
+
+func castFileURLToPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "file") {
+		return ""
+	}
+	if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+		return ""
+	}
+	p := filepath.FromSlash(parsed.Path)
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(p)
+}
+
+func castExistingRegularFile(absPath string) (os.FileInfo, bool) {
+	info, err := os.Stat(absPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return nil, false
+	}
+	return info, true
+}
+
 // castManager owns discovery, prepare tokens and the live session.
 type castManager struct {
 	mu         sync.Mutex
@@ -171,6 +436,8 @@ type castManager struct {
 	chrome     castSession
 	activeKind string
 	emit       func(eventType string, payload any)
+	localLib   castLocalLibrary
+	localSrv   *cast.LocalMediaServer
 
 	devices    []cast.Device
 	devicesAt  time.Time
@@ -234,6 +501,7 @@ func newCastManager(client castRPCClient, settings *config.SettingsStore, logger
 		closeCtx:    closeCtx,
 		closeCancel: closeCancel,
 		ifaceNetsFn: hostInterfaceNets,
+		localSrv:    cast.NewLocalMediaServer(logger),
 	}
 	m.dlna = cast.NewSession(m.onEvent, time.Now)
 	m.chrome = chromecast.NewSession(m.onEvent, time.Now, nil)
@@ -268,7 +536,15 @@ func (m *castManager) setClient(client castRPCClient) {
 	m.mu.Unlock()
 }
 
-// Close stops any live renderer session and continuous discovery (core shutdown).
+// setLocalLibrary attaches the client-owned offline/mirror stores used by Tier 3 casting.
+func (m *castManager) setLocalLibrary(lib castLocalLibrary) {
+	m.mu.Lock()
+	m.localLib = lib
+	m.gateAt = time.Time{}
+	m.mu.Unlock()
+}
+
+// Close stops any live renderer session, local media feeder, and continuous discovery (core shutdown).
 func (m *castManager) Close() {
 	if m == nil {
 		return
@@ -277,6 +553,9 @@ func (m *castManager) Close() {
 		m.closeCancel()
 	}
 	m.stopLiveDiscovery()
+	if m.localSrv != nil {
+		_ = m.localSrv.Close()
+	}
 	if m.dlna != nil {
 		m.dlna.Close()
 	}
@@ -505,23 +784,49 @@ func (m *castManager) now() time.Time { return time.Now() }
 
 // evaluateGate performs the ordered capability check. The media server is the
 // shared dependency; the DLNA face is only required by the DLNA backend, so a
-// Chromecast-only setup works with dlna=false.
+// Chromecast-only setup works with dlna=false. When peerpolisd is disconnected
+// or its media server is unavailable, Chromecast remains available if verified
+// client-local media exists and the host has a LAN IPv4 for LocalMediaServer.
 func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaServerStatus) {
+	chromecastEnabled := m.chromecastEnabled()
+	localFallback := func(reason, msg string, status *pbv1.MediaServerStatus) (castGate, *pbv1.MediaServerStatus) {
+		m.mu.Lock()
+		localLib := m.localLib
+		localSrv := m.localSrv
+		m.mu.Unlock()
+		if chromecastEnabled && localLib != nil && localSrv != nil && localSrv.HasLAN() && localLib.HasLocalMedia(ctx) {
+			return castGate{
+				Supported: true,
+				Backends: map[string]castBackendGate{
+					cast.KindDLNA: {
+						Supported: false,
+						Reason:    reason,
+						Message:   msg,
+					},
+					cast.KindChromecast: {
+						Supported: true,
+					},
+				},
+			}, status
+		}
+		return castGate{Reason: reason, Message: msg}, status
+	}
+
 	if m.client == nil || !m.client.IsConnected() {
-		return castGate{Reason: "not_connected", Message: castCopyNotConnected}, nil
+		return localFallback("not_connected", castCopyNotConnected, nil)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, castStatusTimeout)
 	defer cancel()
 	resp, err := m.client.GetMediaServerInfo(callCtx)
 	if err != nil {
 		if errors.Is(err, daemon.ErrMediaServerUnsupported) {
-			return castGate{Reason: "unsupported_daemon", Message: castCopyOldDaemon}, nil
+			return localFallback("unsupported_daemon", castCopyOldDaemon, nil)
 		}
-		return castGate{Reason: "media_server_unreachable", Message: castCopyDisconnected}, nil
+		return localFallback("media_server_unreachable", castCopyDisconnected, nil)
 	}
 	status := resp.GetStatus()
 	if status == nil || !status.GetEnabled() {
-		return castGate{Reason: "media_server_disabled", Message: castCopyDisabled}, status
+		return localFallback("media_server_disabled", castCopyDisabled, status)
 	}
 	candidates := make([]string, 0, len(status.GetLanUrls()))
 	for _, raw := range status.GetLanUrls() {
@@ -530,7 +835,7 @@ func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaSe
 		}
 	}
 	if len(candidates) == 0 {
-		return castGate{Reason: "media_server_loopback", Message: castCopyLoopback}, status
+		return localFallback("media_server_loopback", castCopyLoopback, status)
 	}
 	base := candidates[0]
 
@@ -543,22 +848,18 @@ func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaSe
 			break
 		}
 	}
-	dlna := castBackendGate{Supported: reachable && status.GetDlnaEnabled()}
-	if reachable && !status.GetDlnaEnabled() {
+	if !reachable {
+		return localFallback("media_server_unreachable", fmt.Sprintf(castCopyNoServer, base), status)
+	}
+	dlna := castBackendGate{Supported: status.GetDlnaEnabled()}
+	if !status.GetDlnaEnabled() {
 		dlna.Reason = "dlna_disabled"
 		dlna.Message = castCopyDLNA
 	}
-	chromecastEnabled := m.chromecastEnabled()
-	chrome := castBackendGate{Supported: reachable && chromecastEnabled}
-	if reachable && !chromecastEnabled {
+	chrome := castBackendGate{Supported: chromecastEnabled}
+	if !chromecastEnabled {
 		chrome.Reason = "chromecast_disabled"
 		chrome.Message = castCopyChromecast
-	}
-	if !reachable {
-		dlna.Reason = "media_server_unreachable"
-		dlna.Message = fmt.Sprintf(castCopyNoServer, base)
-		chrome.Reason = "media_server_unreachable"
-		chrome.Message = dlna.Message
 	}
 
 	gate := castGate{
@@ -570,9 +871,6 @@ func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaSe
 	}
 	if !gate.Supported {
 		switch {
-		case !reachable:
-			gate.Reason = "media_server_unreachable"
-			gate.Message = fmt.Sprintf(castCopyNoServer, base)
 		case !status.GetDlnaEnabled() && !chromecastEnabled:
 			gate.Reason = "cast_disabled"
 			gate.Message = castCopyCastingOff
@@ -780,7 +1078,9 @@ func (m *castManager) discoverDLNA(ctx context.Context) ([]cast.Device, error) {
 	return devices, nil
 }
 
-// prepare resolves the current track and stores a short-lived prepare token.
+// prepare resolves the current track across all three tiers (daemon unified
+// library, daemon loopback stream proxy, and verified client-local media
+// feeder) and stores a short-lived prepare token.
 func (m *castManager) prepare(ctx context.Context, device cast.Device, in castTrackRequest) (string, castPrepare, *cast.Error) {
 	status, gate := m.mediaStatus(ctx)
 	if !gate.Supported {
@@ -790,12 +1090,48 @@ func (m *castManager) prepare(ctx context.Context, device cast.Device, in castTr
 		}
 		return "", castPrepare{}, cast.NewError(code, gate.Message)
 	}
-	handoff, cerr := m.resolveHandoff(ctx, status, device, in)
-	if cerr != nil && cast.ErrorCode(cerr) == "track_not_in_library" && strings.TrimSpace(in.StreamURL) != "" {
-		handoff, cerr = m.registerCastSource(ctx, status, device, in)
+	daemonReady := m.client != nil && m.client.IsConnected() &&
+		status != nil && status.GetEnabled() && len(status.GetLanUrls()) > 0
+
+	var (
+		handoff  *castHandoff
+		tier1Err *cast.Error
+		tier2Err *cast.Error
+	)
+
+	// Tier 1: Daemon Unified Library (/media/tr<hash>).
+	if daemonReady {
+		handoff, tier1Err = m.resolveHandoff(ctx, status, device, in)
 	}
-	if cerr != nil {
-		return "", castPrepare{}, cerr
+
+	// Tier 2: Daemon Loopback Stream Proxy (/cast/<token>) for http(s):// streams only.
+	if handoff == nil && daemonReady && isCastHTTPStreamURL(in.StreamURL) {
+		if tier1Err == nil || cast.ErrorCode(tier1Err) == "track_not_in_library" {
+			handoff, tier2Err = m.registerCastSource(ctx, status, device, in)
+		}
+	}
+
+	// Tier 3: Client Local Cast Media Feeder (/client-cast/<token>) for verified
+	// client-owned OfflinePinStore / MirrorStore files.
+	if handoff == nil {
+		var tier3Err *cast.Error
+		handoff, tier3Err = m.prepareLocalFile(ctx, device, in)
+		if handoff == nil && tier3Err != nil && !daemonReady {
+			return "", castPrepare{}, tier3Err
+		}
+	}
+
+	if handoff == nil {
+		if !daemonReady {
+			return "", castPrepare{}, cast.NewError("track_not_available_offline", castCopyOfflineOnly)
+		}
+		if tier2Err != nil {
+			return "", castPrepare{}, tier2Err
+		}
+		if tier1Err != nil {
+			return "", castPrepare{}, tier1Err
+		}
+		return "", castPrepare{}, cast.NewError("track_not_in_library", castCopyNotLibrary)
 	}
 	entry := castPrepare{
 		device:     device,
@@ -853,29 +1189,36 @@ func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServ
 	callCtx, cancel := context.WithTimeout(ctx, castResolveTimeout)
 	defer cancel()
 
-	var item *pbv1.LibraryItemInfo
-	switch {
-	case normalizeCastContentID(in.ContentID) != "":
-		resp, err := m.client.ResolveLibraryPath(callCtx, &pbv1.LibraryKey{ContentId: normalizeCastContentID(in.ContentID)})
+	var (
+		item      *pbv1.LibraryItemInfo
+		oldDaemon bool
+	)
+	if cid := normalizeCastContentID(in.ContentID); cid != "" {
+		resp, err := m.client.ResolveLibraryPath(callCtx, &pbv1.LibraryKey{ContentId: cid})
 		if err != nil {
-			return nil, castResolveError(err)
+			if errors.Is(err, daemon.ErrFeatureUnsupported) {
+				return nil, castResolveError(err)
+			}
+		} else if resp.GetFound() && resp.GetItem() != nil {
+			item = resp.GetItem()
 		}
-		if !resp.GetFound() || resp.GetItem() == nil {
-			return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
+	}
+	if item == nil {
+		if root, ok := parseCastPiecesRoot(in.PiecesRoot); ok {
+			resp, err := m.client.ResolveLibraryPath(callCtx, &pbv1.LibraryKey{PiecesRoot: root})
+			if err != nil {
+				if errors.Is(err, daemon.ErrFeatureUnsupported) {
+					return nil, castResolveError(err)
+				}
+			} else if resp.GetFound() && resp.GetItem() != nil {
+				item = resp.GetItem()
+			}
 		}
-		item = resp.GetItem()
-	case func() bool { _, ok := parseCastPiecesRoot(in.PiecesRoot); return ok }():
-		root, _ := parseCastPiecesRoot(in.PiecesRoot)
-		resp, err := m.client.ResolveLibraryPath(callCtx, &pbv1.LibraryKey{PiecesRoot: root})
-		if err != nil {
-			return nil, castResolveError(err)
-		}
-		if !resp.GetFound() || resp.GetItem() == nil {
-			return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
-		}
-		item = resp.GetItem()
-	default:
-		contentID, ok, oldDaemon := m.matchManifest(callCtx, in)
+	}
+	if item == nil {
+		var contentID string
+		var ok bool
+		contentID, ok, oldDaemon = m.matchManifest(callCtx, in)
 		if oldDaemon {
 			return nil, cast.NewError("track_not_in_library", castCopyOldManifest)
 		}
@@ -1002,6 +1345,79 @@ func (m *castManager) registerCastSource(ctx context.Context, status *pbv1.Media
 	}, nil
 }
 
+// prepareLocalFile resolves a verified client-owned file (OfflinePinStore or
+// MirrorStore) and registers it on cast.LocalMediaServer (/client-cast/<token>).
+// It NEVER trusts an arbitrary file:// path not owned by those stores.
+func (m *castManager) prepareLocalFile(ctx context.Context, device cast.Device, in castTrackRequest) (*castHandoff, *cast.Error) {
+	m.mu.Lock()
+	localLib := m.localLib
+	localSrv := m.localSrv
+	m.mu.Unlock()
+	if localLib == nil || localSrv == nil {
+		return nil, nil
+	}
+	localFile, found := localLib.FindForTrack(ctx, in)
+	if !found || localFile == nil {
+		return nil, nil
+	}
+	if !localSrv.HasLAN() {
+		return nil, cast.NewError("media_server_loopback", castCopyLoopback)
+	}
+	relPath, mimeType, sizeBytes, _, err := localSrv.RegisterFile(
+		localFile.AbsPath,
+		localFile.Roots,
+		firstNonEmpty(strings.TrimSpace(in.ContentType), localFile.MimeType),
+	)
+	if err != nil {
+		return nil, cast.NewError("stream_not_castable", castCopyStreamFailed)
+	}
+	lanURLs := localSrv.LANURLs()
+	base := pickCastMediaBaseWithNets(lanURLs, device.IP, m.ifaceNets())
+	if base == "" {
+		return nil, cast.NewError("media_server_loopback", castCopyLoopback)
+	}
+	mediaURL := base + relPath
+	title := firstNonEmpty(in.Title, localFile.Title, "Now playing")
+	artist := firstNonEmpty(in.ArtistName, localFile.Artist)
+	album := firstNonEmpty(in.Album, localFile.Album)
+	duration := in.DurationMS
+	if duration < 0 {
+		duration = 0
+	}
+	track := cast.Track{
+		Title:      title,
+		Artist:     artist,
+		Album:      album,
+		MimeType:   mimeType,
+		SizeBytes:  sizeBytes,
+		DurationMS: duration,
+		MediaURL:   mediaURL,
+	}
+	return &castHandoff{
+		device:     device,
+		track:      track,
+		mediaURL:   mediaURL,
+		metadata:   cast.DIDL(track),
+		title:      title,
+		durationMS: duration,
+		mimeType:   mimeType,
+		sizeBytes:  sizeBytes,
+	}, nil
+}
+
+func isCastHTTPStreamURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	return (scheme == "http" || scheme == "https") && parsed.Host != ""
+}
+
 func castResolveError(err error) *cast.Error {
 	if errors.Is(err, daemon.ErrFeatureUnsupported) {
 		return cast.NewError("track_not_in_library", castCopyOldManifest)
@@ -1009,7 +1425,11 @@ func castResolveError(err error) *cast.Error {
 	return cast.NewError("track_not_in_library", castCopyNotLibrary)
 }
 
-// matchManifest finds exactly one present library track by title+artist.
+// matchManifest finds the best present daemon library track matching title and
+// artist. Exact (title, artist, album) matches are preferred; if none match,
+// (title, artist) matches are used so album edition differences (e.g. Deluxe)
+// or missing album tags never block casting. When multiple present versions
+// exist (e.g. FLAC + MP3), the best copy is chosen deterministically.
 func (m *castManager) matchManifest(ctx context.Context, in castTrackRequest) (contentID string, ok bool, oldDaemon bool) {
 	title := normalizeCastText(in.Title)
 	artist := normalizeCastText(in.ArtistName)
@@ -1017,8 +1437,12 @@ func (m *castManager) matchManifest(ctx context.Context, in castTrackRequest) (c
 		return "", false, false
 	}
 	album := normalizeCastText(in.Album)
-	var offset uint32
-	scanned := 0
+	var (
+		offset       uint32
+		scanned      int
+		exactMatches []*pbv1.ManifestTrack
+		looseMatches []*pbv1.ManifestTrack
+	)
 	for page := 0; page < castManifestMaxPages && scanned < castManifestMaxScan; page++ {
 		resp, err := m.client.ExportLibraryManifest(ctx, &pbv1.ExportLibraryManifestRequest{
 			Section: pbv1.ManifestSection_MANIFEST_SECTION_TRACKS,
@@ -1031,7 +1455,6 @@ func (m *castManager) matchManifest(ctx context.Context, in castTrackRequest) (c
 			}
 			return "", false, false
 		}
-		matches := make([]string, 0, 2)
 		for _, tr := range resp.GetTracks() {
 			scanned++
 			if !strings.EqualFold(strings.TrimSpace(tr.GetState()), "present") {
@@ -1040,27 +1463,21 @@ func (m *castManager) matchManifest(ctx context.Context, in castTrackRequest) (c
 			if normalizeCastText(tr.GetTitle()) != title {
 				continue
 			}
-			if artist != "" && normalizeCastText(tr.GetArtist()) != artist {
+			if artist != "" {
+				trArtist := normalizeCastText(tr.GetArtist())
+				trAlbumArtist := normalizeCastText(tr.GetAlbumArtist())
+				if trArtist != artist && trAlbumArtist != artist {
+					continue
+				}
+			}
+			if normalizeCastContentID(tr.GetContentId()) == "" {
 				continue
 			}
-			if album != "" && normalizeCastText(tr.GetAlbum()) != album {
-				continue
+			if album == "" || normalizeCastText(tr.GetAlbum()) == album {
+				exactMatches = append(exactMatches, tr)
+			} else {
+				looseMatches = append(looseMatches, tr)
 			}
-			if cid := normalizeCastContentID(tr.GetContentId()); cid != "" {
-				matches = append(matches, cid)
-			}
-		}
-		if len(matches) > 1 {
-			unique := make(map[string]struct{}, len(matches))
-			for _, cid := range matches {
-				unique[cid] = struct{}{}
-			}
-			if len(unique) > 1 {
-				return "", false, false // ambiguous
-			}
-		}
-		if len(matches) == 1 {
-			return matches[0], true, false
 		}
 		next := resp.GetNextOffset()
 		if next <= offset || next >= resp.GetTotal() {
@@ -1068,7 +1485,52 @@ func (m *castManager) matchManifest(ctx context.Context, in castTrackRequest) (c
 		}
 		offset = next
 	}
+	if best := pickBestManifestMatch(exactMatches); best != "" {
+		return best, true, false
+	}
+	if best := pickBestManifestMatch(looseMatches); best != "" {
+		return best, true, false
+	}
 	return "", false, false
+}
+
+func pickBestManifestMatch(candidates []*pbv1.ManifestTrack) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	isLossless := func(tr *pbv1.ManifestTrack) bool {
+		codec := strings.ToLower(strings.TrimSpace(tr.GetCodec()))
+		mime := strings.ToLower(strings.TrimSpace(tr.GetMimeType()))
+		return codec == "flac" || codec == "alac" || codec == "wav" || codec == "aiff" || codec == "wavpack" ||
+			strings.Contains(mime, "flac") || strings.Contains(mime, "wav") || strings.Contains(mime, "aiff")
+	}
+	best := candidates[0]
+	for _, cur := range candidates[1:] {
+		bestLossless := isLossless(best)
+		curLossless := isLossless(cur)
+		if curLossless != bestLossless {
+			if curLossless {
+				best = cur
+			}
+			continue
+		}
+		if cur.GetBitrateKbps() != best.GetBitrateKbps() {
+			if cur.GetBitrateKbps() > best.GetBitrateKbps() {
+				best = cur
+			}
+			continue
+		}
+		if cur.GetSizeBytes() != best.GetSizeBytes() {
+			if cur.GetSizeBytes() > best.GetSizeBytes() {
+				best = cur
+			}
+			continue
+		}
+		if normalizeCastContentID(cur.GetContentId()) < normalizeCastContentID(best.GetContentId()) {
+			best = cur
+		}
+	}
+	return normalizeCastContentID(best.GetContentId())
 }
 
 // preflightMedia verifies the media server will serve the track to the LAN.
@@ -1236,14 +1698,18 @@ func (m *castManager) invalidateGate() {
 // ---------------------------------------------------------------------------
 
 type castTrackRequest struct {
-	Title      string `json:"title"`
-	ArtistName string `json:"artist_name"`
-	Album      string `json:"album_title"`
-	DurationMS int64  `json:"duration_ms"`
-	ContentID  string `json:"content_id"`
-	PiecesRoot string `json:"pieces_root"`
+	Title         string `json:"title"`
+	ArtistName    string `json:"artist_name"`
+	Album         string `json:"album_title"`
+	DurationMS    int64  `json:"duration_ms"`
+	TrackKey      string `json:"track_key"`
+	RecordingMBID string `json:"recording_mbid"`
+	CandidateID   string `json:"candidate_id"`
+	ContentID     string `json:"content_id"`
+	PiecesRoot    string `json:"pieces_root"`
 	// StreamURL lets a non-library track that is already playing locally be
-	// proxied by the core's cast stream endpoint (UI M66.5).
+	// proxied by the core's cast stream endpoint (UI M66.5) or matched to a
+	// verified client-local file (UI M66.10.1).
 	StreamURL   string `json:"stream_url"`
 	ContentType string `json:"content_type"`
 }

@@ -170,7 +170,7 @@ OverlayPanel {
             wrapMode: Text.Wrap
             Accessible.role: Accessible.StaticText
             Accessible.name: text
-            Accessible.description: qsTr("Casting only applies to tracks in your PeerPolis library.")
+            Accessible.description: qsTr("Status notice for the current cast attempt.")
         }
 
         RowLayout {

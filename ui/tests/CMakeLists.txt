@@ -1572,6 +1572,7 @@ qt_add_executable(test_m66_1_ui
     test_m66_1_ui.cpp
     stub_core_bridge.h
     fake_cast_backend.h
+    test_audio_backend.h
 )
 
 target_compile_options(test_m66_1_ui PRIVATE

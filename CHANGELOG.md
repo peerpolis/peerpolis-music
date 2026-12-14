@@ -6,6 +6,62 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.117.0] - 2026-12-14
+
+### Milestone
+
+- UI Milestone 66.10.1 — Universal Cast Source Resolution & Client Local Media
+  Feeder
+  ([SPEC.md §8 UI M66.10.1](SPEC.md#ui-milestone-66101-universal-cast-source-resolution--client-local-media-feeder)).
+
+### Added
+
+- Lazy, read-only, LAN-only, token-gated pure-Go HTTP/1.1 media feeder
+  (`go/internal/cast/local_server.go`) binding `0.0.0.0:0` on demand with
+  128-bit random hex tokens (`/client-cast/<token>`, `/client-art/<token>`),
+  2 h TTL, 64-entry cap, RFC 9110 `Range` + full media CORS headers, LAN peer
+  guard (never trusting `X-Forwarded-For`), 90 s write-stall deadline (no 30 s
+  body timeout), physical-first LAN URL ranking, accurate audio MIME inference,
+  and strict `filepath.EvalSymlinks` root containment verification.
+- `StreamCandidate.ContentID` (`go/internal/resolvers/types.go`,
+  `resolver.go`) propagated through `AudioController`, `CastController`, and
+  `GoCastBackend::prepare` alongside `pieces_root`, `candidate_id`, `track_key`,
+  and `recording_mbid`.
+- `AudioController::resolveCurrentTrackForCast()` for silent cast-only track
+  resolution without starting local audio.
+
+### Fixed
+
+- Universal 3-tier `castManager.prepare` chain (daemon `/media/tr<hash>` →
+  daemon loopback `/cast/<token>` → client `/client-cast/<token>` verified
+  exclusively through `OfflinePinStore`/`MirrorStore`) so daemon library files,
+  client offline pins (`deliberate`/`auto_cache`/`prefetch`), local mirror
+  files, and streamed sources all cast transparently without arbitrary path
+  exposure.
+- Offline-capable Chromecast `evaluateGate`: locally stored tracks cast cleanly
+  even when `peerpolisd` is disconnected or `[mediaserver] enabled = false`,
+  while online-only tracks surface honest offline guidance.
+- Wired `AudioController::castStreamReady` inside `AudioCastPlayer` and updated
+  `CastController::startCast` to auto-resolve paused/restored tracks with empty
+  `currentStreamUrl()` silently without playing locally.
+- Relaxed `matchManifest` to fall back from exact `(title, artist, album)` to
+  `(title, artist)` and pick the best present version deterministically instead
+  of failing on album edition differences or duplicate copies.
+- Replaced misleading library-only error copy in `cast.go` and `CastPicker.qml`.
+
+### Verification
+
+- `TestM66_10_1LocalMediaServerRangeCORSAndLANGuard`,
+  `TestM66_10_1DaemonLibraryFileURLPropagatesContentID`,
+  `TestM66_10_1ClientOfflinePinCastsViaLocalFeeder`,
+  `TestM66_10_1ClientMirrorCastsWhenDaemonOffline`,
+  `TestM66_10_1ClientLocalFeederRejectsArbitraryPath`,
+  `TestM66_10_1MatchManifestHandlesMissingAlbumAndDuplicates`,
+  `TestM66_10_1PausedRestoredTrackAutoResolvesAndCasts`; offscreen `m66_1_ui`,
+  `m66_ui`, `audio_controller`, `m24_1_ui`, `bridge_smoke`; `CGO_ENABLED=0` and
+  `-race` suites; `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.116.0] - 2026-12-14
 
 ### Milestone

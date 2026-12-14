@@ -1,9 +1,11 @@
 // UI Milestone 66.1 offscreen tests: the picker lists both transports and a
 // Chromecast selection runs the same prepare -> pause -> start order as M66.
+#include "audio_controller.h"
 #include "cast_backend.h"
 #include "cast_controller.h"
 #include "fake_cast_backend.h"
 #include "stub_core_bridge.h"
+#include "test_audio_backend.h"
 
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -147,6 +149,7 @@ private slots:
     void repeatOneReplaysCurrent();
     void qmlSelectionUsesChromecastUdn();
     void TestM66_10StaleDeviceRemainsSelectable();
+    void TestM66_10_1PausedRestoredTrackAutoResolvesAndCasts();
 };
 
 void TestM66_1Ui::initTestCase() {
@@ -439,6 +442,74 @@ void TestM66_1Ui::TestM66_10StaleDeviceRemainsSelectable() {
     QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("start")), 3000);
     QCOMPARE(backend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
     QVERIFY(harness.warnings.isEmpty());
+}
+
+void TestM66_1Ui::TestM66_10_1PausedRestoredTrackAutoResolvesAndCasts() {
+    // Real AudioController + production AudioCastPlayer + CastController (NO FakeCastPlayer!).
+    auto mockBackend = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* rawBackend = mockBackend.get();
+    AudioController audio(std::move(mockBackend));
+
+    // Load a paused/restored track that has no open stream URL yet.
+    const QVariantMap restoredTrack{
+        {QStringLiteral("title"), QStringLiteral("Restored Song")},
+        {QStringLiteral("artist_name"), QStringLiteral("Artist R")},
+        {QStringLiteral("album_title"), QStringLiteral("Album R")},
+        {QStringLiteral("recording_mbid"), QStringLiteral("mbid-restored-1")},
+        {QStringLiteral("track_key"), QStringLiteral("mbid:mbid-restored-1")},
+        {QStringLiteral("duration_ms"), 215000},
+    };
+    audio.playTrack(restoredTrack);
+    audio.stop(); // Simulate restored/stopped track with no active stream URL and resolving == false.
+    QVERIFY(audio.hasCurrentTrack());
+    QVERIFY(audio.currentStreamUrl().isEmpty());
+    QVERIFY(!audio.resolving());
+
+    FakeCastBackend backend;
+    backend.setDevices(QVariantList{chromecastDevice()});
+    CastController controller(nullptr, &audio);
+    controller.setBackendForTest(&backend);
+    // Do NOT call setPlayerForTest: this exercises production AudioCastPlayer!
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+
+    // (a) Connect-first fired AND resolveCurrentTrackForCast() started resolving silently.
+    QCOMPARE(backend.calls.count(QStringLiteral("connect")), 1);
+    QCOMPARE(backend.lastConnectUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QVERIFY(audio.resolving());
+
+    // Simulate stream.resolve completing with a daemon library file:// candidate carrying content_id.
+    const QString wantContentId = QStringLiteral("sha256:") + QString(64, QLatin1Char('d'));
+    const QString wantPiecesRoot = QString(64, QLatin1Char('e'));
+    const QVariantMap candidate{
+        {QStringLiteral("candidate_id"), QStringLiteral("daemonlib:pin-42")},
+        {QStringLiteral("tier"), 1},
+        {QStringLiteral("source_label"), QStringLiteral("Local Library")},
+        {QStringLiteral("visibility"), QStringLiteral("ISOLATED")},
+        {QStringLiteral("content_id"), wantContentId},
+        {QStringLiteral("pieces_root"), wantPiecesRoot},
+        {QStringLiteral("stream_url"), QStringLiteral("file:///tmp/peerpolis/library/restored.flac")},
+        {QStringLiteral("mime_type"), QStringLiteral("audio/flac")},
+    };
+    audio.applyResolvedStream(candidate);
+
+    // (b)-(e) AudioCastPlayer forwarded castStreamReady, local play() was NEVER called,
+    // prepare received full track/candidate identity, and cast.start succeeded.
+    QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("start")), 3000);
+    QVERIFY(controller.casting());
+    QCOMPARE(rawBackend->playCalls, 0);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("content_id")).toString(), wantContentId);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("pieces_root")).toString(), wantPiecesRoot);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("candidate_id")).toString(),
+             QStringLiteral("daemonlib:pin-42"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("stream_url")).toString(),
+             QStringLiteral("file:///tmp/peerpolis/library/restored.flac"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("content_type")).toString(),
+             QStringLiteral("audio/flac"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("recording_mbid")).toString(),
+             QStringLiteral("mbid-restored-1"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("track_key")).toString(),
+             QStringLiteral("mbid:mbid-restored-1"));
 }
 
 QTEST_MAIN(TestM66_1Ui)

@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.117.0" date="2026-12-14">
+      <description>
+        <p>
+          Universal cast source resolution and client local media feeder so
+          daemon library tracks, client offline downloads, local library mirror
+          files, streamed sources, and restored paused tracks all cast
+          transparently without library-only errors, including offline-downloaded
+          casting when peerpolisd is disconnected.
+        </p>
+      </description>
+    </release>
     <release version="0.116.0" date="2026-12-14">
       <description>
         <p>

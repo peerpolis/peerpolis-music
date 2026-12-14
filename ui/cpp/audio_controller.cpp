@@ -638,6 +638,14 @@ void AudioController::setCastQueueAdvance(bool active) {
     m_castQueueAdvance = active;
 }
 
+void AudioController::resolveCurrentTrackForCast() {
+    if (!hasCurrentTrack()) {
+        return;
+    }
+    m_castQueueAdvance = true;
+    activateTrack(m_currentTrack);
+}
+
 void AudioController::setCastActive(bool active) {
     if (m_castActive == active) {
         return;
@@ -1888,6 +1896,7 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
     if (m_streamInfoHash.isEmpty()) {
         m_streamInfoHash = m_streamInfoHashV2;
     }
+    m_streamContentId = candidate.value(QStringLiteral("content_id")).toString().trimmed();
     m_streamPiecesRoot = candidate.value(QStringLiteral("pieces_root")).toString();
     m_streamReleaseTitle = candidate.value(QStringLiteral("release_title")).toString();
     m_streamFileIndex = candidate.value(QStringLiteral("file_index"), -1).toInt();
@@ -2723,6 +2732,7 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamGroupId.clear();
     m_streamInfoHash.clear();
     m_streamInfoHashV2.clear();
+    m_streamContentId.clear();
     m_streamPiecesRoot.clear();
     m_streamReleaseTitle.clear();
     m_streamFileIndex = -1;

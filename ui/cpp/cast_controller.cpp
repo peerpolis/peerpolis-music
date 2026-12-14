@@ -13,7 +13,12 @@ class AudioCastPlayer : public CastLocalPlayer {
 public:
     explicit AudioCastPlayer(AudioController* audio, QObject* parent = nullptr)
         : CastLocalPlayer(parent)
-        , m_audio(audio) {}
+        , m_audio(audio) {
+        if (m_audio != nullptr) {
+            connect(m_audio, &AudioController::castStreamReady,
+                    this, &CastLocalPlayer::castStreamReady);
+        }
+    }
 
     bool playing() const override { return m_audio != nullptr && m_audio->playing(); }
     bool buffering() const override {
@@ -31,6 +36,20 @@ public:
     }
     QString currentStreamContentType() const override {
         return m_audio != nullptr ? m_audio->currentStreamContentType() : QString();
+    }
+    QString currentContentId() const override {
+        return m_audio != nullptr ? m_audio->currentContentId() : QString();
+    }
+    QString currentPiecesRoot() const override {
+        return m_audio != nullptr ? m_audio->currentPiecesRoot() : QString();
+    }
+    QString currentCandidateId() const override {
+        return m_audio != nullptr ? m_audio->currentCandidateId() : QString();
+    }
+    void resolveCurrentTrackForCast() override {
+        if (m_audio != nullptr) {
+            m_audio->resolveCurrentTrackForCast();
+        }
     }
     void pauseLocal() override {
         if (m_audio != nullptr) {
@@ -274,9 +293,22 @@ void CastController::startCast(const QString& deviceUdn) {
         m_backend->connectDevice(deviceUdn);
         return;
     }
+    if (m_player->currentStreamUrl().trimmed().isEmpty()) {
+        // UI M66.10.1: restored/paused/stopped track with no open stream yet.
+        // Connect to the receiver and silently resolve the track without
+        // starting local playback; castStreamReady triggers prepare + start.
+        m_startInFlight = true;
+        m_armedStart = true;
+        m_player->setCastQueueAdvance(true);
+        setPhase(Phase::Preparing);
+        m_backend->connectDevice(deviceUdn);
+        m_player->resolveCurrentTrackForCast();
+        return;
+    }
     m_startInFlight = true;
     setPhase(Phase::Preparing);
     QVariantMap track = m_player->currentTrack();
+    enrichTrackIdentity(track);
     track.insert(QStringLiteral("device_udn"), deviceUdn);
     track.insert(QStringLiteral("stream_url"), m_player->currentStreamUrl());
     track.insert(QStringLiteral("content_type"), m_player->currentStreamContentType());
@@ -344,11 +376,27 @@ void CastController::beginArmedHandoff() {
     m_startInFlight = true;
     m_durationMs = duration > 0 ? duration : 0;
     setPhase(Phase::Preparing);
+    enrichTrackIdentity(track);
     track.insert(QStringLiteral("stream_url"), streamUrl);
     track.insert(QStringLiteral("content_type"), contentType);
     track.insert(QStringLiteral("duration_ms"), duration);
     track.insert(QStringLiteral("device_udn"), m_selectedUdn);
     m_backend->prepare(track);
+}
+
+void CastController::enrichTrackIdentity(QVariantMap& track) const {
+    if (m_player == nullptr) {
+        return;
+    }
+    const auto setFromPlayer = [&](const QString& key, const QString& value) {
+        const QString trimmed = value.trimmed();
+        if (!trimmed.isEmpty()) {
+            track.insert(key, trimmed);
+        }
+    };
+    setFromPlayer(QStringLiteral("content_id"), m_player->currentContentId());
+    setFromPlayer(QStringLiteral("pieces_root"), m_player->currentPiecesRoot());
+    setFromPlayer(QStringLiteral("candidate_id"), m_player->currentCandidateId());
 }
 
 void CastController::onPrepared(const QString& prepareId, const QString&, qint64 durationMs) {
@@ -588,7 +636,9 @@ void CastController::beginQueueAdvance(bool forward) {
 void CastController::onCastStreamReady(const QVariantMap& track, const QString& streamUrl,
                                        const QString& contentType, qint64 durationMs) {
     if (!m_queueAdvance && m_armedStart) {
-        m_armedTrack = track;
+        QVariantMap enriched = track;
+        enrichTrackIdentity(enriched);
+        m_armedTrack = enriched;
         m_armedStreamUrl = streamUrl;
         m_armedContentType = contentType;
         m_armedDurationMs = durationMs;
@@ -610,6 +660,7 @@ void CastController::onCastStreamReady(const QVariantMap& track, const QString& 
     m_prepareId.clear();
     setPhase(Phase::Preparing);
     QVariantMap next = track;
+    enrichTrackIdentity(next);
     next.insert(QStringLiteral("stream_url"), streamUrl);
     next.insert(QStringLiteral("content_type"), contentType);
     next.insert(QStringLiteral("duration_ms"), durationMs);
@@ -751,7 +802,10 @@ void CastController::onCastState(const QVariantMap& state) {
                 m_prepareId.clear();
                 setPhase(Phase::Preparing);
                 QVariantMap track = m_player->currentTrack();
+                enrichTrackIdentity(track);
                 track.insert(QStringLiteral("device_udn"), m_selectedUdn);
+                track.insert(QStringLiteral("stream_url"), m_player->currentStreamUrl());
+                track.insert(QStringLiteral("content_type"), m_player->currentStreamContentType());
                 m_backend->prepare(track);
                 return;
             }

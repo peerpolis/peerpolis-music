@@ -289,6 +289,9 @@ public:
     bool paused() const { return m_playbackState == QStringLiteral("paused"); }
     QUrl currentStreamUrl() const { return m_currentStreamUrl; }
     QString currentStreamContentType() const { return m_currentStreamContentType; }
+    QString currentContentId() const { return m_streamContentId; }
+    QString currentPiecesRoot() const { return m_streamPiecesRoot; }
+    QString currentCandidateId() const { return m_activeCandidateId; }
     QString streamVisibility() const { return m_streamVisibility; }
     QString streamGroupName() const { return m_streamGroupName; }
     QString streamCodec() const { return m_streamCodec; }
@@ -425,6 +428,9 @@ public:
     // While casting, a queue advance resolves the next stream without starting
     // local audio; castStreamReady carries the URL to the cast orchestrator.
     void setCastQueueAdvance(bool active);
+    // UI Milestone 66.10.1: resolves a restored/paused track silently for casting
+    // without starting local audio.
+    void resolveCurrentTrackForCast();
 
     // UI Milestone 70: explicit "take back control" for the remote-controller chip.
     // It reports owner input so the daemon clears the controller lease immediately.
@@ -811,6 +817,7 @@ private:
     QString m_streamGroupId;
     QString m_streamInfoHash;
     QString m_streamInfoHashV2;
+    QString m_streamContentId;
     QString m_streamPiecesRoot;
     QString m_streamReleaseTitle;
     int m_streamFileIndex{-1};

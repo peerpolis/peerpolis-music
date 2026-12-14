@@ -32,6 +32,10 @@ public:
     virtual QVariantMap currentTrack() const = 0;
     virtual QString currentStreamUrl() const = 0;
     virtual QString currentStreamContentType() const = 0;
+    virtual QString currentContentId() const { return QString(); }
+    virtual QString currentPiecesRoot() const { return QString(); }
+    virtual QString currentCandidateId() const { return QString(); }
+    virtual void resolveCurrentTrackForCast() {}
     virtual void pauseLocal() = 0;
     virtual void playLocal() = 0;
     virtual void seekLocal(qint64 positionMs) = 0;
@@ -129,6 +133,7 @@ private:
     void onConnected(const QString& deviceName);
     void onConnectFailed(const QString& code, const QString& message);
     void beginArmedHandoff();
+    void enrichTrackIdentity(QVariantMap& track) const;
     void onCastStreamReady(const QVariantMap& track, const QString& streamUrl,
                            const QString& contentType, qint64 durationMs);
     void beginQueueAdvance(bool forward);

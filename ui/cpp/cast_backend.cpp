@@ -104,6 +104,9 @@ void GoCastBackend::prepare(const QVariantMap& track) {
     trackPayload.insert(QStringLiteral("artist_name"), track.value(QStringLiteral("artist_name")));
     trackPayload.insert(QStringLiteral("album_title"), track.value(QStringLiteral("album_title")));
     trackPayload.insert(QStringLiteral("duration_ms"), track.value(QStringLiteral("duration_ms")));
+    trackPayload.insert(QStringLiteral("track_key"), track.value(QStringLiteral("track_key")));
+    trackPayload.insert(QStringLiteral("recording_mbid"), track.value(QStringLiteral("recording_mbid")));
+    trackPayload.insert(QStringLiteral("candidate_id"), track.value(QStringLiteral("candidate_id")));
     trackPayload.insert(QStringLiteral("content_id"), track.value(QStringLiteral("content_id")));
     trackPayload.insert(QStringLiteral("pieces_root"), track.value(QStringLiteral("pieces_root")));
     trackPayload.insert(QStringLiteral("stream_url"), track.value(QStringLiteral("stream_url")));

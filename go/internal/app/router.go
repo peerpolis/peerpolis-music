@@ -1249,6 +1249,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.castMgr = newCastManager(daemonCastClient{client: daemonClient}, settingsStore, r.logger, func(eventType string, payload any) {
 		_ = r.Emit(eventType, payload)
 	})
+	r.castMgr.setLocalLibrary(newStoreCastLocalLibrary(offlineStore, offlineMgr, mirrorStore, mirrorMgr))
 	r.daemonConnectedFn = func() bool { return daemonClient != nil && daemonClient.IsConnected() }
 	r.debridSource = sourceMgr
 	r.partyMgr = partyMgr

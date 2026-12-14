@@ -93,6 +93,7 @@ type StreamCandidate struct {
 	Visibility       string   `json:"visibility"`
 	InfoHash         string   `json:"info_hash,omitempty"`
 	InfoHashV2Hex    string   `json:"info_hash_v2_hex,omitempty"`
+	ContentID        string   `json:"content_id,omitempty"`
 	PiecesRoot       string   `json:"pieces_root,omitempty"`
 	MagnetURI        string   `json:"magnet_uri,omitempty"`
 	DownloadURL      string   `json:"download_url,omitempty"`
