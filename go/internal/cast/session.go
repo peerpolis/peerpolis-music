@@ -218,9 +218,25 @@ func (s *Session) Connect(ctx context.Context, device Device) error {
 	return nil
 }
 
-// Load loads a track into the connected target. DLNA has no persistent cast
-// session, so it is the same operation as Start.
+// Load loads a track into the target. When already active or paused on the
+// same DLNA renderer, it cleanly stops the previous AVTransport first so track
+// switches work seamlessly in-session.
 func (s *Session) Load(ctx context.Context, req StartRequest) error {
+	if !req.LocalPaused {
+		return NewError("local_playing", "Local playback must be paused before casting.")
+	}
+	s.mu.Lock()
+	active := s.state != StateIdle
+	sameDevice := active && (req.Device.UDN == "" || s.device.UDN == "" || s.device.UDN == req.Device.UDN)
+	s.mu.Unlock()
+	if active {
+		if !sameDevice {
+			return NewError("already_casting", "Already casting to another device.")
+		}
+		if _, err := s.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	return s.Start(ctx, req)
 }
 
@@ -405,10 +421,10 @@ func (s *Session) Pause(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.state = StatePaused
-	s.transportName = "PAUSED_PLAYBACK"
+	s.transportName = "PAUSED"
 	s.lastUpdate = s.now()
 	s.mu.Unlock()
-	s.emit(Event{State: EventPaused, DeviceName: name, PositionMS: s.currentPosition(), DurationMS: s.currentDuration(), Transport: "PAUSED_PLAYBACK"})
+	s.emit(Event{State: EventPaused, DeviceName: name, PositionMS: s.currentPosition(), DurationMS: s.currentDuration(), Transport: "PAUSED"})
 	return nil
 }
 
@@ -575,15 +591,22 @@ func (s *Session) pollOnce(ctx context.Context, transport *AVTransport, deviceNa
 		return false
 	}
 
+	normalized := canonicalDLNATransport(state)
 	s.mu.Lock()
 	s.failures = 0
 	s.lastPoll = s.now()
 	previousPos := s.positionMS
-	changed := state != s.transportName
-	s.transportName = state
+	changed := normalized != s.transportName
+	s.transportName = normalized
 	s.positionMS = pos
 	s.lastUpdate = s.now()
 	duration := s.durationMS
+	switch normalized {
+	case "PAUSED":
+		s.state = StatePaused
+	case "PLAYING":
+		s.state = StateActive
+	}
 	s.mu.Unlock()
 
 	switch strings.ToUpper(strings.TrimSpace(state)) {
@@ -611,16 +634,34 @@ func (s *Session) pollOnce(ctx context.Context, transport *AVTransport, deviceNa
 			EndedReason: EndedNoMedia,
 		})
 		return false
-	case "PAUSED_PLAYBACK":
+	case "PAUSED_PLAYBACK", "PAUSED":
 		if changed {
-			s.emit(Event{State: EventPaused, DeviceName: deviceName, PositionMS: pos, DurationMS: duration, Transport: state})
+			s.emit(Event{State: EventPaused, DeviceName: deviceName, PositionMS: pos, DurationMS: duration, Transport: "PAUSED"})
 		}
 	case "PLAYING":
 		if changed || pos/1000 != previousPos/1000 {
-			s.emit(Event{State: EventActive, DeviceName: deviceName, PositionMS: pos, DurationMS: duration, Transport: state})
+			s.emit(Event{State: EventActive, DeviceName: deviceName, PositionMS: pos, DurationMS: duration, Transport: "PLAYING"})
 		}
 	}
 	return true
+}
+
+// canonicalDLNATransport maps UPnP AVTransport states onto the canonical cast
+// transport vocabulary shared with Chromecast ("PLAYING", "PAUSED",
+// "BUFFERING", "IDLE").
+func canonicalDLNATransport(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "PLAYING":
+		return "PLAYING"
+	case "PAUSED_PLAYBACK", "PAUSED":
+		return "PAUSED"
+	case "TRANSITIONING", "BUFFERING":
+		return "BUFFERING"
+	case "STOPPED", "NO_MEDIA_PRESENT", "IDLE":
+		return "IDLE"
+	default:
+		return strings.ToUpper(strings.TrimSpace(raw))
+	}
 }
 
 // endSession emits a terminal event and returns the session to idle.

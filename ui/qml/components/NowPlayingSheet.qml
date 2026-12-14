@@ -18,6 +18,17 @@ Popup {
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
+    readonly property bool castActive: hasCast && castController.casting
+    readonly property bool playActive: castActive
+        ? (castController.transport === "PLAYING")
+        : (hasCtrl && audioController.playing)
+    readonly property real playPositionMs: castActive
+        ? castController.positionMs
+        : (hasCtrl ? audioController.positionMs : 0)
+    readonly property real playDurationMs: castActive
+        ? (castController.durationMs > 0 ? castController.durationMs : (hasCtrl ? audioController.durationMs : 0))
+        : (hasCtrl ? audioController.durationMs : 0)
     readonly property var currentTrack: hasCtrl ? audioController.currentTrack : ({})
     readonly property bool hasTrack: hasCtrl ? audioController.hasCurrentTrack : false
     readonly property var tabNames: ["Player", "Queue", "Lyrics", "Sources"]
@@ -520,27 +531,31 @@ Popup {
                             objectName: "sheetSeekSlider"
                             Layout.fillWidth: true
                             implicitHeight: Theme.touchTargetMin
-                            enabled: sheet.hasTrack && (sheet.hasCtrl ? audioController.durationMs > 0 : false)
+                            enabled: (sheet.hasTrack || sheet.castActive) && sheet.playDurationMs > 0
                             from: 0
-                            to: (sheet.hasCtrl && audioController.durationMs > 0) ? audioController.durationMs : 1
+                            to: sheet.playDurationMs > 0 ? sheet.playDurationMs : 1
                             Accessible.name: qsTr("Seek")
                             Accessible.description: {
-                                if (!sheet.hasCtrl) return ""
-                                var pos = audioController.positionMs
-                                var dur = audioController.durationMs
+                                if (!sheet.hasCtrl && !sheet.castActive) return ""
+                                var pos = sheet.playPositionMs
+                                var dur = sheet.playDurationMs
                                 var posText = sheet.hasBridge ? coreBridge.formatDurationMs(pos) : String(pos)
                                 var durText = sheet.hasBridge ? coreBridge.formatDurationMs(dur) : String(dur)
                                 return qsTr("Position %1 of %2").arg(posText, durText)
                             }
                             onPressedChanged: {
-                                if (!pressed && sheet.hasCtrl && enabled) {
-                                    audioController.seekToMs(Math.round(value))
+                                if (!pressed && enabled) {
+                                    if (sheet.castActive) {
+                                        castController.seekToMs(Math.round(value))
+                                    } else if (sheet.hasCtrl) {
+                                        audioController.seekToMs(Math.round(value))
+                                    }
                                 }
                             }
 
                             Binding on value {
                                 when: !sheetSeekSlider.pressed
-                                value: sheet.hasCtrl ? Math.min(audioController.positionMs, sheetSeekSlider.to) : 0
+                                value: (sheet.hasCtrl || sheet.castActive) ? Math.min(sheet.playPositionMs, sheetSeekSlider.to) : 0
                             }
                         }
 
@@ -549,7 +564,7 @@ Popup {
 
                             Label {
                                 text: {
-                                    var pos = sheetSeekSlider.pressed ? sheetSeekSlider.value : (sheet.hasCtrl ? audioController.positionMs : 0)
+                                    var pos = sheetSeekSlider.pressed ? sheetSeekSlider.value : sheet.playPositionMs
                                     return sheet.hasBridge ? coreBridge.formatDurationMs(pos) : "0:00"
                                 }
                                 color: Theme.textSecondary
@@ -560,7 +575,7 @@ Popup {
 
                             Label {
                                 text: {
-                                    var dur = sheet.hasCtrl ? audioController.durationMs : 0
+                                    var dur = sheet.playDurationMs
                                     return sheet.hasBridge ? coreBridge.formatDurationMs(dur) : "--:--"
                                 }
                                 color: Theme.textSecondary
@@ -613,7 +628,10 @@ Popup {
                             implicitWidth: 48
                             implicitHeight: 48
                             text: "|<"
-                            onClicked: if (sheet.hasCtrl) audioController.previous()
+                            onClicked: {
+                                if (sheet.castActive) castController.previous()
+                                else if (sheet.hasCtrl) audioController.previous()
+                            }
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: sheetPrevBtn.hovered && sheetPrevBtn.enabled ? Theme.bgHover : "transparent"
@@ -632,14 +650,17 @@ Popup {
                         Button {
                             id: sheetPlayBtn
                             objectName: "sheetPlayButton"
-                            Accessible.name: (sheet.hasCtrl && audioController.playing) ? qsTr("Pause") : qsTr("Play")
-                            Accessible.description: (sheet.hasCtrl && audioController.playing)
+                            Accessible.name: sheet.playActive ? qsTr("Pause") : qsTr("Play")
+                            Accessible.description: sheet.playActive
                                 ? qsTr("Pauses playback of the current track.")
                                 : qsTr("Starts playback of the current track.")
-                            enabled: sheet.hasTrack
+                            enabled: sheet.hasTrack || sheet.castActive
                             implicitWidth: 60
                             implicitHeight: 60
-                            onClicked: if (sheet.hasCtrl) audioController.togglePlayPause()
+                            onClicked: {
+                                if (sheet.castActive) castController.togglePlayPause()
+                                else if (sheet.hasCtrl) audioController.togglePlayPause()
+                            }
 
                             background: Rectangle {
                                 radius: Theme.radiusPill
@@ -653,14 +674,14 @@ Popup {
                                     anchors.centerIn: parent
                                     implicitWidth: 26
                                     implicitHeight: 26
-                                    visible: sheet.hasCtrl && (audioController.resolving || audioController.buffering)
+                                    visible: !sheet.castActive && sheet.hasCtrl && (audioController.resolving || audioController.buffering)
                                     running: visible
                                 }
 
                                 Label {
                                     anchors.centerIn: parent
-                                    visible: !(sheet.hasCtrl && (audioController.resolving || audioController.buffering))
-                                    text: (sheet.hasCtrl && audioController.playing) ? "||" : "▶"
+                                    visible: sheet.castActive || !(sheet.hasCtrl && (audioController.resolving || audioController.buffering))
+                                    text: sheet.playActive ? "||" : "▶"
                                     color: sheetPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted
                                     font.pixelSize: Theme.fontLg
                                     font.bold: true
@@ -678,7 +699,10 @@ Popup {
                             implicitWidth: 48
                             implicitHeight: 48
                             text: ">|"
-                            onClicked: if (sheet.hasCtrl) audioController.next()
+                            onClicked: {
+                                if (sheet.castActive) castController.next()
+                                else if (sheet.hasCtrl) audioController.next()
+                            }
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: sheetNextBtn.hovered && sheetNextBtn.enabled ? Theme.bgHover : "transparent"

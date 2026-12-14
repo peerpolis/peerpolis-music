@@ -873,7 +873,7 @@ void AudioController::setAudioBackendPreference(const QString& preference) {
         if (resumePos > 0) {
             m_backend->seekToMs(resumePos);
         }
-        if (wasPlaying) {
+        if (wasPlaying && !m_castActive) {
             m_backend->play();
         } else {
             m_backend->pause();
@@ -1166,11 +1166,11 @@ void AudioController::refreshDeviceEq() {
 }
 
 void AudioController::playTrack(const QVariantMap& track) {
-    if (m_castActive) {
-        return;
-    }
     if (track.isEmpty()) {
         return;
+    }
+    if (m_castActive) {
+        m_castQueueAdvance = true;
     }
     QVariantList list;
     list.append(track);
@@ -1179,7 +1179,7 @@ void AudioController::playTrack(const QVariantMap& track) {
 
 void AudioController::playTrackList(const QVariantList& tracks, int startIndex, bool enableShuffle) {
     if (m_castActive) {
-        return;
+        m_castQueueAdvance = true;
     }
     stopRadio();
     startContextTracks(tracks, startIndex, enableShuffle);
@@ -1551,11 +1551,11 @@ void AudioController::moveQueueItemToTop(int index) {
 }
 
 void AudioController::playQueueItem(int index) {
-    if (m_castActive) {
-        return;
-    }
     if (index < 0 || index >= m_manualQueue.size()) {
         return;
+    }
+    if (m_castActive) {
+        m_castQueueAdvance = true;
     }
     const QVariantMap track = m_manualQueue.takeAt(index);
     invalidatePreload();
@@ -1638,12 +1638,12 @@ void AudioController::clearManualQueue() {
 }
 
 void AudioController::jumpToUpNext(int upNextIndex) {
-    if (m_castActive) {
-        return;
-    }
     const int targetCursor = m_orderCursor + 1 + upNextIndex;
     if (upNextIndex < 0 || targetCursor < 0 || targetCursor >= m_playOrder.size()) {
         return;
+    }
+    if (m_castActive) {
+        m_castQueueAdvance = true;
     }
     cancelCrossfade();
     invalidatePreload();
@@ -2034,9 +2034,10 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
     m_currentStreamContentType = candidate.value(QStringLiteral("mime_type")).toString();
     m_pendingFadeInOnNextStream = false;
 
-    if (m_castQueueAdvance) {
-        // The queue advanced while casting: hand the resolved URL to the cast
-        // controller and never start local audio (that would double-play).
+    if (m_castQueueAdvance || m_castActive) {
+        // UI M66.11: while casting (or advancing the queue for a cast), hand the
+        // resolved URL directly to CastController and NEVER call m_backend->play(),
+        // making simultaneous local + TV playback structurally impossible.
         m_castQueueAdvance = false;
         const QString contentType = candidate.value(QStringLiteral("mime_type")).toString();
         emit castStreamReady(m_currentTrack, m_currentStreamUrl.toString(), contentType,

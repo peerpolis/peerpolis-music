@@ -14,8 +14,14 @@ Item {
     signal openMainRequested()
 
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
-    readonly property bool playing: hasCtrl && audioController.playing
-    readonly property bool paused: hasCtrl && audioController.paused
+    readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
+    readonly property bool castActive: hasCast && castController.casting
+    readonly property bool playing: castActive
+        ? (castController.transport === "PLAYING")
+        : (hasCtrl && audioController.playing)
+    readonly property bool paused: castActive
+        ? (castController.transport === "PAUSED" || castController.transport === "PAUSED_PLAYBACK")
+        : (hasCtrl && audioController.paused)
     readonly property var track: hasCtrl ? audioController.currentTrack : ({})
     readonly property string trackTitle: track && track.title ? String(track.title) : qsTr("Nothing playing")
     readonly property string trackArtist: track && track.artist_name ? String(track.artist_name)
@@ -88,7 +94,7 @@ Item {
                 text: "⏮"
                 Accessible.name: qsTr("Previous track")
                 enabled: miniPlayer.hasCtrl && audioController.canGoPrevious
-                onClicked: audioController.previous()
+                onClicked: miniPlayer.castActive ? castController.previous() : audioController.previous()
                 HoverToolTip { text: qsTr("Previous track") }
                 contentItem: Label {
                     text: parent.text
@@ -103,8 +109,8 @@ Item {
                 objectName: "miniPlayerPlayPause"
                 text: miniPlayer.playing ? "⏸" : "▶"
                 Accessible.name: miniPlayer.playing ? qsTr("Pause") : qsTr("Play")
-                enabled: miniPlayer.hasCtrl && audioController.hasCurrentTrack
-                onClicked: audioController.togglePlayPause()
+                enabled: miniPlayer.castActive || (miniPlayer.hasCtrl && audioController.hasCurrentTrack)
+                onClicked: miniPlayer.castActive ? castController.togglePlayPause() : audioController.togglePlayPause()
                 HoverToolTip { text: miniPlayer.playing ? qsTr("Pause") : qsTr("Play") }
                 contentItem: Label {
                     text: parent.text
@@ -120,7 +126,7 @@ Item {
                 text: "⏭"
                 Accessible.name: qsTr("Next track")
                 enabled: miniPlayer.hasCtrl && audioController.canGoNext
-                onClicked: audioController.next()
+                onClicked: miniPlayer.castActive ? castController.next() : audioController.next()
                 HoverToolTip { text: qsTr("Next track") }
                 contentItem: Label {
                     text: parent.text

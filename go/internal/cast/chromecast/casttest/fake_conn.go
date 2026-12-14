@@ -24,11 +24,12 @@ type Sent struct {
 // FakeConn is a scripted cast.Conn. It answers CONNECT, GET_STATUS, LAUNCH,
 // LOAD and the media controls, and records every request for assertions.
 type FakeConn struct {
-	mu      sync.Mutex
-	sent    []Sent
-	replies chan *pb.CastMessage
-	started bool
-	closed  bool
+	mu          sync.Mutex
+	sent        []Sent
+	replies     chan *pb.CastMessage
+	repliesOpen bool
+	started     bool
+	closed      bool
 
 	appID          string
 	transportID    string
@@ -54,12 +55,22 @@ type FakeConn struct {
 	ReceiverClosed bool
 	// RejectLoadOnce rejects exactly one LOAD, then accepts the retry.
 	RejectLoadOnce bool
+	// LoadFailedCode / LoadFailedReason cause LOAD to reply with LOAD_FAILED.
+	LoadFailedCode   int
+	LoadFailedReason string
+	// LaunchErrorReason causes LAUNCH to reply with LAUNCH_ERROR.
+	LaunchErrorReason string
+	// EmptyMediaPolls causes the next N media GET_STATUS calls to return status:[].
+	EmptyMediaPolls int
+	// StartErr, when non-nil, is returned by Start.
+	StartErr error
 }
 
 // NewFakeConn builds a fake connection in the STOPPED state.
 func NewFakeConn() *FakeConn {
 	return &FakeConn{
 		replies:     make(chan *pb.CastMessage, 64),
+		repliesOpen: true,
 		playerState: "STOPPED",
 		duration:    240,
 	}
@@ -69,6 +80,9 @@ func NewFakeConn() *FakeConn {
 func (f *FakeConn) Start(string, int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.StartErr != nil {
+		return f.StartErr
+	}
 	f.started = true
 	return nil
 }
@@ -137,24 +151,66 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 		if destinationID == "receiver-0" {
 			f.push(f.receiverStatus(requestID))
 		} else {
-			f.push(f.mediaStatus(requestID))
+			f.mu.Lock()
+			empty := f.EmptyMediaPolls > 0
+			if empty {
+				f.EmptyMediaPolls--
+			}
+			transportID := f.transportID
+			f.mu.Unlock()
+			if empty {
+				f.push(castMessageWithMeta(transportID, "sender-0", "urn:x-cast:com.google.cast.media", map[string]any{
+					"type":      "MEDIA_STATUS",
+					"requestId": requestID,
+					"status":    []any{},
+				}))
+			} else {
+				f.push(f.mediaStatus(requestID))
+			}
 		}
 	case "LAUNCH":
 		f.mu.Lock()
-		if !f.FailLaunch {
+		launchErr := f.LaunchErrorReason
+		if launchErr == "" && !f.FailLaunch {
 			f.appID = "CC1AD845"
 			f.transportID = "transport-1"
 			f.ReceiverClosed = false
 		}
 		f.mu.Unlock()
-		f.push(f.receiverStatus(requestID))
+		if launchErr != "" {
+			f.push(castMessageWithMeta("receiver-0", "sender-0", "urn:x-cast:com.google.cast.receiver", map[string]any{
+				"type":      "LAUNCH_ERROR",
+				"requestId": requestID,
+				"reason":    launchErr,
+			}))
+		} else {
+			f.push(f.receiverStatus(requestID))
+		}
 	case "LOAD":
 		f.mu.Lock()
+		loadFailedCode := f.LoadFailedCode
+		loadFailedReason := f.LoadFailedReason
+		transportID := f.transportID
+		if loadFailedCode != 0 || loadFailedReason != "" {
+			f.mu.Unlock()
+			payload := map[string]any{
+				"type":      "LOAD_FAILED",
+				"requestId": requestID,
+			}
+			if loadFailedCode != 0 {
+				payload["detailedErrorCode"] = loadFailedCode
+			}
+			if loadFailedReason != "" {
+				payload["reason"] = loadFailedReason
+			}
+			f.push(castMessageWithMeta(transportID, "sender-0", "urn:x-cast:com.google.cast.media", payload))
+			return nil
+		}
 		media, _ := body["media"].(map[string]any)
 		f.lastURL, _ = media["contentId"].(string)
 		f.lastContentType, _ = media["contentType"].(string)
 		f.lastMetadata, _ = media["metadata"].(map[string]any)
-		f.mediaSessionID = 1
+		f.mediaSessionID++
 		if current, ok := body["currentTime"].(float64); ok {
 			f.currentTime = current
 		}
@@ -227,8 +283,42 @@ func (f *FakeConn) SetCurrentTime(seconds float64) {
 	f.mu.Unlock()
 }
 
+// SetEmptyMediaPolls configures the next n media GET_STATUS calls to return status:[].
+func (f *FakeConn) SetEmptyMediaPolls(n int) {
+	f.mu.Lock()
+	f.EmptyMediaPolls = n
+	f.mu.Unlock()
+}
+
+// MediaSessionID returns the current mediaSessionId.
+func (f *FakeConn) MediaSessionID() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mediaSessionID
+}
+
+// PushRaw injects an unsolicited CASTV2 message onto MsgChan().
+func (f *FakeConn) PushRaw(sourceID, destinationID, namespace string, payload any) {
+	f.push(castMessageWithMeta(sourceID, destinationID, namespace, payload))
+}
+
+// SimulateEOF closes MsgChan() to simulate an unexpected TLS EOF / dead socket.
+func (f *FakeConn) SimulateEOF() {
+	f.mu.Lock()
+	if f.repliesOpen {
+		f.repliesOpen = false
+		close(f.replies)
+	}
+	f.mu.Unlock()
+}
+
 func (f *FakeConn) push(msg *pb.CastMessage) {
 	if msg == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.repliesOpen {
 		return
 	}
 	select {
@@ -251,13 +341,14 @@ func (f *FakeConn) receiverStatus(requestID int) *pb.CastMessage {
 	if appID != "" {
 		status.Status.Applications = []vcast.Application{{AppId: appID, TransportId: transportID}}
 	}
-	return castMessage(status)
+	return castMessageWithMeta("receiver-0", "sender-0", "urn:x-cast:com.google.cast.receiver", status)
 }
 
 func (f *FakeConn) mediaStatus(requestID int) *pb.CastMessage {
 	f.mu.Lock()
 	state, reason, current, duration := f.playerState, f.idleReason, f.currentTime, f.duration
 	sessionID := f.mediaSessionID
+	transportID := f.transportID
 	f.mu.Unlock()
 	if sessionID == 0 {
 		sessionID = 1
@@ -272,10 +363,14 @@ func (f *FakeConn) mediaStatus(requestID int) *pb.CastMessage {
 			Media:          vcast.MediaItem{Duration: float32(duration)},
 		}},
 	}
-	return castMessage(status)
+	return castMessageWithMeta(transportID, "sender-0", "urn:x-cast:com.google.cast.media", status)
 }
 
 func castMessage(payload any) *pb.CastMessage {
+	return castMessageWithMeta("", "", "", payload)
+}
+
+func castMessageWithMeta(sourceID, destinationID, namespace string, payload any) *pb.CastMessage {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil
@@ -283,11 +378,24 @@ func castMessage(payload any) *pb.CastMessage {
 	text := string(raw)
 	protocol := pb.CastMessage_CASTV2_1_0
 	payloadType := pb.CastMessage_STRING
-	return &pb.CastMessage{
+	msg := &pb.CastMessage{
 		ProtocolVersion: &protocol,
 		PayloadType:     &payloadType,
 		PayloadUtf8:     &text,
 	}
+	if sourceID != "" {
+		s := sourceID
+		msg.SourceId = &s
+	}
+	if destinationID != "" {
+		d := destinationID
+		msg.DestinationId = &d
+	}
+	if namespace != "" {
+		ns := namespace
+		msg.Namespace = &ns
+	}
+	return msg
 }
 
 // Sent returns a copy of the recorded requests.

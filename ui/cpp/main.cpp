@@ -267,6 +267,7 @@ int main(int argc, char* argv[]) {
     // reporting. The tray presenter is the only Widgets-touching object and is
     // injected here, so the QML-facing integration stays testable offscreen.
     DesktopIntegration desktopIntegration(&coreBridge, &audioController, &app);
+    desktopIntegration.setCastController(&castController);
     // UI Milestone 81: OS reduce-motion/high-contrast hints for the karaoke surface.
     PlatformAccessibility platformAccessibility;
 #ifdef PEERPOLIS_HAS_TRAY
@@ -364,6 +365,7 @@ int main(int argc, char* argv[]) {
 
 #ifdef PEERPOLIS_HAS_DBUS
     MprisController mprisController(&audioController, &app);
+    mprisController.setCastController(&castController);
     QObject::connect(&mprisController, &MprisController::raiseRequested, &app, [&engine]() {
         if (!engine.rootObjects().isEmpty()) {
             if (auto* win = qobject_cast<QWindow*>(engine.rootObjects().first())) {

@@ -415,18 +415,25 @@ func TestM66_1NoDuplicatePlayback(t *testing.T) {
 	media := m66MediaServer(t, http.StatusOK)
 	fake := m66FakeDaemon(media.URL)
 	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
-	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	firstDev := m661ChromecastDevice()
+	secondDev := m661ChromecastDevice()
+	secondDev.UDN = strings.Repeat("cd", 16)
+	secondDev.Name = "Bedroom TV"
+	secondDev.IP = "192.168.1.61"
+	secondDev.Addr = "192.168.1.61:8009"
+	mdns := &fakeCastMDNS{devices: []cast.Device{firstDev, secondDev}}
 	conn := chromecasttest.NewFakeConn()
 	r, _, _, _ := m661Router(t, fake, nil, mdns, conn)
 	callM66(t, r, "cast.discover", map[string]any{})
 
 	first := decodeM66[struct {
 		PrepareID string `json:"prepare_id"`
-	}](t, callM66(t, r, "cast.prepare", map[string]any{"track": m66Track()}), "prepare")
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"device_udn": firstDev.UDN, "track": m66Track()}), "prepare")
 	started := decodeM66[struct {
 		Started bool `json:"started"`
 	}](t, callM66(t, r, "cast.start", map[string]any{
 		"prepare_id":   first.PrepareID,
+		"device_udn":   firstDev.UDN,
 		"position_ms":  1_000,
 		"local_paused": true,
 	}), "start")
@@ -434,28 +441,101 @@ func TestM66_1NoDuplicatePlayback(t *testing.T) {
 		t.Fatal("first start failed")
 	}
 
-	second := decodeM66[struct {
+	// Starting on a *different* device while already casting must be refused.
+	otherPrep := decodeM66[struct {
 		PrepareID string `json:"prepare_id"`
-	}](t, callM66(t, r, "cast.prepare", map[string]any{"track": m66Track()}), "prepare")
-	again := decodeM66[struct {
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"device_udn": secondDev.UDN, "track": m66Track()}), "prepare other")
+	otherStart := decodeM66[struct {
 		Started bool   `json:"started"`
 		Code    string `json:"code"`
 	}](t, callM66(t, r, "cast.start", map[string]any{
-		"prepare_id":   second.PrepareID,
+		"prepare_id":   otherPrep.PrepareID,
+		"device_udn":   secondDev.UDN,
 		"position_ms":  2_000,
 		"local_paused": true,
-	}), "start")
-	if again.Started || again.Code != "already_casting" {
-		t.Fatalf("second start = %+v", again)
+	}), "start other")
+	if otherStart.Started || otherStart.Code != "already_casting" {
+		t.Fatalf("second device start = %+v, want already_casting", otherStart)
 	}
-	loads := 0
+
+	// UI M66.11: starting a replacement track on the *same* connected device
+	// seamlessly replaces media in-session via LOAD without closing CC1AD845.
+	samePrep := decodeM66[struct {
+		PrepareID string `json:"prepare_id"`
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"device_udn": firstDev.UDN, "track": m66Track()}), "prepare same")
+	sameStart := decodeM66[struct {
+		Started bool   `json:"started"`
+		Code    string `json:"code"`
+	}](t, callM66(t, r, "cast.start", map[string]any{
+		"prepare_id":   samePrep.PrepareID,
+		"device_udn":   firstDev.UDN,
+		"position_ms":  2_000,
+		"local_paused": true,
+	}), "start same")
+	if !sameStart.Started {
+		t.Fatalf("same-device in-session start = %+v, want Started=true", sameStart)
+	}
+	loads, closes, launches := 0, 0, 0
 	for _, kind := range conn.Types() {
-		if kind == "LOAD" {
+		switch kind {
+		case "LOAD":
 			loads++
+		case "CLOSE":
+			closes++
+		case "LAUNCH":
+			launches++
 		}
 	}
-	if loads != 1 {
-		t.Fatalf("LOAD count = %d", loads)
+	if loads != 2 || closes != 0 || launches != 1 {
+		t.Fatalf("types = %v (loads=%d closes=%d launches=%d, want 2/0/1)", conn.Types(), loads, closes, launches)
+	}
+}
+
+func TestM66_11AppStatusConnectedAndQueueStopKeepsReceiver(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
+	dev := m661ChromecastDevice()
+	mdns := &fakeCastMDNS{devices: []cast.Device{dev}}
+	conn := chromecasttest.NewFakeConn()
+	r, mgr, _, _ := m661Router(t, fake, nil, mdns, conn)
+	callM66(t, r, "cast.discover", map[string]any{})
+
+	// Connect-first leaves session idle but connected.
+	connResp := decodeM66[struct {
+		Connected bool `json:"connected"`
+	}](t, callM66(t, r, "cast.connect", map[string]any{"device_udn": dev.UDN}), "connect")
+	if !connResp.Connected {
+		t.Fatal("cast.connect failed")
+	}
+
+	// Even if activeKind were cleared, activeSession() honors chrome.Connected()
+	// and cast.status reports connected: true with device_udn.
+	mgr.mu.Lock()
+	mgr.activeKind = ""
+	mgr.mu.Unlock()
+	status := decodeM66[castStatusResponse](t, callM66(t, r, "cast.status", map[string]any{}), "status")
+	if !status.Session.Connected || status.Session.DeviceUDN != dev.UDN {
+		t.Fatalf("status.Session = %+v, want connected=true device_udn=%s", status.Session, dev.UDN)
+	}
+
+	// Start playback then send cast.stop("queue"): must NOT close CC1AD845.
+	prep := decodeM66[struct {
+		PrepareID string `json:"prepare_id"`
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"device_udn": dev.UDN, "track": m66Track()}), "prepare")
+	callM66(t, r, "cast.start", map[string]any{
+		"prepare_id":   prep.PrepareID,
+		"device_udn":   dev.UDN,
+		"position_ms":  5_000,
+		"local_paused": true,
+	})
+	callM66(t, r, "cast.stop", map[string]any{"reason": "queue"})
+	if conn.Closed() {
+		t.Fatal("cast.stop(\"queue\") closed the Chromecast connection")
+	}
+	if !mgr.chrome.Connected() {
+		t.Fatal("cast.stop(\"queue\") disconnected Chromecast session")
 	}
 }
 

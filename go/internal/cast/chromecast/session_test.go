@@ -91,7 +91,9 @@ func TestM66_1ChromecastStartLoadsTrack(t *testing.T) {
 	}
 
 	types := fake.Types()
-	want := []string{"CONNECT", "GET_STATUS", "LAUNCH", "GET_STATUS", "CONNECT", "GET_STATUS", "LOAD"}
+	// UI M66.11: connectReceiver wakes immediately on LAUNCH's RECEIVER_STATUS
+	// without sleeping and polling an extra GET_STATUS.
+	want := []string{"CONNECT", "GET_STATUS", "LAUNCH", "CONNECT", "GET_STATUS", "LOAD"}
 	if len(types) < len(want) {
 		t.Fatalf("types = %v", types)
 	}
@@ -568,4 +570,250 @@ func waitEventPosition(t *testing.T, events chan cast.Event, position int64, tim
 	}
 	t.Fatalf("event with position %d never arrived", position)
 	return cast.Event{}
+}
+
+func TestM66_11TransientEmptyMediaStatusDoesNotCloseReceiver(t *testing.T) {
+	t.Parallel()
+
+	t.Run("two_empty_polls_absorbed_then_playing", func(t *testing.T) {
+		t.Parallel()
+		fake := casttest.NewFakeConn()
+		session, events := newTestSession(t, fake)
+		session.SetPollInterval(15 * time.Millisecond)
+		defer session.Close()
+
+		if err := session.Start(context.Background(), testRequest()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		// Drain initial active event.
+		waitEvent(t, events, cast.EventActive, 1*time.Second)
+
+		// Inject 2 consecutive empty MEDIA_STATUS polls followed by PLAYING at 95 s.
+		fake.SetEmptyMediaPolls(2)
+		fake.SetCurrentTime(95)
+
+		// Session must stay active, keep the connection open, and emit position 95 s.
+		ev := waitEventPosition(t, events, 95_000, 2*time.Second)
+		if ev.State != cast.EventActive {
+			t.Fatalf("state = %q, want active", ev.State)
+		}
+		if !session.Active() || !session.Connected() {
+			t.Fatalf("session dropped after 2 transient empty polls: active=%v connected=%v", session.Active(), session.Connected())
+		}
+		if fake.Closed() {
+			t.Fatal("connection was closed on transient empty MEDIA_STATUS")
+		}
+		if countTypes(fake.Types(), "CLOSE") != 0 {
+			t.Fatalf("unexpected CLOSE frames sent: %v", fake.Types())
+		}
+	})
+
+	t.Run("three_empty_polls_with_live_receiver_becomes_connected_idle", func(t *testing.T) {
+		t.Parallel()
+		fake := casttest.NewFakeConn()
+		session, _ := newTestSession(t, fake)
+		session.SetPollInterval(15 * time.Millisecond)
+		defer session.Close()
+
+		if err := session.Start(context.Background(), testRequest()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		// 3+ consecutive empty polls while CC1AD845 is still running.
+		fake.SetEmptyMediaPolls(10)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && session.Active() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if session.Active() {
+			t.Fatal("session stayed Active after 3 consecutive empty polls")
+		}
+		if !session.Connected() {
+			t.Fatal("receiver connection was dropped even though CC1AD845 is still running")
+		}
+		if fake.Closed() {
+			t.Fatal("conn.Close() called even though CC1AD845 is still running")
+		}
+		if countTypes(fake.Types(), "CLOSE") != 0 {
+			t.Fatalf("unexpected CLOSE frames sent: %v", fake.Types())
+		}
+	})
+}
+
+func TestM66_11InSessionLoadReplacesTrackWithoutClosingReceiver(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, events := newTestSession(t, fake)
+	session.SetPollInterval(50 * time.Millisecond)
+	defer session.Close()
+
+	reqA := testRequest()
+	if err := session.Start(context.Background(), reqA); err != nil {
+		t.Fatalf("Start Track A: %v", err)
+	}
+	waitEvent(t, events, cast.EventActive, 1*time.Second)
+	if fake.MediaSessionID() != 1 {
+		t.Fatalf("initial mediaSessionId = %d, want 1", fake.MediaSessionID())
+	}
+
+	// Replace Track A with Track B while PLAYING (in-session LOAD, zero CLOSE, zero extra LAUNCH).
+	reqB := reqA
+	reqB.Track.Title = "Song B"
+	reqB.MediaURL = "http://192.168.1.42:17424/media/trsongb"
+	reqB.PositionMS = 0
+	if err := session.Load(context.Background(), reqB); err != nil {
+		t.Fatalf("in-session Load Track B: %v", err)
+	}
+	if fake.URL() != reqB.MediaURL {
+		t.Fatalf("loaded URL = %q, want %q", fake.URL(), reqB.MediaURL)
+	}
+	if fake.MediaSessionID() != 2 {
+		t.Fatalf("second mediaSessionId = %d, want 2", fake.MediaSessionID())
+	}
+	if countTypes(fake.Types(), "CLOSE") != 0 {
+		t.Fatalf("unexpected CLOSE during in-session Load: %v", fake.Types())
+	}
+	if countTypes(fake.Types(), "LAUNCH") != 1 {
+		t.Fatalf("LAUNCH count = %d, want 1", countTypes(fake.Types(), "LAUNCH"))
+	}
+
+	// Drain any active events from Load B.
+	for len(events) > 0 {
+		<-events
+	}
+
+	// Inject a late unsolicited IDLE/FINISHED for superseded mediaSessionId=1.
+	fake.PushRaw("transport-1", "sender-0", namespaceMedia, vcast.MediaStatusResponse{
+		PayloadHeader: vcast.PayloadHeader{Type: "MEDIA_STATUS", RequestId: 0},
+		Status: []vcast.Media{{
+			MediaSessionId: 1,
+			PlayerState:    "IDLE",
+			IdleReason:     "FINISHED",
+		}},
+	})
+	time.Sleep(80 * time.Millisecond)
+
+	if !session.Active() {
+		t.Fatal("late IDLE/FINISHED from superseded mediaSessionId=1 ended Track B")
+	}
+	for len(events) > 0 {
+		ev := <-events
+		if ev.State == cast.EventEnded {
+			t.Fatalf("unexpected EventEnded from superseded mediaSessionId=1: %+v", ev)
+		}
+	}
+}
+
+func TestM66_11LoadFailedSurfacesDetailedErrorCode(t *testing.T) {
+	t.Parallel()
+	fake := casttest.NewFakeConn()
+	session, _ := newTestSession(t, fake)
+	defer session.Close()
+
+	req := testRequest()
+	if err := session.Connect(context.Background(), req.Device); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	fake.LoadFailedCode = 104
+	fake.LoadFailedReason = "MEDIA_ERROR"
+
+	err := session.Load(context.Background(), req)
+	if err == nil {
+		t.Fatal("expected LOAD_FAILED error")
+	}
+	if code := cast.ErrorCode(err); code != "renderer_rejected_load" {
+		t.Fatalf("error code = %q, want renderer_rejected_load (err=%v)", code, err)
+	}
+	if !strings.Contains(err.Error(), "104") {
+		t.Fatalf("error message %q does not contain detailedErrorCode 104", err.Error())
+	}
+	if !session.Connected() {
+		t.Fatal("healthy CASTV2 connection was closed after LOAD_FAILED")
+	}
+	if fake.Closed() {
+		t.Fatal("conn.Close() was called on an already-connected receiver after LOAD_FAILED")
+	}
+}
+
+func TestM66_11CloseAndReceiverStatusHandled(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unsolicited_close_from_transport", func(t *testing.T) {
+		t.Parallel()
+		fake := casttest.NewFakeConn()
+		session, events := newTestSession(t, fake)
+		session.SetPollInterval(10 * time.Second)
+		defer session.Close()
+
+		if err := session.Start(context.Background(), testRequest()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitEvent(t, events, cast.EventActive, 1*time.Second)
+
+		fake.PushRaw("transport-1", "sender-0", namespaceConnection, map[string]any{"type": "CLOSE"})
+		ev := waitEvent(t, events, cast.EventEnded, 1*time.Second)
+		if ev.EndedReason != cast.EndedDevice {
+			t.Fatalf("ended reason = %q, want %q", ev.EndedReason, cast.EndedDevice)
+		}
+		if got := session.transport(); got != "" {
+			t.Fatalf("transportID = %q, want empty after CLOSE", got)
+		}
+		if session.Active() {
+			t.Fatal("session still active after transport CLOSE")
+		}
+	})
+
+	t.Run("unsolicited_receiver_status_without_default_app", func(t *testing.T) {
+		t.Parallel()
+		fake := casttest.NewFakeConn()
+		session, events := newTestSession(t, fake)
+		session.SetPollInterval(10 * time.Second)
+		defer session.Close()
+
+		if err := session.Start(context.Background(), testRequest()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitEvent(t, events, cast.EventActive, 1*time.Second)
+
+		// TV switched to another app (Netflix/YouTube): CC1AD845 is no longer listed.
+		preempt := vcast.ReceiverStatusResponse{
+			PayloadHeader: vcast.PayloadHeader{Type: "RECEIVER_STATUS", RequestId: 0},
+		}
+		preempt.Status.Applications = []vcast.Application{{AppId: "233637DE", TransportId: "youtube-1"}}
+		fake.PushRaw(receiverID, senderID, namespaceReceiver, preempt)
+		ev := waitEvent(t, events, cast.EventEnded, 1*time.Second)
+		if ev.EndedReason != cast.EndedDevice {
+			t.Fatalf("ended reason = %q, want %q", ev.EndedReason, cast.EndedDevice)
+		}
+		if got := session.transport(); got != "" {
+			t.Fatalf("transportID = %q, want empty after preemption", got)
+		}
+		if session.Active() {
+			t.Fatal("session still active after preemption RECEIVER_STATUS")
+		}
+	})
+
+	t.Run("launch_error_surfaces_reason_immediately", func(t *testing.T) {
+		t.Parallel()
+		fake := casttest.NewFakeConn()
+		fake.LaunchErrorReason = "NOT_ALLOWED"
+		session, _ := newTestSession(t, fake)
+		defer session.Close()
+
+		start := time.Now()
+		err := session.Connect(context.Background(), testRequest().Device)
+		if err == nil {
+			t.Fatal("expected launch error")
+		}
+		if code := cast.ErrorCode(err); code != "renderer_launch_failed" {
+			t.Fatalf("code = %q, want renderer_launch_failed", code)
+		}
+		if !strings.Contains(err.Error(), "NOT_ALLOWED") {
+			t.Fatalf("error %q missing LAUNCH_ERROR reason NOT_ALLOWED", err.Error())
+		}
+		if time.Since(start) > 1*time.Second {
+			t.Fatalf("LAUNCH_ERROR took too long (%v); should wake immediately", time.Since(start))
+		}
+	})
 }

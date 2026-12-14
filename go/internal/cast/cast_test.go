@@ -216,3 +216,19 @@ func TestM66SubnetGate(t *testing.T) {
 		t.Fatal("cross-subnet description accepted")
 	}
 }
+
+func TestM66_11CanonicalDLNATransportVocabulary(t *testing.T) {
+	cases := map[string]string{
+		"PLAYING":          "PLAYING",
+		"PAUSED_PLAYBACK":  "PAUSED",
+		"PAUSED":           "PAUSED",
+		"TRANSITIONING":    "BUFFERING",
+		"STOPPED":          "IDLE",
+		"NO_MEDIA_PRESENT": "IDLE",
+	}
+	for raw, want := range cases {
+		if got := canonicalDLNATransport(raw); got != want {
+			t.Fatalf("canonicalDLNATransport(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

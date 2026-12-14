@@ -1,6 +1,7 @@
 #include "tray_controller.h"
 
 #include "audio_controller.h"
+#include "cast_controller.h"
 
 #include <QStringList>
 #include <QVariantMap>
@@ -34,6 +35,21 @@ void TrayController::setPresenter(TrayPresenter* presenter)
     m_presenter = presenter;
     if (m_presenter != nullptr) {
         m_presenter->setActionHandler([this](const QString& id) { triggerAction(id); });
+    }
+    refresh();
+}
+
+void TrayController::setCastController(CastController* cast)
+{
+    if (m_cast == cast) {
+        return;
+    }
+    if (m_cast != nullptr) {
+        disconnect(m_cast, nullptr, this, nullptr);
+    }
+    m_cast = cast;
+    if (m_cast != nullptr) {
+        connect(m_cast, &CastController::stateChanged, this, &TrayController::refresh);
     }
     refresh();
 }
@@ -77,20 +93,24 @@ QString TrayController::nowPlayingTitle() const
 
 void TrayController::refresh()
 {
-    if (m_audio == nullptr) {
-        m_iconState = TrayIconState::Idle;
-    } else if (m_audio->playing()) {
+    const bool casting = m_cast != nullptr && m_cast->casting();
+    const bool playing = casting
+                             ? (m_cast->transport() == QLatin1String("PLAYING"))
+                             : (m_audio != nullptr && m_audio->playing());
+    const bool hasTrack = (m_audio != nullptr && m_audio->hasCurrentTrack()) || casting;
+
+    if (playing) {
         m_iconState = TrayIconState::Playing;
-    } else if (m_audio->hasCurrentTrack()) {
+    } else if (hasTrack) {
         m_iconState = TrayIconState::Paused;
     } else {
         m_iconState = TrayIconState::Idle;
     }
 
     QString stateText = QStringLiteral("Idle");
-    if (m_audio != nullptr && m_audio->playing()) {
+    if (playing) {
         stateText = QStringLiteral("Playing");
-    } else if (m_audio != nullptr && m_audio->hasCurrentTrack()) {
+    } else if (hasTrack) {
         stateText = QStringLiteral("Paused");
     }
     const QString title = nowPlayingTitle();
@@ -103,8 +123,6 @@ void TrayController::refresh()
     }
     m_tooltip = tooltip;
 
-    const bool hasTrack = m_audio != nullptr && m_audio->hasCurrentTrack();
-    const bool playing = m_audio != nullptr && m_audio->playing();
     m_actions = {
         {QStringLiteral("show_main"), tr("&Show PeerPolis Music"), true, false, false},
         {QStringLiteral("toggle_mini"), tr("Show &Mini Player"), true, false, false},
@@ -134,6 +152,18 @@ void TrayController::triggerAction(const QString& id)
     }
     if (id == QStringLiteral("quit")) {
         emit quitRequested();
+        return;
+    }
+    const bool casting = m_cast != nullptr && m_cast->casting();
+    if (casting) {
+        if (id == QStringLiteral("play_pause")) {
+            m_cast->togglePlayPause();
+        } else if (id == QStringLiteral("previous")) {
+            m_cast->previous();
+        } else if (id == QStringLiteral("next")) {
+            m_cast->next();
+        }
+        refresh();
         return;
     }
     if (m_audio == nullptr) {

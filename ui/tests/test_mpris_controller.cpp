@@ -1,4 +1,6 @@
 #include "audio_controller.h"
+#include "cast_controller.h"
+#include "fake_cast_backend.h"
 #include "mpris_controller.h"
 
 #include <QDBusConnection>
@@ -37,6 +39,7 @@ private slots:
     void objectPathSanitizationHandlesEdgeCases();
     void playbackLoopShuffleVolumeAndSeekIntegration();
     void headlessDisconnectedBusNoOpsSafely();
+    void TestM66_11MprisRoutesToCastWhenCasting();
 };
 
 void TestMprisController::metadataMappingCompliesWithMprisV22() {
@@ -204,6 +207,58 @@ void TestMprisController::headlessDisconnectedBusNoOpsSafely() {
     audio.toggleMute();
     mpris.unregisterFromBus();
     QVERIFY(!mpris.isRegistered());
+}
+
+void TestMprisController::TestM66_11MprisRoutesToCastWhenCasting() {
+    AudioController audio;
+    QVariantList tracks;
+    tracks.append(makeFullTrack());
+    QVariantMap second = makeFullTrack();
+    second.insert(QStringLiteral("recording_mbid"), QStringLiteral("rec-second-cast"));
+    second.insert(QStringLiteral("title"), QStringLiteral("Harder Better"));
+    tracks.append(second);
+    audio.playTrackList(tracks, 0, false);
+
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController cast(nullptr, nullptr);
+    cast.setBackendForTest(&backend);
+    cast.setPlayerForTest(&player);
+
+    MprisController mpris(&audio, nullptr, false);
+    mpris.setCastController(&cast);
+
+    cast.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(cast.casting(), 3000);
+    backend.calls.clear();
+
+    QCOMPARE(mpris.playbackStatus(), QStringLiteral("Playing"));
+    QCOMPARE(mpris.positionUs(), 87400LL * 1000LL);
+
+    mpris.pause();
+    QVERIFY(backend.calls.contains(QStringLiteral("transport:pause")));
+    QCOMPARE(mpris.playbackStatus(), QStringLiteral("Paused"));
+
+    mpris.play();
+    QVERIFY(backend.calls.contains(QStringLiteral("transport:play")));
+    QCOMPARE(mpris.playbackStatus(), QStringLiteral("Playing"));
+
+    mpris.playPause();
+    QCOMPARE(backend.calls.count(QStringLiteral("transport:pause")), 2);
+
+    mpris.seekOffsetUs(5000000LL);
+    QVERIFY(backend.calls.contains(QStringLiteral("transport:seek")));
+
+    mpris.setPositionUs(mpris.currentTrackObjectPath(), 120000000LL);
+    QCOMPARE(backend.lastTransportPosition, qint64(120000));
+
+    mpris.next();
+    QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("prepare")), 3000);
+    QVERIFY(!backend.calls.contains(QStringLiteral("stop")));
+
+    mpris.stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!cast.casting(), 3000);
+    QCOMPARE(backend.lastStopReason, QStringLiteral("user"));
 }
 
 QTEST_MAIN(TestMprisController)

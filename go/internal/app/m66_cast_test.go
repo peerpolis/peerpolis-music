@@ -541,21 +541,34 @@ func TestM66NoDuplicatePlayback(t *testing.T) {
 		t.Fatal("start failed")
 	}
 
-	// (b) Session-level guard: a second start while active is refused.
-	second := decodeM66[struct {
+	// (b) Session-level guard: starting on a *different* renderer while active
+	// is refused with already_casting (never plays on two devices at once).
+	other := casttest.NewRenderer()
+	defer other.Close()
+	otherUDN := "uuid:5f0a0d2e-1111-4a2b-9c3d-000000000002"
+	otherDev := other.Device()
+	otherDev.UDN = otherUDN
+	otherDev.Name = "Bedroom Speaker"
+	r.castMgr.mu.Lock()
+	r.castMgr.devices = append(r.castMgr.devices, otherDev)
+	r.castMgr.mu.Unlock()
+	otherPrep := decodeM66[struct {
 		PrepareID string `json:"prepare_id"`
-	}](t, callM66(t, r, "cast.prepare", map[string]any{"device_udn": udn, "track": m66Track()}), "prepare")
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"device_udn": otherUDN, "track": m66Track()}), "prepare other")
 	again := decodeM66[struct {
 		Started bool   `json:"started"`
 		Code    string `json:"code"`
 	}](t, callM66(t, r, "cast.start", map[string]any{
-		"prepare_id":   second.PrepareID,
-		"device_udn":   udn,
+		"prepare_id":   otherPrep.PrepareID,
+		"device_udn":   otherUDN,
 		"position_ms":  2_000,
 		"local_paused": true,
-	}), "start")
+	}), "start other")
 	if again.Started || again.Code != "already_casting" {
-		t.Fatalf("second start = %+v", again)
+		t.Fatalf("second device start = %+v, want already_casting", again)
+	}
+	if len(other.Actions()) != 0 {
+		t.Fatalf("second renderer was contacted while first was active: %v", other.Actions())
 	}
 	if renderer.PlayCount() != 1 {
 		t.Fatalf("Play count = %d, want 1", renderer.PlayCount())
@@ -568,6 +581,26 @@ func TestM66NoDuplicatePlayback(t *testing.T) {
 	setURI, _ := renderer.Find("SetAVTransportURI")
 	if !strings.HasPrefix(setURI.Args["CurrentURI"], media.URL+"/media/tr") {
 		t.Fatalf("URI = %q", setURI.Args["CurrentURI"])
+	}
+
+	// (d) UI M66.11: same-device track switch cleanly stops old AVTransport and
+	// loads the replacement without requiring a separate cast.stop("queue").
+	replacePrep := decodeM66[struct {
+		PrepareID string `json:"prepare_id"`
+	}](t, callM66(t, r, "cast.prepare", map[string]any{"device_udn": udn, "track": m66Track()}), "prepare replace")
+	replaced := decodeM66[struct {
+		Started bool `json:"started"`
+	}](t, callM66(t, r, "cast.start", map[string]any{
+		"prepare_id":   replacePrep.PrepareID,
+		"device_udn":   udn,
+		"position_ms":  0,
+		"local_paused": true,
+	}), "start replace")
+	if !replaced.Started {
+		t.Fatal("same-device DLNA replacement failed")
+	}
+	if n := countAction(renderer.Actions(), "Stop"); n < 1 {
+		t.Fatalf("expected Stop before DLNA replacement, actions=%v", renderer.Actions())
 	}
 }
 

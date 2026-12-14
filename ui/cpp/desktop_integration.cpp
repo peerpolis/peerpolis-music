@@ -61,12 +61,21 @@ void DesktopIntegration::attachTrayPresenter(std::unique_ptr<TrayPresenter> pres
         });
     }
     m_tray = std::make_unique<TrayController>(m_audio, this);
+    m_tray->setCastController(m_cast);
     m_tray->setPresenter(m_trayPresenter.get());
     connect(m_tray.get(), &TrayController::showMainWindowRequested, this, &DesktopIntegration::showMainWindowRequested);
     connect(m_tray.get(), &TrayController::toggleMiniPlayerRequested, this, &DesktopIntegration::toggleMiniPlayerRequested);
     connect(m_tray.get(), &TrayController::quitRequested, this, &DesktopIntegration::quitRequested);
     emit trayStateChanged();
     emit notificationsStateChanged();
+}
+
+void DesktopIntegration::setCastController(CastController* cast)
+{
+    m_cast = cast;
+    if (m_tray != nullptr) {
+        m_tray->setCastController(cast);
+    }
 }
 
 bool DesktopIntegration::trayAvailable() const

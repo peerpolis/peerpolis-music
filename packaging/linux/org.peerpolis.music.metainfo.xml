@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.118.0" date="2026-12-14">
+      <description>
+        <p>
+          CASTV2 session stability, single-owner cast state, and full control
+          routing: pure-Go CASTV2 TLS transport with outbound heartbeats and
+          immediate EOF detection, seamless in-session track replacement without
+          tearing down the TV receiver, elimination of simultaneous local and TV
+          playback races, and unified transport routing across MiniPlayer,
+          NowPlayingSheet, FullscreenLyrics, system tray, and MPRIS2.
+        </p>
+      </description>
+    </release>
     <release version="0.117.0" date="2026-12-14">
       <description>
         <p>

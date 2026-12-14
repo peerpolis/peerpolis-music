@@ -7,6 +7,7 @@
 #include <functional>
 
 class AudioController;
+class CastController;
 
 // UI Milestone 68: the tray is split into a testable controller (this file,
 // Qt Core only) and a platform presenter (app-only, Qt Widgets). The
@@ -47,6 +48,7 @@ public:
 
     // The presenter is owned by the caller and must outlive the controller.
     void setPresenter(TrayPresenter* presenter);
+    void setCastController(CastController* cast);
 
     bool available() const;
     TrayIconState iconState() const;
@@ -68,6 +70,7 @@ private:
     QString nowPlayingTitle() const;
 
     AudioController* m_audio{nullptr};
+    CastController* m_cast{nullptr};
     TrayPresenter* m_presenter{nullptr};
     TrayIconState m_iconState{TrayIconState::Idle};
     QString m_tooltip;

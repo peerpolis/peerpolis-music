@@ -215,8 +215,6 @@ bool CastController::available() const {
 
 QString CastController::state() const {
     switch (m_phase) {
-    case Phase::Discovering:
-        return QStringLiteral("discovering");
     case Phase::Preparing:
         return QStringLiteral("preparing");
     case Phase::Pausing:
@@ -235,11 +233,11 @@ QString CastController::pickerState() const {
     if (!available()) {
         return QStringLiteral("unsupported");
     }
-    if (m_phase == Phase::Discovering) {
-        return QStringLiteral("discovering");
-    }
     if (m_casting) {
         return QStringLiteral("casting");
+    }
+    if (m_discovering && m_devices.isEmpty()) {
+        return QStringLiteral("discovering");
     }
     if (!m_errorCode.isEmpty() && m_devices.isEmpty()) {
         return QStringLiteral("error");
@@ -255,7 +253,9 @@ void CastController::refresh() {
         return;
     }
     m_errorCode.clear();
-    setPhase(Phase::Discovering);
+    m_discovering = true;
+    emit stateChanged();
+    m_pendingStatusGens.append(m_sessionGen);
     m_backend->refreshStatus();
     m_backend->discover();
 }
@@ -275,6 +275,7 @@ void CastController::startCast(const QString& deviceUdn) {
     if (m_player == nullptr) {
         return;
     }
+    ++m_sessionGen;
     m_errorCode.clear();
     m_selectedUdn = deviceUdn;
     m_prepareId.clear();
@@ -319,6 +320,7 @@ void CastController::onConnected(const QString& deviceName) {
     if (!m_startInFlight) {
         return;
     }
+    ++m_sessionGen;
     m_startInFlight = false;
     m_casting = true;
     m_deviceName = deviceName;
@@ -445,12 +447,22 @@ void CastController::confirmPausedAndStart() {
 void CastController::onPrepareFailed(const QString& code, const QString& message) {
     m_startInFlight = false;
     m_prepareId.clear();
+    m_queueStart = false;
+    m_queueAdvance = false;
     m_errorCode = code;
+    if (m_casting) {
+        // Keep the live cast session open so the user can pick another track.
+        m_armedStart = true;
+        setPhase(Phase::Casting);
+        setNotice(message, true);
+        return;
+    }
     setPhase(Phase::Idle);
     setNotice(message, false);
 }
 
 void CastController::onStarted(const QString& deviceName, qint64 positionMs) {
+    ++m_sessionGen;
     m_startInFlight = false;
     m_queueStart = false;
     m_queueAdvance = false;
@@ -470,19 +482,20 @@ void CastController::onStartFailed(const QString& code, const QString& message, 
     m_prepareId.clear();
     m_queueStart = false;
     m_queueAdvance = false;
-    m_armedStart = false;
     m_armedTrack.clear();
     m_armedStreamUrl.clear();
     m_armedContentType.clear();
     m_armedDurationMs = 0;
-    if (m_player != nullptr) {
-        m_player->setCastQueueAdvance(false);
-    }
     m_errorCode = code;
     if (code == QLatin1String("renderer_maybe_playing")) {
         // Core could not confirm that the receiver stopped. Resuming local audio
         // here would play on both devices; leave the local player paused and let
         // the user stop the TV.
+        m_armedStart = false;
+        if (m_player != nullptr) {
+            m_player->setCastQueueAdvance(false);
+            m_player->setCastActive(false);
+        }
         m_pausedForCast = false;
         m_casting = false;
         setPhase(Phase::Idle);
@@ -491,6 +504,30 @@ void CastController::onStartFailed(const QString& code, const QString& message, 
                       : message,
                   true);
         return;
+    }
+    if (m_casting && code == QLatin1String("renderer_rejected_load")) {
+        // An already-connected receiver rejected one track (e.g. LOAD_FAILED code 104):
+        // keep the receiver connected-idle so the user can choose another track without
+        // re-picking the TV and without starting local audio.
+        m_pausedForCast = false;
+        m_armedStart = true;
+        m_transport = QStringLiteral("IDLE");
+        setPhase(Phase::Casting);
+        if (m_player != nullptr) {
+            m_player->setCastActive(true);
+            m_player->setCastQueueAdvance(true);
+        }
+        const QString device = m_deviceName.isEmpty() ? QStringLiteral("this device") : m_deviceName;
+        const QString detail = message.trimmed();
+        setNotice(detail.isEmpty()
+                      ? QStringLiteral("Couldn't play this track on %1.").arg(device)
+                      : QStringLiteral("Couldn't cast to %1 — %2").arg(device, detail),
+                  true);
+        return;
+    }
+    m_armedStart = false;
+    if (m_player != nullptr) {
+        m_player->setCastQueueAdvance(false);
     }
     const qint64 resumeAt = fallbackPositionMs > 0 ? fallbackPositionMs : m_capturedMs;
     if (m_player != nullptr && m_pausedForCast) {
@@ -514,27 +551,27 @@ void CastController::onStartFailed(const QString& code, const QString& message, 
 
 void CastController::onDevicesChanged(const QVariantList& devices) {
     m_devices = devices;
+    m_discovering = false;
     emit devicesChanged();
-    if (m_phase == Phase::Discovering) {
-        setPhase(m_casting ? Phase::Casting : Phase::Idle);
-    } else {
-        emit stateChanged();
-    }
+    emit stateChanged();
 }
 
 void CastController::onDiscoveryFailed(const QString& code, const QString& message) {
     m_errorCode = code;
-    if (m_phase == Phase::Discovering) {
-        setPhase(Phase::Idle);
-    }
+    m_discovering = false;
+    emit stateChanged();
     setNotice(message, false);
 }
 
 void CastController::onStatusChanged(const QVariantMap& status) {
-    applyStatus(status);
+    const quint64 reqGen = !m_pendingStatusGens.isEmpty()
+                               ? m_pendingStatusGens.takeFirst()
+                               : m_sessionGen;
+    const bool allowSessionUpdate = (reqGen >= m_sessionGen);
+    applyStatus(status, allowSessionUpdate);
 }
 
-void CastController::applyStatus(const QVariantMap& status) {
+void CastController::applyStatus(const QVariantMap& status, bool allowSessionUpdate) {
     const QVariantMap capability = status.value(QStringLiteral("capability")).toMap();
     const bool supported = mapBool(capability, "supported");
     m_capabilityReason = mapString(capability, "reason");
@@ -543,19 +580,32 @@ void CastController::applyStatus(const QVariantMap& status) {
         m_devices.clear();
         emit devicesChanged();
     }
+    if (!allowSessionUpdate) {
+        // Stale cast.status response captured before a newer connect/start/stop
+        // mutation: keep capability fresh, never clobber live session ownership.
+        emit stateChanged();
+        return;
+    }
     const QVariantMap session = status.value(QStringLiteral("session")).toMap();
     const QString sessionState = mapString(session, "state");
     const QString sessionDevice = mapString(session, "device_name");
+    const QString sessionUdn = mapString(session, "device_udn");
+    const bool sessionConnected = mapBool(session, "connected");
     if (sessionState == QLatin1String("active") || sessionState == QLatin1String("paused")) {
         m_positionMs = mapLong(session, "position_ms");
         if (const qint64 duration = mapLong(session, "duration_ms"); duration > 0) {
             m_durationMs = duration;
         }
         m_transport = mapString(session, "transport");
+        if (!sessionUdn.isEmpty()) {
+            m_selectedUdn = sessionUdn;
+        }
         if (!m_casting) {
             // Adopt a live renderer session (e.g. the sheet was reopened).
             m_casting = true;
-            m_phase = Phase::Casting;
+            if (m_phase == Phase::Idle) {
+                m_phase = Phase::Casting;
+            }
             m_deviceName = sessionDevice;
             if (m_player != nullptr) {
                 m_player->setCastActive(true);
@@ -563,20 +613,27 @@ void CastController::applyStatus(const QVariantMap& status) {
         }
         emit positionChanged();
     } else if (sessionState == QLatin1String("idle")) {
-        if (!sessionDevice.isEmpty()) {
+        if (sessionConnected || !sessionDevice.isEmpty()) {
             // Connected but idle (receiver open between tracks). The renderer is
             // still the owner: keep local transport blocked and controls remote.
             m_casting = true;
-            if (m_phase == Phase::Idle || m_phase == Phase::Casting) {
+            if (m_phase == Phase::Idle) {
                 m_phase = Phase::Casting;
             }
-            m_deviceName = sessionDevice;
+            if (!sessionDevice.isEmpty()) {
+                m_deviceName = sessionDevice;
+            }
+            if (!sessionUdn.isEmpty()) {
+                m_selectedUdn = sessionUdn;
+            }
             if (m_player != nullptr) {
                 m_player->setCastActive(true);
             }
-        } else if (m_casting) {
+        } else if (m_casting && !m_startInFlight) {
             m_casting = false;
             m_deviceName.clear();
+            m_selectedUdn.clear();
+            m_phase = Phase::Idle;
             if (m_player != nullptr) {
                 m_player->setCastActive(false);
             }
@@ -635,26 +692,29 @@ void CastController::beginQueueAdvance(bool forward) {
 
 void CastController::onCastStreamReady(const QVariantMap& track, const QString& streamUrl,
                                        const QString& contentType, qint64 durationMs) {
-    if (!m_queueAdvance && m_armedStart) {
+    if (!m_casting && !m_armedStart && !m_queueAdvance) {
+        return;
+    }
+    if (m_armedStart && !m_casting) {
         QVariantMap enriched = track;
         enrichTrackIdentity(enriched);
         m_armedTrack = enriched;
         m_armedStreamUrl = streamUrl;
         m_armedContentType = contentType;
         m_armedDurationMs = durationMs;
-        if (m_casting) {
-            beginArmedHandoff();
-        }
-        return;
-    }
-    if (!m_queueAdvance) {
         return;
     }
     m_queueAdvance = false;
+    m_armedStart = false;
+    m_armedTrack.clear();
+    m_armedStreamUrl.clear();
+    m_armedContentType.clear();
+    m_armedDurationMs = 0;
     if (m_backend == nullptr || m_selectedUdn.isEmpty()) {
         endCastQueue();
         return;
     }
+    m_queueStart = true;
     m_durationMs = durationMs > 0 ? durationMs : 0;
     m_startInFlight = true;
     m_prepareId.clear();
@@ -700,11 +760,13 @@ void CastController::stopCast() {
     if (!m_casting || m_backend == nullptr) {
         return;
     }
+    ++m_sessionGen;
     m_pendingAfterStop.clear();
     m_backend->stop(QStringLiteral("user"));
 }
 
 void CastController::onStopFinished(qint64 lastPositionMs) {
+    ++m_sessionGen;
     if (!m_queueAction.isEmpty()) {
         const QString action = m_queueAction;
         m_queueAction.clear();
@@ -742,11 +804,11 @@ void CastController::onStopFinished(qint64 lastPositionMs) {
                 m_player->seekLocal(lastPositionMs);
             }
         } else if (m_pendingAfterStop == QLatin1String("lost")) {
-            setNotice(QStringLiteral("Lost %1 — playing here again.").arg(device), true);
+            // UI M66.11: never auto-play locally on unconfirmed lost.
             if (m_player != nullptr) {
                 m_player->seekLocal(lastPositionMs);
-                m_player->playLocal();
             }
+            setNotice(QStringLiteral("Lost connection to %1. Playback is paused here.").arg(device), true);
         } else {
             setNotice(QStringLiteral("Cast stopped. Playback is paused here."), true);
         }
@@ -756,6 +818,7 @@ void CastController::onStopFinished(qint64 lastPositionMs) {
 }
 
 void CastController::onCastState(const QVariantMap& state) {
+    ++m_sessionGen;
     const QString name = mapString(state, "state");
     const qint64 position = mapLong(state, "position_ms");
     const qint64 duration = mapLong(state, "duration_ms");
@@ -764,7 +827,14 @@ void CastController::onCastState(const QVariantMap& state) {
         if (duration > 0) {
             m_durationMs = duration;
         }
-        m_transport = mapString(state, "transport");
+        const QString transport = mapString(state, "transport");
+        if (!transport.isEmpty()) {
+            m_transport = transport;
+        } else if (name == QLatin1String("active")) {
+            m_transport = QStringLiteral("PLAYING");
+        } else if (name == QLatin1String("paused")) {
+            m_transport = QStringLiteral("PAUSED");
+        }
         emit positionChanged();
     }
     if (name == QLatin1String("active") || name == QLatin1String("paused")) {
@@ -772,20 +842,24 @@ void CastController::onCastState(const QVariantMap& state) {
         return;
     }
     if (name == QLatin1String("lost")) {
-        m_pendingAfterStop = QStringLiteral("lost");
+        // UI M66.11: NEVER call m_player->playLocal() on unconfirmed lost; the TV
+        // may still be playing buffered audio. Release cast ownership, seek to
+        // fallback, and leave local playback paused.
         const qint64 fallback = mapLong(state, "fallback_position_ms");
+        const QString device = mapString(state, "device_name").isEmpty()
+                                   ? m_deviceName
+                                   : mapString(state, "device_name");
         if (m_player != nullptr) {
             m_player->setCastActive(false);
+            m_player->setCastQueueAdvance(false);
         }
         m_pendingAfterStop.clear();
         resetSession();
         setPhase(Phase::Idle);
         if (m_player != nullptr) {
             m_player->seekLocal(fallback > 0 ? fallback : position);
-            m_player->playLocal();
         }
-        setNotice(QStringLiteral("Lost %1 — playing here again.")
-                      .arg(mapString(state, "device_name")),
+        setNotice(QStringLiteral("Lost connection to %1. Playback is paused here.").arg(device),
                   true);
         emit positionChanged();
         return;
@@ -835,6 +909,30 @@ void CastController::onCastState(const QVariantMap& state) {
     }
 }
 
+void CastController::play() {
+    if (m_casting) {
+        if (m_backend != nullptr) {
+            m_backend->transport(QStringLiteral("play"), 0);
+        }
+        return;
+    }
+    if (m_player != nullptr) {
+        m_player->playLocal();
+    }
+}
+
+void CastController::pause() {
+    if (m_casting) {
+        if (m_backend != nullptr) {
+            m_backend->transport(QStringLiteral("pause"), 0);
+        }
+        return;
+    }
+    if (m_player != nullptr) {
+        m_player->pauseLocal();
+    }
+}
+
 void CastController::togglePlayPause() {
     if (m_casting) {
         if (m_backend != nullptr) {
@@ -875,10 +973,12 @@ void CastController::next() {
     if (m_player != nullptr && !m_player->canGoNext()) {
         return;
     }
-    m_queueAction = QStringLiteral("next");
-    if (m_backend != nullptr) {
-        m_backend->stop(QStringLiteral("queue"));
+    // UI M66.11: keep the cast receiver alive and replace media in-session
+    // instead of tearing down CC1AD845 via cast.stop("queue").
+    if (m_player != nullptr) {
+        m_player->setCastActive(true);
     }
+    beginQueueAdvance(true);
 }
 
 void CastController::previous() {
@@ -900,10 +1000,11 @@ void CastController::previous() {
     if (m_player != nullptr && !m_player->canGoPrevious()) {
         return;
     }
-    m_queueAction = QStringLiteral("prev");
-    if (m_backend != nullptr) {
-        m_backend->stop(QStringLiteral("queue"));
+    // UI M66.11: keep the cast receiver alive and replace media in-session.
+    if (m_player != nullptr) {
+        m_player->setCastActive(true);
     }
+    beginQueueAdvance(false);
 }
 
 void CastController::failBeforePause(const QString& message) {

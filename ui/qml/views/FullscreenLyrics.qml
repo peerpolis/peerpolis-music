@@ -47,6 +47,14 @@ Window {
     readonly property bool animationsEnabled: !reduceMotion
     readonly property bool hasCtrl: typeof audioController !== "undefined" && audioController !== null
     readonly property bool hasBridge: typeof coreBridge !== "undefined" && coreBridge !== null
+    readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
+    readonly property bool castActive: hasCast && castController.casting
+    readonly property real playPositionMs: castActive
+        ? castController.positionMs
+        : (hasCtrl ? audioController.positionMs : 0)
+    readonly property real playDurationMs: castActive
+        ? (castController.durationMs > 0 ? castController.durationMs : (hasCtrl ? audioController.durationMs : 0))
+        : (hasCtrl ? audioController.durationMs : 0)
     readonly property var track: hasCtrl ? audioController.currentTrack : ({})
     readonly property string trackTitle: track && track.title ? String(track.title) : ""
     readonly property string trackArtist: track && track.artist_name ? String(track.artist_name) : ""
@@ -64,8 +72,12 @@ Window {
         && !audioController.isInstrumental && String(audioController.plainLyrics || "").length > 0
     readonly property bool instrumental: hasCtrl && !audioController.hasSyncedLyrics && audioController.isInstrumental
     readonly property bool loading: hasCtrl && (audioController.lyricsLoading || lyricsStatus === "loading")
-    readonly property bool playing: hasCtrl && audioController.playing
-    readonly property bool paused: hasCtrl && audioController.paused
+    readonly property bool playing: castActive
+        ? (castController.transport === "PLAYING")
+        : (hasCtrl && audioController.playing)
+    readonly property bool paused: castActive
+        ? (castController.transport === "PAUSED" || castController.transport === "PAUSED_PLAYBACK")
+        : (hasCtrl && audioController.paused)
     readonly property bool providerDisabled: lyricsErrorCode === "lyrics_provider_disabled"
     readonly property bool failed: lyricsStatus === "unavailable" || lyricsStatus === "not_found"
     readonly property bool notFound: lyricsStatus === "not_found"
@@ -225,6 +237,13 @@ Window {
         // is what moves the highlight to the selected line.
         userScrolling = false
         resumeFollowTimer.stop()
+        if (castActive && index < audioController.syncedLines.length) {
+            var line = audioController.syncedLines[index]
+            if (line && line.time_ms !== undefined) {
+                castController.seekToMs(Math.round(Number(line.time_ms)))
+                return
+            }
+        }
         audioController.seekToLyric(index)
     }
 
@@ -298,7 +317,8 @@ Window {
         sequences: Shortcuts.sequences("playPause")
         onActivated: {
             fullscreenLyrics.wakeChrome()
-            if (fullscreenLyrics.hasCtrl) audioController.togglePlayPause()
+            if (fullscreenLyrics.castActive) castController.togglePlayPause()
+            else if (fullscreenLyrics.hasCtrl) audioController.togglePlayPause()
         }
     }
 
@@ -323,7 +343,8 @@ Window {
         Keys.onPressed: function(event) {
             fullscreenLyrics.wakeChrome()
             if (event.key === Qt.Key_Space && !event.isAutoRepeat) {
-                if (fullscreenLyrics.hasCtrl) audioController.togglePlayPause()
+                if (fullscreenLyrics.castActive) castController.togglePlayPause()
+                else if (fullscreenLyrics.hasCtrl) audioController.togglePlayPause()
                 event.accepted = true
             }
         }
@@ -500,6 +521,14 @@ Window {
                         lyricsList.currentIndex = lineRow.index
                         lyricsList.forceActiveFocus()
                         fullscreenLyrics.resumeFollow()
+                        if (fullscreenLyrics.castActive && fullscreenLyrics.hasCtrl
+                                && lineRow.index >= 0 && lineRow.index < audioController.syncedLines.length) {
+                            var line = audioController.syncedLines[lineRow.index]
+                            if (line && line.time_ms !== undefined) {
+                                castController.seekToMs(Math.round(Number(line.time_ms)))
+                                return
+                            }
+                        }
                         if (fullscreenLyrics.hasCtrl) {
                             audioController.seekToLyric(lineRow.index)
                         }
@@ -806,7 +835,7 @@ Window {
                         Layout.preferredWidth: 48
                         horizontalAlignment: Text.AlignRight
                         text: fullscreenLyrics.hasBridge
-                            ? coreBridge.formatDurationMs(seekSlider.pressed ? seekSlider.value : (fullscreenLyrics.hasCtrl ? audioController.positionMs : 0))
+                            ? coreBridge.formatDurationMs(seekSlider.pressed ? seekSlider.value : fullscreenLyrics.playPositionMs)
                             : "0:00"
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontXs
@@ -816,9 +845,9 @@ Window {
                         id: seekSlider
                         objectName: "fullscreenLyricsSeekSlider"
                         Layout.fillWidth: true
-                        enabled: fullscreenLyrics.hasCtrl && audioController.durationMs > 0
+                        enabled: (fullscreenLyrics.hasCtrl || fullscreenLyrics.castActive) && fullscreenLyrics.playDurationMs > 0
                         from: 0
-                        to: fullscreenLyrics.hasCtrl && audioController.durationMs > 0 ? audioController.durationMs : 1
+                        to: fullscreenLyrics.playDurationMs > 0 ? fullscreenLyrics.playDurationMs : 1
                         Accessible.name: qsTr("Playback position")
                         Accessible.description: qsTr("Seeks within the current track. Release to apply; the highlighted line previews the destination while dragging.")
                         onPressedChanged: {
@@ -826,10 +855,14 @@ Window {
                                 // User took over: suspend follow until the seek lands.
                                 fullscreenLyrics.userScrolling = true
                                 fullscreenLyrics.previewIndex = fullscreenLyrics.activeIndex
-                            } else if (fullscreenLyrics.hasCtrl && enabled) {
+                            } else if (enabled) {
                                 fullscreenLyrics.userScrolling = false
                                 resumeFollowTimer.stop()
-                                audioController.seekToMs(Math.round(value))
+                                if (fullscreenLyrics.castActive) {
+                                    castController.seekToMs(Math.round(value))
+                                } else if (fullscreenLyrics.hasCtrl) {
+                                    audioController.seekToMs(Math.round(value))
+                                }
                             }
                         }
                         onValueChanged: {
@@ -839,14 +872,15 @@ Window {
                         }
                         Binding on value {
                             when: !seekSlider.pressed
-                            value: fullscreenLyrics.hasCtrl ? Math.min(audioController.positionMs, seekSlider.to) : 0
+                            value: (fullscreenLyrics.hasCtrl || fullscreenLyrics.castActive)
+                                ? Math.min(fullscreenLyrics.playPositionMs, seekSlider.to) : 0
                         }
                     }
 
                     Label {
                         Layout.preferredWidth: 48
                         text: fullscreenLyrics.hasBridge
-                            ? coreBridge.formatDurationMs(fullscreenLyrics.hasCtrl ? audioController.durationMs : 0)
+                            ? coreBridge.formatDurationMs(fullscreenLyrics.playDurationMs)
                             : "--:--"
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontXs
@@ -869,7 +903,8 @@ Window {
                         Accessible.description: qsTr("Plays the previous track in the queue.")
                         onClicked: {
                             fullscreenLyrics.wakeChrome()
-                            if (fullscreenLyrics.hasCtrl) audioController.previous()
+                            if (fullscreenLyrics.castActive) castController.previous()
+                            else if (fullscreenLyrics.hasCtrl) audioController.previous()
                         }
                         HoverToolTip {
                             text: qsTr("Play the previous track")
@@ -882,12 +917,13 @@ Window {
                         text: fullscreenLyrics.playing ? "⏸" : "▶"
                         implicitWidth: Theme.touchTargetMin
                         implicitHeight: Theme.touchTargetMin
-                        enabled: fullscreenLyrics.hasCtrl && !fullscreenLyrics.noTrack
+                        enabled: fullscreenLyrics.castActive || (fullscreenLyrics.hasCtrl && !fullscreenLyrics.noTrack)
                         Accessible.name: fullscreenLyrics.playing ? qsTr("Pause") : qsTr("Play")
                         Accessible.description: qsTr("Toggles playback without leaving fullscreen lyrics. Space does the same.")
                         onClicked: {
                             fullscreenLyrics.wakeChrome()
-                            if (fullscreenLyrics.hasCtrl) audioController.togglePlayPause()
+                            if (fullscreenLyrics.castActive) castController.togglePlayPause()
+                            else if (fullscreenLyrics.hasCtrl) audioController.togglePlayPause()
                         }
                         HoverToolTip {
                             text: fullscreenLyrics.playing ? qsTr("Pause playback") : qsTr("Resume playback")
@@ -905,7 +941,8 @@ Window {
                         Accessible.description: qsTr("Plays the next track in the queue.")
                         onClicked: {
                             fullscreenLyrics.wakeChrome()
-                            if (fullscreenLyrics.hasCtrl) audioController.next()
+                            if (fullscreenLyrics.castActive) castController.next()
+                            else if (fullscreenLyrics.hasCtrl) audioController.next()
                         }
                         HoverToolTip {
                             text: qsTr("Play the next track")

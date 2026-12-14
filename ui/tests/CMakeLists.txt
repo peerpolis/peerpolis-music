@@ -157,6 +157,7 @@ add_test(NAME m19_ui COMMAND test_m19_ui)
 if(PEERPOLIS_HAS_DBUS)
     qt_add_executable(test_mpris_controller
         test_mpris_controller.cpp
+        fake_cast_backend.h
     )
 
     target_compile_options(test_mpris_controller PRIVATE
@@ -1666,6 +1667,7 @@ add_test(NAME m70_ui COMMAND test_m70_ui)
 qt_add_executable(test_m68_desktop
     test_m68_desktop.cpp
     test_audio_backend.h
+    fake_cast_backend.h
 )
 
 target_compile_options(test_m68_desktop PRIVATE

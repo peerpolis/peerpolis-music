@@ -333,7 +333,10 @@ void TestM66Ui::lostAndEndedReturnLocally() {
     QTRY_VERIFY(!controller.casting());
     QVERIFY(!player.castActive);
     QVERIFY2(player.calls.contains(QStringLiteral("seek:91000")), "lost did not restore position");
-    QVERIFY2(player.calls.contains(QStringLiteral("play")), "lost did not resume local playback");
+    // UI M66.11: lost must leave local playback paused so simultaneous local + TV
+    // playback is structurally impossible when only the control channel dropped.
+    QVERIFY2(!player.calls.contains(QStringLiteral("play")),
+             "lost must leave local playback paused");
 
     // A second session that ends at end-of-track keeps the cast alive and hands
     // the next queue track to the same device (UI M66.4), never local playback.

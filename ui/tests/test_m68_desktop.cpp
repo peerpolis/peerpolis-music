@@ -4,6 +4,8 @@
 // presenter; no QSystemTrayIcon, no D-Bus, no network and no real settings.
 
 #include "audio_controller.h"
+#include "cast_controller.h"
+#include "fake_cast_backend.h"
 #include "single_instance.h"
 #include "test_audio_backend.h"
 #include "tray_controller.h"
@@ -99,6 +101,7 @@ private slots:
     void updateCheckerStates();
     void updateCheckerFailureAndUnverified();
     void downloadPageUrlPolicy();
+    void TestM66_11TrayRoutesToCastWhenCasting();
 };
 
 void TestM68TrayActionsAndMiniPlayer::trayActionsCallControllerSlots()
@@ -299,6 +302,53 @@ void TestM68TrayActionsAndMiniPlayer::downloadPageUrlPolicy()
     QVERIFY(!UpdateChecker::isAllowedDownloadUrl(
         QStringLiteral("https://github.com/other/repo/releases/tag/v0.99.0")));
     QVERIFY(!UpdateChecker::isAllowedDownloadUrl(QString()));
+}
+
+void TestM68TrayActionsAndMiniPlayer::TestM66_11TrayRoutesToCastWhenCasting()
+{
+    auto mockBackend = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* rawBackend = mockBackend.get();
+    AudioController audio(std::move(mockBackend));
+    audio.playTrackList({makeTrack(QStringLiteral("t1"), QStringLiteral("One"), QStringLiteral("Artist")),
+                         makeTrack(QStringLiteral("t2"), QStringLiteral("Two"), QStringLiteral("Artist"))},
+                        0);
+    audio.applyResolvedStream(makeCandidate(QStringLiteral("c1")));
+    QTRY_VERIFY(audio.playing());
+    const int playsBeforeCast = rawBackend->playCalls;
+
+    FakeCastBackend castBackend;
+    CastController cast(nullptr, &audio);
+    cast.setBackendForTest(&castBackend);
+
+    FakeTrayPresenter presenter;
+    TrayController tray(&audio);
+    tray.setCastController(&cast);
+    tray.setPresenter(&presenter);
+
+    cast.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(cast.casting(), 3000);
+    castBackend.calls.clear();
+
+    QCOMPARE(tray.iconState(), TrayIconState::Playing);
+    QCOMPARE(labelFor(presenter.menu, QStringLiteral("play_pause")), QStringLiteral("&Pause"));
+
+    // Play/Pause routes to CastController, updating tray icon/menu to Paused.
+    QVERIFY(presenter.trigger(QStringLiteral("play_pause")));
+    QVERIFY(castBackend.calls.contains(QStringLiteral("transport:pause")));
+    QCOMPARE(tray.iconState(), TrayIconState::Paused);
+    QCOMPARE(labelFor(presenter.menu, QStringLiteral("play_pause")), QStringLiteral("&Play"));
+    QCOMPARE(rawBackend->playCalls, playsBeforeCast);
+
+    // Resume via tray routes to CastController.
+    QVERIFY(presenter.trigger(QStringLiteral("play_pause")));
+    QVERIFY(castBackend.calls.contains(QStringLiteral("transport:play")));
+    QCOMPARE(tray.iconState(), TrayIconState::Playing);
+    QCOMPARE(rawBackend->playCalls, playsBeforeCast);
+
+    // Next routes to CastController without starting local playback.
+    QVERIFY(presenter.trigger(QStringLiteral("next")));
+    QCOMPARE(audio.currentTrack().value(QStringLiteral("title")).toString(), QStringLiteral("Two"));
+    QCOMPARE(rawBackend->playCalls, playsBeforeCast);
 }
 
 QTEST_MAIN(TestM68TrayActionsAndMiniPlayer)

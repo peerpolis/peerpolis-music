@@ -14,7 +14,7 @@ Rectangle {
 
     readonly property bool hasCtrl: typeof castController !== "undefined" && castController !== null
     readonly property string deviceName: hasCtrl ? String(castController.deviceName) : ""
-    readonly property bool paused: hasCtrl && castController.transport === "PAUSED_PLAYBACK"
+    readonly property bool paused: hasCtrl && (castController.transport === "PAUSED" || castController.transport === "PAUSED_PLAYBACK")
     readonly property string stateText: {
         if (!hasCtrl || deviceName.length === 0) return ""
         return paused ? qsTr("Paused on %1").arg(deviceName) : qsTr("Playing on %1").arg(deviceName)

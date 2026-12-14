@@ -53,6 +53,8 @@ const (
 	castResolveTimeout     = 3 * time.Second
 	castPreflightTimeout   = 3 * time.Second
 	castStartTimeout       = 8 * time.Second
+	// Cold receiver launch on Google TV switching away from another app needs up to 15 s.
+	castConnectTimeout = 15 * time.Second
 	// Chromecast needs a dial + receiver status + launch + load round trip.
 	castChromecastStartTimeout = 12 * time.Second
 	castTransportTimeout       = 5 * time.Second
@@ -522,6 +524,9 @@ func (m *castManager) activeSession() castSession {
 	kind := m.activeKind
 	m.mu.Unlock()
 	if kind == "" {
+		if m.chrome != nil && m.chrome.Connected() {
+			return m.chrome
+		}
 		return m.dlna
 	}
 	return m.sessionFor(kind)
@@ -1571,6 +1576,13 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 		positionMS = entry.durationMS
 	}
 	kind := entry.device.TransportKind()
+	otherKind := cast.KindChromecast
+	if kind == cast.KindChromecast {
+		otherKind = cast.KindDLNA
+	}
+	if other := m.sessionFor(otherKind); other != nil && (other.Active() || other.Connected()) {
+		return cast.Snapshot{}, cast.NewError("already_casting", "Already casting to another device.")
+	}
 	session := m.sessionFor(kind)
 	budget := castStartTimeout
 	if kind == cast.KindChromecast {
@@ -1587,8 +1599,9 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 		DurationMS:  entry.durationMS,
 		LocalPaused: localPaused,
 	}
+	snap := session.Snapshot()
 	var err error
-	if session.Connected() && session.Snapshot().DeviceUDN == entry.device.UDN {
+	if (session.Connected() || session.Active()) && snap.DeviceUDN == entry.device.UDN {
 		err = session.Load(startCtx, req)
 	} else {
 		err = session.Start(startCtx, req)
@@ -1753,6 +1766,7 @@ type castDeviceView struct {
 
 type castSessionView struct {
 	State      string `json:"state"`
+	Connected  bool   `json:"connected"`
 	DeviceName string `json:"device_name,omitempty"`
 	DeviceUDN  string `json:"device_udn,omitempty"`
 	PositionMS int64  `json:"position_ms"`
@@ -1770,9 +1784,10 @@ type castStatusResponse struct {
 	DevicesAgeMS int64           `json:"devices_age_ms"`
 }
 
-func castSessionSnapshot(snap cast.Snapshot) castSessionView {
+func castSessionSnapshot(snap cast.Snapshot, connected bool) castSessionView {
 	return castSessionView{
 		State:      snap.State,
+		Connected:  connected,
 		DeviceName: snap.DeviceName,
 		DeviceUDN:  snap.DeviceUDN,
 		PositionMS: snap.PositionMS,
@@ -1802,7 +1817,9 @@ func (r *Router) handleCastStatus(ctx context.Context, reqJSON []byte) []byte {
 	if gate.Backends[cast.KindChromecast].Supported {
 		m.ensureLiveDiscovery()
 	}
-	snap := m.activeSession().Snapshot()
+	session := m.activeSession()
+	snap := session.Snapshot()
+	connected := session.Connected() || session.Active()
 	devices, at := m.devicesSnapshot()
 	age := int64(0)
 	if !at.IsZero() {
@@ -1810,7 +1827,7 @@ func (r *Router) handleCastStatus(ctx context.Context, reqJSON []byte) []byte {
 	}
 	return EncodeOK(castStatusResponse{
 		Capability:   gate,
-		Session:      castSessionSnapshot(snap),
+		Session:      castSessionSnapshot(snap, connected),
 		DevicesCount: len(devices),
 		DevicesAgeMS: age,
 	})
@@ -2044,7 +2061,7 @@ func (r *Router) handleCastConnect(ctx context.Context, reqJSON []byte) []byte {
 		return EncodeOK(map[string]any{"connected": false, "code": code, "message": gate.Message})
 	}
 	session := m.sessionFor(device.TransportKind())
-	callCtx, cancel := context.WithTimeout(ctx, castStartTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, castConnectTimeout)
 	defer cancel()
 	if err := session.Connect(callCtx, device); err != nil {
 		code := cast.ErrorCode(err)
@@ -2138,9 +2155,20 @@ func (r *Router) handleCastStop(ctx context.Context, reqJSON []byte) []byte {
 	if err := validateOptionalObject(reqJSON, "cast.stop"); err != nil {
 		return EncodeError(err)
 	}
+	var req castStopRequest
+	if len(strings.TrimSpace(string(reqJSON))) > 0 {
+		_ = json.Unmarshal(reqJSON, &req)
+	}
+	session := m.activeSession()
+	// UI M66.11: a queue transition on Chromecast keeps the CASTV2 connection
+	// alive so the next track can LOAD in-session without tearing down CC1AD845.
+	if strings.EqualFold(strings.TrimSpace(req.Reason), "queue") && session == m.chrome && session.Connected() {
+		snap := session.Snapshot()
+		return EncodeOK(map[string]any{"stopped": true, "last_position_ms": snap.PositionMS})
+	}
 	stopCtx, cancel := context.WithTimeout(ctx, castStopTimeout)
 	defer cancel()
-	last, err := m.activeSession().Stop(stopCtx)
+	last, err := session.Stop(stopCtx)
 	m.mu.Lock()
 	m.activeKind = ""
 	m.mu.Unlock()

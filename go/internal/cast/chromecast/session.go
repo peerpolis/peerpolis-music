@@ -29,11 +29,13 @@ const (
 	namespaceReceiver   = "urn:x-cast:com.google.cast.receiver"
 	namespaceMedia      = "urn:x-cast:com.google.cast.media"
 
-	requestTimeout   = 4 * time.Second
-	launchTimeout    = 6 * time.Second
-	loadTimeout      = 10 * time.Second
-	controlTimeout   = 4 * time.Second
-	defaultPollEvery = 2 * time.Second
+	requestTimeout          = 4 * time.Second
+	launchTimeout           = 12 * time.Second
+	loadTimeout             = 10 * time.Second
+	controlTimeout          = 4 * time.Second
+	defaultReconnectTimeout = 3 * time.Second
+	defaultPollEvery        = 2 * time.Second
+	emptyMediaGracePolls    = 3
 )
 
 // ConnFactory builds the CASTV2 connection (the test seam).
@@ -45,55 +47,69 @@ type Session struct {
 	mu  sync.Mutex
 	cmd sync.Mutex
 
-	state          string
-	device         cast.Device
-	conn           vcast.Conn
-	factory        ConnFactory
-	transportID    string
-	mediaSessionID int
-	positionMS     int64
-	durationMS     int64
-	transportName  string
-	lastErrorCode  string
-	lastMessage    string
-	startedAt      time.Time
-	lastUpdate     time.Time
-	failures       int
-	lastPoll       time.Time
+	state                string
+	device               cast.Device
+	conn                 vcast.Conn
+	factory              ConnFactory
+	transportID          string
+	mediaSessionID       int
+	activeMediaSessionID int
+	positionMS           int64
+	durationMS           int64
+	transportName        string
+	lastErrorCode        string
+	lastMessage          string
+	startedAt            time.Time
+	lastUpdate           time.Time
+	failures             int
+	emptyPolls           int
+	lastPoll             time.Time
 
-	cancelRead     context.CancelFunc
-	cancelPoll     context.CancelFunc
-	pollDone       chan struct{}
-	onEvent        func(cast.Event)
-	now            func() time.Time
-	pollEvery      time.Duration
-	requestTimeout time.Duration
-	loadTimeout    time.Duration
-	loadSent       bool
-	loadRejected   bool
+	cancelRead       context.CancelFunc
+	cancelPoll       context.CancelFunc
+	pollDone         chan struct{}
+	onEvent          func(cast.Event)
+	now              func() time.Time
+	pollEvery        time.Duration
+	requestTimeout   time.Duration
+	launchTimeout    time.Duration
+	loadTimeout      time.Duration
+	reconnectTimeout time.Duration
+	loadSent         bool
+	loadRejected     bool
+	loadConfirmed    bool
+	loadInFlight     bool
+	loadGen          uint64
+	reconnecting     bool
 
-	pending   map[int]chan *pb.CastMessage
-	requestID int
+	pending     map[int]chan *pb.CastMessage
+	receiverCh  chan *vcast.ReceiverStatusResponse
+	launchErrCh chan string
+	requestID   int
 }
 
-// NewSession builds an idle Chromecast session. A nil factory uses the real
-// TLS connection.
+// NewSession builds an idle Chromecast session. A nil factory uses the
+// production pure-Go CASTV2 TLS transport with outbound heartbeats.
 func NewSession(onEvent func(cast.Event), now func() time.Time, factory ConnFactory) *Session {
 	if now == nil {
 		now = time.Now
 	}
 	if factory == nil {
-		factory = func() vcast.Conn { return vcast.NewConnection() }
+		factory = func() vcast.Conn { return NewTransport() }
 	}
 	return &Session{
-		state:          cast.StateIdle,
-		factory:        factory,
-		onEvent:        onEvent,
-		now:            now,
-		pollEvery:      defaultPollEvery,
-		requestTimeout: requestTimeout,
-		loadTimeout:    loadTimeout,
-		pending:        make(map[int]chan *pb.CastMessage),
+		state:            cast.StateIdle,
+		factory:          factory,
+		onEvent:          onEvent,
+		now:              now,
+		pollEvery:        defaultPollEvery,
+		requestTimeout:   requestTimeout,
+		launchTimeout:    launchTimeout,
+		loadTimeout:      loadTimeout,
+		reconnectTimeout: defaultReconnectTimeout,
+		pending:          make(map[int]chan *pb.CastMessage),
+		receiverCh:       make(chan *vcast.ReceiverStatusResponse, 8),
+		launchErrCh:      make(chan string, 4),
 	}
 }
 
@@ -119,6 +135,12 @@ func (s *Session) loadBudget() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.loadTimeout
+}
+
+func (s *Session) launchBudget() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.launchTimeout
 }
 
 // SetPollInterval overrides the renderer poll cadence (tests).
@@ -149,7 +171,7 @@ func (s *Session) Snapshot() cast.Snapshot {
 	}
 }
 
-// Active reports whether a session is live.
+// Active reports whether a session is actively playing or paused.
 func (s *Session) Active() bool {
 	if s == nil {
 		return false
@@ -164,12 +186,27 @@ func (s *Session) Start(ctx context.Context, req cast.StartRequest) error {
 	if !req.LocalPaused {
 		return cast.NewError("local_playing", "Local playback must be paused before casting.")
 	}
-	if !s.Connected() {
+	s.mu.Lock()
+	connected := s.conn != nil && s.transportID != ""
+	sameDevice := connected && (req.Device.UDN == "" || s.device.UDN == "" || s.device.UDN == req.Device.UDN)
+	s.mu.Unlock()
+	if connected && !sameDevice {
+		return cast.NewError("already_casting", "Already casting to another device.")
+	}
+	openedFresh := !connected
+	if !connected {
 		if err := s.Connect(ctx, req.Device); err != nil {
 			return err
 		}
 	}
-	return s.Load(ctx, req)
+	return s.loadWithRollbackPolicy(ctx, req, openedFresh)
+}
+
+func startConn(ctx context.Context, conn vcast.Conn, host string, port int) error {
+	if cs, ok := conn.(contextStarter); ok {
+		return cs.StartContext(ctx, host, port)
+	}
+	return conn.Start(host, port)
 }
 
 // Connect opens the receiver and leaves the session ready for a later LOAD.
@@ -183,13 +220,33 @@ func (s *Session) Connect(ctx context.Context, device cast.Device) error {
 		return cast.NewError("renderer_unreachable", "This device did not advertise a reachable address.")
 	}
 	s.mu.Lock()
-	if s.conn != nil {
+	if s.conn != nil && s.transportID != "" {
+		same := device.UDN == "" || s.device.UDN == "" || s.device.UDN == device.UDN
 		s.mu.Unlock()
+		if !same {
+			return cast.NewError("already_casting", "Already casting to another device.")
+		}
 		return nil
 	}
 	if s.state != cast.StateIdle {
 		s.mu.Unlock()
 		return cast.NewError("already_casting", "Already casting to another device.")
+	}
+	existingConn := s.conn
+	if existingConn != nil && device.UDN != "" && s.device.UDN != "" && s.device.UDN != device.UDN {
+		// Switching to a different device when previously idle without an active app:
+		// close the stale TLS socket first.
+		oldCancel := s.cancelRead
+		s.conn = nil
+		s.cancelRead = nil
+		s.failPendingLocked()
+		s.mu.Unlock()
+		if oldCancel != nil {
+			oldCancel()
+		}
+		_ = existingConn.Close()
+		existingConn = nil
+		s.mu.Lock()
 	}
 	s.device = device
 	s.positionMS = 0
@@ -198,27 +255,32 @@ func (s *Session) Connect(ctx context.Context, device cast.Device) error {
 	s.lastMessage = ""
 	s.transportName = "IDLE"
 	s.mediaSessionID = 0
+	s.activeMediaSessionID = 0
 	s.loadSent = false
 	s.loadRejected = false
+	s.loadConfirmed = false
 	s.failures = 0
+	s.emptyPolls = 0
 	s.mu.Unlock()
 
 	s.cmd.Lock()
-	conn := s.factory()
-	if conn == nil {
-		s.cmd.Unlock()
-		return cast.NewError("renderer_unreachable", "Could not open a connection to this device.")
+	if existingConn == nil {
+		conn := s.factory()
+		if conn == nil {
+			s.cmd.Unlock()
+			return cast.NewError("renderer_unreachable", "Could not open a connection to this device.")
+		}
+		if err := startConn(ctx, conn, host, port); err != nil {
+			s.cmd.Unlock()
+			return cast.NewError("renderer_unreachable", "Could not reach this device.")
+		}
+		readCtx, cancelRead := context.WithCancel(context.Background())
+		s.mu.Lock()
+		s.conn = conn
+		s.cancelRead = cancelRead
+		s.mu.Unlock()
+		go s.readLoop(readCtx, conn)
 	}
-	if err := conn.Start(host, port); err != nil {
-		s.cmd.Unlock()
-		return cast.NewError("renderer_unreachable", "Could not reach this device.")
-	}
-	readCtx, cancelRead := context.WithCancel(context.Background())
-	s.mu.Lock()
-	s.conn = conn
-	s.cancelRead = cancelRead
-	s.mu.Unlock()
-	go s.readLoop(readCtx, conn)
 
 	if err := s.connectReceiver(ctx); err != nil {
 		s.cmd.Unlock()
@@ -234,7 +296,12 @@ func (s *Session) Connect(ctx context.Context, device cast.Device) error {
 }
 
 // Load hands one track to the already connected receiver without reconnecting.
+// It seamlessly replaces media in-session across Idle, Active, and Paused states.
 func (s *Session) Load(ctx context.Context, req cast.StartRequest) error {
+	return s.loadWithRollbackPolicy(ctx, req, false)
+}
+
+func (s *Session) loadWithRollbackPolicy(ctx context.Context, req cast.StartRequest, rollbackOnReject bool) error {
 	if !req.LocalPaused {
 		return cast.NewError("local_playing", "Local playback must be paused before casting.")
 	}
@@ -258,41 +325,74 @@ func (s *Session) Load(ctx context.Context, req cast.StartRequest) error {
 		s.mu.Unlock()
 		return cast.NewError("renderer_unreachable", "Not connected to a device.")
 	}
-	if s.state != cast.StateIdle {
+	if req.Device.UDN != "" && s.device.UDN != "" && req.Device.UDN != s.device.UDN {
 		s.mu.Unlock()
 		return cast.NewError("already_casting", "Already casting to another device.")
 	}
+	s.loadGen++
+	s.loadInFlight = true
 	s.positionMS = position
 	s.durationMS = req.DurationMS
 	s.loadSent = false
 	s.loadRejected = false
+	s.loadConfirmed = false
 	s.failures = 0
+	s.emptyPolls = 0
 	s.mu.Unlock()
 
 	s.resetPoller()
 	s.cmd.Lock()
 	if err := s.ensureReceiver(ctx); err != nil {
+		s.mu.Lock()
+		s.loadInFlight = false
+		s.mu.Unlock()
 		s.cmd.Unlock()
-		return err
-	}
-	if err := s.load(ctx, req); err != nil {
-		s.cmd.Unlock()
-		if !s.rollback() {
-			return cast.NewError("renderer_maybe_playing", "The TV may still be playing. Stop it on the device or wait for it to finish.")
+		if rollbackOnReject {
+			_ = s.rollback()
 		}
 		return err
+	}
+	loadErr := s.load(ctx, req)
+	s.mu.Lock()
+	s.loadInFlight = false
+	rejected := s.loadRejected
+	sent := s.loadSent
+	confirmed := s.loadConfirmed
+	s.mu.Unlock()
+	if loadErr != nil {
+		s.cmd.Unlock()
+		// Full rollback (STOP+CLOSE+conn.Close) only on initial Start() failure
+		// or unconfirmed silent LOAD timeout (renderer_maybe_playing). When an
+		// already-connected receiver explicitly rejects a track (LOAD_FAILED /
+		// IDLE ERROR), keep the healthy receiver connected-idle so the user can
+		// select another track immediately.
+		if rollbackOnReject || (sent && !confirmed && !rejected) {
+			if !s.rollback() {
+				return cast.NewError("renderer_maybe_playing", "The TV may still be playing. Stop it on the device or wait for it to finish.")
+			}
+			return loadErr
+		}
+		s.mu.Lock()
+		s.state = cast.StateIdle
+		s.transportName = "IDLE"
+		s.lastUpdate = s.now()
+		s.mu.Unlock()
+		return loadErr
 	}
 	s.cmd.Unlock()
 
 	s.mu.Lock()
 	s.state = cast.StateActive
-	s.transportName = "PLAYING"
+	if s.transportName != "BUFFERING" {
+		s.transportName = "PLAYING"
+	}
 	s.positionMS = position
 	s.durationMS = req.DurationMS
 	s.lastUpdate = s.now()
 	s.lastPoll = s.now()
 	device := s.device
 	pollEvery := s.pollEvery
+	transportName := s.transportName
 	done := make(chan struct{})
 	s.pollDone = done
 	pollCtx, cancelPoll := context.WithCancel(context.Background())
@@ -304,16 +404,19 @@ func (s *Session) Load(ctx context.Context, req cast.StartRequest) error {
 		DeviceName: device.Name,
 		PositionMS: position,
 		DurationMS: req.DurationMS,
-		Transport:  "PLAYING",
+		Transport:  transportName,
 	})
 	return nil
 }
 
-// Connected reports a live CASTV2 connection (idle or playing).
+// Connected reports a live CASTV2 connection with an open receiver transport.
 func (s *Session) Connected() bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil
+	return s.conn != nil && s.transportID != ""
 }
 
 // resetPoller stops a previous poll loop and waits briefly for it before a new
@@ -336,8 +439,27 @@ func (s *Session) resetPoller() {
 	}
 }
 
+func (s *Session) drainLaunchSignals() {
+	for {
+		select {
+		case <-s.receiverCh:
+		default:
+			goto drainErr
+		}
+	}
+drainErr:
+	for {
+		select {
+		case <-s.launchErrCh:
+		default:
+			return
+		}
+	}
+}
+
 // connectReceiver connects to the receiver, launches the Default Media Receiver
-// when needed and connects to its transport.
+// when needed (waking immediately on unsolicited RECEIVER_STATUS or LAUNCH_ERROR),
+// and connects to its transport.
 func (s *Session) connectReceiver(ctx context.Context) error {
 	if err := s.send(&vcast.PayloadHeader{Type: "CONNECT"}, receiverID, namespaceConnection); err != nil {
 		return cast.NewError("renderer_unreachable", "Could not connect to this device.")
@@ -348,23 +470,41 @@ func (s *Session) connectReceiver(ctx context.Context) error {
 	}
 	app := findDefaultReceiver(status)
 	if app == nil {
+		s.drainLaunchSignals()
 		if err := s.send(&vcast.LaunchRequest{
 			PayloadHeader: vcast.LaunchHeader,
 			AppId:         DefaultMediaReceiverAppID,
 		}, receiverID, namespaceReceiver); err != nil {
 			return cast.NewError("renderer_launch_failed", "This device could not start the media receiver.")
 		}
-		deadline := s.now().Add(launchTimeout)
+		deadline := s.now().Add(s.launchBudget())
+		pollTicker := time.NewTicker(500 * time.Millisecond)
+		defer pollTicker.Stop()
 		for app == nil && s.now().Before(deadline) {
+			remaining := deadline.Sub(s.now())
+			if remaining <= 0 {
+				break
+			}
 			select {
 			case <-ctx.Done():
 				return cast.NewError("renderer_launch_failed", "This device could not start the media receiver.")
-			case <-time.After(300 * time.Millisecond):
-			}
-			next, err := s.getReceiverStatus(ctx)
-			if err == nil {
-				status = next
-				app = findDefaultReceiver(status)
+			case reason := <-s.launchErrCh:
+				msg := "This device could not start the media receiver."
+				if reason != "" {
+					msg = fmt.Sprintf("This device could not start the media receiver (%s).", reason)
+				}
+				return cast.NewError("renderer_launch_failed", msg)
+			case next := <-s.receiverCh:
+				if found := findDefaultReceiver(next); found != nil {
+					app = found
+				}
+			case <-pollTicker.C:
+				next, gerr := s.getReceiverStatus(ctx)
+				if gerr == nil {
+					if found := findDefaultReceiver(next); found != nil {
+						app = found
+					}
+				}
 			}
 		}
 	}
@@ -408,7 +548,10 @@ func (s *Session) ensureReceiver(ctx context.Context) error {
 	return nil
 }
 
-// load sends LOAD and waits for the receiver to reach PLAYING.
+// load sends LOAD and waits for the receiver to reach PLAYING or BUFFERING.
+// It inspects explicit LOAD_FAILED / LOAD_CANCELLED / INVALID_REQUEST /
+// INVALID_PLAYER_STATE replies before decoding MEDIA_STATUS so real receiver
+// errors surface their detailedErrorCode and reason.
 func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 	contentType := strings.TrimSpace(req.Track.MimeType)
 	if contentType == "" {
@@ -441,17 +584,29 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 		cancel()
 		if err != nil {
 			lastErr = err
-			if attempt == 0 {
-				time.Sleep(300 * time.Millisecond)
+			if attempt == 0 && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+				case <-time.After(300 * time.Millisecond):
+				}
 				continue
 			}
 			break
 		}
+		if rejectErr := parseLoadError(msg); rejectErr != nil {
+			s.mu.Lock()
+			s.loadRejected = true
+			s.mu.Unlock()
+			return rejectErr
+		}
 		status, derr := decodeMediaStatus(msg)
 		if derr != nil || len(status) == 0 {
 			lastErr = derr
-			if attempt == 0 {
-				time.Sleep(300 * time.Millisecond)
+			if attempt == 0 && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+				case <-time.After(300 * time.Millisecond):
+				}
 				continue
 			}
 			break
@@ -460,12 +615,20 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 		s.adoptMedia(media)
 		switch strings.ToUpper(strings.TrimSpace(media.PlayerState)) {
 		case "PLAYING", "BUFFERING":
+			s.mu.Lock()
+			s.loadConfirmed = true
+			s.activeMediaSessionID = media.MediaSessionId
+			s.transportName = strings.ToUpper(strings.TrimSpace(media.PlayerState))
+			s.mu.Unlock()
 			return nil
 		case "IDLE":
 			reason := strings.TrimSpace(media.IdleReason)
-			if attempt == 0 {
+			if attempt == 0 && ctx.Err() == nil {
 				// A receiver that was just (re)launched can miss the first LOAD.
-				time.Sleep(400 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+				case <-time.After(400 * time.Millisecond):
+				}
 				continue
 			}
 			s.mu.Lock()
@@ -492,6 +655,36 @@ func (s *Session) load(ctx context.Context, req cast.StartRequest) error {
 		return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
 	}
 	return cast.NewError("renderer_rejected_load", "This device did not accept the track.")
+}
+
+func parseLoadError(msg *pb.CastMessage) *cast.Error {
+	if msg == nil || msg.PayloadUtf8 == nil {
+		return nil
+	}
+	var head struct {
+		Type              string `json:"type"`
+		Reason            string `json:"reason"`
+		DetailedErrorCode int    `json:"detailedErrorCode"`
+	}
+	if err := json.Unmarshal([]byte(*msg.PayloadUtf8), &head); err != nil {
+		return nil
+	}
+	kind := strings.ToUpper(strings.TrimSpace(head.Type))
+	switch kind {
+	case "LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST", "INVALID_PLAYER_STATE":
+		reason := strings.TrimSpace(head.Reason)
+		switch {
+		case reason != "" && head.DetailedErrorCode != 0:
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s, code %d).", reason, head.DetailedErrorCode))
+		case head.DetailedErrorCode != 0:
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (code %d).", head.DetailedErrorCode))
+		case reason != "":
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s).", reason))
+		default:
+			return cast.NewError("renderer_rejected_load", fmt.Sprintf("This device rejected the track (%s).", kind))
+		}
+	}
+	return nil
 }
 
 // Pause pauses playback on the receiver.
@@ -527,7 +720,8 @@ func (s *Session) Seek(ctx context.Context, positionMS int64) error {
 	return nil
 }
 
-// Stop stops the receiver and returns its last known position.
+// Stop stops the receiver and closes the CASTV2 connection, returning the last
+// known playback position.
 func (s *Session) Stop(ctx context.Context) (int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -539,16 +733,24 @@ func (s *Session) Stop(ctx context.Context) (int64, error) {
 		return last, nil
 	}
 	s.state = cast.StateIdle
+	s.transportName = ""
 	conn := s.conn
 	s.conn = nil
 	transport := s.transportID
+	s.transportID = ""
 	mediaSessionID := s.mediaSessionID
+	s.mediaSessionID = 0
+	s.activeMediaSessionID = 0
+	s.loadInFlight = false
+	s.emptyPolls = 0
 	cancelRead := s.cancelRead
 	cancelPoll := s.cancelPoll
 	done := s.pollDone
 	s.cancelRead = nil
 	s.cancelPoll = nil
+	s.pollDone = nil
 	last := s.positionMS
+	s.failPendingLocked()
 	s.mu.Unlock()
 
 	if cancelPoll != nil {
@@ -637,13 +839,25 @@ func (s *Session) pollLoop(ctx context.Context, every time.Duration, done chan s
 	}
 }
 
-// pollOnce samples the receiver once. It returns false when the session ended.
+// pollOnce samples the receiver once. It returns false when the session ended
+// or transitioned to connected-idle.
 func (s *Session) pollOnce(ctx context.Context) bool {
+	s.mu.Lock()
+	inFlight := s.loadInFlight
+	s.mu.Unlock()
+	if inFlight {
+		return true
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, s.reqTimeout())
 	defer cancel()
 	status, err := s.getMediaStatus(callCtx)
 	if err != nil {
 		s.mu.Lock()
+		if s.conn == nil || s.reconnecting {
+			s.mu.Unlock()
+			return false
+		}
 		s.failures++
 		failures := s.failures
 		last := s.positionMS
@@ -654,16 +868,7 @@ func (s *Session) pollOnce(ctx context.Context) bool {
 		if failures < 5 {
 			return true
 		}
-		fallback := last
-		if since > 0 {
-			fallback += since.Milliseconds()
-		}
-		if since > 5*time.Second {
-			fallback = last + 5000
-		}
-		if duration > 0 && fallback > duration {
-			fallback = duration
-		}
+		fallback := computeFallback(last, since, duration)
 		s.endSession(cast.Event{
 			State:      cast.EventLost,
 			DeviceName: name,
@@ -675,23 +880,96 @@ func (s *Session) pollOnce(ctx context.Context) bool {
 		})
 		return false
 	}
+
 	s.mu.Lock()
 	s.failures = 0
 	s.lastPoll = s.now()
-	s.mu.Unlock()
 	if len(status) == 0 {
-		s.endSession(cast.Event{State: cast.EventEnded, EndedReason: cast.EndedNoMedia})
+		if s.loadInFlight {
+			s.mu.Unlock()
+			return true
+		}
+		s.emptyPolls++
+		empty := s.emptyPolls
+		pos, dur, name := s.positionMS, s.durationMS, s.device.Name
+		s.mu.Unlock()
+		if empty < emptyMediaGracePolls {
+			return true
+		}
+		// After 3 consecutive empty MEDIA_STATUS replies, verify whether CC1AD845
+		// is still running before declaring the receiver gone.
+		recvStatus, rerr := s.getReceiverStatus(callCtx)
+		if rerr == nil && findDefaultReceiver(recvStatus) != nil {
+			s.transitionConnectedIdle()
+			return false
+		}
+		s.mu.Lock()
+		s.transportID = ""
+		s.mediaSessionID = 0
+		s.activeMediaSessionID = 0
+		s.emptyPolls = 0
+		s.mu.Unlock()
+		s.endTrack(cast.Event{
+			State:       cast.EventEnded,
+			DeviceName:  name,
+			PositionMS:  pos,
+			DurationMS:  dur,
+			EndedReason: cast.EndedDevice,
+		})
 		return false
 	}
+	s.emptyPolls = 0
+	s.mu.Unlock()
 	s.handleMedia(status[0])
 	return s.Active()
+}
+
+func computeFallback(last int64, since time.Duration, duration int64) int64 {
+	fallback := last
+	if since > 0 {
+		fallback += since.Milliseconds()
+	}
+	if since > 5*time.Second {
+		fallback = last + 5000
+	}
+	if duration > 0 && fallback > duration {
+		fallback = duration
+	}
+	return fallback
+}
+
+// transitionConnectedIdle stops media polling while keeping the healthy CASTV2
+// TLS connection and receiver transport alive for subsequent LOAD calls.
+func (s *Session) transitionConnectedIdle() {
+	s.mu.Lock()
+	s.state = cast.StateIdle
+	s.transportName = "IDLE"
+	s.emptyPolls = 0
+	s.lastUpdate = s.now()
+	cancelPoll := s.cancelPoll
+	s.cancelPoll = nil
+	s.mu.Unlock()
+	if cancelPoll != nil {
+		cancelPoll()
+	}
 }
 
 // handleMedia applies one MEDIA_STATUS entry and emits changes.
 func (s *Session) handleMedia(media vcast.Media) {
 	s.mu.Lock()
+	if s.loadInFlight {
+		s.mu.Unlock()
+		return
+	}
+	if s.activeMediaSessionID != 0 && media.MediaSessionId != 0 && media.MediaSessionId != s.activeMediaSessionID {
+		// Late MEDIA_STATUS from a superseded track: ignore so rapid Next/Previous
+		// cannot trigger spurious track-end cascades.
+		s.mu.Unlock()
+		return
+	}
 	previousPosition := s.positionMS
 	s.mu.Unlock()
+
 	s.adoptMedia(media)
 	positionMoved := s.Snapshot().PositionMS/1000 != previousPosition/1000
 	state := strings.ToUpper(strings.TrimSpace(media.PlayerState))
@@ -701,6 +979,7 @@ func (s *Session) handleMedia(media vcast.Media) {
 		changed := s.state != cast.StateActive || s.transportName != "PLAYING" || positionMoved
 		s.state = cast.StateActive
 		s.transportName = "PLAYING"
+		s.emptyPolls = 0
 		position, duration, name := s.positionMS, s.durationMS, s.device.Name
 		s.mu.Unlock()
 		if changed {
@@ -708,7 +987,7 @@ func (s *Session) handleMedia(media vcast.Media) {
 		}
 	case "PAUSED":
 		s.mu.Lock()
-		changed := s.state != cast.StatePaused || positionMoved
+		changed := s.state != cast.StatePaused || s.transportName != "PAUSED" || positionMoved
 		s.state = cast.StatePaused
 		s.transportName = "PAUSED"
 		position, duration, name := s.positionMS, s.durationMS, s.device.Name
@@ -719,13 +998,20 @@ func (s *Session) handleMedia(media vcast.Media) {
 	case "BUFFERING":
 		s.mu.Lock()
 		s.transportName = "BUFFERING"
+		s.emptyPolls = 0
 		s.mu.Unlock()
 	case "IDLE":
+		idleReason := strings.ToUpper(strings.TrimSpace(media.IdleReason))
+		if idleReason == "" {
+			// Transient empty idleReason during load/buffering handoff: absorb without
+			// tearing down playback or closing the receiver.
+			return
+		}
 		reason := cast.EndedDevice
-		switch strings.ToUpper(strings.TrimSpace(media.IdleReason)) {
+		switch idleReason {
 		case "FINISHED":
 			reason = cast.EndedTrackEnd
-		case "CANCELLED", "INTERRUPTED":
+		case "CANCELLED", "INTERRUPTED", "ERROR":
 			reason = cast.EndedDevice
 		}
 		s.mu.Lock()
@@ -738,13 +1024,9 @@ func (s *Session) handleMedia(media vcast.Media) {
 			DurationMS:  duration,
 			EndedReason: reason,
 		}
-		if reason == cast.EndedTrackEnd {
-			// Keep the receiver connected: the queue can LOAD the next track on
-			// the same session (Spotify-like continuation).
-			s.endTrack(ev)
-			return
-		}
-		s.endSession(ev)
+		// Keep the CASTV2 TLS connection alive while the receiver remains open
+		// (only CLOSE or explicit Stop() tears down the socket).
+		s.endTrack(ev)
 	}
 }
 
@@ -778,7 +1060,12 @@ func (s *Session) adoptMedia(media vcast.Media) {
 		position = 0
 	}
 	s.mu.Lock()
-	s.mediaSessionID = media.MediaSessionId
+	if media.MediaSessionId != 0 {
+		s.mediaSessionID = media.MediaSessionId
+		if s.activeMediaSessionID == 0 {
+			s.activeMediaSessionID = media.MediaSessionId
+		}
+	}
 	s.positionMS = position
 	if media.Media.Duration > 0 {
 		s.durationMS = int64(media.Media.Duration * 1000)
@@ -796,11 +1083,16 @@ func (s *Session) applyStatusMessage(msg *pb.CastMessage) {
 	s.handleMedia(status[0])
 }
 
-// endSession emits a terminal event and returns to idle.
+// endSession emits a terminal event and closes the connection.
 func (s *Session) endSession(ev cast.Event) {
 	s.mu.Lock()
 	s.state = cast.StateIdle
 	s.transportName = ""
+	s.transportID = ""
+	s.mediaSessionID = 0
+	s.activeMediaSessionID = 0
+	s.loadInFlight = false
+	s.emptyPolls = 0
 	if ev.PositionMS > 0 {
 		s.positionMS = ev.PositionMS
 	}
@@ -816,6 +1108,7 @@ func (s *Session) endSession(ev cast.Event) {
 	s.cancelRead = nil
 	s.cancelPoll = nil
 	name := s.device.Name
+	s.failPendingLocked()
 	s.mu.Unlock()
 
 	if cancelPoll != nil {
@@ -841,7 +1134,14 @@ func (s *Session) rollback() bool {
 	s.state = cast.StateIdle
 	s.transportName = ""
 	transport := s.transportID
+	s.transportID = ""
 	mediaSessionID := s.mediaSessionID
+	s.mediaSessionID = 0
+	s.activeMediaSessionID = 0
+	s.loadInFlight = false
+	loadSent := s.loadSent
+	loadRejected := s.loadRejected
+	loadConfirmed := s.loadConfirmed
 	conn := s.conn
 	s.conn = nil
 	cancelRead := s.cancelRead
@@ -852,7 +1152,7 @@ func (s *Session) rollback() bool {
 
 	stopped := true
 	if conn != nil {
-		if s.loadSent && mediaSessionID == 0 && !s.loadRejected {
+		if loadSent && !loadConfirmed && mediaSessionID == 0 && !loadRejected {
 			// LOAD was sent but the receiver never reported a media session; it may
 			// be playing and cannot be addressed by STOP.
 			stopped = false
@@ -864,6 +1164,9 @@ func (s *Session) rollback() bool {
 		}
 		_ = conn.Send(s.nextID(), &vcast.PayloadHeader{Type: "CLOSE"}, senderID, receiverID, namespaceConnection)
 	}
+	s.mu.Lock()
+	s.failPendingLocked()
+	s.mu.Unlock()
 	if cancelPoll != nil {
 		cancelPoll()
 	}
@@ -900,6 +1203,9 @@ func (s *Session) stopRemote(conn vcast.Conn, transport string, mediaSessionID i
 	}
 	select {
 	case msg := <-reply:
+		if msg == nil {
+			return false
+		}
 		status, err := decodeMediaStatus(msg)
 		if err != nil || len(status) == 0 {
 			return true
@@ -910,7 +1216,8 @@ func (s *Session) stopRemote(conn vcast.Conn, transport string, mediaSessionID i
 	}
 }
 
-// readLoop dispatches every CASTV2 message for the session lifetime.
+// readLoop dispatches every CASTV2 message for the session lifetime and detects
+// unexpected transport EOF / heartbeat timeouts immediately.
 func (s *Session) readLoop(ctx context.Context, conn vcast.Conn) {
 	for {
 		select {
@@ -918,6 +1225,9 @@ func (s *Session) readLoop(ctx context.Context, conn vcast.Conn) {
 			return
 		case msg, ok := <-conn.MsgChan():
 			if !ok {
+				if ctx.Err() == nil {
+					go s.handleUnexpectedDisconnect(conn)
+				}
 				return
 			}
 			s.dispatch(msg)
@@ -925,7 +1235,109 @@ func (s *Session) readLoop(ctx context.Context, conn vcast.Conn) {
 	}
 }
 
-// dispatch routes a reply to its waiter or applies an unsolicited status.
+// handleUnexpectedDisconnect cleans up a dropped socket, attempts 1 bounded
+// reconnect (3 s dial + GET_STATUS to re-adopt running CC1AD845), and emits
+// EventLost if the receiver is unreachable.
+func (s *Session) handleUnexpectedDisconnect(dropped vcast.Conn) {
+	if dropped == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.conn != dropped || s.reconnecting {
+		s.mu.Unlock()
+		return
+	}
+	s.reconnecting = true
+	wasState := s.state
+	device := s.device
+	lastPos := s.positionMS
+	since := s.now().Sub(s.lastPoll)
+	duration := s.durationMS
+	timeout := s.reconnectTimeout
+	s.conn = nil
+	oldCancelRead := s.cancelRead
+	s.cancelRead = nil
+	s.failPendingLocked()
+	s.mu.Unlock()
+
+	if oldCancelRead != nil {
+		oldCancelRead()
+	}
+	_ = dropped.Close()
+
+	reconnected := false
+	if host, port, err := splitCastAddr(device.Addr); err == nil {
+		s.cmd.Lock()
+		newConn := s.factory()
+		if newConn != nil && newConn != dropped {
+			dialCtx, cancelDial := context.WithTimeout(context.Background(), timeout)
+			derr := startConn(dialCtx, newConn, host, port)
+			if derr == nil {
+				readCtx, cancelRead := context.WithCancel(context.Background())
+				s.mu.Lock()
+				s.conn = newConn
+				s.cancelRead = cancelRead
+				s.mu.Unlock()
+				go s.readLoop(readCtx, newConn)
+
+				if serr := s.send(&vcast.PayloadHeader{Type: "CONNECT"}, receiverID, namespaceConnection); serr == nil {
+					if status, gerr := s.getReceiverStatus(dialCtx); gerr == nil {
+						if app := findDefaultReceiver(status); app != nil {
+							s.mu.Lock()
+							s.transportID = app.TransportId
+							s.mu.Unlock()
+							if cerr := s.send(&vcast.PayloadHeader{Type: "CONNECT"}, app.TransportId, namespaceConnection); cerr == nil {
+								reconnected = true
+								if wasState != cast.StateIdle {
+									if ms, merr := s.getMediaStatus(dialCtx); merr == nil && len(ms) > 0 {
+										s.adoptMedia(ms[0])
+									}
+								}
+							}
+						}
+					}
+				}
+				if !reconnected {
+					s.mu.Lock()
+					if s.conn == newConn {
+						s.conn = nil
+						s.cancelRead = nil
+						s.failPendingLocked()
+					}
+					s.mu.Unlock()
+					cancelRead()
+					_ = newConn.Close()
+				}
+			}
+			cancelDial()
+		}
+		s.cmd.Unlock()
+	}
+
+	s.mu.Lock()
+	s.reconnecting = false
+	s.mu.Unlock()
+	if reconnected {
+		return
+	}
+
+	fallback := lastPos
+	if wasState == cast.StateActive {
+		fallback = computeFallback(lastPos, since, duration)
+	}
+	s.endSession(cast.Event{
+		State:      cast.EventLost,
+		DeviceName: device.Name,
+		PositionMS: fallback,
+		DurationMS: duration,
+		ErrorCode:  "renderer_lost",
+		Message:    "Lost the cast device.",
+		FallbackMS: fallback,
+	})
+}
+
+// dispatch routes a reply to its waiter or handles unsolicited protocol events
+// (CLOSE, LAUNCH_ERROR, RECEIVER_STATUS, MEDIA_STATUS).
 func (s *Session) dispatch(msg *pb.CastMessage) {
 	if msg == nil || msg.PayloadUtf8 == nil {
 		return
@@ -934,6 +1346,7 @@ func (s *Session) dispatch(msg *pb.CastMessage) {
 	var head struct {
 		Type      string `json:"type"`
 		RequestID int    `json:"requestId"`
+		Reason    string `json:"reason"`
 	}
 	if err := json.Unmarshal(body, &head); err != nil {
 		return
@@ -950,13 +1363,121 @@ func (s *Session) dispatch(msg *pb.CastMessage) {
 			return
 		}
 	}
-	if head.Type == "MEDIA_STATUS" {
+
+	ns := msg.GetNamespace()
+	src := msg.GetSourceId()
+	switch strings.ToUpper(strings.TrimSpace(head.Type)) {
+	case "CLOSE":
+		if ns == "" || ns == namespaceConnection {
+			s.handleCloseMessage(src)
+		}
+	case "LAUNCH_ERROR":
+		reason := strings.TrimSpace(head.Reason)
+		select {
+		case s.launchErrCh <- reason:
+		default:
+		}
+	case "RECEIVER_STATUS":
+		var resp vcast.ReceiverStatusResponse
+		if err := json.Unmarshal(body, &resp); err == nil {
+			s.handleReceiverStatus(&resp)
+		}
+	case "MEDIA_STATUS":
 		var resp vcast.MediaStatusResponse
 		if err := json.Unmarshal(body, &resp); err == nil {
 			if len(resp.Status) > 0 {
 				s.handleMedia(resp.Status[0])
 			}
 		}
+	}
+}
+
+func (s *Session) handleCloseMessage(sourceID string) {
+	s.mu.Lock()
+	conn := s.conn
+	transportID := s.transportID
+	wasActive := s.state != cast.StateIdle
+	pos, dur, name := s.positionMS, s.durationMS, s.device.Name
+	if sourceID == receiverID {
+		s.mu.Unlock()
+		go s.handleUnexpectedDisconnect(conn)
+		return
+	}
+	if transportID != "" && sourceID == transportID {
+		s.transportID = ""
+		s.mediaSessionID = 0
+		s.activeMediaSessionID = 0
+		s.mu.Unlock()
+		if wasActive {
+			s.endTrack(cast.Event{
+				State:       cast.EventEnded,
+				DeviceName:  name,
+				PositionMS:  pos,
+				DurationMS:  dur,
+				EndedReason: cast.EndedDevice,
+			})
+		}
+		return
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) handleReceiverStatus(resp *vcast.ReceiverStatusResponse) {
+	if resp == nil {
+		return
+	}
+	// Wake any connectReceiver launch waiter immediately.
+	select {
+	case s.receiverCh <- resp:
+	default:
+		select {
+		case <-s.receiverCh:
+		default:
+		}
+		select {
+		case s.receiverCh <- resp:
+		default:
+		}
+	}
+
+	app := findDefaultReceiver(resp)
+	s.mu.Lock()
+	if s.transportID == "" {
+		s.mu.Unlock()
+		return
+	}
+	if app != nil {
+		if app.TransportId != "" && app.TransportId != s.transportID {
+			s.transportID = app.TransportId
+		}
+		s.mu.Unlock()
+		return
+	}
+	// Default Media Receiver exited or was preempted by another app on the TV.
+	s.transportID = ""
+	s.mediaSessionID = 0
+	s.activeMediaSessionID = 0
+	wasActive := s.state != cast.StateIdle
+	pos, dur, name := s.positionMS, s.durationMS, s.device.Name
+	s.mu.Unlock()
+	if wasActive {
+		s.endTrack(cast.Event{
+			State:       cast.EventEnded,
+			DeviceName:  name,
+			PositionMS:  pos,
+			DurationMS:  dur,
+			EndedReason: cast.EndedDevice,
+		})
+	}
+}
+
+func (s *Session) failPendingLocked() {
+	for id, ch := range s.pending {
+		select {
+		case ch <- nil:
+		default:
+		}
+		delete(s.pending, id)
 	}
 }
 
@@ -1032,6 +1553,9 @@ func (s *Session) sendWait(ctx context.Context, payload vcast.Payload, destinati
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case msg := <-reply:
+		if msg == nil {
+			return nil, errors.New("connection closed")
+		}
 		return msg, nil
 	}
 }
@@ -1098,15 +1622,15 @@ func splitCastAddr(raw string) (string, int, error) {
 	}
 	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
 	if err != nil || !isLANAddr(addr) {
-		return "", 0, errors.New("address is not on the local network")
+		return "", 0, errors.New("non-LAN address")
 	}
 	port := defaultCastPort
 	if portText != "" {
-		parsed, err := strconv.Atoi(portText)
-		if err != nil || parsed <= 0 || parsed > 65535 {
+		n, perr := strconv.Atoi(portText)
+		if perr != nil || n <= 0 || n > 65535 {
 			return "", 0, errors.New("invalid port")
 		}
-		port = parsed
+		port = n
 	}
-	return addr.String(), port, nil
+	return addr.Unmap().String(), port, nil
 }

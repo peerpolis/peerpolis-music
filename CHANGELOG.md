@@ -6,6 +6,90 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.118.0] - 2026-12-14
+
+### Milestone
+
+- UI Milestone 66.11 — CASTV2 Session Stability, Single-Owner State & Full
+  Control Routing
+  ([SPEC.md §8 UI M66.11](SPEC.md#ui-milestone-6611-castv2-session-stability-single-owner-state--full-control-routing)).
+
+### Added
+
+- Thin, `context`-aware pure-Go CASTV2 TLS transport
+  (`go/internal/cast/chromecast/transport.go`) with serialized 4-byte
+  big-endian protobuf framing, outbound 5 s `PING` / 15 s dead-socket `PONG`
+  heartbeat on `urn:x-cast:com.google.cast.tp.heartbeat`, incoming `PING` →
+  `PONG` responses, and immediate `MsgChan()` closure on TLS EOF or heartbeat
+  timeout.
+- `CastController::play()` and `CastController::pause()` helpers and optional
+  `setCastController(CastController*)` wiring on `TrayController`,
+  `DesktopIntegration`, and `MprisController` (`main.cpp`).
+- Additive `connected` boolean field on `cast.status` session payload.
+
+### Changed
+
+- Canonicalized cast transport tokens to `"PLAYING"`, `"PAUSED"`, `"BUFFERING"`,
+  and `"IDLE"` across both DLNA (`go/internal/cast/session.go`, normalizing
+  `"PAUSED_PLAYBACK"` to `"PAUSED"`) and Chromecast.
+- Upgraded in-session track switching contract: `cast.start` and `Session.Load`
+  seamlessly replace media on the same connected Chromecast (in-session `LOAD`
+  without closing `CC1AD845`) or DLNA device (clean `Stop` → `Start`), while
+  continuing to refuse starting on a different device with `already_casting`;
+  `CastController::next()` and `previous()` no longer call `cast.stop("queue")`.
+- Upgraded unconfirmed `lost` recovery policy: after 1 bounded reconnect attempt
+  (3 s dial + `GET_STATUS` to re-adopt `CC1AD845`), `CastController` releases
+  cast ownership, seeks local playback to `fallback_position_ms`, and leaves
+  local playback **paused** instead of auto-calling `playLocal()`, preventing
+  simultaneous local + TV playback when only the control socket drops.
+
+### Fixed
+
+- Raised CASTV2 launch timeout to 12 s and `cast.connect` budget to 15 s, waking
+  immediately on unsolicited `RECEIVER_STATUS` and surfacing `LAUNCH_ERROR`
+  reasons immediately.
+- Handled unsolicited `CLOSE`, `RECEIVER_STATUS` preemption, `readLoop` EOF
+  (with 1 bounded reconnect attempt), and explicit `LOAD_FAILED` /
+  `LOAD_CANCELLED` / `INVALID_REQUEST` / `INVALID_PLAYER_STATE` replies with
+  `detailedErrorCode` while keeping healthy connected-idle receiver connections
+  open.
+- Absorbed transient empty `MEDIA_STATUS` replies (3-poll grace + live
+  `CC1AD845` check) and empty `idleReason` frames without closing the receiver,
+  and guarded `handleMedia` with `activeMediaSessionID` so late frames from a
+  superseded track cannot cascade `EndedTrackEnd`.
+- Decoupled `m_discovering` from `CastController::Phase`, generation-tagged
+  `cast.status` replies, removed the `CastPicker.onPanelClosed -> refresh()`
+  race in `Main.qml`, and honored `chrome.Connected()` in `activeSession()`.
+- Made `AudioController` cast-aware for `playTrack`, `playTrackList`,
+  `playQueueItem`, and `jumpToUpNext` (resolving silently into
+  `castStreamReady`) and guarded `applyResolvedStream` with `m_castActive` so
+  local `m_backend->play()` can never fire while casting.
+- Fixed paused UI state in `CastPicker.qml` and `CastStatusChip.qml` for
+  Chromecast `"PAUSED"` and routed `MiniPlayer.qml`, `NowPlayingSheet.qml`,
+  `FullscreenLyrics.qml`, `TrayController`, and `MprisController` transport
+  controls through `CastController` while casting.
+
+### Verification
+
+- `TestM66_11HeartbeatPingsAndDetectsDeadSocket`,
+  `TestM66_11TransientEmptyMediaStatusDoesNotCloseReceiver`,
+  `TestM66_11InSessionLoadReplacesTrackWithoutClosingReceiver`,
+  `TestM66_11LoadFailedSurfacesDetailedErrorCode`,
+  `TestM66_11CloseAndReceiverStatusHandled`,
+  `TestM66_11CanonicalDLNATransportVocabulary`,
+  `TestM66_11AppStatusConnectedAndQueueStopKeepsReceiver`,
+  `TestM66_11RealAudioCastPlayerForwardsStreamReady`,
+  `TestM66_11NextAndPreviousKeepChromecastSessionAlive`,
+  `TestM66_11StaleStatusAndPickerCloseNeverForgetActiveCast`,
+  `TestM66_11LostNeverTriggersSimultaneousLocalPlayback`,
+  `TestM66_11ChromecastPausedStateReflectedInPickerAndChip`,
+  `TestM66_11AllControlSurfacesRouteToCast`,
+  `TestM66_11MprisRoutesToCastWhenCasting`,
+  `TestM66_11TrayRoutesToCastWhenCasting`; offscreen `m66_1_ui`, `m66_ui`,
+  `audio_controller`, `mpris_controller`, `m68_desktop`, `m68_ui`, `m81_ui`,
+  `m24_1_ui`, `bridge_smoke`; `CGO_ENABLED=0`, `-race`, `make proto-check`,
+  `make version-check`, `make release-check`, and `make verify`.
+
 ## [0.117.0] - 2026-12-14
 
 ### Milestone

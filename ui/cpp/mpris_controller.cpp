@@ -2,6 +2,7 @@
 
 #include "mpris_controller.h"
 #include "audio_controller.h"
+#include "cast_controller.h"
 
 #include <QCryptographicHash>
 #include <QDBusMessage>
@@ -251,6 +252,25 @@ MprisController::~MprisController() {
     unregisterFromBus();
 }
 
+void MprisController::setCastController(CastController* cast) {
+    if (m_cast == cast) {
+        return;
+    }
+    if (m_cast != nullptr) {
+        disconnect(m_cast, nullptr, this, nullptr);
+    }
+    m_cast = cast;
+    if (m_cast != nullptr) {
+        connect(m_cast, &CastController::stateChanged, this, &MprisController::handleCastStateChanged);
+        connect(m_cast, &CastController::positionChanged, this, &MprisController::handleCastPositionChanged);
+    }
+    handleCastStateChanged();
+}
+
+bool MprisController::isCasting() const {
+    return m_cast != nullptr && m_cast->casting();
+}
+
 bool MprisController::registerOnBus(const QDBusConnection& bus) {
     if (m_registered) {
         return true;
@@ -387,6 +407,19 @@ QString MprisController::mapLoopStatusToRepeat(const QString& loopStatus) {
 }
 
 QString MprisController::playbackStatus() const {
+    if (isCasting()) {
+        const QString tr = m_cast->transport().trimmed().toUpper();
+        if (tr == QLatin1String("PLAYING") || tr == QLatin1String("BUFFERING")) {
+            return QStringLiteral("Playing");
+        }
+        if (tr == QLatin1String("PAUSED") || tr == QLatin1String("PAUSED_PLAYBACK")) {
+            return QStringLiteral("Paused");
+        }
+        if (m_audio != nullptr && m_audio->hasCurrentTrack()) {
+            return QStringLiteral("Paused");
+        }
+        return QStringLiteral("Stopped");
+    }
     return m_audio != nullptr ? mapPlaybackStatus(m_audio->playbackState()) : QStringLiteral("Stopped");
 }
 
@@ -443,6 +476,9 @@ void MprisController::setVolume(double vol) {
 }
 
 qlonglong MprisController::positionUs() const {
+    if (isCasting()) {
+        return static_cast<qlonglong>(std::max<qint64>(0, m_cast->positionMs()) * 1000LL);
+    }
     if (m_audio == nullptr) {
         return 0;
     }
@@ -458,54 +494,95 @@ bool MprisController::canGoPrevious() const {
 }
 
 bool MprisController::canPlay() const {
-    return m_audio != nullptr && m_audio->hasCurrentTrack();
+    return (m_audio != nullptr && m_audio->hasCurrentTrack()) || isCasting();
 }
 
 bool MprisController::canPause() const {
-    return m_audio != nullptr && m_audio->hasCurrentTrack();
+    return (m_audio != nullptr && m_audio->hasCurrentTrack()) || isCasting();
 }
 
 bool MprisController::canSeek() const {
+    if (isCasting()) {
+        return m_cast->durationMs() > 0 || (m_audio != nullptr && m_audio->durationMs() > 0);
+    }
     return m_audio != nullptr && m_audio->hasCurrentTrack() && m_audio->durationMs() > 0;
 }
 
 void MprisController::play() {
+    if (isCasting()) {
+        m_cast->play();
+        return;
+    }
     if (m_audio != nullptr) {
         m_audio->play();
     }
 }
 
 void MprisController::pause() {
+    if (isCasting()) {
+        m_cast->pause();
+        return;
+    }
     if (m_audio != nullptr) {
         m_audio->pause();
     }
 }
 
 void MprisController::playPause() {
+    if (isCasting()) {
+        m_cast->togglePlayPause();
+        return;
+    }
     if (m_audio != nullptr) {
         m_audio->togglePlayPause();
     }
 }
 
 void MprisController::stop() {
+    if (isCasting()) {
+        m_cast->stopCast();
+        return;
+    }
     if (m_audio != nullptr) {
         m_audio->stop();
     }
 }
 
 void MprisController::next() {
+    if (isCasting()) {
+        m_cast->next();
+        return;
+    }
     if (m_audio != nullptr) {
         m_audio->next();
     }
 }
 
 void MprisController::previous() {
+    if (isCasting()) {
+        m_cast->previous();
+        return;
+    }
     if (m_audio != nullptr) {
         m_audio->previous();
     }
 }
 
 void MprisController::seekOffsetUs(qlonglong offsetUs) {
+    if (isCasting()) {
+        const qint64 dur = m_cast->durationMs() > 0
+                               ? m_cast->durationMs()
+                               : (m_audio != nullptr ? m_audio->durationMs() : 0);
+        qint64 target = m_cast->positionMs() + static_cast<qint64>(offsetUs / 1000LL);
+        if (target < 0) {
+            target = 0;
+        }
+        if (dur > 0 && target > dur) {
+            target = dur;
+        }
+        m_cast->seekToMs(target);
+        return;
+    }
     if (m_audio == nullptr || !m_audio->hasCurrentTrack()) {
         return;
     }
@@ -520,8 +597,15 @@ void MprisController::setPositionUs(const QDBusObjectPath& trackId, qlonglong po
     if (trackId != currentTrackObjectPath()) {
         return;
     }
-    const qlonglong durUs = static_cast<qlonglong>(m_audio->durationMs() * 1000LL);
+    const qint64 durMs = (isCasting() && m_cast->durationMs() > 0)
+                             ? m_cast->durationMs()
+                             : m_audio->durationMs();
+    const qlonglong durUs = static_cast<qlonglong>(durMs * 1000LL);
     if (positionUs < 0 || (durUs > 0 && positionUs > durUs)) {
+        return;
+    }
+    if (isCasting()) {
+        m_cast->seekToMs(static_cast<qint64>(positionUs / 1000LL));
         return;
     }
     m_audio->seekToMs(static_cast<qint64>(positionUs / 1000LL));
@@ -605,6 +689,26 @@ void MprisController::handleSeeked(qint64 positionMs) {
     if (m_playerAdaptor != nullptr) {
         emit m_playerAdaptor->Seeked(posUs);
     }
+}
+
+void MprisController::handleCastStateChanged() {
+    QVariantMap changed;
+    changed.insert(QStringLiteral("PlaybackStatus"), playbackStatus());
+    changed.insert(QStringLiteral("CanPlay"), canPlay());
+    changed.insert(QStringLiteral("CanPause"), canPause());
+    changed.insert(QStringLiteral("CanSeek"), canSeek());
+    changed.insert(QStringLiteral("CanGoNext"), canGoNext());
+    changed.insert(QStringLiteral("CanGoPrevious"), canGoPrevious());
+    emitPlayerPropertiesChanged(changed);
+}
+
+void MprisController::handleCastPositionChanged() {
+    if (!isCasting()) {
+        return;
+    }
+    QVariantMap changed;
+    changed.insert(QStringLiteral("CanSeek"), canSeek());
+    emitPlayerPropertiesChanged(changed);
 }
 
 #endif // PEERPOLIS_HAS_DBUS

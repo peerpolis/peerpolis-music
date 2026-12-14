@@ -11,6 +11,7 @@
 #include <QVariantMap>
 
 class AudioController;
+class CastController;
 class MprisController;
 
 class MprisRootAdaptor : public QDBusAbstractAdaptor {
@@ -129,6 +130,7 @@ public:
     bool registerOnBus(const QDBusConnection& bus = QDBusConnection::sessionBus());
     void unregisterFromBus();
     bool isRegistered() const { return m_registered; }
+    void setCastController(CastController* cast);
 
     // MPRIS v2.2 pure mapping helpers (exposed for deterministic offline testing).
     static QDBusObjectPath trackObjectPathForTrack(const QVariantMap& track);
@@ -181,8 +183,12 @@ private:
     void handleShuffleChanged();
     void handleRepeatModeChanged();
     void handleSeeked(qint64 positionMs);
+    void handleCastStateChanged();
+    void handleCastPositionChanged();
+    bool isCasting() const;
 
     AudioController* m_audio{nullptr};
+    CastController* m_cast{nullptr};
     MprisRootAdaptor* m_rootAdaptor{nullptr};
     MprisPlayerAdaptor* m_playerAdaptor{nullptr};
     QDBusConnection m_bus;

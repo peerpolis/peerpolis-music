@@ -150,6 +150,12 @@ private slots:
     void qmlSelectionUsesChromecastUdn();
     void TestM66_10StaleDeviceRemainsSelectable();
     void TestM66_10_1PausedRestoredTrackAutoResolvesAndCasts();
+    void TestM66_11RealAudioCastPlayerForwardsStreamReady();
+    void TestM66_11NextAndPreviousKeepChromecastSessionAlive();
+    void TestM66_11StaleStatusAndPickerCloseNeverForgetActiveCast();
+    void TestM66_11LostNeverTriggersSimultaneousLocalPlayback();
+    void TestM66_11ChromecastPausedStateReflectedInPickerAndChip();
+    void TestM66_11AllControlSurfacesRouteToCast();
 };
 
 void TestM66_1Ui::initTestCase() {
@@ -338,7 +344,9 @@ void TestM66_1Ui::nextStaysRemote() {
 
     controller.next();
     QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsBefore + 1, 4000);
-    QCOMPARE(backend.lastStopReason, QStringLiteral("queue"));
+    // UI M66.11: next() replaces media in-session without tearing down the receiver via stop("queue").
+    QVERIFY2(!backend.calls.contains(QStringLiteral("stop")),
+             "next() must not call cast.stop(\"queue\") while casting");
     QVERIFY(player.calls.contains(QStringLiteral("advanceNextForCast")));
     QVERIFY2(!player.calls.contains(QStringLiteral("play")),
              "next started local playback while casting");
@@ -510,6 +518,406 @@ void TestM66_1Ui::TestM66_10_1PausedRestoredTrackAutoResolvesAndCasts() {
              QStringLiteral("mbid-restored-1"));
     QCOMPARE(backend.lastTrack.value(QStringLiteral("track_key")).toString(),
              QStringLiteral("mbid:mbid-restored-1"));
+}
+
+void TestM66_1Ui::TestM66_11RealAudioCastPlayerForwardsStreamReady() {
+    // Real AudioController + production AudioCastPlayer + CastController (NO FakeCastPlayer!).
+    auto mockBackend = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* rawBackend = mockBackend.get();
+    AudioController audio(std::move(mockBackend));
+
+    FakeCastBackend backend;
+    backend.setDevices(QVariantList{chromecastDevice()});
+    CastController controller(nullptr, &audio);
+    controller.setBackendForTest(&backend);
+
+    // 1. Connect-first while no track is loaded (connected-idle).
+    QVERIFY(!audio.hasCurrentTrack());
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QVERIFY(audio.castActive());
+    QCOMPARE(rawBackend->playCalls, 0);
+
+    // Click a track in the library while connected-idle -> MUST NOT drop the click,
+    // MUST resolve silently, emit castStreamReady, and NEVER call MockAudioBackend::play().
+    const QVariantMap trackA{
+        {QStringLiteral("title"), QStringLiteral("Track A")},
+        {QStringLiteral("artist_name"), QStringLiteral("Artist A")},
+        {QStringLiteral("album_title"), QStringLiteral("Album A")},
+        {QStringLiteral("recording_mbid"), QStringLiteral("mbid-track-a")},
+        {QStringLiteral("duration_ms"), 200000},
+    };
+    audio.playTrack(trackA);
+    QVERIFY(audio.resolving());
+    audio.applyResolvedStream(QVariantMap{
+        {QStringLiteral("candidate_id"), QStringLiteral("cand-a")},
+        {QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/a")},
+        {QStringLiteral("mime_type"), QStringLiteral("audio/flac")},
+    });
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), 1, 3000);
+    QCOMPARE(rawBackend->playCalls, 0);
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("title")).toString(), QStringLiteral("Track A"));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("stream_url")).toString(),
+             QStringLiteral("http://127.0.0.1:17420/stream/a"));
+
+    // 2. While ACTIVELY playing on TV, click an album/track list -> MUST replace in-session
+    // with ZERO local playCalls and ZERO stop calls.
+    const QVariantMap trackB{
+        {QStringLiteral("title"), QStringLiteral("Track B")},
+        {QStringLiteral("artist_name"), QStringLiteral("Artist B")},
+        {QStringLiteral("album_title"), QStringLiteral("Album B")},
+        {QStringLiteral("recording_mbid"), QStringLiteral("mbid-track-b")},
+        {QStringLiteral("duration_ms"), 210000},
+    };
+    const QVariantMap trackC{
+        {QStringLiteral("title"), QStringLiteral("Track C")},
+        {QStringLiteral("artist_name"), QStringLiteral("Artist B")},
+        {QStringLiteral("album_title"), QStringLiteral("Album B")},
+        {QStringLiteral("recording_mbid"), QStringLiteral("mbid-track-c")},
+        {QStringLiteral("duration_ms"), 190000},
+    };
+    audio.playTrackList(QVariantList{trackB, trackC}, 0, false);
+    QVERIFY(audio.resolving());
+    audio.applyResolvedStream(QVariantMap{
+        {QStringLiteral("candidate_id"), QStringLiteral("cand-b")},
+        {QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/b")},
+        {QStringLiteral("mime_type"), QStringLiteral("audio/ogg")},
+    });
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), 2, 3000);
+    QCOMPARE(rawBackend->playCalls, 0);
+    QVERIFY(!backend.calls.contains(QStringLiteral("stop")));
+    QCOMPARE(backend.lastTrack.value(QStringLiteral("title")).toString(), QStringLiteral("Track B"));
+
+    // 3. Even a late async applyResolvedStream (with m_castQueueAdvance == false) while
+    // m_castActive == true MUST NEVER call m_backend->play().
+    audio.setCastQueueAdvance(false);
+    audio.applyResolvedStream(QVariantMap{
+        {QStringLiteral("candidate_id"), QStringLiteral("cand-late")},
+        {QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/late")},
+        {QStringLiteral("mime_type"), QStringLiteral("audio/mpeg")},
+    });
+    QCOMPARE(rawBackend->playCalls, 0);
+}
+
+void TestM66_1Ui::TestM66_11NextAndPreviousKeepChromecastSessionAlive() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    const int startsAfterFirst = backend.calls.count(QStringLiteral("start"));
+
+    // Press Next: must NOT call backend->stop(...) and must prepare + start on same UDN.
+    controller.next();
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsAfterFirst + 1, 3000);
+    QVERIFY2(!backend.calls.contains(QStringLiteral("stop")),
+             "next() tore down Chromecast via stop()");
+    QCOMPARE(backend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QVERIFY(controller.casting());
+    QVERIFY(player.castActive);
+
+    // Press Previous (at position <= 3 s): must NOT call backend->stop(...) and must prepare + start.
+    backend.emitCastState(QVariantMap{{QStringLiteral("state"), QStringLiteral("active")},
+                                      {QStringLiteral("position_ms"), qint64(1000)},
+                                      {QStringLiteral("transport"), QStringLiteral("PLAYING")}});
+    controller.previous();
+    QTRY_COMPARE_WITH_TIMEOUT(backend.calls.count(QStringLiteral("start")), startsAfterFirst + 2, 3000);
+    QVERIFY2(!backend.calls.contains(QStringLiteral("stop")),
+             "previous() tore down Chromecast via stop()");
+    QCOMPARE(backend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QVERIFY(controller.casting());
+    QVERIFY(player.castActive);
+    QVERIFY(!player.calls.contains(QStringLiteral("play")));
+}
+
+void TestM66_1Ui::TestM66_11StaleStatusAndPickerCloseNeverForgetActiveCast() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+    backend.setDeferStatus(true);
+
+    // Issue a refresh() before starting; its cast.status reply is delayed.
+    controller.refresh();
+    // Start casting: enters Pausing (250 ms timer before confirmPausedAndStart()).
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QCOMPARE(controller.state(), QStringLiteral("pausing"));
+
+    // Calling refresh() mid-Pausing MUST NOT clobber Phase::Pausing or abort confirmPausedAndStart()!
+    controller.refresh();
+    QCOMPARE(controller.state(), QStringLiteral("pausing"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QCOMPARE(backend.calls.count(QStringLiteral("start")), 1);
+    QVERIFY(player.castActive);
+
+    // Now the stale idle cast.status replies arrive after onStarted():
+    // generation tagging must drop them so m_casting and setCastActive(true) stay intact!
+    const QVariantMap staleIdleStatus{
+        {QStringLiteral("capability"), QVariantMap{{QStringLiteral("supported"), true}}},
+        {QStringLiteral("session"), QVariantMap{{QStringLiteral("state"), QStringLiteral("idle")},
+                                                {QStringLiteral("connected"), false}}},
+    };
+    player.calls.clear();
+    backend.emitStatus(staleIdleStatus);
+    backend.emitStatus(staleIdleStatus);
+
+    QVERIFY2(controller.casting(), "stale cast.status cleared active cast");
+    QVERIFY2(player.castActive, "stale cast.status unlocked local playback");
+    QVERIFY(!player.calls.contains(QStringLiteral("castActive:0")));
+
+    // Verify adopting a connected-idle status populates m_selectedUdn so next() works.
+    CastController adopted(nullptr, nullptr);
+    FakeCastBackend adoptedBackend;
+    FakeCastPlayer adoptedPlayer;
+    adopted.setBackendForTest(&adoptedBackend);
+    adopted.setPlayerForTest(&adoptedPlayer);
+    adoptedBackend.emitStatus(QVariantMap{
+        {QStringLiteral("capability"), QVariantMap{{QStringLiteral("supported"), true}}},
+        {QStringLiteral("session"),
+         QVariantMap{{QStringLiteral("state"), QStringLiteral("idle")},
+                     {QStringLiteral("connected"), true},
+                     {QStringLiteral("device_name"), QStringLiteral("Cinema")},
+                     {QStringLiteral("device_udn"),
+                      QStringLiteral("abcdef0123456789abcdef0123456789")}}}});
+    QVERIFY(adopted.casting());
+    QVERIFY(adoptedPlayer.castActive);
+    adopted.next();
+    QTRY_VERIFY_WITH_TIMEOUT(adoptedBackend.calls.contains(QStringLiteral("start")), 3000);
+    QCOMPARE(adoptedBackend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+}
+
+void TestM66_1Ui::TestM66_11LostNeverTriggersSimultaneousLocalPlayback() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    player.calls.clear();
+
+    backend.emitCastState(QVariantMap{
+        {QStringLiteral("state"), QStringLiteral("lost")},
+        {QStringLiteral("device_name"), QStringLiteral("Cinema")},
+        {QStringLiteral("position_ms"), qint64(42000)},
+        {QStringLiteral("fallback_position_ms"), qint64(43500)},
+        {QStringLiteral("error_code"), QStringLiteral("renderer_lost")},
+    });
+
+    QVERIFY(!controller.casting());
+    QVERIFY(!player.castActive);
+    QVERIFY(player.calls.contains(QStringLiteral("seek:43500")));
+    QCOMPARE(player.calls.count(QStringLiteral("play")), 0);
+    QVERIFY2(controller.notice().contains(QStringLiteral("Lost connection to Cinema")),
+             qPrintable(controller.notice()));
+    QVERIFY2(controller.notice().contains(QStringLiteral("paused")),
+             qPrintable(controller.notice()));
+}
+
+void TestM66_1Ui::TestM66_11ChromecastPausedStateReflectedInPickerAndChip() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+
+    // Emit canonical Chromecast "PAUSED" state.
+    backend.emitCastState(QVariantMap{
+        {QStringLiteral("state"), QStringLiteral("paused")},
+        {QStringLiteral("device_name"), QStringLiteral("Living Room TV")},
+        {QStringLiteral("position_ms"), qint64(30000)},
+        {QStringLiteral("duration_ms"), qint64(240000)},
+        {QStringLiteral("transport"), QStringLiteral("PAUSED")},
+    });
+    QCOMPARE(controller.transport(), QStringLiteral("PAUSED"));
+
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio, &controller);
+
+    // 1. CastPicker: Resume visible, Pause hidden.
+    PopupFixture fixture = createPickerWindow(harness);
+    QVERIFY(fixture.popup != nullptr);
+    QTRY_VERIFY(fixture.popup->property("opened").toBool());
+    QQuickItem* pauseBtn = findItem(fixture.popup, QStringLiteral("castPickerPauseButton"));
+    QQuickItem* resumeBtn = findItem(fixture.popup, QStringLiteral("castPickerResumeButton"));
+    QVERIFY(pauseBtn != nullptr);
+    QVERIFY(resumeBtn != nullptr);
+    QTRY_VERIFY(!pauseBtn->isVisible());
+    QTRY_VERIFY(resumeBtn->isVisible());
+
+    // 2. CastStatusChip: displays "Paused on Living Room TV".
+    QQmlComponent chipComp(&harness.engine);
+    chipComp.setData(QStringLiteral(
+                         "import QtQuick\nimport PeerPolis.Music\n"
+                         "Window { width: 400; height: 80; visible: true\n"
+                         "    property alias chipItem: chip\n"
+                         "    CastStatusChip { id: chip }\n"
+                         "}\n")
+                         .toUtf8(),
+                     QUrl(QStringLiteral("qrc:/m66_11_chip_host.qml")));
+    QCOMPARE(chipComp.status(), QQmlComponent::Ready);
+    std::unique_ptr<QObject> chipRoot(chipComp.create(harness.engine.rootContext()));
+    auto* chipWin = qobject_cast<QQuickWindow*>(chipRoot.get());
+    QVERIFY(chipWin != nullptr);
+    QVERIFY(QTest::qWaitForWindowExposed(chipWin));
+    auto* chipItem = chipWin->property("chipItem").value<QQuickItem*>();
+    QVERIFY(chipItem != nullptr);
+    QCOMPARE(chipItem->property("stateText").toString(), QStringLiteral("Paused on Living Room TV"));
+    QVERIFY(harness.warnings.isEmpty());
+}
+
+void TestM66_1Ui::TestM66_11AllControlSurfacesRouteToCast() {
+    auto mockBackend = std::make_unique<MockAudioBackend>();
+    MockAudioBackend* rawBackend = mockBackend.get();
+    AudioController audio(std::move(mockBackend));
+
+    const QVariantMap t1{
+        {QStringLiteral("title"), QStringLiteral("Track One")},
+        {QStringLiteral("artist_name"), QStringLiteral("Artist One")},
+        {QStringLiteral("album_title"), QStringLiteral("Album One")},
+        {QStringLiteral("recording_mbid"), QStringLiteral("mbid-ctrl-1")},
+        {QStringLiteral("duration_ms"), 240000},
+    };
+    const QVariantMap t2{
+        {QStringLiteral("title"), QStringLiteral("Track Two")},
+        {QStringLiteral("artist_name"), QStringLiteral("Artist One")},
+        {QStringLiteral("album_title"), QStringLiteral("Album One")},
+        {QStringLiteral("recording_mbid"), QStringLiteral("mbid-ctrl-2")},
+        {QStringLiteral("duration_ms"), 210000},
+    };
+    audio.playTrackList(QVariantList{t1, t2}, 0, false);
+    audio.applyResolvedStream(QVariantMap{
+        {QStringLiteral("candidate_id"), QStringLiteral("cand-1")},
+        {QStringLiteral("stream_url"), QStringLiteral("http://127.0.0.1:17420/stream/1")},
+        {QStringLiteral("mime_type"), QStringLiteral("audio/flac")},
+    });
+    const int localPlaysBeforeCast = rawBackend->playCalls;
+
+    FakeCastBackend backend;
+    backend.setDevices(QVariantList{chromecastDevice()});
+    CastController controller(nullptr, &audio);
+    controller.setBackendForTest(&backend);
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    backend.calls.clear();
+
+    StubCoreBridge bridge;
+    Harness harness;
+    harness.expose(&bridge, &audio, &controller);
+
+    // 1. MiniPlayer routes Play/Pause to CastController when casting.
+    {
+        QQmlComponent comp(&harness.engine);
+        comp.setData(QStringLiteral(
+                         "import QtQuick\nimport PeerPolis.Music\n"
+                         "Window { width: 420; height: 100; visible: true\n"
+                         "    MiniPlayer { id: mp; anchors.fill: parent }\n"
+                         "}\n")
+                         .toUtf8(),
+                     QUrl(QStringLiteral("qrc:/m66_11_mini_host.qml")));
+        QCOMPARE(comp.status(), QQmlComponent::Ready);
+        std::unique_ptr<QObject> root(comp.create(harness.engine.rootContext()));
+        auto* win = qobject_cast<QQuickWindow*>(root.get());
+        QVERIFY(win != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QQuickItem* btn = findVisualItem(win->contentItem(), QStringLiteral("miniPlayerPlayPause"));
+        QVERIFY(btn != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(btn, "click"));
+        QVERIFY(backend.calls.contains(QStringLiteral("transport:pause")));
+        QCOMPARE(rawBackend->playCalls, localPlaysBeforeCast);
+    }
+
+    // 2. NowPlayingSheet routes Play/Pause to CastController when casting.
+    {
+        backend.calls.clear();
+        QQmlComponent comp(&harness.engine);
+        comp.setData(QStringLiteral(
+                         "import QtQuick\nimport QtQuick.Controls\nimport PeerPolis.Music\n"
+                         "Window { width: 420; height: 840; visible: true\n"
+                         "    property alias sheetItem: nps\n"
+                         "    NowPlayingSheet { id: nps }\n"
+                         "}\n")
+                         .toUtf8(),
+                     QUrl(QStringLiteral("qrc:/m66_11_nps_host.qml")));
+        QCOMPARE(comp.status(), QQmlComponent::Ready);
+        std::unique_ptr<QObject> root(comp.create(harness.engine.rootContext()));
+        auto* win = qobject_cast<QQuickWindow*>(root.get());
+        QVERIFY(win != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QObject* sheetObj = win->property("sheetItem").value<QObject*>();
+        QVERIFY(sheetObj != nullptr);
+        QMetaObject::invokeMethod(sheetObj, "open");
+        QTRY_VERIFY(sheetObj->property("opened").toBool());
+        QQuickItem* playBtn = findItem(sheetObj, QStringLiteral("sheetPlayButton"));
+        QVERIFY(playBtn != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(playBtn, "click"));
+        // Transport was PAUSED from MiniPlayer click -> NowPlayingSheet sends play.
+        QVERIFY(backend.calls.contains(QStringLiteral("transport:play")));
+        QCOMPARE(rawBackend->playCalls, localPlaysBeforeCast);
+    }
+
+    // 3. FullscreenLyrics routes Play/Pause to CastController when casting.
+    {
+        backend.calls.clear();
+        QQmlComponent comp(&harness.engine);
+        comp.setData(QStringLiteral(
+                         "import QtQuick\nimport PeerPolis.Music\n"
+                         "FullscreenLyrics { id: fl; width: 800; height: 600 }\n")
+                         .toUtf8(),
+                     QUrl(QStringLiteral("qrc:/m66_11_fl_host.qml")));
+        QCOMPARE(comp.status(), QQmlComponent::Ready);
+        std::unique_ptr<QObject> root(comp.create(harness.engine.rootContext()));
+        auto* win = qobject_cast<QQuickWindow*>(root.get());
+        QVERIFY(win != nullptr);
+        win->show();
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QQuickItem* playBtn = findVisualItem(win->contentItem(), QStringLiteral("fullscreenLyricsPlayPauseButton"));
+        QVERIFY(playBtn != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(playBtn, "click"));
+        QVERIFY(backend.calls.contains(QStringLiteral("transport:pause")));
+        QCOMPARE(rawBackend->playCalls, localPlaysBeforeCast);
+    }
+
+    // 4. Stop casting and verify MiniPlayer routes back to AudioController locally.
+    controller.stopCast();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.casting(), 3000);
+    backend.calls.clear();
+    {
+        QQmlComponent comp(&harness.engine);
+        comp.setData(QStringLiteral(
+                         "import QtQuick\nimport PeerPolis.Music\n"
+                         "Window { width: 420; height: 100; visible: true\n"
+                         "    MiniPlayer { id: mp; anchors.fill: parent }\n"
+                         "}\n")
+                         .toUtf8(),
+                     QUrl(QStringLiteral("qrc:/m66_11_mini_local_host.qml")));
+        QCOMPARE(comp.status(), QQmlComponent::Ready);
+        std::unique_ptr<QObject> root(comp.create(harness.engine.rootContext()));
+        auto* win = qobject_cast<QQuickWindow*>(root.get());
+        QVERIFY(win != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QQuickItem* btn = findVisualItem(win->contentItem(), QStringLiteral("miniPlayerPlayPause"));
+        QVERIFY(btn != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(btn, "click"));
+        QVERIFY(!backend.calls.contains(QStringLiteral("transport:play")));
+        QVERIFY(rawBackend->playCalls > localPlaysBeforeCast);
+    }
+
+    QVERIFY(harness.warnings.isEmpty());
 }
 
 QTEST_MAIN(TestM66_1Ui)

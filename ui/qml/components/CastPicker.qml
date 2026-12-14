@@ -33,7 +33,7 @@ OverlayPanel {
             ? String(castController.capabilityMessage)
             : qsTr("Casting needs the peerpolisd LAN media server.")
     }
-    readonly property bool paused: hasCtrl && castController.transport === "PAUSED_PLAYBACK"
+    readonly property bool paused: hasCtrl && (castController.transport === "PAUSED" || castController.transport === "PAUSED_PLAYBACK")
     // Guarded mirror of the live position: binding evaluation must never touch
     // castController when the host did not expose one (stub-based tests).
     readonly property real castPositionMs: hasCtrl ? castController.positionMs : 0

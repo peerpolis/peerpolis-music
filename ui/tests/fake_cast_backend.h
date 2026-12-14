@@ -24,7 +24,9 @@ public:
 
     void refreshStatus() override {
         calls.append(QStringLiteral("refreshStatus"));
-        emit statusChanged(m_status);
+        if (!m_deferStatus) {
+            emit statusChanged(m_status);
+        }
     }
     void discover() override {
         calls.append(QStringLiteral("discover"));
@@ -74,7 +76,7 @@ public:
         calls.append(QStringLiteral("transport:") + action);
         lastTransportPosition = positionMs;
         emit transportChanged(action == QStringLiteral("pause")
-                                  ? QStringLiteral("PAUSED_PLAYBACK")
+                                  ? QStringLiteral("PAUSED")
                                   : QStringLiteral("PLAYING"),
                               positionMs);
     }
@@ -86,6 +88,7 @@ public:
     void setStatus(const QVariantMap& value) { m_status = value; }
     void setDevices(const QVariantList& value) { m_devices = value; }
     void setDeferDiscovery(bool value) { m_deferDiscovery = value; }
+    void setDeferStatus(bool value) { m_deferStatus = value; }
     void setPrepareFail(bool value) { m_prepareFail = value; }
     void setStartFail(bool value) { m_startFail = value; }
     void setConnectFail(bool value) { m_connectFail = value; }
@@ -120,6 +123,7 @@ private:
                           QVariantMap{{QStringLiteral("supported"), true}}}};
     QVariantList m_devices;
     bool m_deferDiscovery = false;
+    bool m_deferStatus = false;
     bool m_prepareFail = false;
     bool m_startFail = false;
     bool m_connectFail = false;

@@ -2364,9 +2364,6 @@ Timer {
         id: castSheet
         objectName: "castPickerHost"
         parent: Overlay.overlay
-        onPanelClosed: {
-            if (root.hasCastCtrl) castController.refresh()
-        }
     }
 
     Connections {

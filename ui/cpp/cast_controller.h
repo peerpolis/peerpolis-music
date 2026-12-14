@@ -2,6 +2,7 @@
 
 #include "cast_backend.h"
 
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -84,7 +85,10 @@ public:
 
     bool available() const;
     bool casting() const { return m_casting; }
-    bool busy() const { return m_phase != Phase::Idle && m_phase != Phase::Casting; }
+    bool busy() const {
+        return m_phase == Phase::Preparing || m_phase == Phase::Pausing ||
+               m_phase == Phase::Starting;
+    }
     QString state() const;
     QString pickerState() const;
     QString deviceName() const { return m_deviceName; }
@@ -100,6 +104,8 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void startCast(const QString& deviceUdn);
     Q_INVOKABLE void stopCast();
+    Q_INVOKABLE void play();
+    Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
     Q_INVOKABLE void seekToMs(qint64 positionMs);
     Q_INVOKABLE void next();
@@ -117,10 +123,10 @@ signals:
     void toastRequested(const QString& message);
 
 private:
-    enum class Phase { Idle, Discovering, Preparing, Pausing, Starting, Casting };
+    enum class Phase { Idle, Preparing, Pausing, Starting, Casting };
 
     void wireBackend();
-    void applyStatus(const QVariantMap& status);
+    void applyStatus(const QVariantMap& status, bool allowSessionUpdate);
     void onStatusChanged(const QVariantMap& status);
     void onDevicesChanged(const QVariantList& devices);
     void onDiscoveryFailed(const QString& code, const QString& message);
@@ -149,10 +155,13 @@ private:
     CastBackend* m_backend = nullptr;
 
     Phase m_phase = Phase::Idle;
+    bool m_discovering = false;
     bool m_casting = false;
     bool m_startInFlight = false;
     bool m_pausedForCast = false;
     bool m_wasPlayingBeforeCast = false;
+    quint64 m_sessionGen = 0;
+    QList<quint64> m_pendingStatusGens;
 
     QString m_selectedUdn;
     QString m_prepareId;

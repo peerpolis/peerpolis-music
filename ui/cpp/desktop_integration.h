@@ -8,6 +8,7 @@
 #include <memory>
 
 class AudioController;
+class CastController;
 class CoreBridge;
 class CrashHandler;
 class Notifier;
@@ -52,6 +53,7 @@ public:
     ~DesktopIntegration() override;
 
     void attachTrayPresenter(std::unique_ptr<TrayPresenter> presenter);
+    void setCastController(CastController* cast);
 
     bool trayAvailable() const;
     bool trayEnabled() const { return m_trayEnabled; }
@@ -108,6 +110,7 @@ private:
 
     CoreBridge* m_bridge{nullptr};
     AudioController* m_audio{nullptr};
+    CastController* m_cast{nullptr};
     std::unique_ptr<TrayPresenter> m_trayPresenter;
     std::unique_ptr<TrayController> m_tray;
     std::unique_ptr<Notifier> m_notifier;
