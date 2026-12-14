@@ -6,20 +6,42 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.114.0] - 2026-12-13
+
 ### Milestone
 
 - UI Milestone 86 — Upload Row Core Display Metadata Adoption
   ([SPEC.md §8 UI M86](SPEC.md#ui-milestone-86-upload-row-core-display-metadata-adoption)).
-  Registered in this preparation worktree; the mirrored contract and generated
-  stubs are synced with Core M40 (`cf194a7`, core `0.63.0`). Implementation and
-  the `0.114.0` release record land with the milestone.
 
 ### Added
 
-- Mirrored the Core M40 `SwarmBottleneckSummary`
-  `display_title`/`display_artist`/`display_album` fields in the client contract
-  and registered their display-only adoption for upload rows; the local UI M61.1
-  identity index keeps precedence and "Open album" still requires an MBID.
+- Upload rows that the UI M61.1 local identity index cannot resolve now fall back
+  to Core M40's `display_title`, `display_artist` and `display_album` from the
+  daemon's already-published manifest. Title precedence is `display_title` →
+  `display_album` → `Unknown album`, the subtitle falls back to the short hash,
+  and the local index still wins whenever it has an entry.
+- Core-filled rows carry `identity_source="core_manifest"` with low confidence,
+  no `album_mbid` and `can_open_album=false`; they never enable "Open Album" or
+  any navigation, even when a catalog is available. Empty fields (including an
+  older daemon) keep the existing `Unknown album` + short-hash fallback.
+- The transfer detail sheet labels the daemon-published provenance instead of
+  claiming local data, explains that no local album page exists for such a row,
+  and keeps the existing copy for local identities and unidentified seeds.
+- Mirrored the Core M40 contract (`display_title`/`display_artist`/
+  `display_album` on `SwarmBottleneckSummary`, core `0.63.0` at `cf194a7`) and
+  regenerated the client stubs; `SwarmBottleneckDTO` exposes the fields to the
+  diagnostics payload.
+
+### Verification
+
+- `TestM86UploadRowCoreDisplayMetadata`,
+  `TestM86CoreDisplayTitleFallsBackToAlbum`,
+  `TestM86LocalIndexWinsOverCoreMetadata`,
+  `TestM86CoreDisplayEmptyKeepsFallback`, `TestM86CoreDisplayNeverOpensAlbum`,
+  `TestM86OldDaemonKeepsFallback`,
+  `TestM86DiagnosticsDTOExposesDisplayFields`; offscreen `m86_ui`; full
+  `CGO_ENABLED=0` and `-race` Go suites; `make proto-check`,
+  `make version-check`, `make release-check`, `make verify`.
 
 ## [0.113.0] - 2026-12-13
 

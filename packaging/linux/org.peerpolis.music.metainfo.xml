@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.114.0" date="2026-12-13">
+      <description>
+        <p>
+          Seeding and upload rows can now show the album, artist and title that
+          the daemon already knows from the group's published metadata when the
+          local catalog cannot identify the swarm. The row stays display-only:
+          no album page is opened and the honest "Unknown album" fallback remains
+          for anything the daemon cannot name.
+        </p>
+      </description>
+    </release>
     <release version="0.113.0" date="2026-12-13">
       <description>
         <p>

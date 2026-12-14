@@ -183,6 +183,35 @@ type SwarmBottleneckDTO struct {
 	TotalBytes       uint64 `json:"total_bytes"`
 	CompletedBytes   uint64 `json:"completed_bytes"`
 	Bottleneck       string `json:"bottleneck"`
+	DisplayTitle     string `json:"display_title,omitempty"`
+	DisplayArtist    string `json:"display_artist,omitempty"`
+	DisplayAlbum     string `json:"display_album,omitempty"`
+}
+
+// toSwarmBottleneckDTO projects one Core M40 diagnostic summary. The display
+// fields are display-only hints; they never identify an album for navigation.
+func toSwarmBottleneckDTO(sw *pbv1.SwarmBottleneckSummary) SwarmBottleneckDTO {
+	if sw == nil {
+		return SwarmBottleneckDTO{}
+	}
+	return SwarmBottleneckDTO{
+		GroupID:          sw.GetGroupId(),
+		InfoHashV2Hex:    sw.GetInfoHashV2Hex(),
+		SwarmVisibility:  daemon.FormatSwarmVisibility(sw.GetSwarmVisibility()),
+		ClientPlane:      sw.GetClientPlane(),
+		ActivePeers:      sw.GetActivePeers(),
+		ConnectedSeeders: sw.GetConnectedSeeders(),
+		UploadRateBps:    sw.GetUploadRateBps(),
+		DownloadRateBps:  sw.GetDownloadRateBps(),
+		BytesUploaded:    sw.GetBytesUploaded(),
+		BytesDownloaded:  sw.GetBytesDownloaded(),
+		TotalBytes:       sw.GetTotalBytes(),
+		CompletedBytes:   sw.GetCompletedBytes(),
+		Bottleneck:       sw.GetBottleneck(),
+		DisplayTitle:     sw.GetDisplayTitle(),
+		DisplayArtist:    sw.GetDisplayArtist(),
+		DisplayAlbum:     sw.GetDisplayAlbum(),
+	}
 }
 
 // PortMappingEntryDTO is one UPnP/NAT-PMP lease. lease_seconds is the remaining
@@ -923,21 +952,7 @@ func (r *Router) handleDiagnosticsGet(ctx context.Context, client *daemon.Client
 		if sw == nil {
 			continue
 		}
-		swarms = append(swarms, SwarmBottleneckDTO{
-			GroupID:          sw.GetGroupId(),
-			InfoHashV2Hex:    sw.GetInfoHashV2Hex(),
-			SwarmVisibility:  daemon.FormatSwarmVisibility(sw.GetSwarmVisibility()),
-			ClientPlane:      sw.GetClientPlane(),
-			ActivePeers:      sw.GetActivePeers(),
-			ConnectedSeeders: sw.GetConnectedSeeders(),
-			UploadRateBps:    sw.GetUploadRateBps(),
-			DownloadRateBps:  sw.GetDownloadRateBps(),
-			BytesUploaded:    sw.GetBytesUploaded(),
-			BytesDownloaded:  sw.GetBytesDownloaded(),
-			TotalBytes:       sw.GetTotalBytes(),
-			CompletedBytes:   sw.GetCompletedBytes(),
-			Bottleneck:       sw.GetBottleneck(),
-		})
+		swarms = append(swarms, toSwarmBottleneckDTO(sw))
 	}
 
 	hitRate := resp.GetUltrapeerHitRate()

@@ -89,13 +89,20 @@ OverlayPanel {
     }
 
     function identityText() {
-        if (identitySource() === "none") {
+        var source = identitySource()
+        if (source === "none") {
             return qsTr("Not identified — this seed was not resolved on this device.")
+        }
+        if (source === "core_manifest") {
+            return qsTr("Identified from the daemon's published metadata")
         }
         return qsTr("Identified from: %1").arg(String(rowData.identity_label || qsTr("a local source")))
     }
 
     function identityHint() {
+        if (identitySource() === "core_manifest") {
+            return qsTr("The daemon matched this seed to metadata its publisher already shared with the group; no path or URL is used")
+        }
         return qsTr("The album identity comes from local client data; no hash or title is sent to the daemon or any peer")
     }
 
@@ -106,8 +113,12 @@ OverlayPanel {
 
     function albumUnavailableReason() {
         if (rowData.can_open_album === true) return ""
-        if (identitySource() === "none") {
+        var source = identitySource()
+        if (source === "none") {
             return qsTr("No album page is available for an unidentified seed.")
+        }
+        if (source === "core_manifest") {
+            return qsTr("The daemon can name this release, but there is no local album page for it.")
         }
         return qsTr("No local album page is available for this release.")
     }

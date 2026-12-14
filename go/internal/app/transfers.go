@@ -212,7 +212,7 @@ func buildUploadRows(swarms []*pbv1.SwarmBottleneckSummary) []map[string]any {
 		if plane == "private" {
 			sourceLabel = "Group swarm"
 		}
-		rows = append(rows, map[string]any{
+		row := map[string]any{
 			"download_id":      "swarm:" + hash,
 			"scope_key":        "swarm:" + hash,
 			"kind":             "seeding",
@@ -238,7 +238,19 @@ func buildUploadRows(swarms []*pbv1.SwarmBottleneckSummary) []map[string]any {
 			"bottleneck":       swarm.GetBottleneck(),
 			"actions":          map[string]any{},
 			"items":            []map[string]any{},
-		})
+		}
+		// M86: carry Core M40 display metadata to the pure merge step. The local
+		// M61.1 identity index still wins; these keys are only a fallback source.
+		if title := strings.TrimSpace(swarm.GetDisplayTitle()); title != "" {
+			row["core_display_title"] = title
+		}
+		if artist := strings.TrimSpace(swarm.GetDisplayArtist()); artist != "" {
+			row["core_display_artist"] = artist
+		}
+		if album := strings.TrimSpace(swarm.GetDisplayAlbum()); album != "" {
+			row["core_display_album"] = album
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }
@@ -729,22 +741,25 @@ const (
 	maxUploadIdentityTrackCache = 2000
 	maxUploadIdentityDiscog     = 50
 
-	uploadIdentitySourceSession    = "session"
-	uploadIdentitySourceCloudJob   = "cloud_job"
-	uploadIdentitySourceAlbumCache = "album_cache"
-	uploadIdentitySourceTrackCache = "track_cache"
-	uploadIdentitySourceDiscog     = "discography"
-	uploadIdentitySourceNone       = "none"
-	uploadIdentityConfidenceHigh   = "high"
-	uploadIdentityConfidenceMedium = "medium"
-	uploadIdentityConfidenceNone   = "none"
-	uploadIdentityUnknownTitle     = "Unknown album"
-	uploadIdentityUnknownLabel     = "Not identified"
-	uploadIdentitySessionLabel     = "From your download history"
-	uploadIdentityCloudJobLabel    = "From a Debrid cache job"
-	uploadIdentityAlbumCacheLabel  = "From the album cache"
-	uploadIdentityTrackCacheLabel  = "From the track source cache"
-	uploadIdentityDiscographyLabel = "From a discography mapping"
+	uploadIdentitySourceSession      = "session"
+	uploadIdentitySourceCloudJob     = "cloud_job"
+	uploadIdentitySourceAlbumCache   = "album_cache"
+	uploadIdentitySourceTrackCache   = "track_cache"
+	uploadIdentitySourceDiscog       = "discography"
+	uploadIdentitySourceNone         = "none"
+	uploadIdentitySourceCoreManifest = "core_manifest"
+	uploadIdentityConfidenceHigh     = "high"
+	uploadIdentityConfidenceMedium   = "medium"
+	uploadIdentityConfidenceLow      = "low"
+	uploadIdentityConfidenceNone     = "none"
+	uploadIdentityUnknownTitle       = "Unknown album"
+	uploadIdentityUnknownLabel       = "Not identified"
+	uploadIdentitySessionLabel       = "From your download history"
+	uploadIdentityCloudJobLabel      = "From a Debrid cache job"
+	uploadIdentityAlbumCacheLabel    = "From the album cache"
+	uploadIdentityTrackCacheLabel    = "From the track source cache"
+	uploadIdentityDiscographyLabel   = "From a discography mapping"
+	uploadIdentityCoreManifestLabel  = "From the daemon manifest"
 )
 
 // uploadIdentity is one resolved catalog identity for a v2 info hash.
@@ -830,6 +845,8 @@ func uploadIdentityRank(source string) int {
 		return 3
 	case uploadIdentitySourceDiscog:
 		return 4
+	case uploadIdentitySourceCoreManifest:
+		return 5
 	default:
 		return 99
 	}
@@ -841,6 +858,8 @@ func uploadIdentityConfidenceFor(source string) string {
 		return uploadIdentityConfidenceHigh
 	case uploadIdentitySourceTrackCache, uploadIdentitySourceDiscog:
 		return uploadIdentityConfidenceMedium
+	case uploadIdentitySourceCoreManifest:
+		return uploadIdentityConfidenceLow
 	default:
 		return uploadIdentityConfidenceNone
 	}
@@ -858,6 +877,8 @@ func uploadIdentityLabel(source string) string {
 		return uploadIdentityTrackCacheLabel
 	case uploadIdentitySourceDiscog:
 		return uploadIdentityDiscographyLabel
+	case uploadIdentitySourceCoreManifest:
+		return uploadIdentityCoreManifestLabel
 	default:
 		return uploadIdentityUnknownLabel
 	}
@@ -1099,6 +1120,54 @@ func applyUploadIdentities(rows []map[string]any, index *uploadIdentityIndex, ca
 	return out
 }
 
+// applyCoreSwarmDisplay fills upload rows from Core M40's display metadata when
+// the local identity index did not resolve them. The local index always wins:
+// only rows still marked "none" are filled. Input rows are never mutated.
+func applyCoreSwarmDisplay(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		if row == nil {
+			out = append(out, row)
+			continue
+		}
+		annotated := make(map[string]any, len(row)+6)
+		for key, value := range row {
+			annotated[key] = value
+		}
+		title := strings.TrimSpace(stringValue(annotated["core_display_title"]))
+		artist := strings.TrimSpace(stringValue(annotated["core_display_artist"]))
+		album := strings.TrimSpace(stringValue(annotated["core_display_album"]))
+		delete(annotated, "core_display_title")
+		delete(annotated, "core_display_artist")
+		delete(annotated, "core_display_album")
+
+		if stringValue(annotated["direction"]) != "up" || stringValue(annotated["identity_source"]) != uploadIdentitySourceNone {
+			out = append(out, annotated)
+			continue
+		}
+		if title == "" && artist == "" && album == "" {
+			out = append(out, annotated)
+			continue
+		}
+
+		resolvedTitle := firstNonEmpty(title, album)
+		if resolvedTitle == "" {
+			resolvedTitle = uploadIdentityUnknownTitle
+		}
+		annotated["title"] = resolvedTitle
+		annotated["subtitle"] = firstNonEmpty(artist, shortInfoHash(stringValue(annotated["info_hash_v2_hex"])))
+		annotated["album_title"] = firstNonEmpty(album, title)
+		annotated["artist_name"] = artist
+		annotated["album_mbid"] = ""
+		annotated["identity_source"] = uploadIdentitySourceCoreManifest
+		annotated["identity_confidence"] = uploadIdentityConfidenceLow
+		annotated["identity_label"] = uploadIdentityCoreManifestLabel
+		annotated["can_open_album"] = false
+		out = append(out, annotated)
+	}
+	return out
+}
+
 // uploadIdentitySources returns the bounded local reads in precedence order.
 // archive/YouTube jobs carry no info hash and are deliberately absent.
 func (r *Router) uploadIdentitySources() []uploadIdentitySource {
@@ -1234,5 +1303,5 @@ func (r *Router) annotateUploadIdentities(ctx context.Context, rows []map[string
 		candidates := loadUploadIdentityCandidates(ctx, r.uploadIdentitySources(), sessions)
 		return buildUploadIdentityIndex(candidates, now)
 	})
-	return applyUploadIdentities(rows, index, r.aggregator != nil)
+	return applyCoreSwarmDisplay(applyUploadIdentities(rows, index, r.aggregator != nil))
 }
