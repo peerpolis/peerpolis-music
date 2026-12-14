@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -174,6 +177,15 @@ type castManager struct {
 	refreshMu  sync.Mutex
 	refreshing bool
 
+	liveMu      sync.Mutex
+	liveCancel  context.CancelFunc
+	liveRunning bool
+	lastEmitSig string
+
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	ifaceNetsFn func() []*net.IPNet
+
 	gate     castGate
 	gateAt   time.Time
 	status   *pbv1.MediaServerStatus
@@ -209,15 +221,19 @@ func newCastManager(client castRPCClient, settings *config.SettingsStore, logger
 	if emit == nil {
 		emit = func(string, any) {}
 	}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	m := &castManager{
-		client:   client,
-		settings: settings,
-		logger:   logger,
-		searcher: &cast.UDPSearcher{},
-		mdns:     &chromecast.MDNS{},
-		http:     cast.NewHTTPClient(castPreflightTimeout),
-		prepares: make(map[string]castPrepare),
-		emit:     emit,
+		client:      client,
+		settings:    settings,
+		logger:      logger,
+		searcher:    &cast.UDPSearcher{},
+		mdns:        &chromecast.MDNS{},
+		http:        cast.NewHTTPClient(castPreflightTimeout),
+		prepares:    make(map[string]castPrepare),
+		emit:        emit,
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
+		ifaceNetsFn: hostInterfaceNets,
 	}
 	m.dlna = cast.NewSession(m.onEvent, time.Now)
 	m.chrome = chromecast.NewSession(m.onEvent, time.Now, nil)
@@ -252,17 +268,182 @@ func (m *castManager) setClient(client castRPCClient) {
 	m.mu.Unlock()
 }
 
-// Close stops any live renderer session (core shutdown).
+// Close stops any live renderer session and continuous discovery (core shutdown).
 func (m *castManager) Close() {
 	if m == nil {
 		return
 	}
+	if m.closeCancel != nil {
+		m.closeCancel()
+	}
+	m.stopLiveDiscovery()
 	if m.dlna != nil {
 		m.dlna.Close()
 	}
 	if m.chrome != nil {
 		m.chrome.Close()
 	}
+}
+
+// ensureLiveDiscovery starts the continuous Chromecast discoverer if supported
+// by the active Discoverer implementation and enabled in settings.
+func (m *castManager) ensureLiveDiscovery() {
+	if m == nil || m.mdns == nil || !m.chromecastEnabled() {
+		return
+	}
+	live, ok := m.mdns.(chromecast.LiveDiscoverer)
+	if !ok {
+		return
+	}
+	m.liveMu.Lock()
+	if m.liveRunning || (m.closeCtx != nil && m.closeCtx.Err() != nil) {
+		m.liveMu.Unlock()
+		return
+	}
+	parent := m.closeCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	m.liveCancel = cancel
+	m.liveRunning = true
+	m.liveMu.Unlock()
+
+	live.Start(ctx, m.onLiveChromecastDevices)
+}
+
+// stopLiveDiscovery stops the continuous Chromecast discoverer cleanly.
+func (m *castManager) stopLiveDiscovery() {
+	if m == nil {
+		return
+	}
+	m.liveMu.Lock()
+	cancel := m.liveCancel
+	wasRunning := m.liveRunning
+	m.liveCancel = nil
+	m.liveRunning = false
+	m.liveMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if wasRunning {
+		if live, ok := m.mdns.(chromecast.LiveDiscoverer); ok {
+			live.Close()
+		}
+	}
+}
+
+// onLiveChromecastDevices merges continuous mDNS/Avahi arrivals into the cached
+// device list, updates IPs in place, and emits deduped cast.devices updates.
+func (m *castManager) onLiveChromecastDevices(list []cast.Device) {
+	if m == nil || !m.chromecastEnabled() {
+		return
+	}
+	if m.closeCtx != nil && m.closeCtx.Err() != nil {
+		return
+	}
+	now := m.now()
+	activeUDN := ""
+	if session := m.activeSession(); session != nil {
+		activeUDN = session.Snapshot().DeviceUDN
+	}
+	retentionFor := func(udn string) time.Duration {
+		if activeUDN != "" && udn == activeUDN {
+			return castActiveDeviceGrace
+		}
+		return castDeviceGrace
+	}
+
+	m.mu.Lock()
+	previous := append([]cast.Device(nil), m.devices...)
+	seen := make(map[string]struct{}, len(previous)+len(list))
+	merged := make([]cast.Device, 0, len(previous)+len(list))
+
+	// Keep live DLNA devices as-is.
+	for _, old := range previous {
+		if old.TransportKind() == cast.KindChromecast {
+			continue
+		}
+		if old.LastSeen.Before(now.Add(-retentionFor(old.UDN))) {
+			continue
+		}
+		key := old.TransportKind() + "|" + old.UDN
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, old)
+	}
+	// Upsert fresh Chromecast devices (updating IP/Addr/Name in place).
+	for _, dev := range list {
+		if dev.TransportKind() != cast.KindChromecast {
+			continue
+		}
+		key := dev.TransportKind() + "|" + dev.UDN
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		if len(merged) >= castMaxDevices {
+			break
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, dev)
+	}
+	// Retain recently-seen Chromecast devices within their retention window.
+	for _, old := range previous {
+		if old.TransportKind() != cast.KindChromecast {
+			continue
+		}
+		key := old.TransportKind() + "|" + old.UDN
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		if old.LastSeen.Before(now.Add(-retentionFor(old.UDN))) {
+			continue
+		}
+		if len(merged) >= castMaxDevices {
+			break
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, old)
+	}
+	m.devices = merged
+	m.devicesAt = now
+	m.mu.Unlock()
+
+	views := m.deviceViews(merged)
+	sig := castDeviceViewsSignature(views)
+	m.liveMu.Lock()
+	if sig == m.lastEmitSig {
+		m.liveMu.Unlock()
+		return
+	}
+	m.lastEmitSig = sig
+	m.liveMu.Unlock()
+
+	m.emit("cast.devices", map[string]any{"devices": views})
+}
+
+func castDeviceViewsSignature(views []castDeviceView) string {
+	var b strings.Builder
+	for _, v := range views {
+		b.WriteString(v.Kind)
+		b.WriteByte('|')
+		b.WriteString(v.UDN)
+		b.WriteByte('|')
+		b.WriteString(v.Name)
+		b.WriteByte('|')
+		b.WriteString(v.Model)
+		b.WriteByte('|')
+		b.WriteString(v.IP)
+		b.WriteByte('|')
+		b.WriteString(strconv.FormatBool(v.Stale))
+		b.WriteByte('|')
+		b.WriteString(strconv.FormatBool(v.LastUsed))
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // onEvent forwards session events to the UI as the single cast.state event.
@@ -342,16 +523,25 @@ func (m *castManager) evaluateGate(ctx context.Context) (castGate, *pbv1.MediaSe
 	if status == nil || !status.GetEnabled() {
 		return castGate{Reason: "media_server_disabled", Message: castCopyDisabled}, status
 	}
-	if len(status.GetLanUrls()) == 0 {
+	candidates := make([]string, 0, len(status.GetLanUrls()))
+	for _, raw := range status.GetLanUrls() {
+		if trimmed := strings.TrimRight(strings.TrimSpace(raw), "/"); trimmed != "" {
+			candidates = append(candidates, trimmed)
+		}
+	}
+	if len(candidates) == 0 {
 		return castGate{Reason: "media_server_loopback", Message: castCopyLoopback}, status
 	}
-	base := strings.TrimRight(strings.TrimSpace(status.GetLanUrls()[0]), "/")
+	base := candidates[0]
 
-	// Reachability is shared: any HTTP answer from the LAN listener proves the
-	// device can fetch /media/<id>; a transport error means nothing works.
-	reachable := true
-	if _, err := m.headStatus(ctx, base+"/"); err != nil {
-		reachable = false
+	// Reachability is shared: any HTTP answer from any advertised LAN listener
+	// proves the device can fetch /media/<id>; fail only if every LAN URL fails.
+	reachable := false
+	for _, candidate := range candidates {
+		if _, err := m.headStatus(ctx, candidate+"/"); err == nil {
+			reachable = true
+			break
+		}
 	}
 	dlna := castBackendGate{Supported: reachable && status.GetDlnaEnabled()}
 	if reachable && !status.GetDlnaEnabled() {
@@ -452,6 +642,7 @@ func (m *castManager) discover(ctx context.Context) ([]cast.Device, error) {
 		}()
 	}
 	if gate.Backends[cast.KindChromecast].Supported {
+		m.ensureLiveDiscovery()
 		ran++
 		wg.Add(1)
 		go func() {
@@ -706,21 +897,20 @@ func (m *castManager) resolveHandoff(ctx context.Context, status *pbv1.MediaServ
 		return nil, cast.NewError("track_not_in_library", castCopyNotLibrary)
 	}
 	lanURLs := status.GetLanUrls()
-	base := pickCastMediaBase(lanURLs, device.IP)
-	if base == "" {
+	ranked := rankCastMediaBasesWithNets(lanURLs, device.IP, m.ifaceNets(), "")
+	if len(ranked) == 0 {
 		return nil, cast.NewError("media_server_unreachable", fmt.Sprintf(castCopyNoServer, strings.Join(lanURLs, ", ")))
 	}
-	mediaURL := base + "/media/" + url.PathEscape(objectID)
-	if !m.preflightMedia(ctx, mediaURL) {
-		// One retry with another advertised base URL (multi-homed hosts).
-		alternate := pickCastMediaBaseExcept(lanURLs, device.IP, base)
-		if alternate == "" {
-			return nil, cast.NewError("media_not_found", castCopyNoMedia)
+	mediaURL := ""
+	for _, candidate := range ranked {
+		probe := candidate + "/media/" + url.PathEscape(objectID)
+		if m.preflightMedia(ctx, probe) {
+			mediaURL = probe
+			break
 		}
-		mediaURL = alternate + "/media/" + url.PathEscape(objectID)
-		if !m.preflightMedia(ctx, mediaURL) {
-			return nil, cast.NewError("media_not_found", castCopyNoMedia)
-		}
+	}
+	if mediaURL == "" {
+		return nil, cast.NewError("media_not_found", castCopyNoMedia)
 	}
 
 	title := firstNonEmpty(item.GetTitle(), in.Title)
@@ -775,9 +965,18 @@ func (m *castManager) registerCastSource(ctx context.Context, status *pbv1.Media
 	if path == "" || !strings.HasPrefix(path, "/") {
 		return nil, cast.NewError("stream_not_castable", castCopyStreamFailed)
 	}
-	base := pickCastMediaBase(status.GetLanUrls(), device.IP)
-	if base == "" {
+	ranked := rankCastMediaBasesWithNets(status.GetLanUrls(), device.IP, m.ifaceNets(), "")
+	if len(ranked) == 0 {
 		return nil, cast.NewError("media_server_loopback", castCopyLoopback)
+	}
+	base := ranked[0]
+	if len(ranked) > 1 {
+		for _, candidate := range ranked {
+			if _, herr := m.headStatus(ctx, candidate+"/"); herr == nil {
+				base = candidate
+				break
+			}
+		}
 	}
 	mediaURL := base + path
 	title := strings.TrimSpace(in.Title)
@@ -1015,6 +1214,21 @@ func (m *castManager) invalidateGate() {
 	m.mu.Lock()
 	m.gateAt = time.Time{}
 	m.mu.Unlock()
+	if !m.chromecastEnabled() {
+		m.stopLiveDiscovery()
+		m.mu.Lock()
+		kept := make([]cast.Device, 0, len(m.devices))
+		for _, device := range m.devices {
+			if device.TransportKind() != cast.KindChromecast {
+				kept = append(kept, device)
+			}
+		}
+		m.devices = kept
+		m.mu.Unlock()
+		m.liveMu.Lock()
+		m.lastEmitSig = ""
+		m.liveMu.Unlock()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,6 +1333,9 @@ func (r *Router) handleCastStatus(ctx context.Context, reqJSON []byte) []byte {
 		return EncodeOK(castStatusResponse{Capability: castGate{Reason: "not_connected", Message: castCopyNotConnected}})
 	}
 	gate := m.gateFor(ctx)
+	if gate.Backends[cast.KindChromecast].Supported {
+		m.ensureLiveDiscovery()
+	}
 	snap := m.activeSession().Snapshot()
 	devices, at := m.devicesSnapshot()
 	age := int64(0)
@@ -1198,6 +1415,18 @@ func (m *castManager) startBackgroundDiscovery() {
 	if !m.chromecastEnabled() || m.mdns == nil {
 		return
 	}
+	if m.closeCtx != nil && m.closeCtx.Err() != nil {
+		return
+	}
+	// If the discoverer runs continuously, it already pushes live arrivals via
+	// onLiveChromecastDevices; just nudge a fresh probe burst if supported.
+	if _, isLive := m.mdns.(chromecast.LiveDiscoverer); isLive {
+		m.ensureLiveDiscovery()
+		if prober, ok := m.mdns.(interface{ TriggerProbe() }); ok {
+			prober.TriggerProbe()
+		}
+		return
+	}
 	m.refreshMu.Lock()
 	if m.refreshing {
 		m.refreshMu.Unlock()
@@ -1211,31 +1440,37 @@ func (m *castManager) startBackgroundDiscovery() {
 			m.refreshing = false
 			m.refreshMu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), castBackgroundMDNSWait+2*time.Second)
+		parent := m.closeCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parent, castBackgroundMDNSWait+2*time.Second)
 		defer cancel()
 		list, err := m.mdns.Browse(ctx, castBackgroundMDNSWait)
-		if err != nil || len(list) == 0 {
+		if err != nil || len(list) == 0 || parent.Err() != nil {
 			return
 		}
 		enabled := m.chromecastEnabled()
 		m.mu.Lock()
 		merged := append([]cast.Device(nil), m.devices...)
-		seen := make(map[string]struct{}, len(merged)+len(list))
-		for _, device := range merged {
-			seen[device.TransportKind()+"|"+device.UDN] = struct{}{}
+		indexByKey := make(map[string]int, len(merged)+len(list))
+		for i, device := range merged {
+			indexByKey[device.TransportKind()+"|"+device.UDN] = i
 		}
 		for _, device := range list {
 			if device.TransportKind() == cast.KindChromecast && !enabled {
 				continue
 			}
 			key := device.TransportKind() + "|" + device.UDN
-			if _, dup := seen[key]; dup {
+			if idx, dup := indexByKey[key]; dup {
+				// Update existing device in place (e.g. IP change).
+				merged[idx] = device
 				continue
 			}
 			if len(merged) >= castMaxDevices {
 				break
 			}
-			seen[key] = struct{}{}
+			indexByKey[key] = len(merged)
 			merged = append(merged, device)
 		}
 		m.devices = merged
@@ -1546,60 +1781,151 @@ func parseCastPiecesRoot(raw string) ([]byte, bool) {
 	return out, true
 }
 
-// pickCastMediaBase prefers the LAN URL on the renderer's /24.
-func pickCastMediaBase(lanURLs []string, deviceIP string) string {
-	first := ""
-	device := parseCastIP(deviceIP)
-	for _, raw := range lanURLs {
-		parsed, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
-			continue
-		}
-		host := parseCastIP(parsed.Hostname())
-		if !host.IsValid() {
-			continue
-		}
-		base := strings.TrimRight(parsed.String(), "/")
-		if first == "" {
-			first = base
-		}
-		if device.IsValid() && castSameSubnet24(host, device) {
-			return base
-		}
+func (m *castManager) ifaceNets() []*net.IPNet {
+	if m != nil && m.ifaceNetsFn != nil {
+		return m.ifaceNetsFn()
 	}
-	return first
+	return hostInterfaceNets()
+}
+
+func hostInterfaceNets() []*net.IPNet {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	out := make([]*net.IPNet, 0, len(addrs))
+	for _, raw := range addrs {
+		ipNet, ok := raw.(*net.IPNet)
+		if !ok || ipNet == nil || ipNet.IP == nil {
+			continue
+		}
+		out = append(out, ipNet)
+	}
+	return out
+}
+
+// pickCastMediaBase prefers the LAN URL matching the renderer's real host
+// interface subnet mask, then falls back to /24, then the first valid LAN URL.
+func pickCastMediaBase(lanURLs []string, deviceIP string) string {
+	return pickCastMediaBaseWithNets(lanURLs, deviceIP, hostInterfaceNets())
+}
+
+func pickCastMediaBaseWithNets(lanURLs []string, deviceIP string, ifaceNets []*net.IPNet) string {
+	ranked := rankCastMediaBasesWithNets(lanURLs, deviceIP, ifaceNets, "")
+	if len(ranked) == 0 {
+		return ""
+	}
+	return ranked[0]
 }
 
 func pickCastMediaBaseExcept(lanURLs []string, deviceIP, exclude string) string {
+	ranked := rankCastMediaBasesWithNets(lanURLs, deviceIP, hostInterfaceNets(), exclude)
+	if len(ranked) == 0 {
+		return ""
+	}
+	return ranked[0]
+}
+
+func rankCastMediaBasesWithNets(lanURLs []string, deviceIP string, ifaceNets []*net.IPNet, exclude string) []string {
+	type scoredBase struct {
+		base      string
+		tier      int
+		prefixLen int
+		order     int
+	}
+	exclude = strings.TrimRight(strings.TrimSpace(exclude), "/")
 	device := parseCastIP(deviceIP)
-	for _, raw := range lanURLs {
+	var deviceSlice net.IP
+	if device.IsValid() {
+		deviceSlice = net.IP(device.AsSlice())
+	}
+
+	seen := make(map[string]struct{}, len(lanURLs))
+	scored := make([]scoredBase, 0, len(lanURLs))
+	for i, raw := range lanURLs {
 		parsed, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
 			continue
 		}
 		base := strings.TrimRight(parsed.String(), "/")
-		if base == strings.TrimRight(exclude, "/") {
+		if base == "" || base == exclude {
+			continue
+		}
+		if _, dup := seen[base]; dup {
 			continue
 		}
 		host := parseCastIP(parsed.Hostname())
 		if !host.IsValid() {
 			continue
 		}
-		if device.IsValid() && castSameSubnet24(host, device) {
-			return base
+		seen[base] = struct{}{}
+
+		tier := 0
+		prefixLen := 0
+		if device.IsValid() {
+			if bestOnes, ok := matchHostInterfaceSubnet(host, deviceSlice, ifaceNets); ok {
+				tier = 3
+				prefixLen = bestOnes
+			} else if castSameSubnet24(host, device) {
+				tier = 2
+				prefixLen = 24
+			} else if host.Is4() == device.Is4() {
+				tier = 1
+			}
 		}
+		scored = append(scored, scoredBase{
+			base:      base,
+			tier:      tier,
+			prefixLen: prefixLen,
+			order:     i,
+		})
 	}
-	for _, raw := range lanURLs {
-		parsed, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].tier != scored[j].tier {
+			return scored[i].tier > scored[j].tier
+		}
+		if scored[i].prefixLen != scored[j].prefixLen {
+			return scored[i].prefixLen > scored[j].prefixLen
+		}
+		return scored[i].order < scored[j].order
+	})
+
+	out := make([]string, len(scored))
+	for i, item := range scored {
+		out[i] = item.base
+	}
+	return out
+}
+
+func matchHostInterfaceSubnet(host netip.Addr, deviceSlice net.IP, ifaceNets []*net.IPNet) (int, bool) {
+	if !host.IsValid() || len(deviceSlice) == 0 {
+		return 0, false
+	}
+	bestOnes := -1
+	matched := false
+	for _, ipNet := range ifaceNets {
+		if ipNet == nil || ipNet.IP == nil {
 			continue
 		}
-		base := strings.TrimRight(parsed.String(), "/")
-		if base != strings.TrimRight(exclude, "/") {
-			return base
+		ifaceAddr, ok := netip.AddrFromSlice(ipNet.IP)
+		if !ok {
+			continue
+		}
+		ifaceAddr = ifaceAddr.Unmap()
+		if ifaceAddr != host {
+			continue
+		}
+		if !ipNet.Contains(deviceSlice) {
+			continue
+		}
+		ones, _ := ipNet.Mask.Size()
+		if !matched || ones > bestOnes {
+			bestOnes = ones
+			matched = true
 		}
 	}
-	return ""
+	return bestOnes, matched
 }
 
 func normalizeCastText(raw string) string {

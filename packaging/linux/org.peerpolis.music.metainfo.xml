@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.116.0" date="2026-12-14">
+      <description>
+        <p>
+          Reliable Chromecast and Google TV discovery using a continuous pure-Go
+          RFC 6762 mDNS browser and opportunistic Linux Avahi D-Bus listener,
+          fixing dual-stack IPv6-first suppression, split-packet mDNS drops,
+          multi-homed media server subnet matching, and keeping recently-seen
+          devices selectable in the cast picker.
+        </p>
+      </description>
+    </release>
     <release version="0.115.0" date="2026-12-13">
       <description>
         <p>

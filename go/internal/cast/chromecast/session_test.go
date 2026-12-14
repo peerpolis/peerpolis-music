@@ -2,12 +2,11 @@ package chromecast
 
 import (
 	"context"
-	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/libp2p/zeroconf/v2"
 	vcast "github.com/vishen/go-chromecast/cast"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/cast"
@@ -446,36 +445,48 @@ func TestM66_1ChromecastRequiresLocalPause(t *testing.T) {
 func TestM66_6DiscoveryUnescapesTXTBytes(t *testing.T) {
 	t.Parallel()
 	id := strings.Repeat("cd", 16)
-	entry := &zeroconf.ServiceEntry{
-		ServiceRecord: zeroconf.ServiceRecord{Instance: "Chromecast-escritorio"},
+	store := newDeviceStore(func() []netip.Prefix { return nil }, time.Now)
+	if !store.Upsert(rawAnnouncement{
+		SourceKey:     "mdns|chromecast-escritorio",
+		InstanceLabel: "Chromecast-escritorio",
 		Port:          8009,
-		Text:          []string{"id=" + id, `fn=Escrit\195\179rio`, "md=Chromecast"},
-		AddrIPv4:      []net.IP{net.ParseIP("192.168.100.60")},
-		Expiry:        time.Now().Add(30 * time.Minute),
-	}
-	device, ok := deviceFromEntry(entry)
-	if !ok {
+		TXT:           parseDNSTXT([]string{"id=" + id, `fn=Escrit\195\179rio`, "md=Chromecast"}),
+		IPv4:          []netip.Addr{netip.MustParseAddr("192.168.100.60")},
+		LastSeen:      time.Now(),
+		MaxAge:        30 * time.Minute,
+	}) {
 		t.Fatal("entry rejected")
 	}
-	if device.Name != "Escritório" {
-		t.Fatalf("name = %q, want Escritório", device.Name)
+	devices := store.Snapshot()
+	if len(devices) != 1 {
+		t.Fatalf("devices = %+v", devices)
+	}
+	if devices[0].Name != "Escritório" {
+		t.Fatalf("name = %q, want Escritório", devices[0].Name)
 	}
 }
 
 func TestM66_1DiscoveryEntryParsing(t *testing.T) {
 	t.Parallel()
 	id := strings.Repeat("ab", 16)
-	entry := &zeroconf.ServiceEntry{
-		ServiceRecord: zeroconf.ServiceRecord{Instance: "Chromecast-1234"},
+	baseAnn := rawAnnouncement{
+		SourceKey:     "mdns|chromecast-1234",
+		InstanceLabel: "Chromecast-1234",
 		Port:          8009,
-		Text:          []string{"id=" + id, "fn=Living Room TV", "md=Chromecast"},
-		AddrIPv4:      []net.IP{net.ParseIP("192.168.1.60")},
-		Expiry:        time.Now().Add(30 * time.Minute),
+		TXT:           parseDNSTXT([]string{"id=" + id, "fn=Living Room TV", "md=Chromecast"}),
+		IPv4:          []netip.Addr{netip.MustParseAddr("192.168.1.60")},
+		LastSeen:      time.Now(),
+		MaxAge:        30 * time.Minute,
 	}
-	device, ok := deviceFromEntry(entry)
-	if !ok {
+	store := newDeviceStore(func() []netip.Prefix { return nil }, time.Now)
+	if !store.Upsert(baseAnn) {
 		t.Fatal("entry rejected")
 	}
+	devices := store.Snapshot()
+	if len(devices) != 1 {
+		t.Fatalf("devices = %+v", devices)
+	}
+	device := devices[0]
 	if device.Kind != cast.KindChromecast || device.UDN != id || device.Name != "Living Room TV" || device.Model != "Chromecast" {
 		t.Fatalf("device = %+v", device)
 	}
@@ -483,24 +494,29 @@ func TestM66_1DiscoveryEntryParsing(t *testing.T) {
 		t.Fatalf("addr = %q", device.Addr)
 	}
 
-	short := *entry
-	short.Text = []string{"id=abc", "fn=TV"}
-	if _, ok := deviceFromEntry(&short); ok {
+	short := baseAnn
+	short.TXT = parseDNSTXT([]string{"id=abc", "fn=TV"})
+	shortStore := newDeviceStore(func() []netip.Prefix { return nil }, time.Now)
+	if shortStore.Upsert(short) {
 		t.Fatal("short id accepted")
 	}
 
-	public := *entry
-	public.AddrIPv4 = []net.IP{net.ParseIP("203.0.113.9")}
-	if _, ok := deviceFromEntry(&public); ok {
-		t.Fatal("public address accepted")
+	public := baseAnn
+	public.IPv4 = []netip.Addr{netip.MustParseAddr("203.0.113.9")}
+	publicStore := newDeviceStore(func() []netip.Prefix { return nil }, time.Now)
+	publicStore.Upsert(public)
+	if got := publicStore.Snapshot(); len(got) != 0 {
+		t.Fatalf("public address accepted: %+v", got)
 	}
 
-	ipv6 := *entry
-	ipv6.AddrIPv4 = nil
-	ipv6.AddrIPv6 = []net.IP{net.ParseIP("fd00::1")}
-	device, ok = deviceFromEntry(&ipv6)
-	if !ok || device.Addr != "[fd00::1]:8009" {
-		t.Fatalf("ipv6 device = %+v ok=%v", device, ok)
+	ipv6 := baseAnn
+	ipv6.IPv4 = nil
+	ipv6.IPv6 = []netip.Addr{netip.MustParseAddr("fd00::1")}
+	ipv6Store := newDeviceStore(func() []netip.Prefix { return nil }, time.Now)
+	ipv6Store.Upsert(ipv6)
+	gotV6 := ipv6Store.Snapshot()
+	if len(gotV6) != 1 || gotV6[0].Addr != "[fd00::1]:8009" {
+		t.Fatalf("ipv6 device = %+v", gotV6)
 	}
 
 	if got := txtValue([]string{"fn=" + strings.Repeat("x", 400)}, "fn"); len(got) != maxTextLen {

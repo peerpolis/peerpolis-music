@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -453,5 +456,86 @@ func TestM66_1NoDuplicatePlayback(t *testing.T) {
 	}
 	if loads != 1 {
 		t.Fatalf("LOAD count = %d", loads)
+	}
+}
+
+type m6610RoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn m6610RoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func TestM66_10PickCastMediaBaseUsesSubnetMaskAndGateProbesAllLANURLs(t *testing.T) {
+	t.Parallel()
+	// First advertised URL is an unreachable virtual bridge; second is reachable.
+	fake := m66FakeDaemon("http://172.17.0.1:17424")
+	fake.info.LanUrls = []string{"http://172.17.0.1:17424", "http://192.168.100.10:17424"}
+	fake.info.DlnaEnabled = false
+	mdns := &fakeCastMDNS{devices: []cast.Device{m661ChromecastDevice()}}
+	r, mgr, _, _ := m661Router(t, fake, nil, mdns, chromecasttest.NewFakeConn())
+	mgr.http = &http.Client{
+		Transport: m6610RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "192.168.100.10:17424" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+				}, nil
+			}
+			return nil, errors.New("dial tcp: unreachable")
+		}),
+	}
+
+	gate, _ := mgr.evaluateGate(context.Background())
+	if !gate.Supported || !gate.Backends[cast.KindChromecast].Supported {
+		t.Fatalf("evaluateGate failed when second LANURL was reachable: %+v", gate)
+	}
+
+	// Verify cast.status also sees the reachable gate.
+	status := decodeM66[castStatusResponse](t, callM66(t, r, "cast.status", map[string]any{}), "status")
+	if !status.Capability.Supported {
+		t.Fatalf("cast.status capability = %+v", status.Capability)
+	}
+
+	// Subnet mask matching: /16 and /23 subnets must match even across different /24 octets.
+	_, net16, _ := net.ParseCIDR("10.20.0.10/16")
+	net16.IP = net.ParseIP("10.20.0.10")
+	_, net23, _ := net.ParseCIDR("192.168.100.10/23")
+	net23.IP = net.ParseIP("192.168.100.10")
+	_, netDocker, _ := net.ParseCIDR("172.17.0.1/16")
+	netDocker.IP = net.ParseIP("172.17.0.1")
+	ifaceNets := []*net.IPNet{netDocker, net16, net23}
+
+	urls := []string{
+		"http://172.17.0.1:17424",
+		"http://10.20.0.10:17424",
+		"http://192.168.100.10:17424",
+	}
+	// Device 10.20.5.42 is in 10.20.0.0/16 (different /24 from 10.20.0.10).
+	if got := pickCastMediaBaseWithNets(urls, "10.20.5.42", ifaceNets); got != "http://10.20.0.10:17424" {
+		t.Fatalf("/16 subnet match = %q, want http://10.20.0.10:17424", got)
+	}
+	// Device 192.168.101.42 is in 192.168.100.0/23 (different /24 from 192.168.100.10).
+	if got := pickCastMediaBaseWithNets(urls, "192.168.101.42", ifaceNets); got != "http://192.168.100.10:17424" {
+		t.Fatalf("/23 subnet match = %q, want http://192.168.100.10:17424", got)
+	}
+	// Without matching host interface nets, fall back to /24.
+	if got := pickCastMediaBaseWithNets(urls, "192.168.100.119", nil); got != "http://192.168.100.10:17424" {
+		t.Fatalf("/24 fallback = %q, want http://192.168.100.10:17424", got)
+	}
+	// When first candidate is unreachable during resolveHandoff, fall back to the reachable LAN URL.
+	fake.items[m66ContentID] = m66Item(t, m66ContentID, "Song A", "Artist A")
+	mgr.ifaceNetsFn = func() []*net.IPNet { return ifaceNets }
+	handoff, cerr := mgr.resolveHandoff(context.Background(), fake.info, m661ChromecastDevice(), castTrackRequest{
+		ContentID:  m66ContentID,
+		Title:      "Song A",
+		ArtistName: "Artist A",
+		DurationMS: 240_000,
+	})
+	if cerr != nil {
+		t.Fatalf("resolveHandoff failed when second LANURL was reachable: %v", cerr)
+	}
+	if !strings.HasPrefix(handoff.mediaURL, "http://192.168.100.10:17424/media/") {
+		t.Fatalf("resolved mediaURL = %q, want http://192.168.100.10:17424/media/...", handoff.mediaURL)
 	}
 }

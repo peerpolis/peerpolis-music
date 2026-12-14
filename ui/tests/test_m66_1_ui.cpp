@@ -146,6 +146,7 @@ private slots:
     void nextStaysRemote();
     void repeatOneReplaysCurrent();
     void qmlSelectionUsesChromecastUdn();
+    void TestM66_10StaleDeviceRemainsSelectable();
 };
 
 void TestM66_1Ui::initTestCase() {
@@ -401,6 +402,43 @@ void TestM66_1Ui::qmlSelectionUsesChromecastUdn() {
                                       Q_ARG(QVariant, QVariant(device))));
     QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("start")), 3000);
     QCOMPARE(backend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+}
+
+void TestM66_1Ui::TestM66_10StaleDeviceRemainsSelectable() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio, &controller);
+    PopupFixture fixture = createPickerWindow(harness);
+    QVERIFY(fixture.popup != nullptr);
+    QTRY_VERIFY(fixture.popup->property("opened").toBool());
+
+    QVariantMap staleDevice = chromecastDevice();
+    staleDevice.insert(QStringLiteral("name"), QStringLiteral("Cinema"));
+    staleDevice.insert(QStringLiteral("stale"), true);
+    backend.setDevices(QVariantList{staleDevice});
+    controller.refresh();
+    QTRY_COMPARE(controller.pickerState(), QStringLiteral("list"));
+
+    QQuickItem* row = findItem(fixture.popup, QStringLiteral("castPickerDevice_0"));
+    QVERIFY(row != nullptr);
+    QVERIFY2(row->isEnabled(), "recently-seen (stale) cast device row must remain clickable");
+
+    QStringList texts;
+    collectLabelTexts(row, texts);
+    QVERIFY2(texts.join(QStringLiteral("|")).contains(QStringLiteral("Recently seen")),
+             qPrintable(texts.join(QStringLiteral("|"))));
+
+    QVERIFY(QMetaObject::invokeMethod(row, "click"));
+    QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("start")), 3000);
+    QCOMPARE(backend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QVERIFY(harness.warnings.isEmpty());
 }
 
 QTEST_MAIN(TestM66_1Ui)

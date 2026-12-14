@@ -6,6 +6,59 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.116.0] - 2026-12-14
+
+### Milestone
+
+- UI Milestone 66.10 — Reliable Chromecast Discovery (RFC 6762 Stateful mDNS +
+  Avahi D-Bus)
+  ([SPEC.md §8 UI M66.10](SPEC.md#ui-milestone-6610-reliable-chromecast-discovery-rfc-6762-stateful-mdns--avahi-d-bus)).
+
+### Added
+
+- Pure-Go stateful RFC 6762 mDNS browser (`go/internal/cast/chromecast/mdns_browser.go`)
+  built on `github.com/miekg/dns` and `golang.org/x/net/ipv4`/`ipv6` with a
+  persistent case-insensitive `PTR`/`SRV`/`TXT`/`A`/`AAAA` cache, active
+  `SRV`/`TXT`/`A`/`AAAA` follow-up queries for incomplete replies, `QU`+`QM`
+  query bursts (0 ms / 300 ms / 1000 ms), `SO_REUSEADDR`/`SO_REUSEPORT` on
+  `:5353`, an ephemeral unicast response socket, and strict IPv4/IPv6 isolation.
+- Opportunistic pure-Go Linux Avahi D-Bus listener
+  (`go/internal/cast/chromecast/avahi_linux.go`, non-Linux stub `avahi_other.go`)
+  using `github.com/godbus/dbus/v5` (zero CGo), decoding raw UTF-8 TXT records
+  without double-unescaping and degrading cleanly when Avahi or system D-Bus is
+  absent.
+- Continuous `LiveDiscoverer` lifecycle wiring in `castManager` that starts/stops
+  cleanly with `castManager`, pushes deduplicated `cast.devices` arrivals, and
+  updates device IPs in place.
+
+### Fixed
+
+- Dual-stack Chromecast / Google TV devices that announce global-unicast IPv6
+  before IPv4 no longer have their IPv4 address suppressed; IPv4 and IPv6
+  records merge per normalized device ID (stripping hyphens before 32-hex
+  validation), IPv4 always wins, and global-unicast IPv6 is accepted only within
+  local host interface prefixes.
+- `evaluateGate` now probes all advertised `LANURLs` until one responds instead
+  of failing on an unreachable virtual bridge at `LANURLs[0]`, and
+  `pickCastMediaBase` matches real host interface subnet masks before falling
+  back to `/24` and the first reachable LAN URL.
+- Recently-seen cast devices past their 120 s mDNS TTL remain clickable in
+  `CastPicker.qml` with a `"Recently seen"` indicator instead of being disabled.
+
+### Verification
+
+- `TestM66_10IPv6FirstGlobalUnicastDoesNotSuppressIPv4`,
+  `TestM66_10MDNSAssemblesSplitPacketGoogleTV`,
+  `TestM66_10MDNSQueriesSRVAndAForPTROnlyReply`,
+  `TestM66_10MDNSIPv4WorksWhenIPv6Unavailable`,
+  `TestM66_10AvahiTXTDecodesRawUTF8WithoutDoubleUnescape`,
+  `TestM66_10DeviceIPChangeUpdatesInPlace`,
+  `TestM66_10PickCastMediaBaseUsesSubnetMaskAndGateProbesAllLANURLs`,
+  `TestM66_10LiveDiscoveryLifecyclePushesAndDeduplicates`,
+  `TestM66_10StaleDeviceRemainsSelectable`; offscreen `m66_1_ui`, `m66_ui`,
+  `m24_1_ui`, `bridge_smoke`; `CGO_ENABLED=0` and `-race` suites;
+  `make proto-check`, `make version-check`, `make release-check`, `make verify`.
+
 ## [0.115.0] - 2026-12-13
 
 ### Changed

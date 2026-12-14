@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -305,5 +306,113 @@ func TestM66_9DeviceRetentionWindows(t *testing.T) {
 	})
 	if got := mgr.deviceRetention(m661ChromecastID); got != 10*time.Minute {
 		t.Fatalf("active retention = %v, want 10m", got)
+	}
+}
+
+type fakeLiveDiscoverer struct {
+	mu       sync.Mutex
+	started  int
+	closed   int
+	ctx      context.Context
+	onUpdate func([]cast.Device)
+	devices  []cast.Device
+}
+
+func (f *fakeLiveDiscoverer) Start(ctx context.Context, onUpdate func([]cast.Device)) {
+	f.mu.Lock()
+	f.started++
+	f.ctx = ctx
+	f.onUpdate = onUpdate
+	f.mu.Unlock()
+}
+
+func (f *fakeLiveDiscoverer) Browse(context.Context, time.Duration) ([]cast.Device, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]cast.Device(nil), f.devices...), nil
+}
+
+func (f *fakeLiveDiscoverer) Close() {
+	f.mu.Lock()
+	f.closed++
+	f.mu.Unlock()
+}
+
+func (f *fakeLiveDiscoverer) Push(list []cast.Device) {
+	f.mu.Lock()
+	f.devices = append([]cast.Device(nil), list...)
+	cb := f.onUpdate
+	f.mu.Unlock()
+	if cb != nil {
+		cb(append([]cast.Device(nil), list...))
+	}
+}
+
+func TestM66_10LiveDiscoveryLifecyclePushesAndDeduplicates(t *testing.T) {
+	t.Parallel()
+	media := m66MediaServer(t, http.StatusOK)
+	fake := m66FakeDaemon(media.URL)
+	fake.info.DlnaEnabled = false
+	store := m662Store(t)
+	live := &fakeLiveDiscoverer{}
+
+	sink := &m66EventSink{}
+	mgr := newCastManager(fake, store, nil, sink.emit)
+	mgr.searcher = &casttest.Searcher{}
+	mgr.mdns = live
+	r := &Router{castMgr: mgr, settingsStore: store, logger: slog.Default(), started: true, ctx: context.Background()}
+
+	// cast.status starts continuous discovery when Chromecast is supported.
+	callM66(t, r, "cast.status", map[string]any{})
+	live.mu.Lock()
+	started := live.started
+	liveCtx := live.ctx
+	live.mu.Unlock()
+	if started != 1 || liveCtx == nil {
+		t.Fatalf("live discoverer not started: started=%d", started)
+	}
+
+	dev := m661ChromecastDevice()
+	dev.Name = "Cinema"
+	dev.IP = "192.168.100.119"
+	dev.Addr = "192.168.100.119:8009"
+	live.Push([]cast.Device{dev})
+	live.Push([]cast.Device{dev}) // identical push must be deduped
+
+	list := sink.waitDevices(t, 1, 2*time.Second)
+	if len(list) != 1 || list[0].IP != "192.168.100.119" {
+		t.Fatalf("live devices = %+v", list)
+	}
+	countDeviceEvents := func() int {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		return len(sink.deviceLists)
+	}
+	if got := countDeviceEvents(); got != 1 {
+		t.Fatalf("expected identical live update to be deduped, got %d cast.devices events", got)
+	}
+
+	// IP change updates in place and emits a fresh cast.devices event.
+	dev.IP = "192.168.100.155"
+	dev.Addr = "192.168.100.155:8009"
+	live.Push([]cast.Device{dev})
+	if got := countDeviceEvents(); got != 2 {
+		t.Fatalf("expected IP change to emit update, got %d events", got)
+	}
+	devices, _ := mgr.devicesSnapshot()
+	if len(devices) != 1 || devices[0].IP != "192.168.100.155" || devices[0].Addr != "192.168.100.155:8009" {
+		t.Fatalf("in-place IP update failed: %+v", devices)
+	}
+
+	// Closing castManager cancels the live context and closes the discoverer cleanly.
+	mgr.Close()
+	if liveCtx.Err() == nil {
+		t.Fatal("live discoverer context not cancelled on Close")
+	}
+	live.mu.Lock()
+	closed := live.closed
+	live.mu.Unlock()
+	if closed != 1 {
+		t.Fatalf("live discoverer closed = %d, want 1", closed)
 	}
 }

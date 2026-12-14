@@ -259,7 +259,7 @@ OverlayPanel {
                 width: ListView.view ? ListView.view.width : 0
                 height: 56
                 focusPolicy: Qt.NoFocus
-                enabled: !sheet.busy && modelData.stale !== true
+                enabled: !sheet.busy
                 onClicked: sheet.selectDevice(modelData)
                 background: Rectangle {
                     radius: Theme.radiusSm
@@ -280,7 +280,7 @@ OverlayPanel {
                     Label {
                         Layout.fillWidth: true
                         text: sheet.deviceSubtitle(modelData)
-                            + (modelData.stale === true ? " · " + qsTr("Refresh to reconnect") : "")
+                            + (modelData.stale === true ? " · " + qsTr("Recently seen") : "")
                             + (modelData.last_used === true ? " · " + qsTr("Last used") : "")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontXs
@@ -292,7 +292,7 @@ OverlayPanel {
                     + qsTr("Play the current track on this device, continuing from here.")
                 HoverToolTip {
                     text: modelData.stale === true
-                        ? qsTr("Refresh to reconnect to this device.")
+                        ? qsTr("Play on %1 (recently seen).").arg(modelData.name ? String(modelData.name) : qsTr("this device"))
                         : qsTr("Play on %1, continuing from here.").arg(modelData.name ? String(modelData.name) : qsTr("this device"))
                 }
             }

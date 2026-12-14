@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=../peerpolis
-core_commit=cf194a7066740d9380a23ebf4b0eb524f2b180e5
-core_commit_subject=feat(m40): swarm bottleneck display metadata
-api_proto_sha256=c41a24b300a8640440da6c6e9928a64f22391857b1702abc2d46b5351f9bc68f
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=3ce3f11f9b4c35dca6702e50c83007a100660a65
+core_commit_subject=feat(m34-4): remove cast proxy 30s cutoff, add track and cast artwork, and rank physical LAN interfaces
+api_proto_sha256=8002e2e9b9708523ba62ba84a4c68fe06c61123f7e7ae27b11fdb774ee01683a
 core_proto_sha256=a5c213e03a0dcf18b13fa326968b0d708c6e568fa163530b8216c4f61424e04a
 rpc_count=145
