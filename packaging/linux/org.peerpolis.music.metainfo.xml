@@ -34,6 +34,13 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.115.0" date="2026-12-13">
+      <description>
+        <p>
+          Shared build caches across sibling worktrees.
+        </p>
+      </description>
+    </release>
     <release version="0.114.0" date="2026-12-13">
       <description>
         <p>

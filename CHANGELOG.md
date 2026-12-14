@@ -6,6 +6,19 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.115.0] - 2026-12-13
+
+### Changed
+
+- Build caches are shared across sibling worktrees: `GOCACHE` defaults to the
+  workspace `.gocache` and `CCACHE_DIR` to `.ccache`, so later milestones reuse
+  compiled Go packages and C++ objects. `scripts/cache-status.sh` reports paths,
+  writability and ccache hit rate, and warns on per-milestone cache paths.
+
+### Verification
+
+- `make verify`, `make cache-status`, `make version-check`.
+
 ## [0.114.0] - 2026-12-13
 
 ### Milestone

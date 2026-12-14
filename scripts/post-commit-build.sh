@@ -42,7 +42,7 @@ mkdir -p "${LOG_DIR}"
 # repo-local cache when it is not writable (read-only sandboxes, CI, etc.).
 go_cache="${GOCACHE:-$(go env GOCACHE 2>/dev/null || true)}"
 if [[ -z "${go_cache}" ]] || ! mkdir -p "${go_cache}" 2>/dev/null || [[ ! -w "${go_cache}" ]]; then
-  go_cache="${REPO}/.gocache"
+  go_cache="$(cd "${REPO}/.." && pwd)/.gocache"
   mkdir -p "${go_cache}"
 fi
 export GOCACHE="${go_cache}"

@@ -21,7 +21,7 @@ is_writable_dir() {
   return 0
 }
 
-for candidate in "${DEFAULT_CACHE}" "${PARENT_CACHE}" "${LOCAL_CACHE}"; do
+for candidate in "${PARENT_CACHE}" "${DEFAULT_CACHE}" "${LOCAL_CACHE}"; do
   if is_writable_dir "${candidate}"; then
     printf '%s\n' "${candidate}"
     exit 0

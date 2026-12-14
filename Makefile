@@ -1,4 +1,4 @@
-.PHONY: version version-check verify-tooling version-check-test version-surfaces bump-version release-check sign-update-manifest proto proto-check core-lib core-lib-android build-app build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify verify-full clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
+.PHONY: version version-check verify-tooling version-check-test version-surfaces cache-status bump-version release-check sign-update-manifest proto proto-check core-lib core-lib-android build-app build-ui build build-android test-go test-go-embedded test-ui validate-packaging check verify verify-full clean hooks-install milestone-start milestone-status milestone-finish milestone-abort workflow-test
 
 PROTO_MODULE := github.com/peerpolis/peerpolis-music
 PROTO_PKG := $(PROTO_MODULE)/pkg/protocol/v1;pbv1
@@ -10,6 +10,11 @@ PEERPOLIS_RELEASE_BUILD ?= 0
 TEST_COUNT ?=
 NPROC := $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 CTEST_JOBS ?= $(NPROC)
+BUILD_CACHE_ROOT ?= $(abspath ..)
+GOCACHE ?= $(BUILD_CACHE_ROOT)/.gocache
+CCACHE_DIR ?= $(BUILD_CACHE_ROOT)/.ccache
+export GOCACHE
+export CCACHE_DIR
 CCACHE_BIN := $(shell command -v ccache 2>/dev/null)
 CCACHE_RESOLVED_DIR := $(if $(CCACHE_BIN),$(shell "$(CURDIR)/scripts/resolve-ccache.sh" 2>/dev/null || true),)
 CMAKE_CCACHE_FLAGS := $(if $(CCACHE_RESOLVED_DIR),-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache,)
@@ -26,6 +31,9 @@ version:
 
 version-check:
 	./scripts/version-check.sh
+
+cache-status:
+	./scripts/cache-status.sh
 
 verify-tooling:
 	./scripts/verify-tooling.sh
