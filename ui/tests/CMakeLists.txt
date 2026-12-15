@@ -1568,6 +1568,35 @@ set_target_properties(test_m86_ui PROPERTIES
 
 add_test(NAME m86_ui COMMAND test_m86_ui)
 
+# UI Milestone 87: Material Symbols icon font readiness, codepoint map
+# lockstep, sleep/speed icon buttons and the icon-source sweep gates.
+qt_add_executable(test_m87_ui
+    test_m87_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m87_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_compile_definitions(test_m87_ui PRIVATE
+    M87_SOURCE_DIR="${CMAKE_SOURCE_DIR}/ui/qml"
+)
+
+target_link_libraries(test_m87_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m87_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m87_ui COMMAND test_m87_ui)
+
 # UI Milestone 66.1: both transports in the picker, Chromecast selection order.
 qt_add_executable(test_m66_1_ui
     test_m66_1_ui.cpp

@@ -188,6 +188,14 @@ set_source_files_properties(ui/qml/components/HintRegistry.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
+set_source_files_properties(ui/qml/theme/IconFont.qml PROPERTIES
+    QT_QML_SINGLETON_TYPE TRUE
+)
+
+set_source_files_properties(ui/qml/theme/MaterialCodepoints.qml PROPERTIES
+    QT_QML_SINGLETON_TYPE TRUE
+)
+
 set_source_files_properties(ui/qml/components/FocusContext.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -205,6 +213,9 @@ qt_add_qml_module(peerpolis_music_ui
     QML_FILES
         ui/qml/Main.qml
         ui/qml/theme/Theme.qml
+        ui/qml/theme/IconFont.qml
+        ui/qml/theme/MaterialCodepoints.qml
+        ui/qml/components/Icon.qml
         ui/qml/components/TopBar.qml
         ui/qml/components/Sidebar.qml
         ui/qml/components/SettingsSubSidebar.qml
@@ -303,6 +314,8 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/views/PairingWizard.qml
         ui/qml/views/RecoveryDialog.qml
         ui/qml/views/SettingsView.qml
+    RESOURCES
+        ui/qml/theme/fonts/MaterialSymbolsRounded.ttf
 )
 
 target_include_directories(peerpolis_music_ui PUBLIC

@@ -1,0 +1,46 @@
+UI Milestone 87 — bundled icon font provenance
+==============================================
+
+Artifact
+    ui/qml/theme/fonts/MaterialSymbolsRounded.ttf
+    SHA-256: c86bc3c1245aae1ef12740927565ef5b20740b1a1d24fea1a323ecaec6bcb511
+    Size:    27,632 bytes (static subset, 143 icons)
+    License: Apache-2.0 (LICENSE-MaterialSymbols.txt, copied from the upstream
+             repository listed below)
+
+Upstream source (pinned)
+    Google Material Symbols, Rounded style, variable font (unfilled axes).
+    URL:
+    https://raw.githubusercontent.com/google/material-design-icons/master/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.ttf
+    SHA-256: 7e74e36533ccee12c2b81e75bfcf3ccf123d3bb7e7e46d65d94445f23db0c97c
+    Downloaded: 2026-12-14
+
+Upstream codepoints file (pinned)
+    URL:
+    https://raw.githubusercontent.com/google/material-design-icons/master/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.codepoints
+    SHA-256: a7404d9e5a1b63f496cf05ace45d386075886b5a7f123fba9f29527cb6006fde
+    Downloaded: 2026-12-14
+
+How the artifact is produced
+    scripts/regen-icon-font.sh (maintainer tool, never runs at build time)
+    downloads the two pinned files above, validates every name in
+    ui/qml/theme/MaterialCodepoints.qml against the published codepoints
+    (a miss is fatal), then scripts/icon_font_build.py:
+
+      1. instances the static unfilled set
+         (FILL=0, GRAD=0, opsz=24, wght=400) with fontTools.varLib.instancer;
+      2. subsets it to exactly the codepoints mapped in
+         ui/qml/theme/MaterialCodepoints.qml with fontTools.subset.
+
+    The map is the source of truth for the subset. After adding, removing or
+    renaming map entries, rerun the script and refresh this file's artifact
+    hash/size and the regeneration date. The offscreen m87 test suite fails
+    when a mapped name has no glyph in the bundled font, so the two can never
+    drift apart silently.
+
+Human decision
+    The full static unfilled instance (all icons, same axes) measures
+    1,784,392 bytes and the full variable font 15,235,612 bytes. On
+    2026-12-14 the human owner chose the subset artifact recorded here
+    (~20-40 KB) over the full instances, accepting the regeneration step
+    documented above in exchange for the small payload.

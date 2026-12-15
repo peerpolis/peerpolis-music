@@ -60,6 +60,12 @@ QtObject {
     readonly property int fontLg: 20
     readonly property int fontXl: 28
 
+    // Icon pictogram sizes (UI Milestone 87: Material Symbols Rounded)
+    readonly property int iconXs: 16
+    readonly property int iconSm: 18
+    readonly property int iconMd: 20
+    readonly property int iconLg: 24
+
     // Responsive layout dimensions
     readonly property int compactBreakpoint: 720
     readonly property int sidebarExpandedWidth: 232
