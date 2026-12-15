@@ -75,17 +75,33 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSm
-            Label {
+            RowLayout {
                 objectName: "transferPeerDownRate_" + peerRow.rowNumber
-                text: "↓ " + peerRow.rateText(peer.download_bps)
-                color: Theme.textSecondary
-                font.pixelSize: 9
+                spacing: 2
+                Icon {
+                    name: "arrow_downward"
+                    size: Theme.iconXs
+                    color: Theme.textSecondary
+                }
+                Label {
+                    text: peerRow.rateText(peer.download_bps)
+                    color: Theme.textSecondary
+                    font.pixelSize: 9
+                }
             }
-            Label {
+            RowLayout {
                 objectName: "transferPeerUpRate_" + peerRow.rowNumber
-                text: "↑ " + peerRow.rateText(peer.upload_bps)
-                color: Theme.textSecondary
-                font.pixelSize: 9
+                spacing: 2
+                Icon {
+                    name: "arrow_upward"
+                    size: Theme.iconXs
+                    color: Theme.textSecondary
+                }
+                Label {
+                    text: peerRow.rateText(peer.upload_bps)
+                    color: Theme.textSecondary
+                    font.pixelSize: 9
+                }
             }
             Label {
                 Layout.fillWidth: true

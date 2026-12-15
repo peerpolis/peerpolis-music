@@ -379,12 +379,33 @@ Rectangle {
                                 elide: Text.ElideRight
                             }
 
-                            Label {
-                                text: "↓ " + table.formatRate(rowCard.modelData.rate_in_bps) + "  ↑ " + table.formatRate(rowCard.modelData.rate_out_bps)
-                                color: Theme.accent
-                                font.pixelSize: 11
-                                font.bold: true
+                            RowLayout {
+                                spacing: 2
                                 Layout.preferredWidth: 140
+                                Icon {
+                                    name: "arrow_downward"
+                                    size: Theme.iconXs
+                                    color: Theme.accent
+                                }
+                                Label {
+                                    text: table.formatRate(rowCard.modelData.rate_in_bps)
+                                    color: Theme.accent
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+                                Icon {
+                                    name: "arrow_upward"
+                                    size: Theme.iconXs
+                                    color: Theme.accent
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: table.formatRate(rowCard.modelData.rate_out_bps)
+                                    color: Theme.accent
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
                             }
                         }
 

@@ -259,10 +259,6 @@ void TestM87Ui::iconSourceSweep()
     // literals. Emptied by the full sweep; adding an entry without a
     // reported reason is a gate bypass.
     const QSet<QString> migrationAllowlist = {
-        QStringLiteral("components/TransferDetailSheet.qml"),
-        QStringLiteral("components/TransferPeerRow.qml"),
-        QStringLiteral("components/diagnostics/ConnectionTable.qml"),
-        QStringLiteral("views/AddonsView.qml"),
         QStringLiteral("views/AlbumView.qml"),
         QStringLiteral("views/ArtistView.qml"),
         QStringLiteral("views/ChannelsView.qml"),

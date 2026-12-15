@@ -1665,11 +1665,10 @@ ScrollView {
                                 objectName: "addonsProviderMoveUp"
                                 implicitWidth: 26
                                 implicitHeight: 26
-                                text: "↑"
                                 Accessible.name: qsTr("Move this provider up")
                                 enabled: prioRow.index > 0
                                 onClicked: addonsView.moveProvider(prioRow.modelData.kind, prioRow.modelData.id, "up")
-                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                contentItem: Icon { name: "arrow_upward"; size: Theme.iconXs; color: parent.enabled ? Theme.textPrimary : Theme.textMuted }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                 HoverToolTip { text: qsTr("Move this provider up") }
                             }
@@ -1678,11 +1677,10 @@ ScrollView {
                                 objectName: "addonsProviderMoveDown"
                                 implicitWidth: 26
                                 implicitHeight: 26
-                                text: "↓"
                                 Accessible.name: qsTr("Move this provider down")
                                 enabled: prioRow.index + 1 < addonsView.providers.length
                                 onClicked: addonsView.moveProvider(prioRow.modelData.kind, prioRow.modelData.id, "down")
-                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                contentItem: Icon { name: "arrow_downward"; size: Theme.iconXs; color: parent.enabled ? Theme.textPrimary : Theme.textMuted }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                 HoverToolTip { text: qsTr("Move this provider down") }
                             }
@@ -2086,13 +2084,22 @@ ScrollView {
 
                 Repeater {
                     model: addonsView.scanWarnings
-                    delegate: Label {
+                    delegate: RowLayout {
                         required property string modelData
                         Layout.fillWidth: true
-                        text: "⚠ " + modelData
-                        color: Theme.statusWarning
-                        font.pixelSize: Theme.fontXs
-                        wrapMode: Text.Wrap
+                        spacing: 4
+                        Icon {
+                            name: "warning"
+                            size: Theme.iconXs
+                            color: Theme.statusWarning
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
                     }
                 }
 
@@ -2436,10 +2443,9 @@ ScrollView {
                                     implicitWidth: 26
                                     implicitHeight: 26
                                     enabled: debridRow.index > 0
-                                    text: "↑"
                                     Accessible.name: qsTr("Move this provider up")
                                     onClicked: addonsView.moveDebridProvider(debridRow.index, "up")
-                                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Icon { name: "arrow_upward"; size: Theme.iconXs; color: parent.enabled ? Theme.textPrimary : Theme.textMuted }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                     HoverToolTip { text: qsTr("Move this provider up") }
                                 }
@@ -2449,10 +2455,9 @@ ScrollView {
                                     implicitWidth: 26
                                     implicitHeight: 26
                                     enabled: debridRow.index + 1 < addonsView.debridProviders.length
-                                    text: "↓"
                                     Accessible.name: qsTr("Move this provider down")
                                     onClicked: addonsView.moveDebridProvider(debridRow.index, "down")
-                                    contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Icon { name: "arrow_downward"; size: Theme.iconXs; color: parent.enabled ? Theme.textPrimary : Theme.textMuted }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                     HoverToolTip { text: qsTr("Move this provider down") }
                                 }

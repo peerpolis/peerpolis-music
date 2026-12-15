@@ -208,12 +208,20 @@ OverlayPanel {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSm
-            Label {
+            RowLayout {
                 objectName: "transferDetailDirection"
-                text: sheet.isUpload ? qsTr("↑ Upload") : qsTr("↓ Download")
-                color: sheet.isUpload ? Theme.accent : Theme.textSecondary
-                font.pixelSize: Theme.fontSm
-                font.bold: true
+                spacing: 4
+                Icon {
+                    name: sheet.isUpload ? "upload" : "download"
+                    size: Theme.iconXs
+                    color: sheet.isUpload ? Theme.accent : Theme.textSecondary
+                }
+                Label {
+                    text: sheet.isUpload ? qsTr("Upload") : qsTr("Download")
+                    color: sheet.isUpload ? Theme.accent : Theme.textSecondary
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                }
             }
             Label {
                 objectName: "transferDetailState"
