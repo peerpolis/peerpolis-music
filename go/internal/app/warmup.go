@@ -125,6 +125,7 @@ type albumWarmupDeps struct {
 	resolver        *resolvers.StreamResolver
 	albumCache      *library.AlbumCacheManager
 	pins            *library.OfflinePinStore
+	activeAlbum     func(albumKey, albumMBID string) bool
 	daemonConnected func() bool
 	emit            func(string, any)
 	now             func() time.Time
@@ -137,6 +138,7 @@ type albumWarmupManager struct {
 	resolver        *resolvers.StreamResolver
 	albumCache      *library.AlbumCacheManager
 	pins            *library.OfflinePinStore
+	activeAlbum     func(albumKey, albumMBID string) bool
 	daemonConnected func() bool
 	emit            func(string, any)
 	now             func() time.Time
@@ -171,6 +173,7 @@ func newAlbumWarmupManager(deps albumWarmupDeps) *albumWarmupManager {
 		resolver:        deps.resolver,
 		albumCache:      deps.albumCache,
 		pins:            deps.pins,
+		activeAlbum:     deps.activeAlbum,
 		daemonConnected: deps.daemonConnected,
 		emit:            deps.emit,
 		now:             now,
@@ -349,6 +352,9 @@ func (m *albumWarmupManager) start(req AlbumWarmupRequest) AlbumWarmupSnapshot {
 		m.mu.Unlock()
 		return rejectSnapshot(req, "local_only")
 	}
+	if m.albumDownloadActive(albumKey, req.AlbumMBID) {
+		return rejectSnapshot(req, "user_download")
+	}
 	if m.albumCacheActive(albumKey) {
 		return rejectSnapshot(req, "album_cache")
 	}
@@ -444,6 +450,10 @@ func (m *albumWarmupManager) pump(session *albumWarmupSession) {
 		state.state = "warming"
 		m.mu.Unlock()
 
+		if m.albumDownloadActive(session.albumKey, session.albumMBID) {
+			m.abandonPending(session, "user_download")
+			return
+		}
 		if m.albumCacheActive(session.albumKey) {
 			m.abandonPending(session, "album_cache")
 			return
@@ -840,6 +850,13 @@ func (m *albumWarmupManager) selectTracks(tracks []metadata.TrackMeta) []metadat
 		out = append(out, tr)
 	}
 	return out
+}
+
+func (m *albumWarmupManager) albumDownloadActive(albumKey, albumMBID string) bool {
+	if m == nil || m.activeAlbum == nil {
+		return false
+	}
+	return m.activeAlbum(albumKey, albumMBID)
 }
 
 func (m *albumWarmupManager) albumCacheActive(albumKey string) bool {

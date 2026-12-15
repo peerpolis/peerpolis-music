@@ -687,16 +687,17 @@ type AlbumTracklistProvider interface {
 
 // AlbumCacheManager runs the durable album auto-cache queue with one worker.
 type AlbumCacheManager struct {
-	store      *AlbumCacheStore
-	warmer     AlbumWarmSource
-	tracklists AlbumTracklistProvider
-	planner    AlbumWarmPlanner
-	isPinned   func(ctx context.Context, spec OfflineTrackSpec) (bool, error)
-	policy     func() (offline bool, metered bool)
-	pinBusy    func() bool
-	emit       func(eventType string, payload any)
-	httpClient *http.Client
-	enabled    func() bool
+	store       *AlbumCacheStore
+	warmer      AlbumWarmSource
+	tracklists  AlbumTracklistProvider
+	planner     AlbumWarmPlanner
+	isPinned    func(ctx context.Context, spec OfflineTrackSpec) (bool, error)
+	policy      func() (offline bool, metered bool)
+	pinBusy     func() bool
+	albumActive func(albumKey, albumMBID string) bool
+	emit        func(eventType string, payload any)
+	httpClient  *http.Client
+	enabled     func() bool
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
@@ -747,6 +748,14 @@ func (m *AlbumCacheManager) WithPolicy(fn func() (offline bool, metered bool)) *
 // WithPinPriority sets a callback that reports whether user pinning is active.
 func (m *AlbumCacheManager) WithPinPriority(fn func() bool) *AlbumCacheManager {
 	m.pinBusy = fn
+	return m
+}
+
+// WithAlbumActiveCheck sets a callback that reports whether an explicit user
+// album download is currently active for the album (UI M88 D7). Auto-cache
+// defers cleanly before planning or touching any track while it returns true.
+func (m *AlbumCacheManager) WithAlbumActiveCheck(fn func(albumKey, albumMBID string) bool) *AlbumCacheManager {
+	m.albumActive = fn
 	return m
 }
 
@@ -838,6 +847,25 @@ func (m *AlbumCacheManager) loop(ctx context.Context) {
 	}
 }
 
+func (m *AlbumCacheManager) albumDownloadActive(job AlbumCacheJob) bool {
+	if m == nil {
+		return false
+	}
+	if m.albumActive != nil && m.albumActive(job.AlbumKey, job.AlbumMBID) {
+		return true
+	}
+	if m.pinBusy != nil && m.pinBusy() {
+		return true
+	}
+	return false
+}
+
+func (m *AlbumCacheManager) deferForUserDownload(ctx context.Context, albumKey string) {
+	_ = m.store.SetJobState(ctx, albumKey, AlbumCacheStateQueued, "deferred_user_download")
+	m.emitUpdate(albumKey, "deferred", "deferred_user_download", 0, 0)
+	sleepContext(ctx, 250*time.Millisecond)
+}
+
 func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 	if m.policy != nil {
 		offline, metered := m.policy()
@@ -861,6 +889,13 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 	if job.Origin == AlbumCacheOriginAuto && m.enabled != nil && !m.enabled() {
 		_ = m.store.SetJobState(ctx, job.AlbumKey, AlbumCacheStateError, AlbumCacheAutoDisabledError)
 		m.emitUpdate(job.AlbumKey, AlbumCacheStateError, AlbumCacheAutoDisabledError, 0, 0)
+		return
+	}
+
+	// UI M88 D7: never plan or start work while an explicit user album download
+	// (offline pin, YouTube, or Debrid cloud) or a user pin is active.
+	if m.albumDownloadActive(job) {
+		m.deferForUserDownload(ctx, job.AlbumKey)
 		return
 	}
 
@@ -905,6 +940,13 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 	}
 	specs := albumCacheWarmSpecs(providedSpecs, tracks, job)
 
+	// UI M88 D7: re-check right before PlanAlbumWarm because a user download may
+	// have started while the tracklist was being fetched.
+	if m.albumDownloadActive(job) {
+		m.deferForUserDownload(jobCtx, job.AlbumKey)
+		return
+	}
+
 	// The coherent planner is used only for auto-origin jobs. Manual jobs keep the
 	// legacy per-track warm path; auto jobs never fall back to it.
 	var plan *AlbumWarmPlan
@@ -948,10 +990,9 @@ func (m *AlbumCacheManager) runJob(ctx context.Context, job AlbumCacheJob) {
 		if tr.State != AlbumTrackStateQueued {
 			continue
 		}
-		if m.pinBusy != nil {
-			for m.pinBusy() && jobCtx.Err() == nil {
-				sleepContext(jobCtx, 500*time.Millisecond)
-			}
+		if m.albumDownloadActive(job) {
+			m.deferForUserDownload(jobCtx, job.AlbumKey)
+			return
 		}
 		if m.policy != nil {
 			offline, metered := m.policy()

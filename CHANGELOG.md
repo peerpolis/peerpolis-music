@@ -6,6 +6,67 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.122.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 88 — Album Download Coalescing, Active-Download Playback Attach, Slow-Download YouTube Preview & Atomic Pin Verification
+  ([SPEC.md §8 UI M88](SPEC.md#ui-milestone-88-album-download-coalescing-active-download-playback-attach-slow-download-youtube-preview--atomic-pin-verification)).
+
+### Added
+
+- `ActiveDownloadRegistry` in the app router: per-album and per-track
+  registration for Choose Sources/offline-pin, YouTube album, and Debrid cloud
+  album downloads, single-flight `(scopeKey, trackKey)` source openers, live
+  progress/EWMA rate tracking, and deterministic slow-download detection
+  (`elapsed >= 4s`, buffered `< 256 KiB`, rate `< 16 KiB/s`).
+- Additive stream candidate flags (`active_album_download`,
+  `temporary_preview`, `temporary_preview_reason`), `temporary_preview_fallback`
+  resolve option, and `temporary_preview` history-record field.
+- Ephemeral YouTube preview resolver using `TriggerAutoCache: false` that never
+  promotes to the library, writes `offline_pins`, overwrites
+  `track_source_affinity`, cancels the active download, or enqueues auto-cache.
+- `AudioController` read-only `temporaryPreview`/`temporaryPreviewReason`
+  properties, one-shot startup-stall fallback request, and a subtle read-only
+  `PlayerBar` status label with `Accessible.StaticText`.
+- `AlbumCacheManager.WithAlbumActiveCheck` and warmup skip/defer paths for
+  active user album downloads.
+
+### Changed
+
+- `OfflinePinManager.downloadHTTPToFile` uses a 30 s response-header timeout
+  with no total-body timeout plus a 90 s per-read stall watchdog (injectable via
+  `WithReadStallTimeout`), strict `written == totalBytes` completeness, audio
+  container header validation before atomic rename, per-`track_key` write locks,
+  and live track-state observer callbacks.
+- Playback resolution now checks active album downloads before competing
+  external provider searches, attaching to the exact in-flight transfer or
+  invoking the single-flight bound opener for pending album tracks.
+- `enqueueAlbumAutoCache`, `AlbumCacheManager.runJob` (before `PlanAlbumWarm`
+  and inside the loop), and `albumWarmupManager` skip/defer while any explicit
+  user album download is active.
+
+### Fixed
+
+- Truncated or all-zero/HTML/corrupt-header HTTP downloads can no longer be
+  atomically renamed into `offline/<track_key><ext>` and marked pinned.
+- Concurrent scopes writing the same track key can no longer corrupt or
+  clobber an already-valid offline file.
+- Playing a track from an album download no longer launches a competing source
+  search or duplicate download, and auto-cache/warmup no longer runs in
+  parallel with the user's chosen album download.
+
+### Verification
+
+- `TestM88OfflineDownloadRejectsTruncatedAndCorruptFiles`,
+  `TestM88PlayWhileAlbumDownloadingAttachesToSameSource`,
+  `TestM88SlowAlbumDownloadFallsBackToEphemeralYouTubePreview`,
+  `TestM88AlbumAutoCacheAndWarmupSkipActiveUserAlbumDownload`, related
+  `TestM12|TestM20|TestM21|TestM47|TestM63|TestM85` suites, offscreen
+  `audio_controller`, `m24_1_ui`, `m87_ui`, `m88_ui`, `CGO_ENABLED=0`,
+  `go vet`, `-race`, `make proto-check`, `make version-check`,
+  `make release-check`, `make verify`.
+
 ## [0.121.0] - 2026-12-14
 
 ### Milestone

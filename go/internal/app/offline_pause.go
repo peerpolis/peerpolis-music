@@ -121,7 +121,14 @@ func (r *Router) handleOfflineResume(ctx context.Context, reqJSON []byte) []byte
 	plan.Unmatched = unmatched
 	_ = r.downloadsStore.SetState(ctx, sess.SessionID, "active", "", "", 0)
 	r.telemetry.ClearOfflineDismissed(scopeKey)
-	res, err := r.offlineMgr.PinItemsWithOptions(ctx, norm, req.ScopeID, plan.Items, library.OfflinePinOptions{
+	pinItems := plan.Items
+	unregisterActive := func() {}
+	if norm == library.OfflineScopeAlbum && r.offlineMgr != nil && !r.offlineMgr.ScopeActive(norm, req.ScopeID) {
+		plan.Items, unregisterActive = r.registerActiveOfflineAlbumDownload(norm, req.ScopeID, plan.Specs, plan.Items, offlinePinSourceInfo{})
+		pinItems = plan.Items
+	}
+	defer unregisterActive()
+	res, err := r.offlineMgr.PinItemsWithOptions(ctx, norm, req.ScopeID, pinItems, library.OfflinePinOptions{
 		ExpectedTotalTracks: plan.Total,
 		CompletedBaseline:   baseline,
 		UnmatchedTracks:     len(unmatched),

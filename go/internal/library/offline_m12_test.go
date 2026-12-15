@@ -21,6 +21,7 @@ func TestOfflinePinScopeProgressAndPinnedMaps(t *testing.T) {
 	defer db.Close()
 
 	payload := []byte(strings.Repeat("audio-bytes-", 4096))
+	copy(payload, "OggS")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "49152")
 		flusher, _ := w.(http.Flusher)

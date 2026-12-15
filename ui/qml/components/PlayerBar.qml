@@ -853,6 +853,21 @@ Rectangle {
                 }
             }
 
+            // UI Milestone 88: subtle read-only notice while an ephemeral YouTube
+            // preview plays alongside an active album download. Non-interactive.
+            Label {
+                objectName: "playerTemporaryPreviewLabel"
+                visible: playerBar.hasCtrl && audioController.temporaryPreview
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Temporary YouTube preview — album download continues")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontXs
+                elide: Text.ElideRight
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                Accessible.description: qsTr("Playback is using an ephemeral YouTube preview while the album download continues in the background.")
+            }
+
             // Seek Slider Row
             RowLayout {
                 Layout.fillWidth: true

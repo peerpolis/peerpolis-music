@@ -21,6 +21,7 @@ func TestM20PinPartialExpectedTotalAndUnpinBytes(t *testing.T) {
 	}
 	defer db.Close()
 	payload := []byte(strings.Repeat("audio", 1024))
+	copy(payload, "OggS")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)
 	}))

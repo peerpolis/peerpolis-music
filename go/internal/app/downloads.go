@@ -960,7 +960,14 @@ func (r *Router) launchSessionTrackRetry(ctx context.Context, sess library.Downl
 	store := r.downloadsStore
 	go func() {
 		preserved := preservedProgressFromSessionTracks(tracks)
-		res, err := r.offlineMgr.PinItemsWithOptions(runCtx, sess.ScopeType, sess.ScopeID, newPlan.Items, library.OfflinePinOptions{
+		pinItems := newPlan.Items
+		unregisterActive := func() {}
+		if sess.ScopeType == library.OfflineScopeAlbum && r.offlineMgr != nil && !r.offlineMgr.ScopeActive(sess.ScopeType, sess.ScopeID) {
+			newPlan.Items, unregisterActive = r.registerActiveOfflineAlbumDownload(sess.ScopeType, sess.ScopeID, newPlan.Specs, newPlan.Items, offlinePinSourceInfo{})
+			pinItems = newPlan.Items
+		}
+		defer unregisterActive()
+		res, err := r.offlineMgr.PinItemsWithOptions(runCtx, sess.ScopeType, sess.ScopeID, pinItems, library.OfflinePinOptions{
 			ExpectedTotalTracks: sess.TotalTracks,
 			CompletedBaseline:   pinned,
 			PreservedTracks:     preserved,

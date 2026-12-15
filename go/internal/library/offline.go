@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -203,6 +204,11 @@ var (
 	ErrOfflineTier4Disabled  = errors.New("external offline source unavailable")
 	ErrOfflineDebridFailed   = errors.New("debrid offline source unavailable")
 	ErrOfflineCanceled       = errors.New("offline download canceled")
+	// UI M88: download integrity gates. A short/truncated transfer is rejected
+	// before it can be renamed into place, and a payload that is not a known
+	// non-empty audio container is rejected before it becomes a local pin.
+	ErrOfflineIncompleteDownload = errors.New("offline download incomplete")
+	ErrOfflineCorruptAudio       = errors.New("offline audio file is corrupt")
 )
 
 // OfflineResolvedSource is the Tier 1-3 source returned by OfflineSourceResolver.
@@ -221,10 +227,36 @@ type OfflineResolvedSource struct {
 	// unknown. It lets a library pin request the daemon download by
 	// info_hash+file_index instead of only resolving an existing pieces_root.
 	FileIndex int
+	// ContentID/MimeType/Codec are optional additive identity/quality metadata
+	// carried by the opened source for live active-download telemetry (UI M88).
+	ContentID string
+	MimeType  string
+	Codec     string
 	// YouTube Music metadata (UI M38): when non-empty, PinOfflineTrack pins via
 	// Core M20.3 StartYouTubeDownload rather than BitTorrent pieces_root/info_hash.
 	YouTubeVideoID string
 	YouTubeAlbumID string
+}
+
+// OfflineTrackUpdate is one low-level lifecycle/progress observation emitted by
+// OfflinePinManager for a track inside an active offline job (UI M88). The app
+// layer's ActiveDownloadRegistry consumes it so playback can attach to the exact
+// in-flight source and relative slowness can be measured deterministically.
+type OfflineTrackUpdate struct {
+	ScopeType     string
+	ScopeID       string
+	ScopeKey      string
+	TrackKey      string
+	RecordingMBID string
+	Title         string
+	ArtistName    string
+	AlbumTitle    string
+	State         string // pending | opening | downloading | pinned | error | canceled
+	Source        *OfflineResolvedSource
+	BytesDone     int64
+	TotalBytes    int64
+	LocalPath     string
+	ErrorCode     string
 }
 
 // OfflineSourceResolver abstracts Tier 1-3 stream resolution to avoid circular imports with resolvers/.
@@ -1000,10 +1032,17 @@ func (s *OfflinePinStore) DeletePins(ctx context.Context, pinID, scopeType, scop
 
 // OfflinePinManager coordinates pinning complete audio files into OfflineDir outside stream_cache TTL
 // and safely unpinning without ever touching user ShareMount source files.
+type trackLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 type OfflinePinManager struct {
 	mu             sync.Mutex
 	jobMu          sync.Mutex
 	dirMu          sync.RWMutex
+	trackMu        sync.Mutex
+	trackLocks     map[string]*trackLockEntry
 	activeJobs     map[string]*offlinePinJob
 	busy           atomic.Bool // legacy path only; new PinItems uses activeJobs
 	store          *OfflinePinStore
@@ -1015,6 +1054,8 @@ type OfflinePinManager struct {
 	trustedOrigins func() []string
 	daemon         OfflineDaemonDownloader
 	httpClient     *http.Client
+	readStall      time.Duration
+	trackObserver  func(OfflineTrackUpdate)
 	transferCloser func(ctx context.Context, transferID string) error
 	emit           func(eventType string, payload any)
 	now            func() time.Time
@@ -1022,6 +1063,23 @@ type OfflinePinManager struct {
 }
 
 // NewOfflinePinManager constructs an OfflinePinManager targeting offlineDir.
+const defaultOfflineReadStall = 90 * time.Second
+
+// newOfflineHTTPClient builds the download client used for offline materialization:
+// a bounded response-header wait (dead servers fail promptly) and no total-body
+// timeout so large lossless albums are never cut off mid-file while a per-read
+// stall watchdog catches genuinely dead streams (UI M88).
+func newOfflineHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 0,
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+		},
+	}
+}
+
 func NewOfflinePinManager(
 	store *OfflinePinStore,
 	offlineDir string,
@@ -1031,12 +1089,14 @@ func NewOfflinePinManager(
 ) *OfflinePinManager {
 	return &OfflinePinManager{
 		activeJobs:     make(map[string]*offlinePinJob),
+		trackLocks:     make(map[string]*trackLockEntry),
 		store:          store,
 		offlineDir:     filepath.Clean(strings.TrimSpace(offlineDir)),
 		legacyDir:      filepath.Clean(strings.TrimSpace(offlineDir)),
 		resolver:       resolver,
 		daemon:         daemon,
-		httpClient:     &http.Client{Timeout: 5 * time.Minute},
+		httpClient:     newOfflineHTTPClient(),
+		readStall:      defaultOfflineReadStall,
 		emit:           emit,
 		now:            func() time.Time { return time.Now().UTC() },
 		pendingCancels: make(map[string]string),
@@ -1057,6 +1117,67 @@ func (m *OfflinePinManager) WithHTTPClient(c *http.Client) *OfflinePinManager {
 		m.httpClient = c
 	}
 	return m
+}
+
+// WithReadStallTimeout overrides the per-read no-progress watchdog used by the
+// offline HTTP downloader (UI M88). Zero or negative restores the 90 s default.
+func (m *OfflinePinManager) WithReadStallTimeout(d time.Duration) *OfflinePinManager {
+	if m != nil {
+		if d > 0 {
+			m.readStall = d
+		} else {
+			m.readStall = defaultOfflineReadStall
+		}
+	}
+	return m
+}
+
+// WithTrackObserver installs the live track-state callback consumed by the app
+// ActiveDownloadRegistry (UI M88).
+func (m *OfflinePinManager) WithTrackObserver(fn func(OfflineTrackUpdate)) *OfflinePinManager {
+	if m != nil {
+		m.trackObserver = fn
+	}
+	return m
+}
+
+func (m *OfflinePinManager) lockTrack(trackKey string) func() {
+	key := strings.TrimSpace(trackKey)
+	if m == nil || key == "" {
+		return func() {}
+	}
+	m.trackMu.Lock()
+	if m.trackLocks == nil {
+		m.trackLocks = make(map[string]*trackLockEntry)
+	}
+	entry := m.trackLocks[key]
+	if entry == nil {
+		entry = &trackLockEntry{}
+		m.trackLocks[key] = entry
+	}
+	entry.refs++
+	m.trackMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		m.trackMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(m.trackLocks, key)
+		}
+		m.trackMu.Unlock()
+	}
+}
+
+func (m *OfflinePinManager) notifyTrack(update OfflineTrackUpdate) {
+	if m == nil || m.trackObserver == nil {
+		return
+	}
+	if update.Source != nil {
+		cp := *update.Source
+		update.Source = &cp
+	}
+	m.trackObserver(update)
 }
 
 // OfflineDir returns the managed offline storage directory path.
@@ -1507,6 +1628,12 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 	if src == nil {
 		return "", 0, "", "", ErrOfflineNoSource
 	}
+	lockKey := strings.TrimSpace(pin.TrackKey)
+	if lockKey == "" {
+		lockKey = canonicalSpecKey(spec)
+	}
+	unlockTrack := m.lockTrack(lockKey)
+	defer unlockTrack()
 
 	groupID = src.GroupID
 	piecesRoot = src.PiecesRoot
@@ -1614,6 +1741,13 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 	ext := inferAudioExt(src.FileName, src.StreamURL)
 	destPath := filepath.Join(root, offlineSafeFilename(pin.TrackKey)+ext)
 
+	if existingSize, ok := reuseExistingOfflineAudio(destPath, int64(src.SizeBytes)); ok {
+		if job != nil {
+			job.addDestKey(destPath, pin.TrackKey)
+		}
+		return destPath, existingSize, groupID, piecesRoot, nil
+	}
+
 	streamURL := strings.TrimSpace(src.StreamURL)
 	if (strings.HasPrefix(strings.ToLower(streamURL), "http://") || strings.HasPrefix(strings.ToLower(streamURL), "https://")) && !IsTrustedStreamURL(streamURL, m.effectiveTrustedOrigins()) {
 		return "", 0, groupID, piecesRoot, ErrOfflineUnsafeURL
@@ -1694,13 +1828,15 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 	onProgress func(done, total int64),
 	job *offlinePinJob,
 ) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	downloadCtx, cancelDownload := context.WithCancel(ctx)
+	defer cancelDownload()
+	req, err := http.NewRequestWithContext(downloadCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return 0, fmt.Errorf("create download request: %w", err)
 	}
 	client := m.httpClient
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
+		client = newOfflineHTTPClient()
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1733,12 +1869,32 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 		}
 	}
 
+	// Per-read stall watchdog: the total transfer has no fixed timeout, but a
+	// stream that stops delivering bytes for readStall is aborted cleanly.
+	stallTimeout := m.readStall
+	if stallTimeout <= 0 {
+		stallTimeout = defaultOfflineReadStall
+	}
+	var stalled atomic.Bool
+	stallTimer := time.AfterFunc(stallTimeout, func() {
+		stalled.Store(true)
+		cancelDownload()
+	})
+	defer stallTimer.Stop()
+
 	buf := make([]byte, 64*1024)
 	var written int64
 	lastEmit := time.Now()
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			if !stallTimer.Stop() {
+				// The timer may have fired concurrently with this read; cancel
+				// remains set and the integrity gates below still reject the file.
+			}
+			if !stalled.Load() {
+				stallTimer.Reset(stallTimeout)
+			}
 			wn, writeErr := tmpFile.Write(buf[:n])
 			written += int64(wn)
 			if writeErr != nil {
@@ -1757,22 +1913,34 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 		}
 		if readErr != nil {
 			cleanup()
+			if stalled.Load() {
+				return 0, fmt.Errorf("read offline stream: stalled for %s: %w", stallTimeout, readErr)
+			}
+			if totalBytes > 0 && written != totalBytes &&
+				(errors.Is(readErr, io.ErrUnexpectedEOF) || errors.Is(readErr, io.EOF)) {
+				return 0, fmt.Errorf("%w: got %d of %d bytes", ErrOfflineIncompleteDownload, written, totalBytes)
+			}
 			return 0, fmt.Errorf("read offline stream: %w", readErr)
 		}
 	}
+	if totalBytes > 0 && written != totalBytes {
+		cleanup()
+		return 0, fmt.Errorf("%w: got %d of %d bytes", ErrOfflineIncompleteDownload, written, totalBytes)
+	}
 	if written == 0 {
 		cleanup()
-		return 0, errors.New("downloaded offline audio file was empty")
+		return 0, fmt.Errorf("%w: downloaded offline audio file was empty", ErrOfflineCorruptAudio)
 	}
 	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		cleanup()
 		return 0, fmt.Errorf("close temp offline file: %w", err)
 	}
+	if err := validateOfflineAudioFile(tmpPath, strings.ToLower(filepath.Ext(destPath)), resp.Header.Get("Content-Type")); err != nil {
+		cleanup()
+		return 0, err
+	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
-		_ = os.Remove(tmpPath)
-		if job != nil {
-			job.removeTemp(tmpPath)
-		}
+		cleanup()
 		return 0, fmt.Errorf("finalize offline file: %w", err)
 	}
 	if job != nil {
@@ -1782,6 +1950,197 @@ func (m *OfflinePinManager) downloadHTTPToFile(
 	return written, nil
 }
 
+// validateOfflineAudioFile enforces the UI M88 audio-container gate before a
+// temp download is promoted into offline/<track_key><ext>.
+func validateOfflineAudioFile(path, ext, contentType string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%w: open downloaded audio: %v", ErrOfflineCorruptAudio, err)
+	}
+	defer f.Close()
+	header := make([]byte, 4096)
+	n, readErr := io.ReadFull(f, header)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: read downloaded audio: %v", ErrOfflineCorruptAudio, readErr)
+	}
+	header = header[:n]
+	if len(header) == 0 {
+		return fmt.Errorf("%w: downloaded audio is empty", ErrOfflineCorruptAudio)
+	}
+	return validateOfflineAudioHeader(header, ext, contentType)
+}
+
+func validateOfflineAudioHeader(header []byte, ext, contentType string) error {
+	if len(header) == 0 {
+		return fmt.Errorf("%w: downloaded audio is empty", ErrOfflineCorruptAudio)
+	}
+	allZero := true
+	for _, b := range header {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return fmt.Errorf("%w: downloaded audio is all zero bytes", ErrOfflineCorruptAudio)
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(header, []byte{0xEF, 0xBB, 0xBF}))
+	lowerTrimmed := strings.ToLower(string(trimmed))
+	if strings.HasPrefix(lowerTrimmed, "<") ||
+		strings.HasPrefix(lowerTrimmed, "{") || strings.HasPrefix(lowerTrimmed, "[") ||
+		strings.HasPrefix(lowerTrimmed, "html") || strings.HasPrefix(lowerTrimmed, "<?xml") {
+		return fmt.Errorf("%w: downloaded payload is not audio (text/markup error page)", ErrOfflineCorruptAudio)
+	}
+
+	hasFLAC := len(header) >= 4 && string(header[:4]) == "fLaC"
+	hasOgg := len(header) >= 4 && string(header[:4]) == "OggS"
+	hasMP4 := len(header) >= 8 && string(header[4:8]) == "ftyp"
+	hasEBML := len(header) >= 4 && header[0] == 0x1A && header[1] == 0x45 && header[2] == 0xDF && header[3] == 0xA3
+	hasWAV := len(header) >= 12 && string(header[:4]) == "RIFF" && string(header[8:12]) == "WAVE"
+	hasAIFF := len(header) >= 12 && string(header[:4]) == "FORM" &&
+		(string(header[8:12]) == "AIFF" || string(header[8:12]) == "AIFC")
+	hasID3 := len(header) >= 3 && string(header[:3]) == "ID3"
+	hasMPEG := hasMPEGFrameSync(header)
+	hasADTS := hasADTSFrameSync(header)
+	hasWavPack := len(header) >= 4 && string(header[:4]) == "wvpk"
+	hasMonkey := len(header) >= 4 && string(header[:4]) == "MAC "
+	hasAnyKnown := hasFLAC || hasOgg || hasMP4 || hasEBML || hasWAV || hasAIFF ||
+		hasID3 || hasMPEG || hasADTS || hasWavPack || hasMonkey
+
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	mime := strings.ToLower(strings.TrimSpace(contentType))
+	if i := strings.Index(mime, ";"); i >= 0 {
+		mime = strings.TrimSpace(mime[:i])
+	}
+	switch ext {
+	case ".flac":
+		if !hasFLAC {
+			return fmt.Errorf("%w: expected FLAC header", ErrOfflineCorruptAudio)
+		}
+	case ".ogg", ".opus":
+		if !hasOgg {
+			return fmt.Errorf("%w: expected Ogg/Opus header", ErrOfflineCorruptAudio)
+		}
+	case ".m4a":
+		if !hasMP4 {
+			return fmt.Errorf("%w: expected MP4/M4A ftyp header", ErrOfflineCorruptAudio)
+		}
+	case ".aac":
+		if !hasMP4 && !hasADTS && !hasMPEG {
+			return fmt.Errorf("%w: expected AAC/MP4 header", ErrOfflineCorruptAudio)
+		}
+	case ".mp3":
+		if !hasID3 && !hasMPEG {
+			return fmt.Errorf("%w: expected MP3 header", ErrOfflineCorruptAudio)
+		}
+	case ".wav":
+		if !hasWAV {
+			return fmt.Errorf("%w: expected WAV header", ErrOfflineCorruptAudio)
+		}
+	case ".aif", ".aiff":
+		if !hasAIFF {
+			return fmt.Errorf("%w: expected AIFF header", ErrOfflineCorruptAudio)
+		}
+	case ".webm":
+		if !hasEBML {
+			return fmt.Errorf("%w: expected WebM/EBML header", ErrOfflineCorruptAudio)
+		}
+	case ".audio", "":
+		switch {
+		case strings.Contains(mime, "flac"):
+			if !hasFLAC {
+				return fmt.Errorf("%w: expected FLAC header", ErrOfflineCorruptAudio)
+			}
+		case strings.Contains(mime, "ogg"), strings.Contains(mime, "opus"):
+			if !hasOgg {
+				return fmt.Errorf("%w: expected Ogg/Opus header", ErrOfflineCorruptAudio)
+			}
+		case strings.Contains(mime, "mp4"), strings.Contains(mime, "m4a"):
+			if !hasMP4 {
+				return fmt.Errorf("%w: expected MP4/M4A header", ErrOfflineCorruptAudio)
+			}
+		case strings.Contains(mime, "webm"):
+			if !hasEBML {
+				return fmt.Errorf("%w: expected WebM/EBML header", ErrOfflineCorruptAudio)
+			}
+		case strings.Contains(mime, "wav"):
+			if !hasWAV {
+				return fmt.Errorf("%w: expected WAV header", ErrOfflineCorruptAudio)
+			}
+		case strings.Contains(mime, "aiff"):
+			if !hasAIFF {
+				return fmt.Errorf("%w: expected AIFF header", ErrOfflineCorruptAudio)
+			}
+		case strings.Contains(mime, "mpeg"), strings.Contains(mime, "mp3"):
+			if !hasID3 && !hasMPEG {
+				return fmt.Errorf("%w: expected MP3 header", ErrOfflineCorruptAudio)
+			}
+		default:
+			if !hasAnyKnown {
+				return fmt.Errorf("%w: unrecognized audio container header", ErrOfflineCorruptAudio)
+			}
+		}
+	default:
+		if !hasAnyKnown {
+			return fmt.Errorf("%w: unrecognized audio container header", ErrOfflineCorruptAudio)
+		}
+	}
+	return nil
+}
+
+func hasMPEGFrameSync(header []byte) bool {
+	for i := 0; i+3 < len(header); i++ {
+		if header[i] != 0xFF {
+			continue
+		}
+		b1, b2 := header[i+1], header[i+2]
+		if b1&0xE0 != 0xE0 {
+			continue
+		}
+		// version bits 01 are reserved; layer bits 00 are reserved.
+		if b1&0x18 == 0x08 || b1&0x06 == 0x00 {
+			continue
+		}
+		bitrate := (b2 >> 4) & 0x0F
+		sampleRate := (b2 >> 2) & 0x03
+		if bitrate == 0 || bitrate == 0x0F || sampleRate == 0x03 {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func hasADTSFrameSync(header []byte) bool {
+	for i := 0; i+6 < len(header); i++ {
+		if header[i] != 0xFF {
+			continue
+		}
+		if header[i+1]&0xF6 != 0xF0 {
+			continue
+		}
+		// ADTS frame length (13 bits across bytes 3..5) must be plausible.
+		frameLen := (int(header[i+3]&0x03) << 11) | (int(header[i+4]) << 3) | int(header[i+5]>>5)
+		if frameLen >= 7 {
+			return true
+		}
+	}
+	return false
+}
+
+func reuseExistingOfflineAudio(destPath string, incomingExpected int64) (int64, bool) {
+	if incomingExpected <= 0 {
+		return 0, false
+	}
+	info, err := os.Stat(destPath)
+	if err != nil || info.IsDir() || info.Size() <= incomingExpected {
+		return 0, false
+	}
+	if err := validateOfflineAudioFile(destPath, strings.ToLower(filepath.Ext(destPath)), ""); err != nil {
+		return 0, false
+	}
+	return info.Size(), true
+}
 func (m *OfflinePinManager) emitProgress(ev OfflineProgressEvent) {
 	if m.emit == nil {
 		return

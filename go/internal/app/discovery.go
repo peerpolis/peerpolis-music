@@ -66,13 +66,16 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 				FileName:      c.FileName,
 				SizeBytes:     c.SizeBytes,
 				FileIndex:     fileIndex,
+				ContentID:     c.ContentID,
+				MimeType:      c.MimeType,
+				Codec:         c.Codec,
 			}, nil
 		}
 		if c.Tier <= resolvers.TierPublicGroup && c.StreamURL == "" && c.GroupID != "" && c.InfoHashV2Hex != "" {
 			return &library.OfflineResolvedSource{
 				Tier: c.Tier, GroupID: c.GroupID, InfoHashV2Hex: c.InfoHashV2Hex,
 				PiecesRoot: c.PiecesRoot, FileName: c.FileName, SizeBytes: c.SizeBytes,
-				FileIndex: fileIndex,
+				FileIndex: fileIndex, ContentID: c.ContentID, MimeType: c.MimeType, Codec: c.Codec,
 			}, nil
 		}
 		if c.Tier == resolvers.TierExternal {
@@ -104,6 +107,8 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 				Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
 				PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
 				SizeBytes: oc.SizeBytes, FileIndex: ocIndex,
+				ContentID: oc.ContentID, MimeType: oc.MimeType, Codec: oc.Codec,
+				TransferID: transferIDForOpenedCandidate(oc),
 			}, nil
 		}
 	}
@@ -470,7 +475,14 @@ func (r *Router) handleOfflinePin(
 	if sess != nil {
 		pinCtx = withParentDownloadSession(ctx, sess.SessionID)
 	}
-	res, err := mgr.PinItemsWithOptions(pinCtx, scopeType, req.ScopeID, plan.Items, library.OfflinePinOptions{
+	pinItems := plan.Items
+	unregisterActive := func() {}
+	if scopeType == library.OfflineScopeAlbum && !mgr.ScopeActive(scopeType, req.ScopeID) {
+		plan.Items, unregisterActive = r.registerActiveOfflineAlbumDownload(scopeType, req.ScopeID, specs, plan.Items, plan.Source)
+		pinItems = plan.Items
+	}
+	defer unregisterActive()
+	res, err := mgr.PinItemsWithOptions(pinCtx, scopeType, req.ScopeID, pinItems, library.OfflinePinOptions{
 		ExpectedTotalTracks: plan.Total, CompletedBaseline: plan.Baseline,
 		UnmatchedTracks: len(plan.Unmatched),
 	})

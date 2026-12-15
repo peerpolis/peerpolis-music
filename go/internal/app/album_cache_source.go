@@ -23,8 +23,12 @@ import (
 // is decoded separately (and leniently) so a malformed hint can never fail history.
 type historyRecordRequest struct {
 	library.PlayHistoryEntry
-	Source json.RawMessage `json:"source,omitempty"`
+	Source           json.RawMessage `json:"source,omitempty"`
+	TemporaryPreview bool            `json:"temporary_preview,omitempty"`
 }
+
+// HistoryRecordRequest is the exported alias of the additive history record payload.
+type HistoryRecordRequest = historyRecordRequest
 
 // playbackSourceHintPayload is the C++-provided identity object. Tier is decoded
 // leniently (number or numeric string) and all fields are validated/normalized before use.

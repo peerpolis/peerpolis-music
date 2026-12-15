@@ -243,6 +243,9 @@ func (r *Router) openerForCandidate(resolver *resolvers.StreamResolver, cand res
 			PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
 			SizeBytes: oc.SizeBytes, TransferID: transferIDForOpenedCandidate(oc),
 			FileIndex:      fileIndex,
+			ContentID:      oc.ContentID,
+			MimeType:       oc.MimeType,
+			Codec:          oc.Codec,
 			YouTubeVideoID: oc.YouTubeVideoID,
 			YouTubeAlbumID: oc.YouTubeAlbumID,
 		}, nil

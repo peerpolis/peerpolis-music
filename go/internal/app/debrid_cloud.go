@@ -197,6 +197,9 @@ func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []
 			return EncodeErrorCode("cloud_disabled", errors.New("Debrid cloud caching is not available."))
 		}
 		job, created, werr := r.debridWarm.SubmitManual(ctx, req.MappingID)
+		if werr == nil {
+			r.syncActiveDebridCloudJob(job)
+		}
 		if werr != nil {
 			switch {
 			case errors.Is(werr, errWarmAlreadyCached):
@@ -255,6 +258,7 @@ func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []
 		}
 		return r.debridCloudErrorEnvelope(err)
 	}
+	r.syncActiveDebridCloudJob(job)
 	return r.encodeCloudSubmitOK(ctx, job, created, settings, scopeSource)
 }
 
@@ -311,6 +315,7 @@ func (r *Router) handleDebridCloudList(ctx context.Context, reqJSON []byte) []by
 	out := make([]DebridCloudJobDTO, 0, len(jobs))
 	slotsFull := r.cloudSlotsFull(ctx, settings.Debrid.Cloud)
 	for _, j := range jobs {
+		r.syncActiveDebridCloudJob(j)
 		dto := r.cloudJobDTOWithQueue(j)
 		if slotsFull && j.Status == library.DebridCloudQueued && dto.WaitReason == "" {
 			dto.WaitReason = "slot"
@@ -351,6 +356,7 @@ func (r *Router) handleDebridCloudStatus(ctx context.Context, reqJSON []byte) []
 	if err != nil {
 		return r.debridCloudErrorEnvelope(err)
 	}
+	r.syncActiveDebridCloudJob(res.Job)
 	return EncodeOK(map[string]any{
 		"job": r.cloudJobDTOWithQueue(res.Job), "provider_status": res.ProviderStatus,
 		"live_checked": res.LiveChecked,
@@ -368,6 +374,10 @@ func (r *Router) handleDebridCloudCancel(ctx context.Context, reqJSON []byte) []
 	res, err := r.debridCloud.Cancel(ctx, req.JobID)
 	if err != nil {
 		return r.debridCloudErrorEnvelope(err)
+	}
+	if r.activeDownloads != nil {
+		r.activeDownloads.UnregisterScope("debrid_cloud:" + strings.TrimSpace(res.JobID))
+		r.activeDownloads.UnregisterByJobID(res.JobID)
 	}
 	return EncodeOK(map[string]any{
 		"job_id": res.JobID, "canceled": true,
@@ -388,6 +398,10 @@ func (r *Router) handleDebridCloudDelete(ctx context.Context, reqJSON []byte) []
 	res, err := r.debridCloud.Delete(ctx, req.JobID)
 	if err != nil {
 		return r.debridCloudErrorEnvelope(err)
+	}
+	if r.activeDownloads != nil {
+		r.activeDownloads.UnregisterScope("debrid_cloud:" + strings.TrimSpace(res.JobID))
+		r.activeDownloads.UnregisterByJobID(res.JobID)
 	}
 	return EncodeOK(map[string]any{
 		"job_id": res.JobID, "deleted": true,

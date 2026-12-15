@@ -159,15 +159,16 @@ type DaemonReconnectRequest struct {
 
 // StreamResolveRequest is the payload for stream.resolve.
 type StreamResolveRequest struct {
-	Track                 metadata.TrackMeta       `json:"track"`
-	Options               resolvers.ResolveOptions `json:"options,omitempty"`
-	IncludeExternal       *bool                    `json:"include_external,omitempty"`
-	PreferPeerPolisGroups *bool                    `json:"prefer_peerpolis_groups,omitempty"`
-	SourceOrder           []string                 `json:"source_order,omitempty"`
-	MinTorrentSeeders     int                      `json:"min_torrent_seeders,omitempty"`
-	AllowWeakTorrents     bool                     `json:"allow_weak_torrents,omitempty"`
-	ForceYouTube          bool                     `json:"force_youtube,omitempty"`
-	ExternalFallbackMode  string                   `json:"external_fallback_mode,omitempty"`
+	Track                    metadata.TrackMeta       `json:"track"`
+	Options                  resolvers.ResolveOptions `json:"options,omitempty"`
+	IncludeExternal          *bool                    `json:"include_external,omitempty"`
+	PreferPeerPolisGroups    *bool                    `json:"prefer_peerpolis_groups,omitempty"`
+	SourceOrder              []string                 `json:"source_order,omitempty"`
+	MinTorrentSeeders        int                      `json:"min_torrent_seeders,omitempty"`
+	AllowWeakTorrents        bool                     `json:"allow_weak_torrents,omitempty"`
+	ForceYouTube             bool                     `json:"force_youtube,omitempty"`
+	TemporaryPreviewFallback bool                     `json:"temporary_preview_fallback,omitempty"`
+	ExternalFallbackMode     string                   `json:"external_fallback_mode,omitempty"`
 	// UI Milestone 35: client-correlated progressive resolve. ResolveToken is
 	// opaque and echoed in every progress event; CancelToken is the control form
 	// that cancels the in-flight resolve carrying that token.
@@ -232,6 +233,9 @@ func (r StreamResolveRequest) resolvedOptions() resolvers.ResolveOptions {
 	}
 	if !opts.ForceYouTube && r.ForceYouTube {
 		opts.ForceYouTube = true
+	}
+	if r.TemporaryPreviewFallback {
+		opts.TemporaryPreviewFallback = true
 	}
 	if opts.ExternalFallbackMode == "" && r.ExternalFallbackMode != "" {
 		opts.ExternalFallbackMode = r.ExternalFallbackMode
@@ -472,6 +476,7 @@ type Router struct {
 	playbackComforts   *playbackComforts
 	offlineStore       *library.OfflinePinStore
 	offlineMgr         *library.OfflinePinManager
+	activeDownloads    *ActiveDownloadRegistry
 	mirrorStore        *library.MirrorStore
 	mirrorMgr          *library.MirrorManager
 	debridAvailability *library.DebridAvailabilityStore
@@ -616,6 +621,7 @@ func NewRouter(cfg Config, emitter EventEmitter) *Router {
 		debridStates:         newDebridStateCache(),
 		resolveInflight:      make(map[string]context.CancelFunc),
 		searchPasses:         make(map[string]*searchPass),
+		activeDownloads:      newActiveDownloadRegistry(),
 	}
 	r.coldStart.Store(true)
 	return r
@@ -950,6 +956,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		},
 	})
 
+	activeDownloads := r.activeDownloads
+	if activeDownloads == nil {
+		activeDownloads = newActiveDownloadRegistry()
+		r.activeDownloads = activeDownloads
+	}
 	effectiveOfflineDir := settingsStore.Get().EffectiveOfflineDir(paths.OfflineDir)
 	if vErr := library.ValidateOfflineDirPath(effectiveOfflineDir); vErr != nil {
 		r.logger.Warn("offline directory override is invalid; using the default", "error", vErr)
@@ -988,6 +999,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		WithLibraryPinner(newDaemonLibraryPinner(daemonClient).WithYouTubeMetaStore(ytMetaStore)).
 		WithMirror(mirrorMgr).
 		WithTrustedOrigins(r.trustedStreamOrigins).
+		WithTrackObserver(activeDownloads.OnOfflineTrackUpdate).
 		WithTransferCloser(func(ctx context.Context, transferID string) error {
 			if r.isPlaybackTransfer(transferID) || daemonClient == nil || !daemonClient.IsConnected() {
 				return nil
@@ -1047,7 +1059,12 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			settingsStore.Get().Network.WiFiOnlyAlbumCache
 		return dec.EffectiveOffline, metered
 	})
-	albumCacheMgr.WithPinPriority(offlineMgr.Busy)
+	albumCacheMgr.WithPinPriority(func() bool {
+		return offlineMgr.Busy() || activeDownloads.HasAnyUserDownload()
+	})
+	albumCacheMgr.WithAlbumActiveCheck(func(albumKey, albumMBID string) bool {
+		return activeDownloads.HasActiveAlbum(albumKey, albumMBID)
+	})
 	albumCacheMgr.WithEnabled(func() bool { return settingsStore.Get().Playback.AlbumAutoCache })
 	albumCacheMgr.WithSourcePlanner(r.newAlbumCacheSourcePlanner(albumSourceResolver, sourceSessions, streamResolver))
 	albumCacheMgr.WithEmitter(func(eventType string, payload any) {
@@ -1089,7 +1106,12 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		Inspect: func(ctx context.Context, req resolvers.CloudInspectRequest) (resolvers.CloudInspectResult, error) {
 			return inspectForCloud(ctx, daemonClient, req)
 		},
-		Emit: func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
+		Emit: func(eventType string, payload any) {
+			if eventType == "debrid.cloud.updated" {
+				r.onDebridCloudEvent(payload)
+			}
+			_ = r.Emit(eventType, payload)
+		},
 		ActiveTransfer: func(id string) bool {
 			if transferWatcher == nil || !transferWatcher.Active() {
 				return false
@@ -1133,6 +1155,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		resolver:        streamResolver,
 		albumCache:      albumCacheMgr,
 		pins:            offlineStore,
+		activeAlbum:     activeDownloads.HasActiveAlbum,
 		daemonConnected: func() bool { return daemonClient != nil && daemonClient.IsConnected() },
 		emit:            func(eventType string, payload any) { _ = r.Emit(eventType, payload) },
 	})
@@ -3161,6 +3184,11 @@ func (r *Router) handleStreamResolve(ctx context.Context, resolver *resolvers.St
 	runCtx, runCancel := context.WithTimeout(ctx, budgets.TrackTotal)
 	defer runCancel()
 	trackKey := library.CanonicalTrackKey(track.RecordingMBID, track.ArtistName, track.Title)
+	// UI M88: active album download attach and slow-download temporary YouTube
+	// preview happen before any competing external provider search.
+	if handled := r.handleActiveAlbumDownloadResolve(runCtx, resolver, track, trackKey, resolveOpts, req.ResolveToken, budgets); handled != nil {
+		return handled
+	}
 	// UI Milestone 63 (D5/Q7): one interactive search per track. The client never
 	// re-sends a pass, so this reaches only retrying or older callers; it also
 	// guarantees the two RPCs of one play cannot fan out twice.
@@ -3267,6 +3295,19 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 		defer r.unregisterTrackResolve(token)
 	}
 
+	// UI M88: active-album and temporary-preview candidates already carry their
+	// exact opened StreamURL (and may be Tier 4). Never re-open them or cancel
+	// the active album download; return the same candidate immediately.
+	if (req.Candidate.ActiveAlbumDownload || req.Candidate.TemporaryPreview) &&
+		strings.TrimSpace(req.Candidate.StreamURL) != "" && r.isTrustedStreamURL(req.Candidate.StreamURL) {
+		if !req.Candidate.TemporaryPreview {
+			r.recordPlaybackTransfer(resolvers.OpenCandidateResult{Candidate: req.Candidate, AttemptedCount: 1}, req.Track)
+		}
+		return EncodeOK(streamOpenCandidateResponse{
+			OpenCandidateResult: resolvers.OpenCandidateResult{Candidate: req.Candidate, AttemptedCount: 1},
+			MaxSilenceMS:        budgets.MaxSilence.Milliseconds(),
+		})
+	}
 	queue := make([]resolvers.StreamCandidate, 0, 1+len(req.FallbackCandidates))
 	queue = append(queue, req.Candidate)
 	queue = append(queue, req.FallbackCandidates...)
@@ -3312,7 +3353,11 @@ func (r *Router) handleStreamOpenCandidate(ctx context.Context, resolver *resolv
 	}
 	// Remember the original provider even if this track later becomes a local
 	// library/cache hit, so the next-track prefetch can stay on that provider.
-	resolver.StoreTrackAffinity(ctx, req.Track, res.Candidate)
+	// UI M88: a temporary YouTube preview is strictly ephemeral and must never
+	// overwrite the album's chosen source affinity.
+	if !res.Candidate.TemporaryPreview {
+		resolver.StoreTrackAffinity(ctx, req.Track, res.Candidate)
+	}
 	r.recordPlaybackTransfer(res, req.Track)
 	return EncodeOK(streamOpenCandidateResponse{
 		OpenCandidateResult: res,
@@ -3967,13 +4012,26 @@ func (r *Router) handleLibraryHistoryRecord(ctx context.Context, libStore *libra
 		return EncodeError(fmt.Errorf("library.history.record: %w", err))
 	}
 	_ = r.Emit("library.updated", map[string]any{"section": "history", "track_key": recorded.TrackKey})
+	if req.TemporaryPreview {
+		// UI M88: an ephemeral YouTube preview must never enqueue a competing
+		// album auto-cache job for the album whose chosen download is still running.
+		return EncodeOK(recorded)
+	}
 	var hint library.AlbumSourceHint
 	if parsed, ok := parsePlaybackSourceHint(req.Source); ok {
 		hint = parsed
 	} else if len(bytes.TrimSpace(req.Source)) > 0 && r.logger != nil {
 		r.logger.Debug("ignoring malformed playback source hint")
 	}
-	enqueueAlbumAutoCache(ctx, albumCache, settingsStore, r.logger, recorded, hint)
+	enqueueAlbumAutoCache(ctx, albumCache, settingsStore, r.logger, recorded, hint, func(albumKey, albumMBID string) bool {
+		if mbid := strings.TrimSpace(albumMBID); mbid != "" && r.offlineMgr != nil && r.offlineMgr.ScopeActive(library.OfflineScopeAlbum, mbid) {
+			return true
+		}
+		if r.activeDownloads != nil && r.activeDownloads.HasActiveAlbum(albumKey, albumMBID) {
+			return true
+		}
+		return false
+	})
 	return EncodeOK(recorded)
 }
 

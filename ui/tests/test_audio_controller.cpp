@@ -127,6 +127,7 @@ private slots:
     // UI Milestone 35: progressive sources, stale tokens, cancellation and memo.
     void m35PartialProgressMergesWithoutAutoPlay();
     void m63PlayReplyPublishesCandidates();
+    void m88TemporaryPreviewAttachAndFallback();
     void m35StaleTokenAndLateEventsIgnored();
     void m35CancelKeepsRowsAndClearsLoading();
     void m35MemoInstantRenderAndInvalidation();
@@ -2852,6 +2853,99 @@ void TestAudioController::m71ApplyContinuitySessionReplacesPlayingSession() {
     QCOMPARE(ctrl.manualQueueCount(), 0);
     QCOMPARE(ctrl.upNextCount(), 1);
     QCOMPARE(ctrl.positionMs(), qint64(91000));
+}
+
+
+void TestAudioController::m88TemporaryPreviewAttachAndFallback() {
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.playTrackList(QVariantList{makeTrack(QStringLiteral("m88-t1"), QStringLiteral("One"),
+                                              QStringLiteral("M88 Artist"), 180000)},
+                       0, false);
+    ctrl.setStartupStallTimeoutMsForTesting(25);
+
+    QList<QVariantMap> previewRequests;
+    ctrl.setTemporaryPreviewRequesterForTesting([&previewRequests](const QVariantMap& params) {
+        previewRequests.append(params);
+        return QStringLiteral("m88-preview-req-1");
+    });
+
+    QVariantMap active = makeCandidate(QStringLiteral("m88-active"),
+                                       QStringLiteral("http://127.0.0.1:17420/stream/external/active/0"));
+    active.insert(QStringLiteral("tier"), 4);
+    active.insert(QStringLiteral("active_album_download"), true);
+    active.insert(QStringLiteral("same_source_as_download"), true);
+    active.insert(QStringLiteral("transfer_id"), QStringLiteral("external:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0"));
+    ctrl.applyResolvedStream(active);
+    QVERIFY(ctrl.playing());
+    const int stopCallsBeforeFallback = mock->stopCalls;
+    QVERIFY(!ctrl.temporaryPreview());
+    QCOMPARE(ctrl.buildHistoryRecordPayload().value(QStringLiteral("temporary_preview")).toBool(), false);
+    QCOMPARE(mock->lastSource, QUrl(QStringLiteral("http://127.0.0.1:17420/stream/external/active/0")));
+
+    // Startup stall without audio frames triggers exactly one ephemeral preview resolve
+    // while the active album download candidate stays attached and untouched.
+    QTRY_COMPARE_WITH_TIMEOUT(previewRequests.size(), 1, 1000);
+    QCOMPARE(previewRequests.first().value(QStringLiteral("temporary_preview_fallback")).toBool(), true);
+    QCOMPARE(previewRequests.first().value(QStringLiteral("track")).toMap()
+                     .value(QStringLiteral("recording_mbid")).toString(),
+             QStringLiteral("m88-t1"));
+    QCOMPARE(mock->lastSource, QUrl(QStringLiteral("http://127.0.0.1:17420/stream/external/active/0")));
+    QCOMPARE(mock->stopCalls, stopCallsBeforeFallback);
+    QVERIFY(ctrl.playing());
+    QVERIFY(!ctrl.temporaryPreview());
+
+    QVariantMap preview = makeCandidate(QStringLiteral("yt:yt88"),
+                                        QStringLiteral("http://127.0.0.1:17420/stream/youtube/yt88"));
+    preview.insert(QStringLiteral("tier"), 4);
+    preview.insert(QStringLiteral("delivery"), QStringLiteral("youtube_music"));
+    preview.insert(QStringLiteral("provider_kind"), QStringLiteral("youtube_music"));
+    preview.insert(QStringLiteral("provider_name"), QStringLiteral("YouTube Music"));
+    preview.insert(QStringLiteral("youtube_video_id"), QStringLiteral("yt88"));
+    preview.insert(QStringLiteral("temporary_preview"), true);
+    preview.insert(QStringLiteral("temporary_preview_reason"), QStringLiteral("slow_album_download"));
+    QVariantMap reply;
+    reply.insert(QStringLiteral("best"), preview);
+    reply.insert(QStringLiteral("candidates"), QVariantList{preview});
+    reply.insert(QStringLiteral("complete"), true);
+    ctrl.simulateCoreCallCompletedForTesting(QStringLiteral("m88-preview-req-1"),
+                                             QStringLiteral("stream.resolve"), true, reply, QString());
+    QVERIFY(ctrl.temporaryPreview());
+    QCOMPARE(ctrl.temporaryPreviewReason(), QStringLiteral("slow_album_download"));
+    QCOMPARE(mock->lastSource, QUrl(QStringLiteral("http://127.0.0.1:17420/stream/youtube/yt88")));
+    QCOMPARE(mock->stopCalls, stopCallsBeforeFallback);
+    QVERIFY(ctrl.playing());
+    QCOMPARE(ctrl.buildHistoryRecordPayload().value(QStringLiteral("temporary_preview")).toBool(), true);
+
+    // One-shot: waiting longer never issues a second fallback request.
+    QTest::qWait(80);
+    QCOMPARE(previewRequests.size(), 1);
+
+    // A regular candidate clears the temporary preview state and history flag.
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("m88-normal"),
+                                           QStringLiteral("http://127.0.0.1:17420/stream/local/normal")));
+    QVERIFY(!ctrl.temporaryPreview());
+    QVERIFY(ctrl.temporaryPreviewReason().isEmpty());
+    QCOMPARE(ctrl.buildHistoryRecordPayload().value(QStringLiteral("temporary_preview")).toBool(), false);
+
+    // Audio frames arriving before the stall deadline cancel the fallback watch.
+    auto mock2Owner = std::make_unique<MockAudioBackend>();
+    AudioController ctrl2(std::move(mock2Owner));
+    QList<QVariantMap> secondRequests;
+    ctrl2.setTemporaryPreviewRequesterForTesting([&secondRequests](const QVariantMap& params) {
+        secondRequests.append(params);
+        return QStringLiteral("m88-preview-req-2");
+    });
+    ctrl2.setStartupStallTimeoutMsForTesting(40);
+    ctrl2.playTrackList(QVariantList{makeTrack(QStringLiteral("m88-t2"), QStringLiteral("Two"),
+                                               QStringLiteral("M88 Artist"), 180000)},
+                        0, false);
+    ctrl2.applyResolvedStream(active);
+    ctrl2.advanceSimulatedPlaybackMs(500);
+    QTest::qWait(100);
+    QVERIFY(secondRequests.isEmpty());
+    QVERIFY(!ctrl2.temporaryPreview());
 }
 
 QTEST_MAIN(TestAudioController)

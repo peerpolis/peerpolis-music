@@ -34,6 +34,24 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.122.0" date="2026-12-15">
+      <description>
+        <p>
+          Album download integrity, active-download playback attach, and
+          slow-download YouTube preview: offline HTTP downloads now use a
+          per-read stall watchdog instead of a fixed five-minute cutoff,
+          reject truncated or corrupt/HTML payloads before atomic rename, and
+          serialize writes per track key. While an explicit album download is
+          active in Choose Sources, YouTube, or Debrid cloud, playing a track
+          attaches directly to the exact chosen source/transfer (including
+          pending tracks via a single-flight opener) with zero competing
+          search, and parallel album auto-cache or warmup jobs are suppressed.
+          Stalled active downloads can fall back to an ephemeral YouTube
+          preview (TriggerAutoCache=false) without touching offline pins,
+          library content, source affinity, or the background album download.
+        </p>
+      </description>
+    </release>
     <release version="0.121.0" date="2026-12-14">
       <description>
         <p>

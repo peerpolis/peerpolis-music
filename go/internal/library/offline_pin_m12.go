@@ -439,6 +439,18 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		ScopeType: normScope, ScopeID: sid, ScopeKey: scopeKey,
 		Pins: make([]OfflinePin, 0, len(specs)),
 	}
+	notifyTrack := func(spec OfflineTrackSpec, st string, src *OfflineResolvedSource, done, total int64, localPath, errCode string) {
+		m.notifyTrack(OfflineTrackUpdate{
+			ScopeType: normScope, ScopeID: sid, ScopeKey: scopeKey,
+			TrackKey: canonicalSpecKey(spec), RecordingMBID: spec.RecordingMBID,
+			Title: spec.Title, ArtistName: spec.ArtistName, AlbumTitle: spec.AlbumTitle,
+			State: st, Source: src, BytesDone: done, TotalBytes: total,
+			LocalPath: localPath, ErrorCode: errCode,
+		})
+	}
+	for _, spec := range specs {
+		notifyTrack(spec, "pending", nil, 0, 0, "", "")
+	}
 
 	pins := make([]OfflinePin, len(specs))
 	pinKind := NormalizePinKind(opts.PinKind)
@@ -464,6 +476,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		// missing is not "already downloaded"; re-materialize it.
 		if pin.Status == OfflineStatusPinned && strings.TrimSpace(pin.LocalPath) != "" &&
 			!strings.EqualFold(strings.TrimSpace(pin.LibraryState), "missing") {
+			notifyTrack(spec, "pinned", nil, pin.SizeBytes, pin.SizeBytes, pin.LocalPath, "")
 			state.tracks[i].Phase = "skipped_pinned"
 			state.tracks[i].Status = OfflineStatusPinned
 			state.tracks[i].Percent = 100
@@ -517,6 +530,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 			continue
 		}
 		if code := job.skipCode(canonicalSpecKey(spec)); code != "" {
+			notifyTrack(spec, "error", nil, 0, 0, "", code)
 			state.tracks[i].Phase = "skipped"
 			state.tracks[i].Status = OfflineStatusError
 			state.tracks[i].ErrorCode = code
@@ -534,6 +548,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		state.tracks[i].ErrorCode = ""
 		state.tracks[i].ErrorText = ""
 		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusDownloading, "", "", 0, "", "", "")
+		notifyTrack(spec, "opening", nil, 0, 0, "", "")
 		m.emitSnapshot(state, true)
 
 		key := canonicalSpecKey(spec)
@@ -546,6 +561,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 					break
 				}
 				code, text := OfflineErrorInfo(openErr)
+				notifyTrack(spec, "error", nil, 0, 0, "", code)
 				_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, "", "", offlineDBErrorText(openErr))
 				state.tracks[i].Phase = "failed"
 				state.tracks[i].Status = OfflineStatusError
@@ -566,6 +582,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 					break
 				}
 				code, text := OfflineErrorInfo(resolveErr)
+				notifyTrack(spec, "error", nil, 0, 0, "", code)
 				_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, "", "", offlineDBErrorText(resolveErr))
 				state.tracks[i].Phase = "failed"
 				state.tracks[i].Status = OfflineStatusError
@@ -579,6 +596,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 			src = resolved
 		}
 		if src == nil {
+			notifyTrack(spec, "error", nil, 0, 0, "", "no_source")
 			_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, "", "", "no_source: no downloadable source")
 			state.tracks[i].Phase = "failed"
 			state.tracks[i].Status = OfflineStatusError
@@ -592,6 +610,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		if src.TransferID != "" {
 			job.addTransfer(src.TransferID)
 		}
+		notifyTrack(spec, "opening", src, 0, int64(src.SizeBytes), "", "")
 		state.tracks[i].SourceTier = src.Tier
 		state.tracks[i].SourceLabel = sourceLabelForTier(src.Tier)
 		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrackWithSourceJob(
@@ -602,6 +621,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 				state.tracks[i].BytesDone = done
 				state.tracks[i].TotalBytes = total
 				state.tracks[i].Percent = OfflinePercent(done, total)
+				notifyTrack(spec, "downloading", src, done, total, "", "")
 				m.emitSnapshot(state, false)
 			},
 		)
@@ -611,6 +631,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 				break
 			}
 			code, text := OfflineErrorInfo(matErr)
+			notifyTrack(spec, "error", src, 0, int64(src.SizeBytes), "", code)
 			_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusError, "", "", 0, groupID, piecesRoot, offlineDBErrorText(matErr))
 			state.tracks[i].Phase = "failed"
 			state.tracks[i].Status = OfflineStatusError
@@ -639,6 +660,7 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 			pin.PinnedAt = m.now().UTC().Unix()
 		}
 		_, _ = m.store.ReconcilePinnedMatchingRows(jobCtx, pin)
+		notifyTrack(spec, "pinned", src, sizeBytes, sizeBytes, localPath, "")
 		state.tracks[i].Phase = "pinned"
 		state.tracks[i].Status = OfflineStatusPinned
 		state.tracks[i].Percent = 100

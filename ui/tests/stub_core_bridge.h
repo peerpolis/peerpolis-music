@@ -445,6 +445,8 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString youtubeCapabilityState MEMBER youtubeCapabilityState NOTIFY propertyChanged)
     Q_PROPERTY(QString playFallbackNotice MEMBER playFallbackNotice NOTIFY propertyChanged)
     Q_PROPERTY(QString noAudioReason MEMBER noAudioReason NOTIFY propertyChanged)
+    Q_PROPERTY(bool temporaryPreview MEMBER temporaryPreview NOTIFY propertyChanged)
+    Q_PROPERTY(QString temporaryPreviewReason MEMBER temporaryPreviewReason NOTIFY propertyChanged)
     Q_PROPERTY(int maxSilenceMs MEMBER maxSilenceMs NOTIFY propertyChanged)
     Q_PROPERTY(QString youtubeCapabilityHint MEMBER youtubeCapabilityHint NOTIFY propertyChanged)
     Q_PROPERTY(bool youtubeQueried MEMBER youtubeQueried NOTIFY propertyChanged)
@@ -926,6 +928,8 @@ public:
     QString playFallbackNotice;
     QString noAudioReason;
     int maxSilenceMs = 0;
+    bool temporaryPreview = false;
+    QString temporaryPreviewReason;
     QString youtubeCapabilityHint;
     bool youtubeQueried = false;
     int streamActivePeers = 0;

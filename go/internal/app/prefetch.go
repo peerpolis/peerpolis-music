@@ -160,7 +160,7 @@ func (r *Router) handleCacheAlbumCancel(manager *library.AlbumCacheManager, reqJ
 // It requires an album MBID: local-tag-only albums cannot produce a canonical tracklist.
 // The optional playback source hint is persisted on the durable job so the background
 // warm planner can prefer the exact source that already played.
-func enqueueAlbumAutoCache(ctx context.Context, manager *library.AlbumCacheManager, store *config.SettingsStore, logger *slog.Logger, recorded library.PlayHistoryEntry, hint library.AlbumSourceHint) {
+func enqueueAlbumAutoCache(ctx context.Context, manager *library.AlbumCacheManager, store *config.SettingsStore, logger *slog.Logger, recorded library.PlayHistoryEntry, hint library.AlbumSourceHint, skip ...func(albumKey, albumMBID string) bool) {
 	if manager == nil || store == nil {
 		return
 	}
@@ -175,6 +175,11 @@ func enqueueAlbumAutoCache(ctx context.Context, manager *library.AlbumCacheManag
 	albumKey := library.CanonicalAlbumKey(mbid, recorded.ArtistName, recorded.AlbumTitle)
 	if albumKey == "" {
 		return
+	}
+	for _, shouldSkip := range skip {
+		if shouldSkip != nil && shouldSkip(albumKey, mbid) {
+			return
+		}
 	}
 	_, _, err := manager.EnqueueAuto(ctx, library.AlbumCacheJob{
 		AlbumKey: albumKey, AlbumMBID: mbid,

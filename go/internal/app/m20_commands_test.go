@@ -24,6 +24,7 @@ func TestM20SourcePinDownloadsListVerifyRemove(t *testing.T) {
 	defer r.Stop()
 
 	audio := []byte(strings.Repeat("ogg-audio-", 2048))
+	copy(audio, "OggS")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(audio) }))
 	defer srv.Close()
 

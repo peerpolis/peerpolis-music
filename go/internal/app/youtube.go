@@ -581,6 +581,9 @@ func (r *Router) removeYouTubeDownloadAndPins(
 	if r.ytMetaStore != nil {
 		_ = r.ytMetaStore.Delete(ctx, jobID)
 	}
+	if r.activeDownloads != nil {
+		r.activeDownloads.UnregisterByJobID(jobID)
+	}
 	_ = r.Emit("downloads.updated", map[string]any{"download_id": "youtube:" + jobID, "action": "remove", "state": "removed"})
 	if r.availability != nil {
 		r.availability.emitUpdated(nil, []string{"youtube:" + jobID}, "youtube_remove", r.availability.Revision())
@@ -872,6 +875,24 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 		r.rememberYouTubeAlbumJobSpecs(resp.GetJobId(), videoSpecs)
 	}
 	scopeKey := library.OfflineScopeKey(library.OfflineScopeAlbum, req.ScopeID, "")
+	if resp.GetJobId() != "" && r.activeDownloads != nil {
+		openers := make(map[string]library.OfflineSourceOpener)
+		if r.resolver != nil {
+			for _, spec := range specs {
+				tk := canonicalSpecKey(spec)
+				if cand, ok := plan.YouTubeCandidates[tk]; ok && strings.TrimSpace(cand.YouTubeVideoID) != "" {
+					openers[tk] = r.openerForCandidate(r.resolver, cand, spec)
+				}
+			}
+		}
+		albumKey := library.CanonicalAlbumKey(req.ScopeID, artistName, albumTitle)
+		r.activeDownloads.RegisterYouTubeAlbum(ActiveAlbumDownload{
+			AlbumKey: albumKey, AlbumMBID: strings.TrimSpace(req.ScopeID),
+			ScopeKey: scopeKey, ScopeType: library.OfflineScopeAlbum,
+			ScopeID: strings.TrimSpace(req.ScopeID), ArtistName: artistName,
+			AlbumTitle: albumTitle, JobID: resp.GetJobId(),
+		}, specs, openers)
+	}
 	r.telemetry.ClearOfflineDismissed(scopeKey)
 	r.emitInitialYouTubeAlbumProgress(ctx, scopeKey, req.ScopeID, title, specs, plan)
 
@@ -1013,8 +1034,38 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 	}
 	if scopeType == library.OfflineScopeAlbum && strings.TrimSpace(scopeID) != "" {
 		r.updateYouTubeAlbumOfflineProgress(job, ev.GetFiles(), meta, scopeID, specMap)
+		if r.activeDownloads != nil {
+			scopeKey := library.OfflineScopeKey(library.OfflineScopeAlbum, scopeID, "")
+			for _, f := range ev.GetFiles() {
+				if f == nil {
+					continue
+				}
+				tk := ""
+				if spec, ok := specMap[strings.TrimSpace(f.GetVideoId())]; ok {
+					tk = canonicalSpecKey(spec)
+				} else if strings.TrimSpace(f.GetTitle()) != "" {
+					tk = library.CanonicalTrackKey("", meta.ArtistName, firstNonEmpty(f.GetTitle(), meta.Title))
+				}
+				if tk == "" {
+					continue
+				}
+				st := "pending"
+				if isYouTubeFileReadyState(f.GetState()) {
+					st = "pinned"
+				} else if f.GetBytesDone() > 0 || strings.EqualFold(f.GetState(), "downloading") {
+					st = "downloading"
+				}
+				r.activeDownloads.UpdateTrackState(scopeKey, tk, st, nil, int64(f.GetBytesDone()), int64(f.GetSizeBytes()))
+			}
+		}
 	}
 	if isYouTubeTerminalJobState(job.GetState()) {
+		if r.activeDownloads != nil {
+			if scopeType == library.OfflineScopeAlbum && strings.TrimSpace(scopeID) != "" {
+				r.activeDownloads.UnregisterScope(library.OfflineScopeKey(library.OfflineScopeAlbum, scopeID, ""))
+			}
+			r.activeDownloads.UnregisterByJobID(jobID)
+		}
 		r.forgetYouTubeAlbumJobSpecs(jobID)
 	}
 	if meta.ParentSessionID == "" {

@@ -158,6 +158,12 @@ type StreamCandidate struct {
 	Usable          bool   `json:"usable,omitempty"`
 	UsabilityState  string `json:"usability_state,omitempty"`
 	UsabilityReason string `json:"usability_reason,omitempty"`
+	// UI Milestone 88: active album download attach and ephemeral preview flags.
+	ActiveAlbumDownload    bool   `json:"active_album_download,omitempty"`
+	SameSourceAsDownload   bool   `json:"same_source_as_download,omitempty"`
+	TransferID             string `json:"transfer_id,omitempty"`
+	TemporaryPreview       bool   `json:"temporary_preview,omitempty"`
+	TemporaryPreviewReason string `json:"temporary_preview_reason,omitempty"`
 
 	// HTTPSURL and HTTPHeaders are secrets: never serialized, logged or persisted.
 	HTTPSURL    string            `json:"-"`
@@ -219,6 +225,9 @@ type ResolveOptions struct {
 	MinTorrentSeeders     int      `json:"min_torrent_seeders,omitempty"`
 	AllowWeakTorrents     bool     `json:"allow_weak_torrents,omitempty"`
 	ForceYouTube          bool     `json:"force_youtube,omitempty"`
+	// TemporaryPreviewFallback requests an ephemeral YouTube Music preview when
+	// playback attached to an active album download stalls at startup (UI M88).
+	TemporaryPreviewFallback bool `json:"temporary_preview_fallback,omitempty"`
 	// OnlyProviderKinds restricts the external fan-out to these provider kinds
 	// (used by source-affinity prefetch so it never searches other sources).
 	OnlyProviderKinds      []string      `json:"only_provider_kinds,omitempty"`

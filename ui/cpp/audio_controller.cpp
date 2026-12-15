@@ -169,6 +169,9 @@ AudioController::AudioController(QObject* parent)
     connect(&m_continuityPublishDebounce, &QTimer::timeout, this, [this]() {
         publishContinuityNow(m_continuityPendingReason);
     });
+    // UI Milestone 88: one-shot startup stall watchdog for active album download playback.
+    m_startupStallTimer.setSingleShot(true);
+    connect(&m_startupStallTimer, &QTimer::timeout, this, &AudioController::onStartupStallTimeout);
 
     initializeBackend(createBackendForPreference(m_audioBackendPreference));
 
@@ -220,6 +223,9 @@ AudioController::AudioController(std::unique_ptr<AudioBackend> customBackend, QO
     connect(&m_continuityPublishDebounce, &QTimer::timeout, this, [this]() {
         publishContinuityNow(m_continuityPendingReason);
     });
+    // UI Milestone 88: one-shot startup stall watchdog for active album download playback.
+    m_startupStallTimer.setSingleShot(true);
+    connect(&m_startupStallTimer, &QTimer::timeout, this, &AudioController::onStartupStallTimeout);
 
     if (customBackend != nullptr) {
         initializeBackend(std::move(customBackend));
@@ -318,6 +324,10 @@ void AudioController::bindBackendSignals() {
             m_positionMs = pos;
             emit positionMsChanged();
             updateActiveLyricForPosition(pos);
+        }
+        if (pos > 0) {
+            m_audioFramesReceived = true;
+            stopStartupStallWatchdog();
         }
         updateScrobbleProgress(pos);
         maybeTriggerPrefetch(pos);
@@ -675,6 +685,8 @@ void AudioController::stop() {
     m_pendingOpenCandidateReqId.clear();
     m_pendingExternalFallbackReqId.clear();
     m_pendingLyricsReqId.clear();
+    m_pendingTemporaryPreviewReqId.clear();
+    stopStartupStallWatchdog();
     // A stopped player must never apply a late external phase result.
     m_externalAutoFallbackTried = true;
     setResolving(false);
@@ -1928,6 +1940,17 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
     if (m_activeCandidateId.isEmpty()) {
         m_activeCandidateId = urlStr;
     }
+    // UI Milestone 88: an active album download candidate may switch to an
+    // ephemeral YouTube preview after a startup stall. Track both states.
+    m_currentActiveAlbumDownload = candidate.value(QStringLiteral("active_album_download")).toBool();
+    const bool temporaryPreview = candidate.value(QStringLiteral("temporary_preview")).toBool();
+    const QString temporaryReason = candidate.value(QStringLiteral("temporary_preview_reason")).toString();
+    setTemporaryPreviewState(temporaryPreview, temporaryReason);
+    if (m_currentActiveAlbumDownload && !temporaryPreview) {
+        scheduleStartupStallWatchdog();
+    } else {
+        stopStartupStallWatchdog();
+    }
     m_currentTrackReplayGain = candidate.value(QStringLiteral("replaygain")).toMap();
     m_activeSourceAffinity.clear();
     const QString delivery = candidate.value(QStringLiteral("delivery")).toString().trimmed().toLower();
@@ -1992,6 +2015,7 @@ QVariantMap AudioController::buildHistoryRecordPayload() const {
 
     payload.insert(QStringLiteral("source_group_id"), m_streamGroupId);
     payload.insert(QStringLiteral("swarm_visibility"), m_streamVisibility);
+    payload.insert(QStringLiteral("temporary_preview"), m_currentTemporaryPreview);
 
     const bool hasIdentity = !m_streamInfoHash.isEmpty() || !m_streamInfoHashV2.isEmpty() ||
                              !m_streamPiecesRoot.isEmpty() || !m_streamGroupId.isEmpty() ||
@@ -2105,6 +2129,11 @@ void AudioController::applyResolvedStream(const QVariantMap& candidate) {
         applyResolveError(QStringLiteral("Resolved candidate did not contain a playable stream URL."));
         return;
     }
+    const bool freshStreamApply = m_currentStreamUrl.isEmpty();
+    if (freshStreamApply) {
+        m_startupStallFallbackTried = false;
+    }
+    m_audioFramesReceived = false;
     // UI Milestone 18: applying a playable stream for the loaded track is an active
     // playback transition even when it started from a stopped/source-picker state
     // (stop() clears the highlight but retains the track). Without this the backend
@@ -2321,7 +2350,9 @@ void AudioController::applyResolveResult(const QVariantMap& resMap, bool autoPla
 
     const QString streamUrl = best.value(QStringLiteral("stream_url")).toString().trimmed();
     const int tier = best.value(QStringLiteral("tier")).toInt();
-    if (streamUrl.isEmpty() || tier >= 4) {
+    const bool activeAlbumCandidate = best.value(QStringLiteral("active_album_download")).toBool();
+    const bool temporaryPreviewCandidate = best.value(QStringLiteral("temporary_preview")).toBool();
+    if (streamUrl.isEmpty() || (tier >= 4 && !activeAlbumCandidate && !temporaryPreviewCandidate)) {
         QVariantList fallbacks;
         const QString bestId = best.value(QStringLiteral("candidate_id")).toString();
         const QVariantList fallbackPool = nextCandidates.isEmpty() ? m_resolvedCandidates : nextCandidates;
@@ -2693,7 +2724,9 @@ void AudioController::selectStreamCandidate(const QVariantMap& candidate, const 
 
     const QString streamUrl = candidate.value(QStringLiteral("stream_url")).toString().trimmed();
     const int tier = candidate.value(QStringLiteral("tier")).toInt();
-    if (!streamUrl.isEmpty() && tier > 0 && tier < 4) {
+    const bool activeAlbumCandidate = candidate.value(QStringLiteral("active_album_download")).toBool();
+    const bool temporaryPreviewCandidate = candidate.value(QStringLiteral("temporary_preview")).toBool();
+    if (!streamUrl.isEmpty() && ((tier > 0 && tier < 4) || activeAlbumCandidate || temporaryPreviewCandidate)) {
         applyResolvedStream(candidate);
         return;
     }
@@ -2737,6 +2770,10 @@ void AudioController::setSimulatedPositionMs(qint64 posMs) {
         m_positionMs = clamped;
         emit positionMsChanged();
     }
+    if (clamped > 0) {
+        m_audioFramesReceived = true;
+        stopStartupStallWatchdog();
+    }
     updateActiveLyricForPosition(clamped);
     updateScrobbleProgress(clamped);
     maybeTriggerPrefetch(clamped);
@@ -2772,6 +2809,10 @@ void AudioController::advanceSimulatedPlaybackMs(qint64 deltaMs) {
     if (m_positionMs != nextPos) {
         m_positionMs = nextPos;
         emit positionMsChanged();
+    }
+    if (nextPos > 0) {
+        m_audioFramesReceived = true;
+        stopStartupStallWatchdog();
     }
     m_scrobbleLastPosMs = nextPos;
     if (!m_scrobbleFiredForCurrentTrack) {
@@ -2852,6 +2893,13 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_activeCandidateId.clear();
     m_activeSourceAffinity.clear();
     m_prefetchFallbackTried = false;
+    stopStartupStallWatchdog();
+    m_startupStallFallbackTried = false;
+    m_audioFramesReceived = false;
+    m_currentActiveAlbumDownload = false;
+    m_pendingTemporaryPreviewReqId.clear();
+    m_temporaryPreviewTrackKey.clear();
+    setTemporaryPreviewState(false, QString());
     m_currentTrackReplayGain.clear();
     m_pendingOpenCandidateReqId.clear();
     setOpeningCandidate(false);
@@ -4735,6 +4783,17 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
         return;
     }
 
+    if (method == QStringLiteral("stream.resolve") && !m_pendingTemporaryPreviewReqId.isEmpty() &&
+        requestId == m_pendingTemporaryPreviewReqId) {
+        m_pendingTemporaryPreviewReqId.clear();
+        if (!ok) {
+            // Fallback failed: keep the attached album download candidate running.
+            return;
+        }
+        handleTemporaryPreviewResolveResult(data.toMap());
+        return;
+    }
+
     if (method == QStringLiteral("stream.resolve") && requestId == m_pendingResolveReqId) {
         m_pendingResolveReqId.clear();
         if (!ok) {
@@ -4828,6 +4887,87 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
         }
         appendRadioTracks(batch.value(QStringLiteral("tracks")).toList());
     }
+}
+
+void AudioController::setTemporaryPreviewState(bool preview, const QString& reason) {
+    const QString cleanReason = preview ? reason : QString();
+    if (m_currentTemporaryPreview == preview && m_currentTemporaryPreviewReason == cleanReason) {
+        return;
+    }
+    m_currentTemporaryPreview = preview;
+    m_currentTemporaryPreviewReason = cleanReason;
+    emit temporaryPreviewChanged();
+}
+
+void AudioController::stopStartupStallWatchdog() {
+    if (m_startupStallTimer.isActive()) {
+        m_startupStallTimer.stop();
+    }
+}
+
+void AudioController::scheduleStartupStallWatchdog() {
+    stopStartupStallWatchdog();
+    if (!m_currentActiveAlbumDownload || m_currentTemporaryPreview || m_startupStallFallbackTried) {
+        return;
+    }
+    if (m_audioFramesReceived || m_positionMs > 0 || m_currentTrack.isEmpty()) {
+        return;
+    }
+    int intervalMs = m_startupStallTimeoutMs > 0 ? m_startupStallTimeoutMs : 8000;
+    if (m_maxSilenceMs > 0) {
+        intervalMs = std::min(intervalMs, std::max(250, m_maxSilenceMs));
+    }
+    if (intervalMs <= 0) {
+        return;
+    }
+    m_startupStallTimer.start(intervalMs);
+}
+
+void AudioController::onStartupStallTimeout() {
+    if (!m_currentActiveAlbumDownload || m_currentTemporaryPreview || m_startupStallFallbackTried) {
+        return;
+    }
+    if (!hasCurrentTrack() || m_audioFramesReceived || m_positionMs > 0) {
+        return;
+    }
+    m_startupStallFallbackTried = true;
+    requestTemporaryPreviewFallback();
+}
+
+void AudioController::requestTemporaryPreviewFallback() {
+    if (m_currentTrack.isEmpty()) {
+        return;
+    }
+    m_temporaryPreviewTrackKey = sourcesIdentityKey(m_currentTrack);
+    QVariantMap params;
+    params.insert(QStringLiteral("track"), sanitizeTrackMap(m_currentTrack));
+    params.insert(QStringLiteral("temporary_preview_fallback"), true);
+    if (m_temporaryPreviewRequester) {
+        m_pendingTemporaryPreviewReqId = m_temporaryPreviewRequester(params);
+        return;
+    }
+    if (m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        m_pendingTemporaryPreviewReqId = m_coreBridge->callAsyncParams(QStringLiteral("stream.resolve"), params);
+    }
+}
+
+void AudioController::handleTemporaryPreviewResolveResult(const QVariantMap& resMap) {
+    const QString expectedKey = m_temporaryPreviewTrackKey;
+    m_temporaryPreviewTrackKey.clear();
+    if (expectedKey.isEmpty() || !hasCurrentTrack() ||
+        expectedKey != sourcesIdentityKey(m_currentTrack)) {
+        return;
+    }
+    const QVariantMap best = resMap.value(QStringLiteral("best")).toMap();
+    if (best.isEmpty()) {
+        return;
+    }
+    const QString streamUrl = best.value(QStringLiteral("stream_url")).toString().trimmed();
+    if (!streamUrl.isEmpty()) {
+        applyResolvedStream(best);
+        return;
+    }
+    openCandidateViaCore(best, m_currentTrack);
 }
 
 void AudioController::onCoreEvent(const QString& eventType, const QString& payloadJson) {

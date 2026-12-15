@@ -155,6 +155,9 @@ class AudioController : public QObject {
     Q_PROPERTY(QString youtubeCapabilityState READ youtubeCapabilityState NOTIFY sourcesChanged)
     Q_PROPERTY(QString playFallbackNotice READ playFallbackNotice NOTIFY sourcesChanged)
     Q_PROPERTY(QString noAudioReason READ noAudioReason NOTIFY sourcesChanged)
+    // UI Milestone 88: ephemeral YouTube preview status for an active album download.
+    Q_PROPERTY(bool temporaryPreview READ temporaryPreview NOTIFY temporaryPreviewChanged)
+    Q_PROPERTY(QString temporaryPreviewReason READ temporaryPreviewReason NOTIFY temporaryPreviewChanged)
     Q_PROPERTY(int maxSilenceMs READ maxSilenceMs NOTIFY sourcesChanged)
     Q_PROPERTY(QString youtubeCapabilityHint READ youtubeCapabilityHint NOTIFY sourcesChanged)
     Q_PROPERTY(bool youtubeQueried READ youtubeQueried NOTIFY sourcesChanged)
@@ -340,6 +343,8 @@ public:
     QString youtubeCapabilityState() const { return m_youtubeCapabilityState; }
     QString playFallbackNotice() const { return m_playFallbackNotice; }
     QString noAudioReason() const { return m_noAudioReason; }
+    bool temporaryPreview() const { return m_currentTemporaryPreview; }
+    QString temporaryPreviewReason() const { return m_currentTemporaryPreviewReason; }
     int maxSilenceMs() const { return m_maxSilenceMs; }
     QString youtubeCapabilityHint() const { return m_youtubeCapabilityHint; }
     bool youtubeQueried() const { return m_youtubeQueried; }
@@ -417,6 +422,18 @@ public:
     // real 0 ms single-shot timer: every trigger in the same event-loop turn coalesces.
     void setContinuityPublishDebounceMsForTest(int intervalMs) {
         m_continuityPublishDebounceMs = intervalMs > 0 ? intervalMs : 0;
+    }
+    // UI Milestone 88 test seams: startup-stall timeout and temporary preview request.
+    void setStartupStallTimeoutMsForTesting(int ms) {
+        m_startupStallTimeoutMs = ms > 0 ? ms : 0;
+    }
+    void setTemporaryPreviewRequesterForTesting(std::function<QString(const QVariantMap&)> requester) {
+        m_temporaryPreviewRequester = std::move(requester);
+    }
+    void simulateCoreCallCompletedForTesting(const QString& requestId, const QString& method,
+                                             bool ok, const QVariantMap& data,
+                                             const QString& error) {
+        onCoreCallCompleted(requestId, method, ok, QVariant(data), error);
     }
     // UI Milestone 71: synchronous final publish for quit/suspend (and tests).
     void flushContinuityPublishBlocking();
@@ -575,6 +592,7 @@ signals:
     void sessionRestoreSettledChanged();
     void lyricsChanged();
     void activeLyricIndexChanged();
+    void temporaryPreviewChanged();
 
     void resolveRequested(const QVariantMap& track);
     void nextTrackPreloadRequested(const QVariantMap& nextTrack, quint64 token);
@@ -647,6 +665,12 @@ private:
     void setCrossfadeState(CrossfadeState next);
 
     void applyCandidateMetadata(const QVariantMap& candidate);
+    void setTemporaryPreviewState(bool preview, const QString& reason);
+    void scheduleStartupStallWatchdog();
+    void stopStartupStallWatchdog();
+    void onStartupStallTimeout();
+    void requestTemporaryPreviewFallback();
+    void handleTemporaryPreviewResolveResult(const QVariantMap& data);
     void recordCurrentPlayHistory();
     void recomputeAndApplyReplayGain();
     void applyReplayGainValues(double gainDb, double peak, bool applied);
@@ -812,6 +836,17 @@ private:
     quint64 m_currentTrackRevision{0};
     bool m_nowPlayingActive{false};
     bool m_castActive{false};
+    // UI Milestone 88: active album download attach + temporary preview state.
+    bool m_currentActiveAlbumDownload{false};
+    bool m_currentTemporaryPreview{false};
+    QString m_currentTemporaryPreviewReason;
+    bool m_startupStallFallbackTried{false};
+    bool m_audioFramesReceived{false};
+    int m_startupStallTimeoutMs{8000};
+    QTimer m_startupStallTimer;
+    QString m_pendingTemporaryPreviewReqId;
+    QString m_temporaryPreviewTrackKey;
+    std::function<QString(const QVariantMap&)> m_temporaryPreviewRequester;
     QUrl m_currentStreamUrl;
     QString m_currentStreamContentType;
     QString m_streamGroupId;
