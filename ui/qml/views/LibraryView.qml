@@ -1528,6 +1528,8 @@ ScrollView {
                 Button {
                     id: offlineOnlyBtn
                     objectName: "libraryOfflineOnlyButton"
+                    leftPadding: 12
+                    rightPadding: 12
                     text: qsTr("Offline Only")
                     Accessible.name: qsTr("Show only tracks available offline")
                     Accessible.checkable: true
@@ -1542,24 +1544,20 @@ ScrollView {
                         border.color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.borderSubtle
                         border.width: 1
                     }
-                    contentItem: Item {
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 4
-                            Icon {
-                                visible: libraryView.offlineOnlyFilter
-                                name: "check"
-                                size: Theme.iconXs
-                                color: Theme.accent
-                            }
-                            Label {
-                                text: offlineOnlyBtn.text
-                                color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.textPrimary
-                                font.pixelSize: Theme.fontXs
-                                font.bold: libraryView.offlineOnlyFilter
-                            }
+                    contentItem: RowLayout {
+                        spacing: 4
+                        Icon {
+                            visible: libraryView.offlineOnlyFilter
+                            name: "check"
+                            size: Theme.iconXs
+                            color: Theme.accent
+                        }
+                        Label {
+                            text: offlineOnlyBtn.text
+                            color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            font.bold: libraryView.offlineOnlyFilter
+                            elide: Text.ElideRight
                         }
                     }
                 }
@@ -1974,28 +1972,26 @@ ScrollView {
                     Button {
                         id: playLikedBtn
                         objectName: "libraryLikedPlayAllButton"
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
                         enabled: likedSongsModel.count > 0
                         Accessible.name: qsTr("Play all liked songs")
                         HoverToolTip { text: qsTr("Play the liked list from the first track") }
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, false)
                         background: Rectangle { radius: Theme.radiusPill; color: playLikedBtn.enabled ? Theme.accent : Theme.bgElevated }
-                        contentItem: Item {
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.spaceMd
-                                anchors.rightMargin: Theme.spaceMd
-                                spacing: 4
-                                Icon {
-                                    name: "play_arrow"
-                                    size: Theme.iconSm
-                                    color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                }
-                                Label {
-                                    text: qsTr("Play All")
-                                    color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                    font.bold: true
-                                    font.pixelSize: Theme.fontXs
-                                }
+                        contentItem: RowLayout {
+                            spacing: 4
+                            Icon {
+                                name: "play_arrow"
+                                size: Theme.iconSm
+                                color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                            }
+                            Label {
+                                text: qsTr("Play All")
+                                color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                font.bold: true
+                                font.pixelSize: Theme.fontXs
+                                elide: Text.ElideRight
                             }
                         }
                     }
@@ -2003,27 +1999,25 @@ ScrollView {
                     Button {
                         id: shuffleLikedBtn
                         objectName: "libraryLikedShuffleButton"
+                        leftPadding: Theme.spaceMd
+                        rightPadding: Theme.spaceMd
                         enabled: likedSongsModel.count > 0
                         Accessible.name: qsTr("Shuffle liked songs")
                         HoverToolTip { text: qsTr("Play the liked list in shuffled order") }
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, true)
                         background: Rectangle { radius: Theme.radiusPill; color: shuffleLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
-                        contentItem: Item {
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.spaceMd
-                                anchors.rightMargin: Theme.spaceMd
-                                spacing: 4
-                                Icon {
-                                    name: "shuffle"
-                                    size: Theme.iconSm
-                                    color: Theme.textPrimary
-                                }
-                                Label {
-                                    text: qsTr("Shuffle")
-                                    color: Theme.textPrimary
-                                    font.pixelSize: Theme.fontXs
-                                }
+                        contentItem: RowLayout {
+                            spacing: 4
+                            Icon {
+                                name: "shuffle"
+                                size: Theme.iconSm
+                                color: Theme.textPrimary
+                            }
+                            Label {
+                                text: qsTr("Shuffle")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                elide: Text.ElideRight
                             }
                         }
                     }
@@ -2360,6 +2354,8 @@ ScrollView {
                                     objectName: "libraryPlaylistPillButton"
                                     property string playlistId: item.id
                                     Layout.fillWidth: true
+                                    leftPadding: Theme.spaceMd
+                                    rightPadding: Theme.spaceMd
                                     readonly property bool selected: item.id === libraryView.selectedPlaylistId
                                     text: item.name
                                         + (item.smart ? " · Smart" : " (" + item.trackCount + ")")
@@ -2374,25 +2370,20 @@ ScrollView {
                                         color: plPill.selected ? Theme.bgHover : Theme.bgElevated
                                         border.color: plPill.selected ? Theme.accent : Theme.borderSubtle
                                     }
-                                    contentItem: Item {
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: Theme.spaceMd
-                                            anchors.rightMargin: Theme.spaceMd
-                                            spacing: 4
-                                            Icon {
-                                                name: item.smart ? "star" : "music_note"
-                                                size: Theme.iconXs
-                                                color: Theme.textSecondary
-                                            }
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: plPill.text
-                                                color: Theme.textPrimary
-                                                font.pixelSize: Theme.fontSm
-                                                font.bold: plPill.selected
-                                                elide: Text.ElideRight
-                                            }
+                                    contentItem: RowLayout {
+                                        spacing: 4
+                                        Icon {
+                                            name: item.smart ? "star" : "music_note"
+                                            size: Theme.iconXs
+                                            color: Theme.textSecondary
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: plPill.text
+                                            color: Theme.textPrimary
+                                            font.pixelSize: Theme.fontSm
+                                            font.bold: plPill.selected
+                                            elide: Text.ElideRight
                                         }
                                     }
 
@@ -2467,20 +2458,17 @@ ScrollView {
                         Button {
                             id: libraryPlaylistPlayBtn
                             objectName: "libraryPlaylistPlayButton"
+                            leftPadding: 12
+                            rightPadding: 12
                             enabled: playlistTracksModel.count > 0
                             Accessible.name: qsTr("Play this playlist")
                             HoverToolTip { text: qsTr("Play the playlist from the first track") }
                             onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), 0, false)
                             background: Rectangle { radius: Theme.radiusPill; color: parent.enabled ? Theme.accent : Theme.bgSurface }
-                            contentItem: Item {
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    spacing: 4
-                                    Icon { name: "play_arrow"; size: Theme.iconSm; color: libraryPlaylistPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted }
-                                    Label { text: qsTr("Play"); color: libraryPlaylistPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs }
-                                }
+                            contentItem: RowLayout {
+                                spacing: 4
+                                Icon { name: "play_arrow"; size: Theme.iconSm; color: libraryPlaylistPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted }
+                                Label { text: qsTr("Play"); color: libraryPlaylistPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; elide: Text.ElideRight }
                             }
                         }
 

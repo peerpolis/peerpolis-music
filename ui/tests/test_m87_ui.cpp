@@ -53,6 +53,8 @@ private slots:
     void speedAndSleepButtonsDriveController();
     void popupOpensAboveButton();
     void checkedMarkIsRightAlignedAndNeverOverlapsLabel();
+    void collapsedButtonsRenderWithImplicitSize();
+    void noUnsizedBareItemContentItem();
     void iconSourceSweep();
 };
 
@@ -468,6 +470,122 @@ void TestM87Ui::checkedMarkIsRightAlignedAndNeverOverlapsLabel()
     QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
 
     m16::verifyNoWarnings(harness.warnings);
+}
+
+// UI M87.2 case A: the artist-page Play and Follow buttons (and any other
+// view this runtime case can instantiate cheaply) render at a real size
+// after the M87 sweep's bare-Item wrappers collapsed them to 0x0.
+void TestM87Ui::collapsedButtonsRenderWithImplicitSize()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+    QVERIFY(host.ready());
+
+    auto view = harness.comp(QStringLiteral("ArtistView"));
+    QVERIFY2(view->status() == QQmlComponent::Ready, qPrintable(view->errorString()));
+    std::unique_ptr<QQuickItem> artistView(
+        qobject_cast<QQuickItem*>(view->create(harness.engine.rootContext())));
+    QVERIFY(artistView != nullptr);
+    artistView->setParentItem(host.window.contentItem());
+    artistView->setSize(QSizeF(960, 720));
+    QTest::qWait(30);
+
+    QVariantMap hint{{QStringLiteral("title"), QStringLiteral("@")}};
+    QVERIFY(QMetaObject::invokeMethod(artistView.get(), "loadArtist",
+                                      Q_ARG(QVariant, QStringLiteral("artist-at")),
+                                      Q_ARG(QVariant, QVariant::fromValue(hint))));
+    QTest::qWait(30);
+    const QString statusId = bridge.lastRequestIdFor(QStringLiteral("library.followedArtists.status"));
+    QVERIFY(!statusId.isEmpty());
+    bridge.reply(statusId, QStringLiteral("library.followedArtists.status"),
+                 QVariantMap{{QStringLiteral("followed"), false},
+                             {QStringLiteral("artist_key"), QStringLiteral("artist-at")},
+                             {QStringLiteral("name"), QStringLiteral("@")}});
+    QTest::qWait(50);
+
+    // A padding-only shell renders 16x12 with the content painting
+    // outside it; content-driven sizing must give at least icon+label room.
+    auto assertSized = [&](const QString& name) {
+        QQuickItem* button = findByName(artistView.get(), name);
+        QVERIFY2(button != nullptr, qPrintable(name));
+        QVERIFY2(button->implicitWidth() >= 40,
+                 qPrintable(QStringLiteral("%1: collapsed implicitWidth %2 (expected content-driven size)")
+                                .arg(name).arg(button->implicitWidth())));
+        QVERIFY2(button->implicitHeight() >= 18,
+                 qPrintable(QStringLiteral("%1: collapsed implicitHeight %2").arg(name).arg(button->implicitHeight())));
+        QVERIFY2(button->width() >= 40,
+                 qPrintable(QStringLiteral("%1: collapsed width %2").arg(name).arg(button->width())));
+        QVERIFY2(button->height() >= 18,
+                 qPrintable(QStringLiteral("%1: collapsed height %2").arg(name).arg(button->height())));
+    };
+    assertSized(QStringLiteral("artistPlayButton"));
+    assertSized(QStringLiteral("artistFollowButton"));
+
+    QQuickItem* followLabel = findByName(artistView.get(), QStringLiteral("artistFollowLabel"));
+    QVERIFY(followLabel != nullptr);
+    QVERIFY2(!followLabel->property("text").toString().isEmpty(), "follow label text empty");
+    QQuickItem* followButton = findByName(artistView.get(), QStringLiteral("artistFollowButton"));
+    QVERIFY(followButton != nullptr);
+    const QPointF labelOrigin = followLabel->mapToItem(followButton, QPointF(0, 0));
+    QVERIFY2(followLabel->width() > 0, "follow label not laid out");
+    QVERIFY2(labelOrigin.x() >= 0,
+             qPrintable(QStringLiteral("follow label starts at %1, outside the button").arg(labelOrigin.x())));
+    QVERIFY2(labelOrigin.x() + followLabel->width() <= followButton->width() + 1.0,
+             qPrintable(QStringLiteral("follow label overflows the button (%1 + %2 > %3)")
+                            .arg(labelOrigin.x()).arg(followLabel->width()).arg(followButton->width())));
+
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+// UI M87.2 case B: source gate - no control may declare a bare
+// contentItem: Item wrapper with visible children unless the wrapper or
+// the control itself carries explicit sizing.
+void TestM87Ui::noUnsizedBareItemContentItem()
+{
+    const QString root = QStringLiteral(M87_SOURCE_DIR);
+    QStringList failures;
+    QDirIterator it(root, {QStringLiteral("*.qml")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const QString source = QString::fromUtf8(file.readAll());
+        const QString rel = QDir(root).relativeFilePath(path);
+
+        for (const QString& type : {QStringLiteral("Button"), QStringLiteral("ToolButton"),
+                                    QStringLiteral("ItemDelegate"), QStringLiteral("RoundButton")}) {
+            const QRegularExpression controlRe(QStringLiteral("(^|[\\s])") + type + QStringLiteral("[\\s]*\\{"));
+            int cfrom = 0;
+            while ((cfrom = controlRe.match(source, cfrom).hasMatch()
+                        ? controlRe.match(source, cfrom).capturedStart()
+                        : -1) >= 0) {
+                const int open = source.indexOf(QLatin1Char('{'), cfrom);
+                const QString block = braceBlock(source, open, &cfrom);
+                const QRegularExpression contentRe(QStringLiteral("contentItem:\\s*Item\\s*\\{"));
+                const auto cm = contentRe.match(block);
+                if (!cm.hasMatch()) continue;
+                // The bare wrapper's own body must contain visible children.
+                const int wrapperOpen = block.indexOf(QLatin1Char('{'), cm.capturedStart());
+                const QString wrapper = braceBlock(block, wrapperOpen);
+                const QRegularExpression childRe(
+                    QStringLiteral("(RowLayout|ColumnLayout|Icon|Label|Text)\\s*\\{"));
+                if (!childRe.match(wrapper).hasMatch()) continue;  // empty on purpose
+                // Either the wrapper or the control must carry sizing.
+                const QRegularExpression sizedRe(
+                    QStringLiteral("(implicitWidth|implicitHeight|Layout\\.preferredWidth|Layout\\.preferredHeight)\\s*:|(^|[\\s])(width|height)\\s*:"));
+                if (sizedRe.match(wrapper).hasMatch() || sizedRe.match(block).hasMatch()) continue;
+                const auto name = QRegularExpression(QStringLiteral("objectName:\\s*\"([^\"]+)\"")).match(block);
+                failures.append(QStringLiteral("%1:%2 unsized contentItem: Item wrapper (%3)")
+                                    .arg(rel)
+                                    .arg(source.left(open).count(QLatin1Char('\n')) + 1)
+                                    .arg(name.hasMatch() ? name.captured(1) : QStringLiteral("<unnamed>")));
+            }
+        }
+    }
+    QVERIFY2(failures.isEmpty(), qPrintable(failures.join(QStringLiteral("\n"))));
 }
 
 void TestM87Ui::iconSourceSweep()

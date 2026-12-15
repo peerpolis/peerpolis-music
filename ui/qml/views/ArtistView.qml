@@ -588,6 +588,8 @@ ScrollView {
                         Button {
                             id: playTopBtn
                             objectName: "artistPlayButton"
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
                             enabled: artistView.canUseHeaderActions && popularTracksModel.count > 0
                             Accessible.name: qsTr("Play the artist's most popular tracks in order")
                             HoverToolTip { text: qsTr("Play the artist's most popular tracks in order") }
@@ -596,23 +598,19 @@ ScrollView {
                                 radius: Theme.radiusPill
                                 color: playTopBtn.enabled ? (playTopBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
                             }
-                            contentItem: Item {
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spaceMd
-                                    anchors.rightMargin: Theme.spaceMd
-                                    spacing: 4
-                                    Icon {
-                                        name: "play_arrow"
-                                        size: Theme.iconSm
-                                        color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                    }
-                                    Label {
-                                        text: qsTr("Play Top Tracks")
-                                        color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                        font.bold: true
-                                        font.pixelSize: Theme.fontXs
-                                    }
+                            contentItem: RowLayout {
+                                spacing: 4
+                                Icon {
+                                    name: "play_arrow"
+                                    size: Theme.iconSm
+                                    color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                }
+                                Label {
+                                    text: qsTr("Play Top Tracks")
+                                    color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
                                 }
                             }
                         }
@@ -620,6 +618,8 @@ ScrollView {
                         Button {
                             id: followBtn
                             objectName: "artistFollowButton"
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
                             enabled: artistView.canFollow
                             text: artistView.isFollowed ? qsTr("Following") : qsTr("Follow")
                             Accessible.name: artistView.followTooltip
@@ -637,25 +637,21 @@ ScrollView {
                                 border.color: artistView.isFollowed ? Theme.accent : Theme.borderSubtle
                                 border.width: 1
                             }
-                            contentItem: Item {
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spaceMd
-                                    anchors.rightMargin: Theme.spaceMd
-                                    spacing: 4
-                                    Icon {
-                                        visible: artistView.isFollowed
-                                        name: "check"
-                                        size: Theme.iconXs
-                                        color: Theme.accent
-                                    }
-                                    Label {
-                                        objectName: "artistFollowLabel"
-                                        text: followBtn.text
-                                        color: artistView.isFollowed ? Theme.accent : Theme.textPrimary
-                                        font.bold: true
-                                        font.pixelSize: Theme.fontXs
-                                    }
+                            contentItem: RowLayout {
+                                spacing: 4
+                                Icon {
+                                    visible: artistView.isFollowed
+                                    name: "check"
+                                    size: Theme.iconXs
+                                    color: Theme.accent
+                                }
+                                Label {
+                                    objectName: "artistFollowLabel"
+                                    text: followBtn.text
+                                    color: artistView.isFollowed ? Theme.accent : Theme.textPrimary
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
                                 }
                             }
                         }

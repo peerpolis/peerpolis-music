@@ -1173,6 +1173,8 @@ Item {
                                     Button {
                                         id: playRelBtn
                                         objectName: "playReleaseButton"
+                                        leftPadding: 12
+                                        rightPadding: 12
                                         enabled: relCard.modelData.tracks && relCard.modelData.tracks.length > 0
                                         Accessible.name: qsTr("Play release")
                                         HoverToolTip { text: qsTr("Play this release from its first track") }
@@ -1181,23 +1183,19 @@ Item {
                                             radius: Theme.radiusPill
                                             color: playRelBtn.enabled ? (playRelBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
                                         }
-                                        contentItem: Item {
-                                            RowLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 12
-                                                anchors.rightMargin: 12
-                                                spacing: 4
-                                                Icon {
-                                                    name: "play_arrow"
-                                                    size: Theme.iconSm
-                                                    color: playRelBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                                }
-                                                Label {
-                                                    text: qsTr("Play Release")
-                                                    color: playRelBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                                    font.bold: true
-                                                    font.pixelSize: Theme.fontXs
-                                                }
+                                        contentItem: RowLayout {
+                                            spacing: 4
+                                            Icon {
+                                                name: "play_arrow"
+                                                size: Theme.iconSm
+                                                color: playRelBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                            }
+                                            Label {
+                                                text: qsTr("Play Release")
+                                                color: playRelBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                                font.bold: true
+                                                font.pixelSize: Theme.fontXs
+                                                elide: Text.ElideRight
                                             }
                                         }
                                     }

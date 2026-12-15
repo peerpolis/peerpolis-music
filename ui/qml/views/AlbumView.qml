@@ -1015,6 +1015,8 @@ ScrollView {
                         Button {
                             id: playAlbumBtn
                             objectName: "albumPlayButton"
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             Accessible.name: qsTr("Play the album")
                             HoverToolTip { text: qsTr("Play the album from the first track") }
@@ -1023,23 +1025,19 @@ ScrollView {
                                 radius: Theme.radiusPill
                                 color: playAlbumBtn.enabled ? (playAlbumBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
                             }
-                            contentItem: Item {
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spaceMd
-                                    anchors.rightMargin: Theme.spaceMd
-                                    spacing: 4
-                                    Icon {
-                                        name: "play_arrow"
-                                        size: Theme.iconSm
-                                        color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                    }
-                                    Label {
-                                        text: qsTr("Play")
-                                        color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                        font.bold: true
-                                        font.pixelSize: Theme.fontXs
-                                    }
+                            contentItem: RowLayout {
+                                spacing: 4
+                                Icon {
+                                    name: "play_arrow"
+                                    size: Theme.iconSm
+                                    color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                }
+                                Label {
+                                    text: qsTr("Play")
+                                    color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
                                 }
                             }
                         }
@@ -1047,6 +1045,8 @@ ScrollView {
                         Button {
                             id: shuffleAlbumBtn
                             objectName: "albumShuffleButton"
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
                             Accessible.name: qsTr("Shuffle the album")
                             HoverToolTip { text: qsTr("Play the album in shuffled order") }
@@ -1056,22 +1056,18 @@ ScrollView {
                                 color: shuffleAlbumBtn.hovered ? Theme.bgHover : Theme.bgSurface
                                 border.color: Theme.borderSubtle
                             }
-                            contentItem: Item {
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spaceMd
-                                    anchors.rightMargin: Theme.spaceMd
-                                    spacing: 4
-                                    Icon {
-                                        name: "shuffle"
-                                        size: Theme.iconSm
-                                        color: Theme.textPrimary
-                                    }
-                                    Label {
-                                        text: qsTr("Shuffle")
-                                        color: Theme.textPrimary
-                                        font.pixelSize: Theme.fontXs
-                                    }
+                            contentItem: RowLayout {
+                                spacing: 4
+                                Icon {
+                                    name: "shuffle"
+                                    size: Theme.iconSm
+                                    color: Theme.textPrimary
+                                }
+                                Label {
+                                    text: qsTr("Shuffle")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
                                 }
                             }
                         }
@@ -1079,6 +1075,8 @@ ScrollView {
                         Button {
                             id: saveAlbumBtn
                             objectName: "albumSaveButton"
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceMd
                             enabled: albumView.canUseHeaderActions
                             text: albumView.isSaved ? qsTr("Favorited") : qsTr("Favorite")
                             Accessible.name: albumView.isSaved
@@ -1099,24 +1097,20 @@ ScrollView {
                                 border.color: albumView.isSaved ? Theme.accent : Theme.borderSubtle
                                 border.width: 1
                             }
-                            contentItem: Item {
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spaceMd
-                                    anchors.rightMargin: Theme.spaceMd
-                                    spacing: 4
-                                    Icon {
-                                        visible: albumView.isSaved
-                                        name: "check"
-                                        size: Theme.iconXs
-                                        color: Theme.accent
-                                    }
-                                    Label {
-                                        text: saveAlbumBtn.text
-                                        color: albumView.isSaved ? Theme.accent : Theme.textPrimary
-                                        font.bold: true
-                                        font.pixelSize: Theme.fontXs
-                                    }
+                            contentItem: RowLayout {
+                                spacing: 4
+                                Icon {
+                                    visible: albumView.isSaved
+                                    name: "check"
+                                    size: Theme.iconXs
+                                    color: Theme.accent
+                                }
+                                Label {
+                                    text: saveAlbumBtn.text
+                                    color: albumView.isSaved ? Theme.accent : Theme.textPrimary
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontXs
+                                    elide: Text.ElideRight
                                 }
                             }
                         }

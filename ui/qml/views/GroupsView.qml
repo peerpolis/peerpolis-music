@@ -2152,6 +2152,8 @@ Item {
                                 Button {
                                     id: startPartyHdrBtn
                                     objectName: "selectedGroupPartyButton"
+                                    leftPadding: 12
+                                    rightPadding: 12
                                     visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_SELF"
                                     enabled: groupsView.daemonOnline
                                     readonly property bool isCurrentParty: groupsView.partyActive && groupsView.selectedGroupId === groupsView.activePartyGroupId
@@ -2176,23 +2178,19 @@ Item {
                                         border.color: Theme.accent
                                         border.width: 1
                                     }
-                                    contentItem: Item {
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 12
-                                            anchors.rightMargin: 12
-                                            spacing: 4
-                                            Icon {
-                                                name: "celebration"
-                                                size: Theme.iconSm
-                                                color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
-                                            }
-                                            Label {
-                                                text: startPartyHdrBtn.isCurrentParty ? qsTr("Open Listening Party") : qsTr("Start / Join Listening Party")
-                                                color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
-                                                font.bold: true
-                                                font.pixelSize: Theme.fontXs
-                                            }
+                                    contentItem: RowLayout {
+                                        spacing: 4
+                                        Icon {
+                                            name: "celebration"
+                                            size: Theme.iconSm
+                                            color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
+                                        }
+                                        Label {
+                                            text: startPartyHdrBtn.isCurrentParty ? qsTr("Open Listening Party") : qsTr("Start / Join Listening Party")
+                                            color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
+                                            font.bold: true
+                                            font.pixelSize: Theme.fontXs
+                                            elide: Text.ElideRight
                                         }
                                     }
                                 }
