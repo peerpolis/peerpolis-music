@@ -1,9 +1,12 @@
 #pragma once
 
+#include <QLoggingCategory>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
+
+Q_DECLARE_LOGGING_CATEGORY(lcPeerPolisCast)
 
 class CoreBridge;
 
@@ -49,9 +52,11 @@ signals:
     void connected(const QString& deviceName);
     void connectFailed(const QString& code, const QString& message);
     void prepareFailed(const QString& code, const QString& message);
-    void started(const QString& deviceName, qint64 positionMs);
+    void started(const QString& deviceName, qint64 positionMs, qint64 durationMs = 0,
+                 const QString& transport = QString());
     void startFailed(const QString& code, const QString& message, qint64 fallbackPositionMs);
     void transportChanged(const QString& transport, qint64 positionMs);
+    void transportFailed(const QString& code, const QString& message);
     void stopFinished(qint64 lastPositionMs);
     void castStateChanged(const QVariantMap& state);
 };

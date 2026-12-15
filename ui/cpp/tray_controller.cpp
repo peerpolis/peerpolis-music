@@ -95,7 +95,8 @@ void TrayController::refresh()
 {
     const bool casting = m_cast != nullptr && m_cast->casting();
     const bool playing = casting
-                             ? (m_cast->transport() == QLatin1String("PLAYING"))
+                             ? (m_cast->transport() == QLatin1String("PLAYING") ||
+                                m_cast->transport() == QLatin1String("BUFFERING"))
                              : (m_audio != nullptr && m_audio->playing());
     const bool hasTrack = (m_audio != nullptr && m_audio->hasCurrentTrack()) || casting;
 

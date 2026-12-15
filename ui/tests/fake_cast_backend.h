@@ -65,7 +65,7 @@ public:
             emit startFailed(m_failCode, m_failMessage, m_failFallbackMs);
             return;
         }
-        emit started(m_deviceName, positionMs);
+        emit started(m_deviceName, positionMs, m_durationMs, m_startTransport);
     }
     void stop(const QString& reason) override {
         calls.append(QStringLiteral("stop"));
@@ -75,6 +75,10 @@ public:
     void transport(const QString& action, qint64 positionMs) override {
         calls.append(QStringLiteral("transport:") + action);
         lastTransportPosition = positionMs;
+        if (m_transportFail) {
+            emit transportFailed(m_failCode, m_failMessage);
+            return;
+        }
         emit transportChanged(action == QStringLiteral("pause")
                                   ? QStringLiteral("PAUSED")
                                   : QStringLiteral("PLAYING"),
@@ -92,6 +96,8 @@ public:
     void setPrepareFail(bool value) { m_prepareFail = value; }
     void setStartFail(bool value) { m_startFail = value; }
     void setConnectFail(bool value) { m_connectFail = value; }
+    void setTransportFail(bool value) { m_transportFail = value; }
+    void setStartTransport(const QString& transport) { m_startTransport = transport; }
     void setFailCode(const QString& code, const QString& message) {
         m_failCode = code;
         m_failMessage = message;
@@ -127,6 +133,8 @@ private:
     bool m_prepareFail = false;
     bool m_startFail = false;
     bool m_connectFail = false;
+    bool m_transportFail = false;
+    QString m_startTransport{QStringLiteral("PLAYING")};
     QString m_failCode{QStringLiteral("renderer_unreachable")};
     QString m_failMessage{QStringLiteral("Could not reach the device.")};
     qint64 m_failFallbackMs = 0;

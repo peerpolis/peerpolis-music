@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 
 	vcast "github.com/vishen/go-chromecast/cast"
 	pb "github.com/vishen/go-chromecast/cast/proto"
@@ -33,11 +34,13 @@ type FakeConn struct {
 
 	appID          string
 	transportID    string
+	sessionID      string
 	playerState    string
 	idleReason     string
 	currentTime    float64
 	duration       float64
 	mediaSessionID int
+	mediaPolls     int
 
 	lastURL         string
 	lastContentType string
@@ -64,6 +67,20 @@ type FakeConn struct {
 	EmptyMediaPolls int
 	// StartErr, when non-nil, is returned by Start.
 	StartErr error
+	// DialFailCount fails the first N Start calls before succeeding.
+	DialFailCount int
+	// LaunchDelay delays RECEIVER_STATUS after LAUNCH (simulates cold TV boot).
+	LaunchDelay time.Duration
+	// LoadSilentThenPlaying drops the direct LOAD reply while transitioning the
+	// receiver into PLAYING so a subsequent GET_STATUS discovers live playback.
+	LoadSilentThenPlaying bool
+	// ConfirmReceiverStop makes receiver-0 STOP(sessionId) close CC1AD845 and
+	// reply with RECEIVER_STATUS without applications.
+	ConfirmReceiverStop bool
+	// ReturnZeroMediaSessionOnLoad returns mediaSessionId=0 on the next LOAD reply.
+	ReturnZeroMediaSessionOnLoad bool
+	// FailMediaOnceInvalidSession replies INVALID_REQUEST to the next PAUSE/PLAY/SEEK.
+	FailMediaOnceInvalidSession bool
 }
 
 // NewFakeConn builds a fake connection in the STOPPED state.
@@ -80,6 +97,10 @@ func NewFakeConn() *FakeConn {
 func (f *FakeConn) Start(string, int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.DialFailCount > 0 {
+		f.DialFailCount--
+		return errors.New("transient dial failure")
+	}
 	if f.StartErr != nil {
 		return f.StartErr
 	}
@@ -143,6 +164,21 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 	if kind == "LOAD" && f.SilentOnLoad {
 		return nil
 	}
+	if kind == "LOAD" && f.LoadSilentThenPlaying {
+		f.mu.Lock()
+		media, _ := body["media"].(map[string]any)
+		f.lastURL, _ = media["contentId"].(string)
+		f.lastContentType, _ = media["contentType"].(string)
+		f.lastMetadata, _ = media["metadata"].(map[string]any)
+		f.mediaSessionID++
+		if current, ok := body["currentTime"].(float64); ok {
+			f.currentTime = current
+		}
+		f.playerState = "PLAYING"
+		f.idleReason = ""
+		f.mu.Unlock()
+		return nil
+	}
 
 	switch kind {
 	case "CONNECT", "CLOSE":
@@ -152,6 +188,7 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 			f.push(f.receiverStatus(requestID))
 		} else {
 			f.mu.Lock()
+			f.mediaPolls++
 			empty := f.EmptyMediaPolls > 0
 			if empty {
 				f.EmptyMediaPolls--
@@ -171,9 +208,12 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 	case "LAUNCH":
 		f.mu.Lock()
 		launchErr := f.LaunchErrorReason
-		if launchErr == "" && !f.FailLaunch {
+		delay := f.LaunchDelay
+		failLaunch := f.FailLaunch
+		if launchErr == "" && !failLaunch && delay <= 0 {
 			f.appID = "CC1AD845"
 			f.transportID = "transport-1"
+			f.sessionID = "session-1"
 			f.ReceiverClosed = false
 		}
 		f.mu.Unlock()
@@ -183,6 +223,21 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 				"requestId": requestID,
 				"reason":    launchErr,
 			}))
+		} else if delay > 0 && !failLaunch {
+			go func(reqID int, wait time.Duration) {
+				time.Sleep(wait)
+				f.mu.Lock()
+				if f.closed {
+					f.mu.Unlock()
+					return
+				}
+				f.appID = "CC1AD845"
+				f.transportID = "transport-1"
+				f.sessionID = "session-1"
+				f.ReceiverClosed = false
+				f.mu.Unlock()
+				f.push(f.receiverStatus(reqID))
+			}(requestID, delay)
 		} else {
 			f.push(f.receiverStatus(requestID))
 		}
@@ -211,6 +266,10 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 		f.lastContentType, _ = media["contentType"].(string)
 		f.lastMetadata, _ = media["metadata"].(map[string]any)
 		f.mediaSessionID++
+		zeroSessionReply := f.ReturnZeroMediaSessionOnLoad
+		if zeroSessionReply {
+			f.ReturnZeroMediaSessionOnLoad = false
+		}
 		if current, ok := body["currentTime"].(float64); ok {
 			f.currentTime = current
 		}
@@ -224,26 +283,106 @@ func (f *FakeConn) Send(requestID int, payload vcast.Payload, sourceID, destinat
 		} else if f.NeverPlaying {
 			f.playerState = "BUFFERING"
 			f.idleReason = ""
+		} else if zeroSessionReply {
+			f.playerState = "BUFFERING"
+			f.idleReason = ""
 		} else {
 			f.playerState = "PLAYING"
 			f.idleReason = ""
 		}
+		dur := f.duration
+		cur := f.currentTime
+		st := f.playerState
 		f.mu.Unlock()
+		if zeroSessionReply {
+			status := vcast.MediaStatusResponse{
+				PayloadHeader: vcast.PayloadHeader{Type: "MEDIA_STATUS", RequestId: requestID},
+				Status: []vcast.Media{{
+					MediaSessionId: 0,
+					PlayerState:    st,
+					CurrentTime:    float32(cur),
+					Media:          vcast.MediaItem{Duration: float32(dur)},
+				}},
+			}
+			f.push(castMessageWithMeta(transportID, "sender-0", "urn:x-cast:com.google.cast.media", status))
+			return nil
+		}
 		f.push(f.mediaStatus(requestID))
 	case "PAUSE":
+		f.mu.Lock()
+		failInvalid := f.FailMediaOnceInvalidSession
+		if failInvalid {
+			f.FailMediaOnceInvalidSession = false
+		}
+		transportID := f.transportID
+		f.mu.Unlock()
+		if failInvalid {
+			f.push(castMessageWithMeta(transportID, "sender-0", "urn:x-cast:com.google.cast.media", map[string]any{
+				"type":      "INVALID_REQUEST",
+				"requestId": requestID,
+				"reason":    "INVALID_MEDIA_SESSION_ID",
+			}))
+			return nil
+		}
 		f.setState("PAUSED", "")
 		f.push(f.mediaStatus(requestID))
 	case "PLAY":
+		f.mu.Lock()
+		failInvalid := f.FailMediaOnceInvalidSession
+		if failInvalid {
+			f.FailMediaOnceInvalidSession = false
+		}
+		transportID := f.transportID
+		f.mu.Unlock()
+		if failInvalid {
+			f.push(castMessageWithMeta(transportID, "sender-0", "urn:x-cast:com.google.cast.media", map[string]any{
+				"type":      "INVALID_REQUEST",
+				"requestId": requestID,
+				"reason":    "INVALID_MEDIA_SESSION_ID",
+			}))
+			return nil
+		}
 		f.setState("PLAYING", "")
 		f.push(f.mediaStatus(requestID))
 	case "SEEK":
 		f.mu.Lock()
-		if current, ok := body["currentTime"].(float64); ok {
-			f.currentTime = current
+		failInvalid := f.FailMediaOnceInvalidSession
+		if failInvalid {
+			f.FailMediaOnceInvalidSession = false
+		}
+		transportID := f.transportID
+		if !failInvalid {
+			if current, ok := body["currentTime"].(float64); ok {
+				f.currentTime = current
+			}
 		}
 		f.mu.Unlock()
+		if failInvalid {
+			f.push(castMessageWithMeta(transportID, "sender-0", "urn:x-cast:com.google.cast.media", map[string]any{
+				"type":      "INVALID_REQUEST",
+				"requestId": requestID,
+				"reason":    "INVALID_MEDIA_SESSION_ID",
+			}))
+			return nil
+		}
 		f.push(f.mediaStatus(requestID))
 	case "STOP":
+		if destinationID == "receiver-0" {
+			f.mu.Lock()
+			confirm := f.ConfirmReceiverStop
+			if confirm {
+				f.appID = ""
+				f.transportID = ""
+				f.sessionID = ""
+				f.playerState = "IDLE"
+				f.idleReason = "CANCELLED"
+			}
+			f.mu.Unlock()
+			if confirm {
+				f.push(f.receiverStatus(requestID))
+			}
+			return nil
+		}
 		f.setState("IDLE", "CANCELLED")
 		f.push(f.mediaStatus(requestID))
 	default:
@@ -297,6 +436,30 @@ func (f *FakeConn) MediaSessionID() int {
 	return f.mediaSessionID
 }
 
+// SetMediaSessionID overrides the reported mediaSessionId (tests).
+func (f *FakeConn) SetMediaSessionID(id int) {
+	f.mu.Lock()
+	f.mediaSessionID = id
+	f.mu.Unlock()
+}
+
+// MediaStatusPollCount returns the number of media GET_STATUS polls received.
+func (f *FakeConn) MediaStatusPollCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mediaPolls
+}
+
+// SetRunningReceiver seeds CC1AD845 as already running (for reconnect tests).
+func (f *FakeConn) SetRunningReceiver(transportID, sessionID string) {
+	f.mu.Lock()
+	f.appID = "CC1AD845"
+	f.transportID = transportID
+	f.sessionID = sessionID
+	f.ReceiverClosed = false
+	f.mu.Unlock()
+}
+
 // PushRaw injects an unsolicited CASTV2 message onto MsgChan().
 func (f *FakeConn) PushRaw(sourceID, destinationID, namespace string, payload any) {
 	f.push(castMessageWithMeta(sourceID, destinationID, namespace, payload))
@@ -329,17 +492,17 @@ func (f *FakeConn) push(msg *pb.CastMessage) {
 
 func (f *FakeConn) receiverStatus(requestID int) *pb.CastMessage {
 	f.mu.Lock()
-	appID, transportID := f.appID, f.transportID
+	appID, transportID, sessionID := f.appID, f.transportID, f.sessionID
 	closed := f.ReceiverClosed
 	f.mu.Unlock()
 	if closed {
-		appID, transportID = "", ""
+		appID, transportID, sessionID = "", "", ""
 	}
 	status := vcast.ReceiverStatusResponse{
 		PayloadHeader: vcast.PayloadHeader{Type: "RECEIVER_STATUS", RequestId: requestID},
 	}
 	if appID != "" {
-		status.Status.Applications = []vcast.Application{{AppId: appID, TransportId: transportID}}
+		status.Status.Applications = []vcast.Application{{AppId: appID, TransportId: transportID, SessionId: sessionID}}
 	}
 	return castMessageWithMeta("receiver-0", "sender-0", "urn:x-cast:com.google.cast.receiver", status)
 }

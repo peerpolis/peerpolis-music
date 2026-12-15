@@ -53,17 +53,18 @@ const (
 	castResolveTimeout     = 3 * time.Second
 	castPreflightTimeout   = 3 * time.Second
 	castStartTimeout       = 8 * time.Second
-	// Cold receiver launch on Google TV switching away from another app needs up to 15 s.
-	castConnectTimeout = 15 * time.Second
-	// Chromecast needs a dial + receiver status + launch + load round trip.
-	castChromecastStartTimeout = 12 * time.Second
-	castTransportTimeout       = 5 * time.Second
-	castStopTimeout            = 6 * time.Second
-	castManifestPageSize       = 500
-	castManifestMaxScan        = 2000
-	castManifestMaxPages       = 4
-	castMaxTextBytes           = 512
-	castMaxURLLen              = 512
+	// Cold receiver wake-up + launch on Google TV switching away from another app
+	// needs up to 30 s; full cold start (dial retry + launch + load + verify) up to 45 s.
+	castConnectTimeout             = 30 * time.Second
+	castChromecastStartTimeout     = 45 * time.Second
+	castChromecastWarmStartTimeout = 25 * time.Second
+	castTransportTimeout           = 5 * time.Second
+	castStopTimeout                = 6 * time.Second
+	castManifestPageSize           = 500
+	castManifestMaxScan            = 2000
+	castManifestMaxPages           = 4
+	castMaxTextBytes               = 512
+	castMaxURLLen                  = 512
 )
 
 // User-facing copy. Each string is asserted verbatim by the M66 tests.
@@ -507,8 +508,24 @@ func newCastManager(client castRPCClient, settings *config.SettingsStore, logger
 		localSrv:    cast.NewLocalMediaServer(logger),
 	}
 	m.dlna = cast.NewSession(m.onEvent, time.Now)
-	m.chrome = chromecast.NewSession(m.onEvent, time.Now, nil)
+	chromeSess := chromecast.NewSession(m.onEvent, time.Now, nil)
+	chromeSess.SetLogger(logger)
+	m.chrome = chromeSess
 	return m
+}
+
+func (m *castManager) logInfo(msg string, args ...any) {
+	if m == nil || m.logger == nil {
+		return
+	}
+	m.logger.Info(msg, args...)
+}
+
+func (m *castManager) logWarn(msg string, args ...any) {
+	if m == nil || m.logger == nil {
+		return
+	}
+	m.logger.Warn(msg, args...)
 }
 
 // sessionFor returns the session for one transport kind.
@@ -806,21 +823,42 @@ func (m *castManager) onEvent(ev cast.Event) {
 		m.activeKind = ""
 		m.mu.Unlock()
 	}
+	connected := false
+	deviceUDN := ""
 	if ev.State == cast.EventEnded {
 		m.mu.Lock()
 		kind := m.activeKind
 		m.mu.Unlock()
 		// A Chromecast session stays connected after end-of-track; only release
 		// the active kind when the transport really disconnected.
-		if kind != "" && !m.sessionFor(kind).Connected() {
-			m.mu.Lock()
-			m.activeKind = ""
-			m.mu.Unlock()
+		if kind != "" {
+			sess := m.sessionFor(kind)
+			connected = sess.Connected()
+			deviceUDN = sess.Snapshot().DeviceUDN
+			if !connected {
+				m.mu.Lock()
+				m.activeKind = ""
+				m.mu.Unlock()
+			}
 		}
+	} else if sess := m.activeSession(); sess != nil {
+		connected = sess.Connected() || sess.Active()
+		deviceUDN = sess.Snapshot().DeviceUDN
+	}
+	if ev.State == cast.EventLost || ev.State == cast.EventEnded || ev.State == cast.EventIdle {
+		m.logInfo("cast.state",
+			"state", ev.State,
+			"transport", ev.Transport,
+			"connected", connected,
+			"ended_reason", ev.EndedReason,
+			"error_code", ev.ErrorCode,
+		)
 	}
 	m.emit("cast.state", map[string]any{
 		"state":                ev.State,
 		"device_name":          ev.DeviceName,
+		"device_udn":           deviceUDN,
+		"connected":            connected,
 		"position_ms":          ev.PositionMS,
 		"duration_ms":          ev.DurationMS,
 		"transport":            ev.Transport,
@@ -1169,6 +1207,7 @@ func (m *castManager) prepare(ctx context.Context, device cast.Device, in castTr
 
 	var (
 		handoff  *castHandoff
+		tier     string
 		tier1Err *cast.Error
 		tier2Err *cast.Error
 	)
@@ -1176,12 +1215,18 @@ func (m *castManager) prepare(ctx context.Context, device cast.Device, in castTr
 	// Tier 1: Daemon Unified Library (/media/tr<hash>).
 	if daemonReady {
 		handoff, tier1Err = m.resolveHandoff(ctx, status, device, in)
+		if handoff != nil {
+			tier = "tier1_library"
+		}
 	}
 
 	// Tier 2: Daemon Loopback Stream Proxy (/cast/<token>) for http(s):// streams only.
 	if handoff == nil && daemonReady && isCastHTTPStreamURL(in.StreamURL) {
 		if tier1Err == nil || cast.ErrorCode(tier1Err) == "track_not_in_library" {
 			handoff, tier2Err = m.registerCastSource(ctx, status, device, in)
+			if handoff != nil {
+				tier = "tier2_proxy"
+			}
 		}
 	}
 
@@ -1190,23 +1235,37 @@ func (m *castManager) prepare(ctx context.Context, device cast.Device, in castTr
 	if handoff == nil {
 		var tier3Err *cast.Error
 		handoff, tier3Err = m.prepareLocalFile(ctx, device, in)
+		if handoff != nil {
+			tier = "tier3_local"
+		}
 		if handoff == nil && tier3Err != nil && !daemonReady {
+			m.logWarn("cast.prepare.failed", "kind", device.TransportKind(), "code", tier3Err.Code)
 			return "", castPrepare{}, tier3Err
 		}
 	}
 
 	if handoff == nil {
-		if !daemonReady {
-			return "", castPrepare{}, cast.NewError("track_not_available_offline", castCopyOfflineOnly)
+		var failErr *cast.Error
+		switch {
+		case !daemonReady:
+			failErr = cast.NewError("track_not_available_offline", castCopyOfflineOnly)
+		case tier2Err != nil:
+			failErr = tier2Err
+		case tier1Err != nil:
+			failErr = tier1Err
+		default:
+			failErr = cast.NewError("track_not_in_library", castCopyNotLibrary)
 		}
-		if tier2Err != nil {
-			return "", castPrepare{}, tier2Err
-		}
-		if tier1Err != nil {
-			return "", castPrepare{}, tier1Err
-		}
-		return "", castPrepare{}, cast.NewError("track_not_in_library", castCopyNotLibrary)
+		m.logWarn("cast.prepare.failed", "kind", device.TransportKind(), "code", failErr.Code)
+		return "", castPrepare{}, failErr
 	}
+	m.logInfo("cast.prepare.ok",
+		"kind", device.TransportKind(),
+		"tier", tier,
+		"mime", handoff.mimeType,
+		"has_art", strings.TrimSpace(handoff.track.ArtURL) != "",
+		"duration_ms", handoff.durationMS,
+	)
 	entry := castPrepare{
 		device:     device,
 		handoff:    *handoff,
@@ -1731,10 +1790,18 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 		return cast.Snapshot{}, cast.NewError("already_casting", "Already casting to another device.")
 	}
 	session := m.sessionFor(kind)
+	snap := session.Snapshot()
+	warm := (session.Connected() || session.Active()) && snap.DeviceUDN == entry.device.UDN
 	budget := castStartTimeout
 	if kind == cast.KindChromecast {
-		budget = castChromecastStartTimeout
+		if warm {
+			budget = castChromecastWarmStartTimeout
+		} else {
+			budget = castChromecastStartTimeout
+		}
 	}
+	startedAt := m.now()
+	m.logInfo("cast.start.begin", "kind", kind, "warm", warm, "budget_ms", budget.Milliseconds())
 	startCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	req := cast.StartRequest{
@@ -1746,25 +1813,34 @@ func (m *castManager) start(ctx context.Context, token, deviceUDN string, positi
 		DurationMS:  entry.durationMS,
 		LocalPaused: localPaused,
 	}
-	snap := session.Snapshot()
 	var err error
-	if (session.Connected() || session.Active()) && snap.DeviceUDN == entry.device.UDN {
+	if warm {
 		err = session.Load(startCtx, req)
 	} else {
 		err = session.Start(startCtx, req)
 	}
+	elapsedMS := m.now().Sub(startedAt).Milliseconds()
 	if err != nil {
 		code := cast.ErrorCode(err)
 		if code == "" {
 			code = "renderer_unreachable"
 		}
+		m.logWarn("cast.start.failed", "kind", kind, "warm", warm, "code", code, "elapsed_ms", elapsedMS)
 		return cast.Snapshot{}, cast.NewError(code, err.Error())
 	}
 	m.mu.Lock()
 	m.activeKind = kind
 	m.mu.Unlock()
 	m.rememberDevice(entry.device)
-	return session.Snapshot(), nil
+	outSnap := session.Snapshot()
+	m.logInfo("cast.start.ok",
+		"kind", kind,
+		"warm", warm,
+		"transport", outSnap.Transport,
+		"duration_ms", outSnap.DurationMS,
+		"elapsed_ms", elapsedMS,
+	)
+	return outSnap, nil
 }
 
 // rememberDevice persists the last renderer (identity + endpoints only).
@@ -2404,6 +2480,8 @@ func (r *Router) handleCastConnect(ctx context.Context, reqJSON []byte) []byte {
 		return EncodeOK(map[string]any{"connected": false, "code": code, "message": gate.Message})
 	}
 	session := m.sessionFor(device.TransportKind())
+	startedAt := m.now()
+	m.logInfo("cast.connect.begin", "kind", device.TransportKind(), "budget_ms", castConnectTimeout.Milliseconds())
 	callCtx, cancel := context.WithTimeout(ctx, castConnectTimeout)
 	defer cancel()
 	if err := session.Connect(callCtx, device); err != nil {
@@ -2411,11 +2489,13 @@ func (r *Router) handleCastConnect(ctx context.Context, reqJSON []byte) []byte {
 		if code == "" {
 			code = "renderer_unreachable"
 		}
+		m.logWarn("cast.connect.failed", "kind", device.TransportKind(), "code", code, "elapsed_ms", m.now().Sub(startedAt).Milliseconds())
 		return EncodeOK(map[string]any{"connected": false, "code": code, "message": err.Error()})
 	}
 	m.mu.Lock()
 	m.activeKind = device.TransportKind()
 	m.mu.Unlock()
+	m.logInfo("cast.connect.ok", "kind", device.TransportKind(), "elapsed_ms", m.now().Sub(startedAt).Milliseconds())
 	return EncodeOK(map[string]any{
 		"connected":   true,
 		"device_name": device.Name,
@@ -2448,6 +2528,7 @@ func (r *Router) handleCastStart(ctx context.Context, reqJSON []byte) []byte {
 		"started":     true,
 		"device_name": snap.DeviceName,
 		"position_ms": snap.PositionMS,
+		"duration_ms": snap.DurationMS,
 		"transport":   snap.Transport,
 	})
 }
@@ -2464,8 +2545,9 @@ func (r *Router) handleCastTransport(ctx context.Context, reqJSON []byte) []byte
 	transportCtx, cancel := context.WithTimeout(ctx, castTransportTimeout)
 	defer cancel()
 	session := m.activeSession()
+	action := strings.ToLower(strings.TrimSpace(req.Action))
 	var err error
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	switch action {
 	case "play", "resume":
 		err = session.Resume(transportCtx)
 	case "pause":
@@ -2480,9 +2562,11 @@ func (r *Router) handleCastTransport(ctx context.Context, reqJSON []byte) []byte
 		if code == "" {
 			code = "renderer_unreachable"
 		}
+		m.logWarn("cast.transport.failed", "action", action, "code", code)
 		return EncodeOK(map[string]any{"ok": false, "code": code, "message": err.Error()})
 	}
 	snap := m.activeSession().Snapshot()
+	m.logInfo("cast.transport.ok", "action", action, "transport", snap.Transport, "position_ms", snap.PositionMS)
 	return EncodeOK(map[string]any{
 		"ok":          true,
 		"transport":   snap.Transport,
@@ -2502,11 +2586,13 @@ func (r *Router) handleCastStop(ctx context.Context, reqJSON []byte) []byte {
 	if len(strings.TrimSpace(string(reqJSON))) > 0 {
 		_ = json.Unmarshal(reqJSON, &req)
 	}
+	reason := strings.TrimSpace(req.Reason)
 	session := m.activeSession()
 	// UI M66.11: a queue transition on Chromecast keeps the CASTV2 connection
 	// alive so the next track can LOAD in-session without tearing down CC1AD845.
-	if strings.EqualFold(strings.TrimSpace(req.Reason), "queue") && session == m.chrome && session.Connected() {
+	if strings.EqualFold(reason, "queue") && session == m.chrome && session.Connected() {
 		snap := session.Snapshot()
+		m.logInfo("cast.stop.kept_alive", "reason", reason, "last_position_ms", snap.PositionMS)
 		return EncodeOK(map[string]any{"stopped": true, "last_position_ms": snap.PositionMS})
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, castStopTimeout)
@@ -2515,6 +2601,7 @@ func (r *Router) handleCastStop(ctx context.Context, reqJSON []byte) []byte {
 	m.mu.Lock()
 	m.activeKind = ""
 	m.mu.Unlock()
+	m.logInfo("cast.stop.ok", "reason", reason, "last_position_ms", last, "had_err", err != nil)
 	if err != nil {
 		return EncodeOK(map[string]any{"stopped": true, "last_position_ms": last})
 	}

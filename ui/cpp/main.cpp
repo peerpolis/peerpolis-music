@@ -83,6 +83,9 @@ void peerpolisQtMessageHandler(QtMsgType type, const QMessageLogContext& context
     if (category.startsWith(QStringLiteral("peerpolis.audio"))) {
         source = QStringLiteral("audio");
         component = QStringLiteral("Audio");
+    } else if (category.startsWith(QStringLiteral("peerpolis.cast"))) {
+        source = QStringLiteral("cast");
+        component = QStringLiteral("Cast");
     } else if (category.contains(QStringLiteral("qml"), Qt::CaseInsensitive) ||
                (context.file != nullptr && QString::fromUtf8(context.file).endsWith(QStringLiteral(".qml")))) {
         source = QStringLiteral("qml");

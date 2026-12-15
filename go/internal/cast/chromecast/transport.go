@@ -148,7 +148,9 @@ func (t *Transport) StartContext(ctx context.Context, addr string, port int) err
 	}
 	t.mu.Unlock()
 
-	conn, err := t.dial(ctx, addr, port)
+	dialCtx, cancelDial := context.WithTimeout(ctx, defaultDialTimeout)
+	conn, err := t.dial(dialCtx, addr, port)
+	cancelDial()
 	if err != nil {
 		return err
 	}

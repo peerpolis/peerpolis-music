@@ -118,12 +118,14 @@ Rectangle {
     readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
     readonly property bool castActive: hasCast && castController.casting
     readonly property bool castBusy: hasCast && castController.busy
-    readonly property bool playActive: castActive ? (castController.transport === "PLAYING")
-                                                  : (hasCtrl && audioController.playing)
+    readonly property bool playActive: castActive
+        ? (castController.transport === "PLAYING" || castController.transport === "BUFFERING")
+        : (hasCtrl && audioController.playing)
     readonly property real playPositionMs: castActive ? castController.positionMs
                                                         : (hasCtrl ? audioController.positionMs : 0)
-    readonly property real playDurationMs: castActive ? castController.durationMs
-                                                        : (hasCtrl ? audioController.durationMs : 0)
+    readonly property real playDurationMs: castActive
+        ? (castController.durationMs > 0 ? castController.durationMs : (hasCtrl ? audioController.durationMs : 0))
+        : (hasCtrl ? audioController.durationMs : 0)
     readonly property var currentTrack: hasCtrl ? audioController.currentTrack : ({})
     readonly property bool hasTrack: hasCtrl ? audioController.hasCurrentTrack : false
     readonly property string currentTrackKey: {
@@ -910,7 +912,7 @@ Rectangle {
                     id: seekSlider
                     objectName: "seekSlider"
                     Layout.fillWidth: true
-                    enabled: playerBar.hasTrack && playerBar.canControlTransport && (playerBar.hasCtrl ? audioController.durationMs > 0 : false)
+                    enabled: playerBar.hasTrack && playerBar.canControlTransport && playerBar.playDurationMs > 0
                     from: 0
                     to: playerBar.playDurationMs > 0 ? playerBar.playDurationMs : 1
                     Accessible.name: playerBar.seekAccessibleName

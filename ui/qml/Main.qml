@@ -2368,8 +2368,8 @@ Timer {
 
     Connections {
         target: root.hasCastCtrl ? castController : null
-        function onToastRequested(message) {
-            ToastService.show(String(message), "info", "cast")
+        function onToastRequested(message, severity) {
+            ToastService.show(String(message), String(severity || "info"), "cast")
         }
     }
 

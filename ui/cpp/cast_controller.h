@@ -121,7 +121,7 @@ signals:
     void positionChanged();
     void devicesChanged();
     void noticeChanged();
-    void toastRequested(const QString& message);
+    void toastRequested(const QString& message, const QString& severity = QStringLiteral("info"));
 
 private:
     enum class Phase { Idle, Preparing, Pausing, Starting, Casting };
@@ -133,13 +133,16 @@ private:
     void onDiscoveryFailed(const QString& code, const QString& message);
     void onPrepared(const QString& prepareId, const QString& title, qint64 durationMs);
     void onPrepareFailed(const QString& code, const QString& message);
-    void onStarted(const QString& deviceName, qint64 positionMs);
+    void onStarted(const QString& deviceName, qint64 positionMs, qint64 durationMs = 0,
+                   const QString& transport = QString());
     void onStartFailed(const QString& code, const QString& message, qint64 fallbackPositionMs);
+    void onTransportFailed(const QString& code, const QString& message);
     void onStopFinished(qint64 lastPositionMs);
     void onCastState(const QVariantMap& state);
     void onConnected(const QString& deviceName);
     void onConnectFailed(const QString& code, const QString& message);
     void beginArmedHandoff();
+    bool loadCurrentTrackOnConnectedDevice();
     void enrichTrackIdentity(QVariantMap& track) const;
     void onCastStreamReady(const QVariantMap& track, const QString& streamUrl,
                            const QString& contentType, qint64 durationMs);
@@ -148,7 +151,8 @@ private:
     void confirmPausedAndStart();
     void failBeforePause(const QString& message);
     void resetSession();
-    void setNotice(const QString& notice, bool toast);
+    void setNotice(const QString& notice, bool toast,
+                   const QString& severity = QStringLiteral("info"));
     void setPhase(Phase phase);
 
     CoreBridge* m_bridge = nullptr;
@@ -173,9 +177,11 @@ private:
     QString m_capabilityMessage;
     QString m_transport;
     QString m_pendingAfterStop;
+    QString m_pendingSwitchUdn;
     QString m_queueAction;
     bool m_queueAdvance = false;
     bool m_queueStart = false;
+    bool m_suppressNextStartToast = false;
     bool m_armedStart = false;
     QVariantMap m_armedTrack;
     QString m_armedStreamUrl;

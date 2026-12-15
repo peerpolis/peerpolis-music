@@ -34,6 +34,20 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.120.0" date="2026-12-14">
+      <description>
+        <p>
+          Chromecast cold-start resilience, control sync self-healing, and
+          redacted cast log observability: phase-aware cold TV wake/launch/load
+          budgets with dial retry, verify-and-adopt and receiver-level STOP
+          recovery eliminating false maybe-playing errors, bulletproof
+          mediaSessionId and pollLoop lifecycle across auto-advance and
+          reconnects, seamless one-click device switching, BUFFERING/seek-bar UI
+          parity, and structured redacted cast logging across Go slog and
+          peerpolis.cast.
+        </p>
+      </description>
+    </release>
     <release version="0.119.0" date="2026-12-14">
       <description>
         <p>

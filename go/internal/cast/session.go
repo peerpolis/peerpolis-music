@@ -19,6 +19,7 @@ const (
 const (
 	EventActive = "active"
 	EventPaused = "paused"
+	EventIdle   = "idle"
 	EventLost   = "lost"
 	EventEnded  = "ended"
 )

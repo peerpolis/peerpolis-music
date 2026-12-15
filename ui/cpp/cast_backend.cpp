@@ -8,6 +8,8 @@
 #include <QUrl>
 #include <QVariantMap>
 
+Q_LOGGING_CATEGORY(lcPeerPolisCast, "peerpolis.cast")
+
 namespace {
 
 QVariantMap mapValue(const QVariant& data) {
@@ -190,6 +192,9 @@ void GoCastBackend::failForMethod(const QString& method, const QString& code, co
         emit prepareFailed(code, message);
     } else if (method == QLatin1String("cast.start")) {
         emit startFailed(code, message, 0);
+    } else if (method == QLatin1String("cast.transport")) {
+        qCWarning(lcPeerPolisCast) << "cast.transport RPC failed:" << code << message;
+        emit transportFailed(code, message);
     }
 }
 
@@ -237,12 +242,18 @@ void GoCastBackend::onCallCompleted(const QString&, const QString& method, bool 
                              longValue(payload, "fallback_position_ms"));
             return;
         }
-        emit started(stringValue(payload, "device_name"), longValue(payload, "position_ms"));
+        emit started(stringValue(payload, "device_name"), longValue(payload, "position_ms"),
+                     longValue(payload, "duration_ms"), stringValue(payload, "transport"));
         return;
     }
     if (method == QLatin1String("cast.transport")) {
         if (boolValue(payload, "ok")) {
             emit transportChanged(stringValue(payload, "transport"), longValue(payload, "position_ms"));
+        } else {
+            const QString code = stringValue(payload, "code");
+            const QString message = stringValue(payload, "message");
+            qCWarning(lcPeerPolisCast) << "cast.transport rejected:" << code << message;
+            emit transportFailed(code, message);
         }
         return;
     }

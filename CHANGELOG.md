@@ -6,6 +6,66 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.120.0] - 2026-12-14
+
+### Milestone
+
+- UI Milestone 66.13 — Chromecast Cold-Start Resilience, Control Sync
+  Self-Healing & Cast Log Observability
+  ([SPEC.md §8 UI M66.13](SPEC.md#ui-milestone-6613-chromecast-cold-start-resilience-control-sync-self-healing--cast-log-observability)).
+
+### Added
+
+- Redacted cast lifecycle logging across Go (`slog` wired into `castManager` and
+  `chromecast.Session` via `SetLogger`) and C++/Qt (`peerpolis.cast` logging
+  category routed in `main.cpp` to `source="cast", component="Cast"` so every
+  cast toast, notice, retry, transport error, and lifecycle event appears in
+  stderr, the rotated debug log file, the in-app Debug screen, and
+  `diagnostics.bundle` with zero URLs, filesystem paths, or tokens).
+- `cast.EventIdle` event state and `CastBackend::transportFailed` signal for
+  explicit connected-idle notifications and immediate `cast.status` resync on
+  rejected `cast.transport` commands.
+- `duration_ms` on `cast.start` responses and `connected`/`device_udn` on
+  `cast.state` events, forwarded through `GoCastBackend::started` into
+  `CastController`.
+- Seamless one-click switching between cast devices in
+  `CastController::startCast` (stopping the previous device cleanly with
+  `reason="switch"` before connecting to the new target).
+- Go and offscreen UI tests covering cold TV launch budgets, verify-and-adopt
+  after `LOAD` timeout, receiver-level `STOP(sessionId)` confirmation, track-end
+  `mediaSessionId` reset & progress sync, reconnect/unsolicited `pollLoop`
+  restart, `sendMedia` self-healing, `BUFFERING`/`IDLE` `togglePlayPause`,
+  `seekSlider` enablement during cast auto-advance, `peerpolis.cast` log
+  capture, and device switching (`TestM66_13*`, `m66_1_ui`, `m66_ui`, `m25_ui`,
+  `m24_1_ui`).
+
+### Fixed
+
+- Raised cold-TV budgets (`castConnectTimeout = 30s`, cold `cast.start = 45s`,
+  warm `cast.start = 25s`, `launchTimeout = 25s`, `loadTimeout = 15s`) and added
+  bounded 2-attempt dial retry (`5s` + `4s` with short backoff) plus
+  pre-retry `ensureReceiver` so first-attempt casting to a sleeping Google TV
+  succeeds reliably while unreachable hosts still fail fast on TCP dial.
+- Eliminated false-positive `"The TV may still be playing..."`
+  (`renderer_maybe_playing`) errors on `LOAD` timeouts by probing `GET_STATUS`
+  to adopt live `PLAYING`/`BUFFERING` playback (zero error), issuing 1 clean
+  recovery `LOAD` when idle, and sending receiver-level `STOP(sessionId)` on
+  `receiver-0` during rollback before ever falling back to
+  `renderer_maybe_playing`.
+- Fixed control & progress bar desync after end-of-track auto-advance and brief
+  disconnects by clearing `mediaSessionID`/`activeMediaSessionID` on track
+  boundaries, filtering only strictly older superseded session IDs, introducing
+  a single-owner `ensurePollLoopLocked()` invoked across `Load`, unsolicited
+  `MEDIA_STATUS`, and reconnects, adding a `15s` post-load empty-status grace,
+  and self-healing drifted `mediaSessionId` in `sendMedia()`.
+- Fixed Play/Pause and seek-slider sync in `PlayerBar.qml`, `MiniPlayer.qml`,
+  `NowPlayingSheet.qml`, `FullscreenLyrics.qml`, `TrayController`, and
+  `CastController`: `"BUFFERING"` displays active state and toggles to
+  `"pause"`, connected-`"IDLE"` Play loads the current track, `seekSlider` binds
+  to `playDurationMs > 0` with `castController.durationMs` fallback, stale
+  `ended(track_end)` events during transitions are ignored, and `Main.qml`
+  forwards cast toast severity to `ToastService.show`.
+
 ## [0.119.0] - 2026-12-14
 
 ### Milestone

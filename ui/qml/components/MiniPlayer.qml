@@ -17,7 +17,7 @@ Item {
     readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
     readonly property bool castActive: hasCast && castController.casting
     readonly property bool playing: castActive
-        ? (castController.transport === "PLAYING")
+        ? (castController.transport === "PLAYING" || castController.transport === "BUFFERING")
         : (hasCtrl && audioController.playing)
     readonly property bool paused: castActive
         ? (castController.transport === "PAUSED" || castController.transport === "PAUSED_PLAYBACK")

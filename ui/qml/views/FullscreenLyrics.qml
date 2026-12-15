@@ -73,7 +73,7 @@ Window {
     readonly property bool instrumental: hasCtrl && !audioController.hasSyncedLyrics && audioController.isInstrumental
     readonly property bool loading: hasCtrl && (audioController.lyricsLoading || lyricsStatus === "loading")
     readonly property bool playing: castActive
-        ? (castController.transport === "PLAYING")
+        ? (castController.transport === "PLAYING" || castController.transport === "BUFFERING")
         : (hasCtrl && audioController.playing)
     readonly property bool paused: castActive
         ? (castController.transport === "PAUSED" || castController.transport === "PAUSED_PLAYBACK")

@@ -157,6 +157,10 @@ private slots:
     void TestM66_11ChromecastPausedStateReflectedInPickerAndChip();
     void TestM66_11AllControlSurfacesRouteToCast();
     void TestM66_12PrepareForwardsRichMetadataCoverAndCodec();
+    void TestM66_13BufferingAndIdleTogglePlayPauseAndTransportResync();
+    void TestM66_13SeekSliderEnabledDuringCastAutoAdvance();
+    void TestM66_13CastNoticeAlwaysLogsToPeerPolisCastCategory();
+    void TestM66_13SwitchingDevicesStopsPreviousAndStartsNew();
 };
 
 void TestM66_1Ui::initTestCase() {
@@ -964,6 +968,186 @@ void TestM66_1Ui::TestM66_12PrepareForwardsRichMetadataCoverAndCodec() {
     QCOMPARE(backend.lastTrack.value(QStringLiteral("codec")).toString(), QStringLiteral("flac"));
     QCOMPARE(backend.lastTrack.value(QStringLiteral("content_type")).toString(),
              QStringLiteral("audio/flac"));
+}
+
+void TestM66_1Ui::TestM66_13BufferingAndIdleTogglePlayPauseAndTransportResync() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+    backend.setStartTransport(QStringLiteral("BUFFERING"));
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QCOMPARE(controller.transport(), QStringLiteral("BUFFERING"));
+
+    // 1. Toggle during BUFFERING must send "pause", NOT "play".
+    backend.calls.clear();
+    controller.togglePlayPause();
+    QVERIFY(backend.calls.contains(QStringLiteral("transport:pause")));
+    QVERIFY(!backend.calls.contains(QStringLiteral("transport:play")));
+
+    // 2. When cast.transport fails, CastController must trigger refreshStatus() resync.
+    backend.calls.clear();
+    backend.setTransportFail(true);
+    controller.togglePlayPause();
+    QVERIFY(backend.calls.contains(QStringLiteral("transport:play")));
+    QVERIFY2(backend.calls.contains(QStringLiteral("refreshStatus")),
+             "transport failure did not trigger cast.status resync");
+    backend.setTransportFail(false);
+
+    // 3. When connected-IDLE with a loaded track, togglePlayPause must load the
+    // current track on the connected TV instead of sending a doomed transport("play").
+    backend.emitCastState(QVariantMap{
+        {QStringLiteral("state"), QStringLiteral("idle")},
+        {QStringLiteral("connected"), true},
+        {QStringLiteral("device_name"), QStringLiteral("Living Room TV")},
+        {QStringLiteral("transport"), QStringLiteral("IDLE")},
+    });
+    QCOMPARE(controller.transport(), QStringLiteral("IDLE"));
+    QVERIFY(controller.casting());
+    backend.calls.clear();
+    backend.setStartTransport(QStringLiteral("PLAYING"));
+    controller.togglePlayPause();
+    QTRY_VERIFY_WITH_TIMEOUT(backend.calls.contains(QStringLiteral("start")), 3000);
+    QVERIFY(backend.calls.contains(QStringLiteral("prepare")));
+    QVERIFY(!backend.calls.contains(QStringLiteral("transport:play")));
+}
+
+void TestM66_1Ui::TestM66_13SeekSliderEnabledDuringCastAutoAdvance() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+    backend.setStartTransport(QStringLiteral("BUFFERING"));
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QCOMPARE(controller.durationMs(), qint64(240000));
+
+    // StubAudioController has durationMs == 0 (simulating local mpv never opening
+    // Track 2 during cast auto-advance), while hasCurrentTrack == true.
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    audio.setProperty("hasCurrentTrack", true);
+    audio.setProperty("durationMs", qint64(0));
+    audio.setProperty("currentTrack", QVariantMap{{QStringLiteral("title"), QStringLiteral("Track 2")},
+                                                  {QStringLiteral("artist_name"), QStringLiteral("Artist")}});
+
+    Harness harness;
+    harness.expose(&bridge, &audio, &controller);
+
+    QQmlComponent comp(&harness.engine);
+    comp.setData(QStringLiteral(
+                     "import QtQuick\nimport QtQuick.Controls\nimport PeerPolis.Music\n"
+                     "Window { width: 1100; height: 120; visible: true\n"
+                     "    PlayerBar { id: bar; objectName: 'testPlayerBar'; anchors.fill: parent }\n"
+                     "}\n")
+                     .toUtf8(),
+                 QUrl(QStringLiteral("qrc:/m66_13_playerbar_host.qml")));
+    QCOMPARE(comp.status(), QQmlComponent::Ready);
+    std::unique_ptr<QObject> root(comp.create(harness.engine.rootContext()));
+    auto* win = qobject_cast<QQuickWindow*>(root.get());
+    QVERIFY(win != nullptr);
+    QVERIFY(QTest::qWaitForWindowExposed(win));
+
+    QQuickItem* bar = findVisualItem(win->contentItem(), QStringLiteral("testPlayerBar"));
+    QVERIFY(bar != nullptr);
+    QCOMPARE(bar->property("playActive").toBool(), true);
+    QCOMPARE(bar->property("playDurationMs").toLongLong(), qint64(240000));
+
+    QQuickItem* seekSlider = findVisualItem(win->contentItem(), QStringLiteral("seekSlider"));
+    QVERIFY(seekSlider != nullptr);
+    QVERIFY2(seekSlider->isEnabled(),
+             "seekSlider stayed disabled when castController.durationMs > 0 and audioController.durationMs == 0");
+    QVERIFY(harness.warnings.isEmpty());
+}
+
+namespace {
+QStringList* g_m6613CapturedCastLogs = nullptr;
+QtMessageHandler g_m6613PrevHandler = nullptr;
+
+void m6613LogCaptureHandler(QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+    if (g_m6613CapturedCastLogs != nullptr && ctx.category != nullptr &&
+        QString::fromUtf8(ctx.category).startsWith(QStringLiteral("peerpolis.cast"))) {
+        g_m6613CapturedCastLogs->append(msg);
+    }
+    if (g_m6613PrevHandler != nullptr) {
+        g_m6613PrevHandler(type, ctx, msg);
+    }
+}
+} // namespace
+
+void TestM66_1Ui::TestM66_13CastNoticeAlwaysLogsToPeerPolisCastCategory() {
+    QStringList captured;
+    g_m6613CapturedCastLogs = &captured;
+    g_m6613PrevHandler = qInstallMessageHandler(m6613LogCaptureHandler);
+    struct RestoreHandler {
+        ~RestoreHandler() {
+            qInstallMessageHandler(g_m6613PrevHandler);
+            g_m6613CapturedCastLogs = nullptr;
+            g_m6613PrevHandler = nullptr;
+        }
+    } restore;
+
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+    backend.setDevices(QVariantList{chromecastDevice()});
+    backend.setStartFail(true);
+    backend.setFailCode(QStringLiteral("renderer_unreachable"),
+                        QStringLiteral("Could not reach this device."));
+
+    // Fire the exact same failure twice: both occurrences must be logged to peerpolis.cast.
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+    const int afterFirst = captured.size();
+    QVERIFY2(afterFirst > 0, "first cast failure notice was not logged to peerpolis.cast");
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+    QVERIFY2(captured.size() > afterFirst,
+             "repeated identical cast notice was swallowed instead of logged");
+
+    const QString joined = captured.join(QStringLiteral("\n"));
+    QVERIFY2(joined.contains(QStringLiteral("Could not reach this device")), qPrintable(joined));
+    QVERIFY2(!joined.contains(QStringLiteral("http://")), qPrintable(joined));
+    QVERIFY2(!joined.contains(QStringLiteral("file://")), qPrintable(joined));
+}
+
+void TestM66_1Ui::TestM66_13SwitchingDevicesStopsPreviousAndStartsNew() {
+    FakeCastBackend backend;
+    FakeCastPlayer player;
+    CastController controller(nullptr, nullptr);
+    controller.setBackendForTest(&backend);
+    controller.setPlayerForTest(&player);
+
+    QVariantMap tvB = chromecastDevice();
+    tvB.insert(QStringLiteral("udn"), QStringLiteral("fedcba9876543210fedcba9876543210"));
+    tvB.insert(QStringLiteral("name"), QStringLiteral("Bedroom TV"));
+    backend.setDevices(QVariantList{chromecastDevice(), tvB});
+
+    controller.startCast(QStringLiteral("abcdef0123456789abcdef0123456789"));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting(), 3000);
+    QCOMPARE(backend.lastDeviceUdn, QStringLiteral("abcdef0123456789abcdef0123456789"));
+
+    // Click Bedroom TV while casting to Living Room TV -> stops previous cleanly
+    // with reason="switch" and automatically prepares + starts on Bedroom TV.
+    backend.calls.clear();
+    backend.setDeviceName(QStringLiteral("Bedroom TV"));
+    controller.startCast(QStringLiteral("fedcba9876543210fedcba9876543210"));
+    QTRY_COMPARE_WITH_TIMEOUT(backend.lastDeviceUdn,
+                              QStringLiteral("fedcba9876543210fedcba9876543210"), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.casting() && !controller.busy(), 3000);
+    QCOMPARE(backend.lastStopReason, QStringLiteral("switch"));
+    QCOMPARE(controller.deviceName(), QStringLiteral("Bedroom TV"));
+    QVERIFY(controller.errorCode().isEmpty());
 }
 
 QTEST_MAIN(TestM66_1Ui)

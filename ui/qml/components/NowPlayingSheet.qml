@@ -21,7 +21,7 @@ Popup {
     readonly property bool hasCast: typeof castController !== "undefined" && castController !== null
     readonly property bool castActive: hasCast && castController.casting
     readonly property bool playActive: castActive
-        ? (castController.transport === "PLAYING")
+        ? (castController.transport === "PLAYING" || castController.transport === "BUFFERING")
         : (hasCtrl && audioController.playing)
     readonly property real playPositionMs: castActive
         ? castController.positionMs
