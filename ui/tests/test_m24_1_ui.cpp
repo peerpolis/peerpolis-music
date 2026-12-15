@@ -432,6 +432,8 @@ void TestM24_1Ui::surfaceManifestIsComplete() {
     for (const QString& name : present) {
         if (name == QStringLiteral("Main") || name == QStringLiteral("Theme")
             || name == QStringLiteral("HintRegistry") || name == QStringLiteral("HoverToolTip")
+            || name == QStringLiteral("Icon") || name == QStringLiteral("IconFont")
+            || name == QStringLiteral("MaterialCodepoints")
             || name == QStringLiteral("Shortcuts") || name == QStringLiteral("FocusRing")
             || name == QStringLiteral("FocusContext") || name == QStringLiteral("FocusIndicator")
             || name == QStringLiteral("HelpText") || name == QStringLiteral("SettingsHelp")

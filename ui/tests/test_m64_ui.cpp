@@ -33,9 +33,28 @@ public:
     QQuickWindow window;
 };
 
-bool activateCombo(QQuickItem* combo, int index)
+QObject* findMenu(QQuickItem* root, const QString& name)
 {
-    return QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, index));
+    return root->findChild<QObject*>(name);
+}
+
+QObject* findMenuItem(QObject* menu, const QString& prefix, int index)
+{
+    return menu->findChild<QObject*>(prefix + QString::number(index));
+}
+
+bool openMenu(QObject* menu)
+{
+    return QMetaObject::invokeMethod(menu, "open");
+}
+
+bool triggerMenuItem(QObject* menu, const QString& prefix, int index)
+{
+    QObject* item = findMenuItem(menu, prefix, index);
+    if (item == nullptr) return false;
+    // trigger() is not invokable on MenuItem; click() emits the same
+    // activated/triggered path (proven end-to-end by the m87 keyboard test).
+    return QMetaObject::invokeMethod(item, "click");
 }
 
 } // namespace
@@ -66,27 +85,44 @@ void TestM64Ui::playerBarSpeedAndSleepControlsDriveCore()
     QVERIFY(host.ready());
     QTest::qWait(30);
 
-    QQuickItem* speedCombo = findByName(bar.get(), QStringLiteral("playerSpeedCombo"));
-    QQuickItem* sleepCombo = findByName(bar.get(), QStringLiteral("playerSleepTimerCombo"));
-    QVERIFY(speedCombo != nullptr);
-    QVERIFY(sleepCombo != nullptr);
+    QQuickItem* speedButton = findByName(bar.get(), QStringLiteral("playerSpeedButton"));
+    QQuickItem* sleepButton = findByName(bar.get(), QStringLiteral("playerSleepTimerButton"));
+    QVERIFY(speedButton != nullptr);
+    QVERIFY(sleepButton != nullptr);
+    QVERIFY(speedButton->isVisible());
+    QVERIFY(sleepButton->isVisible());
 
-    // External state (persisted preference restored by the core) updates the selector.
+    QObject* speedMenu = findMenu(bar.get(), QStringLiteral("playerSpeedMenu"));
+    QObject* sleepMenu = findMenu(bar.get(), QStringLiteral("playerSleepTimerMenu"));
+    QVERIFY(speedMenu != nullptr);
+    QVERIFY(sleepMenu != nullptr);
+
+    // External state (persisted preference restored by the core) updates the
+    // checked menu item.
     ctrl.setPlaybackSpeed(1.5);
-    QTRY_COMPARE(speedCombo->property("currentIndex").toInt(), 4);
+    QVERIFY(openMenu(speedMenu));
+    QTRY_VERIFY(speedMenu->property("opened").toBool());
+    QObject* checkedItem = findMenuItem(speedMenu, QStringLiteral("playerSpeedItem_"), 4);
+    QVERIFY(checkedItem != nullptr);
+    QCOMPARE(checkedItem->property("checked").toBool(), true);
 
     // User selection applies and persists through the core command.
-    QVERIFY(activateCombo(speedCombo, 5));
+    QVERIFY(triggerMenuItem(speedMenu, QStringLiteral("playerSpeedItem_"), 5));
+    QTRY_VERIFY(!speedMenu->property("opened").toBool());
     QCOMPARE(ctrl.userSpeedCalls, 1);
     QCOMPARE(ctrl.playbackSpeed, 1.75);
 
     // Sleep timer: end of track, a deadline, then cancel.
-    QVERIFY(activateCombo(sleepCombo, 1));
+    QVERIFY(openMenu(sleepMenu));
+    QTRY_VERIFY(sleepMenu->property("opened").toBool());
+    QVERIFY(triggerMenuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_"), 1));
     QCOMPARE(ctrl.startSleepTimerEndOfTrackCalls, 1);
-    QVERIFY(activateCombo(sleepCombo, 3));
+    QVERIFY(openMenu(sleepMenu));
+    QVERIFY(triggerMenuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_"), 3));
     QCOMPARE(ctrl.startSleepTimerCalls, 1);
     QCOMPARE(ctrl.sleepTimerMinutes, 30);
-    QVERIFY(activateCombo(sleepCombo, 0));
+    QVERIFY(openMenu(sleepMenu));
+    QVERIFY(triggerMenuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_"), 0));
     QCOMPARE(ctrl.cancelSleepTimerCalls, 1);
 
     m16::verifyNoWarnings(harness.warnings);
@@ -130,14 +166,16 @@ void TestM64Ui::settingsAndNowPlayingExposeComforts()
     QVERIFY(QMetaObject::invokeMethod(sheet.get(), "open"));
     QTest::qWait(30);
 
-    QQuickItem* sheetSpeed = findByName(sheetRoot, QStringLiteral("sheetSpeedCombo"));
-    QQuickItem* sheetSleep = findByName(sheetRoot, QStringLiteral("sheetSleepTimerCombo"));
+    QQuickItem* sheetSpeed = findByName(sheetRoot, QStringLiteral("sheetSpeedButton"));
+    QQuickItem* sheetSleep = findByName(sheetRoot, QStringLiteral("sheetSleepTimerButton"));
     QQuickItem* sheetSilence = findByName(sheetRoot, QStringLiteral("sheetSilenceSkipSwitch"));
     QVERIFY(sheetSpeed != nullptr);
     QVERIFY(sheetSleep != nullptr);
     QVERIFY(sheetSilence != nullptr);
 
-    QVERIFY(activateCombo(sheetSpeed, 1));
+    QObject* sheetSpeedMenu = findMenu(sheetRoot, QStringLiteral("sheetSpeedMenu"));
+    QVERIFY(sheetSpeedMenu != nullptr);
+    QVERIFY(triggerMenuItem(sheetSpeedMenu, QStringLiteral("sheetSpeedItem_"), 1));
     QCOMPARE(ctrl.userSpeedCalls, 1);
     QCOMPARE(ctrl.playbackSpeed, 0.75);
     QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
