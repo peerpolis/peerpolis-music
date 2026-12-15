@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.126.1" date="2026-12-15">
+      <description>
+        <p>
+          The playback-speed and sleep-timer popups now open anchored above
+          the icon button that spawned them (player bar and Now Playing
+          sheet) instead of covering the button, and the selected item's
+          check mark renders at the item's right edge without ever
+          overlapping the label.
+        </p>
+      </description>
+    </release>
     <release version="0.126.0" date="2026-12-15">
       <description>
         <p>

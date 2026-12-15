@@ -6,6 +6,40 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.126.1] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 87.1 — Sleep/Speed Popup Placement Above the Button &
+  Right-Aligned Check Marks
+  ([SPEC.md §8 UI M87.1](SPEC.md#ui-milestone-871-sleepspeed-popup-placement-above-the-button--right-aligned-check-marks)).
+
+### Fixed
+
+- The sleep-timer and playback-speed popups open anchored above the button
+  that spawned them, on both the player bar and the Now Playing sheet,
+  instead of at the parent-layout origin covering the button. This Qt build's
+  popup positioner only slides a popup to fit the window (it still covered the
+  button), so the shipped path is the SPEC fallback's explicit negative-y
+  offset — `menu.popup(button, 0, -menu.implicitHeight)` — stable because the
+  Instantiator builds the menu items eagerly.
+- The checked rate/minutes item shows its check mark at the item's right edge
+  (Material `check`, accent-colored, `*_check` objectName) instead of the
+  stock left indicator overlapping the replaced label; the delegate's
+  `contentItem` is a padded `Label` reserving the check lane so the label and
+  the mark never intersect.
+
+### Verification
+
+- New `TestM87Ui::popupOpensAboveButton` (player bar at its real height at the
+  window bottom; menu bottom ≤ button top with horizontal overlap, all four
+  buttons) and `TestM87Ui::checkedMarkIsRightAlignedAndNeverOverlapsLabel`
+  (check in the item's right half, label lane ending before the check, all
+  four menus) — both failing on the pre-fix tree — plus the full existing
+  `TestM87Ui` suite, `m64_ui`, `m24_ui`, `m24_1_ui`, `m76_ui`, `m22_dialog_ui`,
+  `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.126.0] - 2026-12-15
 
 ### Milestone
