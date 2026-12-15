@@ -1261,7 +1261,14 @@ Rectangle {
                 Accessible.name: accessibleName
                 Accessible.description: qsTr("Current speed %1. Changing it applies immediately and is stored on this device.")
                     .arg(playerBar.hasCtrl ? audioController.playbackSpeed.toFixed(2) + "×" : "1.00×")
-                onClicked: speedMenu.open()
+                onClicked: {
+                    // UI M87.1: anchor above the button. This Qt build's popup
+                    // positioner only slides the menu to fit the window (still
+                    // overlapping the button), so the offset is explicit; the
+                    // Instantiator builds items eagerly, keeping implicitHeight
+                    // stable before the first open.
+                    speedMenu.popup(speedBtn, 0, -speedMenu.implicitHeight)
+                }
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: speedBtn.hovered ? Theme.bgElevated : "transparent"
@@ -1296,6 +1303,7 @@ Rectangle {
                         { value: 2.0, label: "2.00×" }
                     ]
                     delegate: MenuItem {
+                        id: speedItem
                         objectName: "playerSpeedItem_" + index
                         text: modelData.label
                         checkable: true
@@ -1305,11 +1313,27 @@ Rectangle {
                                 audioController.userSetPlaybackSpeed(modelData.value)
                             }
                         }
-                        contentItem: Text {
-                            text: parent.text
-                            font: parent.font
-                            color: parent.checked ? Theme.accent : Theme.textPrimary
+                        // UI M87.1: right-edge check mark replaces the stock
+                        // left indicator, which the overridden contentItem
+                        // no longer reserves a lane for.
+                        indicator: Icon {
+                            objectName: speedItem.objectName + "_check"
+                            visible: speedItem.checked
+                            name: "check"
+                            size: Theme.iconSm
+                            color: Theme.accent
+                            anchors.verticalCenter: speedItem.verticalCenter
+                            anchors.right: speedItem.right
+                            anchors.rightMargin: Theme.spaceMd
+                        }
+                        contentItem: Label {
+                            text: speedItem.text
+                            font: speedItem.font
+                            color: speedItem.checked ? Theme.accent : Theme.textPrimary
                             verticalAlignment: Text.AlignVCenter
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                            elide: Text.ElideRight
                         }
                     }
                     onObjectAdded: function(index, object) { speedMenu.insertItem(index, object) }
@@ -1338,7 +1362,7 @@ Rectangle {
                     }
                     return qsTr("Stop playback after a delay or at the end of the current track.")
                 }
-                onClicked: sleepMenu.open()
+                onClicked: sleepMenu.popup(sleepBtn, 0, -sleepMenu.implicitHeight)
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: sleepBtn.hovered ? Theme.bgElevated : "transparent"
@@ -1378,6 +1402,7 @@ Rectangle {
                         { minutes: 60, label: qsTr("60 min") }
                     ]
                     delegate: MenuItem {
+                        id: sleepItem
                         objectName: "playerSleepTimerItem_" + index
                         text: modelData.label
                         checkable: true
@@ -1393,11 +1418,25 @@ Rectangle {
                                 audioController.startSleepTimer(minutes)
                             }
                         }
-                        contentItem: Text {
-                            text: parent.text
-                            font: parent.font
-                            color: parent.checked ? Theme.accent : Theme.textPrimary
+                        // UI M87.1: right-edge check mark (see speed menu).
+                        indicator: Icon {
+                            objectName: sleepItem.objectName + "_check"
+                            visible: sleepItem.checked
+                            name: "check"
+                            size: Theme.iconSm
+                            color: Theme.accent
+                            anchors.verticalCenter: sleepItem.verticalCenter
+                            anchors.right: sleepItem.right
+                            anchors.rightMargin: Theme.spaceMd
+                        }
+                        contentItem: Label {
+                            text: sleepItem.text
+                            font: sleepItem.font
+                            color: sleepItem.checked ? Theme.accent : Theme.textPrimary
                             verticalAlignment: Text.AlignVCenter
+                            leftPadding: Theme.spaceMd
+                            rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                            elide: Text.ElideRight
                         }
                     }
                     onObjectAdded: function(index, object) { sleepMenu.insertItem(index, object) }

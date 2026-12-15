@@ -51,6 +51,8 @@ private slots:
     void mapAndFontStayInLockstep();
     void iconRendersGlyphAndFallsBackToName();
     void speedAndSleepButtonsDriveController();
+    void popupOpensAboveButton();
+    void checkedMarkIsRightAlignedAndNeverOverlapsLabel();
     void iconSourceSweep();
 };
 
@@ -245,6 +247,228 @@ QString braceBlock(const QString& source, int openIndex, int* nextFrom = nullptr
 }
 
 } // namespace
+
+// UI M87.1 case A: the sleep/speed popups open anchored above the button
+// that spawned them, not at the parent-layout origin, on both surfaces.
+namespace {
+
+// Positions the popup (via its x/y/width/height relative to its parent
+// item) against the button mapped into the same space.
+bool popupSitsAboveButton(QObject* menu, QQuickItem* button, QString* why)
+{
+    QQuickItem* menuParent = qvariant_cast<QQuickItem*>(menu->property("parent"));
+    if (menuParent == nullptr) {
+        *why = QStringLiteral("menu has no parent item");
+        return false;
+    }
+    const qreal menuX = menu->property("x").toReal();
+    const qreal menuY = menu->property("y").toReal();
+    const qreal menuW = menu->property("width").toReal();
+    const qreal menuH = menu->property("height").toReal();
+    if (menuW <= 0 || menuH <= 0) {
+        *why = QStringLiteral("menu not sized (%1x%2)").arg(menuW).arg(menuH);
+        return false;
+    }
+    const QPointF btnOrigin = button->mapToItem(menuParent, QPointF(0, 0));
+    const qreal btnTop = btnOrigin.y();
+    const qreal btnLeft = btnOrigin.x();
+    const qreal btnRight = btnLeft + button->width();
+    if (menuY + menuH > btnTop + 1.0) {
+        *why = QStringLiteral("menu bottom %1 is below button top %2")
+                   .arg(menuY + menuH).arg(btnTop);
+        return false;
+    }
+    if (menuX + menuW < btnLeft || menuX > btnRight) {
+        *why = QStringLiteral("menu [%1,%2] does not overlap button [%3,%4]")
+                   .arg(menuX).arg(menuX + menuW).arg(btnLeft).arg(btnRight);
+        return false;
+    }
+    return true;
+}
+
+bool openMenuAndCheckAbove(QObject* menu, QQuickItem* button, QString* why)
+{
+    if (!QMetaObject::invokeMethod(button, "click")) {
+        *why = QStringLiteral("button click failed");
+        return false;
+    }
+    if (!menu->property("opened").toBool()) {
+        *why = QStringLiteral("menu did not open");
+        return false;
+    }
+    QTest::qWait(30);  // let the popup positioner settle
+    const bool ok = popupSitsAboveButton(menu, button, why);
+    QMetaObject::invokeMethod(menu, "close");
+    return ok;
+}
+
+} // namespace
+
+void TestM87Ui::popupOpensAboveButton()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+    auto component = harness.comp(QStringLiteral("PlayerBar"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QQuickItem> bar(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+    QVERIFY(bar != nullptr);
+    bar->setParentItem(host.window.contentItem());
+    // The bar is at the window bottom at its real height, so a popup
+    // cannot fit below the comfort buttons and must anchor above them.
+    bar->setSize(QSizeF(1280, 84));
+    bar->setY(host.window.height() - bar->height());
+    QVERIFY(host.ready());
+    QTest::qWait(30);
+
+    QQuickItem* speedButton = findByName(bar.get(), QStringLiteral("playerSpeedButton"));
+    QQuickItem* sleepButton = findByName(bar.get(), QStringLiteral("playerSleepTimerButton"));
+    QVERIFY(speedButton != nullptr);
+    QVERIFY(sleepButton != nullptr);
+    QObject* speedMenu = bar->findChild<QObject*>(QStringLiteral("playerSpeedMenu"));
+    QObject* sleepMenu = bar->findChild<QObject*>(QStringLiteral("playerSleepTimerMenu"));
+    QVERIFY(speedMenu != nullptr);
+    QVERIFY(sleepMenu != nullptr);
+
+    QString why;
+    QVERIFY2(openMenuAndCheckAbove(speedMenu, speedButton, &why), qPrintable(why));
+    QVERIFY2(openMenuAndCheckAbove(sleepMenu, sleepButton, &why), qPrintable(why));
+
+    // Sheet parity: the Now Playing sheet's comfort menus anchor above
+    // their buttons too.
+    auto sheetComponent = harness.comp(QStringLiteral("NowPlayingSheet"));
+    QVERIFY2(sheetComponent->status() == QQmlComponent::Ready, qPrintable(sheetComponent->errorString()));
+    std::unique_ptr<QObject> sheet(sheetComponent->create(harness.engine.rootContext()));
+    QVERIFY(sheet != nullptr);
+    sheet->setProperty("parent", QVariant::fromValue<QObject*>(host.window.contentItem()));
+    QQuickItem* sheetRoot = qvariant_cast<QQuickItem*>(sheet->property("contentItem"));
+    QVERIFY(sheetRoot != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(sheet.get(), "open"));
+    QTest::qWait(30);
+
+    QQuickItem* sheetSpeedButton = findByName(sheetRoot, QStringLiteral("sheetSpeedButton"));
+    QQuickItem* sheetSleepButton = findByName(sheetRoot, QStringLiteral("sheetSleepTimerButton"));
+    QVERIFY(sheetSpeedButton != nullptr);
+    QVERIFY(sheetSleepButton != nullptr);
+    QObject* sheetSpeedMenu = sheet->findChild<QObject*>(QStringLiteral("sheetSpeedMenu"));
+    QObject* sheetSleepMenu = sheet->findChild<QObject*>(QStringLiteral("sheetSleepTimerMenu"));
+    QVERIFY(sheetSpeedMenu != nullptr);
+    QVERIFY(sheetSleepMenu != nullptr);
+
+    QVERIFY2(openMenuAndCheckAbove(sheetSpeedMenu, sheetSpeedButton, &why), qPrintable(why));
+    QVERIFY2(openMenuAndCheckAbove(sheetSleepMenu, sheetSleepButton, &why), qPrintable(why));
+    QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
+
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+// UI M87.1 case B: the checked item's check mark is a right-edge indicator
+// that never overlaps the rendered label, on all four menus.
+void TestM87Ui::checkedMarkIsRightAlignedAndNeverOverlapsLabel()
+{
+    m16::Harness harness;
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    harness.expose(&bridge, &ctrl);
+    Host host;
+    auto component = harness.comp(QStringLiteral("PlayerBar"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QQuickItem> bar(qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+    QVERIFY(bar != nullptr);
+    bar->setParentItem(host.window.contentItem());
+    bar->setSize(QSizeF(1280, 84));
+    bar->setY(host.window.height() - bar->height());
+    QVERIFY(host.ready());
+    QTest::qWait(30);
+
+    // Speed: the restored preference selects the top rate (2.00x, index 6).
+    ctrl.setPlaybackSpeed(2.0);
+    QObject* speedMenu = bar->findChild<QObject*>(QStringLiteral("playerSpeedMenu"));
+    QObject* sleepMenu = bar->findChild<QObject*>(QStringLiteral("playerSleepTimerMenu"));
+    QVERIFY(speedMenu != nullptr);
+    QVERIFY(sleepMenu != nullptr);
+
+    QString why;
+    auto checkMarkGeometry = [&](QObject* menu, const QString& itemName) -> bool {
+        QQuickItem* item = menu->findChild<QQuickItem*>(itemName);
+        if (item == nullptr) return false;
+        QQuickItem* check = item->findChild<QQuickItem*>(itemName + QStringLiteral("_check"));
+        if (check == nullptr) {
+            why = itemName + ": no _check indicator";
+            return false;
+        }
+        if (!check->property("visible").toBool()) {
+            why = itemName + ": check not visible on the checked item";
+            return false;
+        }
+        const QPointF checkOrigin = check->mapToItem(item, QPointF(0, 0));
+        const qreal checkLeft = checkOrigin.x();
+        const qreal checkRight = checkLeft + check->width();
+        // The check sits in the item's right half, flush to the right edge.
+        if (checkLeft + check->width() / 2 <= item->width() / 2) {
+            why = itemName + ": check center not in the right half";
+            return false;
+        }
+        if (checkRight > item->width() + 1.0) {
+            why = itemName + ": check overflows the item's right edge";
+            return false;
+        }
+        // The rendered label lane ends before the check begins.
+        QQuickItem* label = qvariant_cast<QQuickItem*>(item->property("contentItem"));
+        if (label == nullptr) {
+            why = itemName + ": no contentItem";
+            return false;
+        }
+        const qreal rightPadding = label->property("rightPadding").toReal();
+        const QPointF labelOrigin = label->mapToItem(item, QPointF(0, 0));
+        const qreal labelLaneRight = labelOrigin.x() + label->width() - rightPadding;
+        if (labelLaneRight > checkLeft + 1.0) {
+            why = itemName + QStringLiteral(": label lane %1 overlaps check at %2")
+                      .arg(labelLaneRight).arg(checkLeft);
+            return false;
+        }
+        return true;
+    };
+
+    QVERIFY(QMetaObject::invokeMethod(bar->findChild<QObject*>(QStringLiteral("playerSpeedButton")), "click"));
+    QTRY_VERIFY(speedMenu->property("opened").toBool());
+    QTest::qWait(30);
+    QVERIFY2(checkMarkGeometry(speedMenu, QStringLiteral("playerSpeedItem_6")), qPrintable(why));
+    QMetaObject::invokeMethod(speedMenu, "close");
+    QTRY_VERIFY(!speedMenu->property("opened").toBool());
+
+    // Sleep: with no timer armed the default "Sleep off" (index 0) is checked.
+    QVERIFY(QMetaObject::invokeMethod(bar->findChild<QObject*>(QStringLiteral("playerSleepTimerButton")), "click"));
+    QTRY_VERIFY(sleepMenu->property("opened").toBool());
+    QTest::qWait(30);
+    QVERIFY2(checkMarkGeometry(sleepMenu, QStringLiteral("playerSleepTimerItem_0")), qPrintable(why));
+    QMetaObject::invokeMethod(sleepMenu, "close");
+    QTRY_VERIFY(!sleepMenu->property("opened").toBool());
+
+    // Sheet parity.
+    auto sheetComponent = harness.comp(QStringLiteral("NowPlayingSheet"));
+    QVERIFY2(sheetComponent->status() == QQmlComponent::Ready, qPrintable(sheetComponent->errorString()));
+    std::unique_ptr<QObject> sheet(sheetComponent->create(harness.engine.rootContext()));
+    QVERIFY(sheet != nullptr);
+    sheet->setProperty("parent", QVariant::fromValue<QObject*>(host.window.contentItem()));
+    QQuickItem* sheetRoot = qvariant_cast<QQuickItem*>(sheet->property("contentItem"));
+    QVERIFY(sheetRoot != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(sheet.get(), "open"));
+    QTest::qWait(30);
+
+    QObject* sheetSpeedMenu = sheet->findChild<QObject*>(QStringLiteral("sheetSpeedMenu"));
+    QVERIFY(sheetSpeedMenu != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(sheet->findChild<QObject*>(QStringLiteral("sheetSpeedButton")), "click"));
+    QTRY_VERIFY(sheetSpeedMenu->property("opened").toBool());
+    QTest::qWait(30);
+    QVERIFY2(checkMarkGeometry(sheetSpeedMenu, QStringLiteral("sheetSpeedItem_6")), qPrintable(why));
+    QMetaObject::invokeMethod(sheetSpeedMenu, "close");
+    QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
+
+    m16::verifyNoWarnings(harness.warnings);
+}
 
 void TestM87Ui::iconSourceSweep()
 {

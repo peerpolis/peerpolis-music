@@ -864,7 +864,11 @@ Popup {
                             Accessible.name: accessibleName
                             Accessible.description: qsTr("Current speed %1. Changing it applies immediately and is stored on this device.")
                                 .arg(sheet.hasCtrl ? audioController.playbackSpeed.toFixed(2) + "×" : "1.00×")
-                            onClicked: sheetSpeedMenu.open()
+                            onClicked: {
+                                // UI M87.1: anchor above the button (see the
+                                // player bar menus for the rationale).
+                                sheetSpeedMenu.popup(sheetSpeedBtn, 0, -sheetSpeedMenu.implicitHeight)
+                            }
                             background: Rectangle {
                                 radius: Theme.radiusSm
                                 color: sheetSpeedBtn.hovered ? Theme.bgElevated : "transparent"
@@ -899,6 +903,7 @@ Popup {
                                     { value: 2.0, label: "2.00×" }
                                 ]
                                 delegate: MenuItem {
+                                    id: sheetSpeedItem
                                     objectName: "sheetSpeedItem_" + index
                                     text: modelData.label
                                     checkable: true
@@ -908,11 +913,26 @@ Popup {
                                             audioController.userSetPlaybackSpeed(modelData.value)
                                         }
                                     }
-                                    contentItem: Text {
-                                        text: parent.text
-                                        font: parent.font
-                                        color: parent.checked ? Theme.accent : Theme.textPrimary
+                                    // UI M87.1: right-edge check mark (see the
+                                    // player bar menus).
+                                    indicator: Icon {
+                                        objectName: sheetSpeedItem.objectName + "_check"
+                                        visible: sheetSpeedItem.checked
+                                        name: "check"
+                                        size: Theme.iconSm
+                                        color: Theme.accent
+                                        anchors.verticalCenter: sheetSpeedItem.verticalCenter
+                                        anchors.right: sheetSpeedItem.right
+                                        anchors.rightMargin: Theme.spaceMd
+                                    }
+                                    contentItem: Label {
+                                        text: sheetSpeedItem.text
+                                        font: sheetSpeedItem.font
+                                        color: sheetSpeedItem.checked ? Theme.accent : Theme.textPrimary
                                         verticalAlignment: Text.AlignVCenter
+                                        leftPadding: Theme.spaceMd
+                                        rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                                        elide: Text.ElideRight
                                     }
                                 }
                                 onObjectAdded: function(index, object) { sheetSpeedMenu.insertItem(index, object) }
@@ -933,7 +953,9 @@ Popup {
                                 : (sheet.hasCtrl && audioController.sleepTimerMode === "end_of_track"
                                     ? qsTr("Playback stops at the end of the current track. Choose Sleep off to cancel.")
                                     : qsTr("Stop playback after a delay or at the end of the current track."))
-                            onClicked: sheetSleepMenu.open()
+                            onClicked: {
+                                sheetSleepMenu.popup(sheetSleepBtn, 0, -sheetSleepMenu.implicitHeight)
+                            }
                             background: Rectangle {
                                 radius: Theme.radiusSm
                                 color: sheetSleepBtn.hovered ? Theme.bgElevated : "transparent"
@@ -973,6 +995,7 @@ Popup {
                                     { minutes: 60, label: qsTr("60 min") }
                                 ]
                                 delegate: MenuItem {
+                                    id: sheetSleepItem
                                     objectName: "sheetSleepTimerItem_" + index
                                     text: modelData.label
                                     checkable: true
@@ -988,11 +1011,26 @@ Popup {
                                             audioController.startSleepTimer(minutes)
                                         }
                                     }
-                                    contentItem: Text {
-                                        text: parent.text
-                                        font: parent.font
-                                        color: parent.checked ? Theme.accent : Theme.textPrimary
+                                    // UI M87.1: right-edge check mark (see the
+                                    // player bar menus).
+                                    indicator: Icon {
+                                        objectName: sheetSleepItem.objectName + "_check"
+                                        visible: sheetSleepItem.checked
+                                        name: "check"
+                                        size: Theme.iconSm
+                                        color: Theme.accent
+                                        anchors.verticalCenter: sheetSleepItem.verticalCenter
+                                        anchors.right: sheetSleepItem.right
+                                        anchors.rightMargin: Theme.spaceMd
+                                    }
+                                    contentItem: Label {
+                                        text: sheetSleepItem.text
+                                        font: sheetSleepItem.font
+                                        color: sheetSleepItem.checked ? Theme.accent : Theme.textPrimary
                                         verticalAlignment: Text.AlignVCenter
+                                        leftPadding: Theme.spaceMd
+                                        rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                                        elide: Text.ElideRight
                                     }
                                 }
                                 onObjectAdded: function(index, object) { sheetSleepMenu.insertItem(index, object) }
