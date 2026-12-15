@@ -45,6 +45,7 @@ Item {
     property string activeSection: "daemon"
     property string sectionQuery: ""
     property string requestedSection: ""
+    property int jumpGeneration: 0
     readonly property var settingsSections: [
         { id: "daemon", category: qsTr("Connection"), label: qsTr("Daemon & Connection"), keywords: "grpc socket stream endpoint connection" },
         { id: "identity", category: qsTr("Connection"), label: qsTr("Identity & Devices"), keywords: "pairing recovery revocation device" },
@@ -98,7 +99,7 @@ Item {
             if (node.text !== undefined) text = String(node.text)
             else if (node.placeholderText !== undefined) text = String(node.placeholderText)
             if (text.length > 0 && sid.length > 0 && text.toLowerCase().indexOf(q) >= 0) {
-                out.push({ section: sid, snippet: text.trim() })
+                out.push({ section: sid, snippet: text.trim(), item: node })
                 return sid
             }
             if (node.contentItem && node.contentItem !== node) sid = walk(node.contentItem, sid)
@@ -160,6 +161,53 @@ Item {
         return walk(contentItem)
     }
 
+    function resolveScrollFlick() {
+        var flick = contentItem
+        if (flick && flick.contentY === undefined && flick.contentItem) flick = flick.contentItem
+        return (flick && flick.contentY !== undefined) ? flick : null
+    }
+
+    function scrollTargetY(flick, targetItem, topOffset) {
+        if (!flick || !targetItem) return 0
+        var pad = (topOffset === undefined || topOffset === null) ? 16 : topOffset
+        // Map into the scrolled content canvas, never the stationary viewport
+        // (Flickable): viewport-relative positions shift with contentY and make
+        // the post-layout re-anchor snap back to the top.
+        var canvas = flick.contentItem ? flick.contentItem : contentItem
+        var p = targetItem.mapToItem(canvas, 0, 0)
+        var maxY = Math.max(0, (flick.contentHeight || 0) - (flick.height || 0))
+        return Math.min(maxY, Math.max(0, Math.round(p.y - pad)))
+    }
+
+    function jumpToTarget(sectionId, targetItem, topOffset, resolveSectionOnSettle) {
+        if (!sectionId || !targetItem) return
+        jumpGeneration += 1
+        var gen = jumpGeneration
+        var flick = resolveScrollFlick()
+        var targetY = scrollTargetY(flick, targetItem, topOffset)
+        if (flick) flick.contentY = targetY
+        activeSection = sectionId
+        requestedSection = ""
+        // Section heights can settle after the first layout pass (help text,
+        // async stats); re-anchor once if the user has not scrolled meanwhile.
+        var anchor = flick ? flick.contentY : -1
+        Qt.callLater(function() {
+            if (!flick || gen !== settingsView.jumpGeneration
+                || Math.abs(flick.contentY - anchor) > 1
+                || settingsView.activeSection !== sectionId) return
+            var item2 = resolveSectionOnSettle
+                ? settingsView.findSettingsItem("settingsSection_" + sectionId)
+                : ((targetItem && targetItem.parent && targetItem.visible)
+                    ? targetItem
+                    : settingsView.findSettingsItem("settingsSection_" + sectionId))
+            if (!item2) return
+            var targetY2 = settingsView.scrollTargetY(flick, item2, topOffset)
+            if (Math.abs(flick.contentY - targetY2) > 2) {
+                flick.contentY = targetY2
+            }
+        })
+    }
+
     function jumpTo(sectionId) {
         if (!sectionId) return
         var item = findSettingsItem("settingsSection_" + sectionId)
@@ -167,24 +215,21 @@ Item {
             requestedSection = sectionId
             return
         }
-        var flick = contentItem
-        if (flick && flick.contentY === undefined && flick.contentItem) flick = flick.contentItem
-        var p = item.mapToItem(flick ? flick : contentItem, 0, 0)
-        if (flick && flick.contentY !== undefined) flick.contentY = Math.max(0, p.y - 16)
-        activeSection = sectionId
-        requestedSection = ""
-        // Section heights can settle after the first layout pass (help text,
-        // async stats); re-anchor once if the user has not scrolled meanwhile.
-        var anchor = flick ? flick.contentY : -1
-        Qt.callLater(function() {
-            if (!flick || flick.contentY !== anchor || settingsView.activeSection !== sectionId) return
-            const item2 = settingsView.findSettingsItem("settingsSection_" + sectionId)
-            if (!item2) return
-            const p2 = item2.mapToItem(flick, 0, 0)
-            if (Math.abs(flick.contentY - Math.max(0, p2.y - 16)) > 2) {
-                flick.contentY = Math.max(0, p2.y - 16)
-            }
-        })
+        jumpToTarget(sectionId, item, 16, true)
+    }
+
+    function jumpToSearchResult(entry) {
+        if (!entry || !entry.section) return
+        var target = (entry.item && entry.item.parent && entry.item.visible
+                      && typeof entry.item.mapToItem === "function")
+            ? entry.item
+            : findSettingsItem("settingsSection_" + entry.section)
+        if (!target) {
+            jumpTo(entry.section)
+            return
+        }
+        var isDirectControl = (target === entry.item)
+        jumpToTarget(entry.section, target, isDirectControl ? 48 : 16, !isDirectControl)
     }
 
     function openSectionInternal(sectionId, force) {
@@ -214,9 +259,9 @@ Item {
     }
 
     function scrollToTop() {
-        var flick = contentItem
-        if (flick && flick.contentY === undefined && flick.contentItem) flick = flick.contentItem
-        if (flick && flick.contentY !== undefined) flick.contentY = 0
+        jumpGeneration += 1
+        var flick = resolveScrollFlick()
+        if (flick) flick.contentY = 0
         requestedSection = ""
     }
 
@@ -2722,10 +2767,11 @@ Item {
         id: contentScroll
         anchors.fill: parent
         clip: true
+        contentWidth: availableWidth
         ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
     ColumnLayout {
-        width: settingsView.width
+        width: contentScroll.availableWidth
         spacing: Theme.spaceLg
 
         // Header
@@ -2834,7 +2880,7 @@ Item {
                         implicitHeight: 34
                         text: settingsView.sectionLabelFor(modelData.section) + " · " + modelData.snippet
                         Accessible.name: text
-                        onClicked: settingsView.jumpTo(modelData.section)
+                        onClicked: settingsView.jumpToSearchResult(modelData)
                     }
                 }
 
@@ -2848,7 +2894,7 @@ Item {
                     valueRole: "id"
                     Accessible.name: qsTr("Jump to a setting section")
                     Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
-                    onActivated: settingsView.openSection(currentValue)
+                    onActivated: settingsView.openSectionForced(currentValue)
                 }
 
                 HelpText {

@@ -12,6 +12,23 @@
 
 #include <memory>
 
+class SectionForwarder : public QObject {
+    Q_OBJECT
+public:
+    explicit SectionForwarder(QObject* view, QObject* parent = nullptr)
+        : QObject(parent), m_view(view) {}
+
+public slots:
+    void forward(const QString& sectionId)
+    {
+        QMetaObject::invokeMethod(m_view, "openSectionForced",
+                                  Q_ARG(QVariant, QVariant(sectionId)));
+    }
+
+private:
+    QObject* m_view = nullptr;
+};
+
 namespace {
 
 class Harness {
@@ -75,6 +92,46 @@ QQuickItem* findByName(QObject* root, const QString& name)
     return nullptr;
 }
 
+void collectVisualItems(QQuickItem* root, QList<QQuickItem*>& out)
+{
+    if (root == nullptr) return;
+    out.append(root);
+    const auto children = root->childItems();
+    for (QQuickItem* child : children) collectVisualItems(child, out);
+}
+
+QQuickItem* findVisualByName(QQuickItem* root, const QString& name)
+{
+    QList<QQuickItem*> items;
+    collectVisualItems(root, items);
+    for (QQuickItem* item : items) {
+        if (item->objectName() == name) return item;
+    }
+    return nullptr;
+}
+
+QQuickItem* findNamedItemWithText(QQuickItem* root, const QString& name, const QString& text)
+{
+    QList<QQuickItem*> items;
+    collectVisualItems(root, items);
+    for (QQuickItem* item : items) {
+        if (item->objectName() == name && item->property("text").toString() == text) return item;
+    }
+    return nullptr;
+}
+
+QPoint windowCenter(QQuickItem* item)
+{
+    return item->mapToScene(QPointF(item->width() / 2.0, item->height() / 2.0)).toPoint();
+}
+
+QStringList warningStrings(const QList<QQmlError>& warnings)
+{
+    QStringList out;
+    for (const QQmlError& error : warnings) out.append(error.toString());
+    return out;
+}
+
 } // namespace
 
 class TestM72Ui : public QObject {
@@ -87,6 +144,9 @@ private slots:
     void searchFieldDrivesTheFilter();
     void sidebarSubmenuOnlyWhileSettingsOpen();
     void backToTopButtonAndScrollReset();
+    void jumpToScrollsAndStaysAtSectionAfterLayoutSettle();
+    void subSidebarClickNavigatesSettingsView();
+    void searchResultClickScrollsToMatchedControl();
     void settingsSearchFindsComponentText();
     void rapidSectionClicksKeepLastTarget();
     void desktopIntegrationIsUnderSystem();
@@ -226,14 +286,209 @@ void TestM72Ui::backToTopButtonAndScrollReset()
 
     // Re-applying the active route must not reset a user who is reading lower.
     QVERIFY(QMetaObject::invokeMethod(settings, "openSection", Q_ARG(QVariant, QVariant(QStringLiteral("scrobbling")))));
-    QTest::qWait(40);
+    QTest::qWait(80);
     const qreal scrolled = settings->property("scrollOffset").toReal();
+    QVERIFY2(scrolled > 1000,
+             qPrintable(QStringLiteral("expected scrobbling scroll > 1000, got %1").arg(scrolled)));
     QVERIFY(QMetaObject::invokeMethod(settings, "openSection", Q_ARG(QVariant, QVariant(QStringLiteral("scrobbling")))));
-    QTest::qWait(40);
+    QTest::qWait(80);
     QCOMPARE(settings->property("scrollOffset").toReal(), scrolled);
 
     QVERIFY(QMetaObject::invokeMethod(settings, "scrollToTop"));
     QCOMPARE(settings->property("scrollOffset").toReal(), 0.0);
+}
+
+void TestM72Ui::jumpToScrollsAndStaysAtSectionAfterLayoutSettle()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QTest::qWait(60);
+    QCOMPARE(settings->property("scrollOffset").toReal(), 0.0);
+
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSectionForced",
+                                      Q_ARG(QVariant, QVariant(QStringLiteral("scrobbling")))));
+    QTest::qWait(100);
+    const qreal scrobblingOffset = settings->property("scrollOffset").toReal();
+    QVERIFY2(scrobblingOffset > 1000,
+             qPrintable(QStringLiteral("expected scrobbling scroll > 1000, got %1").arg(scrobblingOffset)));
+    QQuickItem* scrobbling = findByName(settings, QStringLiteral("settingsSection_scrobbling"));
+    QVERIFY(scrobbling != nullptr);
+    const qreal scrobblingY = scrobbling->mapToItem(settings, QPointF(0, 0)).y();
+    QVERIFY2(scrobblingY >= 0 && scrobblingY <= 80,
+             qPrintable(QStringLiteral("scrobbling viewport y=%1").arg(scrobblingY)));
+
+    // Jump upward while already scrolled.
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSectionForced",
+                                      Q_ARG(QVariant, QVariant(QStringLiteral("audiophile")))));
+    QTest::qWait(100);
+    const qreal audiophileOffset = settings->property("scrollOffset").toReal();
+    QVERIFY(audiophileOffset < scrobblingOffset);
+    QVERIFY2(audiophileOffset > 200,
+             qPrintable(QStringLiteral("expected audiophile scroll > 200, got %1").arg(audiophileOffset)));
+    QQuickItem* audiophile = findByName(settings, QStringLiteral("settingsSection_audiophile"));
+    QVERIFY(audiophile != nullptr);
+    const qreal audiophileY = audiophile->mapToItem(settings, QPointF(0, 0)).y();
+    QVERIFY2(audiophileY >= 0 && audiophileY <= 80,
+             qPrintable(QStringLiteral("audiophile viewport y=%1").arg(audiophileY)));
+
+    // Jump downward to a bottom section; the offset must clamp to maxY.
+    QQuickItem* content = qvariant_cast<QQuickItem*>(settings->property("contentItem"));
+    QVERIFY(content != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(settings, "openSectionForced",
+                                      Q_ARG(QVariant, QVariant(QStringLiteral("desktop")))));
+    QTest::qWait(100);
+    const qreal maxY = qMax<qreal>(0.0, content->property("contentHeight").toReal()
+                                            - content->property("height").toReal());
+    const qreal desktopOffset = settings->property("scrollOffset").toReal();
+    QVERIFY(desktopOffset > scrobblingOffset);
+    QVERIFY2(desktopOffset <= maxY + 1.0,
+             qPrintable(QStringLiteral("desktop offset %1 exceeds maxY %2").arg(desktopOffset, maxY)));
+    QQuickItem* desktop = findByName(settings, QStringLiteral("settingsSection_desktop"));
+    QVERIFY(desktop != nullptr);
+    const qreal desktopY = desktop->mapToItem(settings, QPointF(0, 0)).y();
+    QVERIFY2(desktopY >= 0 && desktopY <= settings->height(),
+             qPrintable(QStringLiteral("desktop viewport y=%1").arg(desktopY)));
+
+    QVERIFY2(harness.warnings.isEmpty(), qPrintable(warningStrings(harness.warnings).join(QStringLiteral("\n"))));
+}
+
+void TestM72Ui::subSidebarClickNavigatesSettingsView()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* sub = createItem(harness, host, QStringLiteral("SettingsSubSidebar"));
+    QVERIFY(sub != nullptr);
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    sub->setPosition(QPointF(0, 0));
+    sub->setSize(QSizeF(220, 760));
+    settings->setPosition(QPointF(220, 0));
+    settings->setSize(QSizeF(960, 760));
+    sub->setProperty("sections", settings->property("settingsSections"));
+
+    SectionForwarder forwarder(settings);
+    QObject::connect(sub, SIGNAL(sectionSelected(QString)), &forwarder, SLOT(forward(QString)));
+    QTest::qWait(60);
+
+    QQuickItem* menuFlick = nullptr;
+    for (QQuickItem* item : sub->findChildren<QQuickItem*>()) {
+        if (item->property("contentY").isValid() && item->property("flickableDirection").isValid()) {
+            menuFlick = item;
+            break;
+        }
+    }
+    QVERIFY(menuFlick != nullptr);
+
+    auto ensureSidebarButtonVisible = [&](QQuickItem* button) {
+        if (button == nullptr || menuFlick == nullptr) return false;
+        QQuickItem* canvas = qvariant_cast<QQuickItem*>(menuFlick->property("contentItem"));
+        if (canvas == nullptr) canvas = menuFlick;
+        const qreal yInContent = button->mapToItem(canvas, QPointF(0, 0)).y();
+        const qreal viewHeight = menuFlick->property("height").toReal();
+        const qreal contentY = menuFlick->property("contentY").toReal();
+        if (yInContent < contentY + 4.0 || yInContent + button->height() > contentY + viewHeight - 4.0) {
+            const qreal maxY = qMax<qreal>(0.0, menuFlick->property("contentHeight").toReal() - viewHeight);
+            menuFlick->setProperty("contentY", qBound<qreal>(0.0, yInContent - 80.0, maxY));
+            QTest::qWait(40);
+        }
+        const QPointF p = button->mapToItem(sub, QPointF(0, 0));
+        return p.y() >= 0 && p.y() + button->height() <= sub->height();
+    };
+
+    QQuickItem* scrobblingButton = findNamedItemWithText(sub, QStringLiteral("settingsSubSidebarButton"),
+                                                          QStringLiteral("Scrobbling"));
+    QVERIFY(scrobblingButton != nullptr);
+    QVERIFY(scrobblingButton->isVisible());
+    QVERIFY(ensureSidebarButtonVisible(scrobblingButton));
+    QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, windowCenter(scrobblingButton));
+    QTest::qWait(100);
+    QCOMPARE(settings->property("activeSection").toString(), QStringLiteral("scrobbling"));
+    const qreal scrobblingOffset = settings->property("scrollOffset").toReal();
+    QVERIFY2(scrobblingOffset > 1000,
+             qPrintable(QStringLiteral("expected scrobbling scroll > 1000, got %1").arg(scrobblingOffset)));
+    QQuickItem* scrobbling = findByName(settings, QStringLiteral("settingsSection_scrobbling"));
+    QVERIFY(scrobbling != nullptr);
+    const qreal scrobblingY = scrobbling->mapToItem(settings, QPointF(0, 0)).y();
+    QVERIFY2(scrobblingY >= 0 && scrobblingY <= 80,
+             qPrintable(QStringLiteral("scrobbling viewport y=%1").arg(scrobblingY)));
+
+    QQuickItem* desktopButton = findNamedItemWithText(sub, QStringLiteral("settingsSubSidebarButton"),
+                                                       QStringLiteral("Desktop Integration"));
+    QVERIFY(desktopButton != nullptr);
+    QVERIFY(ensureSidebarButtonVisible(desktopButton));
+    QVERIFY(desktopButton->isVisible());
+    QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, windowCenter(desktopButton));
+    QTest::qWait(100);
+    QCOMPARE(settings->property("activeSection").toString(), QStringLiteral("desktop"));
+    const qreal desktopOffset = settings->property("scrollOffset").toReal();
+    QVERIFY(desktopOffset > scrobblingOffset);
+    QQuickItem* desktop = findByName(settings, QStringLiteral("settingsSection_desktop"));
+    QVERIFY(desktop != nullptr);
+    const qreal desktopY = desktop->mapToItem(settings, QPointF(0, 0)).y();
+    QVERIFY2(desktopY >= 0 && desktopY <= settings->height(),
+             qPrintable(QStringLiteral("desktop viewport y=%1").arg(desktopY)));
+
+    QVERIFY2(harness.warnings.isEmpty(), qPrintable(warningStrings(harness.warnings).join(QStringLiteral("\n"))));
+}
+
+void TestM72Ui::searchResultClickScrollsToMatchedControl()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QTest::qWait(60);
+
+    QQuickItem* field = findByName(settings, QStringLiteral("settingsIndexSearch"));
+    QVERIFY(field != nullptr);
+    field->setProperty("text", QStringLiteral("crossfade"));
+    QTRY_COMPARE(settings->property("sectionQuery").toString(), QStringLiteral("crossfade"));
+    QVERIFY(QMetaObject::invokeMethod(settings, "updateSettingSearch"));
+    QTRY_VERIFY(settings->property("settingSearchResults").toList().size() > 0);
+
+    QQuickItem* resultItem = nullptr;
+    QTRY_VERIFY((resultItem = findVisualByName(settings, QStringLiteral("settingsSearchResult"))) != nullptr
+                && resultItem->isVisible() && resultItem->width() > 0 && resultItem->height() > 0);
+    QTest::qWait(60);
+    QTest::mouseClick(&host.window, Qt::LeftButton, Qt::NoModifier, windowCenter(resultItem));
+    QTest::qWait(100);
+
+    QCOMPARE(settings->property("activeSection").toString(), QStringLiteral("audiophile"));
+    const qreal offset = settings->property("scrollOffset").toReal();
+    QVERIFY2(offset > 500,
+             qPrintable(QStringLiteral("expected search result scroll > 500, got %1").arg(offset)));
+    QQuickItem* crossfadeSlider = findByName(settings, QStringLiteral("settingsAudiophileCrossfadeSlider"));
+    QVERIFY(crossfadeSlider != nullptr);
+    QQuickItem* audiophile = findByName(settings, QStringLiteral("settingsSection_audiophile"));
+    QVERIFY(audiophile != nullptr);
+    if (crossfadeSlider->isVisible()) {
+        const qreal sliderY = crossfadeSlider->mapToItem(settings, QPointF(0, 0)).y();
+        QVERIFY2(sliderY >= 0 && sliderY <= settings->height(),
+                 qPrintable(QStringLiteral("crossfade slider viewport y=%1").arg(sliderY)));
+    } else {
+        const qreal audiophileY = audiophile->mapToItem(settings, QPointF(0, 0)).y();
+        QVERIFY2(audiophileY >= 0 && audiophileY <= settings->height(),
+                 qPrintable(QStringLiteral("audiophile viewport y=%1").arg(audiophileY)));
+    }
+
+    QVERIFY2(harness.warnings.isEmpty(), qPrintable(warningStrings(harness.warnings).join(QStringLiteral("\n"))));
 }
 
 void TestM72Ui::rapidSectionClicksKeepLastTarget()
