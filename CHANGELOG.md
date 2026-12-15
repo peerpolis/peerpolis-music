@@ -6,6 +6,76 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.121.0] - 2026-12-14
+
+### Milestone
+
+- UI Milestone 87 — Material Symbols Icon System & Sleep/Speed Icon Buttons
+  ([SPEC.md §8 UI M87](SPEC.md#ui-milestone-87-material-symbols-icon-system--sleepspeed-icon-buttons)).
+
+### Added
+
+- Bundled Material Symbols Rounded icon font: a 28,856-byte static subset
+  (FILL=0, GRAD=0, opsz=24, wght=400) generated from the pinned Google
+  variable font by the committed maintainer script
+  `scripts/regen-icon-font.sh`, with Apache-2.0 license and provenance
+  (URLs, SHA-256, dates, human decision record) beside the artifact. The
+  font is bundled offline through the module qrc; nothing is fetched at
+  runtime.
+- `IconFont` singleton (module-qrc FontLoader, offscreen-ready), the frozen
+  `MaterialCodepoints` map (147 sanctioned names copied verbatim from
+  Google's published codepoints; never ligature text, never translated) and
+  the `Icon` component (readable-name fallback plus one-time warning when
+  the font or a name is unavailable).
+- `Theme.iconXs/iconSm/iconMd/iconLg` pictogram size tokens.
+- Offscreen `m87_ui` gates: font readiness and family registration under
+  `QT_QPA_PLATFORM=offscreen`, map/font lockstep over the bundled qrc bytes
+  via `QRawFont` (a map entry without a glyph fails CI), Icon glyph/fallback
+  behavior, sleep/speed menu driving with the full keyboard path (click,
+  arrows, Enter, Escape), and source gates over `ui/qml` (every Icon name
+  literal resolves, every icon-only control keeps `Accessible.name` plus
+  `HoverToolTip`, and no raw pictogram literals survive outside `Icon.qml`
+  beyond sanctioned typography).
+
+### Changed
+
+- Every menu, button, transport and interactive/dynamic control renders its
+  pictogram through `Icon`: player bar and mini player transports, Now
+  Playing sheet, fullscreen lyrics, queue, track rows, media cards, library
+  and sidebar navigation (Material icons replace the mixed letter/glyph
+  badges), top bar history, settings, diagnostics, transfers, groups,
+  party, channels, addons, recovery and debug surfaces.
+- The playback-speed and sleep-timer selectors on the player bar and Now
+  Playing sheet are icon buttons (`speed`/`bedtime`, accent when active)
+  with popup menus over the same models; the `audioController` contract,
+  `hasCtrl` guards, accessible names/descriptions and the live sleep-state
+  tooltip (formerly `displayText`) are preserved verbatim, and the checked
+  menu item tracks the authoritative core state.
+- Typographic characters sanctioned by the sweep rules (`×`, `—`, `–`, `…`,
+  `→`, `•`, `·`, `§`, quotes, keycap modifiers) stay text; pictogram chars
+  at a control's edge are classified as icons, mid-sentence ones as
+  typography.
+- Hint registry entries for converted icon actions move to the
+  tooltip-required icon-only shape (including stale entries whose real
+  hover hints contradicted their declared `forbidden` tooltips:
+  `sheetRepeatButton`, `albumPlayButton`, `artistPlayButton`,
+  `groupCardPartyButton`, `selectedGroupPartyButton`, `playReleaseButton`,
+  `libraryLikedPlayAllButton`, `libraryLikedShuffleButton`,
+  `libraryPlaylistPlayButton`).
+
+### Fixed
+
+- None claimed.
+
+### Verification
+
+- `m87_ui` (font readiness, map/font lockstep, sleep/speed keyboard path,
+  source sweep gates), rewritten `m64_ui` menu paths, hint suites `m24_ui`,
+  `m24_1_ui`, `m76_ui`, `m16_focus`, `m22_dialog_ui` and the full offscreen
+  `ctest` ladder, `CGO_ENABLED=0`, `go vet`, `gofmt -s`, `make proto-check`
+  (pin `3ce3f11` unchanged), `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.120.0] - 2026-12-14
 
 ### Milestone

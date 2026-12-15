@@ -34,6 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.121.0" date="2026-12-14">
+      <description>
+        <p>
+          Material Symbols icon system: a locally bundled static subset of
+          Google's Material Symbols Rounded font (Apache-2.0, offline, no
+          runtime network) rendered through a single Icon component with a
+          frozen codepoint map and a regeneration script, sweeping every menu,
+          button, transport and interactive control to consistent pictograms
+          including icon-based sidebar navigation. The playback-speed and
+          sleep-timer selectors on the player bar and Now Playing sheet are
+          now icon buttons with popup menus driving the same playback
+          contract, with keyboard navigation and preserved accessibility.
+        </p>
+      </description>
+    </release>
     <release version="0.120.0" date="2026-12-14">
       <description>
         <p>
