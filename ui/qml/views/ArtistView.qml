@@ -468,11 +468,19 @@ ScrollView {
 
                     Label {
                         anchors.centerIn: parent
-                        visible: avatarImg.status !== Image.Ready && (artistView.artistName.length > 0 || !artistView.loading)
-                        text: artistView.artistName.length > 0 ? artistView.artistName.charAt(0).toUpperCase() : "♪"
+                        visible: avatarImg.status !== Image.Ready && artistView.artistName.length > 0
+                        text: artistView.artistName.charAt(0).toUpperCase()
                         color: Theme.textPrimary
                         font.pixelSize: 52
                         font.bold: true
+                    }
+
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: avatarImg.status !== Image.Ready && artistView.artistName.length === 0 && !artistView.loading
+                        name: "music_note"
+                        size: Theme.iconLg
+                        color: Theme.textPrimary
                     }
 
                     Skeleton {
@@ -581,7 +589,6 @@ ScrollView {
                             id: playTopBtn
                             objectName: "artistPlayButton"
                             enabled: artistView.canUseHeaderActions && popularTracksModel.count > 0
-                            text: qsTr("▶ Play Top Tracks")
                             Accessible.name: qsTr("Play the artist's most popular tracks in order")
                             HoverToolTip { text: qsTr("Play the artist's most popular tracks in order") }
                             onClicked: artistView.playTrackList(artistView.popularTracksList(), 0, false)
@@ -589,13 +596,24 @@ ScrollView {
                                 radius: Theme.radiusPill
                                 color: playTopBtn.enabled ? (playTopBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
                             }
-                            contentItem: Label {
-                                text: playTopBtn.text
-                                color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                font.bold: true
-                                font.pixelSize: Theme.fontXs
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
+                            contentItem: Item {
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spaceMd
+                                    anchors.rightMargin: Theme.spaceMd
+                                    spacing: 4
+                                    Icon {
+                                        name: "play_arrow"
+                                        size: Theme.iconSm
+                                        color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                    }
+                                    Label {
+                                        text: qsTr("Play Top Tracks")
+                                        color: playTopBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontXs
+                                    }
+                                }
                             }
                         }
 
@@ -603,7 +621,7 @@ ScrollView {
                             id: followBtn
                             objectName: "artistFollowButton"
                             enabled: artistView.canFollow
-                            text: artistView.isFollowed ? qsTr("Following ✓") : qsTr("Follow")
+                            text: artistView.isFollowed ? qsTr("Following") : qsTr("Follow")
                             Accessible.name: artistView.followTooltip
                             Accessible.description: artistView.canFollow
                                 ? qsTr("Current state: %1").arg(followBtn.text)
@@ -619,13 +637,26 @@ ScrollView {
                                 border.color: artistView.isFollowed ? Theme.accent : Theme.borderSubtle
                                 border.width: 1
                             }
-                            contentItem: Label {
-                                text: followBtn.text
-                                color: artistView.isFollowed ? Theme.accent : Theme.textPrimary
-                                font.bold: true
-                                font.pixelSize: Theme.fontXs
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
+                            contentItem: Item {
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spaceMd
+                                    anchors.rightMargin: Theme.spaceMd
+                                    spacing: 4
+                                    Icon {
+                                        visible: artistView.isFollowed
+                                        name: "check"
+                                        size: Theme.iconXs
+                                        color: Theme.accent
+                                    }
+                                    Label {
+                                        objectName: "artistFollowLabel"
+                                        text: followBtn.text
+                                        color: artistView.isFollowed ? Theme.accent : Theme.textPrimary
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontXs
+                                    }
+                                }
                             }
                         }
 
@@ -640,18 +671,15 @@ ScrollView {
                             objectName: "artistMenuButton"
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
-                            text: "⋯"
                             onClicked: artistView.openArtistMenu(artistMoreBtn, artistMoreBtn.width, artistMoreBtn.height)
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: artistMoreBtn.hovered ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: artistMoreBtn.text
+                            contentItem: Icon {
+                                name: "more_horiz"
+                                size: Theme.iconSm
                                 color: artistMoreBtn.hovered ? Theme.textPrimary : Theme.textMuted
-                                font.pixelSize: Theme.fontMd
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Artist actions") }
                             Accessible.name: qsTr("Artist actions")

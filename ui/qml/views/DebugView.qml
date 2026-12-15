@@ -637,12 +637,15 @@ Item {
 
                                 ToolButton {
                                     objectName: "debugTraceToggle"
-                                    text: traceCard.expanded ? "▾" : "▸"
                                     Accessible.name: traceCard.expanded
                                         ? qsTr("Collapse trace details")
                                         : qsTr("Expand trace details")
                                     onClicked: traceCard.expanded = !traceCard.expanded
-                                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: Theme.fontSm }
+                                    contentItem: Icon {
+                                        name: traceCard.expanded ? "expand_more" : "chevron_right"
+                                        size: Theme.iconSm
+                                        color: Theme.textSecondary
+                                    }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                     HoverToolTip {
                                         text: traceCard.expanded
@@ -741,13 +744,22 @@ Item {
 
                                             Repeater {
                                                 model: modelData.discard_samples ? modelData.discard_samples : []
-                                                delegate: Label {
+                                                delegate: RowLayout {
                                                     required property string modelData
                                                     Layout.fillWidth: true
-                                                    text: "  ✕ " + modelData
-                                                    color: Theme.textMuted
-                                                    font.pixelSize: 10
-                                                    wrapMode: Text.Wrap
+                                                    spacing: 2
+                                                    Icon {
+                                                        name: "close"
+                                                        size: Theme.iconXs
+                                                        color: Theme.textMuted
+                                                    }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modelData
+                                                        color: Theme.textMuted
+                                                        font.pixelSize: 10
+                                                        wrapMode: Text.Wrap
+                                                    }
                                                 }
                                             }
                                         }

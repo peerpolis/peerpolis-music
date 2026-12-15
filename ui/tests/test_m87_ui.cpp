@@ -259,12 +259,6 @@ void TestM87Ui::iconSourceSweep()
     // literals. Emptied by the full sweep; adding an entry without a
     // reported reason is a gate bypass.
     const QSet<QString> migrationAllowlist = {
-        QStringLiteral("views/AlbumView.qml"),
-        QStringLiteral("views/ArtistView.qml"),
-        QStringLiteral("views/ChannelsView.qml"),
-        QStringLiteral("views/DebugView.qml"),
-        QStringLiteral("views/DiagnosticsView.qml"),
-        QStringLiteral("views/GroupsView.qml"),
         QStringLiteral("views/LibraryView.qml"),
         QStringLiteral("views/MusicTasteView.qml"),
         QStringLiteral("views/PartyView.qml"),
@@ -326,6 +320,9 @@ void TestM87Ui::iconSourceSweep()
         }
 
         // (b) icon-only controls keep their accessible name and hover hint.
+        // Composite icon+label buttons are covered by the m24_1 text
+        // contracts; this gate targets controls whose contentItem is an
+        // Icon alone.
         for (const QString& type : {QStringLiteral("Button"), QStringLiteral("ToolButton"),
                                     QStringLiteral("ItemDelegate"), QStringLiteral("RoundButton")}) {
             const QRegularExpression controlRe(QStringLiteral("(^|[\\s])") + type + QStringLiteral("[\\s]*\\{"));
@@ -335,7 +332,7 @@ void TestM87Ui::iconSourceSweep()
                         : -1) >= 0) {
                 const int open = source.indexOf(QLatin1Char('{'), cfrom);
                 const QString block = braceBlock(source, open, &cfrom);
-                if (!block.contains(QStringLiteral("Icon {"))) continue;
+                if (!block.contains(QRegularExpression(QStringLiteral("contentItem:\\s*Icon\\s*\\{")))) continue;
                 if (!block.contains(QRegularExpression(QStringLiteral("Accessible\\.(name|labelledBy)\\s*:")))) {
                     a11yFailures.append(QStringLiteral("%1: icon-only %2 without Accessible.name").arg(rel, type));
                 }

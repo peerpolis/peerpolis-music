@@ -944,13 +944,22 @@ Item {
 
                 Repeater {
                     model: groupsView.globalShareWarnings
-                    delegate: Label {
+                    delegate: RowLayout {
                         required property var modelData
                         Layout.fillWidth: true
-                        text: "⚠ " + modelData
-                        color: Theme.statusWarning
-                        font.pixelSize: Theme.fontXs
-                        wrapMode: Text.Wrap
+                        spacing: 4
+                        Icon {
+                            name: "warning"
+                            size: Theme.iconXs
+                            color: Theme.statusWarning
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            wrapMode: Text.Wrap
+                        }
                     }
                 }
 
@@ -1659,13 +1668,22 @@ Item {
                 }
             }
 
-            Label {
+            RowLayout {
                 visible: groupsView.selectedGroupLockedIsolated && groupsView.selectedGroupLockTooltip.length > 0
                 Layout.fillWidth: true
-                text: "🔒 " + groupsView.selectedGroupLockTooltip
-                color: Theme.visibilityIsolated
-                font.pixelSize: Theme.fontXs
-                wrapMode: Text.Wrap
+                spacing: 4
+                Icon {
+                    name: "lock"
+                    size: Theme.iconXs
+                    color: Theme.visibilityIsolated
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: groupsView.selectedGroupLockTooltip
+                    color: Theme.visibilityIsolated
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
             }
 
             CheckBox {
@@ -2021,7 +2039,6 @@ Item {
                                             visible: grpRowCard.supportsParty
                                             enabled: groupsView.daemonOnline
                                             implicitHeight: 22
-                                            text: grpRowCard.isPartyGroup ? qsTr("♫ Live") : qsTr("♫ Party")
                                             Accessible.name: grpRowCard.isPartyGroup
                                                 ? qsTr("Open active Listening Party")
                                                 : qsTr("Start or join a Listening Party")
@@ -2033,14 +2050,25 @@ Item {
                                                     : (grpCardPartyBtn.hovered ? Theme.bgHover : Theme.bgSurface)
                                                 border.color: grpRowCard.isPartyGroup ? Theme.accent : Theme.borderSubtle
                                             }
-                                            contentItem: Label {
-                                                text: grpCardPartyBtn.text
-                                                color: grpRowCard.isPartyGroup ? Theme.bgCanvas : Theme.textPrimary
-                                                font.pixelSize: 9
-                                                font.bold: true
-                                                leftPadding: 8
-                                                rightPadding: 8
-                                                verticalAlignment: Text.AlignVCenter
+                                            contentItem: Item {
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 8
+                                                    anchors.rightMargin: 8
+                                                    spacing: 4
+                                                    Icon {
+                                                        name: grpRowCard.isPartyGroup ? "sync" : "celebration"
+                                                        size: Theme.iconXs
+                                                        color: grpRowCard.isPartyGroup ? Theme.bgCanvas : Theme.textPrimary
+                                                    }
+                                                    Label {
+                                                        text: grpRowCard.isPartyGroup ? qsTr("Live") : qsTr("Party")
+                                                        color: grpRowCard.isPartyGroup ? Theme.bgCanvas : Theme.textPrimary
+                                                        font.pixelSize: 9
+                                                        font.bold: true
+                                                        verticalAlignment: Text.AlignVCenter
+                                                    }
+                                                }
                                             }
                                             HoverToolTip {
                                                 text: grpRowCard.isPartyGroup
@@ -2127,11 +2155,18 @@ Item {
                                     visible: groupsView.selectedGroup && groupsView.selectedGroup.tier !== "GROUP_TIER_SELF"
                                     enabled: groupsView.daemonOnline
                                     readonly property bool isCurrentParty: groupsView.partyActive && groupsView.selectedGroupId === groupsView.activePartyGroupId
-                                    text: isCurrentParty ? qsTr("♫ Open Listening Party") : qsTr("♫ Start / Join Listening Party")
+                                    Accessible.name: isCurrentParty
+                                        ? qsTr("Open the active Listening Party")
+                                        : qsTr("Start or join a Listening Party")
                                     onClicked: {
                                         if (groupsView.selectedGroupId.length > 0) {
                                             groupsView.joinPartyRequested(groupsView.selectedGroupId)
                                         }
+                                    }
+                                    HoverToolTip {
+                                        text: startPartyHdrBtn.isCurrentParty
+                                            ? qsTr("Open the party room for this group")
+                                            : qsTr("Open the room to listen together in sync")
                                     }
                                     background: Rectangle {
                                         radius: Theme.radiusPill
@@ -2141,13 +2176,24 @@ Item {
                                         border.color: Theme.accent
                                         border.width: 1
                                     }
-                                    contentItem: Label {
-                                        text: startPartyHdrBtn.text
-                                        color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
-                                        font.bold: true
-                                        font.pixelSize: Theme.fontXs
-                                        leftPadding: 12
-                                        rightPadding: 12
+                                    contentItem: Item {
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 12
+                                            spacing: 4
+                                            Icon {
+                                                name: "celebration"
+                                                size: Theme.iconSm
+                                                color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
+                                            }
+                                            Label {
+                                                text: startPartyHdrBtn.isCurrentParty ? qsTr("Open Listening Party") : qsTr("Start / Join Listening Party")
+                                                color: startPartyHdrBtn.isCurrentParty ? Theme.bgCanvas : Theme.accent
+                                                font.bold: true
+                                                font.pixelSize: Theme.fontXs
+                                            }
+                                        }
                                     }
                                 }
 
@@ -2753,13 +2799,22 @@ Item {
                                             Layout.fillWidth: true
                                             spacing: Theme.spaceSm
 
-                                            Label {
+                                            RowLayout {
                                                 Layout.fillWidth: true
                                                 visible: globalShareGroupRow.modelData.tier === "SELF"
-                                                text: "🔒 " + qsTr("Personal (Tier 0) groups never receive global folders")
-                                                color: Theme.textSecondary
-                                                font.pixelSize: Theme.fontXs
-                                                wrapMode: Text.Wrap
+                                                spacing: 4
+                                                Icon {
+                                                    name: "lock"
+                                                    size: Theme.iconXs
+                                                    color: Theme.textSecondary
+                                                }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: qsTr("Personal (Tier 0) groups never receive global folders")
+                                                    color: Theme.textSecondary
+                                                    font.pixelSize: Theme.fontXs
+                                                    wrapMode: Text.Wrap
+                                                }
                                             }
 
                                             ComboBox {

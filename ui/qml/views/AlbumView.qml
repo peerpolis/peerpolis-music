@@ -844,11 +844,20 @@ ScrollView {
 
                     Label {
                         anchors.centerIn: parent
-                        visible: coverImg.status !== Image.Ready && (albumView.albumTitle.length > 0 || !albumView.loading)
-                        text: albumView.albumTitle.length > 0 ? albumView.albumTitle.charAt(0).toUpperCase() : "♪"
+                        visible: coverImg.status !== Image.Ready && albumView.albumTitle.length > 0
+                        text: albumView.albumTitle.charAt(0).toUpperCase()
                         color: Theme.textPrimary
                         font.pixelSize: 56
                         font.bold: true
+                    }
+
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: coverImg.status !== Image.Ready
+                            && albumView.albumTitle.length === 0 && !albumView.loading
+                        name: "music_note"
+                        size: Theme.iconLg
+                        color: Theme.textPrimary
                     }
 
                     Skeleton {
@@ -1007,7 +1016,6 @@ ScrollView {
                             id: playAlbumBtn
                             objectName: "albumPlayButton"
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
-                            text: qsTr("▶ Play")
                             Accessible.name: qsTr("Play the album")
                             HoverToolTip { text: qsTr("Play the album from the first track") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, false)
@@ -1015,13 +1023,24 @@ ScrollView {
                                 radius: Theme.radiusPill
                                 color: playAlbumBtn.enabled ? (playAlbumBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
                             }
-                            contentItem: Label {
-                                text: playAlbumBtn.text
-                                color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                font.bold: true
-                                font.pixelSize: Theme.fontXs
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
+                            contentItem: Item {
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spaceMd
+                                    anchors.rightMargin: Theme.spaceMd
+                                    spacing: 4
+                                    Icon {
+                                        name: "play_arrow"
+                                        size: Theme.iconSm
+                                        color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                    }
+                                    Label {
+                                        text: qsTr("Play")
+                                        color: playAlbumBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontXs
+                                    }
+                                }
                             }
                         }
 
@@ -1029,7 +1048,6 @@ ScrollView {
                             id: shuffleAlbumBtn
                             objectName: "albumShuffleButton"
                             enabled: albumView.canUseHeaderActions && tracklistModel.count > 0
-                            text: qsTr("⇄ Shuffle")
                             Accessible.name: qsTr("Shuffle the album")
                             HoverToolTip { text: qsTr("Play the album in shuffled order") }
                             onClicked: albumView.playTrackList(albumView.tracksList(), 0, true)
@@ -1038,12 +1056,23 @@ ScrollView {
                                 color: shuffleAlbumBtn.hovered ? Theme.bgHover : Theme.bgSurface
                                 border.color: Theme.borderSubtle
                             }
-                            contentItem: Label {
-                                text: shuffleAlbumBtn.text
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontXs
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
+                            contentItem: Item {
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spaceMd
+                                    anchors.rightMargin: Theme.spaceMd
+                                    spacing: 4
+                                    Icon {
+                                        name: "shuffle"
+                                        size: Theme.iconSm
+                                        color: Theme.textPrimary
+                                    }
+                                    Label {
+                                        text: qsTr("Shuffle")
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontXs
+                                    }
+                                }
                             }
                         }
 
@@ -1051,7 +1080,7 @@ ScrollView {
                             id: saveAlbumBtn
                             objectName: "albumSaveButton"
                             enabled: albumView.canUseHeaderActions
-                            text: albumView.isSaved ? qsTr("Favorited ✓") : qsTr("Favorite")
+                            text: albumView.isSaved ? qsTr("Favorited") : qsTr("Favorite")
                             Accessible.name: albumView.isSaved
                                 ? qsTr("Remove this album from favorites")
                                 : qsTr("Add this album to favorites")
@@ -1070,13 +1099,25 @@ ScrollView {
                                 border.color: albumView.isSaved ? Theme.accent : Theme.borderSubtle
                                 border.width: 1
                             }
-                            contentItem: Label {
-                                text: saveAlbumBtn.text
-                                color: albumView.isSaved ? Theme.accent : Theme.textPrimary
-                                font.bold: true
-                                font.pixelSize: Theme.fontXs
-                                leftPadding: Theme.spaceMd
-                                rightPadding: Theme.spaceMd
+                            contentItem: Item {
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spaceMd
+                                    anchors.rightMargin: Theme.spaceMd
+                                    spacing: 4
+                                    Icon {
+                                        visible: albumView.isSaved
+                                        name: "check"
+                                        size: Theme.iconXs
+                                        color: Theme.accent
+                                    }
+                                    Label {
+                                        text: saveAlbumBtn.text
+                                        color: albumView.isSaved ? Theme.accent : Theme.textPrimary
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontXs
+                                    }
+                                }
                             }
                         }
 
@@ -1141,18 +1182,15 @@ ScrollView {
                             objectName: "albumMenuButton"
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
-                            text: "⋯"
                             onClicked: albumView.openAlbumMenu(albumMoreBtn, albumMoreBtn.width, albumMoreBtn.height)
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: albumMoreBtn.hovered ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: albumMoreBtn.text
+                            contentItem: Icon {
+                                name: "more_horiz"
+                                size: Theme.iconSm
                                 color: albumMoreBtn.hovered ? Theme.textPrimary : Theme.textMuted
-                                font.pixelSize: Theme.fontMd
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip {
                                 text: qsTr("Album actions")

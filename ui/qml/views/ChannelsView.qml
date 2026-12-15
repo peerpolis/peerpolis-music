@@ -613,13 +613,22 @@ Item {
                 }
             }
 
-            Label {
+            RowLayout {
                 visible: channelsView.publishVisibilityLocked && channelsView.publishLockTooltip.length > 0
                 Layout.fillWidth: true
-                text: "🔒 " + channelsView.publishLockTooltip
-                color: Theme.visibilityIsolated
-                font.pixelSize: Theme.fontXs
-                wrapMode: Text.Wrap
+                spacing: 4
+                Icon {
+                    name: "lock"
+                    size: Theme.iconXs
+                    color: Theme.visibilityIsolated
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: channelsView.publishLockTooltip
+                    color: Theme.visibilityIsolated
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
             }
 
             CheckBox {
@@ -1086,15 +1095,24 @@ Item {
                                 }
                             }
 
-                            Label {
+                            RowLayout {
                                 visible: channelsView.selectedChannel && channelsView.selectedChannel.visibility_locked_isolated
                                 Layout.fillWidth: true
-                                text: "🔒 " + (channelsView.selectedChannel && channelsView.selectedChannel.visibility_lock_reason
-                                    ? channelsView.selectedChannel.visibility_lock_reason
-                                    : qsTr("Releases are locked to ISOLATED."))
-                                color: Theme.visibilityIsolated
-                                font.pixelSize: Theme.fontXs
-                                wrapMode: Text.Wrap
+                                spacing: 4
+                                Icon {
+                                    name: "lock"
+                                    size: Theme.iconXs
+                                    color: Theme.visibilityIsolated
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: channelsView.selectedChannel && channelsView.selectedChannel.visibility_lock_reason
+                                        ? channelsView.selectedChannel.visibility_lock_reason
+                                        : qsTr("Releases are locked to ISOLATED.")
+                                    color: Theme.visibilityIsolated
+                                    font.pixelSize: Theme.fontXs
+                                    wrapMode: Text.Wrap
+                                }
                             }
                         }
                     }
@@ -1156,19 +1174,31 @@ Item {
                                         id: playRelBtn
                                         objectName: "playReleaseButton"
                                         enabled: relCard.modelData.tracks && relCard.modelData.tracks.length > 0
-                                        text: qsTr("▶ Play Release")
+                                        Accessible.name: qsTr("Play release")
+                                        HoverToolTip { text: qsTr("Play this release from its first track") }
                                         onClicked: channelsView.playTrackList(relCard.modelData.tracks, 0, false)
                                         background: Rectangle {
                                             radius: Theme.radiusPill
                                             color: playRelBtn.enabled ? (playRelBtn.hovered ? Theme.accentHover : Theme.accent) : Theme.bgSurface
                                         }
-                                        contentItem: Label {
-                                            text: playRelBtn.text
-                                            color: playRelBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                            font.bold: true
-                                            font.pixelSize: Theme.fontXs
-                                            leftPadding: 12
-                                            rightPadding: 12
+                                        contentItem: Item {
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 12
+                                                anchors.rightMargin: 12
+                                                spacing: 4
+                                                Icon {
+                                                    name: "play_arrow"
+                                                    size: Theme.iconSm
+                                                    color: playRelBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                                }
+                                                Label {
+                                                    text: qsTr("Play Release")
+                                                    color: playRelBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                                    font.bold: true
+                                                    font.pixelSize: Theme.fontXs
+                                                }
+                                            }
                                         }
                                     }
                                 }

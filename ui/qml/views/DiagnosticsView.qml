@@ -1844,12 +1844,35 @@ Item {
                                         font.pixelSize: 11
                                     }
 
-                                    Label {
-                                        text: "↑ " + diagnosticsView.formatLiveSpeed(swRowCard.modelData.upload_rate_bps)
-                                            + "  •  ↓ " + diagnosticsView.formatLiveSpeed(swRowCard.modelData.download_rate_bps)
-                                        color: Theme.accent
-                                        font.pixelSize: 11
-                                        font.bold: true
+                                    RowLayout {
+                                        spacing: 2
+                                        Icon {
+                                            name: "arrow_upward"
+                                            size: Theme.iconXs
+                                            color: Theme.accent
+                                        }
+                                        Label {
+                                            text: diagnosticsView.formatLiveSpeed(swRowCard.modelData.upload_rate_bps)
+                                            color: Theme.accent
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+                                        Label {
+                                            text: "•"
+                                            color: Theme.accent
+                                            font.pixelSize: 11
+                                        }
+                                        Icon {
+                                            name: "arrow_downward"
+                                            size: Theme.iconXs
+                                            color: Theme.accent
+                                        }
+                                        Label {
+                                            text: diagnosticsView.formatLiveSpeed(swRowCard.modelData.download_rate_bps)
+                                            color: Theme.accent
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
                                     }
 
                                     Item { Layout.fillWidth: true }

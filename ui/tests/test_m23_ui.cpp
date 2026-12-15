@@ -189,7 +189,10 @@ void TestM23Ui::followToggleWhileMetadataLoading() {
                              {QStringLiteral("artist_key"), QStringLiteral("artist-at")}});
     QQuickItem* button = findItem(view, QStringLiteral("artistFollowButton"));
     QVERIFY(button != nullptr);
-    QCOMPARE(button->property("text").toString(), QStringLiteral("Following ✓"));
+    // UI M87: the follow state glyph is an Icon next to the label.
+    QQuickItem* followLabel = button->findChild<QQuickItem*>(QStringLiteral("artistFollowLabel"));
+    QVERIFY(followLabel != nullptr);
+    QCOMPARE(followLabel->property("text").toString(), QStringLiteral("Following"));
     m16::verifyNoWarnings(harness.warnings);
 }
 
@@ -245,7 +248,10 @@ void TestM23Ui::followLateMetadataCannotOverwriteToggle() {
     bridge.reply(catalogId, QStringLiteral("catalog.artist"), artistPayload(false));
     QQuickItem* button = findItem(view, QStringLiteral("artistFollowButton"));
     QVERIFY(button != nullptr);
-    QCOMPARE(button->property("text").toString(), QStringLiteral("Following ✓"));
+    // UI M87: the follow state glyph is an Icon next to the label.
+    QQuickItem* followLabel = button->findChild<QQuickItem*>(QStringLiteral("artistFollowLabel"));
+    QVERIFY(followLabel != nullptr);
+    QCOMPARE(followLabel->property("text").toString(), QStringLiteral("Following"));
     m16::verifyNoWarnings(harness.warnings);
 }
 
