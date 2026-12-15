@@ -100,7 +100,6 @@ Dialog {
                     Component.onCompleted: objectName = "trackRatingStar_" + index
                     implicitWidth: 42
                     implicitHeight: 42
-                    text: index < dlg.selectedRating ? "★" : "☆"
                     Accessible.name: qsTr("Rate %1 star").arg(index + 1)
                     Accessible.description: qsTr("Sets a %1-star rating for this track").arg(index + 1)
                     Accessible.checkable: true
@@ -111,12 +110,10 @@ Dialog {
                         radius: Theme.radiusPill
                         color: parent.hovered ? Theme.bgHover : "transparent"
                     }
-                    contentItem: Label {
-                        text: parent.text
+                    contentItem: Icon {
+                        name: index < dlg.selectedRating ? "star" : "star_border"
+                        size: Theme.iconLg
                         color: index < dlg.selectedRating ? Theme.accent : Theme.textMuted
-                        font.pixelSize: 22
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
                     }
                 }
             }

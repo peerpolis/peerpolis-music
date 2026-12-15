@@ -435,11 +435,11 @@ ScrollView {
                                     z: 100
                                 }
 
-                                Label {
+                                Icon {
                                     anchors.centerIn: parent
-                                    text: "⠿"
+                                    name: "drag_indicator"
+                                    size: Theme.iconXs
                                     color: Theme.textMuted
-                                    font.pixelSize: 11
                                 }
 
                                 MouseArea {
@@ -490,16 +490,13 @@ ScrollView {
                                 objectName: "queueRowMoveUpButton"
                                 implicitWidth: 22
                                 implicitHeight: 22
-                                text: "↑"
                                 Accessible.name: qsTr("Move up in queue")
                                 enabled: qRow.index > 0
                                 onClicked: if (queuePanel.hasCtrl) audioController.moveQueueItem(qRow.index, qRow.index - 1)
-                                contentItem: Label {
-                                    text: parent.text
+                                contentItem: Icon {
+                                    name: "arrow_upward"
+                                    size: Theme.iconXs
                                     color: parent.enabled ? Theme.textSecondary : Theme.textMuted
-                                    font.pixelSize: 11
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
                                 }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                 HoverToolTip { text: qsTr("Move this track up in the queue") }
@@ -509,16 +506,13 @@ ScrollView {
                                 objectName: "queueRowMoveDownButton"
                                 implicitWidth: 22
                                 implicitHeight: 22
-                                text: "↓"
                                 Accessible.name: qsTr("Move down in queue")
                                 enabled: queuePanel.hasCtrl && qRow.index + 1 < audioController.manualQueueCount
                                 onClicked: if (queuePanel.hasCtrl) audioController.moveQueueItem(qRow.index, qRow.index + 1)
-                                contentItem: Label {
-                                    text: parent.text
+                                contentItem: Icon {
+                                    name: "arrow_downward"
+                                    size: Theme.iconXs
                                     color: parent.enabled ? Theme.textSecondary : Theme.textMuted
-                                    font.pixelSize: 11
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
                                 }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                 HoverToolTip { text: qsTr("Move this track down in the queue") }
@@ -547,16 +541,13 @@ ScrollView {
                                 objectName: "queueRowMenuButton"
                                 implicitWidth: 22
                                 implicitHeight: 22
-                                text: "⋮"
                                 Accessible.name: qsTr("Queue actions")
                                 onClicked: queuePanel.openManualMenu(qRow, width, height, qRow.index, qRow.item,
                                     queuePanel.hasCtrl ? audioController.manualQueueCount : 0)
-                                contentItem: Label {
-                                    text: "⋮"
+                                contentItem: Icon {
+                                    name: "more_vert"
+                                    size: Theme.iconSm
                                     color: Theme.textSecondary
-                                    font.pixelSize: 13
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
                                 }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                 HoverToolTip { text: qsTr("Queue actions") }

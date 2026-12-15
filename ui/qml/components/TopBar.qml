@@ -80,7 +80,6 @@ Rectangle {
         Button {
             id: backBtn
             objectName: "topBarBackButton"
-            text: "<"
             Accessible.name: qsTr("Back")
             enabled: topBar.canGoBack
             implicitWidth: topBar.compactLayout ? Theme.touchTargetMin : 34
@@ -94,12 +93,10 @@ Rectangle {
                 border.color: Theme.borderSubtle
                 border.width: 1
             }
-            contentItem: Label {
-                text: backBtn.text
+            contentItem: Icon {
+                name: "arrow_back"
+                size: Theme.iconSm
                 color: backBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                font.bold: true
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
             }
             HoverToolTip {
                 text: qsTr("Back")
@@ -112,7 +109,6 @@ Rectangle {
             id: forwardBtn
             objectName: "topBarForwardButton"
             visible: !topBar.compactLayout || topBar.canGoForward
-            text: ">"
             Accessible.name: qsTr("Forward")
             enabled: topBar.canGoForward
             implicitWidth: topBar.compactLayout ? Theme.touchTargetMin : 34
@@ -126,12 +122,10 @@ Rectangle {
                 border.color: Theme.borderSubtle
                 border.width: 1
             }
-            contentItem: Label {
-                text: forwardBtn.text
+            contentItem: Icon {
+                name: "arrow_forward"
+                size: Theme.iconSm
                 color: forwardBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                font.bold: true
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
             }
             HoverToolTip {
                 text: qsTr("Forward")
@@ -240,11 +234,11 @@ Rectangle {
             }
 
             contentItem: Item {
-                Label {
+                Icon {
                     anchors.centerIn: parent
-                    text: "⚙"
+                    name: "settings"
+                    size: Theme.iconMd
                     color: Theme.textPrimary
-                    font.pixelSize: Theme.fontMd
                 }
 
                 Rectangle {

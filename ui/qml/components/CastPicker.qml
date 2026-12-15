@@ -123,10 +123,14 @@ OverlayPanel {
                         visible: sheet.casting && !sheet.paused
                         implicitWidth: 32
                         implicitHeight: 28
-                        text: "||"
                         Accessible.name: qsTr("Pause on %1").arg(sheet.deviceName)
                         Accessible.description: qsTr("Pauses playback on the cast device.")
                         onClicked: castController.togglePlayPause()
+                        contentItem: Icon {
+                            name: "pause"
+                            size: Theme.iconSm
+                            color: Theme.textSecondary
+                        }
                         HoverToolTip { text: qsTr("Pause on %1").arg(sheet.deviceName) }
                     }
                     ToolButton {
@@ -135,10 +139,14 @@ OverlayPanel {
                         visible: sheet.casting && sheet.paused
                         implicitWidth: 32
                         implicitHeight: 28
-                        text: "▶"
                         Accessible.name: qsTr("Resume on %1").arg(sheet.deviceName)
                         Accessible.description: qsTr("Resumes playback on the cast device.")
                         onClicked: castController.togglePlayPause()
+                        contentItem: Icon {
+                            name: "play_arrow"
+                            size: Theme.iconSm
+                            color: Theme.textSecondary
+                        }
                         HoverToolTip { text: qsTr("Resume on %1").arg(sheet.deviceName) }
                     }
                     ToolButton {
@@ -321,11 +329,15 @@ OverlayPanel {
                 objectName: "castPickerRefreshButton"
                 implicitWidth: 32
                 implicitHeight: 28
-                text: "↻"
                 enabled: !sheet.busy
                 Accessible.name: qsTr("Refresh cast devices")
                 Accessible.description: qsTr("Searches the local network again.")
                 onClicked: if (sheet.hasCtrl) castController.refresh()
+                contentItem: Icon {
+                    name: "refresh"
+                    size: Theme.iconSm
+                    color: refreshButton.enabled ? Theme.textSecondary : Theme.textMuted
+                }
                 HoverToolTip { text: qsTr("Refresh cast devices") }
             }
         }

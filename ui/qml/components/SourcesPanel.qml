@@ -530,7 +530,6 @@ ScrollView {
                 enabled: sourcesPanel.hasCtrl
                 implicitWidth: 28
                 implicitHeight: 28
-                text: "↻"
                 Accessible.name: qsTr("Refresh stream sources")
                 onClicked: {
                     if (sourcesPanel.hasCtrl) {
@@ -547,12 +546,10 @@ ScrollView {
                     radius: Theme.radiusSm
                     color: refreshSourcesBtn.hovered ? Theme.bgHover : Theme.bgElevated
                 }
-                contentItem: Label {
-                    text: refreshSourcesBtn.text
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSm
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: Icon {
+                    name: "refresh"
+                    size: Theme.iconSm
+                    color: refreshSourcesBtn.enabled ? Theme.textPrimary : Theme.textMuted
                 }
                 HoverToolTip {
                     text: qsTr("Refresh stream sources")

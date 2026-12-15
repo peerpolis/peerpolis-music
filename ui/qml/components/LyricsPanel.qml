@@ -52,12 +52,16 @@ Item {
             ToolButton {
                 id: fullscreenButton
                 objectName: "lyricsPanelFullscreenButton"
-                text: "⛶"
                 implicitWidth: Theme.touchTargetMin
                 implicitHeight: Theme.touchTargetMin
                 Accessible.name: qsTr("Open fullscreen lyrics")
                 Accessible.description: qsTr("Opens the karaoke-style lyrics window on this screen. Escape closes it.")
                 onClicked: lyricsPanel.fullscreenRequested()
+                contentItem: Icon {
+                    name: "fullscreen"
+                    size: Theme.iconSm
+                    color: Theme.textSecondary
+                }
                 HoverToolTip {
                     text: qsTr("Open fullscreen karaoke lyrics")
                 }
@@ -181,13 +185,22 @@ Item {
                     anchors.rightMargin: Theme.spaceSm
                     anchors.topMargin: Theme.spaceSm
                     anchors.bottomMargin: Theme.spaceSm
-                    text: lineCard.modelData && lineCard.modelData.text ? lineCard.modelData.text : "♪"
+                    visible: lineCard.modelData && lineCard.modelData.text
+                    text: lineCard.modelData && lineCard.modelData.text ? lineCard.modelData.text : ""
                     color: lineCard.isActive
                         ? Theme.textPrimary
                         : (lineCard.index < lyricsPanel.activeIndex ? Theme.textMuted : Theme.textSecondary)
                     font.pixelSize: lineCard.isActive ? Theme.fontMd : Theme.fontSm
                     font.bold: lineCard.isActive
                     wrapMode: Text.Wrap
+                }
+
+                Icon {
+                    anchors.centerIn: parent
+                    visible: !(lineCard.modelData && lineCard.modelData.text)
+                    name: "music_note"
+                    size: Theme.iconMd
+                    color: Theme.textMuted
                 }
 
                 MouseArea {

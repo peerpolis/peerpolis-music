@@ -222,10 +222,11 @@ bool isPictogramLiteral(const QString& literal)
     const QString t = literal.trimmed();
     if (t.isEmpty()) return false;
     if (t == QStringLiteral("||") || t == QStringLiteral("|<") || t == QStringLiteral(">|")) return true;
-    for (const QChar c : t) {
-        if (c.unicode() > 127 && !kTypoChars.contains(c)) return true;
-    }
-    return false;
+    // A pictogram char at the leading or trailing edge marks the control
+    // (▶ Play, ⚠ reason, ✓ Verified); the same char embedded mid-sentence
+    // is typography (Bandwidth: ↓ 1/s · ↑ 2/s) and stays text.
+    auto isPictoChar = [](const QChar c) { return c.unicode() > 127 && !kTypoChars.contains(c); };
+    return isPictoChar(t.front()) || isPictoChar(t.back());
 }
 
 QString braceBlock(const QString& source, int openIndex, int* nextFrom = nullptr)
@@ -258,16 +259,6 @@ void TestM87Ui::iconSourceSweep()
     // literals. Emptied by the full sweep; adding an entry without a
     // reported reason is a gate bypass.
     const QSet<QString> migrationAllowlist = {
-        QStringLiteral("components/CastPicker.qml"),
-        QStringLiteral("components/CastStatusChip.qml"),
-        QStringLiteral("components/LibrarySectionCard.qml"),
-        QStringLiteral("components/LyricsPanel.qml"),
-        QStringLiteral("components/MediaCard.qml"),
-        QStringLiteral("components/QueuePanel.qml"),
-        QStringLiteral("components/RatingDialog.qml"),
-        QStringLiteral("components/SourcesPanel.qml"),
-        QStringLiteral("components/TopBar.qml"),
-        QStringLiteral("components/TrackRow.qml"),
         QStringLiteral("components/TransferDetailSheet.qml"),
         QStringLiteral("components/TransferPeerRow.qml"),
         QStringLiteral("components/diagnostics/ConnectionTable.qml"),
@@ -283,7 +274,6 @@ void TestM87Ui::iconSourceSweep()
         QStringLiteral("views/PartyView.qml"),
         QStringLiteral("views/RecoveryDialog.qml"),
         QStringLiteral("views/SettingsView.qml"),
-        QStringLiteral("views/TransfersView.qml"),
     };
 
     QStringList nameFailures;

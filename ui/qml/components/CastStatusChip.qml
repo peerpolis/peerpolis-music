@@ -33,11 +33,10 @@ Rectangle {
         anchors.centerIn: parent
         spacing: Theme.spaceXs
 
-        Label {
-            text: "▸"
+        Icon {
+            name: "cast_connected"
+            size: Theme.iconXs
             color: Theme.accent
-            font.pixelSize: Theme.fontXs
-            font.bold: true
         }
         Label {
             id: chipLabel

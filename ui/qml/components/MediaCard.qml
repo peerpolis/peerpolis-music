@@ -93,11 +93,19 @@ Rectangle {
 
             Label {
                 anchors.centerIn: parent
-                visible: coverImg.status !== Image.Ready
-                text: card.title.length > 0 ? card.title.charAt(0).toUpperCase() : "♪"
+                visible: coverImg.status !== Image.Ready && card.title.length > 0
+                text: card.title.charAt(0).toUpperCase()
                 color: Theme.textPrimary
                 font.pixelSize: 34
                 font.bold: true
+            }
+
+            Icon {
+                anchors.centerIn: parent
+                visible: coverImg.status !== Image.Ready && card.title.length === 0
+                name: "music_note"
+                size: Theme.iconLg
+                color: Theme.textPrimary
             }
 
             Rectangle {

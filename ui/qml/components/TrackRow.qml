@@ -277,12 +277,12 @@ Rectangle {
                     visible: status === Image.Ready
                 }
 
-                Label {
+                Icon {
                     anchors.centerIn: parent
                     visible: thumbImg.status !== Image.Ready && !row.isCurrent
-                    text: "♪"
+                    name: "music_note"
+                    size: Theme.iconSm
                     color: Theme.textMuted
-                    font.pixelSize: Theme.fontSm
                 }
             }
 
@@ -296,11 +296,20 @@ Rectangle {
             Label {
                 objectName: "trackNumberLabel"
                 visible: !row.showCover && !row.isCurrent
+                    && !(rowHover.containsMouse || row.keyboardFocused)
                 anchors.centerIn: parent
-                text: (rowHover.containsMouse || row.keyboardFocused) ? "▶" : (row.effectiveTrackNumber > 0 ? String(row.effectiveTrackNumber) : "•")
-                color: (rowHover.containsMouse || row.keyboardFocused) ? Theme.accent : Theme.textMuted
+                text: row.effectiveTrackNumber > 0 ? String(row.effectiveTrackNumber) : "•"
+                color: Theme.textMuted
                 font.pixelSize: Theme.fontSm
-                font.bold: rowHover.containsMouse || row.keyboardFocused
+            }
+
+            Icon {
+                visible: !row.showCover && !row.isCurrent
+                    && (rowHover.containsMouse || row.keyboardFocused)
+                anchors.centerIn: parent
+                name: "play_arrow"
+                size: Theme.iconSm
+                color: Theme.accent
             }
         }
 
@@ -417,12 +426,11 @@ Rectangle {
             Accessible.name: localBadge.stateName
             Accessible.description: localBadge.stateHint
 
-            Label {
+            Icon {
                 anchors.centerIn: parent
-                text: "↓"
+                name: "download_done"
+                size: Theme.iconXs
                 color: localBadge.permanent ? Theme.accent : Theme.textSecondary
-                font.pixelSize: 10
-                font.bold: true
             }
 
             HoverToolTip {
@@ -546,19 +554,16 @@ Rectangle {
             objectName: "trackLikeButton"
             Layout.preferredWidth: 28
             Layout.preferredHeight: 28
-            text: row.isLiked ? "♥" : "♡"
             Accessible.name: row.isLiked ? qsTr("Unlike") : qsTr("Like")
             onClicked: row.likeToggled()
             background: Rectangle {
                 radius: Theme.radiusPill
                 color: heartBtn.hovered ? Theme.bgElevated : "transparent"
             }
-            contentItem: Label {
-                text: heartBtn.text
+            contentItem: Icon {
+                name: row.isLiked ? "favorite" : "favorite_border"
+                size: Theme.iconSm
                 color: row.isLiked ? Theme.accent : (heartBtn.hovered ? Theme.textPrimary : Theme.textMuted)
-                font.pixelSize: Theme.fontSm
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
             }
             HoverToolTip { text: row.isLiked ? qsTr("Unlike") : qsTr("Like") }
         }
@@ -580,7 +585,6 @@ Rectangle {
             objectName: "trackMoreButton"
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
-            text: "⋯"
             Accessible.name: qsTr("More actions")
             onClicked: {
                 var origin = moreBtn.mapToItem(row, 0, 0)
@@ -590,12 +594,10 @@ Rectangle {
                 radius: Theme.radiusPill
                 color: moreBtn.hovered ? Theme.bgElevated : "transparent"
             }
-            contentItem: Label {
-                text: moreBtn.text
+            contentItem: Icon {
+                name: "more_horiz"
+                size: Theme.iconSm
                 color: moreBtn.hovered ? Theme.textPrimary : Theme.textMuted
-                font.pixelSize: Theme.fontMd
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
             }
             HoverToolTip { text: qsTr("More actions") }
         }

@@ -107,12 +107,16 @@ Rectangle {
                 visible: card.collapsible
                 implicitWidth: 28
                 implicitHeight: 28
-                text: card.collapsed ? "▸" : "▾"
                 Accessible.name: card.collapsed
                     ? qsTr("Expand %1").arg(card.title)
                     : qsTr("Collapse %1").arg(card.title)
                 Accessible.checkable: true
                 Accessible.checked: !card.collapsed
+                contentItem: Icon {
+                    name: card.collapsed ? "chevron_right" : "expand_more"
+                    size: Theme.iconSm
+                    color: Theme.textSecondary
+                }
                 HoverToolTip {
                     text: card.collapsed
                         ? qsTr("Show %1 items").arg(card.title)
@@ -124,13 +128,6 @@ Rectangle {
                     radius: Theme.radiusSm
                     color: collapseBtn.hovered ? Theme.bgHover : Theme.bgSurface
                     border.color: Theme.borderSubtle
-                }
-                contentItem: Label {
-                    text: collapseBtn.text
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSm
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
         }
