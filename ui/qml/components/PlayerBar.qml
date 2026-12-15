@@ -307,12 +307,12 @@ Rectangle {
                         visible: status === Image.Ready
                     }
 
-                    Label {
+                    Icon {
                         anchors.centerIn: parent
                         visible: miniArtImg.status !== Image.Ready
-                        text: "♪"
+                        name: "music_note"
+                        size: Theme.iconMd
                         color: Theme.textMuted
-                        font.pixelSize: Theme.fontMd
                     }
                 }
 
@@ -401,13 +401,12 @@ Rectangle {
                     running: visible
                 }
 
-                Label {
+                Icon {
                     anchors.centerIn: parent
                     visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering))
-                    text: playerBar.playActive ? "||" : "▶"
+                    name: playerBar.playActive ? "pause" : "play_arrow"
+                    size: Theme.iconSm
                     color: miniPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                    font.pixelSize: Theme.fontSm
-                    font.bold: true
                 }
             }
 
@@ -426,7 +425,6 @@ Rectangle {
             enabled: playerBar.isPartyMode ? playerBar.isPartyHost : (playerBar.hasCtrl && audioController.canGoNext)
             implicitWidth: Theme.touchTargetMin
             implicitHeight: Theme.touchTargetMin
-            text: ">|"
             onClicked: {
                 if (playerBar.castActive) castController.next()
                 else if (playerBar.isPartyMode) playerBar.partyNext()
@@ -436,13 +434,10 @@ Rectangle {
                 radius: Theme.radiusPill
                 color: miniNextBtn.hovered && miniNextBtn.enabled ? Theme.bgHover : "transparent"
             }
-            contentItem: Label {
-                text: miniNextBtn.text
+            contentItem: Icon {
+                name: "skip_next"
+                size: Theme.iconSm
                 color: miniNextBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                font.pixelSize: Theme.fontSm
-                font.bold: true
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
             }
 
             HoverToolTip {
@@ -486,12 +481,12 @@ Rectangle {
                     visible: status === Image.Ready
                 }
 
-                Label {
+                Icon {
                     anchors.centerIn: parent
                     visible: artImg.status !== Image.Ready
-                    text: "♪"
+                    name: "music_note"
+                    size: Theme.iconLg
                     color: Theme.textMuted
-                    font.pixelSize: Theme.fontLg
                 }
             }
 
@@ -679,18 +674,15 @@ Rectangle {
                 visible: playerBar.hasTrack
                 implicitWidth: 32
                 implicitHeight: 32
-                text: playerBar.currentTrackLiked ? "♥" : "♡"
                 onClicked: playerBar.toggleLikeTrack(playerBar.currentTrack)
                 background: Rectangle {
                     radius: Theme.radiusPill
                     color: likeBtn.hovered ? Theme.bgHover : "transparent"
                 }
-                contentItem: Label {
-                    text: likeBtn.text
+                contentItem: Icon {
+                    name: playerBar.currentTrackLiked ? "favorite" : "favorite_border"
+                    size: Theme.iconMd
                     color: playerBar.currentTrackLiked ? Theme.accent : Theme.textSecondary
-                    font.pixelSize: Theme.fontMd
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
 
                 HoverToolTip {
@@ -717,19 +709,15 @@ Rectangle {
                     Accessible.name: accessibleName
                     implicitWidth: 30
                     implicitHeight: 28
-                    text: "⇄"
                     onClicked: if (playerBar.hasCtrl) audioController.toggleShuffle()
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: shuffleBtn.hovered ? Theme.bgHover : "transparent"
                     }
-                    contentItem: Label {
-                        text: shuffleBtn.text
+                    contentItem: Icon {
+                        name: "shuffle"
+                        size: Theme.iconSm
                         color: (playerBar.hasCtrl && audioController.shuffle) ? Theme.accent : Theme.textSecondary
-                        font.pixelSize: Theme.fontSm
-                        font.bold: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
                     }
                     HoverToolTip { text: qsTr("Shuffle queue") }
                 }
@@ -743,7 +731,6 @@ Rectangle {
                     enabled: !playerBar.isPartyMode && playerBar.hasCtrl && audioController.canGoPrevious
                     implicitWidth: 32
                     implicitHeight: 28
-                    text: "|<"
                     onClicked: {
                         if (playerBar.castActive) castController.previous()
                         else if (playerBar.hasCtrl) audioController.previous()
@@ -752,13 +739,10 @@ Rectangle {
                         radius: Theme.radiusPill
                         color: prevBtn.hovered && prevBtn.enabled ? Theme.bgHover : "transparent"
                     }
-                    contentItem: Label {
-                        text: prevBtn.text
+                    contentItem: Icon {
+                        name: "skip_previous"
+                        size: Theme.iconSm
                         color: prevBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                        font.pixelSize: Theme.fontXs
-                        font.bold: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
                     }
                     HoverToolTip {
                         text: qsTr("Previous track")
@@ -797,13 +781,12 @@ Rectangle {
                             running: visible
                         }
 
-                        Label {
+                        Icon {
                             anchors.centerIn: parent
                             visible: !(playerBar.hasCtrl && (audioController.resolving || audioController.isBuffering))
-                            text: playerBar.playActive ? "||" : "▶"
+                            name: playerBar.playActive ? "pause" : "play_arrow"
+                            size: Theme.iconSm
                             color: playPauseBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                            font.pixelSize: Theme.fontSm
-                            font.bold: true
                         }
                     }
 
@@ -822,7 +805,6 @@ Rectangle {
                     enabled: playerBar.isPartyMode ? playerBar.isPartyHost : (playerBar.hasCtrl && audioController.canGoNext)
                     implicitWidth: 32
                     implicitHeight: 28
-                    text: ">|"
                     onClicked: {
                         if (playerBar.castActive) castController.next()
                         else if (playerBar.isPartyMode) playerBar.partyNext()
@@ -832,13 +814,10 @@ Rectangle {
                         radius: Theme.radiusPill
                         color: nextBtn.hovered && nextBtn.enabled ? Theme.bgHover : "transparent"
                     }
-                    contentItem: Label {
-                        text: nextBtn.text
+                    contentItem: Icon {
+                        name: "skip_next"
+                        size: Theme.iconSm
                         color: nextBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                        font.pixelSize: Theme.fontXs
-                        font.bold: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
                     }
                     HoverToolTip {
                         text: qsTr("Next track")
@@ -860,19 +839,15 @@ Rectangle {
                     }
                     implicitWidth: 34
                     implicitHeight: 28
-                    text: (playerBar.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
                     onClicked: if (playerBar.hasCtrl) audioController.cycleRepeatMode()
                     background: Rectangle {
                         radius: Theme.radiusPill
                         color: repeatBtn.hovered ? Theme.bgHover : "transparent"
                     }
-                    contentItem: Label {
-                        text: repeatBtn.text
+                    contentItem: Icon {
+                        name: (playerBar.hasCtrl && audioController.repeatMode === "one") ? "repeat_one" : "repeat"
+                        size: Theme.iconSm
                         color: (playerBar.hasCtrl && audioController.repeatMode !== "off") ? Theme.accent : Theme.textSecondary
-                        font.pixelSize: Theme.fontSm
-                        font.bold: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
                     }
                     HoverToolTip { text: qsTr("Repeat mode: %1").arg(repeatBtn.repeatModeName) }
                 }
@@ -995,14 +970,22 @@ Rectangle {
                     border.color: Theme.accent
                     border.width: 1
                 }
-                contentItem: Label {
-                    text: playerBar.isPartyHost ? qsTr("♫ Party Host") : qsTr("♫ Live Sync")
-                    color: Theme.accent
-                    font.pixelSize: 10
-                    font.bold: true
-                    leftPadding: 8
-                    rightPadding: 8
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: RowLayout {
+                    spacing: 4
+                    Icon {
+                        name: playerBar.isPartyHost ? "celebration" : "sync"
+                        size: Theme.iconXs
+                        color: Theme.accent
+                    }
+                    Label {
+                        text: playerBar.isPartyHost ? qsTr("Party Host") : qsTr("Live Sync")
+                        color: Theme.accent
+                        font.pixelSize: 10
+                        font.bold: true
+                        leftPadding: 8
+                        rightPadding: 8
+                        verticalAlignment: Text.AlignVCenter
+                    }
                 }
                 HoverToolTip {
                     text: {
@@ -1028,8 +1011,14 @@ Rectangle {
                     anchors.centerIn: parent
                     spacing: 4
 
+                    Icon {
+                        name: "radio_button_checked"
+                        size: Theme.iconXs
+                        color: Theme.textPrimary
+                    }
+
                     Label {
-                        text: "◉ " + (playerBar.hasCtrl && audioController.radioSeedLabel.length > 0
+                        text: (playerBar.hasCtrl && audioController.radioSeedLabel.length > 0
                             ? audioController.radioSeedLabel
                             : qsTr("Radio"))
                         color: Theme.textPrimary
@@ -1039,11 +1028,10 @@ Rectangle {
                         Layout.maximumWidth: 110
                     }
 
-                    Label {
-                        text: "×"
+                    Icon {
+                        name: "close"
+                        size: Theme.iconXs
                         color: Theme.textSecondary
-                        font.pixelSize: 11
-                        font.bold: true
 
                         MouseArea {
                             anchors.fill: parent
@@ -1149,7 +1137,6 @@ Rectangle {
                 Accessible.description: qsTr("Shows active downloads and transfers so you can follow or cancel them")
                 implicitWidth: 34
                 implicitHeight: 28
-                text: playerBar.transferCount > 0 ? ("⇅ " + playerBar.transferCount) : "⇅"
                 onClicked: {
                     if (playerBar.hasBridge) {
                         transfersPopover.snapshot = coreBridge.transferTelemetry
@@ -1164,13 +1151,20 @@ Rectangle {
                     radius: Theme.radiusSm
                     color: transfersBtn.hovered ? Theme.bgElevated : "transparent"
                 }
-                contentItem: Label {
-                    text: transfersBtn.text
-                    color: playerBar.transferCount > 0 ? Theme.accent : Theme.textSecondary
-                    font.pixelSize: Theme.fontXs
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: RowLayout {
+                    spacing: 2
+                    Icon {
+                        name: "swap_vert"
+                        size: Theme.iconSm
+                        color: playerBar.transferCount > 0 ? Theme.accent : Theme.textSecondary
+                    }
+                    Label {
+                        visible: playerBar.transferCount > 0
+                        text: playerBar.transferCount
+                        color: Theme.accent
+                        font.pixelSize: Theme.fontXs
+                        font.bold: true
+                    }
                 }
             }
 
@@ -1466,20 +1460,16 @@ Rectangle {
                 Accessible.description: qsTr("Opens the karaoke-style lyrics window on this screen. Escape closes it.")
                 implicitWidth: 28
                 implicitHeight: 28
-                text: "⛶"
                 enabled: playerBar.hasCtrl
                 onClicked: playerBar.openFullscreenLyricsRequested()
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: fullscreenLyricsBtn.hovered ? Theme.bgElevated : "transparent"
                 }
-                contentItem: Label {
-                    text: fullscreenLyricsBtn.text
+                contentItem: Icon {
+                    name: "fullscreen"
+                    size: Theme.iconSm
                     color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSm
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
                 HoverToolTip {
                     text: qsTr("Fullscreen karaoke lyrics")
@@ -1556,19 +1546,15 @@ Rectangle {
                 enabled: !continuityProbed || continuitySupported
                 implicitWidth: 28
                 implicitHeight: 28
-                text: "⇆"
                 onClicked: playerBar.openContinuityRequested()
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: devicesBtn.hovered ? Theme.bgElevated : "transparent"
                 }
-                contentItem: Label {
-                    text: devicesBtn.text
+                contentItem: Icon {
+                    name: "devices"
+                    size: Theme.iconSm
                     color: devicesBtn.enabled ? Theme.textSecondary : Theme.textMuted
-                    font.pixelSize: Theme.fontXs
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
                 HoverToolTip {
                     text: !devicesBtn.enabled
@@ -1587,7 +1573,6 @@ Rectangle {
                 enabled: !playerBar.isPartyMode && !playerBar.castBusy
                 implicitWidth: 28
                 implicitHeight: 28
-                text: "⌁"
                 onClicked: playerBar.openCastRequested()
                 background: Rectangle {
                     radius: Theme.radiusSm
@@ -1597,13 +1582,10 @@ Rectangle {
                     border.color: playerBar.castActive ? Theme.accent : "transparent"
                     border.width: playerBar.castActive ? 1 : 0
                 }
-                contentItem: Label {
-                    text: castBtn.text
+                contentItem: Icon {
+                    name: "cast"
+                    size: Theme.iconSm
                     color: playerBar.castActive ? Theme.accent : Theme.textSecondary
-                    font.pixelSize: Theme.fontXs
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
                 HoverToolTip {
                     text: playerBar.isPartyMode
@@ -1654,18 +1636,17 @@ Rectangle {
                 Accessible.name: accessibleName
                 implicitWidth: 28
                 implicitHeight: 28
-                text: (playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"
                 onClicked: if (playerBar.hasCtrl) audioController.toggleMute()
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: muteBtn.hovered ? Theme.bgHover : "transparent"
                 }
-                contentItem: Label {
-                    text: muteBtn.text
+                contentItem: Icon {
+                    name: (playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01))
+                        ? "volume_off"
+                        : "volume_up"
+                    size: Theme.iconSm
                     color: Theme.textSecondary
-                    font.pixelSize: Theme.fontXs
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
                 HoverToolTip {
                     text: playerBar.castActive

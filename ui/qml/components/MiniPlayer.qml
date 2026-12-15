@@ -55,12 +55,12 @@ Item {
                     asynchronous: true
                 }
 
-                Label {
+                Icon {
                     anchors.centerIn: parent
                     visible: miniPlayer.coverPath.length === 0
-                    text: "♪"
+                    name: "music_note"
+                    size: Theme.iconLg
                     color: Theme.textMuted
-                    font.pixelSize: Theme.fontLg
                 }
             }
 
@@ -91,79 +91,64 @@ Item {
 
             ToolButton {
                 objectName: "miniPlayerPrevious"
-                text: "⏮"
                 Accessible.name: qsTr("Previous track")
                 enabled: miniPlayer.hasCtrl && audioController.canGoPrevious
                 onClicked: miniPlayer.castActive ? castController.previous() : audioController.previous()
                 HoverToolTip { text: qsTr("Previous track") }
-                contentItem: Label {
-                    text: parent.text
+                contentItem: Icon {
+                    name: "skip_previous"
+                    size: Theme.iconSm
                     color: parent.enabled ? Theme.textPrimary : Theme.textMuted
-                    font.pixelSize: Theme.fontMd
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
 
             ToolButton {
                 objectName: "miniPlayerPlayPause"
-                text: miniPlayer.playing ? "⏸" : "▶"
                 Accessible.name: miniPlayer.playing ? qsTr("Pause") : qsTr("Play")
                 enabled: miniPlayer.castActive || (miniPlayer.hasCtrl && audioController.hasCurrentTrack)
                 onClicked: miniPlayer.castActive ? castController.togglePlayPause() : audioController.togglePlayPause()
                 HoverToolTip { text: miniPlayer.playing ? qsTr("Pause") : qsTr("Play") }
-                contentItem: Label {
-                    text: parent.text
+                contentItem: Icon {
+                    name: miniPlayer.playing ? "pause" : "play_arrow"
+                    size: Theme.iconMd
                     color: parent.enabled ? Theme.accent : Theme.textMuted
-                    font.pixelSize: Theme.fontLg
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
 
             ToolButton {
                 objectName: "miniPlayerNext"
-                text: "⏭"
                 Accessible.name: qsTr("Next track")
                 enabled: miniPlayer.hasCtrl && audioController.canGoNext
                 onClicked: miniPlayer.castActive ? castController.next() : audioController.next()
                 HoverToolTip { text: qsTr("Next track") }
-                contentItem: Label {
-                    text: parent.text
+                contentItem: Icon {
+                    name: "skip_next"
+                    size: Theme.iconSm
                     color: parent.enabled ? Theme.textPrimary : Theme.textMuted
-                    font.pixelSize: Theme.fontMd
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
 
             ToolButton {
                 objectName: "miniPlayerOpenMain"
-                text: "⤢"
                 Accessible.name: qsTr("Open the main window")
                 onClicked: miniPlayer.openMainRequested()
                 HoverToolTip { text: qsTr("Open the main window") }
-                contentItem: Label {
-                    text: parent.text
+                contentItem: Icon {
+                    name: "open_in_full"
+                    size: Theme.iconSm
                     color: Theme.textSecondary
-                    font.pixelSize: Theme.fontMd
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
 
             ToolButton {
                 objectName: "miniPlayerClose"
-                text: "×"
                 Accessible.name: qsTr("Hide the mini player")
                 onClicked: miniPlayer.closeRequested()
                 HoverToolTip { text: qsTr("Hide the mini player") }
-                contentItem: Label {
-                    text: parent.text
+                contentItem: Icon {
+                    name: "close"
+                    size: Theme.iconSm
                     color: Theme.textSecondary
-                    font.pixelSize: Theme.fontMd
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
         }

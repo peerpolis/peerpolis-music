@@ -203,14 +203,17 @@ void TestM68Ui::miniPlayerReflectsState()
     QVERIFY(player != nullptr);
     QQuickItem* playButton = findByName(player, QStringLiteral("miniPlayerPlayPause"));
     QVERIFY(playButton != nullptr);
-    QCOMPARE(playButton->property("text").toString(), QStringLiteral("⏸"));
+    // UI M87: the transport pictogram is the contentItem Icon's name.
+    QQuickItem* playIcon = qvariant_cast<QQuickItem*>(playButton->property("contentItem"));
+    QVERIFY(playIcon != nullptr);
+    QCOMPARE(playIcon->property("name").toString(), QStringLiteral("pause"));
     QVERIFY(!findByName(player, QStringLiteral("miniPlayerNext"))->property("enabled").toBool());
 
     audio.playing = false;
     audio.paused = true;
     emit audio.propertyChanged();
     QTest::qWait(10);
-    QCOMPARE(playButton->property("text").toString(), QStringLiteral("▶"));
+    QCOMPARE(playIcon->property("name").toString(), QStringLiteral("play_arrow"));
 }
 
 void TestM68Ui::closeToTrayHidesInsteadOfQuitting()
@@ -521,7 +524,12 @@ void TestM68Ui::accessibilityAndHints()
                                 QStringLiteral("miniPlayerClose")}) {
         QQuickItem* item = findByName(player, name);
         QVERIFY2(item != nullptr, qPrintable(name));
-        QVERIFY2(!item->property("text").toString().isEmpty(), qPrintable(name));
+        // UI M87: the transport pictogram is the contentItem Icon's name;
+        // the glyph itself comes from the bundled Material Symbols font.
+        QQuickItem* icon = qvariant_cast<QQuickItem*>(item->property("contentItem"));
+        QVERIFY2(icon != nullptr, qPrintable(name));
+        QVERIFY2(!icon->property("name").toString().isEmpty(), qPrintable(name));
+        QVERIFY2(!icon->property("text").toString().isEmpty(), qPrintable(name));
     }
 }
 

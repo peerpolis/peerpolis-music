@@ -291,12 +291,12 @@ Popup {
                                 visible: status === Image.Ready
                             }
 
-                            Label {
+                            Icon {
                                 anchors.centerIn: parent
                                 visible: sheetArtImg.status !== Image.Ready
-                                text: "♪"
+                                name: "music_note"
+                                size: Theme.iconLg
                                 color: Theme.textMuted
-                                font.pixelSize: 56
                             }
                         }
                     }
@@ -372,18 +372,15 @@ Popup {
                             visible: sheet.hasTrack
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
-                            text: sheet.currentTrackLiked ? "♥" : "♡"
                             onClicked: sheet.toggleLikeTrack(sheet.currentTrack)
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: sheetLikeBtn.hovered ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: sheetLikeBtn.text
+                            contentItem: Icon {
+                                name: sheet.currentTrackLiked ? "favorite" : "favorite_border"
+                                size: Theme.iconLg
                                 color: sheet.currentTrackLiked ? Theme.accent : Theme.textSecondary
-                                font.pixelSize: Theme.fontLg
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Toggle this track in your likes") }
                         }
@@ -588,19 +585,15 @@ Popup {
                                 : qsTr("Randomizes the order of the play queue.")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
-                            text: "⇄"
                             onClicked: if (sheet.hasCtrl) audioController.toggleShuffle()
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: sheetShuffleBtn.hovered ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: sheetShuffleBtn.text
+                            contentItem: Icon {
+                                name: "shuffle"
+                                size: Theme.iconMd
                                 color: (sheet.hasCtrl && audioController.shuffle) ? Theme.accent : Theme.textSecondary
-                                font.pixelSize: Theme.fontMd
-                                font.bold: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Shuffle the play queue") }
                         }
@@ -615,7 +608,6 @@ Popup {
                             enabled: sheet.hasCtrl && audioController.canGoPrevious
                             implicitWidth: 48
                             implicitHeight: 48
-                            text: "|<"
                             onClicked: {
                                 if (sheet.castActive) castController.previous()
                                 else if (sheet.hasCtrl) audioController.previous()
@@ -624,13 +616,10 @@ Popup {
                                 radius: Theme.radiusPill
                                 color: sheetPrevBtn.hovered && sheetPrevBtn.enabled ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: sheetPrevBtn.text
+                            contentItem: Icon {
+                                name: "skip_previous"
+                                size: Theme.iconMd
                                 color: sheetPrevBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                                font.pixelSize: Theme.fontMd
-                                font.bold: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Go to the previous track") }
                         }
@@ -666,13 +655,12 @@ Popup {
                                     running: visible
                                 }
 
-                                Label {
+                                Icon {
                                     anchors.centerIn: parent
                                     visible: sheet.castActive || !(sheet.hasCtrl && (audioController.resolving || audioController.buffering))
-                                    text: sheet.playActive ? "||" : "▶"
+                                    name: sheet.playActive ? "pause" : "play_arrow"
+                                    size: Theme.iconLg
                                     color: sheetPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                    font.pixelSize: Theme.fontLg
-                                    font.bold: true
                                 }
                             }
                             HoverToolTip { text: qsTr("Start or pause playback") }
@@ -686,7 +674,6 @@ Popup {
                             enabled: sheet.hasCtrl && audioController.canGoNext
                             implicitWidth: 48
                             implicitHeight: 48
-                            text: ">|"
                             onClicked: {
                                 if (sheet.castActive) castController.next()
                                 else if (sheet.hasCtrl) audioController.next()
@@ -695,13 +682,10 @@ Popup {
                                 radius: Theme.radiusPill
                                 color: sheetNextBtn.hovered && sheetNextBtn.enabled ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: sheetNextBtn.text
+                            contentItem: Icon {
+                                name: "skip_next"
+                                size: Theme.iconMd
                                 color: sheetNextBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                                font.pixelSize: Theme.fontMd
-                                font.bold: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Go to the next track") }
                         }
@@ -721,19 +705,15 @@ Popup {
                             Accessible.description: qsTr("Cycles repeat off, all tracks, and the current track.")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
-                            text: (sheet.hasCtrl && audioController.repeatMode === "one") ? "↻1" : "↻"
                             onClicked: if (sheet.hasCtrl) audioController.cycleRepeatMode()
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: sheetRepeatBtn.hovered ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: sheetRepeatBtn.text
+                            contentItem: Icon {
+                                name: (sheet.hasCtrl && audioController.repeatMode === "one") ? "repeat_one" : "repeat"
+                                size: Theme.iconMd
                                 color: (sheet.hasCtrl && audioController.repeatMode !== "off") ? Theme.accent : Theme.textSecondary
-                                font.pixelSize: Theme.fontMd
-                                font.bold: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Change the repeat mode") }
                         }
@@ -754,18 +734,17 @@ Popup {
                             Accessible.description: qsTr("Silences playback without changing the volume level.")
                             implicitWidth: Theme.touchTargetMin
                             implicitHeight: Theme.touchTargetMin
-                            text: (sheet.hasCtrl && (audioController.muted || audioController.volume <= 0.01)) ? "🔇" : "🔊"
                             onClicked: if (sheet.hasCtrl) audioController.toggleMute()
                             background: Rectangle {
                                 radius: Theme.radiusPill
                                 color: sheetMuteBtn.hovered ? Theme.bgHover : "transparent"
                             }
-                            contentItem: Label {
-                                text: sheetMuteBtn.text
+                            contentItem: Icon {
+                                name: (sheet.hasCtrl && (audioController.muted || audioController.volume <= 0.01))
+                                    ? "volume_off"
+                                    : "volume_up"
+                                size: Theme.iconMd
                                 color: Theme.textSecondary
-                                font.pixelSize: Theme.fontSm
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
                             }
                             HoverToolTip { text: qsTr("Mute or unmute playback") }
                         }

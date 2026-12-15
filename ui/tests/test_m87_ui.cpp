@@ -3,13 +3,17 @@
 // and the map and the font binary can never drift apart silently.
 #include "test_keyboard_harness.h"
 
+#include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
 #include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRawFont>
+#include <QRegularExpression>
+#include <QSet>
 #include <QtTest/QtTest>
 #include <memory>
 
@@ -47,6 +51,7 @@ private slots:
     void mapAndFontStayInLockstep();
     void iconRendersGlyphAndFallsBackToName();
     void speedAndSleepButtonsDriveController();
+    void iconSourceSweep();
 };
 
 void TestM87Ui::fontReadyAndFamilyExposed()
@@ -202,6 +207,182 @@ void TestM87Ui::speedAndSleepButtonsDriveController()
     QCOMPARE(ctrl.sleepTimerMinutes, 30);
 
     m16::verifyNoWarnings(harness.warnings);
+}
+
+// UI M87 case C: source gates over ui/qml. (a) every Icon name literal
+// resolves through the frozen codepoint map; (b) every icon-only control
+// keeps its accessible name and hover hint; (c) no raw pictogram literals
+// survive outside Icon.qml beyond the committed migration allowlist.
+namespace {
+
+const QString kTypoChars = QStringLiteral("•·…—–−→×§“”‘’");
+
+bool isPictogramLiteral(const QString& literal)
+{
+    const QString t = literal.trimmed();
+    if (t.isEmpty()) return false;
+    if (t == QStringLiteral("||") || t == QStringLiteral("|<") || t == QStringLiteral(">|")) return true;
+    for (const QChar c : t) {
+        if (c.unicode() > 127 && !kTypoChars.contains(c)) return true;
+    }
+    return false;
+}
+
+QString braceBlock(const QString& source, int openIndex, int* nextFrom = nullptr)
+{
+    int depth = 0;
+    int end = openIndex;
+    for (; end < source.size(); ++end) {
+        if (source.at(end) == QLatin1Char('{')) ++depth;
+        else if (source.at(end) == QLatin1Char('}')) {
+            --depth;
+            if (depth == 0) break;
+        }
+    }
+    if (nextFrom) *nextFrom = end + 1;
+    return source.mid(openIndex, end - openIndex + 1);
+}
+
+} // namespace
+
+void TestM87Ui::iconSourceSweep()
+{
+    m16::Harness harness;
+    QObject* codepoints = harness.singleton(QStringLiteral("MaterialCodepoints"));
+    QVERIFY(codepoints != nullptr);
+    const QVariantMap map = codepoints->property("map").toMap();
+    QVERIFY(map.size() >= 40);
+
+    const QString root = QStringLiteral(M87_SOURCE_DIR);
+    // Step-5 migration allowlist: files that still carry raw pictogram
+    // literals. Emptied by the full sweep; adding an entry without a
+    // reported reason is a gate bypass.
+    const QSet<QString> migrationAllowlist = {
+        QStringLiteral("components/CastPicker.qml"),
+        QStringLiteral("components/CastStatusChip.qml"),
+        QStringLiteral("components/LibrarySectionCard.qml"),
+        QStringLiteral("components/LyricsPanel.qml"),
+        QStringLiteral("components/MediaCard.qml"),
+        QStringLiteral("components/QueuePanel.qml"),
+        QStringLiteral("components/RatingDialog.qml"),
+        QStringLiteral("components/SourcesPanel.qml"),
+        QStringLiteral("components/TopBar.qml"),
+        QStringLiteral("components/TrackRow.qml"),
+        QStringLiteral("components/TransferDetailSheet.qml"),
+        QStringLiteral("components/TransferPeerRow.qml"),
+        QStringLiteral("components/diagnostics/ConnectionTable.qml"),
+        QStringLiteral("views/AddonsView.qml"),
+        QStringLiteral("views/AlbumView.qml"),
+        QStringLiteral("views/ArtistView.qml"),
+        QStringLiteral("views/ChannelsView.qml"),
+        QStringLiteral("views/DebugView.qml"),
+        QStringLiteral("views/DiagnosticsView.qml"),
+        QStringLiteral("views/GroupsView.qml"),
+        QStringLiteral("views/LibraryView.qml"),
+        QStringLiteral("views/MusicTasteView.qml"),
+        QStringLiteral("views/PartyView.qml"),
+        QStringLiteral("views/RecoveryDialog.qml"),
+        QStringLiteral("views/SettingsView.qml"),
+        QStringLiteral("views/TransfersView.qml"),
+    };
+
+    QStringList nameFailures;
+    QStringList a11yFailures;
+    QStringList pictoFailures;
+
+    QDirIterator it(root, {QStringLiteral("*.qml")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        const QString fileName = QFileInfo(path).fileName();
+        if (fileName == QStringLiteral("Icon.qml")
+            || fileName == QStringLiteral("IconFont.qml")
+            || fileName == QStringLiteral("MaterialCodepoints.qml")) {
+            continue;
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const QString source = QString::fromUtf8(file.readAll());
+        const QString rel = QDir(root).relativeFilePath(path);
+
+        // (a) every Icon name literal exists in the frozen map.
+        int from = 0;
+        while ((from = source.indexOf(QStringLiteral("Icon {"), from)) >= 0) {
+            const QString block = braceBlock(source, from, &from);
+            const QStringList blockLines = block.split(QLatin1Char('\n'));
+            for (int i = 0; i < blockLines.size(); ++i) {
+                const QRegularExpression nameRe(QStringLiteral("^\\s*name:\\s*(.*)$"));
+                const auto nameMatch = nameRe.match(blockLines.at(i));
+                if (!nameMatch.hasMatch()) continue;
+                // Collect the binding expression until the next property or
+                // the end of the block (continuation lines start with ?
+                // : or operators, never a new property).
+                // Equality comparisons inside the binding (e.g.
+                // repeatMode === "one") are values, not icon names.
+                QString expr = nameMatch.captured(1);
+                for (int j = i + 1; j < blockLines.size(); ++j) {
+                    const QString next = blockLines.at(j);
+                    if (next.trimmed().startsWith(QLatin1Char('}'))) break;
+                    if (QRegularExpression(QStringLiteral("^[a-zA-Z_][a-zA-Z0-9_]*\\s*:")).match(next.trimmed()).hasMatch()) break;
+                    expr += QLatin1Char(' ') + next.trimmed();
+                }
+                expr.remove(QRegularExpression(QStringLiteral("[!=]==?\\s*\"[a-z0-9_]+\"")));
+                const QRegularExpression quotedRe(QStringLiteral("\"([a-z0-9_]+)\""));
+                auto q = quotedRe.globalMatch(expr);
+                while (q.hasNext()) {
+                    const QString name = q.next().captured(1);
+                    if (!map.contains(name)) {
+                        nameFailures.append(QStringLiteral("%1: Icon name '%2' missing from MaterialCodepoints")
+                                                .arg(rel, name));
+                    }
+                }
+                break;
+            }
+        }
+
+        // (b) icon-only controls keep their accessible name and hover hint.
+        for (const QString& type : {QStringLiteral("Button"), QStringLiteral("ToolButton"),
+                                    QStringLiteral("ItemDelegate"), QStringLiteral("RoundButton")}) {
+            const QRegularExpression controlRe(QStringLiteral("(^|[\\s])") + type + QStringLiteral("[\\s]*\\{"));
+            int cfrom = 0;
+            while ((cfrom = controlRe.match(source, cfrom).hasMatch()
+                        ? controlRe.match(source, cfrom).capturedStart()
+                        : -1) >= 0) {
+                const int open = source.indexOf(QLatin1Char('{'), cfrom);
+                const QString block = braceBlock(source, open, &cfrom);
+                if (!block.contains(QStringLiteral("Icon {"))) continue;
+                if (!block.contains(QRegularExpression(QStringLiteral("Accessible\\.(name|labelledBy)\\s*:")))) {
+                    a11yFailures.append(QStringLiteral("%1: icon-only %2 without Accessible.name").arg(rel, type));
+                }
+                if (!block.contains(QStringLiteral("HoverToolTip"))) {
+                    a11yFailures.append(QStringLiteral("%1: icon-only %2 without HoverToolTip").arg(rel, type));
+                }
+            }
+        }
+
+        // (c) no raw pictogram literals outside the migration allowlist.
+        if (migrationAllowlist.contains(rel)) continue;
+        const QStringList lines = source.split(QLatin1Char('\n'));
+        for (int i = 0; i < lines.size(); ++i) {
+            const QRegularExpression textRe(QStringLiteral("^\\s*text:\\s*(.*)$"));
+            const auto m = textRe.match(lines.at(i));
+            if (!m.hasMatch()) continue;
+            const QRegularExpression quotedRe(QStringLiteral("\"([^\"]*)\""));
+            auto q = quotedRe.globalMatch(m.captured(1));
+            while (q.hasNext()) {
+                const QString literal = q.next().captured(1);
+                if (isPictogramLiteral(literal)) {
+                    pictoFailures.append(QStringLiteral("%1:%2 raw pictogram literal '%3'")
+                                             .arg(rel)
+                                             .arg(i + 1)
+                                             .arg(literal.trimmed().left(12)));
+                }
+            }
+        }
+    }
+
+    QVERIFY2(nameFailures.isEmpty(), qPrintable(nameFailures.join(QStringLiteral("\n"))));
+    QVERIFY2(a11yFailures.isEmpty(), qPrintable(a11yFailures.join(QStringLiteral("\n"))));
+    QVERIFY2(pictoFailures.isEmpty(), qPrintable(pictoFailures.join(QStringLiteral("\n"))));
 }
 
 QTEST_MAIN(TestM87Ui)

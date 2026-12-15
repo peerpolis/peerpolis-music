@@ -789,12 +789,16 @@ Window {
                 ToolButton {
                     id: closeButton
                     objectName: "fullscreenLyricsCloseButton"
-                    text: "✕"
                     implicitWidth: Theme.touchTargetMin
                     implicitHeight: Theme.touchTargetMin
                     Accessible.name: qsTr("Close fullscreen lyrics")
                     Accessible.description: qsTr("Returns to the main window. Escape does the same.")
                     onClicked: fullscreenLyrics.requestClose()
+                    contentItem: Icon {
+                        name: "close"
+                        size: Theme.iconMd
+                        color: Theme.textSecondary
+                    }
                     HoverToolTip {
                         text: qsTr("Close fullscreen lyrics")
                     }
@@ -895,7 +899,6 @@ Window {
                     ToolButton {
                         id: previousButton
                         objectName: "fullscreenLyricsPreviousButton"
-                        text: "⏮"
                         implicitWidth: Theme.touchTargetMin
                         implicitHeight: Theme.touchTargetMin
                         enabled: fullscreenLyrics.hasCtrl && audioController.canGoPrevious
@@ -906,6 +909,11 @@ Window {
                             if (fullscreenLyrics.castActive) castController.previous()
                             else if (fullscreenLyrics.hasCtrl) audioController.previous()
                         }
+                        contentItem: Icon {
+                            name: "skip_previous"
+                            size: Theme.iconLg
+                            color: previousButton.enabled ? Theme.textPrimary : Theme.textMuted
+                        }
                         HoverToolTip {
                             text: qsTr("Play the previous track")
                         }
@@ -914,7 +922,6 @@ Window {
                     ToolButton {
                         id: playPauseButton
                         objectName: "fullscreenLyricsPlayPauseButton"
-                        text: fullscreenLyrics.playing ? "⏸" : "▶"
                         implicitWidth: Theme.touchTargetMin
                         implicitHeight: Theme.touchTargetMin
                         enabled: fullscreenLyrics.castActive || (fullscreenLyrics.hasCtrl && !fullscreenLyrics.noTrack)
@@ -925,6 +932,11 @@ Window {
                             if (fullscreenLyrics.castActive) castController.togglePlayPause()
                             else if (fullscreenLyrics.hasCtrl) audioController.togglePlayPause()
                         }
+                        contentItem: Icon {
+                            name: fullscreenLyrics.playing ? "pause" : "play_arrow"
+                            size: Theme.iconLg
+                            color: playPauseButton.enabled ? Theme.accent : Theme.textMuted
+                        }
                         HoverToolTip {
                             text: fullscreenLyrics.playing ? qsTr("Pause playback") : qsTr("Resume playback")
                         }
@@ -933,7 +945,6 @@ Window {
                     ToolButton {
                         id: nextButton
                         objectName: "fullscreenLyricsNextButton"
-                        text: "⏭"
                         implicitWidth: Theme.touchTargetMin
                         implicitHeight: Theme.touchTargetMin
                         enabled: fullscreenLyrics.hasCtrl && audioController.canGoNext
@@ -943,6 +954,11 @@ Window {
                             fullscreenLyrics.wakeChrome()
                             if (fullscreenLyrics.castActive) castController.next()
                             else if (fullscreenLyrics.hasCtrl) audioController.next()
+                        }
+                        contentItem: Icon {
+                            name: "skip_next"
+                            size: Theme.iconLg
+                            color: nextButton.enabled ? Theme.textPrimary : Theme.textMuted
                         }
                         HoverToolTip {
                             text: qsTr("Play the next track")
