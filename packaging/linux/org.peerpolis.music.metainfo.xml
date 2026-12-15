@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.127.0" date="2026-12-15">
+      <description>
+        <p>
+          Settings navigation is reliable again: clicking a section in the
+          Settings sub-sidebar, a search result, or the Jump to a setting
+          picker scrolls to and stays at the requested section or matched
+          control instead of snapping back to the top after layout settles.
+        </p>
+      </description>
+    </release>
     <release version="0.126.1" date="2026-12-15">
       <description>
         <p>

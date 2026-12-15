@@ -6,6 +6,42 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.127.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 72.1 — Settings Submenu, Search & Section Picker Scroll
+  Navigation Fix
+  ([SPEC.md §8 UI M72.1](SPEC.md#ui-milestone-721-settings-submenu-search--section-picker-scroll-navigation-fix)).
+
+### Fixed
+
+- Settings navigation (sub-sidebar sections, search results, and the
+  `"Jump to a setting"` section picker) no longer snaps back to the top after
+  the post-layout `Qt.callLater` re-anchor: `SettingsView` now maps targets
+  into the scrolled content canvas (`flick.contentItem`) instead of the
+  stationary viewport (`flick`), clamps every target to
+  `[0, Math.max(0, contentHeight - height)]`, and guards queued re-anchors with
+  a `jumpGeneration` token so manual scrolling or newer jumps always win.
+- Clicking a Settings search result scrolls directly to the matched control
+  (falling back to `settingsSection_<section>` if the node is hidden or gone)
+  while updating `activeSection`; re-selecting the active section in the
+  section picker now routes through `openSectionForced` so it scrolls back to
+  that section, while non-forced route re-application still preserves the
+  reading offset; `contentScroll` and `SettingsSubSidebar`'s `menuScroll` bind
+  `contentWidth: availableWidth` so vertical scrollbars never cause horizontal
+  overflow.
+
+### Verification
+
+- Failing-first `TestM72Ui::jumpToScrollsAndStaysAtSectionAfterLayoutSettle`,
+  `TestM72Ui::subSidebarClickNavigatesSettingsView`,
+  `TestM72Ui::searchResultClickScrollsToMatchedControl`, and strengthened
+  `TestM72Ui::backToTopButtonAndScrollReset` (all failing on the pre-fix tree)
+  plus `m72_ui`, `m24_ui`, `m24_1_ui`, `m76_ui`, and `m87_ui` (3 consecutive
+  runs), `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.126.1] - 2026-12-15
 
 ### Milestone
