@@ -6,6 +6,41 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.127.1] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 87.2 — Collapsed `contentItem: Item` Buttons: Restored
+  Implicit Sizing for Play/Follow Actions
+  ([SPEC.md §8 UI M87.2](SPEC.md#ui-milestone-872-collapsed-contentitem-item-buttons--restored-implicit-sizing-for-playfollow-actions)).
+
+### Fixed
+
+- Eleven icon+label buttons collapsed by the UI M87 sweep render at their
+  intended pill size again: the bare `Item` wrapper (no implicit size;
+  `anchors.fill` never propagates one) is removed and the `RowLayout` is the
+  `contentItem` directly, with the horizontal insets moved onto the control's
+  `leftPadding`/`rightPadding` (the player-bar party-badge pattern). Affected
+  views: ArtistView (Play Top Tracks, Follow — the reported defect), AlbumView
+  (Play, Shuffle, Favorite), ChannelsView (Play Release), LibraryView
+  (Offline Only, Play All, Shuffle, the playlist pill, the playlist Play
+  button) and GroupsView (selected-group Listening Party). objectNames,
+  accessibility strings, tooltips, state bindings, handlers, colors and
+  backgrounds are unchanged; labels now elide so long translations still fit.
+  Sized controls (the compact settings button, the group-card party badge, the
+  touch-target transports) are untouched.
+
+### Verification
+
+- New `TestM87Ui::collapsedButtonsRenderWithImplicitSize` (ArtistView through
+  the m23 harness; content-driven sizes and label containment — on the pre-fix
+  tree the buttons measured 16×12 with the label overflowing them) and
+  `TestM87Ui::noUnsizedBareItemContentItem` (source gate naming all twelve
+  sites on the pre-fix tree, empty on purpose-built wrappers exempt) — plus
+  the full existing `TestM87Ui` suite, `m23_ui`, `m24_ui`, `m24_1_ui`,
+  `m76_ui`, `m64_ui`, `m16_*`, `m22*`, `m15*`, `make proto-check`,
+  `make version-check`, `make release-check`, `make verify`.
+
 ## [0.127.0] - 2026-12-15
 
 ### Milestone
