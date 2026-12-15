@@ -23,6 +23,8 @@ func debridCloudScopeMessage(code string) string {
 		return "This torrent is already cached on Debrid for \"%s\"."
 	case "scope_unresolved":
 		return "This album's files could not be resolved from the source. Refresh the sources and try again."
+	case "source_expired":
+		return "The source selection expired. Refresh the album sources and try again."
 	case "scope_required":
 		return "This release holds more than one album. Choose the album's files or cache the full discography explicitly."
 	default:
@@ -106,6 +108,50 @@ func (r *Router) resolveDebridCloudScope(req DebridCloudSubmitRequest) ([]librar
 	if req.CacheAll {
 		return nil, "all", ""
 	}
+	// UI M92: the dialog knows the live (session_id, source_id) pair even when
+	// album.sources.resolve did not serialize track_candidate_ids. Resolve the
+	// exact matched files straight from the session instead of widening the
+	// selection to cache_all.
+	if strings.TrimSpace(req.SourceSessionID) != "" && strings.TrimSpace(req.AlbumSourceID) != "" {
+		sess, err := r.sourceSessions.Get(strings.TrimSpace(req.SourceSessionID))
+		if err != nil {
+			if errors.Is(err, errSourceSessionExpired) {
+				return nil, "", "source_expired"
+			}
+			return nil, "", "scope_unresolved"
+		}
+		src, ok := sess.SourceByID(strings.TrimSpace(req.AlbumSourceID))
+		if !ok || len(src.TrackCandidates) == 0 {
+			return nil, "", "scope_unresolved"
+		}
+		wantHash := strings.ToLower(strings.TrimSpace(req.InfoHash))
+		if wantHash != "" && strings.TrimSpace(src.InfoHash) != "" && !strings.EqualFold(strings.TrimSpace(src.InfoHash), wantHash) {
+			return nil, "", "scope_unresolved"
+		}
+		out := make([]library.DebridCloudFile, 0, len(src.TrackCandidates))
+		seen := make(map[int32]bool, len(src.TrackCandidates))
+		for _, cand := range src.TrackCandidates {
+			if cand.FileIndex == nil || *cand.FileIndex < 0 || seen[*cand.FileIndex] {
+				continue
+			}
+			if wantHash != "" && cand.InfoHash != "" && !strings.EqualFold(cand.InfoHash, wantHash) {
+				continue
+			}
+			seen[*cand.FileIndex] = true
+			out = append(out, library.DebridCloudFile{
+				Index: *cand.FileIndex, Path: strings.TrimSpace(cand.FileName), SizeBytes: cand.SizeBytes,
+			})
+		}
+		if len(out) == 0 {
+			return nil, "", "scope_unresolved"
+		}
+		if len(out) > resolvers.MaxCloudScopeFiles {
+			return nil, "", "invalid_argument"
+		}
+		// Deterministic order regardless of map iteration.
+		sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
+		return out, "session", ""
+	}
 	return nil, "", "scope_required"
 }
 
@@ -126,6 +172,11 @@ type DebridCloudSubmitRequest struct {
 	Files             []DebridCloudFileRequest `json:"files,omitempty"`
 	TrackCandidateIDs map[string]string        `json:"track_candidate_ids,omitempty"`
 	CacheAll          bool                     `json:"cache_all,omitempty"`
+	// UI M92: the live album source session pins the exact matched file set
+	// when Files / TrackCandidateIDs are absent. Additive: older payloads keep
+	// working and the scope is never silently widened to cache_all.
+	SourceSessionID string `json:"source_session_id,omitempty"`
+	AlbumSourceID   string `json:"album_source_id,omitempty"`
 	// MappingID selects the UI M32 per-download warm action. When present the
 	// server derives provider/hash/tracklist from the client-local mapping and
 	// the payload's hash/tracks are ignored.

@@ -6,6 +6,32 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.126.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 92 — Album Choose Sources First-Class Debrid Download UX & Album-Level Internet Archive Resolution
+  ([SPEC.md §8 UI M92](SPEC.md#ui-milestone-92-album-choose-sources-first-class-debrid-download-ux--album-level-internet-archive-resolution)).
+
+### Added
+
+- Dedicated footer **`Download via Debrid`** button (`albumSourcesDownloadDebrid`, Material Symbols `cloud_download` icon, `Accessible.name`/description, `HoverToolTip`, HintRegistry schema-v2 entry) beside the primary album-source action: visible for every Debrid-eligible v1 torrent across `cached`, `not_cached`, `unknown`, `rate_limited` and `provider_unsupported` (Real-Debrid); a cached release starts the Debrid download immediately, an uncached/unknown/provider-unsupported release opens the inline confirmation with the new `debridConfirmAutoCheck` checkbox pre-checked (`true`) so caching auto-downloads without reopening the dialog, and a row already `queued`/`downloading` shows a disabled `Caching on Debrid…` label pointing at Transfers.
+- Explicit `delivery_mode` (`""`/`"auto"`/`"torrent"`/`"debrid"`) on `offline.pin` (`OfflinePinRequest.DeliveryMode`): `"auto"` preserves the historical cached-Debrid-else-BitTorrent routing, `"torrent"` forces `DeliverySwarm` even when the release is cached, and `"debrid"` forces the Debrid handoff for every matched candidate using the source provider or the highest-priority configured one, rejecting cleanly with `debrid_disabled` / `no_v1_hash` / `invalid_argument`; `AlbumSourcesDialog` → `AlbumView` → `Main` forward the mode and the primary footer action relabels to **`Download via BitTorrent`** on seeded torrents so the two adjacent buttons are never ambiguous.
+- Session-scoped `debrid.cloud.submit`: additive `source_session_id` + `album_source_id` resolve the exact matched `ScopeFiles` straight from the live source session (`scope: "session"`, deterministic file order) whenever `files`/`track_candidate_ids` are absent — the dialog no longer silently widens an unscoped request to `cache_all: true`; missing sessions answer `source_expired` and unknown sources `scope_unresolved`.
+- Real-Debrid's permanently disabled `/torrents/instantAvailability` endpoint (HTTP 403 `disabled_endpoint`, error code 37) is detected once per session via a status-aware provider HTTP helper, cached in an atomic per-provider flag (`ErrDebridInstantCheckUnsupported`) and short-circuited on every later check; the album row reports the truthful `Debrid: ready (no instant check)` copy with a tooltip explaining the release stays fully downloadable, `albumDebridFinalStatus` maps an all-unsupported ledger to `debrid_status: "unavailable"` + `debrid_check_reason: "provider_unsupported"`, and the row `Cache on Debrid & Download` affordance now also appears on `unknown` and `provider_unsupported` rows whenever Debrid is enabled.
+- Album-level Internet Archive resolution (`ResolveArchiveAlbumSources`, `archive_album.go`): at most 3 targeted album queries (creator-scoped, mediatype-scoped, artist+album fallback, early stop at 6 clean items), up to 6 `GetArchiveItem` fetches at bounded concurrency 3, `original` vs `derivative` format deduplication per logical track respecting the quality profile (lossless originals under `highest`, OPUS/OGG/MP3 under `balanced`/`fastest`), synthetic matchable paths from ID3 `disc_no`/`track_no`/`title` for cryptic names, full-tracklist matching via UI M91's `MatchAlbumTracksWithTorrentName` plus Archive artist/duration guards, and unrelated tribute/live decoy rejection — yielding up to 3 `ready` `DeliveryArchive` rows with complete `TrackCandidates`.
+- The Archive pass runs in its own dedicated parallel goroutine inside the album-source provider batch (like YouTube Music), never competing for Torznab's 8-call budget, emitting `AlbumSourcesProgress` `phase: "provider"` for `archive_org`, appending its rows before ranking, and at least one matched Archive album survives the top-20 source cap by swapping the lowest-ranked plain torrent tail entry.
+- `normalizeArchiveToken` now NFD-folds diacritics (sharing the `normalizeText` chain) and keeps non-ASCII letters, so accented and non-Latin track/album titles match in both single-track and album-level Archive searches.
+
+### Fixed
+
+- Real-Debrid users no longer lose every Debrid action on `unknown` rows: the dedicated footer button and the truthful state line make the release downloadable via Debrid even though the provider no longer answers instant checks.
+- High-volume Torznab feeds no longer silently starve Internet Archive out of the album Choose Sources dialog nor push a matched Archive album out of the top-20 cap.
+
+### Verification
+
+- `TestM92OfflinePinRespectsExplicitDeliveryModeAndSessionDebridSubmit`, `TestM92RealDebridDisabledInstantEndpointMapsToUnsupported`, `TestM92ArchiveAlbumSourcesMatchesFullTracklistAndNeverStarvesBehindTorznab`, `TestM92PreserveArchiveSourceInCap`, offscreen `m92_ui` + `m22_dialog_ui` + `m33_ui` + `m58_ui` + `m91_ui` + `m24_1_ui` + `m87_ui`, `CGO_ENABLED=0`, `go test -race -count=3`, `gofmt`, `go vet`, `make proto-check`, `make version-check`, `make release-check`, `make verify`.
+
 ## [0.125.0] - 2026-12-15
 
 ### Milestone

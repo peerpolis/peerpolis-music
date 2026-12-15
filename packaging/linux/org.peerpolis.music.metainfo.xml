@@ -34,6 +34,20 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.126.0" date="2026-12-15">
+      <description>
+        <p>
+          Album Choose Sources gains a dedicated Download via Debrid action for
+          every eligible torrent (including Real-Debrid, whose instant check
+          endpoint was permanently disabled and is now cached as unsupported
+          after one clean 403), an explicit BitTorrent vs Debrid delivery
+          choice on offline.pin, session-scoped Debrid cloud submissions with
+          auto-download pre-checked, and album-level Internet Archive
+          resolution that matches the full tracklist in its own parallel pass
+          so high-volume Torznab feeds can never starve or truncate it.
+        </p>
+      </description>
+    </release>
     <release version="0.125.0" date="2026-12-15">
       <description>
         <p>

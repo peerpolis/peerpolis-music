@@ -390,6 +390,11 @@ type albumDebridLedger struct {
 	negatives          int
 	noAnswer           int
 	rateLimited        int
+	// UI M92: providers whose instant check is permanently unsupported
+	// (Real-Debrid's disabled endpoint). They are neither negatives nor
+	// no-answers: the row reports provider_unsupported and stays eligible
+	// for the Debrid download path.
+	unsupported int
 }
 
 // runAlbumDebridCheck performs the bounded post-render availability check and emits
@@ -443,6 +448,7 @@ func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan,
 		answers, err := svc.CheckProviderAnswers(callCtx, providerID, hashes, plan.force)
 		callCancel()
 		providersDone++
+		unsupportedProvider := err != nil && errors.Is(err, resolvers.ErrDebridInstantCheckUnsupported)
 
 		positives := make([]string, 0, len(hashes))
 		for _, h := range hashes {
@@ -462,6 +468,8 @@ func (r *Router) runAlbumDebridCheck(ctx context.Context, plan *albumDebridPlan,
 			}
 			if errors.Is(err, resolvers.ErrDebridRateLimited) {
 				led.rateLimited++
+			} else if unsupportedProvider {
+				led.unsupported++
 			} else {
 				led.noAnswer++
 			}
@@ -571,15 +579,21 @@ func (r *Router) maybeRunPostDebridYouTube(ctx context.Context, plan *albumDebri
 	return dtos
 }
 
-// albumDebridFinalStatus applies the complete-negative rule.
+// albumDebridFinalStatus applies the complete-negative rule. Providers whose
+// instant check is permanently unsupported are excluded from the denominator:
+// with only such providers configured the row reports unavailable +
+// provider_unsupported (UI M92, Real-Debrid) while staying Debrid-eligible.
 func albumDebridFinalStatus(led *albumDebridLedger, providerCount int) (string, string) {
+	answerable := providerCount - led.unsupported
 	switch {
 	case led.positive != nil:
 		return resolvers.DebridStatusCached, ""
-	case led.negatives == providerCount && led.negatives > 0:
+	case answerable > 0 && led.negatives == answerable:
 		return resolvers.DebridStatusNotCached, "all_negative"
 	case led.rateLimited > 0 && led.noAnswer == 0 && led.negatives == 0:
 		return resolvers.DebridStatusRateLimited, "rate_limited"
+	case led.unsupported > 0 && led.negatives == 0 && led.rateLimited == 0:
+		return resolvers.DebridStatusUnavailable, "provider_unsupported"
 	default:
 		return resolvers.DebridStatusUnknown, "no_answer"
 	}

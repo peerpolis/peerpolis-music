@@ -2107,3 +2107,29 @@ set_target_properties(test_m91_ui PROPERTIES
 )
 
 add_test(NAME m91_ui COMMAND test_m91_ui)
+
+# UI Milestone 92: first-class Debrid download footer action, pre-checked
+# auto-download confirmation with session-scoped submit, and truthful
+# provider_unsupported copy.
+qt_add_executable(test_m92_ui
+    test_m92_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m92_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m92_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m92_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m92_ui COMMAND test_m92_ui)

@@ -104,6 +104,9 @@ OverlayPanel {
     property string debridConfirmProviderName: ""
     property var debridSlots: ({})
     property bool debridAutoDownload: false
+    // UI M92: opened from the "Download via Debrid" intent the confirmation
+    // pre-checks auto-download (the user already asked for the files).
+    property bool debridConfirmPrecheckAuto: false
     property bool debridSettingsReady: false
     property string debridConfirmError: ""
     property string reqDebridSettingsId: ""
@@ -146,7 +149,11 @@ OverlayPanel {
     property Item closeButtonItem: null
     property Item openDownloadsButtonItem: null
 
-    signal downloadRequested(string sessionId, string sourceId, bool fillUnmatched, string downloadScope)
+    // UI M92: optional explicit delivery intent forwarded to offline.pin.
+    // "" and "auto" keep the historical routing; "torrent" forces BitTorrent;
+    // "debrid" forces the Debrid handoff. Existing 4-arg connections keep
+    // working (QML fills missing signal arguments with undefined).
+    signal downloadRequested(string sessionId, string sourceId, bool fillUnmatched, string downloadScope, string deliveryMode)
     signal dialogClosed()
     signal openDownloadsRequested()
     // Additive: lets the caller navigate to Settings → Addons / Diagnostics for
@@ -200,6 +207,13 @@ OverlayPanel {
                                          || root.dialogState === "empty"
                                          || root.dialogState === "timed_out"
                                          || root.dialogState === "canceled"
+    // UI M92: the dedicated footer Debrid download action is offered for every
+    // Debrid-eligible v1 torrent (cached, not_cached, unknown, rate_limited and
+    // provider_unsupported like Real-Debrid), never for YouTube/Archive/group rows.
+    readonly property bool debridFooterVisible: root.listStateActive
+                                                 && root.debridEnabled
+                                                 && root.debridProvidersAvailable > 0
+                                                 && root.canUseDebrid(root.selectedSource())
     readonly property bool openDownloadsVisible: root.albumPinned || root.referenceActive
     readonly property bool whyVisible: root.dialogState === "empty"
                                        || root.dialogState === "timed_out"
@@ -485,6 +499,7 @@ OverlayPanel {
         root.debridConfirmProviderName = ""
         root.debridSlots = ({})
         root.debridAutoDownload = false
+        root.debridConfirmPrecheckAuto = false
         root.debridSettingsReady = false
         root.debridConfirmError = ""
         root.reqDebridSettingsId = ""
@@ -681,6 +696,8 @@ OverlayPanel {
         root.debridProvidersTotal = 0
         root.debridConfirmSource = null
         root.debridConfirmError = ""
+        root.debridAutoDownload = false
+        root.debridConfirmPrecheckAuto = false
         root.debridSettingsReady = false
         root.reqDebridSettingsId = ""
         root.reqDebridSlotsId = ""
@@ -1483,9 +1500,18 @@ OverlayPanel {
             }
         case "unavailable":
             var reason = String(source.debrid_check_reason || "")
+            if (reason === "provider_unsupported") {
+                // Truthful copy (UI M92): Real-Debrid's disabled instant check
+                // does not make the release unusable — the download still works.
+                return {
+                    kind: "provider_unsupported",
+                    text: qsTr("Debrid: ready (no instant check)"),
+                    detail: qsTr("Your provider does not report instant cache status, but you can still download via Debrid."),
+                    cached: false
+                }
+            }
             var unavailableDetail = qsTr("This release cannot be checked with Debrid.")
             if (reason === "no_provider") unavailableDetail = qsTr("Add a Debrid provider in Settings to check this release.")
-            else if (reason === "provider_unsupported") unavailableDetail = qsTr("Your Debrid provider does not support instant availability checks.")
             else if (reason === "disabled") unavailableDetail = qsTr("Debrid is disabled in Settings.")
             else if (reason === "v2_only") unavailableDetail = qsTr("This release only has a v2 info hash; Debrid cannot check it.")
             else if (reason === "no_v1_hash") unavailableDetail = qsTr("This release has no Debrid-checkable info hash.")
@@ -1568,14 +1594,85 @@ OverlayPanel {
         return root.selectedSourceId.length > 0
     }
 
+    // UI M92: the row is Debrid-downloadable when it is a v1 external torrent
+    // (40-char info hash). This stays true across cached, not_cached, unknown,
+    // rate_limited and provider_unsupported — Real-Debrid can always receive
+    // the magnet and cache it.
+    function canUseDebrid(source) {
+        if (!root.listStateActive) return false
+        if (!root.isDebridCandidate(source)) return false
+        return String(source.info_hash || "").length === 40
+    }
+
     function downloadSelected() {
+        // Historical callers (row button, tests) keep auto routing.
+        root.downloadSelectedWithMode("")
+    }
+
+    // UI M92: the footer primary action names its delivery explicitly when a
+    // seeded torrent also offers the Debrid path, so the two adjacent buttons
+    // are never ambiguous.
+    function primaryDeliveryMode() {
+        var source = root.selectedSource()
+        if (source && root.debridFooterVisible && Number(source.seeders || 0) > 0) return "torrent"
+        return "auto"
+    }
+
+    function downloadSelectedWithMode(deliveryMode) {
         if (root.referenceActive) return
         var source = root.selectedSource()
         if (!source || !root.canDownload(source)) return
+        var mode = String(deliveryMode || "auto")
+        if (mode !== "debrid" && mode !== "torrent") mode = "auto"
         var scope = (source.is_discography === true) ? root.downloadScope : "current_album"
-        root.logStage("download", { source_id: String(source.source_id || ""), fill_unmatched: root.fillUnmatched ? "true" : "false", download_scope: scope })
-        root.downloadRequested(root.sessionId, String(source.source_id || ""), root.fillUnmatched, scope)
+        root.logStage("download", { source_id: String(source.source_id || ""), fill_unmatched: root.fillUnmatched ? "true" : "false", download_scope: scope, delivery_mode: mode })
+        root.downloadRequested(root.sessionId, String(source.source_id || ""), root.fillUnmatched, scope, mode)
         root.close()
+    }
+
+    // UI M92: the dedicated footer Debrid action. Cached releases download
+    // immediately; anything else opens the inline confirmation with
+    // auto-download pre-checked; an already-caching release points at Transfers.
+    function downloadViaDebrid() {
+        if (root.referenceActive) return
+        var source = root.selectedSource()
+        if (!source || !root.canUseDebrid(source)) return
+        var cloud = String(source.debrid_cloud_status || "")
+        if (cloud === "queued" || cloud === "downloading") return
+        if (root.debridIsCached(source)) {
+            root.downloadSelectedWithMode("debrid")
+            return
+        }
+        root.openDebridConfirm(source, true)
+    }
+
+    function debridFooterText() {
+        var source = root.selectedSource()
+        var cloud = source ? String(source.debrid_cloud_status || "") : ""
+        if (cloud === "queued" || cloud === "downloading") {
+            var pct = Number(source ? source.debrid_cloud_progress_pct : 0)
+            return pct > 0 ? qsTr("Caching on Debrid %1%…").arg(pct) : qsTr("Caching on Debrid…")
+        }
+        return qsTr("Download via Debrid")
+    }
+
+    function debridFooterDescription() {
+        var source = root.selectedSource()
+        var cloud = source ? String(source.debrid_cloud_status || "") : ""
+        if (cloud === "queued" || cloud === "downloading")
+            return qsTr("This release is already caching on Debrid. Follow the progress in Transfers.")
+        if (source && root.debridIsCached(source))
+            return qsTr("Downloads the matched tracks through your Debrid provider immediately.")
+        return qsTr("Caches the release on Debrid, then downloads it to this device automatically.")
+    }
+
+    function debridFooterEnabled() {
+        if (!root.debridFooterVisible) return false
+        var source = root.selectedSource()
+        if (!source) return false
+        var cloud = String(source.debrid_cloud_status || "")
+        if (cloud === "queued" || cloud === "downloading") return false
+        return !root.referenceActive && !root.sourcesExpired && root.dialogState === "ready" && !root.cacheBusy
     }
 
     function selectedSource() {
@@ -1592,9 +1689,13 @@ OverlayPanel {
     }
 
     // UI M33: explicit cache-then-download. The confirmation shows the provider, coverage,
-    // release size, client cache slots and the real global auto-download policy before any
-    // provider call is made.
+    // release size, client cache slots and the auto-download policy before any
+    // provider call is made. UI M92 adds an optional second argument from QML
+    // (read via `arguments`, so the C++ metaobject signature stays single-arg):
+    // opening from the "Download via Debrid" intent pre-checks auto-download
+    // because the user already asked for the files.
     function openDebridConfirm(source) {
+        var precheckAuto = arguments.length > 1 && arguments[1] === true
         if (root.referenceActive) {
             root.statusText = qsTr("This view is read-only while the album is pinned or downloading.")
             return
@@ -1612,12 +1713,13 @@ OverlayPanel {
         root.debridConfirmProviderID = String(source.debrid_provider_id || "")
         root.debridConfirmProviderName = String(source.debrid_provider_name || "")
         root.debridSlots = ({})
-        root.debridAutoDownload = false
+        root.debridConfirmPrecheckAuto = precheckAuto
+        root.debridAutoDownload = precheckAuto
         root.debridSettingsReady = false
         root.debridConfirmError = ""
         root.reqDebridSettingsId = coreBridge.callAsyncParams("debrid.cloud.settings", {})
         root.reqDebridSlotsId = coreBridge.callAsyncParams("debrid.cloud.list", { limit: 1 })
-        root.logStage("debrid_confirm_open", { source_id: String(source.source_id || "") })
+        root.logStage("debrid_confirm_open", { source_id: String(source.source_id || ""), precheck_auto: root.debridConfirmPrecheckAuto ? "true" : "false" })
         Qt.callLater(function() {
             if (debridConfirmStartBtn) debridConfirmStartBtn.forceActiveFocus()
         })
@@ -1627,6 +1729,7 @@ OverlayPanel {
         if (root.cacheBusy) return
         root.debridConfirmSource = null
         root.debridConfirmError = ""
+        root.debridConfirmPrecheckAuto = false
         root.debridSettingsReady = false
         root.reqDebridSettingsId = ""
         root.reqDebridSlotsId = ""
@@ -1712,15 +1815,19 @@ OverlayPanel {
         }
         // UI M58: the provider must be told exactly which files this cache request
         // covers. "Current album" forwards the per-track candidate ids resolved for
-        // this source; the full discography is the only path that asks for every
-        // audio file, and it must be explicit.
+        // this source when present; otherwise UI M92 pins the scope to the live
+        // (session_id, source_id) pair so Go resolves the exact matched files. The
+        // full discography is the only path that asks for every audio file, and it
+        // must be explicit (the session scope never silently widens to cache_all).
         var candidateIDs = source.track_candidate_ids ? source.track_candidate_ids : ({})
         if (root.downloadScope === "full_discography" && source.is_discography === true) {
             params.cache_all = true
-        } else if (candidateIDs && Object.keys(candidateIDs).length > 0) {
-            params.track_candidate_ids = candidateIDs
         } else {
-            params.cache_all = true
+            params.source_session_id = root.sessionId
+            params.album_source_id = String(source.source_id || "")
+            if (candidateIDs && Object.keys(candidateIDs).length > 0) {
+                params.track_candidate_ids = candidateIDs
+            }
         }
         root.reqCacheId = coreBridge.callAsyncParams("debrid.cloud.submit", params)
     }
@@ -1960,7 +2067,11 @@ OverlayPanel {
             if (method === "debrid.cloud.settings" && requestId === root.reqDebridSettingsId) {
                 root.reqDebridSettingsId = ""
                 if (ok && data) {
-                    root.debridAutoDownload = data.auto_download_after_cache === true
+                    // The "Download via Debrid" intent pre-checks auto-download;
+                    // the global policy only fills the checkbox otherwise.
+                    if (!root.debridConfirmPrecheckAuto) {
+                        root.debridAutoDownload = data.auto_download_after_cache === true
+                    }
                     if (root.debridConfirmProviderID.length === 0
                             && data.cache_candidates && data.cache_candidates.length !== undefined) {
                         for (var c = 0; c < data.cache_candidates.length; ++c) {
@@ -2353,6 +2464,36 @@ OverlayPanel {
                             text: root.debridConfirmSlotsText()
                             color: Theme.textSecondary
                             font.pixelSize: 10
+                        }
+                        // UI M92: explicit auto-download consent, pre-checked when the
+                        // panel was opened from the "Download via Debrid" intent.
+                        CheckBox {
+                            id: debridConfirmAutoCheck
+                            objectName: "debridConfirmAutoCheck"
+                            focusPolicy: Qt.StrongFocus
+                            spacing: 6
+                            padding: 0
+                            implicitHeight: 24
+                            checked: root.debridAutoDownload
+                            enabled: !root.cacheBusy
+                            Accessible.name: qsTr("Download automatically as soon as Debrid is ready")
+                            Accessible.description: qsTr("When caching finishes, the album downloads to this device without reopening this dialog.")
+                            text: qsTr("Download automatically as soon as Debrid is ready")
+                            onToggled: root.debridAutoDownload = checked
+                            HoverToolTip {
+                                text: debridConfirmAutoCheck.checked
+                                    ? qsTr("The album downloads to this device automatically once the provider finishes caching")
+                                    : qsTr("Caching only prepares the release; you download it after it is ready")
+                            }
+                            contentItem: Label {
+                                text: debridConfirmAutoCheck.text
+                                color: debridConfirmAutoCheck.enabled ? Theme.textSecondary : Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                leftPadding: debridConfirmAutoCheck.indicator.width + debridConfirmAutoCheck.spacing
+                                rightPadding: debridConfirmAutoCheck.rightPadding
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
                         }
                         Label {
                             objectName: "albumSourcesDebridConfirmAuto"
@@ -2752,9 +2893,18 @@ OverlayPanel {
                                     focusPolicy: Qt.StrongFocus
                                     Layout.preferredHeight: 26
                                     Accessible.name: qsTr("Cache on Debrid and download")
-                                    visible: (modelData.requires_debrid_cache === true
-                                              || root.debridState(modelData).kind === "not_cached")
-                                             && String(modelData.debrid_cloud_status || "").length === 0
+                                    visible: {
+                                        if (String(modelData.debrid_cloud_status || "").length > 0) return false
+                                        if (modelData.requires_debrid_cache === true) return true
+                                        var state = root.debridState(modelData)
+                                        if (state.kind === "not_cached") return true
+                                        // UI M92: unknown and provider_unsupported rows
+                                        // (Real-Debrid) keep the cache-then-download
+                                        // affordance whenever Debrid is usable at all.
+                                        return root.debridEnabled
+                                                && root.debridProvidersAvailable > 0
+                                                && (state.kind === "unknown" || state.kind === "provider_unsupported")
+                                    }
                                     text: qsTr("Cache on Debrid & Download")
                                     enabled: !root.referenceActive
                                              && !root.sourcesExpired
@@ -3296,7 +3446,7 @@ OverlayPanel {
 
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: root.narrowFooter ? 2 : 4
+                    columns: root.narrowFooter ? 2 : (root.debridFooterVisible ? 5 : 4)
                     columnSpacing: Theme.spaceSm
                     rowSpacing: 2
 
@@ -3322,6 +3472,47 @@ OverlayPanel {
                         visible: !root.narrowFooter
                         Layout.fillWidth: true
                     }
+                    // UI M92: dedicated Debrid download action beside the primary
+                    // button, offered for every Debrid-eligible v1 torrent across
+                    // cached / not_cached / unknown / rate_limited / provider_unsupported.
+                    Button {
+                        id: albumSourcesDownloadDebridBtn
+                        objectName: "albumSourcesDownloadDebrid"
+                        focusPolicy: Qt.StrongFocus
+                        Layout.fillWidth: true
+                        visible: root.debridFooterVisible
+                        text: root.debridFooterText()
+                        Accessible.name: qsTr("Download the album via Debrid")
+                        Accessible.description: root.debridFooterDescription()
+                        enabled: root.debridFooterEnabled()
+                        onClicked: root.downloadViaDebrid()
+                        contentItem: RowLayout {
+                            spacing: 4
+                            Icon {
+                                name: "cloud_download"
+                                size: Theme.iconSm
+                                color: albumSourcesDownloadDebridBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: albumSourcesDownloadDebridBtn.text
+                                color: albumSourcesDownloadDebridBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                font.pixelSize: Theme.fontXs
+                                elide: Text.ElideRight
+                            }
+                        }
+                        HoverToolTip {
+                            text: {
+                                var source = root.selectedSource()
+                                var cloud = source ? String(source.debrid_cloud_status || "") : ""
+                                if (cloud === "queued" || cloud === "downloading")
+                                    return qsTr("Already caching on Debrid — follow the progress in Transfers")
+                                if (source && root.debridIsCached(source))
+                                    return qsTr("Downloads the matched tracks through your Debrid provider immediately")
+                                return qsTr("Caches the release on Debrid, then downloads it to this device automatically")
+                            }
+                        }
+                    }
                     Button {
                         id: closeBtn
                         objectName: "albumSourcesClose"
@@ -3342,10 +3533,23 @@ OverlayPanel {
                         focusPolicy: Qt.StrongFocus
                         Layout.fillWidth: true
                         Layout.columnSpan: root.narrowFooter ? 2 : 1
-                        text: qsTr("Download Selected Source")
-                        Accessible.name: qsTr("Download selected source")
+                        // UI M92: when the Debrid action is also offered on a
+                        // seeded torrent, name the BitTorrent delivery explicitly
+                        // so the two adjacent buttons are never ambiguous.
+                        text: {
+                            var source = root.selectedSource()
+                            if (source && root.debridFooterVisible && Number(source.seeders || 0) > 0)
+                                return qsTr("Download via BitTorrent")
+                            return qsTr("Download Selected Source")
+                        }
+                        Accessible.name: {
+                            var source = root.selectedSource()
+                            if (source && root.debridFooterVisible && Number(source.seeders || 0) > 0)
+                                return qsTr("Download via BitTorrent")
+                            return qsTr("Download selected source")
+                        }
                         enabled: root.canDownload(root.selectedSource())
-                        onClicked: root.downloadSelected()
+                        onClicked: root.downloadSelectedWithMode(root.primaryDeliveryMode())
                         HoverToolTip {
                             text: root.downloadBlockedReason(root.selectedSource()).length > 0
                                 ? root.downloadBlockedReason(root.selectedSource())

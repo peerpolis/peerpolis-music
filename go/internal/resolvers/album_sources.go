@@ -172,6 +172,9 @@ type AlbumSourcesResult struct {
 	YouTubeQueried         bool
 	YouTubeCapabilityState string
 	YouTubeCapabilityHint  string
+	// UI M92: the dedicated album-level Internet Archive pass ran (never
+	// starved behind Torznab's shared call budget).
+	ArchiveQueried bool
 }
 
 type inspectCacheEntry struct {
@@ -448,6 +451,15 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		ytProvider = nil
 	}
 	ytSupported := ytProvider != nil && ytQueryAllowed
+	// UI M92: Internet Archive runs its own album-level pass (like YouTube)
+	// instead of competing for Torznab's shared call budget, so it is never
+	// starved by high-priority indexers.
+	archiveProvider := archiveProviderFrom(availableProviders)
+	archiveQueryAllowed := opts.IncludeExternal && a.resolver.archiveBridge != nil && a.resolver.archiveBridge.SupportsArchive()
+	if archiveProvider != nil && len(onlyIDs) > 0 && !onlyIDs[archiveProvider.ID()] {
+		archiveProvider = nil
+	}
+	archiveSupported := archiveProvider != nil && archiveQueryAllowed
 
 	providerPhase := opts.ProviderPhaseTimeout
 	if providerPhase <= 0 {
@@ -500,19 +512,21 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 
 	ytSourcesOut := make([]AlbumSource, 0, 2)
 	var ytElapsedMS int64
+	archiveSourcesOut := make([]AlbumSource, 0, archiveAlbumMaxSources)
+	var archiveElapsedMS int64
 
 	runBatch := func(phaseCtx context.Context, batch []ExternalResolver) {
-		if len(batch) == 0 && !ytSupported {
+		if len(batch) == 0 && !ytSupported && !archiveSupported {
 			return
 		}
 		reps := representativeTracks(tracks)
 		var wg sync.WaitGroup
 		for _, p := range batch {
-			if p == nil || p.Kind() == ProviderKindYouTubeMusic {
+			if p == nil || p.Kind() == ProviderKindYouTubeMusic || p.Kind() == ProviderKindArchive {
 				continue
 			}
 			want := 1
-			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin || p.Kind() == ProviderKindArchive {
+			if p.Kind() == ProviderKindHTTPAddon || p.Kind() == ProviderKindSubprocessPlugin {
 				want = len(reps)
 			}
 			n := reserveCalls(want)
@@ -663,10 +677,71 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				})
 			}(ytProvider)
 		}
+		// UI M92: the album-level Internet Archive pass runs inside the same
+		// WaitGroup (and window) as every other provider. It never draws from
+		// Torznab's albumSourceMaxProviderCalls budget, so a stack of
+		// high-priority indexers can never starve archive.org out of the
+		// album results.
+		if archiveSupported && archiveProvider != nil {
+			wg.Add(1)
+			go func(p ExternalResolver) {
+				defer wg.Done()
+				archiveStart := time.Now()
+				callTimeout := providerTimeout
+				if callTimeout < 12*time.Second {
+					callTimeout = 12 * time.Second
+				}
+				if rem := remaining(phaseCtx); rem > 0 && rem < callTimeout {
+					callTimeout = rem
+				}
+				archiveCtx, archiveCancel := context.WithTimeout(phaseCtx, callTimeout)
+				archiveSources, archErr := ResolveArchiveAlbumSources(archiveCtx, a.resolver.archiveBridge, opts.ArtistName, opts.AlbumTitle, tracks, quality)
+				archiveDeadlineHit := errors.Is(archiveCtx.Err(), context.DeadlineExceeded)
+				archiveCancel()
+				providerMu.Lock()
+				out.ExternalQueried = true
+				out.ProviderQueries++
+				out.ArchiveQueried = true
+				state, errCode := "ok", ""
+				if archErr != nil {
+					state, errCode = "error", "failed"
+					providersFailed++
+					out.ProviderErrors = append(out.ProviderErrors, ProviderError{
+						ProviderID:   p.ID(),
+						ProviderKind: p.Kind(),
+						ProviderName: p.Name(),
+						Error:        "Internet Archive search failed.",
+					})
+					if archiveDeadlineHit {
+						providerPending[p.ID()] = true
+					}
+				} else {
+					archiveSourcesOut = append(archiveSourcesOut, archiveSources...)
+				}
+				providersDone++
+				providerSettled[p.ID()] = true
+				archiveElapsedMS = time.Since(archiveStart).Milliseconds()
+				done, failed := providersDone, providersFailed
+				providerMu.Unlock()
+				emit(AlbumSourcesProgress{
+					Phase:           "provider",
+					Sources:         archiveSources,
+					ExternalQueried: true,
+					ProvidersDone:   done,
+					ProvidersTotal:  len(availableProviders),
+					ProvidersFailed: failed,
+					Provider: &ProviderProgress{
+						ID: p.ID(), Kind: p.Kind(), Name: p.Name(), Priority: p.Priority(),
+						State: state, ErrorCode: errCode,
+						ElapsedMS: time.Since(archiveStart).Milliseconds(),
+					},
+				})
+			}(archiveProvider)
+		}
 		wg.Wait()
 	}
 
-	if opts.IncludeExternal && (len(availableProviders) > 0 || ytSupported) {
+	if opts.IncludeExternal && (len(availableProviders) > 0 || ytSupported || archiveSupported) {
 		out.ExternalQueried = true
 		phaseCtx, phaseCancel := context.WithTimeout(ctx, providerPhase)
 		runBatch(phaseCtx, availableProviders)
@@ -790,6 +865,9 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 
 	sources = append(sources, ytSourcesOut...)
+	// UI M92: the album-level Internet Archive rows join the list before
+	// ranking so they compete on true album coverage.
+	sources = append(sources, archiveSourcesOut...)
 
 	if a.resolver.debrid != nil {
 		out.DebridProviderCount = len(a.resolver.debrid.RegistryProviders())
@@ -824,7 +902,7 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	SortAlbumSourcesWithPolicy(sources, policy)
 	if len(sources) > albumSourceMaxSources {
-		sources = sources[:albumSourceMaxSources]
+		sources = preserveArchiveSourceInCap(sources, albumSourceMaxSources)
 	}
 	out.Sources = sources
 	out.SourceOrderApplied = append([]string(nil), policy.SourceOrder...)
@@ -841,6 +919,7 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 		"providers": providersElapsedMS,
 		"inspect":   inspectElapsedMS,
 		"youtube":   youtubeElapsedMS,
+		"archive":   archiveElapsedMS,
 		"total":     totalElapsedMS,
 	}
 	if !out.Complete {
@@ -1356,6 +1435,57 @@ func isLosslessCodec(codec string) bool {
 
 func sortAlbumSources(s []AlbumSource) {
 	SortAlbumSourcesWithPolicy(s, DefaultSourceRankingPolicy())
+}
+
+// isArchiveAlbumSource reports whether the row is an Internet Archive release.
+func isArchiveAlbumSource(src AlbumSource) bool {
+	return src.ProviderKind == ProviderKindArchive ||
+		src.Delivery == DeliveryArchive ||
+		strings.TrimSpace(src.ArchiveIdentifier) != ""
+}
+
+// isYouTubeAlbumSource reports whether the row is a YouTube Music release.
+func isYouTubeAlbumSource(src AlbumSource) bool {
+	return src.ProviderKind == ProviderKindYouTubeMusic ||
+		src.Delivery == DeliveryYouTubeMusic ||
+		strings.TrimSpace(src.YouTubeAlbumID) != "" || strings.TrimSpace(src.YouTubeVideoID) != ""
+}
+
+// preserveArchiveSourceInCap trims the ranked list to cap entries while
+// guaranteeing that at least one Internet Archive source that matched at
+// least one track survives: a high-volume Torznab feed must never silently
+// push a valid Archive album out of the dialog. The replacement swaps the
+// lowest-ranked non-Archive/non-YouTube tail entry.
+func preserveArchiveSourceInCap(sources []AlbumSource, cap int) []AlbumSource {
+	if len(sources) <= cap || cap <= 0 {
+		return sources
+	}
+	head := sources[:cap]
+	for i := len(head) - 1; i >= 0; i-- {
+		if isArchiveAlbumSource(head[i]) && head[i].MatchedTracks >= 1 {
+			return head
+		}
+	}
+	var best *AlbumSource
+	for i := cap; i < len(sources); i++ {
+		if !isArchiveAlbumSource(sources[i]) || sources[i].MatchedTracks < 1 {
+			continue
+		}
+		if best == nil || sources[i].MatchedTracks > best.MatchedTracks {
+			src := sources[i]
+			best = &src
+		}
+	}
+	if best == nil {
+		return head
+	}
+	for i := len(head) - 1; i >= 0; i-- {
+		if !isArchiveAlbumSource(head[i]) && !isYouTubeAlbumSource(head[i]) {
+			head[i] = *best
+			return head
+		}
+	}
+	return head
 }
 
 var errInspectDaemonDisconnected = errors.New("torrent inspection daemon unavailable")

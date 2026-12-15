@@ -8,7 +8,11 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
 
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
+	"golang.org/x/text/unicode/norm"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -343,11 +347,33 @@ func archiveCodec(format, name string) string {
 	}
 }
 
+// archiveFoldChain folds diacritics the same way normalizeText does: NFD,
+// strip combining marks, NFC. UI M92 shares the chain so single-track and
+// album-level Archive matching agree on accented and non-ASCII titles.
+var archiveFoldChain = transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
+
+func foldArchiveDiacritics(raw string) string {
+	folded, _, err := transform.String(archiveFoldChain, raw)
+	if err != nil {
+		return raw
+	}
+	return folded
+}
+
+// normalizeArchiveToken lowercases, NFD-folds diacritics ("Coração" ->
+// "coracao") and keeps letters/digits, replacing every other rune with a
+// single space. Non-Latin scripts survive as letters instead of being
+// destroyed like the pre-M92 ASCII-only filter did.
 func normalizeArchiveToken(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	folded := strings.ToLower(foldArchiveDiacritics(trimmed))
 	var b strings.Builder
 	lastSpace := false
-	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+	for _, r := range folded {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 			lastSpace = false
 		} else if !lastSpace {

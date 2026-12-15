@@ -67,6 +67,14 @@ type offlinePinPlan struct {
 	YouTubeCandidates map[string]resolvers.StreamCandidate
 }
 
+// UI M92 delivery modes accepted by offline.pin (OfflinePinRequest.DeliveryMode).
+const (
+	offlineDeliveryAuto    = "auto"
+	offlineDeliveryTorrent = "torrent"
+	offlineDeliveryDebrid  = "debrid"
+)
+
+// buildOfflinePinPlan resolves the exact per-track openers for one pin.
 func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest, specs []library.OfflineTrackSpec, resolver *resolvers.StreamResolver, mgr *library.OfflinePinManager, candidateIDs map[string]string) (*offlinePinPlan, string, error) {
 	plan := &offlinePinPlan{
 		Total:             len(specs),
@@ -76,6 +84,17 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 	fill := req.FillUnmatched
 	scopeType := strings.ToLower(strings.TrimSpace(req.ScopeType))
 	scopeID := strings.TrimSpace(req.ScopeID)
+
+	// UI M92: an explicit delivery intent must be one of the known modes.
+	deliveryMode := strings.ToLower(strings.TrimSpace(req.DeliveryMode))
+	switch deliveryMode {
+	case "", offlineDeliveryAuto, offlineDeliveryTorrent, offlineDeliveryDebrid:
+		if deliveryMode == offlineDeliveryAuto {
+			deliveryMode = ""
+		}
+	default:
+		return nil, "invalid_argument", fmt.Errorf("unknown delivery_mode %q (want auto, torrent or debrid)", req.DeliveryMode)
+	}
 
 	var sess *sourceSession
 	var source resolvers.AlbumSource
@@ -119,6 +138,28 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			DebridProviderName: src.DebridProvider,
 			Delivery:           src.Delivery, GroupID: src.GroupID, GroupName: src.GroupName,
 			YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID,
+		}
+	}
+
+	// UI M92: "debrid" forces the Debrid handoff for the selected release's
+	// matched candidates. Reject cleanly when Debrid is disabled or the
+	// release has no v1 info hash (Debrid requires one).
+	debridProviderID, debridProviderName := "", ""
+	if deliveryMode == offlineDeliveryDebrid {
+		if !r.debridEnabled() {
+			return nil, "debrid_disabled", errors.New("Debrid is disabled in Settings.")
+		}
+		if len(source.InfoHash) != 40 {
+			return nil, "no_v1_hash", errors.New("This release has no v1 info hash, which Debrid requires.")
+		}
+		debridProviderID = strings.TrimSpace(source.DebridProviderID)
+		debridProviderName = strings.TrimSpace(source.DebridProvider)
+		if debridProviderID == "" {
+			// Highest-priority configured provider (registry order).
+			if providers := r.resolversProviders(); len(providers) > 0 {
+				debridProviderID = providers[0].ID()
+				debridProviderName = providers[0].Name()
+			}
 		}
 	}
 
@@ -203,11 +244,29 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 			plan.Unmatched = append(plan.Unmatched, spec)
 			continue
 		}
-		if source.DebridStatus == resolvers.DebridStatusCached && strings.EqualFold(strings.TrimSpace(cand.InfoHash), strings.TrimSpace(source.InfoHash)) {
-			cand.DebridStatus = resolvers.DebridStatusCached
-			cand.DebridProviderID = source.DebridProviderID
-			cand.DebridProviderName = source.DebridProvider
+		switch deliveryMode {
+		case offlineDeliveryTorrent:
+			// Explicit BitTorrent intent: use the swarm even when the release
+			// is cached on Debrid.
+			cand.DebridStatus = ""
+			cand.DebridProviderID = ""
+			cand.DebridProviderName = ""
+			cand.Delivery = resolvers.DeliverySwarm
+		case offlineDeliveryDebrid:
+			// Explicit Debrid intent: every matched candidate of this release
+			// opens through the Debrid handoff, whatever the instant check said.
 			cand.Delivery = resolvers.DeliveryDebrid
+			if strings.TrimSpace(cand.DebridProviderID) == "" {
+				cand.DebridProviderID = debridProviderID
+				cand.DebridProviderName = debridProviderName
+			}
+		default:
+			if source.DebridStatus == resolvers.DebridStatusCached && strings.EqualFold(strings.TrimSpace(cand.InfoHash), strings.TrimSpace(source.InfoHash)) {
+				cand.DebridStatus = resolvers.DebridStatusCached
+				cand.DebridProviderID = source.DebridProviderID
+				cand.DebridProviderName = source.DebridProvider
+				cand.Delivery = resolvers.DeliveryDebrid
+			}
 		}
 		plan.Items = append(plan.Items, library.OfflinePinItem{Spec: spec, Opener: r.openerForCandidate(resolver, cand, spec)})
 		recordPlanContent(plan, spec, cand)

@@ -179,6 +179,11 @@ type OfflinePinRequest struct {
 	SourceSessionID string                 `json:"source_session_id,omitempty"`
 	FillUnmatched   bool                   `json:"fill_unmatched,omitempty"`
 	DownloadScope   string                 `json:"download_scope,omitempty"`
+	// UI M92: explicit delivery intent for the selected release. "" and
+	// "auto" keep the historical behavior (Debrid when cached, else
+	// BitTorrent); "torrent" forces the swarm even when cached; "debrid"
+	// forces the Debrid handoff for every matched candidate.
+	DeliveryMode string `json:"delivery_mode,omitempty"`
 }
 
 // OfflinePinResponse augments PinResult with album-source fields.

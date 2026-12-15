@@ -2056,6 +2056,16 @@ func youtubeProviderFrom(providers []ExternalResolver) ExternalResolver {
 	return nil
 }
 
+// archiveProviderFrom returns the registered Internet Archive provider, if any.
+func archiveProviderFrom(providers []ExternalResolver) ExternalResolver {
+	for _, p := range providers {
+		if p != nil && p.Kind() == ProviderKindArchive {
+			return p
+		}
+	}
+	return nil
+}
+
 // queryExternalProvidersBatch starts every given provider in the same window and
 // waits for all of them. UI M63: callers pass the full provider list (YouTube
 // included) so source priority never decides who is consulted. The third return

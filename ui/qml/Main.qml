@@ -794,11 +794,15 @@ ApplicationWindow {
         return requestId
     }
 
-    function pinOfflineFromAlbumSource(sessionId, sourceId, fillUnmatched, tracks, downloadScope) {
+    function pinOfflineFromAlbumSource(sessionId, sourceId, fillUnmatched, tracks, downloadScope, deliveryMode) {
         if (!hasBridge || !coreBridge.coreConnected) return ""
         var list = tracks || []
         var key = offlineScopeKey("album", albumView.albumMbid)
         var startedAt = Date.now()
+        // UI M92: explicit delivery intent ("auto" preserves the historical
+        // cached-Debrid-else-BitTorrent routing; "torrent"/"debrid" force one).
+        var mode = String(deliveryMode || "auto")
+        if (mode !== "debrid" && mode !== "torrent") mode = "auto"
         var requestId = coreBridge.callAsyncParams("offline.pin", {
             scope_type: "album",
             scope_id: albumView.albumMbid,
@@ -806,6 +810,7 @@ ApplicationWindow {
             source_session_id: sessionId,
             fill_unmatched: fillUnmatched === true,
             download_scope: downloadScope || "current_album",
+            delivery_mode: mode,
             tracks: list
         })
         var starting = Object.assign({}, root.offlineStarting)
@@ -2754,7 +2759,7 @@ Timer {
                             onUnpinOfflineRequested: function(st, sid, tk) { root.unpinOffline(st, sid, tk) }
                             onCancelOfflineRequested: function(st, sid) { root.cancelOffline(st, sid) }
                             onResumeOfflineRequested: function(st, sid) { root.resumeOffline(st, sid) }
-                            onPinAlbumFromSourceRequested: function(sessionId, sourceId, fill, tracks, scope) { root.pinOfflineFromAlbumSource(sessionId, sourceId, fill, tracks, scope) }
+                            onPinAlbumFromSourceRequested: function(sessionId, sourceId, fill, tracks, scope, deliveryMode) { root.pinOfflineFromAlbumSource(sessionId, sourceId, fill, tracks, scope, deliveryMode) }
                             onDismissOfflineProgressRequested: function(st, sid) { root.dismissOfflineProgress(st, sid, "") }
                             onOpenDownloadsRequested: root.navigateTo("Transfers", {})
                             onAlbumNoticeRequested: function(message, severity) { ToastService.show(message, severity || "info") }

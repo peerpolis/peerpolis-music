@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,6 +23,12 @@ var (
 	ErrDebridRateLimited = errors.New("debrid provider rate limited the request")
 	ErrDebridUnavailable = errors.New("debrid provider is unavailable")
 	ErrDebridNoCache     = errors.New("debrid provider has no cached copy")
+	// ErrDebridInstantCheckUnsupported reports that the provider permanently
+	// disabled its instant-availability endpoint (Real-Debrid answers HTTP 403
+	// "disabled_endpoint", error code 37). The provider stays fully usable
+	// for magnet submit / link resolve; only the instant check is gone, so
+	// callers must keep the torrent eligible for Debrid download.
+	ErrDebridInstantCheckUnsupported = errors.New("debrid provider does not support instant availability checks")
 )
 
 // DebridFileEntry is one file reported by a provider.
@@ -274,16 +281,32 @@ func newDebridHTTP(client *http.Client, base, token, agent, providerID string, m
 // The returned error never contains the URL, token, headers or response body.
 func (h *debridHTTP) do(ctx context.Context, method, path string, form url.Values) ([]byte, error) {
 	started := time.Now()
-	data, err := h.doOnce(ctx, method, path, form)
+	data, _, err := h.doStatus(ctx, method, path, form)
 	if h.metrics != nil {
 		h.metrics.RecordAPI(h.providerID, time.Since(started), err)
 	}
 	return data, err
 }
 
-func (h *debridHTTP) doOnce(ctx context.Context, method, path string, form url.Values) ([]byte, error) {
+// doDetailed additionally reports the HTTP status code. A 403 response is
+// returned to the caller (body included, no error) so endpoint-level
+// classification — Real-Debrid's disabled instantAvailability endpoint — is
+// the caller's decision instead of a blanket auth failure.
+func (h *debridHTTP) doDetailed(ctx context.Context, method, path string, form url.Values) ([]byte, int, error) {
+	started := time.Now()
+	data, status, err := h.doStatus(ctx, method, path, form)
+	if h.metrics != nil {
+		h.metrics.RecordAPI(h.providerID, time.Since(started), err)
+	}
+	if status == http.StatusForbidden {
+		return data, status, nil
+	}
+	return data, status, err
+}
+
+func (h *debridHTTP) doStatus(ctx context.Context, method, path string, form url.Values) ([]byte, int, error) {
 	if err := h.limiter.wait(ctx); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var body io.Reader
 	if form != nil {
@@ -291,7 +314,7 @@ func (h *debridHTTP) doOnce(ctx context.Context, method, path string, form url.V
 	}
 	req, err := http.NewRequestWithContext(ctx, method, h.base+path, body)
 	if err != nil {
-		return nil, ErrDebridUnavailable
+		return nil, 0, ErrDebridUnavailable
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", h.agent)
@@ -304,28 +327,35 @@ func (h *debridHTTP) doOnce(ctx context.Context, method, path string, form url.V
 	resp, err := h.client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, 0, ctx.Err()
 		}
-		return nil, ErrDebridUnavailable
+		return nil, 0, ErrDebridUnavailable
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return nil, ErrDebridAuth
+	case resp.StatusCode == http.StatusUnauthorized:
+		return nil, resp.StatusCode, ErrDebridAuth
+	case resp.StatusCode == http.StatusForbidden:
+		// The body distinguishes a disabled endpoint from bad credentials.
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil {
+			return nil, resp.StatusCode, ErrDebridAuth
+		}
+		return data, resp.StatusCode, ErrDebridAuth
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return nil, ErrDebridRateLimited
+		return nil, resp.StatusCode, ErrDebridRateLimited
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, ErrDebridNoCache
+		return nil, resp.StatusCode, ErrDebridNoCache
 	case resp.StatusCode >= 500:
-		return nil, ErrDebridUnavailable
+		return nil, resp.StatusCode, ErrDebridUnavailable
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return nil, ErrDebridUnavailable
+		return nil, resp.StatusCode, ErrDebridUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, ErrDebridUnavailable
+		return nil, resp.StatusCode, ErrDebridUnavailable
 	}
-	return data, nil
+	return data, resp.StatusCode, nil
 }
 
 func decodeJSON(data []byte, out any) error {
@@ -340,8 +370,9 @@ func decodeJSON(data []byte, out any) error {
 // ---------------------------------------------------------------------------
 
 type realDebridProvider struct {
-	cfg  DebridProviderConfig
-	http *debridHTTP
+	cfg                DebridProviderConfig
+	http               *debridHTTP
+	instantUnsupported atomic.Bool
 }
 
 func newRealDebridProvider(cfg DebridProviderConfig, base, agent string) (DebridProvider, error) {
@@ -354,11 +385,15 @@ func newRealDebridProvider(cfg DebridProviderConfig, base, agent string) (Debrid
 	return &realDebridProvider{cfg: cfg, http: newDebridHTTP(nil, base, cfg.Token, agent, cfg.ID, cfg.Metrics)}, nil
 }
 
-func (p *realDebridProvider) ID() string                 { return p.cfg.ID }
-func (p *realDebridProvider) Kind() string               { return "realdebrid" }
-func (p *realDebridProvider) Name() string               { return p.cfg.Name }
-func (p *realDebridProvider) Priority() int              { return p.cfg.Priority }
-func (p *realDebridProvider) SupportsInstantCheck() bool { return true }
+func (p *realDebridProvider) ID() string    { return p.cfg.ID }
+func (p *realDebridProvider) Kind() string  { return "realdebrid" }
+func (p *realDebridProvider) Name() string  { return p.cfg.Name }
+func (p *realDebridProvider) Priority() int { return p.cfg.Priority }
+
+// SupportsInstantCheck flips to false for the rest of the session once
+// Real-Debrid's permanently disabled endpoint has been observed, so repeated
+// album opens stop spending budget on it (UI M92).
+func (p *realDebridProvider) SupportsInstantCheck() bool { return !p.instantUnsupported.Load() }
 func (p *realDebridProvider) SupportsPerFileLink() bool  { return true }
 
 func (p *realDebridProvider) TestAccount(ctx context.Context) (DebridAccount, error) {
@@ -393,9 +428,23 @@ func (p *realDebridProvider) CheckAvailability(ctx context.Context, hashes []str
 	if len(cleaned) == 0 {
 		return out, nil
 	}
+	// UI M92: Real-Debrid permanently disabled /torrents/instantAvailability
+	// (HTTP 403 "disabled_endpoint", error code 37). Detect it once, cache the
+	// capability for the session, and short-circuit every later check instead
+	// of hammering the dead endpoint per album open.
+	if p.instantUnsupported.Load() {
+		return out, ErrDebridInstantCheckUnsupported
+	}
 	// Real-Debrid accepts slash-separated hashes on the path; fall back to one by one.
 	path := "/torrents/instantAvailability/" + strings.Join(cleaned, "/")
-	data, err := p.http.do(ctx, http.MethodGet, path, nil)
+	data, status, err := p.http.doDetailed(ctx, http.MethodGet, path, nil)
+	if status == http.StatusForbidden {
+		if realDebridInstantDisabled(data) {
+			p.instantUnsupported.Store(true)
+			return out, ErrDebridInstantCheckUnsupported
+		}
+		return out, ErrDebridAuth
+	}
 	if err != nil {
 		return out, err
 	}
@@ -416,6 +465,22 @@ func (p *realDebridProvider) CheckAvailability(ctx context.Context, hashes []str
 		out[h] = DebridAvailability{Cached: cached}
 	}
 	return out, nil
+}
+
+// realDebridInstantDisabled classifies the 403 body of Real-Debrid's retired
+// instantAvailability endpoint: {"error":"disabled_endpoint","error_code":37}.
+func realDebridInstantDisabled(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var payload struct {
+		Error     string `json:"error"`
+		ErrorCode int    `json:"error_code"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(payload.Error), "disabled_endpoint") || payload.ErrorCode == 37
 }
 
 func (p *realDebridProvider) ResolveLink(ctx context.Context, req DebridLinkRequest) (DebridLink, error) {
