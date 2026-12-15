@@ -111,6 +111,9 @@ private slots:
         QCOMPARE(h.call(QStringLiteral("Shortcuts"), QStringLiteral("label"),
                         QStringLiteral("toggleLyrics")).toString(), QStringLiteral("Ctrl + L"));
 #endif
+        QVERIFY(h.call(QStringLiteral("Shortcuts"), QStringLiteral("entry"),
+                       QStringLiteral("escape")).toMap().value(QStringLiteral("label")).toString()
+                    .contains(QStringLiteral("fullscreen lyrics"), Qt::CaseInsensitive));
         verifyNoWarnings(h.warnings);
     }
 

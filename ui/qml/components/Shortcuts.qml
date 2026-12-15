@@ -168,7 +168,7 @@ QtObject {
           scope: "global", allowWhileTyping: false, allowInDialog: true, allowOnControl: true,
           requires: "none", note: "" },
         { id: "escape",           section: "Help", sequence: "Escape", alternates: [],
-          label: qsTr("Close the active popup, list focus, text focus, or drawer"),
+          label: qsTr("Close fullscreen lyrics, the active popup, list focus, text focus, or drawer"),
           scope: "global", allowWhileTyping: true, allowInDialog: true, allowOnControl: true,
           requires: "none", note: "" }
     ]

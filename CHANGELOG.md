@@ -6,6 +6,25 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.123.1] - 2026-12-15
+
+### Fixed
+
+- Escape now closes the fullscreen karaoke lyrics window even when the
+  Wayland compositor keeps keyboard focus in the main window after ignoring
+  the lyrics window's `requestActivate()`. The main-window `handleEscape()`
+  closes the visible lyrics surface first, before any underlying popup, list
+  focus, text focus, or drawer, while the in-window Escape handler stays for
+  the focused-surface case.
+
+### Verification
+
+- `TestM81Ui::escapeInMainWindowClosesFullscreenLyrics` (fails before the fix),
+  existing `m81_ui` (open/close/Esc/F11, click-to-seek, fallback states,
+  reduced motion/high contrast, no-fetch), `m16_focus`/`m16_shortcuts`,
+  `m22_dialog_ui`, `m15_navigation`/`m15_ui`, `make version-check`,
+  `make release-check`, `make proto-check`, and `make verify`.
+
 ## [0.123.0] - 2026-12-15
 
 ### Milestone
@@ -85,7 +104,6 @@ All notable changes to PeerPolis Music are documented here. The format follows
   `audio_controller`, `m88_ui`, `m89_ui`, `m24_1_ui`, `m87_ui`,
   `CGO_ENABLED=0`, `go vet`, `-race`, `make proto-check`,
   `make version-check`, `make release-check`, `make verify`.
-
 ## [0.122.0] - 2026-12-15
 
 ### Milestone

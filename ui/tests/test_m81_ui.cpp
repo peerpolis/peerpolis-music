@@ -163,6 +163,7 @@ class TestM81Ui : public QObject {
 private slots:
     void initTestCase();
     void openCloseEscapeAndNoFetch();
+    void escapeInMainWindowClosesFullscreenLyrics();
     void clickLineSeeks();
     void plainInstrumentalAndErrorStates();
     void idleLoadAndProviderDisabled();
@@ -213,6 +214,55 @@ void TestM81Ui::openCloseEscapeAndNoFetch()
     QTest::qWait(40);
     QVERIFY(!surface.window->isVisible());
     QVERIFY(bridge.calls().isEmpty());
+    verifyNoWarnings(harness.warnings);
+}
+
+void TestM81Ui::escapeInMainWindowClosesFullscreenLyrics()
+{
+    StubCoreBridge bridge;
+    StubAudioController ctrl;
+    Harness harness;
+    harness.expose(&bridge, &ctrl);
+    ctrl.currentTrack = makeTrack();
+    ctrl.hasCurrentTrack = true;
+    ctrl.durationMs = 200000;
+    ctrl.setLyricsFixture(QStringLiteral("synced"), syncedFixture(), QString(), false);
+    ctrl.setActiveLyricIndex(0);
+
+    auto component = harness.comp(QStringLiteral("Main"));
+    QVERIFY2(component->status() == QQmlComponent::Ready,
+             qPrintable(component->errorString()));
+    std::unique_ptr<QObject> root(component->create(harness.engine.rootContext()));
+    QVERIFY(root != nullptr);
+    auto* mainWindow = qobject_cast<QQuickWindow*>(root.get());
+    QVERIFY(mainWindow != nullptr);
+    mainWindow->show();
+    QVERIFY(QTest::qWaitForWindowActive(mainWindow, 2000));
+
+    QQuickWindow* lyricsWindow = qobject_cast<QQuickWindow*>(
+        mainWindow->findChild<QObject*>(QStringLiteral("fullscreenLyricsWindow")));
+    if (!lyricsWindow) {
+        for (QWindow* w : QGuiApplication::allWindows()) {
+            if (w->objectName() == QStringLiteral("fullscreenLyricsWindow")) {
+                lyricsWindow = qobject_cast<QQuickWindow*>(w);
+                break;
+            }
+        }
+    }
+    QVERIFY(lyricsWindow != nullptr);
+    QVERIFY(!lyricsWindow->isVisible());
+
+    QVERIFY(QMetaObject::invokeMethod(mainWindow, "toggleFullscreenLyrics"));
+    QTest::qWait(40);
+    QVERIFY(lyricsWindow->isVisible());
+
+    // Wayland may ignore the lyrics window's requestActivate(); keyboard focus
+    // therefore stays on the main window while the lyrics cover the screen.
+    mainWindow->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(mainWindow, 2000));
+    QTest::keyClick(mainWindow, Qt::Key_Escape);
+    QTest::qWait(40);
+    QVERIFY(!lyricsWindow->isVisible());
     verifyNoWarnings(harness.warnings);
 }
 

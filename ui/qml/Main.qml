@@ -1163,6 +1163,12 @@ ApplicationWindow {
     function handleEscape() {
         if (root.inputMethodComposing) return
         if (FocusContext.escapeBlockers > 0) return
+        // 0. The fullscreen lyrics window covers the whole screen: Escape closes it
+        // before anything underneath (which the user cannot see or click).
+        if (root.fullscreenLyricsOpen) {
+            closeFullscreenLyrics()
+            return
+        }
         // 1. A list inside the Now Playing sheet yields before closing the sheet.
         if (FocusContext.listId !== "" && FocusContext.region === "sheet" && nowPlayingSheet.opened) {
             exitListFocus("sheet")

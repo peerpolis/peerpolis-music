@@ -34,6 +34,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.123.1" date="2026-12-15">
+      <description>
+        <p>
+          Escape now always closes the fullscreen karaoke lyrics window, even
+          when the Wayland compositor keeps keyboard focus in the main window.
+        </p>
+      </description>
+    </release>
     <release version="0.123.0" date="2026-12-15">
       <description>
         <p>

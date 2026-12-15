@@ -1476,6 +1476,12 @@ Two versioned Git hooks plus `scripts/milestone.sh` keep the client contract-cor
 * **Deliverables:** fullscreen window with line-level timing when available, graceful plain/instrumental/not-found/unavailable/offline fallback, seek/position sync (line click and seek slider with same-algorithm preview), keyboard/escape exit, reduced-motion and high-contrast support, truthful provider states, explicit-only retry, and no network fetch without explicit action.
 * **Verification:** `TestM81KaraokeLineSync`, `TestM81PlainLyricsFallback`, offscreen `m81_ui` (open/close/Esc/F11, click-to-seek, all fallback states, reduced motion/high contrast, no-fetch), `m16_shortcuts`/`m24_ui`/`m24_1_ui`/`m76_ui` green, `CGO_ENABLED=0`, `-race`, `make release-check`, `make verify`.
 
+### UI Milestone 81.1: Escape Closes Fullscreen Lyrics Regardless of Focus
+* **Goal:** Defect repair of UI M81: Escape always closes the fullscreen karaoke lyrics window, including under Wayland compositors that ignore the window's `requestActivate()` and leave keyboard focus on the main window.
+* **Packages & Files:** `ui/qml/Main.qml` (`handleEscape()` step 0 before popups, lists and drawer), `ui/qml/components/Shortcuts.qml` (Escape help copy), `ui/tests/test_m81_ui.cpp`, `ui/tests/test_m16_shortcuts.cpp`. No change to `ui/qml/views/FullscreenLyrics.qml`; no Go, proto, or migration change.
+* **Deliverables:** when `root.fullscreenLyricsOpen` is true, the main-window Escape shortcut closes the lyrics window before any underlying popup, list focus, text focus, or drawer; the existing in-window Escape handler stays for the active-window case; the global `escape` shortcut id and `HintRegistry` are unchanged.
+* **Verification:** `TestM81Ui::escapeInMainWindowClosesFullscreenLyrics` (fails before the fix), existing `m81_ui` (open/close/Esc/F11, click-to-seek, all fallback states, reduced motion/high contrast, no-fetch), `m16_focus`/`m16_shortcuts`/`m22_dialog_ui`/`m15_navigation`/`m15_ui` green, `make version-check`, `make release-check`, `make proto-check`, `make verify`.
+
 ### UI Milestone 82: Discover Inline Genre/Decade & Persistence
 * **Goal:** Make the "Popular in <genre>" container title interactive (switch genre/decade in place) and remember the chosen genre and decade across sessions.
 * **Packages & Files:** `ui/qml/views/HomeView.qml` (Discover), `go/internal/app/`/settings (persisted selection), `HintRegistry.qml`, `ui/tests/`.
