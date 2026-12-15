@@ -1057,9 +1057,12 @@ Rectangle {
                 }
             }
 
-            // Subtle Offline indicator pill when offline mode active or playing a pinned track
+            // Subtle Offline availability pill (distinct from original source provenance).
             Rectangle {
-                visible: playerBar.offlineModeActive || (playerBar.hasCtrl && audioController.streamSourceLabel === "Offline Pinned")
+                objectName: "playerOfflinePill"
+                visible: playerBar.offlineModeActive
+                    || (playerBar.hasCtrl && (audioController.streamIsLocal
+                        || audioController.streamSourceLabel === "Offline Pinned"))
                 implicitHeight: 22
                 implicitWidth: offlinePillLbl.implicitWidth + 12
                 radius: Theme.radiusPill
@@ -1069,10 +1072,9 @@ Rectangle {
 
                 Label {
                     id: offlinePillLbl
+                    objectName: "playerOfflineLabel"
                     anchors.centerIn: parent
-                    text: (playerBar.hasCtrl && audioController.streamSourceLabel === "Offline Pinned")
-                        ? qsTr("Offline Pin")
-                        : qsTr("Offline")
+                    text: qsTr("Offline")
                     color: Theme.textPrimary
                     font.pixelSize: 10
                     font.bold: true
@@ -1136,6 +1138,26 @@ Rectangle {
                     verticalAlignment: Text.AlignVCenter
                 }
                 HoverToolTip { text: qsTr("Active stream source — inspect or switch") }
+            }
+
+            // UI Milestone 89: reciprocal seeding status stays separate from the
+            // Offline availability pill and the quality+origin chip.
+            Label {
+                objectName: "playerSeedingStatus"
+                visible: playerBar.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                    && audioController.streamIsLocal
+                    && audioController.streamSeedingActive
+                text: playerBar.hasCtrl && audioController.streamIsLocal && audioController.streamSeedingActive
+                    ? Theme.formatSeedingStatus(audioController.streamSeedingActive,
+                                                audioController.streamUploadedBytes,
+                                                audioController.streamProviderKind,
+                                                audioController.streamDelivery,
+                                                true)
+                    : ""
+                color: Theme.textSecondary
+                font.pixelSize: 9
+                elide: Text.ElideRight
+                Layout.maximumWidth: 160
             }
 
             VisibilityBadge {

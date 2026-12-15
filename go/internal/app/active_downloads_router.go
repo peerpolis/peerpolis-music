@@ -147,15 +147,49 @@ func (r *Router) attachActiveAlbumDownloadResult(
 	if label == "" {
 		label = "Album download"
 	}
+	providerKind := strings.TrimSpace(entry.ProviderKind)
+	providerName := strings.TrimSpace(entry.ProviderName)
+	delivery := strings.TrimSpace(entry.Delivery)
+	if providerKind == "" {
+		switch {
+		case strings.EqualFold(delivery, resolvers.DeliveryYouTubeMusic) || entry.SourceIsYouTube:
+			providerKind, delivery = "youtube_music", resolvers.DeliveryYouTubeMusic
+		case entry.DebridProviderName != "" || strings.EqualFold(delivery, resolvers.DeliveryDebrid):
+			providerKind, delivery = "debrid", resolvers.DeliveryDebrid
+		case strings.EqualFold(delivery, resolvers.DeliveryArchive):
+			providerKind = "archive_org"
+		case entry.InfoHash != "" || entry.InfoHashV2 != "":
+			providerKind, delivery = "torznab", resolvers.DeliverySwarm
+		default:
+			providerKind = "album_download"
+		}
+	}
+	if providerName == "" || library.IsGenericProvenanceName(providerName) {
+		switch providerKind {
+		case "youtube_music":
+			providerName = "YouTube Music"
+		case "archive_org":
+			providerName = "Internet Archive"
+		case "debrid":
+			providerName = firstNonEmpty(entry.DebridProviderName, "Debrid")
+		case "peerpolis":
+			providerName = firstNonEmpty(entry.GroupID, "PeerPolis Group")
+		default:
+			providerName = label
+		}
+	}
+	releaseTitle := strings.TrimSpace(entry.ReleaseTitle)
 	cand := resolvers.StreamCandidate{
 		CandidateID:          "active-album:" + entry.ScopeKey + ":" + entry.TrackKey,
 		Tier:                 tier,
 		AvailabilityTier:     availability,
 		SourceLabel:          label,
-		ProviderKind:         "album_download",
-		ProviderName:         label,
+		ProviderKind:         providerKind,
+		ProviderName:         providerName,
+		Delivery:             delivery,
+		DebridProviderName:   entry.DebridProviderName,
 		GroupID:              entry.GroupID,
-		GroupName:            entry.GroupID,
+		GroupName:            firstNonEmpty(entry.GroupID, entry.GroupName),
 		Visibility:           visibility,
 		InfoHash:             entry.InfoHash,
 		InfoHashV2Hex:        entry.InfoHashV2,
@@ -163,7 +197,7 @@ func (r *Router) attachActiveAlbumDownloadResult(
 		PiecesRoot:           entry.PiecesRoot,
 		FileIndex:            activeFileIndexPtr(entry.FileIndex),
 		StreamURL:            strings.TrimSpace(entry.StreamURL),
-		ReleaseTitle:         entry.ReleaseTitle,
+		ReleaseTitle:         releaseTitle,
 		FileName:             entry.FileName,
 		MimeType:             entry.MimeType,
 		Codec:                entry.Codec,
@@ -298,20 +332,24 @@ func (r *Router) registerActiveOfflineAlbumDownload(
 	scopeKey := library.OfflineScopeKey(library.OfflineScopeAlbum, scopeID, "")
 	sourceIsYouTube := strings.EqualFold(strings.TrimSpace(source.Delivery), resolvers.DeliveryYouTubeMusic)
 	wrapped := r.activeDownloads.RegisterAlbum(ActiveAlbumDownload{
-		AlbumKey:        albumKey,
-		AlbumMBID:       strings.TrimSpace(scopeID),
-		ScopeKey:        scopeKey,
-		ScopeType:       library.OfflineScopeAlbum,
-		ScopeID:         strings.TrimSpace(scopeID),
-		ArtistName:      artist,
-		AlbumTitle:      album,
-		Engine:          ActiveDownloadEngineOfflinePin,
-		SourceIsYouTube: sourceIsYouTube,
-		InfoHash:        strings.TrimSpace(source.InfoHash),
-		InfoHashV2:      strings.TrimSpace(source.InfoHashV2),
-		Visibility:      strings.TrimSpace(source.Visibility),
-		ReleaseTitle:    strings.TrimSpace(source.ReleaseTitle),
-		Tier:            source.Tier,
+		AlbumKey:           albumKey,
+		AlbumMBID:          strings.TrimSpace(scopeID),
+		ScopeKey:           scopeKey,
+		ScopeType:          library.OfflineScopeAlbum,
+		ScopeID:            strings.TrimSpace(scopeID),
+		ArtistName:         artist,
+		AlbumTitle:         album,
+		Engine:             ActiveDownloadEngineOfflinePin,
+		SourceIsYouTube:    sourceIsYouTube,
+		InfoHash:           strings.TrimSpace(source.InfoHash),
+		InfoHashV2:         strings.TrimSpace(source.InfoHashV2),
+		Visibility:         strings.TrimSpace(source.Visibility),
+		ReleaseTitle:       strings.TrimSpace(source.ReleaseTitle),
+		Tier:               source.Tier,
+		ProviderKind:       strings.TrimSpace(source.ProviderKind),
+		ProviderName:       firstNonEmpty(source.ProviderName, source.Provider),
+		Delivery:           strings.TrimSpace(source.Delivery),
+		DebridProviderName: firstNonEmpty(source.DebridProviderName, source.DebridProviderID),
 	}, items)
 	var once sync.Once
 	cleanup := func() {
@@ -349,16 +387,20 @@ func (r *Router) syncActiveDebridCloudJob(job library.DebridCloudJob) {
 		albumKey = library.CanonicalAlbumKey(job.AlbumMBID, job.ArtistName, job.AlbumTitle)
 	}
 	r.activeDownloads.RegisterDebridCloudAlbum(ActiveAlbumDownload{
-		AlbumKey:   albumKey,
-		AlbumMBID:  strings.TrimSpace(job.AlbumMBID),
-		ScopeKey:   scopeKey,
-		ScopeType:  library.OfflineScopeAlbum,
-		ScopeID:    strings.TrimSpace(job.AlbumMBID),
-		ArtistName: job.ArtistName,
-		AlbumTitle: job.AlbumTitle,
-		JobID:      jobID,
-		InfoHash:   strings.TrimSpace(job.InfoHash),
-		InfoHashV2: strings.TrimSpace(job.InfoHashV2),
+		AlbumKey:           albumKey,
+		AlbumMBID:          strings.TrimSpace(job.AlbumMBID),
+		ScopeKey:           scopeKey,
+		ScopeType:          library.OfflineScopeAlbum,
+		ScopeID:            strings.TrimSpace(job.AlbumMBID),
+		ArtistName:         job.ArtistName,
+		AlbumTitle:         job.AlbumTitle,
+		JobID:              jobID,
+		InfoHash:           strings.TrimSpace(job.InfoHash),
+		InfoHashV2:         strings.TrimSpace(job.InfoHashV2),
+		ProviderKind:       "debrid",
+		ProviderName:       firstNonEmpty(job.ProviderID, "Debrid"),
+		Delivery:           "debrid",
+		DebridProviderName: strings.TrimSpace(job.ProviderID),
 	}, job.Tracklist)
 }
 

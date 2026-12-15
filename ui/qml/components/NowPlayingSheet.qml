@@ -467,6 +467,76 @@ Popup {
                         Item { Layout.fillWidth: true }
                     }
 
+                    // UI Milestone 89: availability, original source and reciprocal
+                    // seeding are shown as distinct rows for downloaded items.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        spacing: Theme.spaceSm
+                        visible: sheet.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                            && audioController.streamIsLocal
+
+                        Rectangle {
+                            objectName: "sheetAvailabilityBadge"
+                            implicitHeight: 24
+                            implicitWidth: sheetAvailabilityLbl.implicitWidth + 16
+                            radius: Theme.radiusPill
+                            color: Theme.tintColor(Theme.statusWarning, 0.20)
+                            border.color: Theme.statusWarning
+                            border.width: 1
+                            Label {
+                                id: sheetAvailabilityLbl
+                                anchors.centerIn: parent
+                                text: qsTr("Offline")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                font.bold: true
+                            }
+                        }
+
+                        Label {
+                            objectName: "sheetOriginalSourceText"
+                            readonly property string originText: sheet.hasCtrl
+                                ? Theme.formatStreamOrigin(
+                                      audioController.streamTier,
+                                      audioController.streamProviderName,
+                                      audioController.streamSourceLabel,
+                                      audioController.streamDelivery,
+                                      audioController.streamProviderKind,
+                                      audioController.streamGroupName,
+                                      audioController.streamDebridProviderName,
+                                      false)
+                                : ""
+                            Layout.fillWidth: true
+                            text: originText.length > 0
+                                ? qsTr("Downloaded from %1").arg(originText)
+                                : qsTr("Local Library (origin unknown)")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Label {
+                        objectName: "sheetSeedingStatus"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceLg
+                        Layout.rightMargin: Theme.spaceLg
+                        visible: sheet.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                            && audioController.streamIsLocal
+                        text: sheet.hasCtrl && audioController.streamIsLocal
+                            ? Theme.formatSeedingStatus(audioController.streamSeedingActive,
+                                                        audioController.streamUploadedBytes,
+                                                        audioController.streamProviderKind,
+                                                        audioController.streamDelivery,
+                                                        true)
+                            : ""
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
+
                     // UI Milestone 75: local file inspector entry point.
                     RowLayout {
                         Layout.fillWidth: true

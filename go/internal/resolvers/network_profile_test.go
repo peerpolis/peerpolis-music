@@ -192,8 +192,11 @@ func TestStreamResolverNetworkProfilesAndStrictOfflineMode(t *testing.T) {
 	if !offPinned.OfflineMode || offPinned.Best == nil {
 		t.Fatalf("expected offline pinned candidate, got %+v", offPinned)
 	}
-	if offPinned.Best.Tier != 1 || offPinned.Best.SourceLabel != "Offline Pinned" || !strings.HasPrefix(offPinned.Best.StreamURL, "file://") {
-		t.Fatalf("expected Tier 1 Offline Pinned file:// candidate, got %+v", offPinned.Best)
+	if offPinned.Best.Tier != 1 || !offPinned.Best.IsLocal ||
+		offPinned.Best.ProviderName != "Local Library (origin unknown)" ||
+		offPinned.Best.SourceLabel == "Offline Pinned" ||
+		!strings.HasPrefix(offPinned.Best.StreamURL, "file://") {
+		t.Fatalf("expected Tier 1 local file:// candidate with honest origin fallback, got %+v", offPinned.Best)
 	}
 	if delta := extProv.calls.Load() - callsBeforeOffline; delta != 0 {
 		t.Fatalf("external addon MUST NOT be queried in offline mode, got %d new calls", delta)

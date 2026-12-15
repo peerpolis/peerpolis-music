@@ -164,6 +164,11 @@ type StreamCandidate struct {
 	TransferID             string `json:"transfer_id,omitempty"`
 	TemporaryPreview       bool   `json:"temporary_preview,omitempty"`
 	TemporaryPreviewReason string `json:"temporary_preview_reason,omitempty"`
+	// UI Milestone 89: reciprocal seeding state attached to local/library
+	// candidates when Core M44 reports it.
+	SeedingActive  bool   `json:"seeding_active,omitempty"`
+	UploadedBytes  uint64 `json:"uploaded_bytes,omitempty"`
+	SeedLinksCount uint32 `json:"seed_links_count,omitempty"`
 
 	// HTTPSURL and HTTPHeaders are secrets: never serialized, logged or persisted.
 	HTTPSURL    string            `json:"-"`

@@ -46,10 +46,17 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 		return nil, library.ErrOfflineLibraryUnavailable
 	}
 	if strings.TrimSpace(src.YouTubeVideoID) != "" {
-		return startAndWaitYouTubeTrackPin(
+		item, err := startAndWaitYouTubeTrackPin(
 			ctx, p.client, p.metaStore, spec, src.YouTubeVideoID,
 			"", kind, scopeType, scopeID, parentDownloadSessionFromContext(ctx),
 		)
+		if err == nil && item != nil {
+			item.ProviderKind = "youtube_music"
+			item.ProviderName = "YouTube Music"
+			item.Delivery = "youtube_music"
+			item.ReleaseTitle = spec.AlbumTitle
+		}
+		return item, err
 	}
 	if !p.client.IsConnected() || !p.client.SupportsLibrary() {
 		return nil, library.ErrOfflineLibraryUnavailable
@@ -60,11 +67,23 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 		return nil, library.ErrOfflineLibraryUnavailable
 	}
 	kind = library.NormalizePinKind(kind)
+	prov := library.ProvenanceForOfflineSource(&src)
+	var hint *pbv1.LibraryProvenanceHint
+	if prov.ProviderKind != "" || prov.ProviderName != "" || prov.DebridProvider != "" || prov.ReleaseTitle != "" {
+		hint = &pbv1.LibraryProvenanceHint{
+			ProviderKind:   prov.ProviderKind,
+			ProviderName:   prov.ProviderName,
+			Delivery:       prov.Delivery,
+			DebridProvider: prov.DebridProvider,
+			ReleaseTitle:   prov.ReleaseTitle,
+		}
+	}
 	resp, err := p.client.PinLibraryItems(ctx, &pbv1.PinLibraryItemsRequest{
-		Keys:      []*pbv1.LibraryKey{key},
-		PinKind:   kind,
-		ScopeType: scopeType,
-		ScopeId:   scopeID,
+		Keys:       []*pbv1.LibraryKey{key},
+		PinKind:    kind,
+		ScopeType:  scopeType,
+		ScopeId:    scopeID,
+		Provenance: hint,
 	})
 	if err != nil {
 		if _, unsupported := daemon.IsFeatureUnsupported(err); unsupported {
@@ -92,6 +111,7 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 	} else {
 		absPath = ""
 	}
+	itemProv := library.ProvenanceFromDaemonItem(item)
 	return &library.OfflineLibraryItem{
 		PinID: string(res.GetPinId()), ItemID: item.GetItemId(), ContentID: item.GetContentId(),
 		AbsPath: absPath, RelPath: item.GetRelPath(), State: item.GetState(),
@@ -99,7 +119,21 @@ func (p *daemonLibraryPinner) PinOfflineTrack(
 		Artist: item.GetArtist(), Album: item.GetAlbum(), Title: item.GetTitle(),
 		TrackNo: int(item.GetTrackNo()), DiscNo: int(item.GetDiscNo()), Year: int(item.GetYear()),
 		MIMEType: item.GetMimeType(), Shared: item.GetShared(),
-		RemoteDaemon: !localDaemon,
+		RemoteDaemon:       !localDaemon,
+		ProviderKind:       itemProv.Provenance.ProviderKind,
+		ProviderName:       itemProv.Provenance.ProviderName,
+		Delivery:           itemProv.Provenance.Delivery,
+		DebridProviderName: itemProv.Provenance.DebridProvider,
+		ReleaseTitle:       itemProv.Provenance.ReleaseTitle,
+		GroupName:          itemProv.Provenance.GroupName,
+		Codec:              itemProv.Quality.Codec,
+		BitrateKbps:        itemProv.Quality.BitrateKbps,
+		SampleRateHz:       itemProv.Quality.SampleRateHz,
+		BitDepth:           itemProv.Quality.BitDepth,
+		Channels:           itemProv.Quality.Channels,
+		SeedingActive:      item.GetSeedingActive(),
+		UploadedBytes:      item.GetUploadedBytes(),
+		SeedLinksCount:     item.GetSeedLinksCount(),
 	}, nil
 }
 
@@ -143,27 +177,48 @@ func (p *daemonLibraryPinner) ResolveOfflineLibraryItem(ctx context.Context, con
 	if !localDaemon {
 		absPath = ""
 	}
+	itemProv := library.ProvenanceFromDaemonItem(item)
 	return &library.OfflineLibraryItem{
 		ItemID: item.GetItemId(), ContentID: item.GetContentId(), AbsPath: absPath,
 		RelPath: item.GetRelPath(), State: item.GetState(), SizeBytes: int64(item.GetSizeBytes()),
 		Artist: item.GetArtist(), Album: item.GetAlbum(), Title: item.GetTitle(),
 		TrackNo: int(item.GetTrackNo()), DiscNo: int(item.GetDiscNo()), Year: int(item.GetYear()),
 		MIMEType: item.GetMimeType(), Shared: item.GetShared(),
-		RemoteDaemon: !localDaemon,
+		RemoteDaemon:       !localDaemon,
+		ProviderKind:       itemProv.Provenance.ProviderKind,
+		ProviderName:       itemProv.Provenance.ProviderName,
+		Delivery:           itemProv.Provenance.Delivery,
+		DebridProviderName: itemProv.Provenance.DebridProvider,
+		ReleaseTitle:       itemProv.Provenance.ReleaseTitle,
+		GroupName:          itemProv.Provenance.GroupName,
+		Codec:              itemProv.Quality.Codec,
+		BitrateKbps:        itemProv.Quality.BitrateKbps,
+		SampleRateHz:       itemProv.Quality.SampleRateHz,
+		BitDepth:           itemProv.Quality.BitDepth,
+		Channels:           itemProv.Quality.Channels,
+		SeedingActive:      item.GetSeedingActive(),
+		UploadedBytes:      item.GetUploadedBytes(),
+		SeedLinksCount:     item.GetSeedLinksCount(),
 	}, nil
 }
 
 // libraryKeyForSource builds a daemon library key from a resolved offline
-// source: pieces_root when known, otherwise a v2 info hash plus file index
-// recovered from the deterministic transfer id.
+// source: pieces_root when known, otherwise a v1 (40-char) or v2 (64-char)
+// info hash plus file index recovered from the source or deterministic
+// transfer id.
 func libraryKeyForSource(src library.OfflineResolvedSource) (*pbv1.LibraryKey, bool) {
 	// Prefer info_hash + file_index when the opener knew both: the daemon can
-	// then download a missing item from the group catalog, not only resolve an
-	// already-present pieces_root.
-	hashV2 := strings.ToLower(strings.TrimSpace(src.InfoHashV2Hex))
-	if len(hashV2) == 64 && src.FileIndex >= 0 {
-		if _, err := hex.DecodeString(hashV2); err == nil {
-			return &pbv1.LibraryKey{InfoHash: hashV2, FileIndex: int32(src.FileIndex)}, true
+	// then download a missing item from the group catalog or seed a promoted
+	// external v1/v2 torrent from its unified library.
+	if src.FileIndex >= 0 {
+		for _, rawHash := range []string{src.InfoHashV2Hex, src.InfoHash} {
+			hash := strings.ToLower(strings.TrimSpace(rawHash))
+			if len(hash) != 40 && len(hash) != 64 {
+				continue
+			}
+			if _, err := hex.DecodeString(hash); err == nil {
+				return &pbv1.LibraryKey{InfoHash: hash, FileIndex: int32(src.FileIndex)}, true
+			}
 		}
 	}
 	pieces := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(src.PiecesRoot)), "sha256:")
@@ -183,7 +238,7 @@ func libraryKeyForSource(src library.OfflineResolvedSource) (*pbv1.LibraryKey, b
 		}
 		hash := strings.ToLower(strings.TrimSpace(parts[0]))
 		idx, err := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if err != nil || idx < 0 || len(hash) != 64 {
+		if err != nil || idx < 0 || (len(hash) != 40 && len(hash) != 64) {
 			continue
 		}
 		if _, derr := hex.DecodeString(hash); derr != nil {

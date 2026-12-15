@@ -548,6 +548,12 @@ func (w *SourceFillWorker) Execute(ctx context.Context, job SourceFillJob, provi
 			HttpsUrl:    link.URL,
 			MimeType:    firstNonEmpty(link.MimeType, mime),
 			HttpHeaders: link.Headers,
+			Provenance: &pbv1.LibraryProvenanceHint{
+				ProviderKind:   "debrid",
+				ProviderName:   sanitizedResolverProviderName(provider.Name()),
+				Delivery:       "debrid",
+				DebridProvider: sanitizedResolverProviderName(provider.Name()),
+			},
 		})
 		handoffCancel()
 		if openErr != nil {

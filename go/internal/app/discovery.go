@@ -60,6 +60,7 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 			return &library.OfflineResolvedSource{
 				Tier:          c.Tier,
 				GroupID:       c.GroupID,
+				InfoHash:      c.InfoHash,
 				InfoHashV2Hex: c.InfoHashV2Hex,
 				PiecesRoot:    c.PiecesRoot,
 				StreamURL:     c.StreamURL,
@@ -69,13 +70,23 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 				ContentID:     c.ContentID,
 				MimeType:      c.MimeType,
 				Codec:         c.Codec,
+				ProviderKind:  c.ProviderKind, ProviderName: c.ProviderName, Delivery: c.Delivery,
+				DebridProviderName: c.DebridProviderName, GroupName: c.GroupName,
+				SourceLabel: c.SourceLabel, ReleaseTitle: c.ReleaseTitle,
+				BitrateKbps: c.BitrateKbps, SampleRateHz: c.SampleRateHz,
+				BitDepth: c.BitDepth, Channels: c.Channels, QualityProbed: c.QualityProbed,
 			}, nil
 		}
 		if c.Tier <= resolvers.TierPublicGroup && c.StreamURL == "" && c.GroupID != "" && c.InfoHashV2Hex != "" {
 			return &library.OfflineResolvedSource{
-				Tier: c.Tier, GroupID: c.GroupID, InfoHashV2Hex: c.InfoHashV2Hex,
+				Tier: c.Tier, GroupID: c.GroupID, InfoHash: c.InfoHash, InfoHashV2Hex: c.InfoHashV2Hex,
 				PiecesRoot: c.PiecesRoot, FileName: c.FileName, SizeBytes: c.SizeBytes,
 				FileIndex: fileIndex, ContentID: c.ContentID, MimeType: c.MimeType, Codec: c.Codec,
+				ProviderKind: c.ProviderKind, ProviderName: c.ProviderName, Delivery: c.Delivery,
+				DebridProviderName: c.DebridProviderName, GroupName: c.GroupName,
+				SourceLabel: c.SourceLabel, ReleaseTitle: c.ReleaseTitle,
+				BitrateKbps: c.BitrateKbps, SampleRateHz: c.SampleRateHz,
+				BitDepth: c.BitDepth, Channels: c.Channels, QualityProbed: c.QualityProbed,
 			}, nil
 		}
 		if c.Tier == resolvers.TierExternal {
@@ -104,11 +115,17 @@ func (a *resolverOfflineAdapter) ResolveOfflineSource(ctx context.Context, track
 				ocIndex = int(*oc.FileIndex)
 			}
 			return &library.OfflineResolvedSource{
-				Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
+				Tier: oc.Tier, GroupID: oc.GroupID, InfoHash: oc.InfoHash, InfoHashV2Hex: oc.InfoHashV2Hex,
 				PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
 				SizeBytes: oc.SizeBytes, FileIndex: ocIndex,
 				ContentID: oc.ContentID, MimeType: oc.MimeType, Codec: oc.Codec,
-				TransferID: transferIDForOpenedCandidate(oc),
+				TransferID:   transferIDForOpenedCandidate(oc),
+				ProviderKind: oc.ProviderKind, ProviderName: oc.ProviderName, Delivery: oc.Delivery,
+				DebridProviderName: oc.DebridProviderName, GroupName: oc.GroupName,
+				SourceLabel: oc.SourceLabel, ReleaseTitle: oc.ReleaseTitle,
+				BitrateKbps: oc.BitrateKbps, SampleRateHz: oc.SampleRateHz,
+				BitDepth: oc.BitDepth, Channels: oc.Channels, QualityProbed: oc.QualityProbed,
+				YouTubeVideoID: oc.YouTubeVideoID, YouTubeAlbumID: oc.YouTubeAlbumID,
 			}, nil
 		}
 	}

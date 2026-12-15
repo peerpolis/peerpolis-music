@@ -612,7 +612,15 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		}
 		notifyTrack(spec, "opening", src, 0, int64(src.SizeBytes), "", "")
 		state.tracks[i].SourceTier = src.Tier
-		state.tracks[i].SourceLabel = sourceLabelForTier(src.Tier)
+		prov := ProvenanceForOfflineSource(src)
+		if label := SourceLabelForOfflineSource(src); label != "" {
+			state.tracks[i].SourceLabel = label
+		} else {
+			state.tracks[i].SourceLabel = sourceLabelForTier(src.Tier)
+		}
+		if prov != (OfflinePinProvenance{}) {
+			_ = m.store.UpdatePinProvenance(jobCtx, pin.PinID, prov)
+		}
 		localPath, sizeBytes, groupID, piecesRoot, matErr := m.materializeTrackWithSourceJob(
 			jobCtx, pin, spec, src, root, job,
 			func(done, total int64) {
@@ -647,6 +655,15 @@ func (m *OfflinePinManager) PinItemsWithOptions(ctx context.Context, scopeType, 
 		}
 
 		_ = m.store.UpdatePinState(jobCtx, pin.PinID, OfflineStatusPinned, localPath, root, sizeBytes, groupID, piecesRoot, "")
+		qual := QualityForOfflineSource(src)
+		if probed := ProbeAudioFile(localPath); probed.Codec != "" || probed.BitrateKbps > 0 ||
+			probed.SampleRateHz > 0 || probed.BitDepth > 0 || probed.Channels > 0 {
+			qual = MergeOfflineAudioQuality(qual, probed)
+		}
+		if prov != (OfflinePinProvenance{}) || qual.Codec != "" || qual.BitrateKbps > 0 ||
+			qual.SampleRateHz > 0 || qual.BitDepth > 0 || qual.Channels > 0 {
+			_ = m.store.UpdatePinProvenanceAndQuality(jobCtx, pin.PinID, prov, qual)
+		}
 		if refreshed, ok, gErr := m.store.GetPin(jobCtx, pin.ScopeType, pin.ScopeID, pin.TrackKey); gErr == nil && ok {
 			pin = refreshed
 		} else {

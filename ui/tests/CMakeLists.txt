@@ -2033,3 +2033,28 @@ set_target_properties(test_m88_ui PROPERTIES
 )
 
 add_test(NAME m88_ui COMMAND test_m88_ui)
+
+# UI Milestone 89: provenance preservation, availability/origin separation and
+# Library Sources & Quality analytics.
+qt_add_executable(test_m89_ui
+    test_m89_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m89_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m89_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m89_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m89_ui COMMAND test_m89_ui)

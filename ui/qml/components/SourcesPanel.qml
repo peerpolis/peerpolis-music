@@ -701,6 +701,60 @@ ScrollView {
                     elide: Text.ElideRight
                 }
 
+                // UI Milestone 89: availability/storage is separate from the
+                // original download source and reciprocal seeding state.
+                Label {
+                    objectName: "sourcesActiveAvailability"
+                    visible: sourcesPanel.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                        && audioController.streamIsLocal
+                    Layout.fillWidth: true
+                    text: qsTr("Available offline • Local Library")
+                    color: Theme.statusWarning
+                    font.pixelSize: 10
+                    font.bold: true
+                }
+
+                Label {
+                    objectName: "sourcesActiveOriginalSource"
+                    visible: sourcesPanel.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                        && audioController.streamIsLocal
+                    readonly property string originText: sourcesPanel.hasCtrl
+                        ? Theme.formatStreamOrigin(
+                              audioController.streamTier,
+                              audioController.streamProviderName,
+                              audioController.streamSourceLabel,
+                              audioController.streamDelivery,
+                              audioController.streamProviderKind,
+                              audioController.streamGroupName,
+                              audioController.streamDebridProviderName,
+                              false)
+                        : ""
+                    Layout.fillWidth: true
+                    text: originText.length > 0
+                        ? qsTr("Downloaded from %1").arg(originText)
+                        : qsTr("Local Library (origin unknown)")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    objectName: "sourcesActiveSeedingStatus"
+                    visible: sourcesPanel.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                        && audioController.streamIsLocal
+                    Layout.fillWidth: true
+                    text: sourcesPanel.hasCtrl && audioController.streamIsLocal
+                        ? Theme.formatSeedingStatus(audioController.streamSeedingActive,
+                                                    audioController.streamUploadedBytes,
+                                                    audioController.streamProviderKind,
+                                                    audioController.streamDelivery,
+                                                    true)
+                        : ""
+                    color: Theme.textSecondary
+                    font.pixelSize: 10
+                    wrapMode: Text.Wrap
+                }
+
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spaceXs

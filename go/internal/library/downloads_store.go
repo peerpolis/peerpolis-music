@@ -661,6 +661,67 @@ func (s *DownloadSessionStore) PruneTerminal(ctx context.Context, beforeUnix int
 
 // ScopesWithPinsWithoutFinishedSession returns scopes that have pinned tracks but
 // no completed/partial terminal attempt (legacy rows that must stay visible).
+// DownloadSourceAttemptRow is one per-session aggregate of durable download
+// outcomes used by library.sources.stats. It contains no paths, URLs, hashes
+// or tokens.
+type DownloadSourceAttemptRow struct {
+	ProviderName  string
+	ReleaseTitle  string
+	SourceCodec   string
+	SourceQuality string
+	SourceTier    int
+	Visibility    string
+	TransferIDs   string
+	TrackLabel    string
+	Successes     int
+	Failures      int
+}
+
+// SourceAttemptRows returns one aggregate row per terminal download session.
+func (s *DownloadSessionStore) SourceAttemptRows(ctx context.Context) ([]DownloadSourceAttemptRow, error) {
+	ctx = defaultCtx(ctx)
+	if s == nil || s.db == nil {
+		return nil, errors.New("download session store is not initialized")
+	}
+	rows, err := s.db.SQL().QueryContext(ctx,
+		`SELECT COALESCE(s.source_provider_name, ''), COALESCE(s.source_release_title, ''),
+		        COALESCE(s.source_codec, ''), COALESCE(s.source_quality, ''),
+		        COALESCE(s.source_tier, 0), COALESCE(s.source_visibility, ''),
+		        COALESCE(s.transfer_ids_json, '[]'), COALESCE(MIN(t.source_label), ''),
+		        COALESCE(SUM(CASE WHEN t.state = 'pinned' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN t.state IN ('failed', 'canceled', 'unmatched') THEN 1 ELSE 0 END), 0),
+		        COUNT(t.track_key), COALESCE(s.completed_tracks, 0), COALESCE(s.failed_tracks, 0)
+		 FROM download_sessions s
+		 LEFT JOIN download_session_tracks t ON t.session_id = s.session_id
+		 WHERE s.state IN ('completed', 'partial', 'failed', 'canceled')
+		 GROUP BY s.session_id
+		 ORDER BY COALESCE(NULLIF(s.finished_at, 0), s.updated_at) DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query download source attempts: %w", err)
+	}
+	defer rows.Close()
+	out := make([]DownloadSourceAttemptRow, 0)
+	for rows.Next() {
+		var row DownloadSourceAttemptRow
+		var trackRows, completed, failed int
+		if err := rows.Scan(&row.ProviderName, &row.ReleaseTitle, &row.SourceCodec,
+			&row.SourceQuality, &row.SourceTier, &row.Visibility, &row.TransferIDs,
+			&row.TrackLabel, &row.Successes, &row.Failures, &trackRows, &completed, &failed); err != nil {
+			return nil, err
+		}
+		if trackRows == 0 {
+			row.Successes = completed
+			row.Failures = failed
+		}
+		if row.Successes == 0 && row.Failures == 0 {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (s *DownloadSessionStore) ScopesWithPinsWithoutFinishedSession(ctx context.Context) ([]string, error) {
 	ctx = defaultCtx(ctx)
 	rows, err := s.db.SQL().QueryContext(ctx,

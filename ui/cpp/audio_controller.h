@@ -120,6 +120,11 @@ class AudioController : public QObject {
     Q_PROPERTY(QString streamProviderKind READ streamProviderKind NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamDelivery READ streamDelivery NOTIFY currentStreamChanged)
     Q_PROPERTY(QString streamDebridProviderName READ streamDebridProviderName NOTIFY currentStreamChanged)
+    // UI Milestone 89: separate local availability from original source and
+    // reciprocal seeding status.
+    Q_PROPERTY(bool streamIsLocal READ streamIsLocal NOTIFY currentStreamChanged)
+    Q_PROPERTY(bool streamSeedingActive READ streamSeedingActive NOTIFY currentStreamChanged)
+    Q_PROPERTY(qulonglong streamUploadedBytes READ streamUploadedBytes NOTIFY currentStreamChanged)
     Q_PROPERTY(QString activeCandidateId READ activeCandidateId NOTIFY currentStreamChanged)
 
     Q_PROPERTY(bool openingCandidate READ openingCandidate NOTIFY openingCandidateChanged)
@@ -312,6 +317,9 @@ public:
     QString streamProviderKind() const { return m_streamProviderKind; }
     QString streamDelivery() const { return m_streamDelivery; }
     QString streamDebridProviderName() const { return m_streamDebridProviderName; }
+    bool streamIsLocal() const { return m_streamIsLocal; }
+    bool streamSeedingActive() const { return m_streamSeedingActive; }
+    qulonglong streamUploadedBytes() const { return m_streamUploadedBytes; }
     QString activeCandidateId() const { return m_activeCandidateId; }
 
     bool openingCandidate() const { return m_openingCandidate; }
@@ -873,6 +881,9 @@ private:
     QString m_streamProviderKind;
     QString m_streamDelivery;
     QString m_streamDebridProviderName;
+    bool m_streamIsLocal{false};
+    bool m_streamSeedingActive{false};
+    qulonglong m_streamUploadedBytes{0};
     QString m_activeCandidateId;
 
     bool m_mediaBuffering{false};

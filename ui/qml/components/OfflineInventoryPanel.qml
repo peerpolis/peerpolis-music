@@ -104,6 +104,47 @@ Rectangle {
         return item.state === "available_here" || item.state === "available_on_device"
     }
 
+    function availabilityText(item) {
+        if (!item) return ""
+        if (isPlayable(item)) return qsTr("Available offline")
+        return stateLabel(item.state)
+    }
+
+    function storageLabel(item) {
+        if (!item) return qsTr("Local Library")
+        var origin = String(item.origin || "")
+        if (origin === "mirror") return qsTr("Mirror")
+        if (origin === "daemon_device") return qsTr("Connected device")
+        return qsTr("Local Library")
+    }
+
+    function originalSourceText(item) {
+        if (!item) return qsTr("Local Library (origin unknown)")
+        var label = item.original_source_label ? String(item.original_source_label).trim() : ""
+        if (label.length > 0) return label
+        return qsTr("Local Library (origin unknown)")
+    }
+
+    function originalSourceLine(item) {
+        return qsTr("Downloaded from %1").arg(originalSourceText(item))
+    }
+
+    function seedingSupported() {
+        if (!freshness || freshness.daemon_connected !== true) return true
+        if (freshness.daemon_seeding_supported === undefined) return true
+        return freshness.daemon_seeding_supported === true
+    }
+
+    function seedingText(item) {
+        if (!item) return ""
+        if (item.is_torrent_source !== true) return qsTr("Not a torrent source")
+        if (!seedingSupported()) return qsTr("Requires peerpolisd 0.66.0+")
+        if (item.seeding_active === true) {
+            return qsTr("Seeding reciprocally • %1 shared").arg(Theme.formatSharedBytes(item.uploaded_bytes || 0))
+        }
+        return qsTr("Not currently seeding")
+    }
+
     function rowCount() { return items ? items.length : 0 }
     function itemAt(index) {
         if (!items || index < 0 || index >= items.length) return ({})
@@ -393,10 +434,33 @@ Rectangle {
                                 if (modelData.album) parts.push(String(modelData.album))
                                 if (panel.qualityText(modelData).length > 0) parts.push(panel.qualityText(modelData))
                                 if (Number(modelData.versions || 1) > 1) parts.push(qsTr("%1 versions").arg(Number(modelData.versions)))
-                                parts.push(panel.originText(modelData))
                                 return parts.join(" · ")
                             }
                             color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            objectName: "offlineInventoryAvailabilityLabel"
+                            Layout.fillWidth: true
+                            text: panel.availabilityText(modelData) + " • " + panel.storageLabel(modelData)
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            objectName: "offlineInventoryOriginalSourceLabel"
+                            Layout.fillWidth: true
+                            text: panel.originalSourceLine(modelData)
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontXs
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            objectName: "offlineInventorySeedingStatus"
+                            Layout.fillWidth: true
+                            text: panel.seedingText(modelData)
+                            color: Theme.textMuted
                             font.pixelSize: Theme.fontXs
                             elide: Text.ElideRight
                         }

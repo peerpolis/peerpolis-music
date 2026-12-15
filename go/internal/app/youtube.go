@@ -752,31 +752,52 @@ func (r *Router) pinYouTubeAlbumCacheTrack(
 			return nil, oerr
 		}
 		full := library.OfflineResolvedSource{
-			Tier:           candidate.Tier,
-			StreamURL:      openResp.GetStreamUrl(),
-			FileName:       candidate.FileName,
-			SizeBytes:      openResp.GetSizeBytes(),
-			YouTubeVideoID: candidate.YouTubeVideoID,
+			Tier:               candidate.Tier,
+			StreamURL:          openResp.GetStreamUrl(),
+			FileName:           candidate.FileName,
+			SizeBytes:          openResp.GetSizeBytes(),
+			YouTubeVideoID:     candidate.YouTubeVideoID,
+			ProviderKind:       "youtube_music",
+			ProviderName:       "YouTube Music",
+			Delivery:           "youtube_music",
+			SourceLabel:        "YouTube Music",
+			ContentID:          candidate.ContentID,
+			ReleaseTitle:       spec.AlbumTitle,
+			DebridProviderName: candidate.DebridProviderName,
 		}
 		return r.materializeAlbumCacheMirrorTrack(ctx, spec, full, item, scopeType, scopeID)
 	}
 	if r.offlineStore != nil && item != nil {
+		quality := library.MergeOfflineAudioQuality(library.OfflineAudioQuality{
+			Codec: item.Codec, BitrateKbps: item.BitrateKbps, SampleRateHz: item.SampleRateHz,
+			BitDepth: item.BitDepth, Channels: item.Channels,
+		}, library.ProbeAudioFile(item.AbsPath))
 		pin, _ := r.offlineStore.UpsertPin(ctx, library.OfflinePin{
-			ScopeType:     scopeType,
-			ScopeID:       scopeID,
-			TrackKey:      tk,
-			RecordingMBID: spec.RecordingMBID,
-			Title:         firstNonEmpty(item.Title, spec.Title),
-			Artist:        firstNonEmpty(item.Artist, spec.ArtistName),
-			Album:         firstNonEmpty(item.Album, spec.AlbumTitle),
-			LocalPath:     item.AbsPath,
-			SizeBytes:     item.SizeBytes,
-			Status:        library.OfflineStatusPinned,
-			PinKind:       library.PinKindAutoCache,
-			DaemonPinID:   item.PinID,
-			ContentID:     item.ContentID,
-			RelPath:       item.RelPath,
-			LibraryState:  "present",
+			ScopeType:          scopeType,
+			ScopeID:            scopeID,
+			TrackKey:           tk,
+			RecordingMBID:      spec.RecordingMBID,
+			Title:              firstNonEmpty(item.Title, spec.Title),
+			Artist:             firstNonEmpty(item.Artist, spec.ArtistName),
+			Album:              firstNonEmpty(item.Album, spec.AlbumTitle),
+			LocalPath:          item.AbsPath,
+			SizeBytes:          item.SizeBytes,
+			Status:             library.OfflineStatusPinned,
+			PinKind:            library.PinKindAutoCache,
+			DaemonPinID:        item.PinID,
+			ContentID:          item.ContentID,
+			RelPath:            item.RelPath,
+			LibraryState:       "present",
+			OriginProviderKind: "youtube_music",
+			OriginProviderName: "YouTube Music",
+			OriginDelivery:     "youtube_music",
+			OriginSourceLabel:  "YouTube Music",
+			OriginReleaseTitle: firstNonEmpty(spec.AlbumTitle, spec.Title),
+			Codec:              quality.Codec,
+			BitrateKbps:        quality.BitrateKbps,
+			SampleRateHz:       quality.SampleRateHz,
+			BitDepth:           quality.BitDepth,
+			Channels:           quality.Channels,
 		})
 		if r.availability != nil && pin.TrackKey != "" {
 			if st, ok := availabilityStateForPinKind(pin.PinKind); ok {
@@ -891,6 +912,7 @@ func (r *Router) startYouTubeAlbumOfflineDownload(
 			ScopeKey: scopeKey, ScopeType: library.OfflineScopeAlbum,
 			ScopeID: strings.TrimSpace(req.ScopeID), ArtistName: artistName,
 			AlbumTitle: albumTitle, JobID: resp.GetJobId(),
+			ProviderKind: "youtube_music", ProviderName: "YouTube Music", Delivery: "youtube_music",
 		}, specs, openers)
 	}
 	r.telemetry.ClearOfflineDismissed(scopeKey)
@@ -995,22 +1017,35 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 			}
 		}
 		if r.offlineStore != nil {
+			quality := library.MergeOfflineAudioQuality(library.OfflineAudioQuality{
+				Codec: youtubeFormatCodec(f.GetFormat()),
+			}, library.ProbeAudioFile(localPath))
 			pin, perr := r.offlineStore.UpsertPin(ctx, library.OfflinePin{
-				ScopeType:     scopeType,
-				ScopeID:       scopeID,
-				TrackKey:      tk,
-				RecordingMBID: recordingMBID,
-				Title:         title,
-				Artist:        artist,
-				Album:         album,
-				LocalPath:     localPath,
-				SizeBytes:     int64(f.GetSizeBytes()),
-				Status:        library.OfflineStatusPinned,
-				PinKind:       pinKind,
-				DaemonPinID:   f.GetPinId(),
-				ContentID:     f.GetContentId(),
-				RelPath:       f.GetRelPath(),
-				LibraryState:  "present",
+				ScopeType:          scopeType,
+				ScopeID:            scopeID,
+				TrackKey:           tk,
+				RecordingMBID:      recordingMBID,
+				Title:              title,
+				Artist:             artist,
+				Album:              album,
+				LocalPath:          localPath,
+				SizeBytes:          int64(f.GetSizeBytes()),
+				Status:             library.OfflineStatusPinned,
+				PinKind:            pinKind,
+				DaemonPinID:        f.GetPinId(),
+				ContentID:          f.GetContentId(),
+				RelPath:            f.GetRelPath(),
+				LibraryState:       "present",
+				OriginProviderKind: "youtube_music",
+				OriginProviderName: "YouTube Music",
+				OriginDelivery:     "youtube_music",
+				OriginSourceLabel:  "YouTube Music",
+				OriginReleaseTitle: firstNonEmpty(album, title),
+				Codec:              quality.Codec,
+				BitrateKbps:        quality.BitrateKbps,
+				SampleRateHz:       quality.SampleRateHz,
+				BitDepth:           quality.BitDepth,
+				Channels:           quality.Channels,
 			})
 			if perr == nil {
 				if affected, _ := r.offlineStore.ReconcilePinnedMatchingRows(ctx, pin); len(affected) > 0 {
@@ -1074,6 +1109,21 @@ func (r *Router) onYouTubeJobEvent(ev *pbv1.YouTubeJobEvent) {
 			"state":       youtubeJobStateString(job.GetState()),
 			"action":      "progress",
 		})
+	}
+}
+
+func youtubeFormatCodec(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "opus", "webm":
+		return "OPUS"
+	case "m4a", "mp4", "aac":
+		return "M4A"
+	case "mp3":
+		return "MP3"
+	case "flac":
+		return "FLAC"
+	default:
+		return strings.ToUpper(strings.TrimSpace(format))
 	}
 }
 

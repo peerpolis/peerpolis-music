@@ -190,6 +190,31 @@ func (c *Client) ListLibraryPins(ctx context.Context, kind, cursor string, limit
 	return resp, nil
 }
 
+// GetLibrarySourceStats reads the Core M44 redacted per-source library,
+// quality and reciprocal-seeding aggregates. Older daemons (< Core M44) return
+// a FeatureUnsupportedError wrapping ErrFeatureUnsupported.
+func (c *Client) GetLibrarySourceStats(ctx context.Context) (*pbv1.GetLibrarySourceStatsResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.GetLibrarySourceStats(ctx, &pbv1.GetLibrarySourceStatsRequest{})
+	if err != nil {
+		return nil, c.libraryError(err)
+	}
+	return resp, nil
+}
+
+// SupportsLibrarySourceStats probes the Core M44 source-stats RPC without
+// returning an error. It is safe to call on older daemons.
+func (c *Client) SupportsLibrarySourceStats(ctx context.Context) bool {
+	if c == nil || !c.IsConnected() || !c.SupportsLibrary() {
+		return false
+	}
+	_, err := c.GetLibrarySourceStats(ctx)
+	return err == nil
+}
+
 // ImportLibraryLegacy imports legacy flat offline files into the daemon library.
 func (c *Client) ImportLibraryLegacy(ctx context.Context, entries []*pbv1.ImportLibraryLegacyEntry) (*pbv1.ImportLibraryLegacyResponse, error) {
 	svc, err := c.activeService()

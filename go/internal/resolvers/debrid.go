@@ -755,6 +755,7 @@ func (d *DebridService) OpenCandidate(ctx context.Context, candidate StreamCandi
 		HttpsUrl:    link.URL,
 		MimeType:    link.MimeType,
 		HttpHeaders: link.Headers,
+		Provenance:  provenanceHintForCandidate(candidate),
 	})
 	if err != nil {
 		if errors.Is(err, ErrDebridNoCache) {

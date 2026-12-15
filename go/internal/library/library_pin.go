@@ -30,6 +30,21 @@ type OfflineLibraryItem struct {
 	MIMEType     string
 	Shared       bool
 	RemoteDaemon bool
+	// UI Milestone 89: daemon-reported provenance, quality and seeding state.
+	ProviderKind       string
+	ProviderName       string
+	Delivery           string
+	DebridProviderName string
+	ReleaseTitle       string
+	GroupName          string
+	Codec              string
+	BitrateKbps        int
+	SampleRateHz       int
+	BitDepth           int
+	Channels           int
+	SeedingActive      bool
+	UploadedBytes      uint64
+	SeedLinksCount     uint32
 }
 
 // OfflineLibraryPinner abstracts the Core M19 library RPC surface used by the

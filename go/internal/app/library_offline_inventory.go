@@ -109,21 +109,31 @@ type offlineInventoryRequest struct {
 }
 
 type offlineInventoryItem struct {
-	TrackKey       string `json:"track_key"`
-	RecordingMBID  string `json:"recording_mbid,omitempty"`
-	Title          string `json:"title,omitempty"`
-	Artist         string `json:"artist,omitempty"`
-	Album          string `json:"album,omitempty"`
-	State          string `json:"state"`
-	StateReason    string `json:"state_reason,omitempty"`
-	PinKind        string `json:"pin_kind,omitempty"`
-	Origin         string `json:"origin"`
-	OriginLabel    string `json:"origin_label"`
-	SizeBytes      int64  `json:"size_bytes"`
-	FileCount      int    `json:"file_count"`
-	Versions       int    `json:"versions"`
-	QualityHint    string `json:"quality_hint,omitempty"`
-	VerifiedAtUnix int64  `json:"verified_at_unix,omitempty"`
+	TrackKey               string `json:"track_key"`
+	RecordingMBID          string `json:"recording_mbid,omitempty"`
+	Title                  string `json:"title,omitempty"`
+	Artist                 string `json:"artist,omitempty"`
+	Album                  string `json:"album,omitempty"`
+	State                  string `json:"state"`
+	StateReason            string `json:"state_reason,omitempty"`
+	PinKind                string `json:"pin_kind,omitempty"`
+	Origin                 string `json:"origin"`
+	OriginLabel            string `json:"origin_label"`
+	SizeBytes              int64  `json:"size_bytes"`
+	FileCount              int    `json:"file_count"`
+	Versions               int    `json:"versions"`
+	QualityHint            string `json:"quality_hint,omitempty"`
+	VerifiedAtUnix         int64  `json:"verified_at_unix,omitempty"`
+	OriginalProviderKind   string `json:"original_provider_kind,omitempty"`
+	OriginalProviderName   string `json:"original_provider_name,omitempty"`
+	OriginalDelivery       string `json:"original_delivery,omitempty"`
+	OriginalDebridProvider string `json:"original_debrid_provider,omitempty"`
+	OriginalReleaseTitle   string `json:"original_release_title,omitempty"`
+	OriginalSourceLabel    string `json:"original_source_label"`
+	SeedingActive          bool   `json:"seeding_active"`
+	UploadedBytes          uint64 `json:"uploaded_bytes"`
+	SeedLinksCount         uint32 `json:"seed_links_count"`
+	IsTorrentSource        bool   `json:"is_torrent_source"`
 }
 
 type offlineDeviceView struct {
@@ -144,10 +154,11 @@ type offlineTier0Freshness struct {
 }
 
 type offlineInventoryFreshness struct {
-	DaemonConnected bool                  `json:"daemon_connected"`
-	DaemonLocal     bool                  `json:"daemon_local"`
-	MirrorActive    bool                  `json:"mirror_active"`
-	Tier0           offlineTier0Freshness `json:"tier0"`
+	DaemonConnected        bool                  `json:"daemon_connected"`
+	DaemonLocal            bool                  `json:"daemon_local"`
+	MirrorActive           bool                  `json:"mirror_active"`
+	DaemonSeedingSupported bool                  `json:"daemon_seeding_supported"`
+	Tier0                  offlineTier0Freshness `json:"tier0"`
 }
 
 type offlineInventoryPage struct {
@@ -220,16 +231,17 @@ func (g *offlineInventoryGroup) addMirror(row library.MirrorInventoryRow) {
 // offlineDaemonIndex is one pinned daemon request's view, reused for the whole
 // page so no per-row RPC happens.
 type offlineDaemonIndex struct {
-	connected   bool
-	local       bool
-	deviceLabel string
-	pins        []*pbv1.LibraryPinInfo
-	byContent   map[string]*pbv1.LibraryItemInfo
-	byPinID     map[string]*pbv1.LibraryItemInfo
-	byName      map[string]*pbv1.LibraryItemInfo
-	totalBytes  int64
-	pinned      int
-	missing     int
+	connected        bool
+	local            bool
+	deviceLabel      string
+	seedingSupported bool
+	pins             []*pbv1.LibraryPinInfo
+	byContent        map[string]*pbv1.LibraryItemInfo
+	byPinID          map[string]*pbv1.LibraryItemInfo
+	byName           map[string]*pbv1.LibraryItemInfo
+	totalBytes       int64
+	pinned           int
+	missing          int
 }
 
 func (r *Router) offlineDaemonIndex(ctx context.Context) *offlineDaemonIndex {
@@ -249,6 +261,9 @@ func (r *Router) offlineDaemonIndex(ctx context.Context) *offlineDaemonIndex {
 	if !r.daemonClient.SupportsLibrary() {
 		return idx
 	}
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 2*time.Second)
+	idx.seedingSupported = r.daemonClient.SupportsLibrarySourceStats(probeCtx)
+	cancelProbe()
 	resp, err := r.daemonClient.ListLibraryPins(ctx, "", "", availabilityDaemonPinLimit)
 	if err != nil || resp == nil {
 		return idx
@@ -346,10 +361,11 @@ func (r *Router) offlineDeviceViews(ctx context.Context, idx *offlineDaemonIndex
 
 func (r *Router) offlineFreshness(ctx context.Context, idx *offlineDaemonIndex) offlineInventoryFreshness {
 	f := offlineInventoryFreshness{
-		DaemonConnected: idx != nil && idx.connected,
-		DaemonLocal:     idx == nil || idx.local,
-		MirrorActive:    r != nil && !r.isLocalDaemon(),
-		Tier0:           offlineTier0Freshness{State: "unavailable"},
+		DaemonConnected:        idx != nil && idx.connected,
+		DaemonLocal:            idx == nil || idx.local,
+		MirrorActive:           r != nil && !r.isLocalDaemon(),
+		DaemonSeedingSupported: idx != nil && idx.seedingSupported,
+		Tier0:                  offlineTier0Freshness{State: "unavailable"},
 	}
 	if r == nil || r.tier0Sync == nil {
 		return f
@@ -523,16 +539,69 @@ func offlineQualityHint(item *pbv1.LibraryItemInfo) string {
 	if item == nil {
 		return ""
 	}
-	codec := strings.ToUpper(strings.TrimSpace(item.GetCodec()))
+	return formatOfflineQualityHint(item.GetCodec(), int(item.GetBitrateKbps()), int(item.GetSampleRateHz()), int(item.GetBitDepth()))
+}
+
+func offlinePinQualityHint(pin library.OfflinePin) string {
+	return formatOfflineQualityHint(pin.Codec, pin.BitrateKbps, pin.SampleRateHz, pin.BitDepth)
+}
+
+func formatOfflineQualityHint(codecRaw string, bitrateKbps, sampleRateHz, bitDepth int) string {
+	codec := strings.ToUpper(strings.TrimSpace(codecRaw))
 	if codec == "" {
 		return ""
 	}
-	bits := int(item.GetBitDepth())
-	rate := int(item.GetSampleRateHz())
-	if bits > 0 && rate > 0 {
-		return fmt.Sprintf("%s %d-bit/%d kHz", codec, bits, rate/1000)
+	if bitDepth > 0 && sampleRateHz > 0 {
+		return fmt.Sprintf("%s %d-bit/%d kHz", codec, bitDepth, sampleRateHz/1000)
+	}
+	if bitrateKbps > 0 {
+		return fmt.Sprintf("%s %d kbps", codec, bitrateKbps)
 	}
 	return codec
+}
+
+func offlineOriginalSourceLabel(prov library.OfflinePinProvenance) (string, library.OfflinePinProvenance) {
+	prov = library.NormalizeOfflineProvenance(prov)
+	if prov.ProviderKind == "" || prov.ProviderName == "" {
+		if prov.ProviderKind == "local" {
+			return "Local Import", prov
+		}
+		return "Local Library (origin unknown)", library.OfflinePinProvenance{}
+	}
+	if prov.ProviderKind == "local" {
+		return "Local Import", prov
+	}
+	return displayLabelForStats(prov), prov
+}
+
+// originalProvenanceForGroup picks the most specific persisted pin
+// provenance, falling back to connected daemon item provenance.
+func offlineOriginalProvenanceForGroup(group *offlineInventoryGroup, idx *offlineDaemonIndex, nameKey string) library.OfflinePinProvenance {
+	var fallback library.OfflinePinProvenance
+	for _, pin := range group.pins {
+		prov := library.NormalizeOfflineProvenance(library.OfflinePinProvenance{
+			ProviderKind: pin.OriginProviderKind, ProviderName: pin.OriginProviderName,
+			Delivery: pin.OriginDelivery, DebridProvider: pin.OriginDebridProvider,
+			SourceLabel: pin.OriginSourceLabel, ReleaseTitle: pin.OriginReleaseTitle,
+			GroupName: pin.OriginGroupName,
+		})
+		if prov.ProviderKind != "" && prov.ProviderName != "" && prov.ProviderKind != "local" {
+			return prov
+		}
+		if fallback == (library.OfflinePinProvenance{}) && (prov.ProviderKind != "" || prov.ProviderName != "") {
+			fallback = prov
+		}
+		if item := idx.itemFor(pin, nameKey); item != nil {
+			info := library.ProvenanceFromDaemonItem(item)
+			if info.Provenance.ProviderKind != "" && info.Provenance.ProviderName != "" && info.Provenance.ProviderKind != "local" {
+				return info.Provenance
+			}
+			if fallback == (library.OfflinePinProvenance{}) && (info.Provenance.ProviderKind != "" || info.Provenance.ProviderName != "") {
+				fallback = info.Provenance
+			}
+		}
+	}
+	return fallback
 }
 
 // offlineGroupState aggregates per-file states. The best file wins, so a track
@@ -633,6 +702,29 @@ func (r *Router) offlineInventoryItem(group *offlineInventoryGroup, idx *offline
 		if hint := offlineQualityHint(idx.itemFor(p, nameKey)); hint != "" {
 			item.QualityHint = hint
 			break
+		}
+		if hint := offlinePinQualityHint(p); hint != "" {
+			item.QualityHint = hint
+			break
+		}
+	}
+	prov := offlineOriginalProvenanceForGroup(group, idx, nameKey)
+	label, normalized := offlineOriginalSourceLabel(prov)
+	item.OriginalSourceLabel = label
+	item.OriginalProviderKind = normalized.ProviderKind
+	item.OriginalProviderName = normalized.ProviderName
+	item.OriginalDelivery = normalized.Delivery
+	item.OriginalDebridProvider = normalized.DebridProvider
+	item.OriginalReleaseTitle = normalized.ReleaseTitle
+	item.IsTorrentSource = normalized.ProviderKind == "torznab" || normalized.ProviderKind == "debrid" || normalized.ProviderKind == "peerpolis"
+	for _, p := range group.pins {
+		if daemonItem := idx.itemFor(p, nameKey); daemonItem != nil {
+			item.SeedingActive = daemonItem.GetSeedingActive()
+			item.UploadedBytes = daemonItem.GetUploadedBytes()
+			item.SeedLinksCount = daemonItem.GetSeedLinksCount()
+			if item.SeedingActive || item.UploadedBytes > 0 || item.SeedLinksCount > 0 {
+				break
+			}
 		}
 	}
 	if item.Title == "" {
@@ -789,21 +881,33 @@ func (r *Router) buildRemoteInventory(ctx context.Context, cursor, query string,
 			VerifiedAt:   now,
 		}, now)
 		trackKey := library.CanonicalTrackKey("", artist, title)
+		itemInfo := library.ProvenanceFromDaemonItem(item)
+		label, normalized := offlineOriginalSourceLabel(itemInfo.Provenance)
 		items = append(items, offlineInventoryItem{
-			TrackKey:       trackKey,
-			Title:          title,
-			Artist:         artist,
-			Album:          strings.TrimSpace(item.GetAlbum()),
-			State:          state,
-			StateReason:    reason,
-			PinKind:        library.NormalizePinKind(pin.GetPinKind()),
-			Origin:         offlineOriginDaemonDev,
-			OriginLabel:    "Connected device",
-			SizeBytes:      int64(item.GetSizeBytes()),
-			FileCount:      1,
-			Versions:       1,
-			QualityHint:    offlineQualityHint(item),
-			VerifiedAtUnix: now.Unix(),
+			TrackKey:               trackKey,
+			Title:                  title,
+			Artist:                 artist,
+			Album:                  strings.TrimSpace(item.GetAlbum()),
+			State:                  state,
+			StateReason:            reason,
+			PinKind:                library.NormalizePinKind(pin.GetPinKind()),
+			Origin:                 offlineOriginDaemonDev,
+			OriginLabel:            "Connected device",
+			SizeBytes:              int64(item.GetSizeBytes()),
+			FileCount:              1,
+			Versions:               1,
+			QualityHint:            offlineQualityHint(item),
+			VerifiedAtUnix:         now.Unix(),
+			OriginalProviderKind:   normalized.ProviderKind,
+			OriginalProviderName:   normalized.ProviderName,
+			OriginalDelivery:       normalized.Delivery,
+			OriginalDebridProvider: normalized.DebridProvider,
+			OriginalReleaseTitle:   normalized.ReleaseTitle,
+			OriginalSourceLabel:    label,
+			SeedingActive:          item.GetSeedingActive(),
+			UploadedBytes:          item.GetUploadedBytes(),
+			SeedLinksCount:         item.GetSeedLinksCount(),
+			IsTorrentSource:        normalized.ProviderKind == "torznab" || normalized.ProviderKind == "debrid" || normalized.ProviderKind == "peerpolis",
 		})
 	}
 	return items, resp.GetNextCursor(), resp.GetNextCursor() != "", nil

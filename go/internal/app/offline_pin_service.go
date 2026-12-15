@@ -12,20 +12,25 @@ import (
 )
 
 type offlinePinSourceInfo struct {
-	SourceID         string
-	AlbumKey         string
-	ReleaseTitle     string
-	Visibility       string
-	Tier             int
-	Provider         string
-	Mixed            bool
-	InfoHash         string
-	InfoHashV2       string
-	DebridStatus     string
-	DebridProviderID string
-	Delivery         string
-	YouTubeAlbumID   string
-	YouTubeVideoID   string
+	SourceID           string
+	AlbumKey           string
+	ReleaseTitle       string
+	Visibility         string
+	Tier               int
+	Provider           string
+	ProviderKind       string
+	ProviderName       string
+	Mixed              bool
+	InfoHash           string
+	InfoHashV2         string
+	DebridStatus       string
+	DebridProviderID   string
+	DebridProviderName string
+	Delivery           string
+	GroupID            string
+	GroupName          string
+	YouTubeAlbumID     string
+	YouTubeVideoID     string
 }
 
 // offlinePinContent is the non-secret content identity captured while the source
@@ -108,9 +113,12 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 		plan.Source = offlinePinSourceInfo{
 			SourceID: src.SourceID, AlbumKey: got.AlbumKey, ReleaseTitle: src.ReleaseTitle,
 			Visibility: src.Visibility, Tier: src.Tier, Provider: src.ProviderName,
+			ProviderKind: src.ProviderKind, ProviderName: src.ProviderName,
 			InfoHash: src.InfoHash, InfoHashV2: src.InfoHashV2,
 			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
-			Delivery: src.Delivery, YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID,
+			DebridProviderName: src.DebridProvider,
+			Delivery:           src.Delivery, GroupID: src.GroupID, GroupName: src.GroupName,
+			YouTubeAlbumID: src.YouTubeAlbumID, YouTubeVideoID: src.YouTubeVideoID,
 		}
 	}
 
@@ -125,24 +133,37 @@ func (r *Router) buildOfflinePinPlan(ctx context.Context, req OfflinePinRequest,
 		} else if found && err == nil && pin.Status == library.OfflineStatusError && !pinMissingFromLibrary(pin) && !r.isRemoteMirrorMode() {
 			if existing, ok, _ := r.offlineStore.FindPresentDeliberatePinByTrack(ctx, key, spec.RecordingMBID, spec.ArtistName, spec.Title); ok && existing != nil {
 				_, _ = r.offlineStore.UpsertPin(ctx, library.OfflinePin{
-					ScopeType:     scopeType,
-					ScopeID:       scopeID,
-					TrackKey:      key,
-					RecordingMBID: spec.RecordingMBID,
-					Title:         spec.Title,
-					Artist:        spec.ArtistName,
-					Album:         spec.AlbumTitle,
-					GroupID:       existing.GroupID,
-					PiecesRoot:    existing.PiecesRoot,
-					LocalPath:     existing.LocalPath,
-					RootPath:      existing.RootPath,
-					SizeBytes:     existing.SizeBytes,
-					Status:        library.OfflineStatusPinned,
-					PinKind:       library.PinKindDeliberate,
-					DaemonPinID:   existing.DaemonPinID,
-					ContentID:     existing.ContentID,
-					RelPath:       existing.RelPath,
-					LibraryState:  "present",
+					ScopeType:            scopeType,
+					ScopeID:              scopeID,
+					TrackKey:             key,
+					RecordingMBID:        spec.RecordingMBID,
+					Title:                spec.Title,
+					Artist:               spec.ArtistName,
+					Album:                spec.AlbumTitle,
+					GroupID:              existing.GroupID,
+					PiecesRoot:           existing.PiecesRoot,
+					LocalPath:            existing.LocalPath,
+					RootPath:             existing.RootPath,
+					SizeBytes:            existing.SizeBytes,
+					Status:               library.OfflineStatusPinned,
+					PinKind:              library.PinKindDeliberate,
+					DaemonPinID:          existing.DaemonPinID,
+					ContentID:            existing.ContentID,
+					RelPath:              existing.RelPath,
+					LibraryState:         "present",
+					OriginProviderKind:   existing.OriginProviderKind,
+					OriginProviderName:   existing.OriginProviderName,
+					OriginDelivery:       existing.OriginDelivery,
+					OriginDebridProvider: existing.OriginDebridProvider,
+					OriginSourceLabel:    existing.OriginSourceLabel,
+					OriginReleaseTitle:   existing.OriginReleaseTitle,
+					OriginGroupName:      existing.OriginGroupName,
+					OriginInfoHash:       existing.OriginInfoHash,
+					Codec:                existing.Codec,
+					BitrateKbps:          existing.BitrateKbps,
+					SampleRateHz:         existing.SampleRateHz,
+					BitDepth:             existing.BitDepth,
+					Channels:             existing.Channels,
 				})
 				plan.Baseline++
 				continue
@@ -239,7 +260,7 @@ func (r *Router) openerForCandidate(resolver *resolvers.StreamResolver, cand res
 			fileIndex = int(*oc.FileIndex)
 		}
 		return &library.OfflineResolvedSource{
-			Tier: oc.Tier, GroupID: oc.GroupID, InfoHashV2Hex: oc.InfoHashV2Hex,
+			Tier: oc.Tier, GroupID: oc.GroupID, InfoHash: oc.InfoHash, InfoHashV2Hex: oc.InfoHashV2Hex,
 			PiecesRoot: oc.PiecesRoot, StreamURL: oc.StreamURL, FileName: oc.FileName,
 			SizeBytes: oc.SizeBytes, TransferID: transferIDForOpenedCandidate(oc),
 			FileIndex:      fileIndex,
@@ -248,6 +269,11 @@ func (r *Router) openerForCandidate(resolver *resolvers.StreamResolver, cand res
 			Codec:          oc.Codec,
 			YouTubeVideoID: oc.YouTubeVideoID,
 			YouTubeAlbumID: oc.YouTubeAlbumID,
+			ProviderKind:   oc.ProviderKind, ProviderName: oc.ProviderName, Delivery: oc.Delivery,
+			DebridProviderName: oc.DebridProviderName, GroupName: oc.GroupName,
+			SourceLabel: oc.SourceLabel, ReleaseTitle: oc.ReleaseTitle,
+			BitrateKbps: oc.BitrateKbps, SampleRateHz: oc.SampleRateHz,
+			BitDepth: oc.BitDepth, Channels: oc.Channels, QualityProbed: oc.QualityProbed,
 		}, nil
 	}
 }

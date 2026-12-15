@@ -128,6 +128,7 @@ private slots:
     void m35PartialProgressMergesWithoutAutoPlay();
     void m63PlayReplyPublishesCandidates();
     void m88TemporaryPreviewAttachAndFallback();
+    void m89TemporaryPreviewAffinityGuardAndSeedingProps();
     void m35StaleTokenAndLateEventsIgnored();
     void m35CancelKeepsRowsAndClearsLoading();
     void m35MemoInstantRenderAndInvalidation();
@@ -2946,6 +2947,57 @@ void TestAudioController::m88TemporaryPreviewAttachAndFallback() {
     QTest::qWait(100);
     QVERIFY(secondRequests.isEmpty());
     QVERIFY(!ctrl2.temporaryPreview());
+}
+
+void TestAudioController::m89TemporaryPreviewAffinityGuardAndSeedingProps()
+{
+    {
+        auto mockOwner = std::make_unique<MockAudioBackend>();
+        AudioController ctrl(std::move(mockOwner));
+        ctrl.playTrackList(QVariantList{makeTrack(QStringLiteral("m89-local-1"), QStringLiteral("Local One"),
+                                                  QStringLiteral("Artist"), 200000)},
+                           0, false);
+        QVariantMap local = makeCandidate(QStringLiteral("offline:pin-m89"),
+                                          QStringLiteral("file:///tmp/m89-track.flac"));
+        local.insert(QStringLiteral("tier"), 1);
+        local.insert(QStringLiteral("is_local"), true);
+        local.insert(QStringLiteral("seeding_active"), true);
+        local.insert(QStringLiteral("uploaded_bytes"), QVariant::fromValue<qulonglong>(42300000ULL));
+        local.insert(QStringLiteral("provider_kind"), QStringLiteral("torznab"));
+        local.insert(QStringLiteral("provider_name"), QStringLiteral("RuTracker"));
+        local.insert(QStringLiteral("delivery"), QStringLiteral("swarm"));
+        local.insert(QStringLiteral("sample_rate_hz"), 44100);
+        local.insert(QStringLiteral("bit_depth"), 16);
+        ctrl.applyResolvedStream(local);
+        QVERIFY(ctrl.streamIsLocal());
+        QVERIFY(ctrl.streamSeedingActive());
+        QCOMPARE(ctrl.streamUploadedBytes(), qulonglong(42300000ULL));
+        QCOMPARE(ctrl.streamProviderKind(), QStringLiteral("torznab"));
+        QCOMPARE(ctrl.streamProviderName(), QStringLiteral("RuTracker"));
+        QCOMPARE(ctrl.streamDelivery(), QStringLiteral("swarm"));
+    }
+    {
+        auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+        AudioController ctrl(std::move(mockOwner));
+        ctrl.playTrackList(QVariantList{
+            makeTrack(QStringLiteral("m89-preview-1"), QStringLiteral("Preview One"), QStringLiteral("Artist"), 180000),
+            makeTrack(QStringLiteral("m89-preview-2"), QStringLiteral("Next Two"), QStringLiteral("Artist"), 180000)
+        }, 0, false);
+        QVariantMap preview = makeCandidate(QStringLiteral("yt:m89"),
+                                            QStringLiteral("http://127.0.0.1:17420/stream/youtube/m89"));
+        preview.insert(QStringLiteral("tier"), 4);
+        preview.insert(QStringLiteral("delivery"), QStringLiteral("youtube_music"));
+        preview.insert(QStringLiteral("provider_kind"), QStringLiteral("youtube_music"));
+        preview.insert(QStringLiteral("provider_name"), QStringLiteral("YouTube Music"));
+        preview.insert(QStringLiteral("youtube_album_id"), QStringLiteral("MPREb_preview"));
+        preview.insert(QStringLiteral("temporary_preview"), true);
+        preview.insert(QStringLiteral("temporary_preview_reason"), QStringLiteral("slow_album_download"));
+        ctrl.applyResolvedStream(preview);
+        QVERIFY(ctrl.temporaryPreview());
+        const QVariantMap req = ctrl.lastPrefetchRequest();
+        QVERIFY2(!req.contains(QStringLiteral("source_affinity")),
+                 "ephemeral YouTube preview must never leak affinity into next-track prefetch");
+    }
 }
 
 QTEST_MAIN(TestAudioController)

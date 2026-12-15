@@ -794,6 +794,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 				if availability != nil {
 					if st, ok := payload.(daemon.DaemonStatus); ok {
 						availability.OnDaemonStatus(st)
+						if st.Connected {
+							go r.backfillOfflinePinProvenance(rootCtx)
+						}
 					}
 				}
 			}
@@ -1292,6 +1295,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		daemonClient.Start(rootCtx)
 		transferWatcher.Start(rootCtx)
 	}
+	r.backfillOfflinePinProvenance(rootCtx)
 	cloudMgr.Start(rootCtx)
 	sourceMgr.Start(rootCtx)
 	// UI Milestone 75.1: keep this device's offline inventory published to the
@@ -2084,6 +2088,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleLibraryOfflineInventory(callCtx, reqJSON)
 		case "library.offline.summary":
 			return r.handleLibraryOfflineSummary(callCtx, reqJSON)
+		case "library.sources.stats":
+			return r.handleLibrarySourceStats(callCtx, reqJSON)
 		case "library.files.track":
 			return r.handleLibraryFilesTrack(callCtx, reqJSON)
 		case "library.files.verify":

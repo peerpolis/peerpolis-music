@@ -356,9 +356,11 @@ func (r *Router) launchFullDiscographySiblingDownloads(
 				Source: offlinePinSourceInfo{
 					SourceID: source.SourceID, AlbumKey: alb.AlbumKey, ReleaseTitle: source.ReleaseTitle,
 					Visibility: source.Visibility, Tier: source.Tier, Provider: source.ProviderName,
+					ProviderKind: source.ProviderKind, ProviderName: source.ProviderName,
 					InfoHash: source.InfoHash, InfoHashV2: source.InfoHashV2,
 					DebridStatus: source.DebridStatus, DebridProviderID: source.DebridProviderID,
-					Delivery: source.Delivery,
+					DebridProviderName: source.DebridProvider,
+					Delivery:           source.Delivery, GroupID: source.GroupID, GroupName: source.GroupName,
 				},
 				MatchedCount: len(items),
 			}

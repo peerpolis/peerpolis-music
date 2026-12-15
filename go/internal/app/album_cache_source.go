@@ -829,25 +829,55 @@ func (r *Router) materializeAlbumCacheMirrorTrack(
 		if hasExisting && existingPin.Status == library.OfflineStatusPinned && existingPin.PinKind == library.PinKindDeliberate {
 			_ = r.offlineStore.SetPinLibrary(ctx, existingPin.PinID, daemonPinID, matItem.ContentID, matItem.RelPath, matItem.LocalPath, matItem.SizeBytes)
 		} else {
+			prov := library.ProvenanceForOfflineSource(&full)
+			if prov == (library.OfflinePinProvenance{}) && daemonItem != nil {
+				prov = library.NormalizeOfflineProvenance(library.OfflinePinProvenance{
+					ProviderKind: daemonItem.ProviderKind, ProviderName: daemonItem.ProviderName,
+					Delivery: daemonItem.Delivery, DebridProvider: daemonItem.DebridProviderName,
+					ReleaseTitle: daemonItem.ReleaseTitle, GroupName: daemonItem.GroupName,
+				})
+			}
+			quality := library.QualityForOfflineSource(&full)
+			if daemonItem != nil {
+				quality = library.MergeOfflineAudioQuality(quality, library.OfflineAudioQuality{
+					Codec: daemonItem.Codec, BitrateKbps: daemonItem.BitrateKbps,
+					SampleRateHz: daemonItem.SampleRateHz, BitDepth: daemonItem.BitDepth,
+					Channels: daemonItem.Channels,
+				})
+			}
+			quality = library.MergeOfflineAudioQuality(quality, library.ProbeAudioFile(matItem.LocalPath))
 			_, _ = r.offlineStore.UpsertPin(ctx, library.OfflinePin{
-				ScopeType:     scopeType,
-				ScopeID:       scopeID,
-				TrackKey:      tk,
-				RecordingMBID: spec.RecordingMBID,
-				Title:         firstNonEmpty(title, spec.Title),
-				Artist:        firstNonEmpty(artist, spec.ArtistName),
-				Album:         firstNonEmpty(album, spec.AlbumTitle),
-				GroupID:       full.GroupID,
-				PiecesRoot:    full.PiecesRoot,
-				LocalPath:     matItem.LocalPath,
-				RootPath:      matItem.MirrorRoot,
-				SizeBytes:     matItem.SizeBytes,
-				Status:        library.OfflineStatusPinned,
-				PinKind:       library.PinKindAutoCache,
-				DaemonPinID:   daemonPinID,
-				ContentID:     matItem.ContentID,
-				RelPath:       matItem.RelPath,
-				LibraryState:  "present",
+				ScopeType:            scopeType,
+				ScopeID:              scopeID,
+				TrackKey:             tk,
+				RecordingMBID:        spec.RecordingMBID,
+				Title:                firstNonEmpty(title, spec.Title),
+				Artist:               firstNonEmpty(artist, spec.ArtistName),
+				Album:                firstNonEmpty(album, spec.AlbumTitle),
+				GroupID:              full.GroupID,
+				PiecesRoot:           full.PiecesRoot,
+				LocalPath:            matItem.LocalPath,
+				RootPath:             matItem.MirrorRoot,
+				SizeBytes:            matItem.SizeBytes,
+				Status:               library.OfflineStatusPinned,
+				PinKind:              library.PinKindAutoCache,
+				DaemonPinID:          daemonPinID,
+				ContentID:            matItem.ContentID,
+				RelPath:              matItem.RelPath,
+				LibraryState:         "present",
+				OriginProviderKind:   prov.ProviderKind,
+				OriginProviderName:   prov.ProviderName,
+				OriginDelivery:       prov.Delivery,
+				OriginDebridProvider: prov.DebridProvider,
+				OriginSourceLabel:    prov.SourceLabel,
+				OriginReleaseTitle:   prov.ReleaseTitle,
+				OriginGroupName:      prov.GroupName,
+				OriginInfoHash:       prov.InfoHash,
+				Codec:                quality.Codec,
+				BitrateKbps:          quality.BitrateKbps,
+				SampleRateHz:         quality.SampleRateHz,
+				BitDepth:             quality.BitDepth,
+				Channels:             quality.Channels,
 			})
 		}
 	}

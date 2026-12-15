@@ -34,6 +34,24 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.123.0" date="2026-12-15">
+      <description>
+        <p>
+          Download source provenance preservation, availability/origin UI
+          separation and library source quality analytics: downloaded tracks
+          and albums retain their sanitized original provider, delivery,
+          release and probed audio quality across offline pins, library
+          playback, active downloads and restarts instead of collapsing to
+          "Offline Pin" or "Daemon Library". The player and inspectors now
+          show offline availability separately from original source and
+          reciprocal seeding status, and the new Library Sources &amp; Quality
+          section ranks sources by library track count, download success rate,
+          audio quality and reciprocal upload volume from the redacted
+          library.sources.stats command, with graceful degradation on older
+          daemons.
+        </p>
+      </description>
+    </release>
     <release version="0.122.0" date="2026-12-15">
       <description>
         <p>

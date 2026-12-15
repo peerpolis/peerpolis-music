@@ -466,6 +466,9 @@ class StubAudioController : public QObject {
     Q_PROPERTY(QString streamDelivery MEMBER streamDelivery NOTIFY propertyChanged)
     Q_PROPERTY(QString streamGroupName MEMBER streamGroupName NOTIFY propertyChanged)
     Q_PROPERTY(QString streamDebridProviderName MEMBER streamDebridProviderName NOTIFY propertyChanged)
+    Q_PROPERTY(bool streamIsLocal MEMBER streamIsLocal NOTIFY propertyChanged)
+    Q_PROPERTY(bool streamSeedingActive MEMBER streamSeedingActive NOTIFY propertyChanged)
+    Q_PROPERTY(qulonglong streamUploadedBytes MEMBER streamUploadedBytes NOTIFY propertyChanged)
     Q_PROPERTY(QString streamVisibility MEMBER streamVisibility NOTIFY propertyChanged)
     Q_PROPERTY(bool supportsEqualizer MEMBER supportsEqualizer NOTIFY propertyChanged)
     // UI Milestone 64 playback-comforts contract (mirrors AudioController).
@@ -948,6 +951,9 @@ public:
     QString streamDelivery;
     QString streamGroupName;
     QString streamDebridProviderName;
+    bool streamIsLocal = false;
+    bool streamSeedingActive = false;
+    qulonglong streamUploadedBytes = 0;
     QString streamVisibility;
     bool supportsEqualizer = false;
     bool isBuffering = false;

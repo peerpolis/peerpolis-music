@@ -1933,6 +1933,9 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
     m_streamProviderKind = candidate.value(QStringLiteral("provider_kind")).toString();
     m_streamDelivery = candidate.value(QStringLiteral("delivery")).toString();
     m_streamDebridProviderName = candidate.value(QStringLiteral("debrid_provider_name")).toString();
+    m_streamIsLocal = candidate.value(QStringLiteral("is_local")).toBool();
+    m_streamSeedingActive = candidate.value(QStringLiteral("seeding_active")).toBool();
+    m_streamUploadedBytes = candidate.value(QStringLiteral("uploaded_bytes")).toULongLong();
     if (m_streamProviderName.isEmpty()) {
         m_streamProviderName = !m_streamGroupName.isEmpty() ? m_streamGroupName : m_streamSourceLabel;
     }
@@ -1967,7 +1970,7 @@ void AudioController::applyCandidateMetadata(const QVariantMap& candidate) {
     } else if (m_streamTier == 1) {
         affinityKind = QStringLiteral("local");
     }
-    if (!affinityKind.isEmpty()) {
+    if (!temporaryPreview && !affinityKind.isEmpty()) {
         m_activeSourceAffinity.insert(QStringLiteral("kind"), affinityKind);
         const QStringList copyKeys = {
             QStringLiteral("provider_id"), QStringLiteral("provider_kind"), QStringLiteral("provider_name"),
@@ -2890,6 +2893,9 @@ void AudioController::activateTrack(const QVariantMap& track) {
     m_streamProviderKind.clear();
     m_streamDelivery.clear();
     m_streamDebridProviderName.clear();
+    m_streamIsLocal = false;
+    m_streamSeedingActive = false;
+    m_streamUploadedBytes = 0;
     m_activeCandidateId.clear();
     m_activeSourceAffinity.clear();
     m_prefetchFallbackTried = false;

@@ -152,6 +152,41 @@ QtObject {
             : rounded.toFixed(1)) + " kHz"
     }
 
+    // UI Milestone 89: compact shared-bytes and availability/origin/seeding
+    // helpers shared by PlayerBar, NowPlayingSheet, SourcesPanel and the
+    // Library Sources & Quality analytics section.
+    function formatSharedBytes(bytes) {
+        var value = Number(bytes || 0)
+        if (value <= 0) return qsTr("0 B")
+        var units = ["B", "KB", "MB", "GB", "TB"]
+        var idx = 0
+        while (value >= 1024 && idx < units.length - 1) {
+            value = value / 1024
+            ++idx
+        }
+        return (idx === 0 ? Math.round(value) : value.toFixed(1)) + " " + units[idx]
+    }
+
+    function isTorrentOrigin(providerKind, delivery) {
+        var kind = providerKind ? String(providerKind).trim().toLowerCase() : ""
+        var deliv = delivery ? String(delivery).trim().toLowerCase() : ""
+        return kind === "torznab" || kind === "peerpolis" || kind === "debrid"
+            || deliv === "swarm" || deliv === "peerpolis" || deliv === "debrid"
+    }
+
+    function formatSeedingStatus(seedingActive, uploadedBytes, providerKind, delivery, supported) {
+        if (!isTorrentOrigin(providerKind, delivery)) {
+            return qsTr("Not a torrent source")
+        }
+        if (supported === false) {
+            return qsTr("Requires peerpolisd 0.66.0+")
+        }
+        if (seedingActive) {
+            return qsTr("Seeding reciprocally • %1 shared").arg(formatSharedBytes(uploadedBytes))
+        }
+        return qsTr("Not currently seeding")
+    }
+
     function formatAudioQuality(codec, bitrateKbps, sampleRateHz, bitDepth, compact) {
         var parts = []
         var c = codec ? String(codec).trim().toUpperCase() : ""
@@ -245,11 +280,24 @@ QtObject {
             return qsTr("Addon")
         }
 
-        if (kind === "offline_pin" || slabel.toLowerCase() === "offline pinned") {
-            return qsTr("Offline Pin")
-        }
-        if (kind === "daemon_library") {
-            return slabel.length > 0 ? slabel : qsTr("Local Library")
+        // UI Milestone 89: local availability never erases the original source.
+        // Unknown/legacy pins use the honest fallback instead of "Offline Pin".
+        if (kind === "offline_pin" || kind === "daemon_library"
+                || slabel.toLowerCase() === "offline pinned"
+                || slabel.toLowerCase() === "offline pin"
+                || slabel.toLowerCase() === "offline library"
+                || slabel.toLowerCase() === "daemon library") {
+            if (!isGenericName(pname) && pname.toLowerCase() !== "daemon library"
+                    && pname.toLowerCase() !== "offline library") {
+                return pname
+            }
+            if (!isGenericName(slabel) && slabel.toLowerCase() !== "offline pinned"
+                    && slabel.toLowerCase() !== "offline pin"
+                    && slabel.toLowerCase() !== "offline library"
+                    && slabel.toLowerCase() !== "daemon library") {
+                return slabel
+            }
+            return qsTr("Local Library (origin unknown)")
         }
 
         if (kind === "peerpolis" || deliv === "peerpolis" || (t >= 1 && t <= 3)) {

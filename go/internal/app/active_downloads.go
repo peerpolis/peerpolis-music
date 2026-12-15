@@ -28,63 +28,72 @@ const (
 // ActiveAlbumDownload describes one user-initiated album download registered in
 // the ActiveDownloadRegistry.
 type ActiveAlbumDownload struct {
-	AlbumKey        string
-	AlbumMBID       string
-	ScopeKey        string
-	ScopeType       string
-	ScopeID         string
-	ArtistName      string
-	AlbumTitle      string
-	Engine          string
-	JobID           string
-	SourceIsYouTube bool
-	InfoHash        string
-	InfoHashV2      string
-	GroupID         string
-	Visibility      string
-	ReleaseTitle    string
-	Tier            int
+	AlbumKey           string
+	AlbumMBID          string
+	ScopeKey           string
+	ScopeType          string
+	ScopeID            string
+	ArtistName         string
+	AlbumTitle         string
+	Engine             string
+	JobID              string
+	SourceIsYouTube    bool
+	InfoHash           string
+	InfoHashV2         string
+	GroupID            string
+	Visibility         string
+	ReleaseTitle       string
+	Tier               int
+	ProviderKind       string
+	ProviderName       string
+	Delivery           string
+	DebridProviderName string
 }
 
 // ActiveTrackDownload is the live snapshot of one track inside an active album
 // download. Playback resolution reads it to attach to the exact same source and
 // the registry uses its progress fields to detect stalled/crawling transfers.
 type ActiveTrackDownload struct {
-	AlbumKey        string    `json:"album_key,omitempty"`
-	AlbumMBID       string    `json:"album_mbid,omitempty"`
-	ScopeKey        string    `json:"scope_key,omitempty"`
-	Engine          string    `json:"engine,omitempty"`
-	JobID           string    `json:"job_id,omitempty"`
-	SourceIsYouTube bool      `json:"source_is_youtube,omitempty"`
-	TrackKey        string    `json:"track_key,omitempty"`
-	RecordingMBID   string    `json:"recording_mbid,omitempty"`
-	Title           string    `json:"title,omitempty"`
-	ArtistName      string    `json:"artist_name,omitempty"`
-	AlbumTitle      string    `json:"album_title,omitempty"`
-	State           string    `json:"state,omitempty"`
-	StreamURL       string    `json:"-"`
-	TransferID      string    `json:"transfer_id,omitempty"`
-	ContentID       string    `json:"content_id,omitempty"`
-	PiecesRoot      string    `json:"pieces_root,omitempty"`
-	MimeType        string    `json:"mime_type,omitempty"`
-	Codec           string    `json:"codec,omitempty"`
-	FileName        string    `json:"file_name,omitempty"`
-	SizeBytes       uint64    `json:"size_bytes,omitempty"`
-	Tier            int       `json:"tier,omitempty"`
-	InfoHash        string    `json:"info_hash,omitempty"`
-	InfoHashV2      string    `json:"info_hash_v2,omitempty"`
-	GroupID         string    `json:"group_id,omitempty"`
-	ReleaseTitle    string    `json:"release_title,omitempty"`
-	Visibility      string    `json:"visibility,omitempty"`
-	FileIndex       int       `json:"file_index,omitempty"`
-	LocalPath       string    `json:"-"`
-	ErrorCode       string    `json:"error_code,omitempty"`
-	StartedAt       time.Time `json:"started_at,omitempty"`
-	StartTime       time.Time `json:"-"`
-	BytesDone       int64     `json:"bytes_done"`
-	TotalBytes      int64     `json:"total_bytes"`
-	BytesPerSec     float64   `json:"bytes_per_sec"`
-	LastUpdatedAt   time.Time `json:"last_updated_at,omitempty"`
+	AlbumKey           string    `json:"album_key,omitempty"`
+	AlbumMBID          string    `json:"album_mbid,omitempty"`
+	ScopeKey           string    `json:"scope_key,omitempty"`
+	Engine             string    `json:"engine,omitempty"`
+	JobID              string    `json:"job_id,omitempty"`
+	SourceIsYouTube    bool      `json:"source_is_youtube,omitempty"`
+	TrackKey           string    `json:"track_key,omitempty"`
+	RecordingMBID      string    `json:"recording_mbid,omitempty"`
+	Title              string    `json:"title,omitempty"`
+	ArtistName         string    `json:"artist_name,omitempty"`
+	AlbumTitle         string    `json:"album_title,omitempty"`
+	State              string    `json:"state,omitempty"`
+	StreamURL          string    `json:"-"`
+	TransferID         string    `json:"transfer_id,omitempty"`
+	ContentID          string    `json:"content_id,omitempty"`
+	PiecesRoot         string    `json:"pieces_root,omitempty"`
+	MimeType           string    `json:"mime_type,omitempty"`
+	Codec              string    `json:"codec,omitempty"`
+	FileName           string    `json:"file_name,omitempty"`
+	SizeBytes          uint64    `json:"size_bytes,omitempty"`
+	Tier               int       `json:"tier,omitempty"`
+	InfoHash           string    `json:"info_hash,omitempty"`
+	InfoHashV2         string    `json:"info_hash_v2,omitempty"`
+	GroupID            string    `json:"group_id,omitempty"`
+	GroupName          string    `json:"group_name,omitempty"`
+	ReleaseTitle       string    `json:"release_title,omitempty"`
+	Visibility         string    `json:"visibility,omitempty"`
+	ProviderKind       string    `json:"provider_kind,omitempty"`
+	ProviderName       string    `json:"provider_name,omitempty"`
+	Delivery           string    `json:"delivery,omitempty"`
+	DebridProviderName string    `json:"debrid_provider_name,omitempty"`
+	FileIndex          int       `json:"file_index,omitempty"`
+	LocalPath          string    `json:"-"`
+	ErrorCode          string    `json:"error_code,omitempty"`
+	StartedAt          time.Time `json:"started_at,omitempty"`
+	StartTime          time.Time `json:"-"`
+	BytesDone          int64     `json:"bytes_done"`
+	TotalBytes         int64     `json:"total_bytes"`
+	BytesPerSec        float64   `json:"bytes_per_sec"`
+	LastUpdatedAt      time.Time `json:"last_updated_at,omitempty"`
 
 	// Opener is the per-(scopeKey,trackKey) single-flight opener bound to the
 	// chosen album source. It is nil for non-offline album engines that have no
@@ -96,20 +105,24 @@ type ActiveTrackDownload struct {
 }
 
 type activeAlbumEntry struct {
-	id              string
-	albumKey        string
-	albumMBID       string
-	scopeKey        string
-	engine          string
-	jobID           string
-	sourceIsYouTube bool
-	infoHash        string
-	infoHashV2      string
-	groupID         string
-	visibility      string
-	releaseTitle    string
-	tier            int
-	tracks          map[string]*ActiveTrackDownload
+	id                 string
+	albumKey           string
+	albumMBID          string
+	scopeKey           string
+	engine             string
+	jobID              string
+	sourceIsYouTube    bool
+	infoHash           string
+	infoHashV2         string
+	groupID            string
+	visibility         string
+	releaseTitle       string
+	tier               int
+	providerKind       string
+	providerName       string
+	delivery           string
+	debridProviderName string
+	tracks             map[string]*ActiveTrackDownload
 }
 
 type activeOpenerCall struct {
@@ -232,20 +245,24 @@ func (r *ActiveDownloadRegistry) RegisterAlbum(info ActiveAlbumDownload, items [
 	}
 
 	album := &activeAlbumEntry{
-		id:              scopeKey,
-		albumKey:        strings.TrimSpace(info.AlbumKey),
-		albumMBID:       strings.TrimSpace(info.AlbumMBID),
-		scopeKey:        scopeKey,
-		engine:          engine,
-		jobID:           strings.TrimSpace(info.JobID),
-		sourceIsYouTube: info.SourceIsYouTube || engine == ActiveDownloadEngineYouTube,
-		infoHash:        strings.TrimSpace(info.InfoHash),
-		infoHashV2:      strings.TrimSpace(info.InfoHashV2),
-		groupID:         strings.TrimSpace(info.GroupID),
-		visibility:      strings.TrimSpace(info.Visibility),
-		releaseTitle:    strings.TrimSpace(info.ReleaseTitle),
-		tier:            info.Tier,
-		tracks:          make(map[string]*ActiveTrackDownload, len(items)),
+		id:                 scopeKey,
+		albumKey:           strings.TrimSpace(info.AlbumKey),
+		albumMBID:          strings.TrimSpace(info.AlbumMBID),
+		scopeKey:           scopeKey,
+		engine:             engine,
+		jobID:              strings.TrimSpace(info.JobID),
+		sourceIsYouTube:    info.SourceIsYouTube || engine == ActiveDownloadEngineYouTube,
+		infoHash:           strings.TrimSpace(info.InfoHash),
+		infoHashV2:         strings.TrimSpace(info.InfoHashV2),
+		groupID:            strings.TrimSpace(info.GroupID),
+		visibility:         strings.TrimSpace(info.Visibility),
+		releaseTitle:       strings.TrimSpace(info.ReleaseTitle),
+		tier:               info.Tier,
+		providerKind:       strings.TrimSpace(info.ProviderKind),
+		providerName:       strings.TrimSpace(info.ProviderName),
+		delivery:           strings.TrimSpace(info.Delivery),
+		debridProviderName: strings.TrimSpace(info.DebridProviderName),
+		tracks:             make(map[string]*ActiveTrackDownload, len(items)),
 	}
 	r.albums[scopeKey] = album
 	for _, alias := range []string{
@@ -274,25 +291,29 @@ func (r *ActiveDownloadRegistry) RegisterAlbum(info ActiveAlbumDownload, items [
 			continue
 		}
 		entry := &ActiveTrackDownload{
-			AlbumKey:        album.albumKey,
-			AlbumMBID:       album.albumMBID,
-			ScopeKey:        scopeKey,
-			Engine:          engine,
-			JobID:           album.jobID,
-			SourceIsYouTube: album.sourceIsYouTube,
-			TrackKey:        trackKey,
-			RecordingMBID:   strings.TrimSpace(spec.RecordingMBID),
-			Title:           strings.TrimSpace(spec.Title),
-			ArtistName:      strings.TrimSpace(spec.ArtistName),
-			AlbumTitle:      strings.TrimSpace(spec.AlbumTitle),
-			State:           "pending",
-			InfoHash:        album.infoHash,
-			InfoHashV2:      album.infoHashV2,
-			GroupID:         album.groupID,
-			Visibility:      album.visibility,
-			ReleaseTitle:    album.releaseTitle,
-			Tier:            album.tier,
-			FileIndex:       -1,
+			AlbumKey:           album.albumKey,
+			AlbumMBID:          album.albumMBID,
+			ScopeKey:           scopeKey,
+			Engine:             engine,
+			JobID:              album.jobID,
+			SourceIsYouTube:    album.sourceIsYouTube,
+			TrackKey:           trackKey,
+			RecordingMBID:      strings.TrimSpace(spec.RecordingMBID),
+			Title:              strings.TrimSpace(spec.Title),
+			ArtistName:         strings.TrimSpace(spec.ArtistName),
+			AlbumTitle:         strings.TrimSpace(spec.AlbumTitle),
+			State:              "pending",
+			InfoHash:           album.infoHash,
+			InfoHashV2:         album.infoHashV2,
+			GroupID:            album.groupID,
+			Visibility:         album.visibility,
+			ReleaseTitle:       album.releaseTitle,
+			Tier:               album.tier,
+			ProviderKind:       album.providerKind,
+			ProviderName:       album.providerName,
+			Delivery:           album.delivery,
+			DebridProviderName: album.debridProviderName,
+			FileIndex:          -1,
 		}
 		orig := item.Opener
 		if orig == nil && item.Source != nil {
@@ -692,6 +713,9 @@ func (r *ActiveDownloadRegistry) applySourceLocked(entry *ActiveTrackDownload, s
 	if v := strings.TrimSpace(src.GroupID); v != "" {
 		entry.GroupID = v
 	}
+	if v := strings.TrimSpace(src.GroupName); v != "" {
+		entry.GroupName = v
+	}
 	if v := strings.TrimSpace(src.InfoHashV2Hex); v != "" {
 		entry.InfoHashV2 = v
 	}
@@ -707,8 +731,32 @@ func (r *ActiveDownloadRegistry) applySourceLocked(entry *ActiveTrackDownload, s
 	if src.FileIndex >= 0 {
 		entry.FileIndex = src.FileIndex
 	}
-	if strings.TrimSpace(src.YouTubeVideoID) != "" {
+	if v := strings.TrimSpace(src.InfoHash); v != "" {
+		entry.InfoHash = v
+	}
+	if v := strings.TrimSpace(src.ProviderKind); v != "" {
+		entry.ProviderKind = v
+	}
+	if v := strings.TrimSpace(src.ProviderName); v != "" {
+		entry.ProviderName = v
+	}
+	if v := strings.TrimSpace(src.Delivery); v != "" {
+		entry.Delivery = v
+	}
+	if v := strings.TrimSpace(src.DebridProviderName); v != "" {
+		entry.DebridProviderName = v
+	}
+	if strings.TrimSpace(src.YouTubeVideoID) != "" || strings.EqualFold(src.Delivery, "youtube_music") {
 		entry.SourceIsYouTube = true
+		if entry.ProviderKind == "" {
+			entry.ProviderKind = "youtube_music"
+		}
+		if entry.ProviderName == "" {
+			entry.ProviderName = "YouTube Music"
+		}
+		if entry.Delivery == "" {
+			entry.Delivery = "youtube_music"
+		}
 	}
 	if entry.StartedAt.IsZero() {
 		now := r.nowLocked()
@@ -880,6 +928,15 @@ func (r *ActiveDownloadRegistry) RegisterYouTubeAlbum(info ActiveAlbumDownload, 
 	}
 	info.Engine = ActiveDownloadEngineYouTube
 	info.SourceIsYouTube = true
+	if info.ProviderKind == "" {
+		info.ProviderKind = "youtube_music"
+	}
+	if info.ProviderName == "" {
+		info.ProviderName = "YouTube Music"
+	}
+	if info.Delivery == "" {
+		info.Delivery = "youtube_music"
+	}
 	if info.ScopeKey == "" && strings.TrimSpace(info.ScopeID) != "" {
 		info.ScopeKey = library.OfflineScopeKey(library.OfflineScopeAlbum, info.ScopeID, "")
 	}
@@ -901,6 +958,12 @@ func (r *ActiveDownloadRegistry) RegisterDebridCloudAlbum(info ActiveAlbumDownlo
 		return
 	}
 	info.Engine = ActiveDownloadEngineDebridCloud
+	if info.ProviderKind == "" {
+		info.ProviderKind = "debrid"
+	}
+	if info.Delivery == "" {
+		info.Delivery = "debrid"
+	}
 	items := make([]library.OfflinePinItem, 0, len(tracks))
 	for _, tr := range tracks {
 		items = append(items, library.OfflinePinItem{

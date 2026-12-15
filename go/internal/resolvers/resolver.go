@@ -709,13 +709,13 @@ func (r *StreamResolver) Resolve(ctx context.Context, track metadata.TrackMeta, 
 	var candidates []StreamCandidate
 	preferredSatisfied := false
 	if strings.TrimSpace(opts.PreferredPinID) != "" || strings.TrimSpace(opts.PreferredContentID) != "" {
-		if preferredCand, ok := resolvePreferredOfflineCandidate(ctx, offlinePins, opts, track); ok {
+		if preferredCand, ok := r.resolvePreferredOfflineCandidateForTrack(ctx, offlinePins, opts, track); ok {
 			candidates = append(candidates, preferredCand)
 			preferredSatisfied = true
 		}
 	}
 	if !preferredSatisfied {
-		if pinnedCand, ok := resolveOfflinePinnedCandidate(ctx, offlinePins, track); ok {
+		if pinnedCand, ok := r.resolveOfflinePinnedCandidateForTrack(ctx, offlinePins, track); ok {
 			candidates = append(candidates, pinnedCand)
 		}
 	}
@@ -1823,6 +1823,7 @@ func (r *StreamResolver) openSingleCandidate(
 		Trackers:           requestTrackers,
 		FileIndex:          selectedIndex,
 		AllowedFileIndices: append([]int32(nil), candidate.AllowedFileIndices...),
+		Provenance:         provenanceHintForCandidate(candidate),
 	})
 	trace.OpenMS = time.Since(openStart).Milliseconds()
 	if err != nil {
@@ -3257,32 +3258,48 @@ func offlineCandidateFromPin(pin *library.OfflinePin) (StreamCandidate, bool) {
 	}).String()
 	baseName := filepath.Base(absPath)
 	localQuality := ProbeLocalAudioFile(absPath)
-	return StreamCandidate{
+	storedQuality := library.OfflineAudioQuality{
+		Codec: pin.Codec, BitrateKbps: pin.BitrateKbps, SampleRateHz: pin.SampleRateHz,
+		BitDepth: pin.BitDepth, Channels: pin.Channels,
+		Probed: pin.Codec != "" || pin.BitrateKbps > 0 || pin.SampleRateHz > 0 || pin.BitDepth > 0,
+	}
+	mergedQuality := library.MergeOfflineAudioQuality(storedQuality, library.OfflineAudioQuality{
+		Codec: localQuality.Codec, BitrateKbps: localQuality.BitrateKbps,
+		SampleRateHz: localQuality.SampleRateHz, BitDepth: localQuality.BitDepth,
+		Channels: localQuality.Channels, Probed: localQuality.Probed,
+	})
+	cand := StreamCandidate{
 		CandidateID:      "offline:" + pin.PinID,
 		Tier:             TierLocal,
 		AvailabilityTier: metadata.AvailabilityLocal,
-		SourceLabel:      "Offline Pinned",
 		ProviderID:       pin.PinID,
-		ProviderKind:     "offline_pin",
-		ProviderName:     "Offline Library",
 		GroupID:          pin.GroupID,
+		GroupName:        pin.OriginGroupName,
 		Visibility:       "ISOLATED",
 		ContentID:        strings.TrimSpace(pin.ContentID),
 		PiecesRoot:       pin.PiecesRoot,
 		StreamURL:        fileURL,
 		FileName:         baseName,
-		Codec:            localQuality.Codec,
-		BitrateKbps:      localQuality.BitrateKbps,
-		SampleRateHz:     localQuality.SampleRateHz,
-		BitDepth:         localQuality.BitDepth,
-		Channels:         localQuality.Channels,
-		QualityProbed:    localQuality.Probed,
+		ReleaseTitle:     pin.OriginReleaseTitle,
+		Codec:            mergedQuality.Codec,
+		BitrateKbps:      mergedQuality.BitrateKbps,
+		SampleRateHz:     mergedQuality.SampleRateHz,
+		BitDepth:         mergedQuality.BitDepth,
+		Channels:         mergedQuality.Channels,
+		QualityProbed:    mergedQuality.Probed,
 		SizeBytes:        uint64(info.Size()),
 		Seeders:          1,
 		Complete:         true,
 		IsLocal:          true,
 		Score:            1200,
-	}, true
+	}
+	prov := provenanceFromPin(pin)
+	if prov.ProviderKind != "" || prov.ProviderName != "" {
+		applyProvenanceToCandidate(&cand, prov)
+	} else {
+		applyUnknownPinProvenance(&cand, "offline_pin")
+	}
+	return cand, true
 }
 
 func hasPlayableLocalCandidate(candidates []StreamCandidate) bool {
@@ -3397,14 +3414,13 @@ func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context,
 		if pin.GetPinKind() == "auto_cache" || pin.GetPinKind() == "prefetch" {
 			label = "Local Cache"
 		}
-		return StreamCandidate{
+		daemonInfo := library.ProvenanceFromDaemonItem(it)
+		cand := StreamCandidate{
 			CandidateID:      "daemonlib:" + pin.GetPinId(),
 			Tier:             TierLocal,
 			AvailabilityTier: metadata.AvailabilityLocal,
 			SourceLabel:      label,
 			ProviderID:       pin.GetPinId(),
-			ProviderKind:     "daemon_library",
-			ProviderName:     "Daemon Library",
 			ContentID:        strings.TrimSpace(it.GetContentId()),
 			PiecesRoot:       hex.EncodeToString(it.GetPiecesRoot()),
 			StreamURL:        fileURL,
@@ -3420,8 +3436,17 @@ func (r *StreamResolver) resolveDaemonLocalLibraryCandidate(ctx context.Context,
 			Seeders:          1,
 			Complete:         true,
 			IsLocal:          true,
+			SeedingActive:    it.GetSeedingActive(),
+			UploadedBytes:    it.GetUploadedBytes(),
+			SeedLinksCount:   it.GetSeedLinksCount(),
 			Score:            1180,
-		}, true
+		}
+		if daemonInfo.Provenance.ProviderKind != "" || daemonInfo.Provenance.ProviderName != "" {
+			applyProvenanceToCandidate(&cand, daemonInfo.Provenance)
+		} else {
+			applyUnknownPinProvenance(&cand, "daemon_library")
+		}
+		return cand, true
 	}
 	return StreamCandidate{}, false
 }

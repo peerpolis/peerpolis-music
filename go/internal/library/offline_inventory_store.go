@@ -19,7 +19,11 @@ import (
 const offlinePinInventoryColumns = `pin_id, scope_type, scope_id, track_key, recording_mbid,
 	title, artist, album, group_id, pieces_root,
 	local_path, root_path, size_bytes, status, last_error, pinned_at,
-	pin_kind, daemon_pin_id, content_id, rel_path, library_state, library_verified_at`
+	pin_kind, daemon_pin_id, content_id, rel_path, library_state, library_verified_at,
+	origin_provider_kind, origin_provider_name, origin_delivery,
+	origin_debrid_provider, origin_source_label, origin_release_title,
+	origin_group_name, origin_info_hash, codec, bitrate_kbps,
+	sample_rate_hz, bit_depth, channels`
 
 type offlinePinScanner interface {
 	Scan(dest ...any) error
@@ -33,6 +37,10 @@ func scanOfflinePinInventoryRow(sc offlinePinScanner) (OfflinePin, error) {
 		&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 		&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
 		&p.LibraryVerifiedAt,
+		&p.OriginProviderKind, &p.OriginProviderName, &p.OriginDelivery,
+		&p.OriginDebridProvider, &p.OriginSourceLabel, &p.OriginReleaseTitle,
+		&p.OriginGroupName, &p.OriginInfoHash, &p.Codec, &p.BitrateKbps,
+		&p.SampleRateHz, &p.BitDepth, &p.Channels,
 	)
 	return p, err
 }

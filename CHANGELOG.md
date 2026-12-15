@@ -6,6 +6,86 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.123.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 89 — Download Source Provenance Preservation, Availability/Origin UI Separation & Library Source Quality Analytics
+  ([SPEC.md §8 UI M89](SPEC.md#ui-milestone-89-download-source-provenance-preservation-availabilityorigin-ui-separation--library-source-quality-analytics)).
+
+### Added
+
+- Additive client migration `031_provenance_and_source_stats.sql` adding
+  sanitized provenance (`origin_provider_kind`, `origin_provider_name`,
+  `origin_delivery`, `origin_debrid_provider`, `origin_source_label`,
+  `origin_release_title`, `origin_group_name`, internal `origin_info_hash`)
+  and probed audio quality (`codec`, `bitrate_kbps`, `sample_rate_hz`,
+  `bit_depth`, `channels`) to `offline_pins`, plus an idempotent,
+  non-destructive startup backfill from `track_source_affinity`,
+  `download_sessions`/`download_session_tracks`, and connected Core M44
+  `LibraryItemInfo` provenance.
+- Redacted `library.sources.stats` command and Go aggregation merging verified
+  `offline_pins` with Core M44 `GetLibrarySourceStats` (deduplicated by
+  `library_content_id`), durable download attempts/success rates from
+  `download_sessions`, lossless/hi-res/bitrate/codec quality breakdown, and
+  reciprocal seeding totals with zero paths, URLs, magnets, info hashes or
+  tokens. Older daemons degrade to local sources with
+  `daemon_seeding_supported: false`.
+- Library Sources & Quality section in MusicTasteView with summary strip,
+  share bars, success-rate and quality metrics, reciprocal seeding status and
+  accessible Material Symbols sort controls (*Most tracks*, *Best success
+  rate*, *Highest audio quality*, *Most shared*).
+- `AudioController` stream properties `streamIsLocal`, `streamSeedingActive`
+  and `streamUploadedBytes`, and distinct availability/origin/seeding rows in
+  `PlayerBar`, `SourcesPanel`, `NowPlayingSheet` and `OfflineInventoryPanel`.
+- Daemon client `GetLibrarySourceStats` / `SupportsLibrarySourceStats` wrapper
+  with gRPC `Unimplemented` detection for pre-M44 daemons.
+
+### Changed
+
+- Re-pinned the protocol mirror (`proto/peerpolis/v1/` and generated stubs) to
+  Core M44 (`0a5f052`) for `LibraryProvenanceHint`, `LibraryItemInfo` fields
+  24–27, and `GetLibrarySourceStats`.
+- Download paths now carry sanitized provenance and probed audio quality into
+  `offline_pins` and the daemon unified library (`OpenExternalPublicStream`,
+  `OpenDebridPublicStream`, `PinLibraryItems`, offline pins, Mirror, Archive,
+  YouTube, Debrid handoff, and active album-download candidates), never
+  overwriting specific provider names with generic tier labels.
+- `offlineCandidateFromPin` and `resolveDaemonLocalLibraryCandidate` preserve
+  `IsLocal: true` alongside original provider/delivery/quality and live
+  reciprocal seeding state, with honest `GetOrigin()` mapping for older daemons
+  and `"Local Library (origin unknown)"` only when provenance is genuinely
+  unknown.
+- `libraryKeyForSource` accepts 40-char BitTorrent v1 info hashes plus
+  `file_index` (and `external:`/`debrid:` transfer ids) in addition to v2
+  hashes/pieces_root.
+- `PlayerBar` keeps a concise `"Offline"` availability pill separate from the
+  quality + original source chip; downloaded tracks are never collapsed to
+  `"Offline Pin"` / `"Offline Library"` / `"Daemon Library"`.
+
+### Fixed
+
+- UI M88 follow-up: `AudioController::applyCandidateMetadata` no longer
+  populates `m_activeSourceAffinity` for ephemeral `temporaryPreview`
+  candidates, so a YouTube preview cannot leak affinity into next-track
+  prefetch.
+- Active album-download playback candidates preserve the real
+  `ProviderKind`/`ProviderName`/`Delivery`/`DebridProviderName` instead of
+  the generic `"album_download"` label.
+- Existing offline pins and offline inventory rows preserve their original
+  download source across restarts and report reciprocal seeding state
+  separately from offline availability.
+
+### Verification
+
+- `TestM89OfflinePinPreservesOriginalSourceProvenance`,
+  `TestM89ExistingPinsBackfillProvenanceFromSessionsAndAffinity`,
+  `TestM89DaemonLibraryCandidateMapsProvenanceAndOldDaemonFallback`,
+  `TestM89LibrarySourceStatsAggregatesSuccessQualityAndSeeding`, offscreen
+  `audio_controller`, `m88_ui`, `m89_ui`, `m24_1_ui`, `m87_ui`,
+  `CGO_ENABLED=0`, `go vet`, `-race`, `make proto-check`,
+  `make version-check`, `make release-check`, `make verify`.
+
 ## [0.122.0] - 2026-12-15
 
 ### Milestone

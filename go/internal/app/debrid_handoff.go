@@ -135,6 +135,16 @@ func (s *cloudHandoffSink) HandoffReady(ctx context.Context, req resolvers.Cloud
 				Tier: res.Candidate.Tier, StreamURL: res.Candidate.StreamURL,
 				FileName: res.Candidate.FileName, SizeBytes: res.Candidate.SizeBytes,
 				FileIndex: -1,
+				ContentID: res.Candidate.ContentID, MimeType: res.Candidate.MimeType,
+				Codec: res.Candidate.Codec, InfoHash: res.Candidate.InfoHash,
+				InfoHashV2Hex: res.Candidate.InfoHashV2Hex, PiecesRoot: res.Candidate.PiecesRoot,
+				GroupID: res.Candidate.GroupID, GroupName: res.Candidate.GroupName,
+				ProviderKind: res.Candidate.ProviderKind, ProviderName: res.Candidate.ProviderName,
+				Delivery: res.Candidate.Delivery, DebridProviderName: res.Candidate.DebridProviderName,
+				SourceLabel: res.Candidate.SourceLabel, ReleaseTitle: res.Candidate.ReleaseTitle,
+				BitrateKbps: res.Candidate.BitrateKbps, SampleRateHz: res.Candidate.SampleRateHz,
+				BitDepth: res.Candidate.BitDepth, Channels: res.Candidate.Channels,
+				QualityProbed: res.Candidate.QualityProbed,
 			},
 		})
 	}

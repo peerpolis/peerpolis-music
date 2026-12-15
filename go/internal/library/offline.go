@@ -69,6 +69,22 @@ type OfflinePin struct {
 	LibraryState string `json:"library_state,omitempty"`
 	// LibraryVerifiedAt is when LibraryState was last observed (unix seconds).
 	LibraryVerifiedAt int64 `json:"library_verified_at,omitempty"`
+	// UI Milestone 89: sanitized original download source provenance and probed
+	// audio quality. These fields are display-only; OriginInfoHash is never
+	// serialized to JSON/QML/analytics/logs.
+	OriginProviderKind   string `json:"origin_provider_kind,omitempty"`
+	OriginProviderName   string `json:"origin_provider_name,omitempty"`
+	OriginDelivery       string `json:"origin_delivery,omitempty"`
+	OriginDebridProvider string `json:"origin_debrid_provider,omitempty"`
+	OriginSourceLabel    string `json:"origin_source_label,omitempty"`
+	OriginReleaseTitle   string `json:"origin_release_title,omitempty"`
+	OriginGroupName      string `json:"origin_group_name,omitempty"`
+	OriginInfoHash       string `json:"-"`
+	Codec                string `json:"codec,omitempty"`
+	BitrateKbps          int    `json:"bitrate_kbps,omitempty"`
+	SampleRateHz         int    `json:"sample_rate_hz,omitempty"`
+	BitDepth             int    `json:"bit_depth,omitempty"`
+	Channels             int    `json:"channels,omitempty"`
 }
 
 // Pin kinds mirrored from Core M19's library pins.
@@ -232,6 +248,21 @@ type OfflineResolvedSource struct {
 	ContentID string
 	MimeType  string
 	Codec     string
+	// UI Milestone 89: original download source provenance and probed quality
+	// carried from the opened candidate into offline_pins.
+	InfoHash           string
+	ProviderKind       string
+	ProviderName       string
+	Delivery           string
+	DebridProviderName string
+	GroupName          string
+	SourceLabel        string
+	ReleaseTitle       string
+	BitrateKbps        int
+	SampleRateHz       int
+	BitDepth           int
+	Channels           int
+	QualityProbed      bool
 	// YouTube Music metadata (UI M38): when non-empty, PinOfflineTrack pins via
 	// Core M20.3 StartYouTubeDownload rather than BitTorrent pieces_root/info_hash.
 	YouTubeVideoID string
@@ -375,6 +406,7 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 	pin.ContentID = strings.TrimSpace(pin.ContentID)
 	pin.RelPath = strings.TrimSpace(pin.RelPath)
 	pin.LibraryState = strings.TrimSpace(pin.LibraryState)
+	normalizePinProvenanceFields(&pin)
 	pin.TrackKey = strings.TrimSpace(pin.TrackKey)
 	if pin.TrackKey == "" {
 		pin.TrackKey = CanonicalTrackKey(pin.RecordingMBID, pin.Artist, pin.Title)
@@ -412,8 +444,12 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 			pin_id, scope_type, scope_id, track_key, recording_mbid,
 			title, artist, album, group_id, pieces_root,
 			local_path, root_path, size_bytes, status, last_error, pinned_at,
-			pin_kind, daemon_pin_id, content_id, rel_path, library_state
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			pin_kind, daemon_pin_id, content_id, rel_path, library_state,
+			origin_provider_kind, origin_provider_name, origin_delivery,
+			origin_debrid_provider, origin_source_label, origin_release_title,
+			origin_group_name, origin_info_hash, codec, bitrate_kbps,
+			sample_rate_hz, bit_depth, channels
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(scope_type, scope_id, track_key) DO UPDATE SET
 			recording_mbid = CASE WHEN excluded.recording_mbid != '' THEN excluded.recording_mbid ELSE offline_pins.recording_mbid END,
 			title          = CASE WHEN excluded.title != '' THEN excluded.title ELSE offline_pins.title END,
@@ -432,11 +468,36 @@ func (s *OfflinePinStore) UpsertPin(ctx context.Context, pin OfflinePin) (Offlin
 			content_id     = CASE WHEN excluded.content_id != '' THEN excluded.content_id ELSE offline_pins.content_id END,
 			rel_path       = CASE WHEN excluded.rel_path != '' THEN excluded.rel_path ELSE offline_pins.rel_path END,
 			library_state  = CASE WHEN excluded.library_state != '' THEN excluded.library_state ELSE offline_pins.library_state END,
-			library_verified_at = CASE WHEN excluded.library_state != '' THEN strftime('%s','now') ELSE offline_pins.library_verified_at END`,
+			library_verified_at = CASE WHEN excluded.library_state != '' THEN strftime('%s','now') ELSE offline_pins.library_verified_at END,
+			origin_provider_kind = CASE
+				WHEN excluded.origin_provider_kind != '' AND (offline_pins.origin_provider_kind = '' OR offline_pins.origin_provider_kind IN ('offline_pin','daemon_library'))
+				THEN excluded.origin_provider_kind ELSE offline_pins.origin_provider_kind END,
+			origin_provider_name = CASE
+				WHEN excluded.origin_provider_name != '' AND (offline_pins.origin_provider_name = ''
+					OR LOWER(offline_pins.origin_provider_name) IN ('offline pin','offline pinned','offline library','daemon library','local library','local','external','private group','public group'))
+				THEN excluded.origin_provider_name ELSE offline_pins.origin_provider_name END,
+			origin_delivery = CASE WHEN excluded.origin_delivery != '' AND (offline_pins.origin_delivery = '' OR LOWER(offline_pins.origin_delivery) = 'direct') THEN excluded.origin_delivery ELSE offline_pins.origin_delivery END,
+			origin_debrid_provider = CASE WHEN excluded.origin_debrid_provider != '' AND offline_pins.origin_debrid_provider = '' THEN excluded.origin_debrid_provider ELSE offline_pins.origin_debrid_provider END,
+			origin_source_label = CASE
+				WHEN excluded.origin_source_label != '' AND (offline_pins.origin_source_label = ''
+					OR LOWER(offline_pins.origin_source_label) IN ('offline pin','offline pinned','offline library','daemon library','local library','local','external','private group','public group'))
+				THEN excluded.origin_source_label ELSE offline_pins.origin_source_label END,
+			origin_release_title = CASE WHEN excluded.origin_release_title != '' AND offline_pins.origin_release_title = '' THEN excluded.origin_release_title ELSE offline_pins.origin_release_title END,
+			origin_group_name = CASE WHEN excluded.origin_group_name != '' AND offline_pins.origin_group_name = '' THEN excluded.origin_group_name ELSE offline_pins.origin_group_name END,
+			origin_info_hash = CASE WHEN excluded.origin_info_hash != '' AND offline_pins.origin_info_hash = '' THEN excluded.origin_info_hash ELSE offline_pins.origin_info_hash END,
+			codec = CASE WHEN excluded.codec != '' THEN excluded.codec ELSE offline_pins.codec END,
+			bitrate_kbps = CASE WHEN excluded.bitrate_kbps > 0 THEN excluded.bitrate_kbps ELSE offline_pins.bitrate_kbps END,
+			sample_rate_hz = CASE WHEN excluded.sample_rate_hz > 0 THEN excluded.sample_rate_hz ELSE offline_pins.sample_rate_hz END,
+			bit_depth = CASE WHEN excluded.bit_depth > 0 THEN excluded.bit_depth ELSE offline_pins.bit_depth END,
+			channels = CASE WHEN excluded.channels > 0 THEN excluded.channels ELSE offline_pins.channels END`,
 		pin.PinID, pin.ScopeType, pin.ScopeID, pin.TrackKey, pin.RecordingMBID,
 		pin.Title, pin.Artist, pin.Album, pin.GroupID, pin.PiecesRoot,
 		pin.LocalPath, pin.RootPath, pin.SizeBytes, pin.Status, pin.LastError, pin.PinnedAt,
 		pin.PinKind, pin.DaemonPinID, pin.ContentID, pin.RelPath, pin.LibraryState,
+		pin.OriginProviderKind, pin.OriginProviderName, pin.OriginDelivery,
+		pin.OriginDebridProvider, pin.OriginSourceLabel, pin.OriginReleaseTitle,
+		pin.OriginGroupName, pin.OriginInfoHash, pin.Codec, pin.BitrateKbps,
+		pin.SampleRateHz, pin.BitDepth, pin.Channels,
 	)
 	if err != nil {
 		return OfflinePin{}, fmt.Errorf("upsert offline pin: %w", err)
@@ -519,7 +580,11 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 	                 title, artist, album, group_id, pieces_root,
 	                 local_path, root_path, size_bytes, status, last_error, pinned_at,
 	                 pin_kind, daemon_pin_id, content_id, rel_path, library_state,
-	                 library_verified_at
+	                 library_verified_at,
+	                 origin_provider_kind, origin_provider_name, origin_delivery,
+	                 origin_debrid_provider, origin_source_label, origin_release_title,
+	                 origin_group_name, origin_info_hash, codec, bitrate_kbps,
+	                 sample_rate_hz, bit_depth, channels
 	          FROM offline_pins`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
@@ -541,6 +606,10 @@ func (s *OfflinePinStore) ListPins(ctx context.Context, scopeType, scopeID, stat
 			&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 			&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
 			&p.LibraryVerifiedAt,
+			&p.OriginProviderKind, &p.OriginProviderName, &p.OriginDelivery,
+			&p.OriginDebridProvider, &p.OriginSourceLabel, &p.OriginReleaseTitle,
+			&p.OriginGroupName, &p.OriginInfoHash, &p.Codec, &p.BitrateKbps,
+			&p.SampleRateHz, &p.BitDepth, &p.Channels,
 		); err != nil {
 			return nil, fmt.Errorf("scan offline pin: %w", err)
 		}
@@ -718,7 +787,11 @@ func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordi
 		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 		        title, artist, album, group_id, pieces_root,
 		        local_path, root_path, size_bytes, status, last_error, pinned_at,
-		        pin_kind, daemon_pin_id, content_id, rel_path, library_state
+		        pin_kind, daemon_pin_id, content_id, rel_path, library_state,
+		        origin_provider_kind, origin_provider_name, origin_delivery,
+		        origin_debrid_provider, origin_source_label, origin_release_title,
+		        origin_group_name, origin_info_hash, codec, bitrate_kbps,
+		        sample_rate_hz, bit_depth, channels
 		 FROM offline_pins
 		 WHERE status = 'pinned' AND local_path != ''
 		   AND (
@@ -735,6 +808,10 @@ func (s *OfflinePinStore) FindPinnedTrack(ctx context.Context, trackKey, recordi
 		&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
 		&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 		&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
+		&p.OriginProviderKind, &p.OriginProviderName, &p.OriginDelivery,
+		&p.OriginDebridProvider, &p.OriginSourceLabel, &p.OriginReleaseTitle,
+		&p.OriginGroupName, &p.OriginInfoHash, &p.Codec, &p.BitrateKbps,
+		&p.SampleRateHz, &p.BitDepth, &p.Channels,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -764,7 +841,11 @@ func (s *OfflinePinStore) FindPresentDeliberatePinByTrack(ctx context.Context, t
 		`SELECT pin_id, scope_type, scope_id, track_key, recording_mbid,
 		        title, artist, album, group_id, pieces_root,
 		        local_path, root_path, size_bytes, status, last_error, pinned_at,
-		        pin_kind, daemon_pin_id, content_id, rel_path, library_state
+		        pin_kind, daemon_pin_id, content_id, rel_path, library_state,
+		        origin_provider_kind, origin_provider_name, origin_delivery,
+		        origin_debrid_provider, origin_source_label, origin_release_title,
+		        origin_group_name, origin_info_hash, codec, bitrate_kbps,
+		        sample_rate_hz, bit_depth, channels
 		 FROM offline_pins
 		 WHERE status = 'pinned'
 		   AND local_path != ''
@@ -792,6 +873,10 @@ func (s *OfflinePinStore) FindPresentDeliberatePinByTrack(ctx context.Context, t
 			&p.Title, &p.Artist, &p.Album, &p.GroupID, &p.PiecesRoot,
 			&p.LocalPath, &p.RootPath, &p.SizeBytes, &p.Status, &p.LastError, &p.PinnedAt,
 			&p.PinKind, &p.DaemonPinID, &p.ContentID, &p.RelPath, &p.LibraryState,
+			&p.OriginProviderKind, &p.OriginProviderName, &p.OriginDelivery,
+			&p.OriginDebridProvider, &p.OriginSourceLabel, &p.OriginReleaseTitle,
+			&p.OriginGroupName, &p.OriginInfoHash, &p.Codec, &p.BitrateKbps,
+			&p.SampleRateHz, &p.BitDepth, &p.Channels,
 		); err != nil {
 			return nil, false, fmt.Errorf("scan present deliberate pin: %w", err)
 		}
@@ -893,6 +978,19 @@ func (s *OfflinePinStore) ReconcilePinnedMatchingRows(ctx context.Context, src O
 			     library_state = 'present',
 			     library_verified_at = strftime('%s','now'),
 			     last_error = '',
+			     origin_provider_kind = CASE WHEN origin_provider_kind = '' AND ? != '' THEN ? ELSE origin_provider_kind END,
+			     origin_provider_name = CASE WHEN origin_provider_name = '' AND ? != '' THEN ? ELSE origin_provider_name END,
+			     origin_delivery = CASE WHEN origin_delivery = '' AND ? != '' THEN ? ELSE origin_delivery END,
+			     origin_debrid_provider = CASE WHEN origin_debrid_provider = '' AND ? != '' THEN ? ELSE origin_debrid_provider END,
+			     origin_source_label = CASE WHEN origin_source_label = '' AND ? != '' THEN ? ELSE origin_source_label END,
+			     origin_release_title = CASE WHEN origin_release_title = '' AND ? != '' THEN ? ELSE origin_release_title END,
+			     origin_group_name = CASE WHEN origin_group_name = '' AND ? != '' THEN ? ELSE origin_group_name END,
+			     origin_info_hash = CASE WHEN origin_info_hash = '' AND ? != '' THEN ? ELSE origin_info_hash END,
+			     codec = CASE WHEN codec = '' AND ? != '' THEN ? ELSE codec END,
+			     bitrate_kbps = CASE WHEN bitrate_kbps = 0 AND ? > 0 THEN ? ELSE bitrate_kbps END,
+			     sample_rate_hz = CASE WHEN sample_rate_hz = 0 AND ? > 0 THEN ? ELSE sample_rate_hz END,
+			     bit_depth = CASE WHEN bit_depth = 0 AND ? > 0 THEN ? ELSE bit_depth END,
+			     channels = CASE WHEN channels = 0 AND ? > 0 THEN ? ELSE channels END,
 			     pinned_at = CASE WHEN ? > 0 THEN ? ELSE pinned_at END
 			 WHERE pin_id = ?`,
 			localPath,
@@ -903,6 +1001,19 @@ func (s *OfflinePinStore) ReconcilePinnedMatchingRows(ctx context.Context, src O
 			strings.TrimSpace(src.DaemonPinID), strings.TrimSpace(src.DaemonPinID),
 			strings.TrimSpace(src.ContentID), strings.TrimSpace(src.ContentID),
 			strings.TrimSpace(src.RelPath), strings.TrimSpace(src.RelPath),
+			strings.TrimSpace(src.OriginProviderKind), strings.TrimSpace(src.OriginProviderKind),
+			strings.TrimSpace(src.OriginProviderName), strings.TrimSpace(src.OriginProviderName),
+			strings.TrimSpace(src.OriginDelivery), strings.TrimSpace(src.OriginDelivery),
+			strings.TrimSpace(src.OriginDebridProvider), strings.TrimSpace(src.OriginDebridProvider),
+			strings.TrimSpace(src.OriginSourceLabel), strings.TrimSpace(src.OriginSourceLabel),
+			strings.TrimSpace(src.OriginReleaseTitle), strings.TrimSpace(src.OriginReleaseTitle),
+			strings.TrimSpace(src.OriginGroupName), strings.TrimSpace(src.OriginGroupName),
+			strings.TrimSpace(src.OriginInfoHash), strings.TrimSpace(src.OriginInfoHash),
+			strings.ToUpper(strings.TrimSpace(src.Codec)), strings.ToUpper(strings.TrimSpace(src.Codec)),
+			src.BitrateKbps, src.BitrateKbps,
+			src.SampleRateHz, src.SampleRateHz,
+			src.BitDepth, src.BitDepth,
+			src.Channels, src.Channels,
 			pinnedAt, pinnedAt,
 			t.pinID,
 		); uErr != nil {
@@ -1652,6 +1763,8 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 			album       string = spec.AlbumTitle
 			title       string = spec.Title
 			trackNo     int
+			itemProv    OfflinePinProvenance
+			itemQuality OfflineAudioQuality
 		)
 		if m.library != nil {
 			item, pinErr := m.library.PinOfflineTrack(ctx, spec, *src, NormalizePinKind(pin.PinKind), pin.ScopeType, pin.ScopeID)
@@ -1659,6 +1772,15 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 				daemonPinID = item.PinID
 				contentID = item.ContentID
 				relPath = item.RelPath
+				itemProv = OfflinePinProvenance{
+					ProviderKind: item.ProviderKind, ProviderName: item.ProviderName,
+					Delivery: item.Delivery, DebridProvider: item.DebridProviderName,
+					ReleaseTitle: item.ReleaseTitle, GroupName: item.GroupName,
+				}
+				itemQuality = OfflineAudioQuality{
+					Codec: item.Codec, BitrateKbps: item.BitrateKbps, SampleRateHz: item.SampleRateHz,
+					BitDepth: item.BitDepth, Channels: item.Channels,
+				}
 				if item.SizeBytes > 0 {
 					expectedSz = item.SizeBytes
 				}
@@ -1703,6 +1825,11 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 			return "", 0, groupID, piecesRoot, matErr
 		}
 		_ = m.store.SetPinLibrary(ctx, pin.PinID, daemonPinID, matItem.ContentID, matItem.RelPath, matItem.LocalPath, matItem.SizeBytes)
+		if pinItemProv := NormalizeOfflineProvenance(itemProv); pinItemProv != (OfflinePinProvenance{}) {
+			_ = m.store.UpdatePinProvenanceAndQuality(ctx, pin.PinID, pinItemProv, itemQuality)
+		} else if itemQuality.Codec != "" || itemQuality.BitrateKbps > 0 || itemQuality.SampleRateHz > 0 || itemQuality.BitDepth > 0 {
+			_ = m.store.UpdatePinQuality(ctx, pin.PinID, itemQuality)
+		}
 		if job != nil {
 			if src.TransferID != "" {
 				job.addTransfer(src.TransferID)
@@ -1723,6 +1850,20 @@ func (m *OfflinePinManager) materializeTrackWithSourceJob(
 				size = int64(src.SizeBytes)
 			}
 			_ = m.store.SetPinLibrary(ctx, pin.PinID, item.PinID, item.ContentID, item.RelPath, item.AbsPath, size)
+			itemProv := OfflinePinProvenance{
+				ProviderKind: item.ProviderKind, ProviderName: item.ProviderName,
+				Delivery: item.Delivery, DebridProvider: item.DebridProviderName,
+				ReleaseTitle: item.ReleaseTitle, GroupName: item.GroupName,
+			}
+			itemQuality := OfflineAudioQuality{
+				Codec: item.Codec, BitrateKbps: item.BitrateKbps, SampleRateHz: item.SampleRateHz,
+				BitDepth: item.BitDepth, Channels: item.Channels,
+			}
+			if itemProv != (OfflinePinProvenance{}) {
+				_ = m.store.UpdatePinProvenanceAndQuality(ctx, pin.PinID, itemProv, itemQuality)
+			} else if itemQuality.Codec != "" || itemQuality.BitrateKbps > 0 || itemQuality.SampleRateHz > 0 || itemQuality.BitDepth > 0 {
+				_ = m.store.UpdatePinQuality(ctx, pin.PinID, itemQuality)
+			}
 			if job != nil {
 				if src.TransferID != "" {
 					job.addTransfer(src.TransferID)
