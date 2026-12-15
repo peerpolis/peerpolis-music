@@ -314,6 +314,27 @@ Rectangle {
                         size: Theme.iconMd
                         color: Theme.textMuted
                     }
+
+                    // UI M90: the artwork opens the playing track's album.
+                    MouseArea {
+                        id: miniArtMouse
+                        objectName: "playerBarArtworkCompact"
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: playerBar.hasTrack && !!(playerBar.currentTrack.album_mbid)
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Open the current album")
+                        Accessible.description: enabled
+                            ? qsTr("Opens the album of the track currently playing")
+                            : qsTr("This track has no catalog album page; clicking opens Now Playing")
+                        onClicked: playerBar.openAlbum(playerBar.currentTrack.album_mbid, { title: playerBar.currentTrack.album_title, artist_name: playerBar.currentTrack.artist_name, artist_mbid: playerBar.currentTrack.artist_mbid })
+
+                        HoverToolTip {
+                            text: miniArtMouse.enabled ? qsTr("Open the current album")
+                                : qsTr("This track has no album page; clicking opens Now Playing")
+                        }
+                    }
                 }
 
                 ColumnLayout {
@@ -487,6 +508,27 @@ Rectangle {
                     name: "music_note"
                     size: Theme.iconLg
                     color: Theme.textMuted
+                }
+
+                // UI M90: the artwork opens the playing track's album.
+                MouseArea {
+                    id: artMouse
+                    objectName: "playerBarArtworkWide"
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: playerBar.hasTrack && !!(playerBar.currentTrack.album_mbid)
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Open the current album")
+                    Accessible.description: enabled
+                        ? qsTr("Opens the album of the track currently playing")
+                        : qsTr("This track has no catalog album page")
+                    onClicked: playerBar.openAlbum(playerBar.currentTrack.album_mbid, { title: playerBar.currentTrack.album_title, artist_name: playerBar.currentTrack.artist_name, artist_mbid: playerBar.currentTrack.artist_mbid })
+
+                    HoverToolTip {
+                        text: artMouse.enabled ? qsTr("Open the current album")
+                            : qsTr("This track has no album page")
+                    }
                 }
             }
 

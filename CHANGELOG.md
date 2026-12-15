@@ -6,6 +6,39 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.124.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 90 — Player-Bar Artwork Opens the Current Album
+  ([SPEC.md §8 UI M90](SPEC.md#ui-milestone-90-player-bar-artwork-opens-the-current-album)).
+
+### Added
+
+- Dedicated artwork click targets on both player-bar layouts: the compact
+  `miniArtImg` rectangle (`playerBarArtworkCompact`) and the wide `artImg`
+  rectangle (`playerBarArtworkWide`) each gain a `MouseArea` that emits the
+  existing `openAlbum` signal with the exact call shape of the album-title link
+  (`album_mbid` plus `{title, artist_name, artist_mbid}` hint), routed by the
+  unchanged `Main.qml` `onOpenAlbum → navigateTo("Album")` handler.
+- Tracks without a catalog `album_mbid` degrade honestly: the compact artwork
+  stays transparent to presses so clicks keep opening the Now Playing sheet
+  through the background info-region `MouseArea`, while the wide artwork is
+  inert exactly like the equally-disabled album-title link; state-aware
+  tooltips and `Accessible` name/description explain both states.
+- HintRegistry schema-v2 entries for `playerBarArtworkCompact` and
+  `playerBarArtworkWide`.
+
+### Verification
+
+- `TestM90Ui::artworkClickEmitsOpenAlbum` (both layouts emit `openAlbum` with
+  the track's `album_mbid` and hint; fails on previous main where the
+  objectNames do not exist), `TestM90Ui::artworkWithoutAlbumMbidFallsBackToSheet`
+  (compact fallback emits `expandNowPlaying` and never `openAlbum`; wide
+  artwork disabled), offscreen `m64_ui`, `m76_ui`, `m24_ui`, `m24_1_ui`,
+  `m16_focus`, `m22_ui`, `CGO_ENABLED=0`, `go vet`, `make proto-check`,
+  `make version-check`, `make release-check`, `make verify`.
+
 ## [0.123.1] - 2026-12-15
 
 ### Fixed
