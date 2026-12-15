@@ -803,10 +803,19 @@ Item {
 
                                 Label {
                                     Layout.preferredWidth: 22
-                                    text: trMouse.containsMouse ? "▶" : String(index + 1)
-                                    color: (trMouse.containsMouse || index < 3) ? Theme.accent : Theme.textMuted
+                                    visible: !trMouse.containsMouse
+                                    text: String(index + 1)
+                                    color: index < 3 ? Theme.accent : Theme.textMuted
                                     font.pixelSize: Theme.fontSm
                                     font.bold: true
+                                }
+
+                                Icon {
+                                    Layout.preferredWidth: 22
+                                    visible: trMouse.containsMouse
+                                    name: "play_arrow"
+                                    size: Theme.iconSm
+                                    color: Theme.accent
                                 }
 
                                 ColumnLayout {

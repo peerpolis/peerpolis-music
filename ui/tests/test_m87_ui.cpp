@@ -255,16 +255,12 @@ void TestM87Ui::iconSourceSweep()
     QVERIFY(map.size() >= 40);
 
     const QString root = QStringLiteral(M87_SOURCE_DIR);
-    // Step-5 migration allowlist: files that still carry raw pictogram
-    // literals. Emptied by the full sweep; adding an entry without a
+    // Step-5 migration allowlist: empty since the full sweep landed. Every
+    // remaining `text:` literal with a pictogram is either sanctioned
+    // typography (bullet, ellipsis, dashes, multiplication sign, arrow,
+    // section sign, quotes) or an Icon reference. Adding an entry without a
     // reported reason is a gate bypass.
-    const QSet<QString> migrationAllowlist = {
-        QStringLiteral("views/LibraryView.qml"),
-        QStringLiteral("views/MusicTasteView.qml"),
-        QStringLiteral("views/PartyView.qml"),
-        QStringLiteral("views/RecoveryDialog.qml"),
-        QStringLiteral("views/SettingsView.qml"),
-    };
+    const QSet<QString> migrationAllowlist;
 
     QStringList nameFailures;
     QStringList a11yFailures;

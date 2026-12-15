@@ -1357,13 +1357,22 @@ ScrollView {
                 }
             }
 
-            Label {
+            RowLayout {
                 visible: libraryView.shareTargetLockedIsolated && libraryView.shareTargetLockReason.length > 0
                 Layout.fillWidth: true
-                text: "🔒 " + libraryView.shareTargetLockReason
-                color: Theme.visibilityIsolated
-                font.pixelSize: Theme.fontXs
-                wrapMode: Text.Wrap
+                spacing: 4
+                Icon {
+                    name: "lock"
+                    size: Theme.iconXs
+                    color: Theme.visibilityIsolated
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: libraryView.shareTargetLockReason
+                    color: Theme.visibilityIsolated
+                    font.pixelSize: Theme.fontXs
+                    wrapMode: Text.Wrap
+                }
             }
 
             TextField {
@@ -1441,21 +1450,29 @@ ScrollView {
                 Rectangle {
                     visible: libraryView.offlineStats && Number(libraryView.offlineStats.pinned_count || 0) > 0
                     implicitHeight: 30
-                    implicitWidth: offStatsLbl.implicitWidth + 16
+                    implicitWidth: offStatsRow.implicitWidth + 16
                     radius: Theme.radiusPill
                     color: Theme.bgElevated
                     border.color: Theme.accent
                     border.width: 1
 
-                    Label {
-                        id: offStatsLbl
+                    RowLayout {
+                        id: offStatsRow
                         anchors.centerIn: parent
-                        text: qsTr("↓ %1 pinned • %2")
-                            .arg(libraryView.offlineStats ? Number(libraryView.offlineStats.pinned_count || 0) : 0)
-                            .arg(libraryView.formatBytes(libraryView.offlineStats ? libraryView.offlineStats.total_bytes : 0))
-                        color: Theme.accent
-                        font.pixelSize: Theme.fontXs
-                        font.bold: true
+                        spacing: 4
+                        Icon {
+                            name: "download"
+                            size: Theme.iconXs
+                            color: Theme.accent
+                        }
+                        Label {
+                            text: qsTr("%1 pinned • %2")
+                                .arg(libraryView.offlineStats ? Number(libraryView.offlineStats.pinned_count || 0) : 0)
+                                .arg(libraryView.formatBytes(libraryView.offlineStats ? libraryView.offlineStats.total_bytes : 0))
+                            color: Theme.accent
+                            font.pixelSize: Theme.fontXs
+                            font.bold: true
+                        }
                     }
                 }
 
@@ -1511,7 +1528,7 @@ ScrollView {
                 Button {
                     id: offlineOnlyBtn
                     objectName: "libraryOfflineOnlyButton"
-                    text: libraryView.offlineOnlyFilter ? qsTr("Offline Only ✓") : qsTr("Offline Only")
+                    text: qsTr("Offline Only")
                     Accessible.name: qsTr("Show only tracks available offline")
                     Accessible.checkable: true
                     Accessible.checked: libraryView.offlineOnlyFilter
@@ -1525,13 +1542,25 @@ ScrollView {
                         border.color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.borderSubtle
                         border.width: 1
                     }
-                    contentItem: Label {
-                        text: offlineOnlyBtn.text
-                        color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.textPrimary
-                        font.pixelSize: Theme.fontXs
-                        font.bold: libraryView.offlineOnlyFilter
-                        leftPadding: 12
-                        rightPadding: 12
+                    contentItem: Item {
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 4
+                            Icon {
+                                visible: libraryView.offlineOnlyFilter
+                                name: "check"
+                                size: Theme.iconXs
+                                color: Theme.accent
+                            }
+                            Label {
+                                text: offlineOnlyBtn.text
+                                color: libraryView.offlineOnlyFilter ? Theme.accent : Theme.textPrimary
+                                font.pixelSize: Theme.fontXs
+                                font.bold: libraryView.offlineOnlyFilter
+                            }
+                        }
                     }
                 }
 
@@ -1946,20 +1975,57 @@ ScrollView {
                         id: playLikedBtn
                         objectName: "libraryLikedPlayAllButton"
                         enabled: likedSongsModel.count > 0
-                        text: qsTr("▶ Play All")
+                        Accessible.name: qsTr("Play all liked songs")
+                        HoverToolTip { text: qsTr("Play the liked list from the first track") }
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, false)
                         background: Rectangle { radius: Theme.radiusPill; color: playLikedBtn.enabled ? Theme.accent : Theme.bgElevated }
-                        contentItem: Label { text: playLikedBtn.text; color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        contentItem: Item {
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spaceMd
+                                anchors.rightMargin: Theme.spaceMd
+                                spacing: 4
+                                Icon {
+                                    name: "play_arrow"
+                                    size: Theme.iconSm
+                                    color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                }
+                                Label {
+                                    text: qsTr("Play All")
+                                    color: playLikedBtn.enabled ? Theme.bgCanvas : Theme.textMuted
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontXs
+                                }
+                            }
+                        }
                     }
 
                     Button {
                         id: shuffleLikedBtn
                         objectName: "libraryLikedShuffleButton"
                         enabled: likedSongsModel.count > 0
-                        text: qsTr("⇄ Shuffle")
+                        Accessible.name: qsTr("Shuffle liked songs")
+                        HoverToolTip { text: qsTr("Play the liked list in shuffled order") }
                         onClicked: libraryView.playTrackList(libraryView.modelToTrackList(likedSongsModel), 0, true)
                         background: Rectangle { radius: Theme.radiusPill; color: shuffleLikedBtn.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
-                        contentItem: Label { text: shuffleLikedBtn.text; color: Theme.textPrimary; font.pixelSize: Theme.fontXs; leftPadding: Theme.spaceMd; rightPadding: Theme.spaceMd }
+                        contentItem: Item {
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spaceMd
+                                anchors.rightMargin: Theme.spaceMd
+                                spacing: 4
+                                Icon {
+                                    name: "shuffle"
+                                    size: Theme.iconSm
+                                    color: Theme.textPrimary
+                                }
+                                Label {
+                                    text: qsTr("Shuffle")
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontXs
+                                }
+                            }
+                        }
                     }
 
                     Button {
@@ -2219,7 +2285,6 @@ ScrollView {
                                     Component.onCompleted: objectName = "libraryFolderToggle_" + item.id
                                     implicitWidth: 22
                                     implicitHeight: 22
-                                    text: item.expanded ? "▾" : "▸"
                                     Accessible.name: item.expanded
                                         ? qsTr("Collapse folder %1").arg(item.name)
                                         : qsTr("Expand folder %1").arg(item.name)
@@ -2228,7 +2293,7 @@ ScrollView {
                                     }
                                     onClicked: libraryView.toggleFolder(item.id)
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
-                                    contentItem: Label { text: parent.text; color: Theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Icon { name: item.expanded ? "expand_more" : "chevron_right"; size: Theme.iconXs; color: Theme.textSecondary }
                                 }
 
                                 Button {
@@ -2273,7 +2338,6 @@ ScrollView {
                                     Component.onCompleted: objectName = "libraryFolderMenu_" + item.id
                                     implicitWidth: 22
                                     implicitHeight: 22
-                                    text: "⋯"
                                     Accessible.name: qsTr("Folder actions for %1").arg(item.name)
                                     HoverToolTip { text: qsTr("Folder actions") }
                                     onClicked: {
@@ -2281,7 +2345,7 @@ ScrollView {
                                         folderActionsMenu.folderName = item.name
                                         folderActionsMenu.popup()
                                     }
-                                    contentItem: Label { text: "⋯"; color: Theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Icon { name: "more_horiz"; size: Theme.iconXs; color: Theme.textSecondary }
                                 }
                             }
 
@@ -2297,7 +2361,7 @@ ScrollView {
                                     property string playlistId: item.id
                                     Layout.fillWidth: true
                                     readonly property bool selected: item.id === libraryView.selectedPlaylistId
-                                    text: (item.smart ? "★ " : "♪ ") + item.name
+                                    text: item.name
                                         + (item.smart ? " · Smart" : " (" + item.trackCount + ")")
                                     Accessible.name: item.smart
                                         ? qsTr("Smart playlist %1, updates automatically, open playlist").arg(item.name)
@@ -2310,13 +2374,26 @@ ScrollView {
                                         color: plPill.selected ? Theme.bgHover : Theme.bgElevated
                                         border.color: plPill.selected ? Theme.accent : Theme.borderSubtle
                                     }
-                                    contentItem: Label {
-                                        text: plPill.text
-                                        color: Theme.textPrimary
-                                        font.pixelSize: Theme.fontSm
-                                        font.bold: plPill.selected
-                                        leftPadding: Theme.spaceMd
-                                        rightPadding: Theme.spaceMd
+                                    contentItem: Item {
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: Theme.spaceMd
+                                            anchors.rightMargin: Theme.spaceMd
+                                            spacing: 4
+                                            Icon {
+                                                name: item.smart ? "star" : "music_note"
+                                                size: Theme.iconXs
+                                                color: Theme.textSecondary
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: plPill.text
+                                                color: Theme.textPrimary
+                                                font.pixelSize: Theme.fontSm
+                                                font.bold: plPill.selected
+                                                elide: Text.ElideRight
+                                            }
+                                        }
                                     }
 
                                     DragHandler {
@@ -2339,7 +2416,6 @@ ScrollView {
                                     Component.onCompleted: objectName = "libraryPlaylistMoveButton_" + item.id
                                     implicitWidth: 24
                                     implicitHeight: 24
-                                    text: "⇄"
                                     Accessible.name: qsTr("Move playlist %1 to a folder").arg(item.name)
                                     Accessible.description: qsTr("Moves this playlist into another folder")
                                     HoverToolTip { text: qsTr("Move to folder") }
@@ -2348,7 +2424,7 @@ ScrollView {
                                         movePlaylistDialog.playlistName = item.name
                                         movePlaylistDialog.open()
                                     }
-                                    contentItem: Label { text: "⇄"; color: Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Icon { name: "drive_file_move"; size: Theme.iconXs; color: Theme.textMuted }
                                 }
                             }
                         }
@@ -2389,12 +2465,23 @@ ScrollView {
                         }
 
                         Button {
+                            id: libraryPlaylistPlayBtn
                             objectName: "libraryPlaylistPlayButton"
-                            text: qsTr("▶ Play")
                             enabled: playlistTracksModel.count > 0
+                            Accessible.name: qsTr("Play this playlist")
+                            HoverToolTip { text: qsTr("Play the playlist from the first track") }
                             onClicked: libraryView.playTrackList(libraryView.modelToTrackList(playlistTracksModel), 0, false)
                             background: Rectangle { radius: Theme.radiusPill; color: parent.enabled ? Theme.accent : Theme.bgSurface }
-                            contentItem: Label { text: parent.text; color: parent.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs; leftPadding: 12; rightPadding: 12 }
+                            contentItem: Item {
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 4
+                                    Icon { name: "play_arrow"; size: Theme.iconSm; color: libraryPlaylistPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted }
+                                    Label { text: qsTr("Play"); color: libraryPlaylistPlayBtn.enabled ? Theme.bgCanvas : Theme.textMuted; font.bold: true; font.pixelSize: Theme.fontXs }
+                                }
+                            }
                         }
 
                         Button {
@@ -2715,7 +2802,6 @@ ScrollView {
                                 visible: libraryView.selectedPlaylistKind !== "smart"
                                 implicitWidth: 26
                                 implicitHeight: 26
-                                text: "↑"
                                 Accessible.name: qsTr("Move track up")
                                 enabled: plTrackRow.index > 0
                                 HoverToolTip { text: qsTr("Move this track up") }
@@ -2724,7 +2810,7 @@ ScrollView {
                                     from_index: plTrackRow.index,
                                     to_index: plTrackRow.index - 1
                                 })
-                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                contentItem: Icon { name: "arrow_upward"; size: Theme.iconXs; color: parent.enabled ? Theme.textSecondary : Theme.textMuted }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                             }
 
@@ -2733,7 +2819,6 @@ ScrollView {
                                 visible: libraryView.selectedPlaylistKind !== "smart"
                                 implicitWidth: 26
                                 implicitHeight: 26
-                                text: "↓"
                                 Accessible.name: qsTr("Move track down")
                                 enabled: plTrackRow.index + 1 < playlistTracksModel.count
                                 HoverToolTip { text: qsTr("Move this track down") }
@@ -2742,7 +2827,7 @@ ScrollView {
                                     from_index: plTrackRow.index,
                                     to_index: plTrackRow.index + 1
                                 })
-                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textSecondary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                contentItem: Icon { name: "arrow_downward"; size: Theme.iconXs; color: parent.enabled ? Theme.textSecondary : Theme.textMuted }
                                 background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                             }
 

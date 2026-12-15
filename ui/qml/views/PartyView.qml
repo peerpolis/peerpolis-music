@@ -776,12 +776,12 @@ Item {
                                     visible: status === Image.Ready
                                 }
 
-                                Label {
+                                Icon {
                                     anchors.centerIn: parent
                                     visible: npCoverImg.status !== Image.Ready
-                                    text: partyView.activeTrack ? "♫" : "♪"
+                                    name: partyView.activeTrack ? "queue_music" : "music_note"
+                                    size: Theme.iconLg
                                     color: partyView.activeTrack ? Theme.accent : Theme.textMuted
-                                    font.pixelSize: 32
                                 }
                             }
 
@@ -882,13 +882,10 @@ Item {
                                         : Theme.bgSurface
                                     border.color: partyPlayPauseBtn.enabled ? Theme.accent : Theme.borderSubtle
                                 }
-                                contentItem: Label {
-                                    text: partyView.isRoomPlaying ? "||" : "▶"
+                                contentItem: Icon {
+                                    name: partyView.isRoomPlaying ? "pause" : "play_arrow"
+                                    size: Theme.iconSm
                                     color: partyPlayPauseBtn.enabled ? Theme.bgCanvas : Theme.textMuted
-                                    font.pixelSize: Theme.fontSm
-                                    font.bold: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
                                 }
                                 HoverToolTip {
                                     text: qsTr("Play/Pause party playback")
@@ -902,7 +899,6 @@ Item {
                                 enabled: partyView.isLocalHost && (partyView.partyQueue.length > 0 || partyView.activeTrack !== null)
                                 implicitWidth: 34
                                 implicitHeight: 34
-                                text: ">|"
                                 Accessible.name: qsTr("Next party track")
                                 Accessible.description: partyView.isLocalHost ? "" : qsTr("Host controls playback")
                                 onClicked: partyView.nextRequested()
@@ -910,13 +906,10 @@ Item {
                                     radius: Theme.radiusPill
                                     color: partyNextBtn.hovered && partyNextBtn.enabled ? Theme.bgHover : Theme.bgSurface
                                 }
-                                contentItem: Label {
-                                    text: partyNextBtn.text
+                                contentItem: Icon {
+                                    name: "skip_next"
+                                    size: Theme.iconSm
                                     color: partyNextBtn.enabled ? Theme.textPrimary : Theme.textMuted
-                                    font.pixelSize: Theme.fontXs
-                                    font.bold: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
                                 }
                                 HoverToolTip {
                                     text: partyView.isLocalHost
@@ -1152,11 +1145,10 @@ Item {
                                                 enabled: qItemCard.index > 0
                                                 implicitWidth: 26
                                                 implicitHeight: 26
-                                                text: "↑"
                                                 Accessible.name: qsTr("Move track up")
                                                 onClicked: partyView.reorderQueueItemRequested(qItemCard.index, qItemCard.index - 1)
                                                 background: Rectangle { radius: Theme.radiusSm; color: parent.hovered && parent.enabled ? Theme.bgHover : "transparent" }
-                                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                                contentItem: Icon { name: "arrow_upward"; size: Theme.iconXs; color: parent.enabled ? Theme.textPrimary : Theme.textMuted }
                                                 HoverToolTip { text: qsTr("Move this track up") }
                                             }
 
@@ -1165,11 +1157,10 @@ Item {
                                                 enabled: qItemCard.index + 1 < partyView.partyQueue.length
                                                 implicitWidth: 26
                                                 implicitHeight: 26
-                                                text: "↓"
                                                 Accessible.name: qsTr("Move track down")
                                                 onClicked: partyView.reorderQueueItemRequested(qItemCard.index, qItemCard.index + 1)
                                                 background: Rectangle { radius: Theme.radiusSm; color: parent.hovered && parent.enabled ? Theme.bgHover : "transparent" }
-                                                contentItem: Label { text: parent.text; color: parent.enabled ? Theme.textPrimary : Theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                                contentItem: Icon { name: "arrow_downward"; size: Theme.iconXs; color: parent.enabled ? Theme.textPrimary : Theme.textMuted }
                                                 HoverToolTip { text: qsTr("Move this track down") }
                                             }
 
@@ -1249,10 +1240,11 @@ Item {
                                             anchors.rightMargin: Theme.spaceSm
                                             spacing: 6
 
-                                            Label {
+                                            Icon {
                                                 visible: !!partRow.modelData.is_host
-                                                text: "👑"
-                                                font.pixelSize: 12
+                                                name: "workspace_premium"
+                                                size: Theme.iconSm
+                                                color: Theme.accent
                                             }
 
                                             Label {

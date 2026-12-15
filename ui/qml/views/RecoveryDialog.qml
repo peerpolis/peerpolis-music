@@ -791,12 +791,20 @@ Dialog {
                                             font.bold: true
                                         }
 
-                                        Label {
+                                        RowLayout {
                                             visible: recoveryDialog.backupVerified
-                                            text: qsTr("✓ Verified")
-                                            color: Theme.accent
-                                            font.pixelSize: Theme.fontXs
-                                            font.bold: true
+                                            spacing: 4
+                                            Icon {
+                                                name: "check"
+                                                size: Theme.iconXs
+                                                color: Theme.accent
+                                            }
+                                            Label {
+                                                text: qsTr("Verified")
+                                                color: Theme.accent
+                                                font.pixelSize: Theme.fontXs
+                                                font.bold: true
+                                            }
                                         }
                                     }
 

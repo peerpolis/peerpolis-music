@@ -2803,10 +2803,14 @@ Item {
                         visible: settingsView.sectionQuery.length > 0
                         implicitWidth: 30
                         implicitHeight: 30
-                        text: "✕"
                         Accessible.name: qsTr("Clear settings search")
                         Accessible.description: SettingsHelp.describe(helpKey)
                         onClicked: settingsView.clearSettingSearch()
+                        contentItem: Icon {
+                            name: "close"
+                            size: Theme.iconSm
+                            color: Theme.textSecondary
+                        }
                         HoverToolTip { text: qsTr("Clear search") }
                     }
                 }
@@ -3922,15 +3926,13 @@ Item {
                                     implicitWidth: 26
                                     implicitHeight: 26
                                     enabled: sourceOrderRow.index > 0
-                                    text: "↑"
                                     Accessible.name: qsTr("Move %1 up").arg(sourceOrderRow.meta.title)
                                     Accessible.description: SettingsHelp.describe(helpKey)
                                     onClicked: settingsView.moveSourceOrder(sourceOrderRow.index, -1)
-                                    contentItem: Label {
-                                        text: parent.text
+                                    contentItem: Icon {
+                                        name: "arrow_upward"
+                                        size: Theme.iconXs
                                         color: parent.enabled ? Theme.textPrimary : Theme.textMuted
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
                                     }
                                     background: Rectangle {
                                         radius: 4
@@ -3947,15 +3949,13 @@ Item {
                                     implicitWidth: 26
                                     implicitHeight: 26
                                     enabled: sourceOrderRow.index < settingsView.sourceOrder.length - 1
-                                    text: "↓"
                                     Accessible.name: qsTr("Move %1 down").arg(sourceOrderRow.meta.title)
                                     Accessible.description: SettingsHelp.describe(helpKey)
                                     onClicked: settingsView.moveSourceOrder(sourceOrderRow.index, 1)
-                                    contentItem: Label {
-                                        text: parent.text
+                                    contentItem: Icon {
+                                        name: "arrow_downward"
+                                        size: Theme.iconXs
                                         color: parent.enabled ? Theme.textPrimary : Theme.textMuted
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
                                     }
                                     background: Rectangle {
                                         radius: 4
@@ -7267,26 +7267,44 @@ Item {
 
                     Repeater {
                         model: settingsView.storageConfig.warnings ? settingsView.storageConfig.warnings : []
-                        delegate: Label {
+                        delegate: RowLayout {
                             required property var modelData
                             Layout.fillWidth: true
-                            text: "⚠ " + modelData
-                            color: Theme.statusWarning
-                            font.pixelSize: Theme.fontXs
-                            wrapMode: Text.Wrap
+                            spacing: 4
+                            Icon {
+                                name: "warning"
+                                size: Theme.iconXs
+                                color: Theme.statusWarning
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData
+                                color: Theme.statusWarning
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
 
                     Repeater {
                         model: settingsView.storageValidateResult && settingsView.storageValidateResult.warnings
                             ? settingsView.storageValidateResult.warnings : []
-                        delegate: Label {
+                        delegate: RowLayout {
                             required property var modelData
                             Layout.fillWidth: true
-                            text: "⚠ " + modelData
-                            color: Theme.statusWarning
-                            font.pixelSize: Theme.fontXs
-                            wrapMode: Text.Wrap
+                            spacing: 4
+                            Icon {
+                                name: "warning"
+                                size: Theme.iconXs
+                                color: Theme.statusWarning
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData
+                                color: Theme.statusWarning
+                                font.pixelSize: Theme.fontXs
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
 
@@ -9054,13 +9072,22 @@ Item {
 
             Repeater {
                 model: settingsView.storagePendingWarnings ? settingsView.storagePendingWarnings : []
-                delegate: Label {
+                delegate: RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    text: "⚠ " + modelData
-                    color: Theme.statusWarning
-                    font.pixelSize: Theme.fontXs
-                    wrapMode: Text.Wrap
+                    spacing: 4
+                    Icon {
+                        name: "warning"
+                        size: Theme.iconXs
+                        color: Theme.statusWarning
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontXs
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
 
@@ -9232,10 +9259,15 @@ Item {
         anchors.bottom: parent.bottom
         anchors.margins: Theme.spaceLg
         z: 50
-        text: "↑"
         Accessible.name: qsTr("Back to top of settings")
         Accessible.description: helpKey.length > 0 ? SettingsHelp.describe(helpKey) : ""
         onClicked: settingsView.scrollToTop()
+
+        contentItem: Icon {
+            name: "arrow_upward"
+            size: Theme.iconMd
+            color: Theme.textPrimary
+        }
 
         HoverToolTip {
             text: qsTr("Back to top")
