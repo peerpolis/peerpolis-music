@@ -353,7 +353,7 @@ void TestM23Ui::sidebarMusicTasteLabelAndAccessibility() {
     QCOMPARE(nav->property("navAccessibleName").toString(), QStringLiteral("Music Taste"));
     const QVariantMap modelData = nav->property("modelData").toMap();
     QCOMPARE(modelData.value(QStringLiteral("label")).toString(), QStringLiteral("Music Taste"));
-    QCOMPARE(modelData.value(QStringLiteral("shortLabel")).toString(), QStringLiteral("T"));
+    QCOMPARE(modelData.value(QStringLiteral("icon")).toString(), QStringLiteral("graphic_eq"));
     m16::verifyNoWarnings(harness.warnings);
 }
 

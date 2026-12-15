@@ -46,21 +46,21 @@ Rectangle {
 
     readonly property var navItems: {
         var items = [
-            { id: "Home", shortLabel: "H", label: qsTr("Home"), ready: true },
-            { id: "Search", shortLabel: "S", label: qsTr("Search"), ready: true },
-            { id: "Library", shortLabel: "L", label: qsTr("Your Library"), ready: true },
-            { id: "Transfers", shortLabel: "⇅", label: qsTr("Transfers"), ready: true },
-            { id: "Taste", shortLabel: "T", label: qsTr("Music Taste"), ready: true },
-            { id: "Groups", shortLabel: "G", label: qsTr("Groups"), ready: true },
-            { id: "Party", shortLabel: "♫", label: qsTr("Party"), ready: true },
-            { id: "Channels", shortLabel: "C", label: qsTr("Channels"), ready: true },
-            { id: "Addons", shortLabel: "A", label: qsTr("Addons"), ready: true },
-            { id: "Diagnostics", shortLabel: "D", label: qsTr("Diagnostics"), ready: true }
+            { id: "Home", icon: "home", label: qsTr("Home"), ready: true },
+            { id: "Search", icon: "search", label: qsTr("Search"), ready: true },
+            { id: "Library", icon: "library_music", label: qsTr("Your Library"), ready: true },
+            { id: "Transfers", icon: "swap_vert", label: qsTr("Transfers"), ready: true },
+            { id: "Taste", icon: "graphic_eq", label: qsTr("Music Taste"), ready: true },
+            { id: "Groups", icon: "group", label: qsTr("Groups"), ready: true },
+            { id: "Party", icon: "celebration", label: qsTr("Party"), ready: true },
+            { id: "Channels", icon: "podcasts", label: qsTr("Channels"), ready: true },
+            { id: "Addons", icon: "extension", label: qsTr("Addons"), ready: true },
+            { id: "Diagnostics", icon: "troubleshoot", label: qsTr("Diagnostics"), ready: true }
         ]
         if (sidebar.debugMode) {
-            items.push({ id: "Debug", shortLabel: "B", label: qsTr("Debug"), ready: true })
+            items.push({ id: "Debug", icon: "bug_report", label: qsTr("Debug"), ready: true })
         }
-        items.push({ id: "Settings", shortLabel: "P", label: qsTr("Settings"), ready: true })
+        items.push({ id: "Settings", icon: "settings", label: qsTr("Settings"), ready: true })
         return items
     }
 
@@ -167,12 +167,11 @@ Rectangle {
                         radius: Theme.radiusSm
                         color: navBtn.isActive ? Theme.accent : Theme.bgElevated
 
-                        Label {
+                        Icon {
                             anchors.centerIn: parent
-                            text: navBtn.modelData.shortLabel
+                            name: navBtn.modelData.icon
+                            size: Theme.iconSm
                             color: navBtn.isActive ? Theme.bgCanvas : Theme.textSecondary
-                            font.pixelSize: Theme.fontXs
-                            font.bold: true
                         }
 
                         // Live dot on collapsed Party icon

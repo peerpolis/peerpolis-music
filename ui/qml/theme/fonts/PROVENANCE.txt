@@ -3,8 +3,8 @@ UI Milestone 87 — bundled icon font provenance
 
 Artifact
     ui/qml/theme/fonts/MaterialSymbolsRounded.ttf
-    SHA-256: c86bc3c1245aae1ef12740927565ef5b20740b1a1d24fea1a323ecaec6bcb511
-    Size:    27,632 bytes (static subset, 143 icons)
+    SHA-256: 85f18e9d12b15c7e5bb3327c58ddcd78b092d5dc842565f78a9ae2bde263b7d4
+    Size:    28,856 bytes (static subset, 147 icons)
     License: Apache-2.0 (LICENSE-MaterialSymbols.txt, copied from the upstream
              repository listed below)
 
@@ -36,7 +36,8 @@ How the artifact is produced
     renaming map entries, rerun the script and refresh this file's artifact
     hash/size and the regeneration date. The offscreen m87 test suite fails
     when a mapped name has no glyph in the bundled font, so the two can never
-    drift apart silently.
+    drift apart silently. Regenerated 2026-12-14 after the UI M87 sweep
+    (147 icons).
 
 Human decision
     The full static unfilled instance (all icons, same axes) measures
