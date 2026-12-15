@@ -134,6 +134,9 @@ OverlayPanel {
     property int reqResolveGeneration: 0
     property string reqCacheId: ""
     property string pendingCacheSourceId: ""
+    property string reqInspectId: ""
+    property string inspectingSourceId: ""
+    property bool inspectBusy: reqInspectId.length > 0
     property int tokenSeq: 0
     property int listIndex: -1
 
@@ -451,6 +454,8 @@ OverlayPanel {
         root.reqResolveGeneration = 0
         root.reqCacheId = ""
         root.pendingCacheSourceId = ""
+        root.reqInspectId = ""
+        root.inspectingSourceId = ""
         root.cacheBusy = false
         root.fillUnmatched = false
         root.downloadScope = "current_album"
@@ -679,6 +684,8 @@ OverlayPanel {
         root.debridSettingsReady = false
         root.reqDebridSettingsId = ""
         root.reqDebridSlotsId = ""
+        root.reqInspectId = ""
+        root.inspectingSourceId = ""
         root.providersReported = false
         root.daemonReportedOnline = true
         root.resolveElapsedMs = 0
@@ -1286,11 +1293,111 @@ OverlayPanel {
         if (root.progressiveActive) return qsTr("Available when the source search finishes.")
         if (root.sourcesExpired) return qsTr("Sources expired. Refresh before downloading.")
         if (source && source.downloadable === false) {
-            return source.download_disabled_reason
-                    ? String(source.download_disabled_reason)
-                    : qsTr("This release cannot be downloaded.")
+            var reason = source.download_disabled_reason ? String(source.download_disabled_reason) : ""
+            if (reason.length > 0) return reason
+            if (source.single_file_image === true) {
+                return qsTr("Single-file album image (CUE/FLAC); individual tracks are not split.")
+            }
+            switch (String(source.inspect_state || "")) {
+            case "pending":
+                return qsTr("Available when the source search finishes.")
+            case "uninspected":
+                return qsTr("File list not inspected yet. Click Inspect Files to check tracks.")
+            case "failed":
+                return qsTr("Could not read torrent file list (no peers responded). Retry Inspect Files.")
+            }
+            if (String(source.inspect_state || "") === "inspected"
+                    && source.coverage
+                    && Number(source.coverage.matched_tracks || 0) === 0) {
+                return qsTr("No audio files in this release matched the album tracklist.")
+            }
+            if (String(source.debrid_status || "") === "not_cached"
+                    && Number(source.seeders || 0) <= 0) {
+                return qsTr("Not cached on Debrid and has 0 torrent seeders. Cache on Debrid to download.")
+            }
+            return qsTr("This release cannot be downloaded.")
         }
         return ""
+    }
+
+    function canInspectSource(source) {
+        if (!source) return false
+        var state = String(source.inspect_state || "")
+        return state === "uninspected" || state === "failed"
+    }
+
+    function inspectButtonText(source) {
+        if (!source) return qsTr("Inspect Files")
+        return String(source.inspect_state || "") === "failed"
+                ? qsTr("Retry Inspect")
+                : qsTr("Inspect Files")
+    }
+
+    function inspectButtonName(source) {
+        return String(source && source.inspect_state || "") === "failed"
+                ? qsTr("Retry inspecting this release's files")
+                : qsTr("Inspect the files in this release")
+    }
+
+    function sourceCoverageReliable(source) {
+        if (!source) return false
+        if (source.single_file_image === true) return false
+        var state = String(source.inspect_state || "")
+        return state !== "pending" && state !== "uninspected" && state !== "failed"
+    }
+
+    function replaceSourceRow(updated) {
+        if (!updated) return false
+        var updatedId = String(updated.source_id || "")
+        var updatedKey = String(updated.source_key || "")
+        var next = root.sources.slice(0)
+        for (var i = 0; i < next.length; ++i) {
+            var rowId = String(next[i].source_id || "")
+            var rowKey = String(next[i].source_key || "")
+            if ((updatedId.length > 0 && rowId === updatedId)
+                    || (updatedKey.length > 0 && rowKey === updatedKey)) {
+                var merged = {}
+                for (var k in updated) merged[k] = updated[k]
+                merged.rank = Number(next[i].rank || updated.rank || (i + 1))
+                next[i] = merged
+                root.sources = next
+                if (root.selectedSourceKey.length === 0 && updatedKey.length > 0) {
+                    root.selectedSourceKey = updatedKey
+                }
+                if (root.selectedSourceId.length === 0 && updatedId.length > 0) {
+                    root.selectedSourceId = updatedId
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    function inspectSource(source) {
+        if (!source || root.inspectBusy) return
+        if (root.referenceActive) return
+        if (root.sourcesExpired) {
+            root.statusText = qsTr("Sources expired. Refresh before inspecting.")
+            return
+        }
+        if (root.dialogState !== "ready") return
+        if (!root.hasBridge || !root.bridgeReady) {
+            root.statusText = qsTr("The music core is not connected. Reconnect and try again.")
+            return
+        }
+        var sourceId = String(source.source_id || "")
+        if (sourceId.length === 0 || root.sessionId.length === 0) {
+            root.statusText = qsTr("Sources expired. Refresh before inspecting.")
+            return
+        }
+        root.selectSource(sourceId)
+        root.inspectingSourceId = sourceId
+        root.statusText = qsTr("Inspecting files…")
+        root.reqInspectId = coreBridge.callAsyncParams("album.sources.inspect", {
+            session_id: root.sessionId,
+            source_id: sourceId
+        })
+        root.logStage("inspect", { source_id: sourceId })
     }
 
     // UI M33: the Debrid line is a pure function of the row state. The legacy static
@@ -1664,7 +1771,17 @@ OverlayPanel {
     }
 
     function sourceRangeLabel(source) {
-        if (!source || !source.coverage) return ""
+        if (!source) return ""
+        if (source.single_file_image === true) return qsTr("Single-file album image (FLAC+CUE)")
+        switch (String(source.inspect_state || "")) {
+        case "uninspected":
+            return qsTr("Track list not inspected yet")
+        case "failed":
+            return qsTr("Could not read track list")
+        case "pending":
+            return qsTr("Checking track list…")
+        }
+        if (!source.coverage) return ""
         var coverage = source.coverage
         var label = String(coverage.matched_tracks || 0) + "/" + String(coverage.total_tracks || 0) + " " + qsTr("tracks")
         if (coverage.complete === false) label = qsTr("at least ") + label
@@ -1718,6 +1835,8 @@ OverlayPanel {
         root.resolveStartedAt = 0
         root.firstSourceDownloadItem = null
         root.focusPending = false
+        root.reqInspectId = ""
+        root.inspectingSourceId = ""
         root.logStage("close", {})
         root.dialogClosed()
     }
@@ -1794,6 +1913,48 @@ OverlayPanel {
                     return
                 }
                 root.applyResolveResult(data)
+                return
+            }
+            if (method === "album.sources.inspect") {
+                if (root.reqInspectId.length === 0 || requestId !== root.reqInspectId) return
+                root.reqInspectId = ""
+                var inspectedSourceId = root.inspectingSourceId
+                root.inspectingSourceId = ""
+                if (!ok) {
+                    var inspectCode = root.hasBridge ? String(coreBridge.lastErrorCode || "") : ""
+                    if (inspectCode === "session_expired" || inspectCode === "source_not_found") {
+                        root.sourcesExpired = true
+                        root.statusText = qsTr("Sources expired. Refresh before inspecting.")
+                        root.logStage("inspect_expired", { error_code: inspectCode })
+                        return
+                    }
+                    var failedRows = root.sources.slice(0)
+                    var foundFailed = false
+                    for (var fi = 0; fi < failedRows.length; ++fi) {
+                        if (String(failedRows[fi].source_id || "") !== inspectedSourceId) continue
+                        var failedRow = {}
+                        for (var fk in failedRows[fi]) failedRow[fk] = failedRows[fi][fk]
+                        failedRow.inspect_state = "failed"
+                        failedRow.single_file_image = false
+                        failedRow.downloadable = false
+                        failedRow.requires_debrid_cache = false
+                        failedRow.download_disabled_reason = qsTr("Could not read torrent file list (no peers responded). Retry Inspect Files.")
+                        failedRows[fi] = failedRow
+                        foundFailed = true
+                        break
+                    }
+                    if (foundFailed) root.sources = failedRows
+                    root.statusText = qsTr("Could not inspect the file list. Try again.")
+                    root.logStage("inspect_failed", { error_code: inspectCode })
+                    return
+                }
+                var updatedSource = data && data.source ? data.source : null
+                if (updatedSource) {
+                    root.replaceSourceRow(updatedSource)
+                    root.statusText = ""
+                } else {
+                    root.statusText = qsTr("Could not inspect the file list. Try again.")
+                }
                 return
             }
             if (method === "debrid.cloud.settings" && requestId === root.reqDebridSettingsId) {
@@ -2450,7 +2611,7 @@ OverlayPanel {
                                         || Number(modelData.bit_depth || 0) > 0)
                                 Layout.fillWidth: true
                                 text: modelData.inspect_state === "pending"
-                                      ? qsTr("Checking coverage…")
+                                      ? qsTr("Checking track list…")
                                       : (root.downloadBlockedReason(modelData).length > 0
                                           ? root.downloadBlockedReason(modelData)
                                           : (root.sourceTierLabel(modelData.tier)
@@ -2469,13 +2630,20 @@ OverlayPanel {
                                 Layout.fillWidth: true
                                 spacing: Theme.spaceSm
                                 Label {
+                                    objectName: "albumSourceRange_" + String(modelData.source_id || index)
                                     text: root.sourceRangeLabel(modelData)
-                                    color: Theme.textSecondary
+                                    color: (modelData.single_file_image === true
+                                            || modelData.inspect_state === "uninspected"
+                                            || modelData.inspect_state === "failed")
+                                           ? Theme.statusWarning : Theme.textSecondary
                                     font.pixelSize: 10
                                 }
                                 Label {
-                                    visible: Number(modelData.unmatched_count || 0) > 0
-                                    text: qsTr("%1 missing").arg(Number(modelData.unmatched_count || 0))
+                                    objectName: "albumSourceMissing_" + String(modelData.source_id || index)
+                                    readonly property bool canShow: root.sourceCoverageReliable(modelData)
+                                        && Number(modelData.unmatched_count || 0) > 0
+                                    visible: canShow
+                                    text: canShow ? qsTr("%1 missing").arg(Number(modelData.unmatched_count || 0)) : ""
                                     color: Theme.statusWarning
                                     font.pixelSize: 10
                                 }
@@ -2515,6 +2683,43 @@ OverlayPanel {
                                 Layout.fillWidth: true
                                 spacing: Theme.spaceSm
                                 Button {
+                                    id: inspectBtn
+                                    objectName: "albumSourceInspect_" + String(modelData.source_id || index)
+                                    visible: root.canInspectSource(modelData)
+                                    focusPolicy: Qt.StrongFocus
+                                    Layout.preferredHeight: 26
+                                    Accessible.name: root.inspectButtonName(modelData)
+                                    Accessible.description: qsTr("Reads this release's file list and matches its tracks against the album.")
+                                    text: !visible ? ""
+                                        : ((root.inspectBusy && root.inspectingSourceId === String(modelData.source_id || ""))
+                                           ? qsTr("Inspecting…")
+                                           : root.inspectButtonText(modelData))
+                                    enabled: !root.inspectBusy
+                                             && !root.referenceActive
+                                             && !root.sourcesExpired
+                                             && root.dialogState === "ready"
+                                             && String(modelData.source_id || "").length > 0
+                                    onClicked: root.inspectSource(modelData)
+                                    contentItem: RowLayout {
+                                        spacing: 4
+                                        Icon {
+                                            name: String(modelData.inspect_state || "") === "failed" ? "refresh" : "search"
+                                            size: Theme.iconSm
+                                            color: inspectBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                        }
+                                        Label {
+                                            text: inspectBtn.text
+                                            color: inspectBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                                            font.pixelSize: Theme.fontXs
+                                        }
+                                    }
+                                    HoverToolTip {
+                                        text: String(modelData.inspect_state || "") === "failed"
+                                            ? qsTr("Try reading this release's file list again")
+                                            : qsTr("Read this release's file list and match its tracks")
+                                    }
+                                }
+                                Button {
                                     id: downloadBtn
                                     objectName: "albumSourceDownload_" + String(modelData.source_id || index)
                                     focusPolicy: Qt.StrongFocus
@@ -2524,7 +2729,8 @@ OverlayPanel {
                                         : qsTr("Download from this release")
                                     text: root.debridIsCached(modelData)
                                         ? qsTr("Download via Debrid")
-                                        : (modelData.coverage && modelData.coverage.percent < 100
+                                        : (root.sourceCoverageReliable(modelData)
+                                           && modelData.coverage && modelData.coverage.percent < 100
                                            ? qsTr("Download %1 Matched Tracks").arg(modelData.coverage.matched_tracks)
                                            : qsTr("Download from This Source"))
                                     enabled: root.canDownload(modelData)
@@ -3060,7 +3266,9 @@ OverlayPanel {
                     Accessible.description: qsTr("Also fill missing tracks from other releases")
                     visible: {
                         var source = root.selectedSource()
-                        return root.listStateActive && !!source && Number(source.unmatched_count || 0) > 0
+                        return root.listStateActive && !!source
+                                && root.sourceCoverageReliable(source)
+                                && Number(source.unmatched_count || 0) > 0
                     }
                     enabled: !root.referenceActive && !root.sourcesExpired
                     text: qsTr("Fill missing tracks from other listed releases")

@@ -34,6 +34,21 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.125.0" date="2026-12-15">
+      <description>
+        <p>
+          Album Choose Sources now inspects cached and .torrent-backed releases
+          instantaneously using verified metainfo without exhausting the
+          network inspection cap, separates inspection state from Debrid
+          availability with honest downloadability reasons, keeps seeded
+          not-cached public torrents downloadable via BitTorrent, adds an
+          on-demand Inspect Files / Retry Inspect action, clears provisional
+          fake matches, identifies single-file FLAC+CUE album images, and
+          upgrades MusicBrainz-to-torrent track matching for root-level,
+          contracted, vinyl-numbered, Deluxe, multi-disc, and confirmed albums.
+        </p>
+      </description>
+    </release>
     <release version="0.124.0" date="2026-12-15">
       <description>
         <p>

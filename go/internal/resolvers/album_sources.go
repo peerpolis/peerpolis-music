@@ -24,6 +24,19 @@ const (
 	albumSourceInspectTimeout   = 20 * time.Second
 	albumSourceTotalTimeout     = 45 * time.Second
 	albumSourceMaxFiles         = 15000
+	albumSingleFileImageMinSize = 60 << 20 // 60 MiB: one continuous album image (FLAC+CUE)
+)
+
+// UI Milestone 91: truthful inspection copy. Whenever Downloadable is false,
+// DisabledReason must carry one of these specific explanations (never empty).
+const (
+	albumDisablePending             = "Available when the source search finishes."
+	albumDisableUninspected         = "File list not inspected yet. Click Inspect Files to check tracks."
+	albumDisableFailed              = "Could not read torrent file list (no peers responded). Retry Inspect Files."
+	albumDisableFailedDaemonOffline = "Could not read torrent file list (daemon disconnected)."
+	albumDisableSingleFileImage     = "Single-file album image (CUE/FLAC); individual tracks are not split."
+	albumDisableNoTrackMatches      = "No audio files in this release matched the album tracklist."
+	albumDisableDebridZeroSeeders   = "Not cached on Debrid and has 0 torrent seeders. Cache on Debrid to download."
 )
 
 // AlbumSourcesOptions describes one album source scan.
@@ -121,6 +134,7 @@ type AlbumSource struct {
 	CoverageComplete  bool                        `json:"coverage_complete"`
 	UnmatchedCount    int                         `json:"unmatched_count"`
 	Unmatched         []UnmatchedTrack            `json:"unmatched_tracks,omitempty"`
+	SingleFileImage   bool                        `json:"single_file_image,omitempty"`
 	DebridStatus      string                      `json:"debrid_status,omitempty"`
 	DebridProviderID  string                      `json:"debrid_provider_id,omitempty"`
 	DebridProvider    string                      `json:"debrid_provider_name,omitempty"`
@@ -129,6 +143,8 @@ type AlbumSource struct {
 	DisabledReason    string                      `json:"download_disabled_reason,omitempty"`
 	TrackCandidates   map[string]StreamCandidate  `json:"-"`
 	DiscographyFiles  []*pbv1.ExternalTorrentFile `json:"-"`
+	inspectPrimary    StreamCandidate             `json:"-"`
+	inspectFailure    string                      `json:"-"`
 }
 
 // AlbumSourcesResult is the complete scan output before session wrapping.
@@ -163,6 +179,7 @@ type inspectCacheEntry struct {
 	magnet   string
 	trackers []string
 	at       time.Time
+	hasCue   bool
 }
 
 // AlbumSourceResolver groups per-track candidates into coherent releases.
@@ -662,26 +679,37 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	}
 	providersElapsedMS := time.Since(startedAt).Milliseconds()
 
-	// Inspect the top external groups once each. A worker pool bounds the phase
-	// and the whole inspection slice stays inside the album deadline.
+	// UI Milestone 91: two-tier inspection queue.
+	//   Pass A: every external torrent group whose metainfo / file list is
+	//           already cached locally (memory, persisted InspectCache or
+	//           MetaInfoCache), up to albumSourceMaxSources — zero network.
+	//   Pass B: the remaining magnet-only groups, bounded to
+	//           albumSourceMaxInspect BEP 9 network inspections, ordered by
+	//           (relevance tier DESC, seeders DESC).
 	providerMu.Lock()
 	groups = buildAlbumGroups(taggedCands)
 	providerMu.Unlock()
-	ordered := make([]*albumGroup, 0, len(groups))
+	allExternal := make([]*albumGroup, 0, len(groups))
 	for _, g := range groups {
-		ordered = append(ordered, g)
+		if g.plane == "external" && g.torrentBacked() {
+			allExternal = append(allExternal, g)
+		}
 	}
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].bestSeeders() > ordered[j].bestSeeders() })
-	inspectCandidates := make([]*albumGroup, 0, len(ordered))
-	for _, g := range ordered {
-		if g.plane != "external" || g.primary.InfoHash == "" && g.primary.MagnetURI == "" {
+	sortGroupsForInspection(allExternal, tracks)
+	passA := make([]*albumGroup, 0, len(allExternal))
+	passB := make([]*albumGroup, 0, albumSourceMaxInspect)
+	for _, g := range allExternal {
+		if a.hasInstantInspection(g) {
+			if len(passA) < albumSourceMaxSources {
+				passA = append(passA, g)
+			}
 			continue
 		}
-		if len(inspectCandidates) >= albumSourceMaxInspect {
-			break
+		if len(passB) < albumSourceMaxInspect {
+			passB = append(passB, g)
 		}
-		inspectCandidates = append(inspectCandidates, g)
 	}
+	inspectCandidates := append(passA, passB...)
 	inspectTotal := len(inspectCandidates)
 	inspectBudget := remaining(ctx)
 	inspectCtx, inspectCancel := context.WithTimeout(ctx, inspectBudget)
@@ -713,40 +741,10 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 				inspectMu.Lock()
 				out.InspectCalls++
 				if err != nil || ent == nil {
-					g.inspectFailed = true
+					a.applyInspectionToGroup(g, nil, err, opts.ArtistName, opts.AlbumTitle, tracks, quality)
 					out.Warnings = append(out.Warnings, "A release could not be inspected; coverage may be incomplete.")
 				} else {
-					outcome := MatchAlbumTracks(ent.resp.GetFiles(), opts.ArtistName, opts.AlbumTitle, g.primary.ReleaseTitle, tracks, quality)
-					g.isDiscography = outcome.IsDiscography
-					g.audioFileCount = outcome.AudioFileCount
-					if int(ent.resp.GetAudioFileCount()) > g.audioFileCount {
-						g.audioFileCount = int(ent.resp.GetAudioFileCount())
-					}
-					g.matchedFolder = outcome.MatchedFolder
-					if g.isDiscography {
-						g.discographyFiles = filterAudioProtoFiles(ent.resp.GetFiles())
-					}
-					for ti, match := range outcome.Matches {
-						tr := tracks[ti]
-						c := g.primary
-						idx := match.FileIndex
-						c.FileIndex = &idx
-						if match.Path != "" {
-							c.FileName = baseName(match.Path)
-						}
-						if match.SizeBytes > 0 {
-							c.SizeBytes = match.SizeBytes
-						}
-						if match.Codec != "" {
-							c.Codec = match.Codec
-						}
-						if g.isDiscography && len(outcome.AllowedFileIndices) > 0 {
-							c.AllowedFileIndices = append([]int32(nil), outcome.AllowedFileIndices...)
-						}
-						g.trackCands[albumTrackKey(tr)] = c
-						g.covers[albumTrackKey(tr)] = true
-					}
-					g.inspected = true
+					a.applyInspectionToGroup(g, ent, nil, opts.ArtistName, opts.AlbumTitle, tracks, quality)
 				}
 				inspectDone++
 				src := g.toSource(tracks)
@@ -772,6 +770,14 @@ func (a *AlbumSourceResolver) Resolve(ctx context.Context, opts AlbumSourcesOpti
 	inspectCancel()
 	if inspectDone < inspectTotal {
 		a.inspectSkippedForBudget.Add(uint64(inspectTotal - inspectDone))
+	}
+	// The search has finished: every torrent-backed external row that was not
+	// inspected (cap/budget) becomes "uninspected", never stuck at "pending".
+	// Non-torrent external rows project as "ready" in toSource().
+	for _, g := range allExternal {
+		if !g.inspected && !g.inspectFailed {
+			g.uninspected = true
+		}
 	}
 	out.InspectDone = inspectDone
 	out.InspectTotal = inspectTotal
@@ -947,11 +953,46 @@ type albumGroup struct {
 	trackCands       map[string]StreamCandidate
 	inspected        bool
 	inspectFailed    bool
+	uninspected      bool
+	singleFileImage  bool
+	inspectFailure   string
 	isDiscography    bool
 	audioFileCount   int
 	matchedFolder    string
 	files            []*pbv1.ExternalTorrentFile
 	discographyFiles []*pbv1.ExternalTorrentFile
+}
+
+func (g *albumGroup) torrentBacked() bool {
+	if g == nil {
+		return false
+	}
+	c := g.primary
+	if canonicalAlbumHash(c) != "" {
+		return true
+	}
+	return strings.TrimSpace(c.MagnetURI) != "" || strings.TrimSpace(c.DownloadURL) != ""
+}
+
+func (g *albumGroup) bestRelevanceTier(tracks []metadata.TrackMeta) int {
+	if g == nil {
+		return 0
+	}
+	best := 0
+	for _, c := range g.cands {
+		if c.RelevanceTier > best {
+			best = c.RelevanceTier
+		}
+	}
+	if best > 0 {
+		return best
+	}
+	if len(tracks) > 0 {
+		tr := tracks[0]
+		ev := EvaluateCandidateRelevance(tr, firstNonEmpty(g.primary.ReleaseTitle, g.primary.FileName))
+		return ev.Tier
+	}
+	return 0
 }
 
 func (g *albumGroup) ensureMaps() {
@@ -1033,7 +1074,14 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 			inspectState = "inspected"
 		case g.inspectFailed:
 			inspectState = "failed"
+		case g.uninspected:
+			inspectState = "uninspected"
+		case !g.torrentBacked():
+			// Archive.org, YouTube Music and direct HTTP releases do not need
+			// BitTorrent file-list inspection: they are ready immediately.
+			inspectState = "ready"
 		default:
+			// Only while the progressive search/inspection is still in flight.
 			inspectState = "pending"
 		}
 	}
@@ -1053,6 +1101,8 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		InfoHash:          g.primary.InfoHash,
 		InfoHashV2:        g.primary.InfoHashV2Hex,
 		ArchiveIdentifier: g.primary.ArchiveIdentifier,
+		YouTubeAlbumID:    g.primary.YouTubeAlbumID,
+		YouTubeVideoID:    g.primary.YouTubeVideoID,
 		IsDiscography:     g.isDiscography,
 		AudioFileCount:    g.audioFileCount,
 		MatchedFolder:     g.matchedFolder,
@@ -1072,30 +1122,108 @@ func (g *albumGroup) toSource(tracks []metadata.TrackMeta) AlbumSource {
 		CoverageComplete:  len(unmatched) == 0,
 		UnmatchedCount:    len(unmatched),
 		Unmatched:         truncateUnmatched(unmatched),
+		SingleFileImage:   g.singleFileImage,
 		DebridStatus:      debr.status,
 		DebridProviderID:  debr.providerID,
 		DebridProvider:    debr.providerName,
 		TrackCandidates:   g.trackCands,
 		DiscographyFiles:  g.discographyFiles,
+		inspectPrimary:    g.primary,
+		inspectFailure:    g.inspectFailure,
 	}
-	src.Downloadable = src.Tier < TierExternal ||
-		canonicalAlbumHash(g.primary) != "" ||
-		g.primary.ArchiveIdentifier != "" ||
-		(g.primary.Delivery == DeliveryYouTubeMusic && matched > 0)
-	if src.Tier >= TierExternal && src.DebridStatus == DebridStatusNotCached {
+	applyAlbumSourceAvailability(&src)
+	return src
+}
+
+// albumSourceTorrentBacked reports whether the row is backed by a BitTorrent
+// swarm/magnet/metainfo source that needs file-list inspection.
+func albumSourceTorrentBacked(src *AlbumSource) bool {
+	if src == nil {
+		return false
+	}
+	c := src.inspectPrimary
+	if strings.TrimSpace(c.MagnetURI) != "" || strings.TrimSpace(c.DownloadURL) != "" || canonicalAlbumHash(c) != "" {
+		return true
+	}
+	if normalizeInfoHash(src.InfoHash) != "" || normalizeInfoHash(src.InfoHashV2) != "" {
+		return true
+	}
+	if strings.TrimSpace(src.ArchiveIdentifier) != "" || src.Delivery == DeliveryArchive ||
+		src.Delivery == DeliveryYouTubeMusic || strings.TrimSpace(src.YouTubeAlbumID) != "" || strings.TrimSpace(src.YouTubeVideoID) != "" {
+		return false
+	}
+	for _, tc := range src.TrackCandidates {
+		if strings.TrimSpace(tc.MagnetURI) != "" || strings.TrimSpace(tc.DownloadURL) != "" || canonicalAlbumHash(tc) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// applyAlbumSourceAvailability is the single truthful downloadability projection
+// for album sources. Whenever Downloadable is false, DisabledReason is specific.
+func applyAlbumSourceAvailability(src *AlbumSource) {
+	if src == nil {
+		return
+	}
+	torrentBacked := albumSourceTorrentBacked(src)
+	downloadable := src.Tier < TierExternal ||
+		torrentBacked ||
+		strings.TrimSpace(src.ArchiveIdentifier) != "" ||
+		(src.Delivery == DeliveryYouTubeMusic && src.MatchedTracks > 0) ||
+		(src.InspectState == "ready" && !torrentBacked && src.MatchedTracks > 0)
+	src.Downloadable = downloadable
+	src.RequiresDebrid = false
+	src.DisabledReason = ""
+
+	if src.SingleFileImage {
 		src.Downloadable = false
-		src.RequiresDebrid = true
-		src.DisabledReason = "This Debrid source is not cached yet."
+		src.DisabledReason = albumDisableSingleFileImage
+		return
 	}
-	switch inspectState {
+	switch src.InspectState {
 	case "pending":
 		src.Downloadable = false
-		src.DisabledReason = "Available when the source search finishes."
+		src.DisabledReason = albumDisablePending
+		return
+	case "uninspected":
+		src.Downloadable = false
+		src.DisabledReason = albumDisableUninspected
+		return
 	case "failed":
 		src.Downloadable = false
-		src.DisabledReason = "Release inspection failed; coverage may be incomplete."
+		if src.inspectFailure == "daemon_disconnected" {
+			src.DisabledReason = albumDisableFailedDaemonOffline
+		} else {
+			src.DisabledReason = albumDisableFailed
+		}
+		return
+	case "inspected":
+		if src.MatchedTracks == 0 {
+			src.Downloadable = false
+			src.DisabledReason = albumDisableNoTrackMatches
+			return
+		}
 	}
-	return src
+	if src.Tier >= TierExternal && src.DebridStatus == DebridStatusNotCached {
+		if src.Seeders <= 0 {
+			src.Downloadable = false
+			src.RequiresDebrid = true
+			src.DisabledReason = albumDisableDebridZeroSeeders
+			return
+		}
+		if src.InspectState == "inspected" && src.MatchedTracks > 0 && !src.SingleFileImage {
+			// Seeded public torrent stays directly downloadable beside the
+			// "Cache on Debrid & Download" action; DebridStatus stays not_cached.
+			src.Downloadable = true
+			src.RequiresDebrid = false
+			src.Delivery = DeliverySwarm
+			src.DisabledReason = ""
+		}
+	}
+	if !src.Downloadable && strings.TrimSpace(src.DisabledReason) == "" {
+		src.DisabledReason = albumDisableNoTrackMatches
+	}
 }
 
 func truncateUnmatched(in []UnmatchedTrack) []UnmatchedTrack {
@@ -1230,50 +1358,411 @@ func sortAlbumSources(s []AlbumSource) {
 	SortAlbumSourcesWithPolicy(s, DefaultSourceRankingPolicy())
 }
 
+var errInspectDaemonDisconnected = errors.New("torrent inspection daemon unavailable")
+
+func sortGroupsForInspection(groups []*albumGroup, tracks []metadata.TrackMeta) {
+	sort.SliceStable(groups, func(i, j int) bool {
+		ti, tj := groups[i].bestRelevanceTier(tracks), groups[j].bestRelevanceTier(tracks)
+		if ti != tj {
+			return ti > tj
+		}
+		si, sj := groups[i].bestSeeders(), groups[j].bestSeeders()
+		if si != sj {
+			return si > sj
+		}
+		return groups[i].key < groups[j].key
+	})
+}
+
+func albumGroupMetainfoHash(c StreamCandidate) string {
+	if h := normalizeInfoHash(c.InfoHash); len(h) == 40 {
+		return h
+	}
+	if h := extractInfoHashFromMagnet(c.MagnetURI); len(h) == 40 {
+		return h
+	}
+	if h := canonicalAlbumHash(c); len(h) == 40 {
+		return h
+	}
+	return ""
+}
+
+func (a *AlbumSourceResolver) hasInstantInspection(g *albumGroup) bool {
+	if a == nil || a.resolver == nil || g == nil {
+		return false
+	}
+	c := g.primary
+	hash := canonicalAlbumHash(c)
+	if hash != "" {
+		a.mu.Lock()
+		ent, ok := a.inspect[hash]
+		a.mu.Unlock()
+		if ok && a.now().Sub(ent.at) < 10*time.Minute {
+			return true
+		}
+		if a.inspectCache != nil {
+			if _, ok := a.inspectCache.Get(hash); ok {
+				return true
+			}
+		}
+	}
+	if metaHash := albumGroupMetainfoHash(c); metaHash != "" {
+		if cache := a.resolver.metaInfoCacheSnapshot(); cache != nil && len(cache.Get(metaHash)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *AlbumSourceResolver) applyInspectionToGroup(g *albumGroup, ent *inspectCacheEntry, inspErr error, albumArtist, albumTitle string, tracks []metadata.TrackMeta, quality string) bool {
+	if g == nil {
+		return false
+	}
+	// Never leak a provisional representative-track match (reps[0]) into an
+	// inspected result: the real file list replaces it completely.
+	g.covers = map[string]bool{}
+	g.trackCands = map[string]StreamCandidate{}
+	g.discographyFiles = nil
+	g.singleFileImage = false
+	g.inspectFailure = ""
+	if inspErr != nil || ent == nil || ent.resp == nil {
+		g.inspected = false
+		g.uninspected = false
+		g.inspectFailed = true
+		g.isDiscography = false
+		g.audioFileCount = 0
+		g.matchedFolder = ""
+		g.files = nil
+		if errors.Is(inspErr, errInspectDaemonDisconnected) {
+			g.inspectFailure = "daemon_disconnected"
+		}
+		return false
+	}
+	g.inspectFailed = false
+	g.uninspected = false
+	g.files = ent.resp.GetFiles()
+	outcome := MatchAlbumTracksWithTorrentName(
+		ent.resp.GetFiles(), albumArtist, albumTitle, g.primary.ReleaseTitle,
+		ent.resp.GetTorrentName(), tracks, quality,
+	)
+	g.isDiscography = outcome.IsDiscography
+	g.audioFileCount = outcome.AudioFileCount
+	if int(ent.resp.GetAudioFileCount()) > g.audioFileCount {
+		g.audioFileCount = int(ent.resp.GetAudioFileCount())
+	}
+	g.matchedFolder = outcome.MatchedFolder
+	if g.isDiscography {
+		g.discographyFiles = filterAudioProtoFiles(ent.resp.GetFiles())
+	}
+	for ti, match := range outcome.Matches {
+		if ti < 0 || ti >= len(tracks) {
+			continue
+		}
+		tr := tracks[ti]
+		c := g.primary
+		idx := match.FileIndex
+		c.FileIndex = &idx
+		if match.Path != "" {
+			c.FileName = baseName(match.Path)
+		}
+		if match.SizeBytes > 0 {
+			c.SizeBytes = match.SizeBytes
+		}
+		if match.Codec != "" {
+			c.Codec = match.Codec
+		}
+		if g.isDiscography && len(outcome.AllowedFileIndices) > 0 {
+			c.AllowedFileIndices = append([]int32(nil), outcome.AllowedFileIndices...)
+		}
+		g.trackCands[albumTrackKey(tr)] = c
+		g.covers[albumTrackKey(tr)] = true
+	}
+	g.inspected = true
+	g.singleFileImage = detectSingleFileAlbumImage(outcome, ent.resp.GetFiles(), tracks, ent.hasCue)
+	return true
+}
+
+func detectSingleFileAlbumImage(outcome AlbumMatchOutcome, files []*pbv1.ExternalTorrentFile, tracks []metadata.TrackMeta, hasCue bool) bool {
+	if len(outcome.Matches) != 0 || len(tracks) < 3 || outcome.AudioFileCount != 1 {
+		return false
+	}
+	var singleSize uint64
+	for _, f := range files {
+		if f == nil {
+			continue
+		}
+		if _, ok := IsAlbumAudioPath(f.GetPath()); !ok {
+			continue
+		}
+		if f.GetSizeBytes() > singleSize {
+			singleSize = f.GetSizeBytes()
+		}
+	}
+	return hasCue || singleSize >= albumSingleFileImageMinSize
+}
+
+// AlbumSourceInspectOptions carries per-request metadata for on-demand
+// inspection of one album source row (album.sources.inspect).
+type AlbumSourceInspectOptions struct {
+	Tracks     []metadata.TrackMeta
+	AlbumTitle string
+	ArtistName string
+	Quality    string
+	Timeout    time.Duration
+}
+
+// InspectSingleSource inspects one already-resolved AlbumSource on demand
+// (MetaInfoCache first, else a bounded inspection) and returns the updated row.
+// On an inspection error the returned row carries InspectState="failed" and a
+// truthful DisabledReason; callers may persist it and still surface it to the UI.
+func (a *AlbumSourceResolver) InspectSingleSource(ctx context.Context, source AlbumSource, opts AlbumSourceInspectOptions) (AlbumSource, error) {
+	updated := source
+	if a == nil || a.resolver == nil {
+		return updated, fmt.Errorf("album source resolver is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tracks := dedupeAlbumTracks(opts.Tracks, opts.AlbumTitle, opts.ArtistName)
+	if len(tracks) == 0 {
+		return updated, fmt.Errorf("album has no tracks")
+	}
+	albumTitle := strings.TrimSpace(opts.AlbumTitle)
+	if albumTitle == "" {
+		albumTitle = strings.TrimSpace(tracks[0].AlbumTitle)
+	}
+	artistName := strings.TrimSpace(opts.ArtistName)
+	if artistName == "" {
+		artistName = strings.TrimSpace(tracks[0].ArtistName)
+	}
+	quality := strings.TrimSpace(opts.Quality)
+	if quality == "" {
+		_, quality = a.resolver.effectiveNetworkPolicyLocked()
+	}
+	primary := albumSourcePrimaryCandidate(source)
+	g := &albumGroup{
+		key:        firstNonEmpty(source.SourceKey, albumReleaseKey(primary)),
+		plane:      "external",
+		primary:    primary,
+		cands:      []StreamCandidate{primary},
+		covers:     map[string]bool{},
+		trackCands: map[string]StreamCandidate{},
+	}
+	if !g.torrentBacked() {
+		if updated.InspectState == "" {
+			updated.InspectState = "ready"
+			applyAlbumSourceAvailability(&updated)
+		}
+		return updated, nil
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = albumSourceInspectTimeout
+	}
+	ent, err := a.inspectGroup(ctx, g, timeout)
+	a.applyInspectionToGroup(g, ent, err, artistName, albumTitle, tracks, quality)
+	fresh := g.toSource(tracks)
+	updated.TrackCandidates = fresh.TrackCandidates
+	updated.DiscographyFiles = fresh.DiscographyFiles
+	updated.MatchedTracks = fresh.MatchedTracks
+	updated.TotalTracks = fresh.TotalTracks
+	updated.Percent = fresh.Percent
+	updated.CoverageComplete = fresh.CoverageComplete
+	updated.UnmatchedCount = fresh.UnmatchedCount
+	updated.Unmatched = fresh.Unmatched
+	updated.InspectState = fresh.InspectState
+	updated.SingleFileImage = fresh.SingleFileImage
+	updated.Downloadable = fresh.Downloadable
+	updated.RequiresDebrid = fresh.RequiresDebrid
+	updated.DisabledReason = fresh.DisabledReason
+	updated.Delivery = fresh.Delivery
+	updated.AudioFileCount = fresh.AudioFileCount
+	updated.IsDiscography = fresh.IsDiscography
+	updated.MatchedFolder = fresh.MatchedFolder
+	if fresh.Codec != "" {
+		updated.Codec = fresh.Codec
+	}
+	if fresh.Quality != "" {
+		updated.Quality = fresh.Quality
+	}
+	updated.inspectPrimary = fresh.inspectPrimary
+	updated.inspectFailure = fresh.inspectFailure
+	return updated, err
+}
+
+func albumSourcePrimaryCandidate(src AlbumSource) StreamCandidate {
+	c := src.inspectPrimary
+	zero := c.CandidateID == "" && c.InfoHash == "" && c.InfoHashV2Hex == "" &&
+		c.MagnetURI == "" && c.DownloadURL == "" && c.Trackers == nil &&
+		c.ArchiveIdentifier == "" && c.YouTubeVideoID == "" && c.YouTubeAlbumID == ""
+	if zero {
+		c = StreamCandidate{
+			SourceLabel:        firstNonEmpty(src.ProviderName, "External"),
+			Visibility:         src.Visibility,
+			AvailabilityTier:   src.AvailabilityTier,
+			ProviderID:         src.ProviderID,
+			ProviderKind:       src.ProviderKind,
+			ProviderName:       src.ProviderName,
+			ProviderPriority:   src.Tier,
+			GroupID:            src.GroupID,
+			GroupName:          src.GroupName,
+			InfoHash:           src.InfoHash,
+			InfoHashV2Hex:      src.InfoHashV2,
+			Tier:               albumSourceTierFromValue(src.Tier),
+			ReleaseTitle:       src.ReleaseTitle,
+			Codec:              src.Codec,
+			SizeBytes:          src.SizeBytes,
+			DebridStatus:       src.DebridStatus,
+			DebridProviderID:   src.DebridProviderID,
+			DebridProviderName: src.DebridProvider,
+			Delivery:           src.Delivery,
+			ArchiveIdentifier:  src.ArchiveIdentifier,
+			ArchiveFileName:    src.YouTubeVideoID, // preserved below if empty
+			YouTubeVideoID:     src.YouTubeVideoID,
+			YouTubeAlbumID:     src.YouTubeAlbumID,
+		}
+	}
+	if c.ReleaseTitle == "" {
+		c.ReleaseTitle = src.ReleaseTitle
+	}
+	if c.InfoHash == "" {
+		c.InfoHash = src.InfoHash
+	}
+	if c.InfoHashV2Hex == "" {
+		c.InfoHashV2Hex = src.InfoHashV2
+	}
+	if c.ProviderID == "" {
+		c.ProviderID = src.ProviderID
+	}
+	if c.ProviderKind == "" {
+		c.ProviderKind = src.ProviderKind
+	}
+	if c.ProviderName == "" {
+		c.ProviderName = src.ProviderName
+	}
+	if c.Visibility == "" {
+		c.Visibility = src.Visibility
+	}
+	if c.AvailabilityTier == "" {
+		c.AvailabilityTier = src.AvailabilityTier
+	}
+	if c.Tier == 0 {
+		c.Tier = src.Tier
+	}
+	if c.ReleaseTitle == "" {
+		c.ReleaseTitle = src.ReleaseTitle
+	}
+	if c.Codec == "" {
+		c.Codec = src.Codec
+	}
+	if c.Delivery == "" {
+		c.Delivery = src.Delivery
+	}
+	if c.ArchiveIdentifier == "" {
+		c.ArchiveIdentifier = src.ArchiveIdentifier
+	}
+	if c.YouTubeVideoID == "" {
+		c.YouTubeVideoID = src.YouTubeVideoID
+	}
+	if c.YouTubeAlbumID == "" {
+		c.YouTubeAlbumID = src.YouTubeAlbumID
+	}
+	c.Seeders = src.Seeders
+	if src.DebridStatus != "" {
+		c.DebridStatus = src.DebridStatus
+		c.DebridProviderID = src.DebridProviderID
+		c.DebridProviderName = src.DebridProvider
+	}
+	// Merge missing locator fields from the stored candidate map (for sessions
+	// seeded before UI M91 or constructed without the hidden primary field).
+	if c.MagnetURI == "" || c.DownloadURL == "" || len(c.Trackers) == 0 || c.InfoHash == "" {
+		keys := make([]string, 0, len(src.TrackCandidates))
+		for k := range src.TrackCandidates {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			tc := src.TrackCandidates[k]
+			if c.MagnetURI == "" {
+				c.MagnetURI = tc.MagnetURI
+			}
+			if c.DownloadURL == "" {
+				c.DownloadURL = tc.DownloadURL
+			}
+			if c.InfoHash == "" {
+				c.InfoHash = tc.InfoHash
+			}
+			if c.InfoHashV2Hex == "" {
+				c.InfoHashV2Hex = tc.InfoHashV2Hex
+			}
+			if len(c.Trackers) == 0 && len(tc.Trackers) > 0 {
+				c.Trackers = append([]string(nil), tc.Trackers...)
+			}
+			if c.CandidateID == "" {
+				c.CandidateID = tc.CandidateID
+			}
+		}
+	}
+	return c
+}
+
+func albumSourceTierFromValue(tier int) int {
+	if tier > 0 {
+		return tier
+	}
+	return TierExternal
+}
+
 func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, timeout time.Duration) (*inspectCacheEntry, error) {
 	if timeout <= 0 {
 		timeout = albumSourceInspectTimeout
 	}
-	hash := canonicalAlbumHash(g.primary)
-	if hash == "" {
-		return nil, fmt.Errorf("no hash")
-	}
-	a.mu.Lock()
-	if ent, ok := a.inspect[hash]; ok && a.now().Sub(ent.at) < 10*time.Minute {
-		a.mu.Unlock()
-		a.inspectMemoryHits.Add(1)
-		g.files = ent.resp.GetFiles()
-		return &ent, nil
-	}
-	a.mu.Unlock()
+	c := g.primary
+	hash := canonicalAlbumHash(c)
+	magnet := strings.TrimSpace(c.MagnetURI)
+	trackers := append([]string(nil), c.Trackers...)
+	metaHash := albumGroupMetainfoHash(c)
 
-	// UI Milestone 60.1: a persisted hit survives restarts. It repopulates the
-	// in-memory map so the 10-minute path stays a memory hit from here on.
-	if a.inspectCache != nil {
-		if cached, ok := a.inspectCache.Get(hash); ok {
-			ent := inspectCacheEntry{
-				resp: &pbv1.InspectExternalTorrentResponse{
-					Files:          inspectCacheFilesToProto(cached.Files),
-					InfoHash:       cached.InfoHash,
-					TorrentName:    cached.TorrentName,
-					TotalFileCount: uint32(cached.TotalFileCount),
-					AudioFileCount: uint32(cached.AudioFileCount),
-				},
-				at: a.now(),
-			}
-			a.mu.Lock()
-			a.inspect[hash] = ent
+	// Fast path: memory cache and persisted InspectCache survive without any
+	// network or metainfo parse.
+	if hash != "" {
+		a.mu.Lock()
+		if ent, ok := a.inspect[hash]; ok && a.now().Sub(ent.at) < 10*time.Minute {
 			a.mu.Unlock()
-			a.inspectPersistentHits.Add(1)
+			a.inspectMemoryHits.Add(1)
 			g.files = ent.resp.GetFiles()
 			return &ent, nil
 		}
+		a.mu.Unlock()
+		if a.inspectCache != nil {
+			if cached, ok := a.inspectCache.Get(hash); ok {
+				ent := inspectCacheEntry{
+					resp: &pbv1.InspectExternalTorrentResponse{
+						Files:          inspectCacheFilesToProto(cached.Files),
+						InfoHash:       cached.InfoHash,
+						TorrentName:    cached.TorrentName,
+						TotalFileCount: uint32(cached.TotalFileCount),
+						AudioFileCount: uint32(cached.AudioFileCount),
+					},
+					at: a.now(),
+				}
+				a.mu.Lock()
+				a.inspect[hash] = ent
+				a.mu.Unlock()
+				a.inspectPersistentHits.Add(1)
+				g.files = ent.resp.GetFiles()
+				return &ent, nil
+			}
+		}
 	}
 
-	c := g.primary
-	magnet := strings.TrimSpace(c.MagnetURI)
-	trackers := append([]string(nil), c.Trackers...)
-	if magnet == "" && c.DownloadURL != "" && a.resolver.downloadHTTPClient != nil {
+	var metainfo []byte
+	if metaHash != "" {
+		if cache := a.resolver.metaInfoCacheSnapshot(); cache != nil {
+			metainfo = cache.Get(metaHash)
+		}
+	}
+	if len(metainfo) == 0 && magnet == "" && c.DownloadURL != "" && a.resolver.downloadHTTPClient != nil {
 		resolved, err := resolveDownloadURL(ctx, a.resolver.downloadHTTPClient, a.resolver.userAgent, c.DownloadURL, firstNonEmpty(c.ReleaseTitle, c.FileName))
 		if err != nil {
 			return nil, err
@@ -1281,24 +1770,79 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, t
 		if cache := a.resolver.metaInfoCacheSnapshot(); cache != nil && len(resolved.TorrentBytes) > 0 {
 			cache.Put(resolved.TorrentBytes, resolved.InfoHash)
 		}
-		magnet = resolved.MagnetURI
+		metainfo = append([]byte(nil), resolved.TorrentBytes...)
+		if hash == "" {
+			hash = normalizeInfoHash(firstNonEmpty(resolved.InfoHash, extractInfoHashFromMagnet(resolved.MagnetURI)))
+		}
+		if metaHash == "" {
+			metaHash = normalizeInfoHash(resolved.InfoHash)
+		}
+		magnet = firstNonEmpty(magnet, resolved.MagnetURI)
 		trackers = dedupNonEmptyStrings(append(trackers, resolved.Trackers...))
+	}
+	if hash == "" && magnet != "" {
+		hash = extractInfoHashFromMagnet(magnet)
+	}
+	if hash == "" && metaHash != "" {
+		hash = metaHash
+	}
+	if hash == "" {
+		return nil, fmt.Errorf("no hash")
 	}
 	if magnet == "" && c.InfoHash != "" {
 		magnet = buildHybridMagnetURI(c.InfoHash, c.InfoHashV2Hex, firstNonEmpty(c.ReleaseTitle, "album"), trackers)
 	}
-	infoHash := c.InfoHash
+	verifyHash := firstNonEmpty(metaHash, hash)
+	infoHash := firstNonEmpty(normalizeInfoHash(c.InfoHash), hash)
+	if len(infoHash) != 40 && len(infoHash) != 64 {
+		infoHash = hash
+	}
+
 	inspectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	a.inspectCold.Add(1)
-	resp, err := a.resolver.externalBridge.InspectExternalTorrent(inspectCtx, &pbv1.InspectExternalTorrentRequest{
-		MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers, TimeoutMs: uint32(timeout / time.Millisecond), AudioOnly: true,
-	})
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(inspectCtx.Err(), context.DeadlineExceeded) {
-			a.inspectOverBudget.Add(1)
+
+	var (
+		resp   *pbv1.InspectExternalTorrentResponse
+		hasCue bool
+		err    error
+	)
+	bridge := a.resolver.externalBridge
+	if bridge == nil || !bridge.SupportsExternalStreams() {
+		if len(metainfo) == 0 {
+			return nil, errInspectDaemonDisconnected
 		}
-		return nil, err
+		localResp, cue, perr := ParseTorrentFileList(metainfo, verifyHash)
+		if perr != nil {
+			return nil, perr
+		}
+		resp, hasCue = localResp, cue
+	} else {
+		req := &pbv1.InspectExternalTorrentRequest{
+			MagnetUri: magnet, InfoHash: infoHash, Trackers: trackers,
+			TimeoutMs: uint32(timeout / time.Millisecond), AudioOnly: true,
+		}
+		if len(metainfo) > 0 {
+			req.Metainfo = metainfo
+		}
+		resp, err = bridge.InspectExternalTorrent(inspectCtx, req)
+		if err != nil {
+			if len(metainfo) > 0 {
+				// Verified local parse fallback: older daemons / offline mode can
+				// still inspect already-cached .torrent files with zero network.
+				if localResp, cue, perr := ParseTorrentFileList(metainfo, verifyHash); perr == nil {
+					resp, hasCue, err = localResp, cue, nil
+				}
+			}
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(inspectCtx.Err(), context.DeadlineExceeded) {
+					a.inspectOverBudget.Add(1)
+				}
+				return nil, err
+			}
+		} else if len(metainfo) > 0 {
+			hasCue = TorrentMetainfoHasCue(metainfo)
+		}
 	}
 	files := resp.GetFiles()
 	if len(files) > albumSourceMaxFiles {
@@ -1307,7 +1851,7 @@ func (a *AlbumSourceResolver) inspectGroup(ctx context.Context, g *albumGroup, t
 	ent := inspectCacheEntry{resp: &pbv1.InspectExternalTorrentResponse{
 		Files: files, InfoHash: resp.GetInfoHash(), TorrentName: resp.GetTorrentName(),
 		TotalFileCount: resp.GetTotalFileCount(), AudioFileCount: resp.GetAudioFileCount(),
-	}, magnet: magnet, trackers: trackers, at: a.now()}
+	}, magnet: magnet, trackers: trackers, at: a.now(), hasCue: hasCue}
 	a.mu.Lock()
 	a.inspect[hash] = ent
 	a.mu.Unlock()

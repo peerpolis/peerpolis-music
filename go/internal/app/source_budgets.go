@@ -26,7 +26,7 @@ const (
 	albumProviderSoftMin    = 8 * time.Second
 	albumProviderSoftMax    = 20 * time.Second
 	albumProviderCallMax    = 8 * time.Second
-	albumInspectConcurrency = 2
+	albumInspectConcurrency = 4
 	albumInspectCallMin     = 4 * time.Second
 	albumInspectCallMax     = 12 * time.Second
 	albumYouTubeReserveMax  = 10 * time.Second

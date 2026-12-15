@@ -419,6 +419,45 @@ func normalizeHint(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+// UpdateSource replaces one stored AlbumSource in place by source id and
+// returns the stored copy. SourceID/SourceKey identity is preserved.
+func (s *sourceSessionStore) UpdateSource(sessionID, sourceID string, updated resolvers.AlbumSource) (resolvers.AlbumSource, error) {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return resolvers.AlbumSource{}, errSourceSessionMissing
+	}
+	id := strings.TrimSpace(sourceID)
+	if id == "" {
+		return resolvers.AlbumSource{}, errSourceSessionMissing
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok || sess == nil {
+		return resolvers.AlbumSource{}, errSourceSessionMissing
+	}
+	if !sess.ExpiresAt.After(s.now()) {
+		delete(s.sessions, sessionID)
+		if s.byAlbum[sess.AlbumKey] == sessionID {
+			delete(s.byAlbum, sess.AlbumKey)
+		}
+		return resolvers.AlbumSource{}, errSourceSessionExpired
+	}
+	for i := range sess.Result.Sources {
+		existing := sess.Result.Sources[i]
+		if existing.SourceID != id {
+			continue
+		}
+		updated.SourceID = existing.SourceID
+		if strings.TrimSpace(updated.SourceKey) == "" {
+			updated.SourceKey = existing.SourceKey
+		}
+		sess.Result.Sources[i] = updated
+		sess.LastUsedAt = s.now()
+		return updated, nil
+	}
+	return resolvers.AlbumSource{}, errSourceSessionMissing
+}
+
 func (s *sourceSession) SourceByID(sourceID string) (resolvers.AlbumSource, bool) {
 	if s == nil {
 		return resolvers.AlbumSource{}, false

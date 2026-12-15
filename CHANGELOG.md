@@ -6,6 +6,27 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.125.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 91 — Album Choose Sources Inspection Coverage, Honest Downloadability & Track Matching Heuristics
+  ([SPEC.md §8 UI M91](SPEC.md#ui-milestone-91-album-choose-sources-inspection-coverage-honest-downloadability--track-matching-heuristics)).
+
+### Added
+
+- Two-tier album inspection queue: all cached/MetaInfoCache-backed torrent rows inspect instantaneously through `InspectExternalTorrentRequest.Metainfo` (with a verified local pure-Go `.torrent` file-list fallback) without consuming the 8-slot BEP 9 network inspection cap; remaining magnet-only rows are bounded and ordered by relevance tier then seeders, and `albumInspectConcurrency` rises from 2 to 4.
+- Truthful `InspectState` taxonomy (`inspected`, `ready`, `pending`, `uninspected`, `failed`): non-hash external releases such as Archive.org and YouTube Music are immediately `ready`, skipped magnet rows end as `uninspected` instead of stuck `pending`, and provisional representative-track `1/N` matches are cleared when real file lists are inspected.
+- Single-file album image detection (`single_file_image`): a one-audio-file release for a multi-track album with a large continuous file or `.cue` sibling is clearly labeled and disabled with an explicit FLAC+CUE explanation instead of reporting fake missing tracks.
+- On-demand `album.sources.inspect` RPC (`{session_id, source_id}`) that inspects one row, updates the live source session in place (including track candidates, coverage, inspect state, single-file image, downloadability and disable reason), and re-applies current Debrid/cloud state; the dialog gains an `"Inspect Files"` / `"Retry Inspect"` action with Material Symbols icon, `Accessible.name`/description, `HoverToolTip`, busy state and a HintRegistry schema-v2 entry.
+- Honest downloadability and Debrid precedence: `DebridStatusUnknown`/`DebridStatusRateLimited` never erase inspection or coverage disable reasons, seeded (`Seeders > 0`) inspected `not_cached` public torrents remain downloadable via BitTorrent while keeping the cache action available, zero-seeder `not_cached` rows require Debrid caching, and every non-downloadable row carries a specific reason (never the opaque `"This release cannot be downloaded."` fallback).
+- Upgraded `TrackMatcher`/`MatchAlbumTracks` heuristics: single-album and root-level `albumConfidence` from folder/torrent/release names, contraction and apostrophe elision, `&`/`+` ↔ `and`, medley slash handling, expanded Roman numerals (`I`–`XX`), vinyl side prefixes (`A1`/`B2`) with cluster-local side ordering, `"Track 01"`/tight hyphen/underscore separators, broadened symmetric release-noise stripping with verbatim edition tie-breaker bonus, token-level fuzzy Levenshtein matching and subtitle/medley containment, bi-directional multi-disc ↔ flat numbering, Deluxe-safe Pass 2 ordinal recovery, and guarded exact-cardinality positional recovery.
+- UI copy for `uninspected`, `failed` and `single_file_image` rows replaces fake `"at least 1/15 tracks • 14 missing"` coverage with truthful track-list status labels.
+
+### Verification
+
+- `TestM91InspectGroupUsesMetaInfoCacheAndInspectsAllCachedRows`, `TestM91DebridUnknownNeverWipesDisabledReasonAndSeededNotCachedRemainsDownloadable`, `TestM91OnDemandInspectUpdatesLiveSessionAndClearsFakeProvisionalMatch`, `TestM91TrackMatcherRealWorldAlbumHeuristics`, offscreen `m91_ui` + `m22_dialog_ui` + `m33_ui` + `m35_ui` + `m60_ui` + `m24_1_ui` + `m87_ui`, `CGO_ENABLED=0`, `go test -race`, `go vet`, `make proto-check`, `make version-check`, `make release-check`, `make verify`.
+
 ## [0.124.0] - 2026-12-15
 
 ### Milestone

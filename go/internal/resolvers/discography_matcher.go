@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	reLiveOrCompFolder = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:live(?:\s+at|\s+in|\s+from)?|ao\s+vivo|en\s+vivo|in\s+concert|unplugged|bootleg|greatest\s+hits|best\s+of|anthology|essentials|b[- ]?sides|rarities|demo(?:s)?)(?:$|[^a-z0-9])`)
+	reLiveOrCompFolder = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:live(?:\s+at|\s+in|\s+from)?|ao\s+vivo|en\s+vivo|in\s+concert|unplugged|bootleg|greatest\s+hits|best\s+of|anthology|essentials|b[- ]?sides|rarities|demo(?:s)?|compilation|various\s+artists)(?:$|[^a-z0-9])`)
 	reYearInFolder     = regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
 )
 
@@ -141,6 +141,21 @@ func MatchAlbumTracks(
 	tracks []metadata.TrackMeta,
 	qualityProfile string,
 ) AlbumMatchOutcome {
+	return MatchAlbumTracksWithTorrentName(rawFiles, albumArtist, albumTitle, releaseTitle, "", tracks, qualityProfile)
+}
+
+// MatchAlbumTracksWithTorrentName is the additive UI M91 variant that also
+// supplies the torrent's metainfo name for album-context confidence on
+// single-album and root-level releases.
+func MatchAlbumTracksWithTorrentName(
+	rawFiles []*pbv1.ExternalTorrentFile,
+	albumArtist string,
+	albumTitle string,
+	releaseTitle string,
+	torrentName string,
+	tracks []metadata.TrackMeta,
+	qualityProfile string,
+) AlbumMatchOutcome {
 	out := AlbumMatchOutcome{
 		Matches: make(map[int]TrackMatchResult, len(tracks)),
 	}
@@ -174,7 +189,8 @@ func MatchAlbumTracks(
 
 	clusters := ExtractDiscographyClusters(audioFiles)
 	out.Clusters = clusters
-	out.IsDiscography = DetectDiscography(releaseTitle, clusters, len(audioFiles), len(tracks))
+	releaseDetectTitle := firstNonEmpty(strings.TrimSpace(torrentName), strings.TrimSpace(releaseTitle))
+	out.IsDiscography = DetectDiscography(releaseDetectTitle, clusters, len(audioFiles), len(tracks))
 	profile := normalizeQuality(qualityProfile)
 
 	// Normalize album artist/title onto tracks and compute sequential multi-disc offsets.
@@ -206,13 +222,24 @@ func MatchAlbumTracks(
 		seqPos[i] = offset + tr.TrackNumber
 	}
 
+	// Compute cluster-local torrent file positions once (bi-directional
+	// multi-disc <-> flat numbering and vinyl side ordering).
+	filePositions := make(map[int32]torrentFilePosition, len(audioFiles))
+	for i := range clusters {
+		for idx, pos := range computeClusterFilePositions(&clusters[i], albumArtist, albumTitle) {
+			filePositions[idx] = pos
+		}
+	}
+
 	wantLiveOrComp := reLiveOrCompFolder.MatchString(albumTitle)
 	var winnerDir string
 	var winnerFolderScore float64
+	var albumConfidence float64
 	var winnerCluster *DiscographyCluster
 
 	if len(clusters) >= 2 && strings.TrimSpace(albumTitle) != "" {
 		winnerCluster, winnerFolderScore = selectWinningDiscographyCluster(clusters, albumArtist, albumTitle, normTracks, wantLiveOrComp)
+		albumConfidence = winnerFolderScore
 		if winnerCluster != nil {
 			winnerDir = winnerCluster.DirPath
 			out.MatchedFolder = winnerDir
@@ -221,6 +248,19 @@ func MatchAlbumTracks(
 		winnerCluster = &clusters[0]
 		winnerDir = clusters[0].DirPath
 		out.MatchedFolder = winnerDir
+		albumConfidence = max(
+			albumFolderScore(albumTitle, clusters[0].FolderName, albumArtist),
+			albumFolderScore(albumTitle, torrentName, albumArtist),
+			albumFolderScore(albumTitle, releaseTitle, albumArtist),
+		)
+		winnerFolderScore = max(winnerFolderScore, albumConfidence)
+	}
+
+	albumContexts := make([]string, 0, 2)
+	for _, name := range []string{torrentName, releaseTitle} {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			albumContexts = append(albumContexts, trimmed)
+		}
 	}
 
 	type edge struct {
@@ -235,17 +275,17 @@ func MatchAlbumTracks(
 		wantTitle := normalizeComparableTitle(tr.Title)
 		for _, f := range audioFiles {
 			codec, _ := IsAlbumAudioPath(f.Path)
-			res := scoreTorrentAudioFile(f.Path, f.FileIndex, f.SizeBytes, codec, tr, profile)
-
-			// Multi-disc sequential numbering fallback (e.g. Track 13 == Disc 2 Track 1).
-			if res.Breakdown.TrackScore == 0 && seqPos[ti] > 0 {
-				stem := strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
-				_, fileTrack, _ := parseTrackPrefix(stem)
-				if fileTrack == seqPos[ti] {
-					res.Breakdown.TrackScore = 22
-					res.Score += 22
-				}
-			}
+			pos := filePositions[f.FileIndex]
+			res := scoreTorrentAudioFileContext(f.Path, f.FileIndex, f.SizeBytes, codec, tr, profile, trackScoreContext{
+				AlbumContextNames: albumContexts,
+				MBSeqPos:          seqPos[ti],
+				HasFilePos:        pos.found,
+				FileDisc:          pos.disc,
+				FileTrack:         pos.track,
+				FileSeqPos:        pos.seq,
+				IsVinyl:           pos.vinyl,
+				VinylSeqPos:       pos.vinylSeq,
+			})
 
 			cdir := fileCluster[f.FileIndex]
 			sameCluster := winnerDir == "" || cdir == winnerDir
@@ -301,77 +341,28 @@ func MatchAlbumTracks(
 		usedFiles[e.res.FileIndex] = true
 	}
 
-	// Pass 2: Safe in-cluster ordinal track-number recovery when the winning album folder
-	// is clearly established and unused files remain inside that exact folder.
-	if winnerCluster != nil && (len(out.Matches) >= max(2, len(normTracks)/2) || winnerFolderScore >= 30) &&
-		len(winnerCluster.Files) <= len(normTracks)+4 {
-		type numberedFile struct {
-			file    TorrentFile
-			disc    int
-			trackNo int
-			codec   string
+	// Pass 2: Safe in-cluster ordinal track-number recovery when the winning album
+	// context is clearly established and unused files remain inside that exact folder.
+	// Guards: wrong-album, compilation/greatest-hits and live decoys must never be
+	// positionally recovered unless they describe the target release.
+	if winnerCluster != nil {
+		compilationGuard := albumContextLooksCompilation(wantLiveOrComp, winnerCluster.FolderName, torrentName, releaseTitle)
+		allowPass2 := !compilationGuard &&
+			(albumConfidence >= 30 || len(out.Matches) >= max(2, len(normTracks)/3)) &&
+			len(winnerCluster.Files) <= len(normTracks)*2+6
+		if allowPass2 {
+			assignOrdinalRecovery(winnerCluster, normTracks, seqPos, filePositions, out.Matches, usedFiles, profile, albumArtist, albumTitle, true)
 		}
-		unusedClusterFiles := make([]numberedFile, 0, len(winnerCluster.Files))
-		for _, f := range winnerCluster.Files {
-			if usedFiles[f.FileIndex] {
-				continue
-			}
-			stem := strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
-			fd, ft, _ := parseTrackPrefix(stem)
-			if fd == 0 {
-				for _, seg := range extractDirSegments(f.Path) {
-					if d := parseDiscFromFolder(seg); d > 0 {
-						fd = d
-						break
-					}
-				}
-			}
-			codec, _ := IsAlbumAudioPath(f.Path)
-			unusedClusterFiles = append(unusedClusterFiles, numberedFile{
-				file: f, disc: fd, trackNo: ft, codec: codec,
-			})
-		}
-		if len(unusedClusterFiles) > 0 {
-			for ti, tr := range normTracks {
-				if _, done := out.Matches[ti]; done || tr.TrackNumber <= 0 {
-					continue
-				}
-				var pick *numberedFile
-				var pickScore float64
-				for idx := range unusedClusterFiles {
-					nf := &unusedClusterFiles[idx]
-					if usedFiles[nf.file.FileIndex] {
-						continue
-					}
-					trackHit := false
-					switch {
-					case nf.trackNo == tr.TrackNumber && (nf.disc == 0 || tr.DiscNumber == 0 || nf.disc == tr.DiscNumber):
-						trackHit = true
-					case seqPos[ti] > 0 && nf.trackNo == seqPos[ti]:
-						trackHit = true
-					case tr.DiscNumber > 0 && tr.TrackNumber < 100 && nf.trackNo == tr.DiscNumber*100+tr.TrackNumber:
-						trackHit = true
-					}
-					if !trackHit {
-						continue
-					}
-					sc := scoreCodecTieBreaker(profile, nf.codec) + 50
-					if pick == nil || sc > pickScore {
-						pick = nf
-						pickScore = sc
-					}
-				}
-				if pick != nil {
-					out.Matches[ti] = TrackMatchResult{
-						FileIndex: pick.file.FileIndex,
-						Path:      pick.file.Path,
-						SizeBytes: pick.file.SizeBytes,
-						Codec:     pick.codec,
-						Score:     pickScore,
-					}
-					usedFiles[pick.file.FileIndex] = true
-				}
-			}
+
+		// Safe exact-cardinality positional recovery for confirmed albums with
+		// complete monotonic 1..N (or vinyl side) numbering (e.g. transliterated
+		// titles / "Track 01" rips). Same compilation/wrong-album guards apply.
+		exactCardinality := !compilationGuard &&
+			len(winnerCluster.Files) == len(normTracks) &&
+			clusterPositionsComplete(winnerCluster, filePositions, len(normTracks)) &&
+			(albumConfidence >= 35 || len(out.Matches) >= max(2, len(normTracks)/4))
+		if exactCardinality {
+			assignOrdinalRecovery(winnerCluster, normTracks, seqPos, filePositions, out.Matches, usedFiles, profile, albumArtist, albumTitle, false)
 		}
 	}
 
@@ -383,6 +374,295 @@ func MatchAlbumTracks(
 		return out.AllowedFileIndices[i] < out.AllowedFileIndices[j]
 	})
 	return out
+}
+
+type torrentFilePosition struct {
+	found    bool
+	disc     int
+	track    int
+	seq      int
+	vinyl    bool
+	vinylSeq int
+}
+
+func computeClusterFilePositions(cl *DiscographyCluster, albumArtist, albumTitle string) map[int32]torrentFilePosition {
+	out := make(map[int32]torrentFilePosition, len(cl.Files))
+	if cl == nil || len(cl.Files) == 0 {
+		return out
+	}
+	type rawPos struct {
+		file       TorrentFile
+		disc       int
+		track      int
+		vinyl      bool
+		side       int
+		vinylTrack int
+	}
+	raws := make([]rawPos, 0, len(cl.Files))
+	for _, f := range cl.Files {
+		clean := strings.ReplaceAll(strings.TrimSpace(f.Path), "\\", "/")
+		base := path.Base(clean)
+		stem := strings.TrimSuffix(base, path.Ext(base))
+		dirs := extractDirSegments(clean)
+		side, vtrack, _, isVinyl := parseVinylPrefix(stem)
+		disc, track, _ := parseStemTrackInfo(stem, albumArtist, albumTitle, dirs)
+		if disc == 0 {
+			for _, seg := range dirs {
+				if d := parseDiscFromFolder(seg); d > 0 {
+					disc = d
+					break
+				}
+			}
+		}
+		raws = append(raws, rawPos{
+			file: f, disc: disc, track: track,
+			vinyl: isVinyl, side: side, vinylTrack: vtrack,
+		})
+	}
+
+	// Vinyl sides are locally sequential: A1..A5, B1..B5 -> 1..10.
+	sideMax := map[int]int{}
+	for _, r := range raws {
+		if r.vinyl && r.side > 0 && r.vinylTrack > sideMax[r.side] {
+			sideMax[r.side] = r.vinylTrack
+		}
+	}
+	sideOffsets := map[int]int{}
+	if len(sideMax) > 0 {
+		offset := 0
+		for _, side := range sortedIntKeys(sideMax) {
+			sideOffsets[side] = offset
+			offset += sideMax[side]
+		}
+	}
+
+	// Standard per-disc offsets for multi-disc folder/numbered torrents.
+	discMax := map[int]int{}
+	discMin := map[int]int{}
+	for _, r := range raws {
+		if r.vinyl {
+			continue
+		}
+		key := r.disc
+		if key <= 0 {
+			key = 1
+		}
+		if r.track > 0 && r.track < 100 {
+			if r.track > discMax[key] {
+				discMax[key] = r.track
+			}
+			if discMin[key] == 0 || r.track < discMin[key] {
+				discMin[key] = r.track
+			}
+		}
+	}
+	for _, r := range raws {
+		if r.vinyl {
+			continue
+		}
+		key := r.disc
+		if key <= 0 {
+			key = 1
+		}
+		if discMax[key] == 0 && r.track > 0 && r.track > discMax[key] {
+			discMax[key] = r.track
+		}
+	}
+	discOffsets := map[int]int{}
+	if len(discMax) > 0 {
+		offset := 0
+		for _, d := range sortedIntKeys(discMax) {
+			discOffsets[d] = offset
+			offset += discMax[d]
+		}
+	}
+
+	for _, r := range raws {
+		if r.vinyl {
+			if r.side <= 0 || r.vinylTrack <= 0 {
+				out[r.file.FileIndex] = torrentFilePosition{found: true, vinyl: true}
+				continue
+			}
+			seq := sideOffsets[r.side] + r.vinylTrack
+			out[r.file.FileIndex] = torrentFilePosition{
+				found: true, disc: r.side, track: r.vinylTrack, seq: seq,
+				vinyl: true, vinylSeq: seq,
+			}
+			continue
+		}
+		key := r.disc
+		if key <= 0 {
+			key = 1
+		}
+		seq := 0
+		if r.track > 0 {
+			offsetBefore := discOffsets[key]
+			minRaw := discMin[key]
+			// If the raw track numbers already continue globally past the
+			// previous discs (e.g. CD2/06 following a 4-track CD1), keep them.
+			if offsetBefore > 0 && minRaw > offsetBefore {
+				seq = r.track
+			} else {
+				seq = offsetBefore + r.track
+			}
+		}
+		out[r.file.FileIndex] = torrentFilePosition{
+			found: true, disc: r.disc, track: r.track, seq: seq,
+		}
+	}
+	return out
+}
+
+func sortedIntKeys(m map[int]int) []int {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	return keys
+}
+
+func albumFolderScore(albumTitle, name, artist string) float64 {
+	if strings.TrimSpace(albumTitle) == "" {
+		return 0
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed == "." {
+		return 0
+	}
+	cleaned := cleanAlbumFolderName(trimmed, artist)
+	return max(stringMatchScore(albumTitle, trimmed, 45), stringMatchScore(albumTitle, cleaned, 45))
+}
+
+func albumContextLooksCompilation(wantLiveOrComp bool, names ...string) bool {
+	if wantLiveOrComp {
+		return false
+	}
+	for _, name := range names {
+		if strings.TrimSpace(name) != "" && reLiveOrCompFolder.MatchString(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func clusterPositionsComplete(cl *DiscographyCluster, positions map[int32]torrentFilePosition, n int) bool {
+	if cl == nil || n <= 0 || len(cl.Files) != n {
+		return false
+	}
+	seen := make([]bool, n+1)
+	vinylCount := 0
+	for _, f := range cl.Files {
+		pos := positions[f.FileIndex]
+		if !pos.found || pos.seq <= 0 || pos.seq > n || seen[pos.seq] {
+			return false
+		}
+		seen[pos.seq] = true
+		if pos.vinyl {
+			vinylCount++
+		}
+	}
+	if vinylCount != 0 && vinylCount != n {
+		return false
+	}
+	for i := 1; i <= n; i++ {
+		if !seen[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func assignOrdinalRecovery(
+	winnerCluster *DiscographyCluster,
+	normTracks []metadata.TrackMeta,
+	seqPos []int,
+	filePositions map[int32]torrentFilePosition,
+	matches map[int]TrackMatchResult,
+	usedFiles map[int32]bool,
+	profile string,
+	albumArtist, albumTitle string,
+	requireOrdinalTrigger bool,
+) {
+	if winnerCluster == nil {
+		return
+	}
+	type numberedFile struct {
+		file  TorrentFile
+		pos   torrentFilePosition
+		codec string
+	}
+	unused := make([]numberedFile, 0, len(winnerCluster.Files))
+	for _, f := range winnerCluster.Files {
+		if usedFiles[f.FileIndex] {
+			continue
+		}
+		codec, _ := IsAlbumAudioPath(f.Path)
+		unused = append(unused, numberedFile{file: f, pos: filePositions[f.FileIndex], codec: codec})
+	}
+	if len(unused) == 0 {
+		return
+	}
+	for ti, tr := range normTracks {
+		if _, done := matches[ti]; done || tr.TrackNumber <= 0 {
+			continue
+		}
+		wantSeq := seqPos[ti]
+		var pick *numberedFile
+		pickScore := 0.0
+		for idx := range unused {
+			nf := &unused[idx]
+			if usedFiles[nf.file.FileIndex] || !nf.pos.found {
+				continue
+			}
+			trackHit := false
+			switch {
+			case nf.pos.vinyl:
+				trackHit = wantSeq > 0 && nf.pos.vinylSeq == wantSeq
+			case wantSeq > 0 && nf.pos.seq > 0 && nf.pos.seq == wantSeq:
+				trackHit = true
+			case tr.DiscNumber > 0 && tr.TrackNumber < 100 && nf.pos.track == tr.DiscNumber*100+tr.TrackNumber:
+				trackHit = true
+			}
+			if !trackHit {
+				continue
+			}
+			sc := 50.0 + scoreCodecTieBreaker(profile, nf.codec) + albumFileTitleOverlap(tr, nf.file, albumArtist, albumTitle)*0.5
+			if requireOrdinalTrigger {
+				// Penalize ordinal-only matches that are far from an existing title hit
+				// only via the score; the caller already gated the trigger.
+			}
+			if pick == nil || sc > pickScore {
+				pick = nf
+				pickScore = sc
+			}
+		}
+		if pick == nil {
+			continue
+		}
+		matches[ti] = TrackMatchResult{
+			FileIndex: pick.file.FileIndex,
+			Path:      pick.file.Path,
+			SizeBytes: pick.file.SizeBytes,
+			Codec:     pick.codec,
+			Score:     pickScore,
+		}
+		usedFiles[pick.file.FileIndex] = true
+	}
+}
+
+func albumFileTitleOverlap(tr metadata.TrackMeta, f TorrentFile, albumArtist, albumTitle string) float64 {
+	clean := strings.ReplaceAll(strings.TrimSpace(f.Path), "\\", "/")
+	base := path.Base(clean)
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	dirs := extractDirSegments(clean)
+	_, _, cleaned := parseStemTrackInfo(stem, albumArtist, albumTitle, dirs)
+	wantStripped := stripTitleReleaseNoise(tr.Title)
+	candStripped := stripTitleReleaseNoise(cleaned)
+	return max(
+		scoreTitleSimilarity(tr.Title, cleaned, 40),
+		scoreTitleSimilarity(wantStripped, candStripped, 40),
+	)
 }
 
 func selectWinningDiscographyCluster(

@@ -2006,6 +2006,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.albumWarmup.handleCancel(reqJSON)
 		case "album.sources.resolve":
 			return r.handleAlbumSourcesResolve(callCtx, reqJSON)
+		case "album.sources.inspect":
+			return r.handleAlbumSourcesInspect(callCtx, reqJSON)
 		case "album.sources.cancel":
 			return r.handleAlbumSourcesCancel(reqJSON)
 		case "discography.status":

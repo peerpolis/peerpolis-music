@@ -12,9 +12,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
+
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 const (
@@ -354,27 +357,31 @@ func parseResolvedMagnet(rawMagnet, fallbackName string) (resolvedDownload, erro
 // hashing the exact raw byte slice of the "info" dictionary to compute SHA-1 (v1)
 // and/or SHA-256 (v2) infohashes and extracting announce/announce-list trackers.
 func parseTorrentMetainfo(raw []byte, fallbackName string) (resolvedDownload, error) {
+	res, _, err := parseTorrentMetainfoDetails(raw, fallbackName)
+	return res, err
+}
+
+func parseTorrentMetainfoDetails(raw []byte, fallbackName string) (resolvedDownload, parsedInfoMeta, error) {
 	if len(raw) < 2 || raw[0] != 'd' {
-		return resolvedDownload{}, errors.New("invalid .torrent file: expected bencoded dictionary")
+		return resolvedDownload{}, parsedInfoMeta{}, errors.New("invalid .torrent file: expected bencoded dictionary")
 	}
 
 	p := &bencodeParser{data: raw}
 	p.pos = 1 // consume opening 'd'
 
 	var (
-		trackers     []string
-		infoStart    = -1
-		infoEnd      = -1
-		infoName     string
-		infoNameUTF8 string
-		hasPieces    bool
-		hasFileTree  bool
-		metaVersion  int64
+		trackers    []string
+		infoStart   = -1
+		infoEnd     = -1
+		infoMeta    parsedInfoMeta
+		hasPieces   bool
+		hasFileTree bool
+		metaVersion int64
 	)
 
 	for {
 		if p.pos >= len(p.data) {
-			return resolvedDownload{}, errors.New("invalid .torrent file: unexpected EOF in root dictionary")
+			return resolvedDownload{}, parsedInfoMeta{}, errors.New("invalid .torrent file: unexpected EOF in root dictionary")
 		}
 		if p.data[p.pos] == 'e' {
 			p.pos++
@@ -383,7 +390,7 @@ func parseTorrentMetainfo(raw []byte, fallbackName string) (resolvedDownload, er
 
 		keyBytes, err := p.readString()
 		if err != nil {
-			return resolvedDownload{}, fmt.Errorf("invalid .torrent root key: %w", err)
+			return resolvedDownload{}, parsedInfoMeta{}, fmt.Errorf("invalid .torrent root key: %w", err)
 		}
 		key := string(keyBytes)
 
@@ -391,7 +398,7 @@ func parseTorrentMetainfo(raw []byte, fallbackName string) (resolvedDownload, er
 		case "announce":
 			val, err := p.readString()
 			if err != nil {
-				return resolvedDownload{}, fmt.Errorf("invalid .torrent announce: %w", err)
+				return resolvedDownload{}, parsedInfoMeta{}, fmt.Errorf("invalid .torrent announce: %w", err)
 			}
 			if tr := strings.TrimSpace(string(val)); tr != "" {
 				trackers = append(trackers, tr)
@@ -399,30 +406,28 @@ func parseTorrentMetainfo(raw []byte, fallbackName string) (resolvedDownload, er
 		case "announce-list":
 			listTrackers, err := p.readAnnounceList()
 			if err != nil {
-				return resolvedDownload{}, fmt.Errorf("invalid .torrent announce-list: %w", err)
+				return resolvedDownload{}, parsedInfoMeta{}, fmt.Errorf("invalid .torrent announce-list: %w", err)
 			}
 			trackers = append(trackers, listTrackers...)
 		case "info":
 			infoStart = p.pos
-			infoMeta, err := p.readInfoDict()
+			infoMeta, err = p.readInfoDict()
 			if err != nil {
-				return resolvedDownload{}, fmt.Errorf("invalid .torrent info dictionary: %w", err)
+				return resolvedDownload{}, parsedInfoMeta{}, fmt.Errorf("invalid .torrent info dictionary: %w", err)
 			}
 			infoEnd = p.pos
-			infoName = infoMeta.name
-			infoNameUTF8 = infoMeta.nameUTF8
 			hasPieces = infoMeta.hasPieces
 			hasFileTree = infoMeta.hasFileTree
 			metaVersion = infoMeta.metaVersion
 		default:
 			if err := p.skipValue(0); err != nil {
-				return resolvedDownload{}, fmt.Errorf("invalid .torrent field %q: %w", key, err)
+				return resolvedDownload{}, parsedInfoMeta{}, fmt.Errorf("invalid .torrent field %q: %w", key, err)
 			}
 		}
 	}
 
 	if infoStart < 0 || infoEnd <= infoStart || infoEnd > len(raw) {
-		return resolvedDownload{}, errors.New("invalid .torrent file: missing info dictionary")
+		return resolvedDownload{}, parsedInfoMeta{}, errors.New("invalid .torrent file: missing info dictionary")
 	}
 
 	rawInfo := raw[infoStart:infoEnd]
@@ -447,7 +452,7 @@ func parseTorrentMetainfo(raw []byte, fallbackName string) (resolvedDownload, er
 		primaryHash = v2Hex
 	}
 	cleanTrackers := dedupNonEmptyStrings(trackers)
-	displayName := firstNonEmpty(infoNameUTF8, infoName, fallbackName)
+	displayName := firstNonEmpty(infoMeta.nameUTF8, infoMeta.name, fallbackName)
 	magnet := buildHybridMagnetURI(v1Hex, v2Hex, displayName, cleanTrackers)
 
 	return resolvedDownload{
@@ -457,7 +462,14 @@ func parseTorrentMetainfo(raw []byte, fallbackName string) (resolvedDownload, er
 		Trackers:      cleanTrackers,
 		DisplayName:   displayName,
 		Method:        "torrent_file",
-	}, nil
+	}, infoMeta, nil
+}
+
+type parsedTorrentFile struct {
+	length   int64
+	path     []string
+	pathUTF8 []string
+	attr     string
 }
 
 type parsedInfoMeta struct {
@@ -466,6 +478,117 @@ type parsedInfoMeta struct {
 	hasPieces   bool
 	hasFileTree bool
 	metaVersion int64
+	length      int64
+	hasLength   bool
+	files       []parsedTorrentFile
+}
+
+// ParseTorrentFileList is the pure-Go zero-network fallback used when the
+// daemon is unavailable or rejects a verified local metainfo blob. It mirrors
+// the daemon's AudioOnly response: audio files keep their canonical zero-based
+// file_index, counts are reported before filtering, and padding files are
+// skipped. It also reports whether the metainfo contains a sibling .cue file.
+func ParseTorrentFileList(raw []byte, expectedHash string) (*pbv1.InspectExternalTorrentResponse, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, ErrMetainfoInvalid
+	}
+	if len(raw) > MaxSourceMetainfoBytes {
+		return nil, false, ErrMetainfoTooLarge
+	}
+	if _, _, err := VerifyTorrentMetainfo(raw, expectedHash); err != nil {
+		return nil, false, err
+	}
+	res, meta, err := parseTorrentMetainfoDetails(raw, "")
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrMetainfoInvalid, err)
+	}
+	type fullFile struct {
+		index int32
+		path  string
+		size  uint64
+	}
+	all := make([]fullFile, 0, len(meta.files)+1)
+	if len(meta.files) == 0 {
+		name := firstNonEmpty(meta.nameUTF8, meta.name, res.DisplayName)
+		if name != "" && meta.hasLength {
+			all = append(all, fullFile{index: 0, path: path.Clean(name), size: uint64(max(meta.length, int64(0)))})
+		}
+	} else {
+		for i, f := range meta.files {
+			if strings.Contains(f.attr, "p") {
+				continue
+			}
+			parts := f.pathUTF8
+			if len(parts) == 0 {
+				parts = f.path
+			}
+			if len(parts) == 0 {
+				continue
+			}
+			cleanParts := make([]string, 0, len(parts))
+			for _, seg := range parts {
+				seg = strings.TrimSpace(seg)
+				if seg == "" || seg == "." || seg == ".." {
+					continue
+				}
+				cleanParts = append(cleanParts, seg)
+			}
+			if len(cleanParts) == 0 {
+				continue
+			}
+			all = append(all, fullFile{
+				index: int32(i),
+				path:  strings.Join(cleanParts, "/"),
+				size:  uint64(max(f.length, int64(0))),
+			})
+		}
+	}
+	total := len(all)
+	audio := make([]*pbv1.ExternalTorrentFile, 0, total)
+	hasCue := false
+	for _, f := range all {
+		if strings.EqualFold(path.Ext(f.path), ".cue") {
+			hasCue = true
+		}
+		if _, ok := allowedAudioExtensions[strings.ToLower(path.Ext(f.path))]; !ok {
+			continue
+		}
+		audio = append(audio, &pbv1.ExternalTorrentFile{
+			FileIndex: f.index,
+			Path:      f.path,
+			SizeBytes: f.size,
+		})
+	}
+	return &pbv1.InspectExternalTorrentResponse{
+		InfoHash:       res.InfoHash,
+		TorrentName:    firstNonEmpty(meta.nameUTF8, meta.name, res.DisplayName),
+		Files:          audio,
+		TotalFileCount: uint32(total),
+		AudioFileCount: uint32(len(audio)),
+	}, hasCue, nil
+}
+
+func TorrentMetainfoHasCue(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	_, meta, err := parseTorrentMetainfoDetails(raw, "")
+	if err != nil {
+		return false
+	}
+	for _, f := range meta.files {
+		parts := f.pathUTF8
+		if len(parts) == 0 {
+			parts = f.path
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		if strings.EqualFold(path.Ext(parts[len(parts)-1]), ".cue") {
+			return true
+		}
+	}
+	return false
 }
 
 type bencodeParser struct {
@@ -609,6 +732,23 @@ func (p *bencodeParser) readInfoDict() (parsedInfoMeta, error) {
 			} else if err := p.skipValue(1); err != nil {
 				return parsedInfoMeta{}, err
 			}
+		case "length":
+			if p.pos < len(p.data) && p.data[p.pos] == 'i' {
+				v, err := p.readInt()
+				if err != nil {
+					return parsedInfoMeta{}, err
+				}
+				meta.length = v
+				meta.hasLength = true
+			} else if err := p.skipValue(1); err != nil {
+				return parsedInfoMeta{}, err
+			}
+		case "files":
+			files, err := p.readTorrentFilesList()
+			if err != nil {
+				return parsedInfoMeta{}, err
+			}
+			meta.files = files
 		case "pieces":
 			meta.hasPieces = true
 			if err := p.skipValue(1); err != nil {
@@ -633,6 +773,118 @@ func (p *bencodeParser) readInfoDict() (parsedInfoMeta, error) {
 			if err := p.skipValue(1); err != nil {
 				return parsedInfoMeta{}, err
 			}
+		}
+	}
+}
+
+func (p *bencodeParser) readTorrentFilesList() ([]parsedTorrentFile, error) {
+	if p.pos >= len(p.data) || p.data[p.pos] != 'l' {
+		return nil, p.skipValue(1)
+	}
+	p.pos++
+	out := make([]parsedTorrentFile, 0)
+	for {
+		if p.pos >= len(p.data) {
+			return nil, errors.New("unterminated files list")
+		}
+		if p.data[p.pos] == 'e' {
+			p.pos++
+			return out, nil
+		}
+		if p.data[p.pos] != 'd' {
+			if err := p.skipValue(1); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		file, err := p.readTorrentFileDict()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, file)
+	}
+}
+
+func (p *bencodeParser) readTorrentFileDict() (parsedTorrentFile, error) {
+	p.pos++ // consume 'd'
+	var file parsedTorrentFile
+	for {
+		if p.pos >= len(p.data) {
+			return parsedTorrentFile{}, errors.New("unexpected EOF in file dictionary")
+		}
+		if p.data[p.pos] == 'e' {
+			p.pos++
+			return file, nil
+		}
+		keyBytes, err := p.readString()
+		if err != nil {
+			return parsedTorrentFile{}, err
+		}
+		switch string(keyBytes) {
+		case "length":
+			if p.pos < len(p.data) && p.data[p.pos] == 'i' {
+				v, err := p.readInt()
+				if err != nil {
+					return parsedTorrentFile{}, err
+				}
+				file.length = v
+			} else if err := p.skipValue(1); err != nil {
+				return parsedTorrentFile{}, err
+			}
+		case "path":
+			parts, err := p.readStringList()
+			if err != nil {
+				return parsedTorrentFile{}, err
+			}
+			file.path = parts
+		case "path.utf-8":
+			parts, err := p.readStringList()
+			if err != nil {
+				return parsedTorrentFile{}, err
+			}
+			file.pathUTF8 = parts
+		case "attr":
+			if p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+				val, err := p.readString()
+				if err != nil {
+					return parsedTorrentFile{}, err
+				}
+				file.attr = string(val)
+			} else if err := p.skipValue(1); err != nil {
+				return parsedTorrentFile{}, err
+			}
+		default:
+			if err := p.skipValue(1); err != nil {
+				return parsedTorrentFile{}, err
+			}
+		}
+	}
+}
+
+func (p *bencodeParser) readStringList() ([]string, error) {
+	if p.pos >= len(p.data) || p.data[p.pos] != 'l' {
+		return nil, p.skipValue(1)
+	}
+	p.pos++
+	out := make([]string, 0)
+	for {
+		if p.pos >= len(p.data) {
+			return nil, errors.New("unterminated string list")
+		}
+		if p.data[p.pos] == 'e' {
+			p.pos++
+			return out, nil
+		}
+		if p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+			b, err := p.readString()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, string(b))
+			continue
+		}
+		if err := p.skipValue(1); err != nil {
+			return nil, err
 		}
 	}
 }

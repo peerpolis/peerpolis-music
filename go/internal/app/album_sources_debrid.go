@@ -28,7 +28,8 @@ const (
 	albumDebridStateTTL       = 30 * time.Minute
 	albumDebridStateMax       = 512
 
-	debridNotCachedReason = "This Debrid source is not cached yet."
+	debridNotCachedReason            = "This Debrid source is not cached yet."
+	debridNotCachedZeroSeedersReason = "Not cached on Debrid and has 0 torrent seeders. Cache on Debrid to download."
 )
 
 // albumDebridCapability is the per-request snapshot of what the UI may promise.
@@ -185,7 +186,9 @@ func applyAlbumDebridFinalStates(dtos []AlbumSourceDTO, cap albumDebridCapabilit
 			dto.DebridStatus = resolvers.DebridStatusCached
 			dto.DebridStateSource = "cloud"
 			dto.RequiresDebridCache = false
-			dto.DownloadDisabledText = ""
+			if !albumInspectionBlocksDownload(*dto) {
+				dto.DownloadDisabledText = ""
+			}
 			continue
 		case library.DebridCloudQueued, library.DebridCloudDownloading:
 			dto.DebridStatus = ""
@@ -197,7 +200,9 @@ func applyAlbumDebridFinalStates(dtos []AlbumSourceDTO, cap albumDebridCapabilit
 				dto.DebridStatus = resolvers.DebridStatusCached
 				dto.DebridStateSource = "mapping"
 				dto.RequiresDebridCache = false
-				dto.DownloadDisabledText = ""
+				if !albumInspectionBlocksDownload(*dto) {
+					dto.DownloadDisabledText = ""
+				}
 				continue
 			}
 			// Forced refresh, or the mapping provider is gone: re-check this row.
@@ -629,7 +634,42 @@ func (r *Router) applyDebridTerminal(ctx context.Context, plan *albumDebridPlan,
 	return rows
 }
 
+func albumInspectionBlocksDownload(dto AlbumSourceDTO) bool {
+	if dto.SingleFileImage {
+		return true
+	}
+	switch dto.InspectState {
+	case "pending", "uninspected", "failed":
+		return true
+	case "inspected":
+		return dto.Coverage.MatchedTracks == 0
+	}
+	return false
+}
+
+func isDebridDisabledReason(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return trimmed == debridNotCachedReason || trimmed == debridNotCachedZeroSeedersReason
+}
+
+func isInspectionDisabledReason(text string) bool {
+	switch strings.TrimSpace(text) {
+	case "",
+		"Available when the source search finishes.",
+		"File list not inspected yet. Click Inspect Files to check tracks.",
+		"Could not read torrent file list (no peers responded). Retry Inspect Files.",
+		"Could not read torrent file list (daemon disconnected).",
+		"Single-file album image (CUE/FLAC); individual tracks are not split.",
+		"No audio files in this release matched the album tracklist.":
+		return true
+	}
+	return false
+}
+
 func (r *Router) setDebridResult(dto *AlbumSourceDTO, status, providerID, providerName, stateSource, reason string, checkedAt time.Time) {
+	if dto == nil {
+		return
+	}
 	prev := dto.DebridStatus
 	dto.DebridStatus = status
 	dto.DebridProviderID = providerID
@@ -640,18 +680,43 @@ func (r *Router) setDebridResult(dto *AlbumSourceDTO, status, providerID, provid
 	switch status {
 	case resolvers.DebridStatusCached:
 		dto.RequiresDebridCache = false
+		if albumInspectionBlocksDownload(*dto) {
+			return
+		}
 		dto.Delivery = resolvers.DeliveryDebrid
-		if prev == resolvers.DebridStatusNotCached {
+		if prev == resolvers.DebridStatusNotCached || isDebridDisabledReason(dto.DownloadDisabledText) {
 			dto.Downloadable = true
 			dto.DownloadDisabledText = ""
 		}
 	case resolvers.DebridStatusNotCached:
-		dto.Downloadable = false
-		dto.RequiresDebridCache = true
-		dto.DownloadDisabledText = debridNotCachedReason
+		switch {
+		case albumInspectionBlocksDownload(*dto):
+			// Keep the truthful inspection/coverage disable reason intact; a
+			// Debrid cache result cannot fix an uninspected/failed/unsplittable row.
+			dto.Downloadable = false
+			dto.RequiresDebridCache = dto.Seeders <= 0
+		case dto.Seeders <= 0:
+			dto.Downloadable = false
+			dto.RequiresDebridCache = true
+			dto.DownloadDisabledText = debridNotCachedZeroSeedersReason
+		case dto.InspectState == "inspected" && dto.Coverage.MatchedTracks > 0 && !dto.SingleFileImage:
+			// A seeded public swarm stays directly downloadable via BitTorrent
+			// while DebridStatus stays not_cached so the UI still offers caching.
+			dto.Downloadable = true
+			dto.RequiresDebridCache = false
+			dto.Delivery = resolvers.DeliverySwarm
+			dto.DownloadDisabledText = ""
+		default:
+			// Seeded but not inspected/covered: never erase the inspection or
+			// coverage disable reason with a misleading zero-seeder message.
+			dto.RequiresDebridCache = true
+		}
 	case resolvers.DebridStatusUnknown, resolvers.DebridStatusRateLimited:
 		dto.RequiresDebridCache = false
-		dto.DownloadDisabledText = ""
+		if prev == resolvers.DebridStatusNotCached && !albumInspectionBlocksDownload(*dto) && !isInspectionDisabledReason(dto.DownloadDisabledText) {
+			dto.Downloadable = true
+			dto.DownloadDisabledText = ""
+		}
 	}
 }
 

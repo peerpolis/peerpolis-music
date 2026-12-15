@@ -2082,3 +2082,28 @@ set_target_properties(test_m90_ui PROPERTIES
 )
 
 add_test(NAME m90_ui COMMAND test_m90_ui)
+
+# UI Milestone 91: album source inspection coverage, truthful downloadability
+# copy, on-demand Inspect Files/Retry Inspect and single-file image detection.
+qt_add_executable(test_m91_ui
+    test_m91_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m91_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m91_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m91_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m91_ui COMMAND test_m91_ui)

@@ -81,6 +81,7 @@ type AlbumSourceDTO struct {
 	Coverage               AlbumSourceCoverage        `json:"coverage"`
 	UnmatchedCount         int                        `json:"unmatched_count"`
 	UnmatchedTracks        []resolvers.UnmatchedTrack `json:"unmatched_tracks,omitempty"`
+	SingleFileImage        bool                       `json:"single_file_image,omitempty"`
 	DebridStatus           string                     `json:"debrid_status,omitempty"`
 	DebridProviderID       string                     `json:"debrid_provider_id,omitempty"`
 	DebridProviderName     string                     `json:"debrid_provider_name,omitempty"`
@@ -609,7 +610,8 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 				Provisional: src.InspectState == "pending",
 			},
 			UnmatchedCount: src.UnmatchedCount, UnmatchedTracks: src.Unmatched,
-			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
+			SingleFileImage: src.SingleFileImage,
+			DebridStatus:    src.DebridStatus, DebridProviderID: src.DebridProviderID,
 			DebridProviderName: src.DebridProvider, Downloadable: src.Downloadable,
 			RequiresDebridCache: src.RequiresDebrid, DownloadDisabledText: src.DisabledReason,
 		}
@@ -629,9 +631,11 @@ func mapAlbumSources(r *Router, sources []resolvers.AlbumSource, includeIDs bool
 			dto.DebridCloudJobID = job.JobID
 			dto.DebridCloudProgressPct = job.ProgressPercent
 			if job.Status == library.DebridCloudReady {
-				dto.Downloadable = true
 				dto.RequiresDebridCache = false
-				dto.DownloadDisabledText = ""
+				if !albumInspectionBlocksDownload(dto) {
+					dto.Downloadable = true
+					dto.DownloadDisabledText = ""
+				}
 			}
 		}
 		applyAlbumDebridCapabilityState(&dto, cap)
@@ -671,7 +675,8 @@ func mapLateAlbumSources(sources []resolvers.AlbumSource, includeIDs bool) []Alb
 				Provisional: src.InspectState == "pending",
 			},
 			UnmatchedCount: src.UnmatchedCount, UnmatchedTracks: src.Unmatched,
-			DebridStatus: src.DebridStatus, DebridProviderID: src.DebridProviderID,
+			SingleFileImage: src.SingleFileImage,
+			DebridStatus:    src.DebridStatus, DebridProviderID: src.DebridProviderID,
 			DebridProviderName: src.DebridProvider, Downloadable: src.Downloadable,
 			RequiresDebridCache: src.RequiresDebrid, DownloadDisabledText: src.DisabledReason,
 		}
@@ -721,6 +726,92 @@ func cloudJobRank(state string) int {
 	default:
 		return 3
 	}
+}
+
+// AlbumSourcesInspectRequest is the album.sources.inspect payload.
+type AlbumSourcesInspectRequest struct {
+	SessionID string `json:"session_id"`
+	SourceID  string `json:"source_id"`
+}
+
+// AlbumSourcesInspectResponse is the album.sources.inspect result.
+type AlbumSourcesInspectResponse struct {
+	SessionID string         `json:"session_id"`
+	Source    AlbumSourceDTO `json:"source"`
+}
+
+// UI Milestone 91: inspect one album source row on demand (MetaInfoCache first,
+// else bounded BEP 9), update the live session in place and return the DTO.
+func (r *Router) handleAlbumSourcesInspect(ctx context.Context, reqJSON []byte) []byte {
+	if r.albumSources == nil || r.sourceSessions == nil {
+		return EncodeError(errors.New("album source resolver is not initialized"))
+	}
+	var req AlbumSourcesInspectRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid album.sources.inspect request."))
+	}
+	sessionID := strings.TrimSpace(req.SessionID)
+	sourceID := strings.TrimSpace(req.SourceID)
+	if sessionID == "" || sourceID == "" {
+		return EncodeErrorCode("invalid_argument", errors.New("Invalid album.sources.inspect request."))
+	}
+	sess, err := r.sourceSessions.Get(sessionID)
+	if err != nil {
+		return EncodeErrorCode("session_expired", errors.New("Sources expired. Refresh before inspecting."))
+	}
+	source, ok := sess.SourceByID(sourceID)
+	if !ok {
+		return EncodeErrorCode("source_not_found", errors.New("That source is no longer available. Refresh sources."))
+	}
+	tracks := append([]metadata.TrackMeta(nil), sess.Tracks...)
+	albumTitle := ""
+	if len(tracks) > 0 {
+		albumTitle = strings.TrimSpace(tracks[0].AlbumTitle)
+	}
+	artistName := strings.TrimSpace(sess.ArtistName)
+	if artistName == "" && len(tracks) > 0 {
+		artistName = strings.TrimSpace(tracks[0].ArtistName)
+	}
+	budgets := r.sourceBudgets()
+	updated, inspectErr := r.albumSources.InspectSingleSource(ctx, source, resolvers.AlbumSourceInspectOptions{
+		Tracks:     tracks,
+		AlbumTitle: albumTitle,
+		ArtistName: artistName,
+		Timeout:    budgets.AlbumInspectCall,
+	})
+	stored, updateErr := r.sourceSessions.UpdateSource(sess.ID, sourceID, updated)
+	if updateErr != nil {
+		if errors.Is(updateErr, errSourceSessionExpired) {
+			return EncodeErrorCode("session_expired", errors.New("Sources expired. Refresh before inspecting."))
+		}
+		return EncodeErrorCode("source_not_found", errors.New("That source is no longer available. Refresh sources."))
+	}
+	if inspectErr != nil && r.logger != nil {
+		r.logger.Debug("album source on-demand inspect failed", "source_id", sourceID, "error", inspectErr)
+	}
+	cap := r.albumDebridCapability(strings.TrimSpace(sess.ClientToken) != "")
+	dtos := mapAlbumSources(r, []resolvers.AlbumSource{stored}, true, nil, cap)
+	applyAlbumDebridFinalStates(dtos, cap, false)
+	if len(dtos) == 0 {
+		return EncodeErrorCode("source_not_found", errors.New("That source is no longer available. Refresh sources."))
+	}
+	dto := dtos[0]
+	// Re-apply a cached Debrid answer already learned after the session render.
+	if st, ok := r.debridStates.get(sess.AlbumKey, stored.InfoHash); ok && st.Status == resolvers.DebridStatusCached {
+		dto.DebridStatus = resolvers.DebridStatusCached
+		dto.DebridProviderID = st.ProviderID
+		dto.DebridProviderName = st.ProviderName
+		dto.RequiresDebridCache = false
+		if !albumInspectionBlocksDownload(dto) {
+			dto.Downloadable = true
+			dto.DownloadDisabledText = ""
+			dto.Delivery = resolvers.DeliveryDebrid
+		}
+		if !st.CheckedAt.IsZero() {
+			dto.DebridCheckedAtUnixMS = st.CheckedAt.UnixMilli()
+		}
+	}
+	return EncodeOK(AlbumSourcesInspectResponse{SessionID: sess.ID, Source: dto})
 }
 
 func (r *Router) handleAlbumSourcesCancel(reqJSON []byte) []byte {
