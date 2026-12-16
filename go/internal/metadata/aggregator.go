@@ -84,6 +84,9 @@ func NewAggregator(opts AggregatorOptions) *MetadataAggregator {
 		hd.SelectedDecade = config.NormalizeHomeDecade(hd.SelectedDecade)
 	}
 
+	if opts.Artwork != nil && opts.Cache != nil {
+		opts.Artwork.WithNegativeCache(opts.Cache)
+	}
 	return &MetadataAggregator{
 		settings:              opts.Settings,
 		homeDiscover:          hd,

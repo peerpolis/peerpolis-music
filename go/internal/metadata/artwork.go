@@ -11,14 +11,33 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/peerpolis/peerpolis-music/go/internal/library"
 )
 
 // DefaultAccentHex is the fallback Spotify-inspired ambient accent color when artwork is unavailable.
 const DefaultAccentHex = "#1DB954"
+
+const (
+	// artworkNegativeTTL bounds how long a permanent artwork miss (404/410 or
+	// undecodable bytes) is remembered before retrying the network.
+	artworkNegativeTTL = 24 * time.Hour
+	// artworkFetchTimeout caps a single artwork download so one stalled CDN node
+	// cannot hold a progressive worker slot for the full HTTP client timeout.
+	artworkFetchTimeout = 6 * time.Second
+	// maxArtworkNegativeEntries bounds the in-memory negative cache.
+	maxArtworkNegativeEntries = 4096
+)
+
+// ErrArtworkNotFound is returned when artwork is known to be permanently
+// missing (negative-cached 404/410 or invalid image bytes).
+var ErrArtworkNotFound = errors.New("artwork not found")
 
 // ArtworkStats reports disk usage for the local artwork cache directory.
 type ArtworkStats struct {
@@ -36,6 +55,10 @@ type ArtworkCache struct {
 
 	fetchMu sync.Mutex
 	locks   map[string]*sync.Mutex
+
+	negMu     sync.Mutex
+	negCache  map[string]time.Time
+	metaCache *library.MetadataCache
 }
 
 // NewArtworkCache creates a disk-backed artwork cache in dir.
@@ -45,7 +68,120 @@ func NewArtworkCache(dir string, client *RateLimitedHTTPClient) *ArtworkCache {
 		client:      client,
 		accentCache: make(map[string]string),
 		locks:       make(map[string]*sync.Mutex),
+		negCache:    make(map[string]time.Time),
 	}
+}
+
+// WithNegativeCache attaches a persistent MetadataCache used to remember
+// permanent artwork misses (UI M96). Returns the receiver for chaining.
+func (a *ArtworkCache) WithNegativeCache(cache *library.MetadataCache) *ArtworkCache {
+	if a == nil {
+		return a
+	}
+	a.negMu.Lock()
+	a.metaCache = cache
+	a.negMu.Unlock()
+	return a
+}
+
+// LookupCached checks the local artwork directory for rawURL without making any
+// HTTP request. It returns the cached path and dominant accent color when present.
+func (a *ArtworkCache) LookupCached(rawURL string) (localPath, accentHex string, ok bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", DefaultAccentHex, false
+	}
+	if a == nil || a.dir == "" {
+		return "", DefaultAccentHex, false
+	}
+	key := hashKey(trimmed)
+	existing := a.findExisting(key)
+	if existing == "" {
+		return "", DefaultAccentHex, false
+	}
+	return existing, a.ExtractAccentHexFromFile(existing), true
+}
+
+func (a *ArtworkCache) negativeCached(ctx context.Context, key string) bool {
+	if a == nil {
+		return false
+	}
+	now := time.Now()
+	a.negMu.Lock()
+	if expiresAt, ok := a.negCache[key]; ok {
+		if now.Before(expiresAt) {
+			a.negMu.Unlock()
+			return true
+		}
+		delete(a.negCache, key)
+	}
+	metaCache := a.metaCache
+	a.negMu.Unlock()
+
+	if metaCache != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		entry, found, err := metaCache.Get(ctx, "artwork:miss:"+key)
+		if err == nil && found && entry != nil && !entry.Expired {
+			a.negMu.Lock()
+			if a.negCache == nil {
+				a.negCache = make(map[string]time.Time)
+			}
+			if len(a.negCache) >= maxArtworkNegativeEntries {
+				a.negCache = make(map[string]time.Time)
+			}
+			a.negCache[key] = now.Add(artworkNegativeTTL)
+			a.negMu.Unlock()
+			return true
+		}
+	}
+	return false
+}
+
+func (a *ArtworkCache) recordNegative(ctx context.Context, key string) {
+	if a == nil {
+		return
+	}
+	now := time.Now()
+	a.negMu.Lock()
+	if a.negCache == nil {
+		a.negCache = make(map[string]time.Time)
+	}
+	if len(a.negCache) >= maxArtworkNegativeEntries {
+		for k, exp := range a.negCache {
+			if !now.Before(exp) {
+				delete(a.negCache, k)
+			}
+		}
+		if len(a.negCache) >= maxArtworkNegativeEntries {
+			a.negCache = make(map[string]time.Time)
+		}
+	}
+	a.negCache[key] = now.Add(artworkNegativeTTL)
+	metaCache := a.metaCache
+	a.negMu.Unlock()
+
+	if metaCache != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_ = metaCache.Set(ctx, library.CacheEntry{
+			Key:         "artwork:miss:" + key,
+			Provider:    "artwork",
+			EntityType:  "artwork_miss",
+			PayloadJSON: "{}",
+		}, artworkNegativeTTL)
+	}
+}
+
+func (a *ArtworkCache) clearNegative(key string) {
+	if a == nil {
+		return
+	}
+	a.negMu.Lock()
+	delete(a.negCache, key)
+	a.negMu.Unlock()
 }
 
 // Dir returns the artwork cache directory path.
@@ -63,6 +199,9 @@ func (a *ArtworkCache) Ensure(ctx context.Context, rawURL string) (string, strin
 	if a == nil || a.dir == "" {
 		return "", DefaultAccentHex, errors.New("artwork cache is not initialized")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	key := hashKey(trimmed)
 	keyLock := a.lockFor(key)
@@ -73,23 +212,39 @@ func (a *ArtworkCache) Ensure(ctx context.Context, rawURL string) (string, strin
 		return existing, a.ExtractAccentHexFromFile(existing), nil
 	}
 
+	if a.negativeCached(ctx, key) {
+		return "", DefaultAccentHex, ErrArtworkNotFound
+	}
+
 	if a.client == nil {
 		return "", DefaultAccentHex, errors.New("artwork http client is nil")
 	}
 
-	resp, err := a.client.Get(ctx, trimmed, RequestOptions{
+	fetchCtx, cancelFetch := context.WithTimeout(ctx, artworkFetchTimeout)
+	defer cancelFetch()
+
+	resp, err := a.client.Get(fetchCtx, trimmed, RequestOptions{
 		Accept: "image/jpeg, image/png, image/*",
 	})
 	if err != nil {
+		var statusErr *HTTPStatusError
+		if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
+			a.recordNegative(ctx, key)
+			return "", DefaultAccentHex, fmt.Errorf("%w: %v", ErrArtworkNotFound, err)
+		}
+		// Transient transport errors, timeouts, 429 and 5xx are never
+		// negative-cached so a later visit can retry cleanly.
 		return "", DefaultAccentHex, fmt.Errorf("download artwork %q: %w", trimmed, err)
 	}
 	if len(resp.Body) == 0 {
-		return "", DefaultAccentHex, errors.New("empty artwork response")
+		a.recordNegative(ctx, key)
+		return "", DefaultAccentHex, fmt.Errorf("%w: empty artwork response", ErrArtworkNotFound)
 	}
 
 	img, format, err := image.Decode(bytes.NewReader(resp.Body))
 	if err != nil {
-		return "", DefaultAccentHex, fmt.Errorf("decode artwork %q: %w", trimmed, err)
+		a.recordNegative(ctx, key)
+		return "", DefaultAccentHex, fmt.Errorf("%w: decode artwork: %v", ErrArtworkNotFound, err)
 	}
 
 	ext := ".jpg"
@@ -126,6 +281,7 @@ func (a *ArtworkCache) Ensure(ctx context.Context, rawURL string) (string, strin
 	a.accentMu.Lock()
 	a.accentCache[targetPath] = accent
 	a.accentMu.Unlock()
+	a.clearNegative(key)
 
 	return targetPath, accent, nil
 }
@@ -324,6 +480,10 @@ func (a *ArtworkCache) Clear() (int64, error) {
 	a.accentMu.Lock()
 	a.accentCache = make(map[string]string)
 	a.accentMu.Unlock()
+
+	a.negMu.Lock()
+	a.negCache = make(map[string]time.Time)
+	a.negMu.Unlock()
 
 	entries, err := os.ReadDir(a.dir)
 	if err != nil {

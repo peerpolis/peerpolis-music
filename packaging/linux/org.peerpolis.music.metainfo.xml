@@ -34,6 +34,22 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.133.0" date="2026-12-16">
+      <description>
+        <p>
+          Artist and Album pages now render progressively as data arrives
+          instead of blocking on long metadata and artwork waterfalls:
+          MusicBrainz discography and tracklists appear immediately while
+          ListenBrainz popularity, biographies, covers, availability badges and
+          early album headers stream in through cancellable patches without
+          resetting lists or losing focus. Cover Art Archive misses are
+          negative-cached for 24 hours with bounded per-image timeouts,
+          artist enrichers run in parallel, and Similar Artists ("Fans Also
+          Like") now show circular portraits while strictly honoring the
+          user's Deezer, TheAudioDB and Fanart.tv provider toggles.
+        </p>
+      </description>
+    </release>
     <release version="0.132.0" date="2026-12-16">
       <description>
         <p>

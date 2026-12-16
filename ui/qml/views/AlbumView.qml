@@ -10,6 +10,10 @@ ScrollView {
     property bool loading: false
     property string errorMessage: ""
     property string pendingRequestId: ""
+    // UI Milestone 96: progressive catalog streaming state.
+    property int viewTokenSeq: 0
+    property string activeViewToken: ""
+    property bool enriching: false
 
     property string albumTitle: ""
     property string artistMbid: ""
@@ -551,6 +555,14 @@ ScrollView {
     function leaveView() {
         cancelWarmup()
         cacheStatusDebounce.stop()
+        if (activeViewToken.length > 0 && typeof coreBridge !== "undefined" && coreBridge && coreBridge.coreConnected) {
+            coreBridge.callAsyncParams("catalog.cancel", {
+                kind: "album",
+                view_token: activeViewToken
+            })
+        }
+        activeViewToken = ""
+        enriching = false
         // A catalog response that lands after the route changed must not repaint
         // the hidden view or start a warmup for an album the user already left.
         pendingRequestId = ""
@@ -562,6 +574,7 @@ ScrollView {
         albumMbid = mbid ? mbid.trim() : ""
         loading = false
         loaded = false
+        enriching = false
         errorMessage = ""
         pendingRequestId = ""
         pendingSaveToggleRequestId = ""
@@ -608,15 +621,17 @@ ScrollView {
         labelName = data && data.label ? data.label : ""
         trackCount = data && data.track_count ? data.track_count : (data && data.tracks ? data.tracks.length : 0)
         totalDurationMs = data && data.total_duration_ms ? data.total_duration_ms : 0
-        accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
+        if (data && data.accent_hex) accentHex = data.accent_hex
         isSaved = !!(data && data.is_saved)
         var coverPath = data && data.cover_full_path
             ? data.cover_full_path
             : (data && data.cover_thumb_path ? data.cover_thumb_path : "")
+        if (coverPath.length === 0) coverPath = coverThumbPath
         coverThumbPath = coverPath
         coverUrl = coverPath.length > 0 && coreBridge ? coreBridge.toFileUrl(coverPath) : ""
         tracklistModel.setItems(data && data.tracks ? data.tracks : [])
         tracklistGeneration += 1
+        enriching = !!(data && data.enriching)
         loaded = true
         pendingRequestId = ""
         startWarmup(data && data.tracks ? data.tracks : [], albumTitle, artistName)
@@ -683,7 +698,13 @@ ScrollView {
             return
         }
         loading = true
-        pendingRequestId = coreBridge.callAsyncParams("catalog.album", { mbid: albumMbid })
+        viewTokenSeq += 1
+        activeViewToken = "album-" + viewTokenSeq
+        pendingRequestId = coreBridge.callAsyncParams("catalog.album", {
+            mbid: albumMbid,
+            progressive: true,
+            view_token: activeViewToken
+        })
     }
 
     contentWidth: availableWidth
@@ -691,6 +712,7 @@ ScrollView {
 
     JsonListModel {
         id: tracklistModel
+        objectName: "albumTracklistModel"
     }
 
     // §4.4/§5.3: cache.album.updated is debounced before re-querying cache.album.status.
@@ -783,6 +805,59 @@ ScrollView {
         }
 
         function onCoreEvent(eventType, payloadJson) {
+            if (eventType === "catalog.album.patch") {
+                var patch = null
+                try { patch = JSON.parse(payloadJson) } catch (e) { return }
+                if (!patch) return
+                if (albumView.albumMbid.length === 0) return
+                var patchMbid = String(patch.mbid || "")
+                var patchRg = String(patch.release_group_mbid || "")
+                if (patchMbid !== albumView.albumMbid && patchRg !== albumView.albumMbid) return
+                if (albumView.activeViewToken.length > 0
+                        && String(patch.view_token || "") !== albumView.activeViewToken) return
+                var section = String(patch.section || "")
+                if (section === "header") {
+                    if (patch.title && String(patch.title).length > 0) albumView.albumTitle = String(patch.title)
+                    if (patch.artist_name && String(patch.artist_name).length > 0) albumView.artistName = String(patch.artist_name)
+                    if (patch.artist_mbid && String(patch.artist_mbid).length > 0) albumView.artistMbid = String(patch.artist_mbid)
+                    if (patch.release_type && String(patch.release_type).length > 0) albumView.releaseType = String(patch.release_type)
+                    if (patch.release_date !== undefined) albumView.releaseDate = String(patch.release_date || "")
+                } else if (section === "cover") {
+                    var newFull = patch.cover_full_path ? String(patch.cover_full_path) : ""
+                    var newThumb = patch.cover_thumb_path ? String(patch.cover_thumb_path) : ""
+                    var newPath = newFull.length > 0 ? newFull : newThumb
+                    if (newPath.length > 0) {
+                        albumView.coverThumbPath = newPath
+                        albumView.coverUrl = coreBridge ? coreBridge.toFileUrl(newPath) : ""
+                        for (var ci = 0; ci < tracklistModel.count; ++ci) {
+                            var item = tracklistModel.get(ci)
+                            if (!item) continue
+                            var trackId = albumView.canonicalTrackKey(item)
+                            if (trackId.length > 0) {
+                                tracklistModel.patchItemById(trackId, { cover_path: newPath })
+                            }
+                        }
+                    }
+                    if (patch.accent_hex && String(patch.accent_hex).length > 0) {
+                        albumView.accentHex = String(patch.accent_hex)
+                    }
+                } else if (section === "availability") {
+                    var availTracks = patch.tracks && patch.tracks.length !== undefined ? patch.tracks : []
+                    for (var ai = 0; ai < availTracks.length; ++ai) {
+                        var at = availTracks[ai]
+                        if (!at) continue
+                        var tier = at.availability_tier ? String(at.availability_tier) : ""
+                        if (tier.length === 0) continue
+                        var key = at.track_key ? String(at.track_key) : (at.recording_mbid ? String(at.recording_mbid) : "")
+                        if (key.length > 0) {
+                            tracklistModel.patchItemById(key, { availability_tier: tier })
+                        }
+                    }
+                } else if (section === "done") {
+                    albumView.enriching = false
+                }
+                return
+            }
             if (eventType === "album.warmup") {
                 var payload = null
                 try { payload = JSON.parse(payloadJson) } catch (e) { return }

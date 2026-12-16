@@ -6,6 +6,83 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.133.0] - 2026-12-16
+
+### Milestone
+
+- [UI M96 — Progressive Artist & Album Streaming Load, Non-Blocking Artwork Pipeline & Similar Artist Portraits](SPEC.md#ui-milestone-96-progressive-artist--album-streaming-load-non-blocking-artwork-pipeline--similar-artist-portraits)
+
+### Added
+
+- Progressive, cancellable catalog streaming for Artist and Album pages:
+  `EntityIDRequest` now accepts additive `progressive` and `view_token`
+  fields, `catalog.artist` / `catalog.album` return Stage 1 immediately, and
+  background enrichment streams `catalog.artist.patch` (`popular_tracks`,
+  `popular_availability`, `enrichment`, `similar_artists`,
+  `similar_artist_avatar`, active-`albums`-first `album_cover`, `done`) and
+  `catalog.album.patch` (`header`, `cover`, `availability`, `done`).
+- `catalog.cancel` command plus automatic per-slot job superseding in
+  `Router`; `Router.Stop()` cancels active progressive contexts and waits for
+  all background goroutines to finish.
+- Similar Artists ("Fans Also Like") now receive circular portraits through
+  `EnricherSuite.ResolveArtistPortraitURL` and cache-only
+  `LookupCachedArtistPortraitURL`, strictly honoring `DeezerEnabled`,
+  `TheAudioDBEnabled` and `FanartTVEnabled`; already-cached portraits populate
+  immediately without extra HTTP.
+- `ArtworkCache.LookupCached` (zero-HTTP disk check), `WithNegativeCache`
+  24 h negative cache for permanent 404/410/invalid-image misses (transient
+  5xx/429/timeouts are never negative-cached), and a bounded 6 s per-image
+  fetch timeout.
+- `MusicBrainzClient.GetAlbumWithProgress` for early album `header` emission
+  while a cold release tracklist waits on the MusicBrainz rate limit.
+- `JsonListModel.patchItemById` for flicker-free in-place row updates via
+  `dataChanged` without `modelReset`, scroll jump, or focus loss.
+- Progressive QML states in `ArtistView` and `AlbumView`: Stage 1 discography
+  and tracklist render immediately, inline popular skeleton replaces a false
+  "No popularity data" message while ListenBrainz is in flight, and hint
+  artwork is preserved until enriched paths arrive.
+
+### Changed
+
+- `EnricherSuite.EnrichArtist` runs TheAudioDB, Fanart.tv, Last.fm and Deezer
+  concurrently with 4 s per-provider sub-contexts and deterministic merging.
+- `fetchDeezerArtistPortrait` queries `limit=3`, verifies normalized artist
+  names to reject homonyms, caches the resolved URL for 7 days, and prefers
+  `picture_big`/`picture_medium`/`picture_xl`.
+- `Main.qml` calls `artistView.leaveView()` (mirroring `albumView.leaveView()`)
+  when leaving or switching the `Artist` route, cancelling the active job.
+
+### Fixed
+
+- Artist pages no longer block 10–30+ s on sequential ListenBrainz/enricher
+  calls, portrait/banner downloads, hidden-tab Cover Art Archive barriers, or
+  availability annotation; album pages no longer block on Cover Art Archive
+  500 px downloads or availability annotation, and the 500 px cover fetch now
+  starts in parallel with the MusicBrainz request.
+- Missing Cover Art Archive covers no longer re-trigger slow 404 requests on
+  every visit; exact disk lookups and negative caching skip them instantly.
+- Similar artist portraits no longer mismatch homonymous artists with
+  different names, and protected legacy synchronous `catalog.artist` /
+  `catalog.album` callers remain unchanged and fully compatible.
+
+### Verification
+
+- `TestM96ArtworkNegativeCacheAndLookupCached`,
+  `TestM96ParallelEnrichersAndDeezerPortraitMatch`,
+  `TestM96ProgressiveArtistReturnsFastBeforeSlowCoversAndStreamsPatches`,
+  `TestM96ProgressiveAlbumStartsCoverInParallelAndStreamsAvailability`,
+  `TestM96ProgressiveCancellationPreventsStalePatches`,
+  `TestM96ProgressiveStopCancelsActiveJobs`,
+  `TestM96SimilarArtistsPopulatePortraitsRespectingDeezerToggle`,
+  `TestM96Ui::patchItemByIdUpdatesInPlaceWithoutModelReset`,
+  `TestM96Ui::artistViewStreamsDiscographyCoversAndSimilarPortraits`,
+  `TestM96Ui::albumViewStreamsHeaderCoverAndAvailabilityInPlace`; three
+  consecutive green runs of `m96_ui`, `m15_ui`, `m15_navigation`, `m23_ui`,
+  `m77_ui`, `m80_ui`, `m94_ui`, `m95_ui`, `m24_ui`, `m24_1_ui`, `m76_ui`,
+  `m87_ui`; `CGO_ENABLED=0` Go tests and `-race` targeted suites; `go vet`;
+  `make cache-status`, `make proto-check`, `make version-check`,
+  `make release-check`, `make verify`.
+
 ## [0.132.0] - 2026-12-16
 
 ### Milestone

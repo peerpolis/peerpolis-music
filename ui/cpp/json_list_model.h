@@ -50,6 +50,7 @@ public:
 
     Q_INVOKABLE bool loadJson(const QString& jsonArrayString);
     Q_INVOKABLE void setItems(const QVariantList& items);
+    Q_INVOKABLE bool patchItemById(const QString& itemId, const QVariantMap& patch);
     void setJsonArray(const QJsonArray& array);
     Q_INVOKABLE void clear();
     Q_INVOKABLE QVariantMap get(int index) const;

@@ -10,6 +10,12 @@ ScrollView {
     property bool loading: false
     property string errorMessage: ""
     property string pendingRequestId: ""
+    // UI Milestone 96: progressive catalog streaming state.
+    property int viewTokenSeq: 0
+    property string activeViewToken: ""
+    property bool enriching: false
+    property bool popularLoading: false
+    property bool relatedLoading: false
 
     property string artistName: ""
     property string disambiguation: ""
@@ -189,7 +195,7 @@ ScrollView {
     property int popularVisibleCount: 10
     readonly property int popularBatchSize: 10
     readonly property bool popularHasMore: popularVisibleCount < popularTracksAll.length
-    readonly property bool popularEmpty: loaded && !loading && popularTracksAll.length === 0
+    readonly property bool popularEmpty: loaded && !loading && !popularLoading && popularTracksAll.length === 0
 
     function normalizePopularTracks(items) {
         var out = []
@@ -216,11 +222,11 @@ ScrollView {
         popularVisibleCount = Math.min(popularTracksAll.length, popularVisibleCount + popularBatchSize)
         refreshPopularModel()
     }
-    JsonListModel { id: albumsModel }
-    JsonListModel { id: singlesModel }
-    JsonListModel { id: compilationsModel }
-    JsonListModel { id: liveModel }
-    JsonListModel { id: relatedArtistsModel }
+    JsonListModel { id: albumsModel; objectName: "artistAlbumsModel" }
+    JsonListModel { id: singlesModel; objectName: "artistSinglesModel" }
+    JsonListModel { id: compilationsModel; objectName: "artistCompilationsModel" }
+    JsonListModel { id: liveModel; objectName: "artistLiveModel" }
+    JsonListModel { id: relatedArtistsModel; objectName: "artistRelatedArtistsModel" }
 
     readonly property var discographyTabs: [
         { key: "Albums", label: qsTr("Albums"), model: albumsModel },
@@ -238,12 +244,30 @@ ScrollView {
         }
     }
 
+    function leaveView() {
+        if (activeViewToken.length > 0 && typeof coreBridge !== "undefined" && coreBridge && coreBridge.coreConnected) {
+            coreBridge.callAsyncParams("catalog.cancel", {
+                kind: "artist",
+                view_token: activeViewToken
+            })
+        }
+        activeViewToken = ""
+        pendingRequestId = ""
+        loading = false
+        enriching = false
+        popularLoading = false
+        relatedLoading = false
+    }
+
     function resetForNavigation(mbid, hint) {
         artistMbid = mbid ? mbid.trim() : ""
         loading = false
         loaded = false
         errorMessage = ""
         pendingRequestId = ""
+        enriching = false
+        popularLoading = false
+        relatedLoading = false
         pendingFollowToggleRequestId = ""
         pendingFollowStateRequestId = ""
         followStateKnown = false
@@ -286,10 +310,12 @@ ScrollView {
         country = data && data.country ? data.country : ""
         bio = data && data.bio ? data.bio : ""
         genres = data && data.genres ? data.genres : []
-        accentHex = data && data.accent_hex ? data.accent_hex : "#1DB954"
-        avatarLocalPath = data && data.avatar_local_path ? data.avatar_local_path : ""
+        if (data && data.accent_hex) accentHex = data.accent_hex
+        var nextAvatar = data && data.avatar_local_path ? data.avatar_local_path : ""
+        if (nextAvatar.length === 0) nextAvatar = avatarLocalPath
+        avatarLocalPath = nextAvatar
         avatarUrl = avatarLocalPath.length > 0 && coreBridge ? coreBridge.toFileUrl(avatarLocalPath) : ""
-        bannerUrl = data && data.banner_local_path && coreBridge ? coreBridge.toFileUrl(data.banner_local_path) : ""
+        if (data && data.banner_local_path && coreBridge) bannerUrl = coreBridge.toFileUrl(data.banner_local_path)
         if (!followStateKnown) {
             isFollowed = !!(data && data.is_followed)
             followStateKnown = true
@@ -308,6 +334,9 @@ ScrollView {
         else if (singlesModel.count > 0) activeDiscographyTab = "Singles"
         else if (compilationsModel.count > 0) activeDiscographyTab = "Compilations"
         else if (liveModel.count > 0) activeDiscographyTab = "Live"
+        enriching = !!(data && data.enriching)
+        popularLoading = enriching && popularTracksAll.length === 0
+        relatedLoading = enriching && relatedArtistsModel.count === 0
         loaded = true
         pendingRequestId = ""
         requestHashtags()
@@ -333,11 +362,120 @@ ScrollView {
             return
         }
         loading = true
-        pendingRequestId = coreBridge.callAsyncParams("catalog.artist", { mbid: artistMbid })
+        viewTokenSeq += 1
+        activeViewToken = "artist-" + viewTokenSeq
+        pendingRequestId = coreBridge.callAsyncParams("catalog.artist", {
+            mbid: artistMbid,
+            progressive: true,
+            view_token: activeViewToken
+        })
+    }
+
+    function applyArtistPatch(p) {
+        if (!p) return
+        var section = String(p.section || "")
+        if (section === "popular_tracks") {
+            var tracks = p.popular_tracks && p.popular_tracks.length !== undefined ? p.popular_tracks : []
+            popularTracksAll = normalizePopularTracks(tracks)
+            popularVisibleCount = Math.min(popularBatchSize, popularTracksAll.length)
+            refreshPopularModel()
+            popularLoading = false
+        } else if (section === "popular_availability") {
+            var patches = p.tracks && p.tracks.length !== undefined ? p.tracks : []
+            var tiers = ({})
+            for (var i = 0; i < patches.length; ++i) {
+                var tr = patches[i]
+                if (!tr) continue
+                var tier = tr.availability_tier ? String(tr.availability_tier) : ""
+                if (tier.length === 0) continue
+                var recId = tr.recording_mbid ? String(tr.recording_mbid) : ""
+                var tkey = tr.track_key ? String(tr.track_key) : ""
+                if (recId.length > 0) tiers[recId] = tier
+                if (tkey.length > 0) tiers[tkey] = tier
+            }
+            var updated = []
+            for (var j = 0; j < popularTracksAll.length; ++j) {
+                var item = Object.assign({}, popularTracksAll[j])
+                var key = item.recording_mbid ? String(item.recording_mbid) : canonicalTrackKey(item)
+                var pkey = item.track_key ? String(item.track_key) : ""
+                var nextTier = tiers[key] ? tiers[key] : (pkey.length > 0 && tiers[pkey] ? tiers[pkey] : "")
+                if (nextTier.length > 0) item.availability_tier = nextTier
+                updated.push(item)
+            }
+            popularTracksAll = updated
+            for (var k = 0; k < patches.length; ++k) {
+                var pt = patches[k]
+                if (!pt) continue
+                var patchKey = pt.track_key ? String(pt.track_key) : (pt.recording_mbid ? String(pt.recording_mbid) : "")
+                var patchTier = pt.availability_tier ? String(pt.availability_tier) : ""
+                if (patchKey.length > 0 && patchTier.length > 0) {
+                    popularTracksModel.patchItemById(patchKey, { availability_tier: patchTier })
+                }
+            }
+        } else if (section === "enrichment") {
+            if (p.bio && String(p.bio).length > 0) artistView.bio = String(p.bio)
+            if (p.avatar_local_path && String(p.avatar_local_path).length > 0) {
+                artistView.avatarLocalPath = String(p.avatar_local_path)
+                artistView.avatarUrl = coreBridge ? coreBridge.toFileUrl(artistView.avatarLocalPath) : ""
+            }
+            if (p.banner_local_path && String(p.banner_local_path).length > 0 && coreBridge) {
+                artistView.bannerUrl = coreBridge.toFileUrl(String(p.banner_local_path))
+            }
+            if (p.accent_hex && String(p.accent_hex).length > 0) {
+                artistView.accentHex = String(p.accent_hex)
+            }
+        } else if (section === "similar_artists") {
+            var similar = p.similar_artists && p.similar_artists.length !== undefined ? p.similar_artists : []
+            relatedArtistsModel.setItems(similar)
+            relatedLoading = false
+        } else if (section === "similar_artist_avatar") {
+            var targetId = p.target_mbid ? String(p.target_mbid) : ""
+            var avatarPatch = {}
+            if (p.avatar_local_path && String(p.avatar_local_path).length > 0) {
+                avatarPatch.avatar_local_path = String(p.avatar_local_path)
+            }
+            if (p.accent_hex && String(p.accent_hex).length > 0) {
+                avatarPatch.accent_hex = String(p.accent_hex)
+            }
+            if (targetId.length > 0 && Object.keys(avatarPatch).length > 0) {
+                relatedArtistsModel.patchItemById(targetId, avatarPatch)
+            }
+        } else if (section === "album_cover") {
+            var bucket = String(p.bucket || "albums")
+            var rgId = p.release_group_mbid ? String(p.release_group_mbid) : ""
+            var coverPatch = {}
+            if (p.cover_thumb_path && String(p.cover_thumb_path).length > 0) {
+                coverPatch.cover_thumb_path = String(p.cover_thumb_path)
+            }
+            if (p.accent_hex && String(p.accent_hex).length > 0) {
+                coverPatch.accent_hex = String(p.accent_hex)
+            }
+            if (rgId.length > 0 && Object.keys(coverPatch).length > 0) {
+                var bucketModel = bucket === "singles" ? singlesModel
+                    : (bucket === "compilations" ? compilationsModel
+                    : (bucket === "live" ? liveModel : albumsModel))
+                bucketModel.patchItemById(rgId, coverPatch)
+            }
+        } else if (section === "done") {
+            artistView.enriching = false
+            artistView.popularLoading = false
+            artistView.relatedLoading = false
+        }
     }
 
     Connections {
         target: coreBridge
+        function onCoreEvent(eventType, payloadJson) {
+            if (eventType !== "catalog.artist.patch") return
+            var p = null
+            try { p = JSON.parse(payloadJson) } catch (e) { return }
+            if (!p) return
+            if (String(p.mbid || "") !== artistView.artistMbid) return
+            if (artistView.activeViewToken.length > 0
+                    && String(p.view_token || "") !== artistView.activeViewToken) return
+            artistView.applyArtistPatch(p)
+        }
+
         function onCallCompleted(requestId, method, ok, data, error) {
             if (method === "library.followedArtists.status" && requestId === artistView.pendingFollowStateRequestId) {
                 artistView.pendingFollowStateRequestId = ""
@@ -719,6 +857,30 @@ ScrollView {
                 delegate: Item {
                     required property int index
                     objectName: "artistPopularSkeleton"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 54
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: Theme.spaceMd
+                        Skeleton { Layout.preferredWidth: 40; Layout.preferredHeight: 40 }
+                        Skeleton { Layout.fillWidth: true; Layout.preferredHeight: 14; variant: "text" }
+                    }
+                }
+            }
+        }
+
+        // UI Milestone 96: inline popular skeleton while ListenBrainz is in flight.
+        ColumnLayout {
+            visible: artistView.loaded && artistView.popularLoading && popularTracksModel.count === 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            spacing: Theme.spaceSm
+            Repeater {
+                model: 3
+                delegate: Item {
+                    required property int index
+                    objectName: "artistPopularInlineSkeleton"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 54
                     RowLayout {

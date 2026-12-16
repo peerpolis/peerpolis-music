@@ -2,10 +2,12 @@ package metadata
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/config"
@@ -50,54 +52,87 @@ func NewEnricherSuite(endpoints Endpoints, httpClient *RateLimitedHTTPClient, ca
 	}
 }
 
-// EnrichArtist queries enabled optional enrichers for artist banner, portrait, bio, and similar artists.
+const enricherProviderTimeout = 4 * time.Second
+
+// EnrichArtist queries enabled optional enrichers for artist banner, portrait,
+// bio, and similar artists concurrently, merging deterministically (UI M96).
 func (e *EnricherSuite) EnrichArtist(ctx context.Context, settings config.MetadataSettings, mbid, artistName string) ArtistEnrichment {
 	var result ArtistEnrichment
 	if e == nil {
 		return result
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	mbid = strings.TrimSpace(mbid)
+	artistName = strings.TrimSpace(artistName)
 
-	if settings.TheAudioDBEnabled && strings.TrimSpace(settings.TheAudioDBAPIKey) != "" && strings.TrimSpace(mbid) != "" {
-		if bio, avatar, banner, err := e.fetchTheAudioDB(ctx, settings.TheAudioDBAPIKey, mbid); err == nil {
-			if result.Bio == "" {
-				result.Bio = bio
+	var (
+		wg sync.WaitGroup
+
+		tadbBio, tadbAvatar, tadbBanner string
+		fanartAvatar, fanartBanner      string
+		lastFMBio                       string
+		lastFMSimilar                   []ArtistSummary
+		deezerAvatar                    string
+	)
+
+	if settings.TheAudioDBEnabled && strings.TrimSpace(settings.TheAudioDBAPIKey) != "" && mbid != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, enricherProviderTimeout)
+			defer cancel()
+			if bio, avatar, banner, err := e.fetchTheAudioDB(pctx, settings.TheAudioDBAPIKey, mbid); err == nil {
+				tadbBio, tadbAvatar, tadbBanner = bio, avatar, banner
 			}
-			if result.AvatarURL == "" {
-				result.AvatarURL = avatar
-			}
-			if result.BannerURL == "" {
-				result.BannerURL = banner
-			}
-		}
+		}()
 	}
 
-	if settings.FanartTVEnabled && strings.TrimSpace(settings.FanartTVAPIKey) != "" && strings.TrimSpace(mbid) != "" {
-		if avatar, banner, err := e.fetchFanartTV(ctx, settings.FanartTVAPIKey, mbid); err == nil {
-			if result.BannerURL == "" {
-				result.BannerURL = banner
+	if settings.FanartTVEnabled && strings.TrimSpace(settings.FanartTVAPIKey) != "" && mbid != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, enricherProviderTimeout)
+			defer cancel()
+			if avatar, banner, err := e.fetchFanartTV(pctx, settings.FanartTVAPIKey, mbid); err == nil {
+				fanartAvatar, fanartBanner = avatar, banner
 			}
-			if result.AvatarURL == "" {
-				result.AvatarURL = avatar
-			}
-		}
+		}()
 	}
 
-	if settings.LastFMEnabled && strings.TrimSpace(settings.LastFMAPIKey) != "" && (strings.TrimSpace(mbid) != "" || strings.TrimSpace(artistName) != "") {
-		if bio, similar, err := e.fetchLastFM(ctx, settings.LastFMAPIKey, mbid, artistName); err == nil {
-			if result.Bio == "" {
-				result.Bio = bio
+	if settings.LastFMEnabled && strings.TrimSpace(settings.LastFMAPIKey) != "" && (mbid != "" || artistName != "") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, enricherProviderTimeout)
+			defer cancel()
+			if bio, similar, err := e.fetchLastFM(pctx, settings.LastFMAPIKey, mbid, artistName); err == nil {
+				lastFMBio = bio
+				lastFMSimilar = similar
 			}
-			if len(similar) > 0 {
-				result.SimilarArtists = append(result.SimilarArtists, similar...)
-			}
-		}
+		}()
 	}
 
-	if settings.DeezerEnabled && result.AvatarURL == "" && strings.TrimSpace(artistName) != "" {
-		if avatar, err := e.fetchDeezerArtistPortrait(ctx, artistName); err == nil && avatar != "" {
-			result.AvatarURL = avatar
-		}
+	if settings.DeezerEnabled && artistName != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, enricherProviderTimeout)
+			defer cancel()
+			if avatar, err := e.fetchDeezerArtistPortrait(pctx, artistName); err == nil {
+				deezerAvatar = avatar
+			}
+		}()
 	}
+
+	wg.Wait()
+
+	// Deterministic merge order: TheAudioDB -> Fanart.tv -> Last.fm -> Deezer.
+	result.Bio = firstNonEmpty(tadbBio, lastFMBio)
+	result.BannerURL = firstNonEmpty(tadbBanner, fanartBanner)
+	result.AvatarURL = firstNonEmpty(tadbAvatar, fanartAvatar, deezerAvatar)
+	result.SimilarArtists = append(result.SimilarArtists, lastFMSimilar...)
 
 	return result
 }
@@ -231,18 +266,107 @@ func (e *EnricherSuite) fetchLastFM(ctx context.Context, apiKey, mbid, artistNam
 
 func (e *EnricherSuite) fetchDeezerArtistPortrait(ctx context.Context, artistName string) (string, error) {
 	q := strings.TrimSpace(artistName)
-	reqURL := fmt.Sprintf("%s/search/artist?q=%s&limit=1", strings.TrimRight(e.endpoints.Deezer, "/"), url.QueryEscape(q))
-	cacheKey := fmt.Sprintf("deezer:portrait:%s", strings.ToLower(q))
-
-	var resp deezerArtistSearchResponse
-	if err := fetchCachedJSON(ctx, e.http, e.cache, providerDeezer, "artist_portrait", cacheKey, reqURL, enricher24Hour, &resp); err != nil {
-		return "", err
-	}
-	if len(resp.Data) == 0 {
+	if q == "" || e == nil {
 		return "", nil
 	}
-	a := resp.Data[0]
-	return firstNonEmpty(a.PictureXL, a.PictureBig, a.PictureMedium), nil
+	reqURL := fmt.Sprintf("%s/search/artist?q=%s&limit=3", strings.TrimRight(e.endpoints.Deezer, "/"), url.QueryEscape(q))
+	cacheKey := fmt.Sprintf("deezer:portrait:v2:%s", strings.ToLower(q))
+
+	var resp deezerArtistSearchResponse
+	if err := fetchCachedJSON(ctx, e.http, e.cache, providerDeezer, "artist_portrait", cacheKey, reqURL, enricher7DayTTL, &resp); err != nil {
+		return "", err
+	}
+	return pickDeezerPortrait(resp, artistName), nil
+}
+
+// pickDeezerPortrait selects a portrait only when the returned candidate name
+// matches the requested artist by normalized name; a single strong containment
+// match is accepted, otherwise no portrait is returned to avoid homonyms.
+func pickDeezerPortrait(resp deezerArtistSearchResponse, artistName string) string {
+	if len(resp.Data) == 0 {
+		return ""
+	}
+	want := foldRadioName(artistName)
+	if want == "" {
+		return ""
+	}
+	for _, item := range resp.Data {
+		if foldRadioName(item.Name) == want {
+			return firstNonEmpty(item.PictureBig, item.PictureMedium, item.PictureXL)
+		}
+	}
+	if len(resp.Data) == 1 {
+		cand := foldRadioName(resp.Data[0].Name)
+		if cand != "" && len(want) >= 3 &&
+			(strings.Contains(cand, want) || strings.Contains(want, cand)) {
+			return firstNonEmpty(resp.Data[0].PictureBig, resp.Data[0].PictureMedium, resp.Data[0].PictureXL)
+		}
+	}
+	return ""
+}
+
+// ResolveArtistPortraitURL resolves a portrait URL for a related artist while
+// strictly honoring the user's provider toggles (UI M96).
+func (e *EnricherSuite) ResolveArtistPortraitURL(ctx context.Context, settings config.MetadataSettings, mbid, artistName string) (string, error) {
+	if e == nil {
+		return "", nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	mbid = strings.TrimSpace(mbid)
+	artistName = strings.TrimSpace(artistName)
+
+	if settings.DeezerEnabled && artistName != "" {
+		if avatar, err := e.fetchDeezerArtistPortrait(ctx, artistName); err == nil && avatar != "" {
+			return avatar, nil
+		}
+	}
+	if settings.TheAudioDBEnabled && strings.TrimSpace(settings.TheAudioDBAPIKey) != "" && mbid != "" {
+		if _, avatar, _, err := e.fetchTheAudioDB(ctx, settings.TheAudioDBAPIKey, mbid); err == nil && avatar != "" {
+			return avatar, nil
+		}
+	}
+	if settings.FanartTVEnabled && strings.TrimSpace(settings.FanartTVAPIKey) != "" && mbid != "" {
+		if avatar, _, err := e.fetchFanartTV(ctx, settings.FanartTVAPIKey, mbid); err == nil && avatar != "" {
+			return avatar, nil
+		}
+	}
+	return "", nil
+}
+
+// LookupCachedArtistPortraitURL returns a previously cached Deezer portrait URL
+// without making any HTTP request (UI M96 Stage 1 warm path).
+func (e *EnricherSuite) LookupCachedArtistPortraitURL(ctx context.Context, settings config.MetadataSettings, mbid, artistName string) string {
+	if e == nil || e.cache == nil {
+		return ""
+	}
+	q := strings.TrimSpace(artistName)
+	if q == "" {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lower := strings.ToLower(q)
+	keys := []string{
+		"deezer:portrait:v2:" + lower,
+		"deezer:portrait:" + lower,
+	}
+	for _, key := range keys {
+		entry, found, err := e.cache.Get(ctx, key)
+		if err != nil || !found || entry == nil || entry.Expired {
+			continue
+		}
+		var resp deezerArtistSearchResponse
+		if json.Unmarshal([]byte(entry.PayloadJSON), &resp) != nil {
+			continue
+		}
+		if url := pickDeezerPortrait(resp, q); url != "" {
+			return url
+		}
+	}
+	return ""
 }
 
 func stripHTML(in string) string {

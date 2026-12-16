@@ -127,8 +127,10 @@ type SearchRequest struct {
 
 // EntityIDRequest is the request payload for catalog.artist and catalog.album.
 type EntityIDRequest struct {
-	MBID string `json:"mbid"`
-	ID   string `json:"id,omitempty"`
+	MBID        string `json:"mbid"`
+	ID          string `json:"id,omitempty"`
+	Progressive bool   `json:"progressive,omitempty"`
+	ViewToken   string `json:"view_token,omitempty"`
 }
 
 func (r EntityIDRequest) resolvedID() string {
@@ -587,6 +589,14 @@ type Router struct {
 	searchCacheGen uint64
 	searchNow      func() time.Time
 
+	// UI M96: one active background progressive catalog job per view slot.
+	catalogMu       sync.Mutex
+	catalogStopping bool
+	activeArtistJob *progressiveCatalogJob
+	activeAlbumJob  *progressiveCatalogJob
+	catalogWG       sync.WaitGroup
+	catalogViewSeq  atomic.Uint64
+
 	// UI M68: deterministic desktop clock, update-check cache/seams and the
 	// diagnostics-bundle preview cache/seams. All are test-only overrides when
 	// nil except desktopNow (defaults to time.Now).
@@ -658,6 +668,9 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	r.catalogMu.Lock()
+	r.catalogStopping = false
+	r.catalogMu.Unlock()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1356,6 +1369,9 @@ func (r *Router) Stop() {
 		earlyCancel()
 	}
 	r.inventoryPublisherWG.Wait()
+	// UI M96: cancel in-flight progressive catalog jobs and wait for their
+	// goroutines before tearing down stores and closing SQLite.
+	r.stopProgressiveCatalog()
 
 	if r.debridSource != nil {
 		r.debridSource.Close()
@@ -1678,6 +1694,8 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleCatalogArtist(callCtx, agg, reqJSON)
 		case "catalog.album":
 			return r.handleCatalogAlbum(callCtx, agg, reqJSON)
+		case "catalog.cancel":
+			return r.handleCatalogCancel(reqJSON)
 		case "catalog.lyrics":
 			return r.handleCatalogLyrics(callCtx, agg, reqJSON)
 		case "library.overview":
@@ -2668,6 +2686,9 @@ func (r *Router) handleCatalogArtist(ctx context.Context, agg *metadata.Metadata
 	if agg == nil {
 		return EncodeError(errors.New("metadata aggregator is not initialized"))
 	}
+	if req.Progressive {
+		return r.handleCatalogArtistProgressive(ctx, agg, req)
+	}
 
 	artist, err := agg.GetArtist(ctx, req.resolvedID())
 	if err != nil {
@@ -2694,6 +2715,9 @@ func (r *Router) handleCatalogAlbum(ctx context.Context, agg *metadata.MetadataA
 	}
 	if agg == nil {
 		return EncodeError(errors.New("metadata aggregator is not initialized"))
+	}
+	if req.Progressive {
+		return r.handleCatalogAlbumProgressive(ctx, agg, req)
 	}
 
 	album, err := agg.GetAlbum(ctx, req.resolvedID())

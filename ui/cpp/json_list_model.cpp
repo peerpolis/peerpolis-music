@@ -155,6 +155,32 @@ void JsonListModel::setItems(const QVariantList& items) {
     emit countChanged();
 }
 
+bool JsonListModel::patchItemById(const QString& itemId, const QVariantMap& patch) {
+    const QString target = itemId.trimmed();
+    if (target.isEmpty() || patch.isEmpty()) {
+        return false;
+    }
+    for (int row = 0; row < m_items.size(); ++row) {
+        const QVariantMap& item = m_items.at(row);
+        bool match = firstNonEmptyString(item, {"id", "playlist_id", "release_group_mbid", "album_key", "mbid", "artist_key", "recording_mbid", "track_key"}) == target;
+        if (!match) {
+            match = item.value(QStringLiteral("recording_mbid")).toString() == target
+                || item.value(QStringLiteral("track_key")).toString() == target
+                || item.value(QStringLiteral("mbid")).toString() == target;
+        }
+        if (!match) {
+            continue;
+        }
+        for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
+            m_items[row].insert(it.key(), it.value());
+        }
+        const QModelIndex idx = index(row, 0);
+        emit dataChanged(idx, idx);
+        return true;
+    }
+    return false;
+}
+
 void JsonListModel::clear() {
     if (m_items.isEmpty()) {
         return;

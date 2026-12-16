@@ -348,6 +348,14 @@ func (m *MusicBrainzClient) GetArtist(ctx context.Context, mbid string) (*Artist
 
 // GetAlbum fetches a release-group (or direct release MBID) and resolves its preferred release tracklist.
 func (m *MusicBrainzClient) GetAlbum(ctx context.Context, mbid string) (*AlbumMeta, error) {
+	return m.GetAlbumWithProgress(ctx, mbid, nil)
+}
+
+// GetAlbumWithProgress behaves like GetAlbum but optionally invokes
+// onReleaseGroup as soon as the release-group header is known and the release
+// tracklist is not cached yet, so progressive views can paint the header before
+// waiting on the MusicBrainz 1 req/sec rate limit (UI M96).
+func (m *MusicBrainzClient) GetAlbumWithProgress(ctx context.Context, mbid string, onReleaseGroup func(*AlbumMeta)) (*AlbumMeta, error) {
 	id := strings.TrimSpace(mbid)
 	if id == "" {
 		return nil, errors.New("album mbid must not be empty")
@@ -381,6 +389,19 @@ func (m *MusicBrainzClient) GetAlbum(ctx context.Context, mbid string) (*AlbumMe
 	preferred := pickPreferredRelease(rg.Releases)
 	if preferred == "" {
 		return album, nil
+	}
+
+	if onReleaseGroup != nil {
+		releaseCached := false
+		if m.cache != nil {
+			if entry, found, getErr := m.cache.Get(ctx, fmt.Sprintf("mb:release:%s", preferred)); getErr == nil && found && entry != nil && !entry.Expired {
+				releaseCached = true
+			}
+		}
+		if !releaseCached {
+			header := *album
+			onReleaseGroup(&header)
+		}
 	}
 
 	return m.getReleaseAsAlbum(ctx, preferred, album)

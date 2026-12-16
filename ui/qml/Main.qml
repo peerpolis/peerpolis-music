@@ -1274,6 +1274,9 @@ ApplicationWindow {
         if (prev && prev.view === "Album" && (route.view !== "Album" || route.id !== prev.id)) {
             albumView.leaveView()
         }
+        if (prev && prev.view === "Artist" && (route.view !== "Artist" || route.id !== prev.id)) {
+            artistView.leaveView()
+        }
         if (prev && prev.view === "Settings" && route.view !== "Settings") {
             settingsView.closeInlineOverlays()
             FocusContext.clearEscapeBlockers()
