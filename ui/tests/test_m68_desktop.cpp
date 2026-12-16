@@ -5,6 +5,7 @@
 
 #include "audio_controller.h"
 #include "cast_controller.h"
+#include "desktop_integration.h"
 #include "fake_cast_backend.h"
 #include "single_instance.h"
 #include "test_audio_backend.h"
@@ -96,6 +97,7 @@ private slots:
     void trayIconAndTooltipFollowPlayback();
     void trayMenuRebuildsOnStateChange();
     void trayQuitAsksQml();
+    void desktopIntegrationRequestQuitEmitsSignal();
     void noTrayDisablesControls();
     void singleInstanceRaisesFirst();
     void updateCheckerStates();
@@ -187,6 +189,15 @@ void TestM68TrayActionsAndMiniPlayer::trayQuitAsksQml()
     tray.setPresenter(&presenter);
     QSignalSpy quitSpy(&tray, &TrayController::quitRequested);
     QVERIFY(presenter.trigger(QStringLiteral("quit")));
+    QCOMPARE(quitSpy.count(), 1);
+}
+
+void TestM68TrayActionsAndMiniPlayer::desktopIntegrationRequestQuitEmitsSignal()
+{
+    AudioController audio(std::make_unique<MockAudioBackend>());
+    DesktopIntegration desktop(nullptr, &audio);
+    QSignalSpy quitSpy(&desktop, &DesktopIntegration::quitRequested);
+    desktop.requestQuit();
     QCOMPARE(quitSpy.count(), 1);
 }
 

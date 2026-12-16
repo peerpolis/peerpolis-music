@@ -378,7 +378,10 @@ int main(int argc, char* argv[]) {
             }
         }
     });
-    QObject::connect(&mprisController, &MprisController::quitRequested, &app, &QCoreApplication::quit);
+    // UI Milestone 68.1: every explicit quit (tray, MPRIS, shortcut) is owned
+    // by the QML quit flow so busy confirmation and window surfacing apply.
+    QObject::connect(&mprisController, &MprisController::quitRequested, &desktopIntegration,
+                     &DesktopIntegration::requestQuit);
 #endif
 
     QObject::connect(

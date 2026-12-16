@@ -60,10 +60,22 @@ ApplicationWindow {
 
     function requestDesktopQuit() {
         var busy = root.hasCtrl && (audioController.playing || audioController.activeDownloadsCount > 0)
-        if (busy) {
-            quitDialog.open()
-        } else {
+        if (!busy) {
             Qt.quit()
+            return
+        }
+        // UI Milestone 68.1: the confirmation dialog renders in this window's
+        // overlay. Surface the window first (closing karaoke lyrics, hiding the
+        // mini player) so the prompt is never opened on a hidden or covered
+        // window.
+        if (!root.visible || miniPlayerWindow.visible || fullscreenLyrics.visible) {
+            showMainWindowFromTray()
+        } else {
+            root.raise()
+            root.requestActivate()
+        }
+        if (!quitDialog.opened) {
+            quitDialog.open()
         }
     }
 
@@ -1807,6 +1819,13 @@ Timer {
     }
 
     Shortcut {
+        objectName: "shortcut_quitApp"
+        sequences: Shortcuts.sequences("quitApp")
+        enabled: Shortcuts.isEnabled("quitApp", root.shortcutContext)
+        onActivated: root.requestDesktopQuit()
+    }
+
+    Shortcut {
         objectName: "shortcut_escape"
         sequences: Shortcuts.sequences("escape")
         enabled: FocusContext.escapeBlockers === 0 && !root.inputMethodComposing && !nowPlayingSheet.opened
@@ -3271,6 +3290,13 @@ Timer {
             anchors.fill: parent
             onCloseRequested: miniPlayerWindow.visible = false
             onOpenMainRequested: root.showMainWindowFromTray()
+        }
+
+        Shortcut {
+            objectName: "shortcut_quitApp"
+            sequences: Shortcuts.sequences("quitApp")
+            enabled: Shortcuts.isEnabled("quitApp", root.shortcutContext)
+            onActivated: root.requestDesktopQuit()
         }
     }
 

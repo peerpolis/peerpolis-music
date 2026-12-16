@@ -151,6 +151,8 @@ private slots:
     void bundlePreviewBeforeSave();
     void bundleShowsRedactionNotice();
     void quitConfirmationWithActivePlayback();
+    void trayQuitWithPlaybackShowsConfirmationOnHiddenWindow();
+    void hiddenWindowMiniPlayerAndFullscreenClosedBeforeQuitDialog();
     void accessibilityAndHints();
 };
 
@@ -505,6 +507,103 @@ void TestM68Ui::quitConfirmationWithActivePlayback()
     QTest::qWait(10);
     QVERIFY(click(findControl(dialog, QStringLiteral("desktopQuitConfirmButton"))));
     QTRY_COMPARE(confirmSpy.count(), 1);
+}
+
+void TestM68Ui::trayQuitWithPlaybackShowsConfirmationOnHiddenWindow()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    FakeDesktopIntegration desktop;
+    Harness harness;
+    harness.expose(&bridge, &audio, &desktop);
+
+    audio.playing = true;
+    auto component = harness.comp(QStringLiteral("Main"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QObject> root(component->create(harness.engine.rootContext()));
+    QVERIFY(root != nullptr);
+    auto* window = qobject_cast<QQuickWindow*>(root.get());
+    QVERIFY(window != nullptr);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    // Tray Quit while playing and hidden to the tray must surface the window
+    // so the confirmation dialog is actually visible.
+    window->hide();
+    QTRY_VERIFY(!window->isVisible());
+    emit desktop.quitRequested();
+    QTRY_VERIFY(window->isVisible());
+
+    QObject* dialog = window->findChild<QObject*>(QStringLiteral("desktopQuitDialog"));
+    QVERIFY(dialog != nullptr);
+    QTRY_VERIFY(dialog->property("opened").toBool());
+    QVERIFY(dialog->property("visible").toBool());
+
+    QSignalSpy cancelSpy(dialog, SIGNAL(cancelled()));
+    QVERIFY(click(findControl(dialog, QStringLiteral("desktopQuitCancelButton"))));
+    QTRY_COMPARE(cancelSpy.count(), 1);
+    QTRY_VERIFY(!dialog->property("opened").toBool());
+    QVERIFY(audio.playing);
+    QVERIFY(window->isVisible());
+}
+
+void TestM68Ui::hiddenWindowMiniPlayerAndFullscreenClosedBeforeQuitDialog()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    FakeDesktopIntegration desktop;
+    Harness harness;
+    harness.expose(&bridge, &audio, &desktop);
+
+    audio.playing = true;
+    auto component = harness.comp(QStringLiteral("Main"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QObject> root(component->create(harness.engine.rootContext()));
+    QVERIFY(root != nullptr);
+    auto* window = qobject_cast<QQuickWindow*>(root.get());
+    QVERIFY(window != nullptr);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QObject* dialog = window->findChild<QObject*>(QStringLiteral("desktopQuitDialog"));
+    QVERIFY(dialog != nullptr);
+    auto* mini = window->findChild<QQuickWindow*>(QStringLiteral("miniPlayerWindow"));
+    QVERIFY(mini != nullptr);
+    auto* lyrics = window->findChild<QQuickWindow*>(QStringLiteral("fullscreenLyricsWindow"));
+    QVERIFY(lyrics != nullptr);
+
+    // Mini player visible, main window hidden: tray Quit surfaces the main
+    // window, hides the mini player and shows the confirmation dialog.
+    mini->setProperty("visible", true);
+    if (!mini->isVisible()) mini->show();
+    QTRY_VERIFY(mini->isVisible());
+    window->hide();
+    QTRY_VERIFY(!window->isVisible());
+    emit desktop.quitRequested();
+    QTRY_VERIFY(window->isVisible());
+    QVERIFY(!mini->isVisible());
+    QTRY_VERIFY(dialog->property("opened").toBool());
+    QVERIFY(dialog->property("visible").toBool());
+    QVERIFY(click(findControl(dialog, QStringLiteral("desktopQuitCancelButton"))));
+    QTRY_VERIFY(!dialog->property("opened").toBool());
+    QVERIFY(audio.playing);
+    QVERIFY(window->isVisible());
+
+    // Fullscreen lyrics open, main window hidden: tray Quit closes the lyrics
+    // window, surfaces the main window and shows the confirmation dialog.
+    QVERIFY(QMetaObject::invokeMethod(lyrics, "requestOpen"));
+    QTRY_VERIFY(lyrics->isVisible());
+    window->hide();
+    QTRY_VERIFY(!window->isVisible());
+    emit desktop.quitRequested();
+    QTRY_VERIFY(window->isVisible());
+    QTRY_VERIFY(!lyrics->isVisible());
+    QTRY_VERIFY(dialog->property("opened").toBool());
+    QVERIFY(dialog->property("visible").toBool());
+    QVERIFY(click(findControl(dialog, QStringLiteral("desktopQuitCancelButton"))));
+    QTRY_VERIFY(!dialog->property("opened").toBool());
+    QVERIFY(audio.playing);
+    QVERIFY(window->isVisible());
 }
 
 void TestM68Ui::accessibilityAndHints()

@@ -12,7 +12,7 @@ QtObject {
     id: shortcuts
 
     // Keep the order stable: the dialog renders sections in first-seen order:
-    // Playback (11), Navigation (16), Drawers (4), Library & Downloads (3), Help (2).
+    // Playback (11), Navigation (16), Drawers (4), Library & Downloads (3), Help (3).
     readonly property var bindings: [
         // --- Playback (9) ---
         { id: "playPause",        section: "Playback", sequence: "Space",       alternates: [],
@@ -138,8 +138,11 @@ QtObject {
           label: qsTr("Toggle fullscreen karaoke lyrics"),
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "none", note: qsTr("Opens on the screen with the main window") },
-        { id: "toggleQueue",      section: "Drawers", sequence: "Ctrl+Q",       alternates: ["Ctrl+Shift+Q"],
-          macSequence: "Ctrl+Shift+Q", macAlternates: [],
+        // UI Milestone 68.1: Ctrl+Shift+Q now quits the application; the queue
+        // drawer keeps Ctrl+Q (and Cmd+Option+Q on macOS, since Cmd+Q is the OS
+        // quit and Cmd+Shift+Q is the new in-app quit shortcut there).
+        { id: "toggleQueue",      section: "Drawers", sequence: "Ctrl+Q",       alternates: [],
+          macSequence: "Ctrl+Alt+Q", macAlternates: [],
           label: qsTr("Toggle the Play Queue drawer"),
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "none", note: "" },
@@ -162,7 +165,7 @@ QtObject {
           scope: "global", allowWhileTyping: false, allowInDialog: false, allowOnControl: true,
           requires: "none", note: "" },
 
-        // --- Help (2) ---
+        // --- Help (3) ---
         { id: "showShortcuts",    section: "Help", sequence: "?",      alternates: ["Shift+/"],
           label: qsTr("Open this Keyboard Shortcuts reference"),
           scope: "global", allowWhileTyping: false, allowInDialog: true, allowOnControl: true,
@@ -170,7 +173,11 @@ QtObject {
         { id: "escape",           section: "Help", sequence: "Escape", alternates: [],
           label: qsTr("Close fullscreen lyrics, the active popup, list focus, text focus, or drawer"),
           scope: "global", allowWhileTyping: true, allowInDialog: true, allowOnControl: true,
-          requires: "none", note: "" }
+          requires: "none", note: "" },
+        { id: "quitApp",          section: "Help", sequence: "Ctrl+Shift+Q", alternates: [],
+          label: qsTr("Quit PeerPolis Music"),
+          scope: "global", allowWhileTyping: true, allowInDialog: true, allowOnControl: true,
+          requires: "none", note: qsTr("Asks before stopping playback or active downloads; never hides to the tray") }
     ]
 
     function entry(id) {

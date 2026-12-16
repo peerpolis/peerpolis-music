@@ -50,7 +50,7 @@ private slots:
         QVERIFY(shortcuts != nullptr);
 
         const QVariantList bindings = shortcuts->property("bindings").toList();
-        QCOMPARE(bindings.size(), 36);
+        QCOMPARE(bindings.size(), 37);
 
         const QSet<QString> allowedSections = {
             QStringLiteral("Playback"),
@@ -76,7 +76,7 @@ private slots:
             if (scope == QStringLiteral("list")) ++listCount;
             else ++globalCount;
         }
-        QCOMPARE(globalCount, 26);
+        QCOMPARE(globalCount, 27);
         QCOMPARE(listCount, 10);
 
         const QVariantList sections = h.call0(QStringLiteral("Shortcuts"), QStringLiteral("sections")).toList();
@@ -103,10 +103,16 @@ private slots:
                  QStringLiteral("⇧⌘D"));
         QCOMPARE(h.call2(QStringLiteral("Shortcuts"), QStringLiteral("platformSequence"),
                          QStringLiteral("toggleQueue"), QStringLiteral("osx")).toString(),
-                 QStringLiteral("Ctrl+Shift+Q"));
+                 QStringLiteral("Ctrl+Alt+Q"));
         QCOMPARE(h.call2(QStringLiteral("Shortcuts"), QStringLiteral("platformSequence"),
                          QStringLiteral("toggleQueue"), QStringLiteral("linux")).toString(),
                  QStringLiteral("Ctrl+Q"));
+        QCOMPARE(h.call2(QStringLiteral("Shortcuts"), QStringLiteral("platformSequence"),
+                         QStringLiteral("quitApp"), QStringLiteral("linux")).toString(),
+                 QStringLiteral("Ctrl+Shift+Q"));
+        QCOMPARE(h.call2(QStringLiteral("Shortcuts"), QStringLiteral("platformSequence"),
+                         QStringLiteral("quitApp"), QStringLiteral("osx")).toString(),
+                 QStringLiteral("Ctrl+Shift+Q"));
 #ifndef Q_OS_MACOS
         QCOMPARE(h.call(QStringLiteral("Shortcuts"), QStringLiteral("label"),
                         QStringLiteral("toggleLyrics")).toString(), QStringLiteral("Ctrl + L"));
@@ -488,6 +494,68 @@ private slots:
         verifyNoWarnings(f.harness.warnings);
     }
 
+    // #16b Quit application shortcut (Ctrl+Shift+Q) and registry entry (UI M68.1)
+    void quitShortcutRegistryAndHelpSection() {
+        Harness h;
+        QObject* shortcuts = h.singleton(QStringLiteral("Shortcuts"));
+        QVERIFY(shortcuts != nullptr);
+
+        const QVariantMap entry = h.call(QStringLiteral("Shortcuts"), QStringLiteral("entry"),
+                                         QStringLiteral("quitApp")).toMap();
+        QVERIFY(!entry.isEmpty());
+        QCOMPARE(entry.value(QStringLiteral("sequence")).toString(), QStringLiteral("Ctrl+Shift+Q"));
+        QCOMPARE(entry.value(QStringLiteral("scope")).toString(), QStringLiteral("global"));
+        QCOMPARE(entry.value(QStringLiteral("allowWhileTyping")).toBool(), true);
+        QCOMPARE(entry.value(QStringLiteral("allowInDialog")).toBool(), true);
+        QCOMPARE(entry.value(QStringLiteral("allowOnControl")).toBool(), true);
+        QCOMPARE(h.call(QStringLiteral("Shortcuts"), QStringLiteral("sequences"),
+                         QStringLiteral("quitApp")).toStringList(),
+                 QStringList{QStringLiteral("Ctrl+Shift+Q")});
+
+        const QVariantList sections = h.call0(QStringLiteral("Shortcuts"), QStringLiteral("sections")).toList();
+        QCOMPARE(sections.size(), 5);
+        const QStringList expectedOrder = {
+            QStringLiteral("Playback"),
+            QStringLiteral("Navigation"),
+            QStringLiteral("Drawers"),
+            QStringLiteral("Library & Downloads"),
+            QStringLiteral("Help"),
+        };
+        for (int i = 0; i < expectedOrder.size(); ++i) {
+            QCOMPARE(sections.at(i).toMap().value(QStringLiteral("title")).toString(), expectedOrder.at(i));
+        }
+        const QVariantList helpRows = sections.at(4).toMap().value(QStringLiteral("rows")).toList();
+        bool foundQuit = false;
+        for (const QVariant& rowVar : helpRows) {
+            const QVariantMap row = rowVar.toMap();
+            if (row.value(QStringLiteral("id")).toString() == QStringLiteral("quitApp")) {
+                foundQuit = true;
+                QCOMPARE(row.value(QStringLiteral("keys")).toString(), QStringLiteral("Ctrl + Shift + Q"));
+            }
+        }
+        QVERIFY(foundQuit);
+        QVERIFY(helpRows.size() >= 3);
+
+        verifyNoWarnings(h.warnings);
+    }
+
+    void quitShortcutQuitsThroughFlow() {
+        MainFixture f;
+        QVERIFY(f.init());
+        f.ctrl.playing = true;
+        emit f.ctrl.propertyChanged();
+        f.waitSettled();
+
+        f.press(Qt::Key_Q, Qt::ControlModifier | Qt::ShiftModifier);
+        QObject* dialog = f.window->findChild<QObject*>(QStringLiteral("desktopQuitDialog"));
+        QVERIFY(dialog != nullptr);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(f.window->isVisible());
+        QVERIFY(dialog->property("visible").toBool());
+
+        verifyNoWarnings(f.harness.warnings);
+    }
+
     // #17 F6 / Shift+F6 region cycling
     void f6RegionCycling() {
         MainFixture f;
@@ -675,7 +743,7 @@ private slots:
                 if (id == QStringLiteral("downloadTrack") && !note.isEmpty()) downloadTrackHasNote = true;
             }
         }
-        QCOMPARE(totalRows, 36);
+        QCOMPARE(totalRows, 37);
         QVERIFY(downloadAlbumHasNote);
         QVERIFY(downloadTrackHasNote);
         QCOMPARE(dialog->property("accessibleName").toString(), dialog->property("title").toString());

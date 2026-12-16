@@ -292,6 +292,11 @@ void DesktopIntegration::discardCrashReport()
     emit crashStateChanged();
 }
 
+void DesktopIntegration::requestQuit()
+{
+    emit quitRequested();
+}
+
 void DesktopIntegration::requestQuitNow()
 {
     QCoreApplication::quit();

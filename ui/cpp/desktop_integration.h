@@ -91,6 +91,7 @@ public:
     Q_INVOKABLE QString previewCrashReport() const;
     Q_INVOKABLE bool saveCrashReport(const QString& path);
     Q_INVOKABLE void discardCrashReport();
+    Q_INVOKABLE void requestQuit();
     Q_INVOKABLE void requestQuitNow();
     Q_INVOKABLE void markCloseToTrayHintShown();
 

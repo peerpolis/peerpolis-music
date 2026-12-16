@@ -154,6 +154,15 @@ Window {
         closed()
     }
 
+    // UI Milestone 68.1: route the application-local quit shortcut through the
+    // shared DesktopIntegration flow so Main.requestDesktopQuit() surfaces the
+    // main window and owns the confirmation dialog.
+    function requestAppQuit() {
+        if (typeof desktopIntegration !== "undefined" && desktopIntegration !== null) {
+            desktopIntegration.requestQuit()
+        }
+    }
+
     function wakeChrome() {
         chromeIdle = false
         chromeIdleTimer.restart()
@@ -326,6 +335,13 @@ Window {
         objectName: "shortcut_toggleFullscreenLyrics"
         sequences: Shortcuts.sequences("toggleFullscreenLyrics")
         onActivated: fullscreenLyrics.requestClose()
+    }
+
+    Shortcut {
+        objectName: "shortcut_quitApp"
+        sequences: Shortcuts.sequences("quitApp")
+        enabled: Shortcuts.isEnabled("quitApp", ({}))
+        onActivated: fullscreenLyrics.requestAppQuit()
     }
 
     Item {
