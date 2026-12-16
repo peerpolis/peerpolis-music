@@ -40,6 +40,39 @@ const (
 	DebridCloudHandoffCanceled = "canceled"
 )
 
+// Debrid cloud job scope modes (UI M92.1). ScopeMode records how the provider-side
+// file selection is resolved; it is one of a fixed set of enum strings and never
+// carries paths, URLs, magnets or credentials.
+const (
+	// DebridCloudScopeLegacy is a pre-M58 row (or a direct-store row): the exact
+	// UI M58 fail-closed guard applies when SelectedFiles is empty.
+	DebridCloudScopeLegacy = ""
+	// DebridCloudScopeExplicit means SelectedFiles holds the exact files to cache.
+	DebridCloudScopeExplicit = "explicit"
+	// DebridCloudScopeAll means the caller explicitly chose "cache every audio file"
+	// (full discography); SelectedFiles may stay empty until the provider reports
+	// its file list.
+	DebridCloudScopeAll = "all"
+	// DebridCloudScopeMatchAlbum means the torrent is a valid user-selected source
+	// whose album files are resolved by file-list matching (local cache first, then
+	// the provider's own server-side file list). Never blindly caches a discography.
+	DebridCloudScopeMatchAlbum = "match_album"
+)
+
+// NormalizeDebridCloudScopeMode clamps a scope mode to the known enum values.
+func NormalizeDebridCloudScopeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DebridCloudScopeExplicit:
+		return DebridCloudScopeExplicit
+	case DebridCloudScopeAll:
+		return DebridCloudScopeAll
+	case DebridCloudScopeMatchAlbum:
+		return DebridCloudScopeMatchAlbum
+	default:
+		return DebridCloudScopeLegacy
+	}
+}
+
 // DebridCloudFile is one selected torrent file. Index is the TORRENT file index
 // (InspectExternalTorrent), never a provider-side file id.
 type DebridCloudFile struct {
@@ -84,18 +117,21 @@ type DebridCloudJob struct {
 	SelectedFiles          []DebridCloudFile
 	Tracklist              []DebridCloudTrack
 	AutoDownloadAfterCache bool
-	ErrorCode              string
-	ErrorText              string
-	Attempts               int
-	PollFailures           int
-	NextPollAt             int64
-	LastPolledAt           int64
-	LastProgressAt         int64
-	OpenTransferIDs        []string
-	CreatedAt              int64
-	UpdatedAt              int64
-	ReadyAt                int64
-	TerminalAt             int64
+	// ScopeMode records how the provider-side file selection is resolved (UI M92.1):
+	// "" (legacy), "explicit", "all" or "match_album".
+	ScopeMode       string
+	ErrorCode       string
+	ErrorText       string
+	Attempts        int
+	PollFailures    int
+	NextPollAt      int64
+	LastPolledAt    int64
+	LastProgressAt  int64
+	OpenTransferIDs []string
+	CreatedAt       int64
+	UpdatedAt       int64
+	ReadyAt         int64
+	TerminalAt      int64
 }
 
 // DebridCloudCounts aggregates job states.
@@ -253,6 +289,7 @@ func (s *DebridCloudJobStore) Create(ctx context.Context, job DebridCloudJob) (D
 	if job.HandoffState == "" {
 		job.HandoffState = DebridCloudHandoffNone
 	}
+	job.ScopeMode = NormalizeDebridCloudScopeMode(job.ScopeMode)
 	res, err := s.db.sqlDB.ExecContext(ctx, `
 		INSERT INTO debrid_cloud_jobs
 			(job_id, provider_id, origin, album_key, mapping_id,
@@ -260,14 +297,15 @@ func (s *DebridCloudJobStore) Create(ctx context.Context, job DebridCloudJob) (D
 			 remote_torrent_id, status, wait_reason, handoff_state, handoff_error_code, handoff_scope_key,
 			 progress_percent, seeders, speed_bps, file_count, selected_files_json, tracklist_json,
 			 auto_download_after_cache, error_code, error_text, attempts, poll_failures, next_poll_at,
-			 last_polled_at, last_progress_at, open_transfer_ids_json, created_at, updated_at, ready_at, terminal_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, 0, 0, ?, ?, ?, ?, '', '', 0, 0, 0, 0, 0, '[]', ?, ?, 0, 0)
+			 last_polled_at, last_progress_at, open_transfer_ids_json, created_at, updated_at, ready_at, terminal_at,
+			 scope_mode)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, 0, 0, ?, ?, ?, ?, '', '', 0, 0, 0, 0, 0, '[]', ?, ?, 0, 0, ?)
 		ON CONFLICT(provider_id, info_hash) DO NOTHING`,
 		job.JobID, job.ProviderID, job.Origin, job.AlbumKey, job.MappingID,
 		job.AlbumMBID, job.AlbumTitle, job.ArtistName,
 		job.InfoHash, job.InfoHashV2, job.RemoteTorrentID, job.Status, job.WaitReason,
 		job.HandoffState, job.FileCount, encodeCloudJSON(job.SelectedFiles), encodeCloudTracks(job.Tracklist),
-		boolToInt(job.AutoDownloadAfterCache), job.CreatedAt, job.UpdatedAt)
+		boolToInt(job.AutoDownloadAfterCache), job.CreatedAt, job.UpdatedAt, job.ScopeMode)
 	if err != nil {
 		return DebridCloudJob{}, false, fmt.Errorf("create debrid cloud job: %w", err)
 	}
@@ -306,7 +344,7 @@ const cloudJobSelect = `SELECT job_id, provider_id, origin, album_key, mapping_i
 	handoff_error_code, handoff_scope_key, progress_percent, seeders, speed_bps, file_count,
 	selected_files_json, tracklist_json, auto_download_after_cache, error_code, error_text,
 	attempts, poll_failures, next_poll_at, last_polled_at, last_progress_at,
-	open_transfer_ids_json, created_at, updated_at, ready_at, terminal_at
+	open_transfer_ids_json, created_at, updated_at, ready_at, terminal_at, scope_mode
 	FROM debrid_cloud_jobs`
 
 type cloudRowScanner interface {
@@ -325,7 +363,7 @@ func scanCloudJob(row cloudRowScanner) (DebridCloudJob, error) {
 		&job.Seeders, &job.SpeedBps, &job.FileCount, &selected, &tracklist, &autoDownload,
 		&job.ErrorCode, &job.ErrorText, &job.Attempts, &job.PollFailures, &job.NextPollAt,
 		&job.LastPolledAt, &job.LastProgressAt, &transfers, &job.CreatedAt, &job.UpdatedAt,
-		&job.ReadyAt, &job.TerminalAt,
+		&job.ReadyAt, &job.TerminalAt, &job.ScopeMode,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return DebridCloudJob{}, ErrDebridCloudJobNotFound
@@ -638,19 +676,46 @@ func (s *DebridCloudJobStore) DueDownloads(ctx context.Context, providerID strin
 
 // MarkSubmitted records a successful provider submission.
 func (s *DebridCloudJobStore) MarkSubmitted(ctx context.Context, jobID, remoteID string, progress int, fileCount int, files []DebridCloudFile) error {
+	return s.MarkSubmittedWithPollDelay(ctx, jobID, remoteID, progress, fileCount, files, 5)
+}
+
+// MarkSubmittedWithPollDelay records a successful provider submission and schedules
+// the next poll after pollDelaySeconds. A job submitted without a resolver-known
+// file list (UI M92.1 "all"/"match_album") passes a short delay so the provider's
+// server-side file list is resolved immediately.
+func (s *DebridCloudJobStore) MarkSubmittedWithPollDelay(ctx context.Context, jobID, remoteID string, progress int, fileCount int, files []DebridCloudFile, pollDelaySeconds int64) error {
 	if err := s.ready(); err != nil {
 		return err
 	}
 	ctx = defaultCtx(ctx)
+	if pollDelaySeconds < 0 {
+		pollDelaySeconds = 0
+	}
 	now := s.now().Unix()
 	_, err := s.db.sqlDB.ExecContext(ctx, `
 		UPDATE debrid_cloud_jobs SET remote_torrent_id = ?, progress_percent = ?, file_count = ?,
 		       selected_files_json = ?, poll_failures = 0, wait_reason = '', updated_at = ?,
 		       next_poll_at = ?, last_progress_at = ?
 		WHERE job_id = ?`, strings.TrimSpace(remoteID), clampPercent(progress), fileCount,
-		encodeCloudJSON(files), now, now+5, now, strings.TrimSpace(jobID))
+		encodeCloudJSON(files), now, now+pollDelaySeconds, now, strings.TrimSpace(jobID))
 	if err != nil {
 		return fmt.Errorf("mark debrid cloud job submitted: %w", err)
+	}
+	return nil
+}
+
+// UpdateSelectedFiles persists a resolved provider-side file selection without
+// resetting the submission metadata (UI M92.1 deferred album scoping).
+func (s *DebridCloudJobStore) UpdateSelectedFiles(ctx context.Context, jobID string, files []DebridCloudFile) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	ctx = defaultCtx(ctx)
+	_, err := s.db.sqlDB.ExecContext(ctx, `
+		UPDATE debrid_cloud_jobs SET selected_files_json = ?, file_count = ?, updated_at = ?
+		WHERE job_id = ?`, encodeCloudJSON(files), len(files), s.now().Unix(), strings.TrimSpace(jobID))
+	if err != nil {
+		return fmt.Errorf("update debrid cloud selected files: %w", err)
 	}
 	return nil
 }

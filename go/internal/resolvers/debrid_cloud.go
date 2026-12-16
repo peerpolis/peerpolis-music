@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
+	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 // Cloud-torrent capability errors are categories; they never contain URLs, tokens,
@@ -24,6 +26,13 @@ var (
 	// discography candidate is outside the album's selective file set, so opening
 	// or caching it would touch a different album.
 	ErrDebridFileOutsideAlbum = errors.New("debrid file is outside the album's file selection")
+	// ErrCloudNoAudioFiles (UI M92.1) reports that a provider file list holds no
+	// supported audio file at all.
+	ErrCloudNoAudioFiles = errors.New("torrent contains no supported audio files")
+	// ErrCloudNoAlbumInDiscography (UI M92.1) reports that a discography torrent
+	// has no file matching the requested album, so caching is refused instead of
+	// silently caching the whole discography.
+	ErrCloudNoAlbumInDiscography = errors.New("discography does not contain matching album tracks")
 )
 
 // DebridRejectedError reports a non-retryable provider rejection. Reason is a fixed
@@ -106,8 +115,11 @@ type CloudTorrentStatus struct {
 	Seeders         int
 	SpeedBps        uint64
 	Files           []DebridFileEntry
-	NeedsSelection  bool
-	ErrorCode       string
+	// ProviderFiles is the provider's complete server-side file list, populated
+	// even before any file selection has been made (UI M92.1).
+	ProviderFiles  []DebridFileEntry
+	NeedsSelection bool
+	ErrorCode      string
 }
 
 // CloudSubmitRequest submits a magnet with a pre-selected audio file list.
@@ -158,6 +170,13 @@ type DebridCloudProvider interface {
 	ListCloudTorrents(ctx context.Context) ([]CloudTorrentStatus, error)
 	DeleteCloudTorrent(ctx context.Context, ref CloudTorrentRef) error
 	ResolveCloudFileLinks(ctx context.Context, req CloudFileLinkRequest) ([]CloudFileLink, error)
+}
+
+// DebridCloudFileSelector is the optional capability for providers that require an
+// explicit file selection after the magnet has been added (UI M92.1). Real-Debrid
+// implements it; the manager uses it when resolving a deferred file list.
+type DebridCloudFileSelector interface {
+	SelectCloudTorrentFiles(ctx context.Context, ref CloudTorrentRef, files []DebridFileEntry) error
 }
 
 // DebridCloudProviderFor returns the cloud capability when implemented.
@@ -221,18 +240,55 @@ func cloudAudioFiles(files []DebridFileEntry, max int) []DebridFileEntry {
 	return out
 }
 
-// matchProviderFile finds the provider entry for a requested torrent index by
-// normalized path + exact size, returning its position in the provider list.
+// matchProviderFile finds the provider entry for a requested torrent file,
+// returning its position in the provider list (UI M92.1 three-tier matching):
+//  1. exact normalized relative path + size match,
+//  2. exact normalized basename + size match,
+//  3. canonical 0-based index fallback with a matching audio extension.
+//
+// The path tier eliminates multi-disc collisions (CD1/01.flac vs CD2/01.flac) and
+// the index tier survives provider-side path sanitization.
 func matchProviderFile(requested DebridFileEntry, files []DebridFileEntry) (int, bool) {
+	sizeCompatible := func(a, b uint64) bool { return a == 0 || b == 0 || a == b }
+
+	wantRel := normalizedRelPath(requested.Path)
+	if wantRel != "" {
+		for i, f := range files {
+			if normalizedRelPath(f.Path) != wantRel {
+				continue
+			}
+			if !sizeCompatible(requested.SizeBytes, f.SizeBytes) {
+				continue
+			}
+			return i, true
+		}
+	}
 	wantBase := normalizedBasename(requested.Path)
-	for i, f := range files {
-		if normalizedBasename(f.Path) != wantBase {
-			continue
+	if wantBase != "" {
+		fallback := -1
+		for i, f := range files {
+			if normalizedBasename(f.Path) != wantBase {
+				continue
+			}
+			if !sizeCompatible(requested.SizeBytes, f.SizeBytes) {
+				continue
+			}
+			if requested.Index >= 0 && f.Index == requested.Index {
+				return i, true
+			}
+			if fallback < 0 {
+				fallback = i
+			}
 		}
-		if requested.SizeBytes > 0 && f.SizeBytes > 0 && requested.SizeBytes != f.SizeBytes {
-			continue
+		if fallback >= 0 {
+			return fallback, true
 		}
-		return i, true
+	}
+	if requested.Index >= 0 && int(requested.Index) < len(files) {
+		f := files[requested.Index]
+		if IsDebridAudioPath(f.Path) && IsDebridAudioPath(requested.Path) && sizeCompatible(requested.SizeBytes, f.SizeBytes) {
+			return int(requested.Index), true
+		}
 	}
 	return -1, false
 }
@@ -243,6 +299,102 @@ func normalizedBasename(p string) string {
 		p = p[i+1:]
 	}
 	return strings.ToLower(strings.ReplaceAll(p, " ", ""))
+}
+
+// normalizedRelPath lowercases a relative path, converts separators to '/',
+// strips a leading slash, drops "." segments and collapses spaces inside segments.
+func normalizedRelPath(p string) string {
+	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	parts := strings.Split(p, "/")
+	out := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		seg = strings.Join(strings.Fields(seg), " ")
+		seg = strings.ToLower(strings.TrimSpace(seg))
+		if seg == "" || seg == "." {
+			continue
+		}
+		out = append(out, seg)
+	}
+	return strings.Join(out, "/")
+}
+
+// ResolveAlbumCloudFiles selects the provider audio files that belong to one
+// album within a torrent file list (UI M92.1). It is shared by the local cache
+// fast path, local inspection and provider-side file-list resolution.
+//
+// Single-album releases select every audio file of the release (maximizing
+// instant-cache hit rate and tolerating quirky filenames). Multi-album
+// discographies only ever select the target album's files; when the album is
+// absent ErrCloudNoAlbumInDiscography is returned so the caller never blindly
+// caches a whole discography (UI M58 invariant).
+func ResolveAlbumCloudFiles(
+	files []DebridFileEntry,
+	torrentName, releaseTitle, artistName, albumTitle string,
+	tracks []library.DebridCloudTrack,
+) ([]DebridFileEntry, error) {
+	audio := cloudAudioFiles(files, 15000)
+	if len(audio) == 0 {
+		return nil, ErrCloudNoAudioFiles
+	}
+	protoFiles := make([]*pbv1.ExternalTorrentFile, 0, len(files))
+	for i, f := range files {
+		idx := f.Index
+		if idx < 0 {
+			idx = int32(i)
+		}
+		protoFiles = append(protoFiles, &pbv1.ExternalTorrentFile{
+			FileIndex: idx, Path: f.Path, SizeBytes: f.SizeBytes,
+		})
+	}
+	artist := strings.TrimSpace(artistName)
+	album := strings.TrimSpace(albumTitle)
+	metaTracks := make([]metadata.TrackMeta, 0, len(tracks))
+	for _, t := range tracks {
+		if artist == "" {
+			artist = strings.TrimSpace(t.ArtistName)
+		}
+		if album == "" {
+			album = strings.TrimSpace(t.AlbumTitle)
+		}
+		metaTracks = append(metaTracks, metadata.TrackMeta{
+			RecordingMBID: t.RecordingMBID, Title: t.Title, ArtistName: t.ArtistName,
+			AlbumTitle: t.AlbumTitle, TrackNumber: t.TrackNumber, DiscNumber: t.DiscNumber,
+			DurationMS: t.DurationMS,
+		})
+	}
+	var outcome AlbumMatchOutcome
+	if len(metaTracks) > 0 {
+		outcome = MatchAlbumTracksWithTorrentName(protoFiles, artist, album, releaseTitle, torrentName, metaTracks, "")
+	}
+	singleCap := len(tracks) + 5
+	if singleCap < 30 {
+		singleCap = 30
+	}
+	if !outcome.IsDiscography && len(audio) <= singleCap {
+		return audio, nil
+	}
+	if len(outcome.Matches) > 0 {
+		allowed := make(map[int32]bool, len(outcome.AllowedFileIndices))
+		if len(outcome.AllowedFileIndices) > 0 {
+			for _, idx := range outcome.AllowedFileIndices {
+				allowed[idx] = true
+			}
+		} else {
+			for _, m := range outcome.Matches {
+				allowed[m.FileIndex] = true
+			}
+		}
+		filtered := make([]DebridFileEntry, 0, len(allowed))
+		for _, f := range audio {
+			if allowed[f.Index] {
+				filtered = append(filtered, f)
+			}
+		}
+		if len(filtered) > 0 {
+			return filtered, nil
+		}
+	}
+	return nil, ErrCloudNoAlbumInDiscography
 }
 
 // validateCloudLinkURL enforces the same https policy as the resolver handoff.

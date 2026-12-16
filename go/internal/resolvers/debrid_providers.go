@@ -36,6 +36,10 @@ type DebridFileEntry struct {
 	Index     int32  `json:"file_index"`
 	Path      string `json:"path"`
 	SizeBytes uint64 `json:"size_bytes"`
+	// ProviderFileID is the provider's own opaque file identifier when it differs
+	// from the canonical 0-based torrent Index (Real-Debrid uses 1-based ids).
+	// Internal only: it is never persisted or emitted.
+	ProviderFileID int64 `json:"-"`
 }
 
 // DebridAvailability is a provider's instant-cache answer for one torrent.

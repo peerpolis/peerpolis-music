@@ -469,3 +469,22 @@ func (s *sourceSession) SourceByID(sourceID string) (resolvers.AlbumSource, bool
 	}
 	return resolvers.AlbumSource{}, false
 }
+
+// SourceByHash returns the session source carrying the requested v1 info hash.
+// UI M92.1: it resolves a partial-merge source-id collision (a reused id like
+// "src_54" pointing at another release) without weakening unknown-id rejection.
+func (s *sourceSession) SourceByHash(infoHash string) (resolvers.AlbumSource, bool) {
+	if s == nil {
+		return resolvers.AlbumSource{}, false
+	}
+	want := strings.ToLower(strings.TrimSpace(infoHash))
+	if len(want) != 40 {
+		return resolvers.AlbumSource{}, false
+	}
+	for _, src := range s.Result.Sources {
+		if strings.EqualFold(strings.TrimSpace(src.InfoHash), want) {
+			return src, true
+		}
+	}
+	return resolvers.AlbumSource{}, false
+}

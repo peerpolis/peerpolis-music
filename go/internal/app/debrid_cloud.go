@@ -27,40 +27,46 @@ func debridCloudScopeMessage(code string) string {
 		return "The source selection expired. Refresh the album sources and try again."
 	case "scope_required":
 		return "This release holds more than one album. Choose the album's files or cache the full discography explicitly."
+	case "single_file_image":
+		return "This release is a single-file album image (CUE/FLAC); individual tracks are not split."
+	case "no_album_in_discography":
+		return "This discography does not contain this album's tracks. Pick another source or choose Full Discography."
 	default:
 		return "The Debrid file selection is invalid."
 	}
 }
 
 // resolveDebridCloudScope turns the request's selection into the concrete torrent
-// file set to cache. It returns the files, the scope source for the response
-// ("files", "candidates" or "all"), and a stable error code ("" on success).
+// file set to cache (or a deferred provider-resolved album scope). It returns the
+// files, the scope source for the response ("files", "candidates", "all",
+// "session" or "provider_resolve"), the persisted scope mode, and a stable error
+// code ("" on success).
 //
 // An unscoped request is rejected: selecting every audio file of a discography is
 // never inferred. The mapping_id path resolves its scope from the client-local
 // content map before reaching this helper.
-func (r *Router) resolveDebridCloudScope(req DebridCloudSubmitRequest) ([]library.DebridCloudFile, string, string) {
+func (r *Router) resolveDebridCloudScope(req DebridCloudSubmitRequest) ([]library.DebridCloudFile, string, string, string) {
 	if len(req.Files) > 0 {
 		if len(req.Files) > resolvers.MaxCloudScopeFiles {
-			return nil, "", "invalid_argument"
+			return nil, "", "", "invalid_argument"
 		}
 		out := make([]library.DebridCloudFile, 0, len(req.Files))
 		for _, f := range req.Files {
 			if f.Index < 0 {
-				return nil, "", "invalid_argument"
+				return nil, "", "", "invalid_argument"
 			}
 			out = append(out, library.DebridCloudFile{
 				Index: f.Index, Path: strings.TrimSpace(f.Path), SizeBytes: f.SizeBytes,
 			})
 		}
-		return out, "files", ""
+		return out, "files", library.DebridCloudScopeExplicit, ""
 	}
 	if len(req.TrackCandidateIDs) > 0 {
 		if r.candidateCache == nil {
-			return nil, "", "scope_unresolved"
+			return nil, "", "", "scope_unresolved"
 		}
 		if len(req.TrackCandidateIDs) > resolvers.MaxCloudScopeFiles {
-			return nil, "", "invalid_argument"
+			return nil, "", "", "invalid_argument"
 		}
 		wantHash := strings.ToLower(strings.TrimSpace(req.InfoHash))
 		keys := make([]string, 0, len(req.TrackCandidateIDs))
@@ -83,13 +89,13 @@ func (r *Router) resolveDebridCloudScope(req DebridCloudSubmitRequest) ([]librar
 				cand, err = r.candidateCache.Get(id, "")
 			}
 			if err != nil {
-				return nil, "", "scope_unresolved"
+				return nil, "", "", "scope_unresolved"
 			}
 			if cand.FileIndex == nil || *cand.FileIndex < 0 {
-				return nil, "", "scope_unresolved"
+				return nil, "", "", "scope_unresolved"
 			}
 			if wantHash != "" && cand.InfoHash != "" && !strings.EqualFold(cand.InfoHash, wantHash) {
-				return nil, "", "scope_unresolved"
+				return nil, "", "", "scope_unresolved"
 			}
 			idx := *cand.FileIndex
 			if seen[idx] {
@@ -101,32 +107,42 @@ func (r *Router) resolveDebridCloudScope(req DebridCloudSubmitRequest) ([]librar
 			})
 		}
 		if len(out) == 0 {
-			return nil, "", "scope_unresolved"
+			return nil, "", "", "scope_unresolved"
 		}
-		return out, "candidates", ""
+		return out, "candidates", library.DebridCloudScopeExplicit, ""
 	}
 	if req.CacheAll {
-		return nil, "all", ""
+		return nil, "all", library.DebridCloudScopeAll, ""
 	}
 	// UI M92: the dialog knows the live (session_id, source_id) pair even when
-	// album.sources.resolve did not serialize track_candidate_ids. Resolve the
-	// exact matched files straight from the session instead of widening the
-	// selection to cache_all.
+	// album.sources.resolve did not serialize track_candidate_ids. UI M92.1: a
+	// valid live v1 torrent source whose file list was not inspected yet (or
+	// failed local BEP 9) is no longer a dead end — resolve from the zero-network
+	// local cache when present, otherwise defer to the provider's own file list.
 	if strings.TrimSpace(req.SourceSessionID) != "" && strings.TrimSpace(req.AlbumSourceID) != "" {
 		sess, err := r.sourceSessions.Get(strings.TrimSpace(req.SourceSessionID))
 		if err != nil {
 			if errors.Is(err, errSourceSessionExpired) {
-				return nil, "", "source_expired"
+				return nil, "", "", "source_expired"
 			}
-			return nil, "", "scope_unresolved"
+			return nil, "", "", "scope_unresolved"
 		}
 		src, ok := sess.SourceByID(strings.TrimSpace(req.AlbumSourceID))
-		if !ok || len(src.TrackCandidates) == 0 {
-			return nil, "", "scope_unresolved"
+		if !ok {
+			return nil, "", "", "scope_unresolved"
 		}
 		wantHash := strings.ToLower(strings.TrimSpace(req.InfoHash))
 		if wantHash != "" && strings.TrimSpace(src.InfoHash) != "" && !strings.EqualFold(strings.TrimSpace(src.InfoHash), wantHash) {
-			return nil, "", "scope_unresolved"
+			// Partial-merge source-id collision (e.g. a reused "src_54"): fall
+			// back to the source that actually carries the requested hash.
+			byHash, found := sess.SourceByHash(wantHash)
+			if !found {
+				return nil, "", "", "scope_unresolved"
+			}
+			src = byHash
+		}
+		if src.SingleFileImage {
+			return nil, "", "", "single_file_image"
 		}
 		out := make([]library.DebridCloudFile, 0, len(src.TrackCandidates))
 		seen := make(map[int32]bool, len(src.TrackCandidates))
@@ -142,17 +158,84 @@ func (r *Router) resolveDebridCloudScope(req DebridCloudSubmitRequest) ([]librar
 				Index: *cand.FileIndex, Path: strings.TrimSpace(cand.FileName), SizeBytes: cand.SizeBytes,
 			})
 		}
-		if len(out) == 0 {
-			return nil, "", "scope_unresolved"
+		if len(out) > 0 {
+			if len(out) > resolvers.MaxCloudScopeFiles {
+				return nil, "", "", "invalid_argument"
+			}
+			// Deterministic order regardless of map iteration.
+			sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
+			return out, "session", library.DebridCloudScopeExplicit, ""
 		}
-		if len(out) > resolvers.MaxCloudScopeFiles {
-			return nil, "", "invalid_argument"
+		if len(wantHash) != 40 {
+			return nil, "", "", "scope_unresolved"
 		}
-		// Deterministic order regardless of map iteration.
-		sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
-		return out, "session", ""
+		tracks := debridCloudScopeTracks(req, sess)
+		artist := strings.TrimSpace(req.ArtistName)
+		album := strings.TrimSpace(req.AlbumTitle)
+		if artist == "" && len(tracks) > 0 {
+			artist = strings.TrimSpace(tracks[0].ArtistName)
+		}
+		if album == "" && len(tracks) > 0 {
+			album = strings.TrimSpace(tracks[0].AlbumTitle)
+		}
+		// Zero-network local-cache fast path: the source's file list may already
+		// be cached (memory / InspectCache / MetaInfoCache) even though this row
+		// was not inspected during the album pass.
+		if r.albumSources != nil {
+			if files, torrentName, _, ok := r.albumSources.CachedInspectFiles(wantHash); ok && len(files) > 0 {
+				resolved, rerr := resolvers.ResolveAlbumCloudFiles(files, torrentName, src.ReleaseTitle, artist, album, tracks)
+				if rerr == nil && len(resolved) > 0 {
+					if len(resolved) > resolvers.MaxCloudScopeFiles {
+						return nil, "", "", "invalid_argument"
+					}
+					out := make([]library.DebridCloudFile, 0, len(resolved))
+					for _, f := range resolved {
+						out = append(out, library.DebridCloudFile{
+							Index: f.Index, Path: strings.TrimSpace(f.Path), SizeBytes: f.SizeBytes,
+						})
+					}
+					sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
+					return out, "session", library.DebridCloudScopeExplicit, ""
+				}
+				if errors.Is(rerr, resolvers.ErrCloudNoAlbumInDiscography) {
+					return nil, "", "", "no_album_in_discography"
+				}
+			}
+		}
+		// Deferred provider-side resolution: the scheduler matches the album
+		// against the provider's own server-side file list.
+		if len(tracks) == 0 {
+			return nil, "", "", "scope_unresolved"
+		}
+		return nil, "provider_resolve", library.DebridCloudScopeMatchAlbum, ""
 	}
-	return nil, "", "scope_required"
+	return nil, "", "", "scope_required"
+}
+
+// debridCloudScopeTracks returns the requested tracklist, falling back to the
+// live source session's tracks when the request omitted them (UI M92.1).
+func debridCloudScopeTracks(req DebridCloudSubmitRequest, sess *sourceSession) []library.DebridCloudTrack {
+	out := make([]library.DebridCloudTrack, 0, len(req.Tracks)+8)
+	if len(req.Tracks) > 0 {
+		for _, t := range req.Tracks {
+			out = append(out, library.DebridCloudTrack{
+				RecordingMBID: strings.TrimSpace(t.RecordingMBID), Title: strings.TrimSpace(t.Title),
+				ArtistName: strings.TrimSpace(t.ArtistName), AlbumTitle: strings.TrimSpace(t.AlbumTitle),
+				TrackNumber: t.TrackNumber, DiscNumber: t.DiscNumber, DurationMS: t.DurationMS,
+			})
+		}
+		return out
+	}
+	if sess != nil {
+		for _, tr := range sess.Tracks {
+			out = append(out, library.DebridCloudTrack{
+				RecordingMBID: tr.RecordingMBID, Title: tr.Title, ArtistName: tr.ArtistName,
+				AlbumTitle: tr.AlbumTitle, TrackNumber: tr.TrackNumber, DiscNumber: tr.DiscNumber,
+				DurationMS: tr.DurationMS,
+			})
+		}
+	}
+	return out
 }
 
 // DebridCloudSubmitRequest is the debrid.cloud.submit payload. There is deliberately
@@ -290,15 +373,23 @@ func (r *Router) handleDebridCloudSubmit(ctx context.Context, reqJSON []byte) []
 	if !settings.Debrid.Enabled {
 		return EncodeErrorCode("cloud_disabled", errors.New("Debrid is disabled."))
 	}
-	scope, scopeSource, scopeCode := r.resolveDebridCloudScope(req)
+	scope, scopeSource, scopeMode, scopeCode := r.resolveDebridCloudScope(req)
 	if scopeCode != "" {
 		return EncodeErrorCode(scopeCode, errors.New(debridCloudScopeMessage(scopeCode)))
+	}
+	if scopeMode == library.DebridCloudScopeMatchAlbum && len(tracks) == 0 && r.sourceSessions != nil {
+		// UI M92.1: a deferred album scope needs the tracklist to match the
+		// provider's server-side file list; copy the live session's tracks when
+		// the request omitted them.
+		if sess, err := r.sourceSessions.Get(strings.TrimSpace(req.SourceSessionID)); err == nil && sess != nil {
+			tracks = debridCloudScopeTracks(DebridCloudSubmitRequest{}, sess)
+		}
 	}
 	job, created, err := r.debridCloud.Submit(ctx, resolvers.CloudSubmitJobRequest{
 		ProviderID: req.ProviderID, InfoHash: req.InfoHash, InfoHashV2: req.InfoHashV2,
 		AlbumMBID: req.AlbumMBID, AlbumTitle: req.AlbumTitle, ArtistName: req.ArtistName,
 		Tracks: tracks, AutoDownloadAfterCache: req.AutoDownloadAfterCache,
-		ScopeFiles: scope, CacheAll: req.CacheAll,
+		ScopeFiles: scope, CacheAll: req.CacheAll, ScopeMode: scopeMode,
 	})
 	if err != nil {
 		if errors.Is(err, resolvers.ErrCloudScopeRequired()) {
@@ -707,6 +798,10 @@ func (r *Router) debridCloudErrorEnvelope(err error) []byte {
 		return EncodeErrorCode("rate_limited", errors.New("Wait a few seconds before checking again."))
 	case errors.Is(err, resolvers.ErrCloudInvalidState()):
 		return EncodeErrorCode("invalid_state", errors.New("The job is in the wrong state."))
+	case errors.Is(err, resolvers.ErrCloudNoAlbumInDiscography):
+		return EncodeErrorCode("no_album_in_discography", errors.New(debridCloudScopeMessage("no_album_in_discography")))
+	case errors.Is(err, resolvers.ErrCloudNoAudioFiles):
+		return EncodeErrorCode("no_audio_files", errors.New("The torrent contains no supported audio files."))
 	case errors.Is(err, library.ErrDebridCloudJobNotFound):
 		return EncodeErrorCode("job_not_found", errors.New("Debrid job not found."))
 	case errors.Is(err, daemon.ErrNotConnected):
@@ -794,6 +889,9 @@ func (r *Router) maybeAutoCache(ctx context.Context, candidate resolvers.StreamC
 			DiscNumber: track.DiscNumber, DurationMS: track.DurationMS,
 		}},
 		AutoDownloadAfterCache: true,
+		// UI M92.1: background auto-caching stays gated by the global
+		// auto_download_after_cache setting; only explicit user submits bypass it.
+		Origin: library.DebridCloudOriginPlaybackAuto,
 	})
 	if err != nil {
 		return "", false

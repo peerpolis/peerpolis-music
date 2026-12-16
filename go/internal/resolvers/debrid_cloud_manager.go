@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 	"github.com/peerpolis/peerpolis-music/go/internal/metadata"
+	pbv1 "github.com/peerpolis/peerpolis/pkg/protocol/v1"
 )
 
 // DebridCloudRuntime is the effective, validated cloud settings view.
@@ -53,6 +55,8 @@ type DebridCloudJobLedger interface {
 	ClaimQueued(ctx context.Context, providerID string) (library.DebridCloudJob, bool, error)
 	DueDownloads(ctx context.Context, providerID string, now int64, limit int) ([]library.DebridCloudJob, error)
 	MarkSubmitted(ctx context.Context, jobID, remoteID string, progress int, fileCount int, files []library.DebridCloudFile) error
+	MarkSubmittedWithPollDelay(ctx context.Context, jobID, remoteID string, progress int, fileCount int, files []library.DebridCloudFile, pollDelaySeconds int64) error
+	UpdateSelectedFiles(ctx context.Context, jobID string, files []library.DebridCloudFile) error
 	UpdateProgress(ctx context.Context, p library.DebridCloudProgress) error
 	SetWaitReason(ctx context.Context, jobID, reason string, nextPollAt int64) error
 	RecordSubmitFailure(ctx context.Context, jobID string, nextPollAt int64) (int, error)
@@ -186,6 +190,10 @@ type CloudSubmitJobRequest struct {
 	// in the torrent. Without it ScopeFiles must name the files to cache, so a
 	// discography can never be cached whole just because nobody supplied a scope.
 	CacheAll bool
+	// ScopeMode (UI M92.1) lets the caller defer album scoping to the scheduler
+	// ("match_album" resolves the album's files from local cache/inspect or the
+	// provider's own file list).
+	ScopeMode string
 }
 
 // DebridCloudDeps wires the manager.
@@ -413,8 +421,24 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 	// UI M58: a submit must say what it is caching. Without an explicit file scope
 	// (or the explicit "cache every audio file" intent) a discography torrent would
 	// be cached whole, which is exactly the defect this milestone closes.
+	// UI M92.1: "match_album" defers the album file selection to the scheduler
+	// (local cache/inspect first, then the provider's own file list) and still
+	// never blindly caches a discography.
 	req.ScopeFiles = normalizeCloudScopeFiles(req.ScopeFiles)
-	if len(req.ScopeFiles) == 0 && !req.CacheAll {
+	scopeMode := library.NormalizeDebridCloudScopeMode(req.ScopeMode)
+	switch {
+	case len(req.ScopeFiles) > 0:
+		scopeMode = library.DebridCloudScopeExplicit
+	case req.CacheAll:
+		scopeMode = library.DebridCloudScopeAll
+		req.ScopeFiles = nil
+	case scopeMode == library.DebridCloudScopeMatchAlbum:
+		if len(req.Tracks) == 0 {
+			return library.DebridCloudJob{}, false, errCloudScopeRequired
+		}
+		req.ScopeFiles = nil
+		req.CacheAll = false
+	default:
 		return library.DebridCloudJob{}, false, errCloudScopeRequired
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
@@ -451,6 +475,13 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 		return library.DebridCloudJob{}, false, errCloudQueueFull
 	}
 	origin := normalizeCloudOrigin(req.Origin)
+	// UI M92.1: an explicit user submission ("Download via Debrid") honors its own
+	// auto_download_after_cache intent; only background origins (playback auto /
+	// local warm) are gated by the global setting.
+	autoDownload := req.AutoDownloadAfterCache
+	if origin != library.DebridCloudOriginUser {
+		autoDownload = req.AutoDownloadAfterCache && runtime.AutoDownloadAfterCache
+	}
 	job := library.DebridCloudJob{
 		ProviderID:             provider.ID(),
 		Origin:                 origin,
@@ -464,7 +495,8 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 		Status:                 library.DebridCloudQueued,
 		Tracklist:              req.Tracks,
 		SelectedFiles:          req.ScopeFiles,
-		AutoDownloadAfterCache: req.AutoDownloadAfterCache && runtime.AutoDownloadAfterCache,
+		ScopeMode:              scopeMode,
+		AutoDownloadAfterCache: autoDownload,
 	}
 	created, isNew, err := m.deps.Store.Create(ctx, job)
 	if err != nil {
@@ -482,7 +514,7 @@ func (m *DebridCloudManager) Submit(ctx context.Context, req CloudSubmitJobReque
 	// (provider_id, info_hash) is unique, so a second album of the same discography
 	// resolves to the existing job. Reuse it only when it already covers the files
 	// being requested; never silently answer with a narrower selection.
-	if !isNew && !cloudScopeCovers(created.SelectedFiles, req.ScopeFiles) {
+	if !isNew && !cloudScopeCoversJob(created, req, scopeMode) {
 		return created, false, &CloudScopeConflictError{
 			JobID: created.JobID, AlbumTitle: created.AlbumTitle, AlbumMBID: created.AlbumMBID,
 		}
@@ -544,6 +576,49 @@ func cloudScopeCovers(existing, requested []library.DebridCloudFile) bool {
 		}
 	}
 	return true
+}
+
+// cloudScopeCoversJob decides whether an existing (provider_id, info_hash) job
+// may be reused for a new submit (UI M92.1). A cache-all job covers any request.
+// A deferred "match_album" job is reusable only for the same album; otherwise a
+// different album of the same discography must fail with a conflict instead of
+// silently answering with another album's selection.
+func cloudScopeCoversJob(existing library.DebridCloudJob, req CloudSubmitJobRequest, reqScopeMode string) bool {
+	if existing.ScopeMode == library.DebridCloudScopeAll ||
+		(existing.ScopeMode == library.DebridCloudScopeLegacy && len(existing.SelectedFiles) == 0) {
+		return true
+	}
+	if existing.ScopeMode == library.DebridCloudScopeMatchAlbum {
+		if cloudSameAlbum(existing, req) {
+			return true
+		}
+		if reqScopeMode == library.DebridCloudScopeExplicit && len(existing.SelectedFiles) > 0 {
+			return cloudScopeCovers(existing.SelectedFiles, req.ScopeFiles)
+		}
+		return false
+	}
+	if reqScopeMode == library.DebridCloudScopeMatchAlbum {
+		return cloudSameAlbum(existing, req)
+	}
+	return cloudScopeCovers(existing.SelectedFiles, req.ScopeFiles)
+}
+
+// cloudSameAlbum reports whether two submissions refer to the same album: a
+// matching non-empty AlbumMBID, otherwise equal normalized title and artist.
+func cloudSameAlbum(existing library.DebridCloudJob, req CloudSubmitJobRequest) bool {
+	existingMBID := strings.TrimSpace(existing.AlbumMBID)
+	reqMBID := strings.TrimSpace(req.AlbumMBID)
+	if existingMBID != "" && reqMBID != "" {
+		return strings.EqualFold(existingMBID, reqMBID)
+	}
+	norm := func(raw string) string {
+		return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(raw))), " ")
+	}
+	titleA, titleB := norm(existing.AlbumTitle), norm(req.AlbumTitle)
+	if titleA == "" || titleA != titleB {
+		return false
+	}
+	return norm(existing.ArtistName) == norm(req.ArtistName)
 }
 
 // ErrCloudScopeRequired reports that a submit did not name the files to cache.
@@ -727,15 +802,38 @@ func (m *DebridCloudManager) backoff(failures int) time.Duration {
 func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvider, job library.DebridCloudJob) {
 	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	inspect, err := m.inspect(callCtx, job)
+	// UI M92.1: bound the local BEP 9 probe to 8 seconds when the job can still
+	// be submitted provider-side; zero-peer torrents must never block Debrid.
+	scopeMode := library.NormalizeDebridCloudScopeMode(job.ScopeMode)
+	inspectTimeout := 25 * time.Second
+	if scopeMode == library.DebridCloudScopeExplicit || scopeMode == library.DebridCloudScopeAll || scopeMode == library.DebridCloudScopeMatchAlbum {
+		inspectTimeout = 8 * time.Second
+	}
+	inspectCtx, inspectCancel := context.WithTimeout(ctx, inspectTimeout)
+	inspect, err := m.inspect(inspectCtx, job)
+	inspectCancel()
 	if err != nil {
 		switch {
 		case errors.Is(err, daemon.ErrNotConnected):
 			_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudQueued, "", "")
 			_ = m.deps.Store.SetWaitReason(ctx, job.JobID, "daemon_offline", m.deps.Now().Add(30*time.Second).Unix())
+			return
 		case isDaemonUnsupported(err):
 			_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "daemon_unsupported", "This peerpolisd build cannot inspect torrents.")
 			m.emit(job.JobID, "error")
+			return
+		}
+		// The daemon is connected but local BEP 9 failed (0 peers / timeout).
+		// Debrid exists to cache exactly such torrents, so fall back to a
+		// provider-side submission when the scope is known or provider-resolvable.
+		switch {
+		case scopeMode == library.DebridCloudScopeExplicit || (scopeMode == library.DebridCloudScopeLegacy && len(job.SelectedFiles) > 0):
+			m.submitProviderSide(ctx, callCtx, cp, job, cloudFilesToEntries(job.SelectedFiles), true, 5)
+			return
+		case scopeMode == library.DebridCloudScopeMatchAlbum || scopeMode == library.DebridCloudScopeAll:
+			// Submit the magnet only; pollJob resolves the provider's file list.
+			m.submitProviderSide(ctx, callCtx, cp, job, nil, false, 2)
+			return
 		default:
 			_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudQueued, "", "")
 			attempts, recErr := m.deps.Store.RecordSubmitFailure(ctx, job.JobID, m.deps.Now().Add(m.backoff(1)).Unix())
@@ -743,27 +841,39 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 				_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "provider_unavailable", "The provider could not be reached.")
 				m.emit(job.JobID, "error")
 			}
-		}
-		return
-	}
-	audio := cloudAudioFiles(inspect.Files, 15000)
-	if len(job.SelectedFiles) == 0 {
-		// UI M58: a legacy queued row (or a job created without an explicit scope)
-		// must never select a whole discography. Selecting every audio file is only
-		// equivalent to "the album" when the torrent holds no more audio files than
-		// the tracks we were asked to cache; otherwise fail closed and ask the user.
-		if len(job.Tracklist) == 0 || len(audio) > len(job.Tracklist) {
-			_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "scope_required",
-				"This torrent holds more audio files than the album. Choose the album files or cache the full discography explicitly.")
-			m.emit(job.JobID, "error")
-			m.notifyMapping(ctx, job.JobID)
 			return
 		}
 	}
-	audio = filterCloudAudioByScope(audio, job.SelectedFiles)
+	audio := cloudAudioFiles(inspect.Files, 15000)
+	switch scopeMode {
+	case library.DebridCloudScopeAll:
+		// Explicit full-discography cache: every audio file is intended.
+	case library.DebridCloudScopeMatchAlbum:
+		selected, rerr := ResolveAlbumCloudFiles(inspect.Files, inspect.Name, job.AlbumTitle, job.ArtistName, job.AlbumTitle, job.Tracklist)
+		if rerr != nil {
+			m.failScopeResolution(ctx, job, cp, rerr, false)
+			return
+		}
+		audio = selected
+	default:
+		if len(job.SelectedFiles) == 0 {
+			// UI M58: a legacy queued row (or a job created without an explicit scope)
+			// must never select a whole discography. Selecting every audio file is only
+			// equivalent to "the album" when the torrent holds no more audio files than
+			// the tracks we were asked to cache; otherwise fail closed and ask the user.
+			if len(job.Tracklist) == 0 || len(audio) > len(job.Tracklist) {
+				_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, "scope_required",
+					"This torrent holds more audio files than the album. Choose the album files or cache the full discography explicitly.")
+				m.emit(job.JobID, "error")
+				m.notifyMapping(ctx, job.JobID)
+				return
+			}
+		}
+		audio = filterCloudAudioByScope(audio, job.SelectedFiles)
+	}
 	if len(audio) == 0 {
 		code, text := "no_audio_files", "The torrent contains no supported audio files."
-		if len(job.SelectedFiles) > 0 {
+		if len(job.SelectedFiles) > 0 && scopeMode != library.DebridCloudScopeAll {
 			code, text = "cloud_file_unmapped", "The provider files do not match the torrent."
 		}
 		_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, code, text)
@@ -771,10 +881,21 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 		m.notifyMapping(ctx, job.JobID)
 		return
 	}
+	m.submitProviderSide(ctx, callCtx, cp, job, audio, true, 5)
+}
+
+// submitProviderSide submits the magnet to the Debrid provider with an optional
+// audio selection, persists the remote torrent id and records the submission.
+// A short poll delay (2 s) makes pollJob resolve a provider-side file list
+// immediately for jobs submitted without a locally known selection.
+func (m *DebridCloudManager) submitProviderSide(
+	ctx context.Context, callCtx context.Context, cp DebridCloudProvider,
+	job library.DebridCloudJob, audio []DebridFileEntry, selectAudio bool, pollDelaySeconds int64,
+) {
 	magnet := buildHybridMagnetURI(job.InfoHash, job.InfoHashV2, firstNonEmpty(job.AlbumTitle, job.ArtistName), nil)
 	status, err := cp.SubmitCloudTorrent(callCtx, CloudSubmitRequest{
 		ProviderID: job.ProviderID, InfoHashV1: job.InfoHash, InfoHashV2: job.InfoHashV2,
-		MagnetURI: magnet, AudioFiles: audio, SelectAudio: true,
+		MagnetURI: magnet, AudioFiles: audio, SelectAudio: selectAudio,
 	})
 	if err != nil {
 		m.handleProviderError(ctx, job, err, true)
@@ -784,7 +905,7 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 	for _, f := range audio {
 		files = append(files, library.DebridCloudFile{Index: f.Index, Path: f.Path, SizeBytes: f.SizeBytes})
 	}
-	if err := m.deps.Store.MarkSubmitted(ctx, job.JobID, status.TorrentID, status.ProgressPercent, len(audio), files); err != nil {
+	if err := m.deps.Store.MarkSubmittedWithPollDelay(ctx, job.JobID, status.TorrentID, status.ProgressPercent, len(audio), files, pollDelaySeconds); err != nil {
 		return
 	}
 	m.deps.Metrics.RecordCloud(job.ProviderID, "submitted")
@@ -793,6 +914,28 @@ func (m *DebridCloudManager) submitJob(ctx context.Context, cp DebridCloudProvid
 	if status.Phase == CloudPhaseReady {
 		m.markReady(ctx, job, status)
 	}
+}
+
+// failScopeResolution records a truthful terminal error when a provider-side
+// file list cannot be scoped to the requested album, and best-effort deletes the
+// waiting remote torrent so it does not linger on the user's account.
+func (m *DebridCloudManager) failScopeResolution(ctx context.Context, job library.DebridCloudJob, cp DebridCloudProvider, err error, deleteRemote bool) {
+	code := "no_album_in_discography"
+	text := "This discography does not contain this album's tracks."
+	if errors.Is(err, ErrCloudNoAudioFiles) {
+		code = "no_audio_files"
+		text = "The torrent contains no supported audio files."
+	}
+	if deleteRemote && cp != nil && strings.TrimSpace(job.RemoteTorrentID) != "" {
+		delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = cp.DeleteCloudTorrent(delCtx, CloudTorrentRef{
+			ProviderID: job.ProviderID, TorrentID: job.RemoteTorrentID, InfoHash: job.InfoHash,
+		})
+		cancel()
+	}
+	_ = m.deps.Store.SetStatus(ctx, job.JobID, library.DebridCloudError, code, text)
+	m.notifyMapping(ctx, job.JobID)
+	m.emit(job.JobID, "error")
 }
 
 func (m *DebridCloudManager) inspect(ctx context.Context, job library.DebridCloudJob) (CloudInspectResult, error) {
@@ -878,13 +1021,58 @@ func (m *DebridCloudManager) rateLimitedNext(err error) int64 {
 func (m *DebridCloudManager) pollJob(ctx context.Context, cp DebridCloudProvider, job library.DebridCloudJob) {
 	callCtx, cancel := context.WithTimeout(ctx, m.deps.CallTimeout)
 	defer cancel()
-	status, err := cp.GetCloudTorrentStatus(callCtx, CloudTorrentRef{
-		ProviderID: job.ProviderID, TorrentID: job.RemoteTorrentID, InfoHash: job.InfoHash,
-		AudioFiles: cloudFilesToEntries(job.SelectedFiles),
-	})
+	refFor := func(j library.DebridCloudJob) CloudTorrentRef {
+		return CloudTorrentRef{
+			ProviderID: j.ProviderID, TorrentID: j.RemoteTorrentID, InfoHash: j.InfoHash,
+			AudioFiles: cloudFilesToEntries(j.SelectedFiles),
+		}
+	}
+	status, err := cp.GetCloudTorrentStatus(callCtx, refFor(job))
 	if err != nil {
 		m.handleProviderError(ctx, job, err, false)
 		return
+	}
+	// UI M92.1: a deferred job ("match_album"/"all") had no local file list at
+	// submit time. Resolve the selection from the provider's own file list,
+	// persist it, and select it provider-side; re-poll once so an instant-cached
+	// torrent transitions straight to ready.
+	if len(job.SelectedFiles) == 0 && len(status.ProviderFiles) > 0 &&
+		(job.ScopeMode == library.DebridCloudScopeMatchAlbum || job.ScopeMode == library.DebridCloudScopeAll) {
+		var selected []DebridFileEntry
+		var rerr error
+		if job.ScopeMode == library.DebridCloudScopeAll {
+			selected = cloudAudioFiles(status.ProviderFiles, 15000)
+			if len(selected) == 0 {
+				rerr = ErrCloudNoAudioFiles
+			}
+		} else {
+			selected, rerr = ResolveAlbumCloudFiles(status.ProviderFiles, status.Name, job.AlbumTitle, job.ArtistName, job.AlbumTitle, job.Tracklist)
+		}
+		if rerr != nil {
+			m.failScopeResolution(ctx, job, cp, rerr, true)
+			return
+		}
+		cloudFiles := make([]library.DebridCloudFile, 0, len(selected))
+		for _, f := range selected {
+			cloudFiles = append(cloudFiles, library.DebridCloudFile{Index: f.Index, Path: f.Path, SizeBytes: f.SizeBytes})
+		}
+		if err := m.deps.Store.UpdateSelectedFiles(ctx, job.JobID, cloudFiles); err != nil {
+			m.handleProviderError(ctx, job, ErrDebridUnavailable, false)
+			return
+		}
+		job.SelectedFiles = cloudFiles
+		job.FileCount = len(cloudFiles)
+		if status.NeedsSelection {
+			if selector, ok := cp.(DebridCloudFileSelector); ok {
+				if serr := selector.SelectCloudTorrentFiles(callCtx, refFor(job), selected); serr != nil {
+					m.handleProviderError(ctx, job, serr, false)
+					return
+				}
+				if refreshed, rerr := cp.GetCloudTorrentStatus(callCtx, refFor(job)); rerr == nil {
+					status = refreshed
+				}
+			}
+		}
 	}
 	switch status.Phase {
 	case CloudPhaseReady:
@@ -915,7 +1103,8 @@ func (m *DebridCloudManager) markReady(ctx context.Context, job library.DebridCl
 		}
 	}
 	if len(files) > 0 {
-		_ = m.deps.Store.MarkSubmitted(ctx, job.JobID, job.RemoteTorrentID, 100, len(files), files)
+		// UI M92.1: an instant-ready submit only knows its remote id from status.
+		_ = m.deps.Store.MarkSubmitted(ctx, job.JobID, firstNonEmpty(status.TorrentID, job.RemoteTorrentID), 100, len(files), files)
 	}
 	m.deps.Metrics.RecordCloud(job.ProviderID, "ready")
 	if job.AutoDownloadAfterCache && m.deps.Handoff != nil {
@@ -1257,7 +1446,14 @@ func (m *DebridCloudManager) reconcileProviders(ctx context.Context) {
 				continue
 			}
 			if remote.Phase == CloudPhaseReady && job.Status == library.DebridCloudDownloading {
-				m.markReady(ctx, job, remote)
+				// UI M92.1: a deferred-scope job that reached ready during a
+				// reconcile (e.g. after a restart) still needs its provider file
+				// list resolved before handoff; route it through the full poll.
+				if len(job.SelectedFiles) == 0 && (job.ScopeMode == library.DebridCloudScopeMatchAlbum || job.ScopeMode == library.DebridCloudScopeAll) {
+					m.pollJob(ctx, cp, job)
+				} else {
+					m.markReady(ctx, job, remote)
+				}
 			}
 		}
 	}
@@ -1283,21 +1479,50 @@ func (m *DebridCloudManager) processHandoff(ctx context.Context) {
 
 func (m *DebridCloudManager) runHandoff(ctx context.Context, job library.DebridCloudJob) {
 	_ = m.deps.Store.SetHandoff(ctx, job.JobID, library.DebridCloudHandoffRunning, "", "")
-	inspect, err := m.inspect(ctx, job)
-	if err != nil {
-		switch {
-		case errors.Is(err, daemon.ErrNotConnected):
+	files := cloudFilesToEntries(job.SelectedFiles)
+	var trackers []string
+	if len(files) > 0 {
+		// UI M92.1: the persisted selection is authoritative and needs zero local
+		// BEP 9. A manager with no inspect seam at all has no daemon attached yet.
+		if m.deps.Inspect == nil {
 			_ = m.deps.Store.SetHandoff(ctx, job.JobID, library.DebridCloudHandoffQueued, "daemon_offline", "")
 			return
-		case isDaemonUnsupported(err):
-			m.handoffFailed(ctx, job, "unsupported_daemon", false)
-			return
-		default:
-			m.handoffFailed(ctx, job, "cloud_file_unmapped", false)
-			return
+		}
+	} else {
+		inspect, err := m.inspect(ctx, job)
+		if err != nil {
+			switch {
+			case errors.Is(err, daemon.ErrNotConnected):
+				_ = m.deps.Store.SetHandoff(ctx, job.JobID, library.DebridCloudHandoffQueued, "daemon_offline", "")
+				return
+			case isDaemonUnsupported(err):
+				m.handoffFailed(ctx, job, "unsupported_daemon", false)
+				return
+			default:
+				// UI M92.1: local BEP 9 failed (0 peers); the provider already has
+				// the file list, so fetch it server-side instead of failing.
+				cp, ok := m.providerByID(job.ProviderID)
+				if !ok {
+					m.handoffFailed(ctx, job, "cloud_file_unmapped", false)
+					return
+				}
+				callCtx, cancel := context.WithTimeout(ctx, m.deps.CallTimeout)
+				status, serr := cp.GetCloudTorrentStatus(callCtx, CloudTorrentRef{
+					ProviderID: job.ProviderID, TorrentID: job.RemoteTorrentID, InfoHash: job.InfoHash,
+				})
+				cancel()
+				if serr != nil || len(status.ProviderFiles) == 0 {
+					m.handoffFailed(ctx, job, "cloud_file_unmapped", false)
+					return
+				}
+				files = status.ProviderFiles
+			}
+		} else {
+			files = inspect.Files
+			trackers = inspect.Trackers
 		}
 	}
-	matched := matchJobTracks(job, inspect.Files)
+	matched := matchJobTracks(job, files)
 	if len(matched) == 0 {
 		_ = m.deps.Store.SetHandoff(ctx, job.JobID, library.DebridCloudHandoffDone, "no_matched_tracks", "")
 		m.emit(job.JobID, "handoff")
@@ -1313,7 +1538,7 @@ func (m *DebridCloudManager) runHandoff(ctx context.Context, job library.DebridC
 		SelectedFiles: cloudFilesToEntries(job.SelectedFiles),
 	}
 	result, err := m.deps.Handoff.HandoffReady(ctx, CloudHandoffRequest{
-		Job: ref, Tracks: job.Tracklist, Matched: matched, Trackers: inspect.Trackers,
+		Job: ref, Tracks: job.Tracklist, Matched: matched, Trackers: trackers,
 	})
 	if err != nil {
 		if errors.Is(err, ErrCloudHandoffBusy) {
@@ -1347,7 +1572,8 @@ func (m *DebridCloudManager) runHandoff(ctx context.Context, job library.DebridC
 	m.emit(job.JobID, "handoff")
 }
 
-const maxHandoffTracks = 40
+// UI M92.1: matches the 100-track cap accepted by debrid.cloud.submit.
+const maxHandoffTracks = 100
 
 func (m *DebridCloudManager) handoffFailed(ctx context.Context, job library.DebridCloudJob, code string, countFailure bool) {
 	_ = m.deps.Store.SetHandoff(ctx, job.JobID, library.DebridCloudHandoffError, code, "")
@@ -1357,32 +1583,111 @@ func (m *DebridCloudManager) handoffFailed(ctx context.Context, job library.Debr
 	m.emit(job.JobID, "handoff")
 }
 
-// matchJobTracks matches the stored tracklist against the torrent files.
+// matchJobTracks matches the stored tracklist against the torrent files using
+// the shared album matcher (UI M91 heuristic), with a single-album numeric-prefix
+// pairing fallback so non-Latin / stripped-title releases still hand off.
 func matchJobTracks(job library.DebridCloudJob, files []DebridFileEntry) []CloudTrackFile {
-	matcher := NewTrackMatcher()
-	torrentFiles := make([]TorrentFile, 0, len(files))
-	for _, f := range files {
-		torrentFiles = append(torrentFiles, TorrentFile{FileIndex: f.Index, Path: f.Path, SizeBytes: f.SizeBytes})
+	if len(files) == 0 || len(job.Tracklist) == 0 {
+		return nil
 	}
-	out := make([]CloudTrackFile, 0, len(job.Tracklist))
-	for _, track := range job.Tracklist {
-		match, _, err := matcher.MatchFilesDetailed(torrentFiles, metadata.TrackMeta{
-			RecordingMBID: track.RecordingMBID,
-			Title:         track.Title,
-			ArtistName:    track.ArtistName,
-			AlbumTitle:    track.AlbumTitle,
-			TrackNumber:   track.TrackNumber,
-			DiscNumber:    track.DiscNumber,
-			DurationMS:    track.DurationMS,
-		}, "", 0)
-		if err != nil {
+	protoFiles := make([]*pbv1.ExternalTorrentFile, 0, len(files))
+	byIndex := make(map[int32]DebridFileEntry, len(files))
+	for i, f := range files {
+		if f.Index < 0 {
+			f.Index = int32(i)
+		}
+		protoFiles = append(protoFiles, &pbv1.ExternalTorrentFile{FileIndex: f.Index, Path: f.Path, SizeBytes: f.SizeBytes})
+		if _, exists := byIndex[f.Index]; !exists {
+			byIndex[f.Index] = f
+		}
+	}
+	tracks := make([]metadata.TrackMeta, 0, len(job.Tracklist))
+	for _, t := range job.Tracklist {
+		tracks = append(tracks, metadata.TrackMeta{
+			RecordingMBID: t.RecordingMBID, Title: t.Title, ArtistName: t.ArtistName,
+			AlbumTitle: t.AlbumTitle, TrackNumber: t.TrackNumber, DiscNumber: t.DiscNumber,
+			DurationMS: t.DurationMS,
+		})
+	}
+	outcome := MatchAlbumTracksWithTorrentName(protoFiles, job.ArtistName, job.AlbumTitle, job.AlbumTitle, job.AlbumTitle, tracks, "")
+	out := make([]CloudTrackFile, 0, len(tracks))
+	matchedTrack := make(map[int]bool, len(tracks))
+	usedFiles := make(map[int32]bool, len(tracks))
+	for ti, track := range job.Tracklist {
+		match, ok := outcome.Matches[ti]
+		if !ok {
 			continue
 		}
-		out = append(out, CloudTrackFile{
-			Track: track,
-			File:  DebridFileEntry{Index: match.FileIndex, Path: match.Path, SizeBytes: match.SizeBytes},
-			Score: match.Score, Matched: true,
-		})
+		f, exists := byIndex[match.FileIndex]
+		if !exists {
+			continue
+		}
+		out = append(out, CloudTrackFile{Track: track, File: f, Score: match.Score, Matched: true})
+		matchedTrack[ti] = true
+		usedFiles[f.Index] = true
+	}
+	if !outcome.IsDiscography && len(matchedTrack) < len(job.Tracklist) {
+		// Single-album numeric-prefix pairing: when every audio file carries a
+		// distinct "<track>" prefix (01.flac..N.flac) and the file count equals
+		// the tracklist, pair the remaining tracks by disc/track number.
+		type numberedFile struct {
+			file  DebridFileEntry
+			disc  int
+			track int
+		}
+		audioCount := 0
+		numbered := make([]numberedFile, 0, len(files))
+		distinct := map[string]bool{}
+		allNumbered := true
+		for _, f := range files {
+			if !IsDebridAudioPath(f.Path) {
+				continue
+			}
+			audioCount++
+			base := path.Base(strings.ReplaceAll(strings.TrimSpace(f.Path), "\\", "/"))
+			stem := strings.TrimSuffix(base, path.Ext(base))
+			disc, trackNum, _ := parseTrackPrefix(stem)
+			if trackNum <= 0 {
+				allNumbered = false
+				continue
+			}
+			if disc <= 0 {
+				disc = 1
+			}
+			key := fmt.Sprintf("%d:%d", disc, trackNum)
+			if distinct[key] {
+				allNumbered = false
+				continue
+			}
+			distinct[key] = true
+			numbered = append(numbered, numberedFile{file: f, disc: disc, track: trackNum})
+		}
+		if allNumbered && audioCount == len(job.Tracklist) && len(numbered) == audioCount {
+			for ti, track := range job.Tracklist {
+				if matchedTrack[ti] {
+					continue
+				}
+				wantDisc := track.DiscNumber
+				if wantDisc <= 0 {
+					wantDisc = 1
+				}
+				wantNum := track.TrackNumber
+				if wantNum <= 0 {
+					wantNum = ti + 1
+				}
+				for _, nf := range numbered {
+					if usedFiles[nf.file.Index] {
+						continue
+					}
+					if nf.disc != wantDisc || nf.track != wantNum {
+						continue
+					}
+					out = append(out, CloudTrackFile{Track: track, File: nf.file, Score: 1, Matched: true})
+					usedFiles[nf.file.Index] = true
+					break
+				}
+			}
+		}
 	}
 	return out
 }

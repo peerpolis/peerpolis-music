@@ -1601,6 +1601,9 @@ OverlayPanel {
     function canUseDebrid(source) {
         if (!root.listStateActive) return false
         if (!root.isDebridCandidate(source)) return false
+        // UI M92.1: a single-file FLAC+CUE album image cannot be split into
+        // per-track files, so it is never offered the Debrid path.
+        if (source.single_file_image === true) return false
         return String(source.info_hash || "").length === 40
     }
 
@@ -1633,13 +1636,16 @@ OverlayPanel {
     // UI M92: the dedicated footer Debrid action. Cached releases download
     // immediately; anything else opens the inline confirmation with
     // auto-download pre-checked; an already-caching release points at Transfers.
+    // UI M92.1: a cached row that is not directly downloadable (for example
+    // inspect_state "uninspected") must not silently no-op — it opens the
+    // confirmation so the provider resolves the file list and auto-downloads.
     function downloadViaDebrid() {
         if (root.referenceActive) return
         var source = root.selectedSource()
         if (!source || !root.canUseDebrid(source)) return
         var cloud = String(source.debrid_cloud_status || "")
         if (cloud === "queued" || cloud === "downloading") return
-        if (root.debridIsCached(source)) {
+        if (root.debridIsCached(source) && root.canDownload(source)) {
             root.downloadSelectedWithMode("debrid")
             return
         }
@@ -1750,9 +1756,16 @@ OverlayPanel {
     function debridConfirmTracksText() {
         var source = root.debridConfirmSource
         if (!source) return ""
-        var matched = source.coverage ? Number(source.coverage.matched_tracks || 0) : 0
-        var total = source.coverage ? Number(source.coverage.total_tracks || 0) : 0
-        var text = qsTr("%1 of %2 tracks matched").arg(matched).arg(total)
+        var text
+        if (!root.sourceCoverageReliable(source)) {
+            // UI M92.1: uninspected / failed rows resolve their track list
+            // provider-side; never claim "0 of N tracks matched".
+            text = qsTr("Track list will be resolved via %1 before caching").arg(root.debridConfirmProviderLabel())
+        } else {
+            var matched = source.coverage ? Number(source.coverage.matched_tracks || 0) : 0
+            var total = source.coverage ? Number(source.coverage.total_tracks || 0) : 0
+            text = qsTr("%1 of %2 tracks matched").arg(matched).arg(total)
+        }
         if (Number(source.size_bytes || 0) > 0) text += qsTr(" · about %1").arg(root.formatBytesLabel(Number(source.size_bytes)))
         if (source.is_discography === true) {
             text += (root.downloadScope === "full_discography")
@@ -1869,6 +1882,12 @@ OverlayPanel {
             return qsTr("This release holds more than one album. Choose the album's tracks or the full discography.")
         case "scope_unresolved":
             return qsTr("This album's files could not be resolved from the source. Refresh the sources and try again.")
+        case "source_expired":
+            return qsTr("The source selection expired. Refresh the album sources and try again.")
+        case "no_album_in_discography":
+            return qsTr("This discography does not contain this album's tracks. Pick another source or choose Full Discography.")
+        case "single_file_image":
+            return qsTr("This release is a single-file album image (CUE/FLAC); individual tracks are not split.")
         case "scope_conflict":
             return error && error.length > 0
                 ? String(error)

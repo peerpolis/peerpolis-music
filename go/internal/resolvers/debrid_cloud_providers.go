@@ -102,20 +102,24 @@ func (h *debridHTTP) doJSON(ctx context.Context, method, path string, body any, 
 // Real-Debrid cloud methods
 // ---------------------------------------------------------------------------
 
+type rdCloudFile struct {
+	ID       int32  `json:"id"`
+	Path     string `json:"path"`
+	Bytes    uint64 `json:"bytes"`
+	Selected int    `json:"selected"`
+}
+
+var _ DebridCloudFileSelector = (*realDebridProvider)(nil)
+
 type rdCloudInfo struct {
-	ID       string  `json:"id"`
-	Hash     string  `json:"hash"`
-	Status   string  `json:"status"`
-	Progress float64 `json:"progress"`
-	Speed    int64   `json:"speed"`
-	Seeders  int     `json:"seeders"`
-	Files    []struct {
-		ID       int32  `json:"id"`
-		Path     string `json:"path"`
-		Bytes    uint64 `json:"bytes"`
-		Selected int    `json:"selected"`
-	} `json:"files"`
-	Links []string `json:"links"`
+	ID       string        `json:"id"`
+	Hash     string        `json:"hash"`
+	Status   string        `json:"status"`
+	Progress float64       `json:"progress"`
+	Speed    int64         `json:"speed"`
+	Seeders  int           `json:"seeders"`
+	Files    []rdCloudFile `json:"files"`
+	Links    []string      `json:"links"`
 }
 
 func (p *realDebridProvider) SupportsCloudCache() bool { return true }
@@ -145,21 +149,23 @@ func (p *realDebridProvider) GetCloudTorrentStatus(ctx context.Context, ref Clou
 	if strings.TrimSpace(ref.TorrentID) == "" {
 		return CloudTorrentStatus{}, ErrDebridCloudNotFound
 	}
-	path := "/torrents/info/" + escapePathSegment(ref.TorrentID)
-	status, data, err := p.http.doJSONRaw(ctx, http.MethodGet, path, nil)
+	info, err := p.rdCloudInfo(ctx, ref.TorrentID)
 	if err != nil {
 		return CloudTorrentStatus{}, err
 	}
-	if status < 200 || status >= 300 {
-		return CloudTorrentStatus{}, ErrDebridUnavailable
-	}
-	var info rdCloudInfo
-	if err := json.Unmarshal(data, &info); err != nil {
-		return CloudTorrentStatus{}, ErrDebridUnavailable
-	}
+	providerFiles := providerEntriesFromRD(info.Files)
 	if strings.EqualFold(info.Status, "waiting_files_selection") && len(ref.AudioFiles) > 0 {
-		if err := p.selectAudioFiles(ctx, ref); err != nil {
+		ids, selErr := rdSelectionIDs(info.Files, ref.AudioFiles)
+		if selErr != nil {
+			return CloudTorrentStatus{}, selErr
+		}
+		if err := p.postRDSelectFiles(ctx, ref.TorrentID, ids); err != nil {
 			return CloudTorrentStatus{}, err
+		}
+		// Re-read once: an instant-cached torrent transitions straight to "downloaded".
+		if refreshed, rerr := p.rdCloudInfo(ctx, ref.TorrentID); rerr == nil {
+			info = refreshed
+			providerFiles = providerEntriesFromRD(info.Files)
 		}
 	}
 	phase := CloudPhaseQueued
@@ -175,7 +181,8 @@ func (p *realDebridProvider) GetCloudTorrentStatus(ctx context.Context, ref Clou
 		ProviderID: p.ID(), TorrentID: ref.TorrentID, InfoHash: ref.InfoHash,
 		Phase: phase, ProgressPercent: clampCloudPercent(int(info.Progress)),
 		Seeders: info.Seeders, SpeedBps: uint64(max64(info.Speed, 0)),
-		Files: ref.AudioFiles, NeedsSelection: strings.EqualFold(info.Status, "waiting_files_selection"),
+		Files: ref.AudioFiles, ProviderFiles: providerFiles,
+		NeedsSelection: strings.EqualFold(info.Status, "waiting_files_selection"),
 	}
 	if phase == CloudPhaseError {
 		out.ErrorCode = "provider_rejected"
@@ -183,43 +190,91 @@ func (p *realDebridProvider) GetCloudTorrentStatus(ctx context.Context, ref Clou
 	return out, nil
 }
 
-func (p *realDebridProvider) selectAudioFiles(ctx context.Context, ref CloudTorrentRef) error {
-	status, data, err := p.http.doJSONRaw(ctx, http.MethodGet, "/torrents/info/"+escapePathSegment(ref.TorrentID), nil)
+// SelectCloudTorrentFiles implements DebridCloudFileSelector for Real-Debrid.
+// It selects exactly the requested provider files using their provider ids when
+// already known (ProviderFileID), else the three-tier file matcher.
+func (p *realDebridProvider) SelectCloudTorrentFiles(ctx context.Context, ref CloudTorrentRef, files []DebridFileEntry) error {
+	if strings.TrimSpace(ref.TorrentID) == "" {
+		return ErrDebridCloudNotFound
+	}
+	info, err := p.rdCloudInfo(ctx, ref.TorrentID)
 	if err != nil {
 		return err
 	}
+	ids, err := rdSelectionIDs(info.Files, files)
+	if err != nil {
+		return err
+	}
+	return p.postRDSelectFiles(ctx, ref.TorrentID, ids)
+}
+
+func (p *realDebridProvider) rdCloudInfo(ctx context.Context, torrentID string) (rdCloudInfo, error) {
+	status, data, err := p.http.doJSONRaw(ctx, http.MethodGet, "/torrents/info/"+escapePathSegment(torrentID), nil)
+	if err != nil {
+		return rdCloudInfo{}, err
+	}
 	if status < 200 || status >= 300 {
-		return ErrDebridUnavailable
+		return rdCloudInfo{}, ErrDebridUnavailable
 	}
 	var info rdCloudInfo
 	if err := json.Unmarshal(data, &info); err != nil {
-		return ErrDebridUnavailable
+		return rdCloudInfo{}, ErrDebridUnavailable
 	}
-	ids := make([]string, 0, len(ref.AudioFiles))
-	for _, want := range ref.AudioFiles {
-		idx, ok := matchProviderFile(want, providerEntriesFromRD(info.Files))
-		if !ok {
-			return ErrDebridCloudFileUnmapped
-		}
-		ids = append(ids, strconv.Itoa(int(info.Files[idx].ID)))
-	}
+	return info, nil
+}
+
+func (p *realDebridProvider) postRDSelectFiles(ctx context.Context, torrentID string, ids []string) error {
 	if len(ids) == 0 {
 		return &DebridRejectedError{Reason: "no_audio_files"}
 	}
 	form := url.Values{"files": {strings.Join(ids, ",")}}
-	_, err = p.http.do(ctx, http.MethodPost, "/torrents/selectFiles/"+escapePathSegment(ref.TorrentID), form)
+	_, err := p.http.do(ctx, http.MethodPost, "/torrents/selectFiles/"+escapePathSegment(torrentID), form)
 	return err
 }
 
-func providerEntriesFromRD(files []struct {
-	ID       int32  `json:"id"`
-	Path     string `json:"path"`
-	Bytes    uint64 `json:"bytes"`
-	Selected int    `json:"selected"`
-}) []DebridFileEntry {
-	out := make([]DebridFileEntry, 0, len(files))
+// rdSelectionIDs resolves the Real-Debrid 1-based file ids for the requested
+// entries: ProviderFileID wins when it still exists in the torrent, else the
+// three-tier matcher maps the entry onto the already-fetched file list.
+func rdSelectionIDs(files []rdCloudFile, want []DebridFileEntry) ([]string, error) {
+	providerFiles := providerEntriesFromRD(files)
+	validIDs := make(map[int64]bool, len(files))
 	for _, f := range files {
-		out = append(out, DebridFileEntry{Path: f.Path, SizeBytes: f.Bytes})
+		if f.ID > 0 {
+			validIDs[int64(f.ID)] = true
+		}
+	}
+	ids := make([]string, 0, len(want))
+	seen := make(map[int64]bool, len(want))
+	for _, w := range want {
+		fileID := w.ProviderFileID
+		if fileID <= 0 || !validIDs[fileID] {
+			pos, ok := matchProviderFile(w, providerFiles)
+			if !ok {
+				return nil, ErrDebridCloudFileUnmapped
+			}
+			fileID = int64(files[pos].ID)
+		}
+		if fileID <= 0 {
+			return nil, ErrDebridCloudFileUnmapped
+		}
+		if seen[fileID] {
+			continue
+		}
+		seen[fileID] = true
+		ids = append(ids, strconv.FormatInt(fileID, 10))
+	}
+	if len(ids) == 0 {
+		return nil, &DebridRejectedError{Reason: "no_audio_files"}
+	}
+	return ids, nil
+}
+
+func providerEntriesFromRD(files []rdCloudFile) []DebridFileEntry {
+	out := make([]DebridFileEntry, 0, len(files))
+	for i, f := range files {
+		out = append(out, DebridFileEntry{
+			Index: int32(i), ProviderFileID: int64(f.ID), Path: f.Path, SizeBytes: f.Bytes,
+		})
 	}
 	return out
 }
@@ -285,14 +340,15 @@ func (p *realDebridProvider) ResolveCloudFileLinks(ctx context.Context, req Clou
 	if err := json.Unmarshal(data, &info); err != nil {
 		return nil, ErrDebridUnavailable
 	}
+	allFiles := providerEntriesFromRD(info.Files)
 	selected := make([]DebridFileEntry, 0, len(info.Files))
-	for _, f := range info.Files {
+	for i, f := range info.Files {
 		if f.Selected != 0 {
-			selected = append(selected, DebridFileEntry{Path: f.Path, SizeBytes: f.Bytes})
+			selected = append(selected, allFiles[i])
 		}
 	}
 	if len(selected) == 0 {
-		selected = providerEntriesFromRD(info.Files)
+		selected = allFiles
 	}
 	out := make([]CloudFileLink, 0, len(req.Files))
 	for _, want := range req.Files {
@@ -344,21 +400,23 @@ func (p *realDebridProvider) unrestrictCloudLink(ctx context.Context, link strin
 // TorBox cloud methods
 // ---------------------------------------------------------------------------
 
+type tbCloudFile struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Size uint64 `json:"size"`
+}
+
 type tbCloudTorrent struct {
-	ID              int64   `json:"id"`
-	Hash            string  `json:"hash"`
-	Name            string  `json:"name"`
-	DownloadState   string  `json:"download_state"`
-	DownloadFinish  bool    `json:"download_finished"`
-	DownloadPresent bool    `json:"download_present"`
-	Progress        float64 `json:"progress"`
-	DownloadSpeed   int64   `json:"download_speed"`
-	Seeds           int     `json:"seeds"`
-	Files           []struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
-		Size uint64 `json:"size"`
-	} `json:"files"`
+	ID              int64         `json:"id"`
+	Hash            string        `json:"hash"`
+	Name            string        `json:"name"`
+	DownloadState   string        `json:"download_state"`
+	DownloadFinish  bool          `json:"download_finished"`
+	DownloadPresent bool          `json:"download_present"`
+	Progress        float64       `json:"progress"`
+	DownloadSpeed   int64         `json:"download_speed"`
+	Seeds           int           `json:"seeds"`
+	Files           []tbCloudFile `json:"files"`
 }
 
 func (p *torBoxProvider) SupportsCloudCache() bool { return true }
@@ -429,10 +487,18 @@ func tbCloudStatus(providerID string, ref CloudTorrentRef, t tbCloudTorrent) Clo
 		ProviderID: providerID, TorrentID: ref.TorrentID, InfoHash: ref.InfoHash,
 		Name: t.Name, Phase: phase, ProgressPercent: clampCloudPercent(progress),
 		Seeders: t.Seeds, SpeedBps: uint64(max64(t.DownloadSpeed, 0)),
-		Files: ref.AudioFiles,
+		Files: ref.AudioFiles, ProviderFiles: tbProviderFiles(t.Files),
 	}
 	if phase == CloudPhaseError {
 		out.ErrorCode = "provider_rejected"
+	}
+	return out
+}
+
+func tbProviderFiles(files []tbCloudFile) []DebridFileEntry {
+	out := make([]DebridFileEntry, 0, len(files))
+	for i, f := range files {
+		out = append(out, DebridFileEntry{Index: int32(i), ProviderFileID: f.ID, Path: f.Name, SizeBytes: f.Size})
 	}
 	return out
 }
@@ -536,20 +602,22 @@ func (p *torBoxProvider) ResolveCloudFileLinks(ctx context.Context, req CloudFil
 // AllDebrid cloud methods
 // ---------------------------------------------------------------------------
 
+type adCloudFile struct {
+	Name string `json:"n"`
+	Size uint64 `json:"s"`
+	Link string `json:"l"`
+}
+
 type adCloudMagnet struct {
-	ID            int64  `json:"id"`
-	Hash          string `json:"hash"`
-	Name          string `json:"name"`
-	Status        string `json:"status"`
-	Size          int64  `json:"size"`
-	Downloaded    int64  `json:"downloaded"`
-	Seeders       int    `json:"seeders"`
-	DownloadSpeed int64  `json:"downloadSpeed"`
-	Files         []struct {
-		Name string `json:"n"`
-		Size uint64 `json:"s"`
-		Link string `json:"l"`
-	} `json:"files"`
+	ID            int64         `json:"id"`
+	Hash          string        `json:"hash"`
+	Name          string        `json:"name"`
+	Status        string        `json:"status"`
+	Size          int64         `json:"size"`
+	Downloaded    int64         `json:"downloaded"`
+	Seeders       int           `json:"seeders"`
+	DownloadSpeed int64         `json:"downloadSpeed"`
+	Files         []adCloudFile `json:"files"`
 }
 
 func (p *allDebridProvider) SupportsCloudCache() bool { return true }
@@ -625,10 +693,18 @@ func adCloudStatus(providerID string, ref CloudTorrentRef, m adCloudMagnet) Clou
 		ProviderID: providerID, TorrentID: ref.TorrentID, InfoHash: ref.InfoHash,
 		Name: m.Name, Phase: phase, ProgressPercent: clampCloudPercent(progress),
 		Seeders: m.Seeders, SpeedBps: uint64(max64(m.DownloadSpeed, 0)),
-		Files: ref.AudioFiles,
+		Files: ref.AudioFiles, ProviderFiles: adProviderFiles(m.Files),
 	}
 	if phase == CloudPhaseError {
 		out.ErrorCode = "provider_rejected"
+	}
+	return out
+}
+
+func adProviderFiles(files []adCloudFile) []DebridFileEntry {
+	out := make([]DebridFileEntry, 0, len(files))
+	for i, f := range files {
+		out = append(out, DebridFileEntry{Index: int32(i), Path: f.Name, SizeBytes: f.Size})
 	}
 	return out
 }
@@ -730,20 +806,22 @@ func (p *allDebridProvider) unlockCloudLink(ctx context.Context, link string, wa
 // Generic cloud contract
 // ---------------------------------------------------------------------------
 
+type genericCloudFile struct {
+	Index int32  `json:"index"`
+	Path  string `json:"path"`
+	Size  uint64 `json:"size"`
+}
+
 type genericCloudTorrent struct {
-	TorrentID       string `json:"torrent_id"`
-	InfoHash        string `json:"info_hash"`
-	Name            string `json:"name"`
-	Status          string `json:"status"`
-	ProgressPercent int    `json:"progress_percent"`
-	Seeders         int    `json:"seeders"`
-	SpeedBps        uint64 `json:"speed_bps"`
-	ErrorCode       string `json:"error_code"`
-	Files           []struct {
-		Index int32  `json:"index"`
-		Path  string `json:"path"`
-		Size  uint64 `json:"size"`
-	} `json:"files"`
+	TorrentID       string             `json:"torrent_id"`
+	InfoHash        string             `json:"info_hash"`
+	Name            string             `json:"name"`
+	Status          string             `json:"status"`
+	ProgressPercent int                `json:"progress_percent"`
+	Seeders         int                `json:"seeders"`
+	SpeedBps        uint64             `json:"speed_bps"`
+	ErrorCode       string             `json:"error_code"`
+	Files           []genericCloudFile `json:"files"`
 }
 
 func (p *genericDebridProvider) SupportsCloudCache() bool { return true }
@@ -810,10 +888,22 @@ func genericCloudStatus(providerID string, ref CloudTorrentRef, t genericCloudTo
 		ProviderID: providerID, TorrentID: ref.TorrentID, InfoHash: ref.InfoHash,
 		Name: t.Name, Phase: phase, ProgressPercent: clampCloudPercent(t.ProgressPercent),
 		Seeders: t.Seeders, SpeedBps: t.SpeedBps, ErrorCode: t.ErrorCode,
-		Files: ref.AudioFiles,
+		Files: ref.AudioFiles, ProviderFiles: genericProviderFiles(t.Files),
 	}
 	if phase == CloudPhaseError && out.ErrorCode == "" {
 		out.ErrorCode = "provider_rejected"
+	}
+	return out
+}
+
+func genericProviderFiles(files []genericCloudFile) []DebridFileEntry {
+	out := make([]DebridFileEntry, 0, len(files))
+	for i, f := range files {
+		idx := f.Index
+		if idx < 0 {
+			idx = int32(i)
+		}
+		out = append(out, DebridFileEntry{Index: idx, Path: f.Path, SizeBytes: f.Size})
 	}
 	return out
 }

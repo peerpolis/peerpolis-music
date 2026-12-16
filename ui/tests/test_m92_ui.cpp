@@ -93,6 +93,25 @@ QVariantMap m92TorrentSource(const QString& id, const QString& status, const QSt
     return source;
 }
 
+QVariantMap m92UninspectedSource(const QString& id, const QString& status,
+                                 const QString& reason = QString(), bool downloadable = false)
+{
+    QVariantMap source = m92TorrentSource(id, status, reason);
+    source.insert(QStringLiteral("inspect_state"), QStringLiteral("uninspected"));
+    source.insert(QStringLiteral("downloadable"), downloadable);
+    source.insert(QStringLiteral("download_disabled_reason"),
+                  QStringLiteral("File list not inspected yet. Click Inspect Files to check tracks."));
+    source.insert(QStringLiteral("unmatched_count"), 3);
+    QVariantMap coverage;
+    coverage.insert(QStringLiteral("matched_tracks"), 0);
+    coverage.insert(QStringLiteral("total_tracks"), 3);
+    coverage.insert(QStringLiteral("percent"), 0);
+    coverage.insert(QStringLiteral("complete"), false);
+    coverage.insert(QStringLiteral("provisional"), true);
+    source.insert(QStringLiteral("coverage"), coverage);
+    return source;
+}
+
 QVariantMap m92NonTorrentSource(const QString& id, const QString& kind)
 {
     QVariantMap source = m92TorrentSource(id, QString());
@@ -187,6 +206,18 @@ private slots:
     // Every new interactive control is HintRegistry v2 registered and
     // accessible.
     void hintRegistryEntriesCoverTheNewControls();
+
+    // UI M92.1: uninspected releases resolve their track list provider-side
+    // instead of dead-ending or claiming "0 of N tracks matched".
+    void uninspectedRowShowsProviderResolutionCopyAndSubmits();
+
+    // UI M92.1: a cached + uninspected row opens the confirmation instead of
+    // silently no-op'ing, and the confirmation auto-downloads.
+    void cachedUninspectedRowOpensConfirmInsteadOfNoOp();
+
+    // UI M92.1: new backend error codes map to specific actionable copy and
+    // single-file CUE/FLAC images are excluded from the Debrid action.
+    void debridSubmitErrorCopyMapsNewErrorCodesAndSingleFileImageIsExcluded();
 };
 
 void TestM92Ui::unknownRowDownloadsViaDebridThroughPrecheckedConfirm()
@@ -419,6 +450,140 @@ void TestM92Ui::hintRegistryEntriesCoverTheNewControls()
     QQuickItem* debridBtn = visibleItem(f.window, QStringLiteral("albumSourcesDownloadDebrid"));
     QVERIFY(debridBtn != nullptr);
     QVERIFY(debridBtn->property("enabled").toBool());
+
+    m16::verifyNoWarnings(f.harness.warnings);
+    QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+    f.waitSettled(20);
+}
+
+void TestM92Ui::uninspectedRowShowsProviderResolutionCopyAndSubmits()
+{
+    m16::MainFixture f;
+    QVERIFY(openAlbum(f));
+    QVERIFY(openDialog(f));
+    QObject* dialog = f.findObject(QStringLiteral("albumSourcesDialog"));
+    QVERIFY(dialog != nullptr);
+
+    QVERIFY(replyResolve(f, m92Response(QVariantList{
+        m92UninspectedSource(QStringLiteral("src_un"), QStringLiteral("unknown"))})));
+
+    QVERIFY(QMetaObject::invokeMethod(dialog, "selectSource",
+                                      Q_ARG(QVariant, QStringLiteral("src_un"))));
+    f.waitSettled(20);
+    QQuickItem* debridBtn = visibleItem(f.window, QStringLiteral("albumSourcesDownloadDebrid"));
+    QVERIFY2(debridBtn != nullptr, "Download via Debrid footer button missing on an uninspected row");
+    QVERIFY(debridBtn->property("enabled").toBool());
+
+    QVERIFY(QMetaObject::invokeMethod(debridBtn, "clicked"));
+    f.waitSettled(20);
+    QVERIFY(visibleItem(f.window, QStringLiteral("albumSourcesDebridConfirm")) != nullptr);
+    replyDebridSettings(f, false);
+
+    QQuickItem* tracksLabel = visibleItem(f.window, QStringLiteral("albumSourcesDebridConfirmTracks"));
+    QVERIFY(tracksLabel != nullptr);
+    const QString tracksText = labelText(tracksLabel);
+    QVERIFY2(tracksText.contains(QStringLiteral("Track list will be resolved via Fake Provider before caching")),
+             qPrintable(tracksText));
+    QVERIFY2(!tracksText.contains(QStringLiteral("0 of 3 tracks matched")), qPrintable(tracksText));
+
+    QQuickItem* autoCheck = visibleItem(f.window, QStringLiteral("debridConfirmAutoCheck"));
+    QVERIFY(autoCheck != nullptr);
+    QCOMPARE(autoCheck->property("checked").toBool(), true);
+
+    QVERIFY(QMetaObject::invokeMethod(dialog, "startDebridCache"));
+    f.waitSettled(20);
+    const StubCoreBridge::Call* submit = f.bridge.lastCallFor(QStringLiteral("debrid.cloud.submit"));
+    QVERIFY2(submit != nullptr, "uninspected confirm did not submit debrid.cloud.submit");
+    QCOMPARE(submit->params.value(QStringLiteral("source_session_id")).toString(), kSession);
+    QCOMPARE(submit->params.value(QStringLiteral("album_source_id")).toString(), QStringLiteral("src_un"));
+    QCOMPARE(submit->params.value(QStringLiteral("auto_download_after_cache")).toBool(), true);
+    QVERIFY(!submit->params.contains(QStringLiteral("cache_all")));
+
+    m16::verifyNoWarnings(f.harness.warnings);
+    QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+    f.waitSettled(20);
+}
+
+void TestM92Ui::cachedUninspectedRowOpensConfirmInsteadOfNoOp()
+{
+    m16::MainFixture f;
+    QVERIFY(openAlbum(f));
+    QVERIFY(openDialog(f));
+    QObject* dialog = f.findObject(QStringLiteral("albumSourcesDialog"));
+    QVERIFY(dialog != nullptr);
+
+    // Cached on Debrid, but the local file list was never inspected: the source
+    // is not directly downloadable (canDownload false).
+    QVERIFY(replyResolve(f, m92Response(QVariantList{
+        m92UninspectedSource(QStringLiteral("src_cu"), QStringLiteral("cached"), QString(), false)})));
+
+    QVERIFY(QMetaObject::invokeMethod(dialog, "selectSource",
+                                      Q_ARG(QVariant, QStringLiteral("src_cu"))));
+    f.waitSettled(20);
+    QQuickItem* debridBtn = visibleItem(f.window, QStringLiteral("albumSourcesDownloadDebrid"));
+    QVERIFY2(debridBtn != nullptr, "Download via Debrid footer button missing on a cached uninspected row");
+    QVERIFY(debridBtn->property("enabled").toBool());
+
+    QSignalSpy downloadSpy(dialog, SIGNAL(downloadRequested(QString, QString, bool, QString, QString)));
+    QVERIFY(QMetaObject::invokeMethod(debridBtn, "clicked"));
+    f.waitSettled(20);
+
+    // The click must not be a silent no-op: the confirmation opens instead, and
+    // no immediate download request is emitted.
+    QVERIFY2(visibleItem(f.window, QStringLiteral("albumSourcesDebridConfirm")) != nullptr,
+             "cached uninspected row must open the Debrid confirmation");
+    QVERIFY(dialog->property("opened").toBool());
+    QCOMPARE(downloadSpy.count(), 0);
+
+    replyDebridSettings(f, false);
+    QQuickItem* autoCheck = visibleItem(f.window, QStringLiteral("debridConfirmAutoCheck"));
+    QVERIFY(autoCheck != nullptr);
+    QCOMPARE(autoCheck->property("checked").toBool(), true);
+    QQuickItem* tracksLabel = visibleItem(f.window, QStringLiteral("albumSourcesDebridConfirmTracks"));
+    QVERIFY(tracksLabel != nullptr);
+    QVERIFY2(labelText(tracksLabel).contains(QStringLiteral("Track list will be resolved via")),
+             qPrintable(labelText(tracksLabel)));
+
+    m16::verifyNoWarnings(f.harness.warnings);
+    QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+    f.waitSettled(20);
+}
+
+void TestM92Ui::debridSubmitErrorCopyMapsNewErrorCodesAndSingleFileImageIsExcluded()
+{
+    m16::MainFixture f;
+    QVERIFY(openAlbum(f));
+    QVERIFY(openDialog(f));
+    QObject* dialog = f.findObject(QStringLiteral("albumSourcesDialog"));
+    QVERIFY(dialog != nullptr);
+
+    auto errorCopy = [&](const QString& code) {
+        f.bridge.setLastErrorCode(code);
+        QVariant result;
+        if (!QMetaObject::invokeMethod(dialog, "debridSubmitErrorCopy", Q_RETURN_ARG(QVariant, result),
+                                       Q_ARG(QVariant, QStringLiteral("raw error")))) {
+            return QString();
+        }
+        return result.toString();
+    };
+
+    QCOMPARE(errorCopy(QStringLiteral("source_expired")),
+             QStringLiteral("The source selection expired. Refresh the album sources and try again."));
+    QCOMPARE(errorCopy(QStringLiteral("no_album_in_discography")),
+             QStringLiteral("This discography does not contain this album's tracks. Pick another source or choose Full Discography."));
+    QCOMPARE(errorCopy(QStringLiteral("single_file_image")),
+             QStringLiteral("This release is a single-file album image (CUE/FLAC); individual tracks are not split."));
+
+    // A single-file FLAC+CUE album image is excluded from the Debrid action.
+    QVariantMap single = m92TorrentSource(QStringLiteral("src_single"), QString());
+    single.insert(QStringLiteral("single_file_image"), true);
+    single.insert(QStringLiteral("inspect_state"), QStringLiteral("inspected"));
+    QVERIFY(replyResolve(f, m92Response(QVariantList{single})));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "selectSource",
+                                      Q_ARG(QVariant, QStringLiteral("src_single"))));
+    f.waitSettled(20);
+    QVERIFY2(visibleItem(f.window, QStringLiteral("albumSourcesDownloadDebrid")) == nullptr,
+             "single-file CUE/FLAC image must not expose Download via Debrid");
 
     m16::verifyNoWarnings(f.harness.warnings);
     QVERIFY(QMetaObject::invokeMethod(dialog, "close"));

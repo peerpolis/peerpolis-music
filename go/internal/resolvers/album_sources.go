@@ -1544,6 +1544,78 @@ func (a *AlbumSourceResolver) hasInstantInspection(g *albumGroup) bool {
 	return false
 }
 
+// CachedInspectFiles returns a torrent's cached file list without any network
+// I/O (UI M92.1). It checks the in-memory inspection cache, then the persisted
+// InspectCache, then the verified .torrent MetaInfoCache. ok is false on a miss.
+func (a *AlbumSourceResolver) CachedInspectFiles(infoHash string) (files []DebridFileEntry, torrentName string, hasCue bool, ok bool) {
+	if a == nil {
+		return nil, "", false, false
+	}
+	hash := normalizeInfoHash(infoHash)
+	if len(hash) != 40 {
+		return nil, "", false, false
+	}
+	toEntries := func(raw []*pbv1.ExternalTorrentFile) []DebridFileEntry {
+		out := make([]DebridFileEntry, 0, len(raw))
+		for _, f := range raw {
+			if f == nil {
+				continue
+			}
+			out = append(out, DebridFileEntry{Index: f.GetFileIndex(), Path: f.GetPath(), SizeBytes: f.GetSizeBytes()})
+		}
+		return out
+	}
+	// 1. In-memory inspection map (fresh for 10 minutes, matching inspectGroup).
+	a.mu.Lock()
+	var memEnt *inspectCacheEntry
+	if ent, found := a.inspect[hash]; found && a.now().Sub(ent.at) < 10*time.Minute {
+		copyEnt := ent
+		memEnt = &copyEnt
+	} else {
+		// Hybrid torrents may be keyed by their v2 hash; match the echoed v1 hash.
+		for k, ent := range a.inspect {
+			if k == hash || a.now().Sub(ent.at) >= 10*time.Minute || ent.resp == nil {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(ent.resp.GetInfoHash()), hash) {
+				copyEnt := ent
+				memEnt = &copyEnt
+				break
+			}
+		}
+	}
+	a.mu.Unlock()
+	if memEnt != nil && memEnt.resp != nil {
+		if fs := toEntries(memEnt.resp.GetFiles()); len(fs) > 0 {
+			return fs, strings.TrimSpace(memEnt.resp.GetTorrentName()), memEnt.hasCue, true
+		}
+	}
+	// 2. Persisted inspection cache.
+	if a.inspectCache != nil {
+		if cached, found := a.inspectCache.Get(hash); found && len(cached.Files) > 0 {
+			fs := make([]DebridFileEntry, 0, len(cached.Files))
+			for _, f := range cached.Files {
+				fs = append(fs, DebridFileEntry{Index: f.Index, Path: f.Path, SizeBytes: f.SizeBytes})
+			}
+			return fs, strings.TrimSpace(cached.TorrentName), false, true
+		}
+	}
+	// 3. Verified .torrent metainfo cache (v1 hash).
+	if a.resolver != nil {
+		if cache := a.resolver.metaInfoCacheSnapshot(); cache != nil {
+			if raw := cache.Get(hash); len(raw) > 0 {
+				resp, cue, err := ParseTorrentFileList(raw, hash)
+				if err == nil && resp != nil {
+					if fs := toEntries(resp.GetFiles()); len(fs) > 0 {
+						return fs, strings.TrimSpace(resp.GetTorrentName()), cue || TorrentMetainfoHasCue(raw), true
+					}
+				}
+			}
+		}
+	}
+	return nil, "", false, false
+}
+
 func (a *AlbumSourceResolver) applyInspectionToGroup(g *albumGroup, ent *inspectCacheEntry, inspErr error, albumArtist, albumTitle string, tracks []metadata.TrackMeta, quality string) bool {
 	if g == nil {
 		return false

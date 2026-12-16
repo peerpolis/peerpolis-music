@@ -889,7 +889,7 @@ func (d *DebridService) resolveCloudLink(ctx context.Context, provider DebridPro
 	if err != nil {
 		return DebridLink{}, err
 	}
-	if len(links) != 1 || links[0].FileIndex != match.FileIndex {
+	if len(links) != 1 || links[0].FileIndex != selected.Index {
 		return DebridLink{}, ErrDebridCloudFileUnmapped
 	}
 	link := links[0]

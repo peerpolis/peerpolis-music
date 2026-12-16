@@ -6,6 +6,31 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.132.0] - 2026-12-16
+
+### Milestone
+
+- UI Milestone 92.1 — End-to-End Debrid Album Scope Resolution & Zero-Local-BEP9 Cloud Handoff
+  ([SPEC.md §8 UI M92.1](SPEC.md#ui-milestone-921-end-to-end-debrid-album-scope-resolution--zero-local-bep9-cloud-handoff)).
+
+### Added
+
+- Additive migration `032_debrid_cloud_scope_mode.sql` and persisted `scope_mode` on `debrid_cloud_jobs` (`""` legacy, `"explicit"`, `"all"`, `"match_album"`): explicit full-discography `cache_all: true` jobs persist `all` and submit every audio file; deferred album jobs persist `match_album` and never widen blindly to a discography.
+- `ResolveAlbumCloudFiles` shared helper plus zero-network `AlbumSourceResolver.CachedInspectFiles` (in-memory inspect map, persisted `InspectCache`, verified `MetaInfoCache`): single-album torrents select every audio file (including `01.flac..N.flac` and non-Latin titles), while multi-album discographies only ever select the target album's matched files; an absent album returns `ErrCloudNoAlbumInDiscography`, deletes the waiting remote torrent and fails cleanly with `no_album_in_discography`.
+- `CloudTorrentStatus.ProviderFiles`, `DebridFileEntry.ProviderFileID`, the optional `DebridCloudFileSelector` interface and provider-side file lists for Real-Debrid, TorBox, AllDebrid and Generic; Real-Debrid's `GetCloudTorrentStatus` no longer double-fetches `/torrents/info`, selects directly from the already-fetched file list and re-reads once so instant-cached torrents transition straight to ready, and `SelectCloudTorrentFiles` selects exact provider ids.
+- Explicit `auto_download_after_cache` semantics: an explicit user submit (`origin = "user"`, e.g. **Download via Debrid** with auto-download pre-checked) always honors its intent despite the global `false` default, while background origins (`playback_auto`, `local_warm`) stay gated by the global setting.
+
+### Fixed
+
+- `"This album's files could not be resolved from the source. Refresh the sources and try again."` (`scope_unresolved`) is gone for uninspected and locally un-inspectable releases: Choose Sources submissions resolve the exact matched files from the live session, fall back to the zero-network local inspection cache, or defer to the provider's server-side file list (`scope: "provider_resolve"`). Partial-merge source-id collisions (reused `src_54`) fall back to `SourceByHash` while unknown source ids still return `scope_unresolved`; single-file FLAC+CUE images are rejected with `single_file_image` and hidden from the Debrid action.
+- Local BEP 9 timeouts and zero-peer torrents no longer block Debrid cloud submission or ready-job handoff: `submitJob` bounds the local probe to 8 s and submits provider-side when the daemon is connected, `pollJob` resolves the album selection from the provider's file list, and `runHandoff` uses the persisted `SelectedFiles` directly with zero local BEP 9 (falling back to the provider file list when empty). `markReady` retains `firstNonEmpty(status.TorrentID, job.RemoteTorrentID)`.
+- Three-tier provider file matching (normalized relative path + size, normalized basename + size, canonical index + audio extension) eliminates `CD1/01.flac` vs `CD2/01.flac` multi-disc collisions and `resolveCloudLink` verifies `links[0].FileIndex == selected.Index`; handoff track matching now uses `MatchAlbumTracksWithTorrentName` with a single-album numeric-prefix pairing fallback and a 100-track cap.
+- `AlbumSourcesDialog.qml`: cached-but-uninspected rows open the Debrid confirmation instead of silently doing nothing, uninspected/failed confirmations show `"Track list will be resolved via <provider> before caching"` instead of `"0 of N tracks matched"`, and `source_expired` / `no_album_in_discography` / `single_file_image` map to specific actionable copy.
+
+### Verification
+
+- `TestM92_1UninspectedSourceSubmitsWithProviderScope`, `TestM92_1FailedInspectSourceSubmitsWithProviderScope`, `TestM92_1ExplicitUserAutoDownloadHonoredDespiteGlobalDefaultFalse`, `TestM92_1PartialMergeSourceIDCollisionFallsBackByHash`, `TestM92_1RealDebridZeroLocalPeersEndToEnd`, `TestM92_1ProviderScopeRespectsM58DiscographySafety`, `TestM92_1CacheAllPersistsAndSubmitsDiscography`, `TestM92_1MultiDiscMatchProviderFileAvoidsCollision`, `TestM92_1SingleAlbumNumberedFilesMatchAndHandoff`, new `test_m92_ui` cases, `go test -race -count=3 ./internal/library ./internal/resolvers ./internal/app -run 'TestM(19|32|33|58|91|92)'`, `m92_ui` + `m91_ui` + `m58_ui` + `m33_ui` + `m22_dialog_ui` + `m24_1_ui`, `CGO_ENABLED=0` build, `gofmt`/`go vet`, `make proto-check`, `make version-check`, `make release-check`, `make verify`.
+
 ## [0.131.0] - 2026-12-16
 
 ### Milestone
