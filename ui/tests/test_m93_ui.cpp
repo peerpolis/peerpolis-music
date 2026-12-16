@@ -45,11 +45,13 @@ QPoint windowPoint(QQuickItem* item)
     return item->mapToScene(item->boundingRect().center()).toPoint();
 }
 
+constexpr int kWheelSettleMs = 150;
+
 void sendWheel(QQuickWindow* window, const QPointF& pos, int angleY, int pixelY = 0)
 {
     QVERIFY(window != nullptr);
     QTest::wheelEvent(window, pos, QPoint(0, angleY), QPoint(0, pixelY));
-    QTest::qWait(30);
+    QTest::qWait(kWheelSettleMs);
 }
 
 void sendWheelToItem(QQuickItem* item, int angleY)
@@ -65,6 +67,19 @@ void sendPixelWheelToItem(QQuickItem* item, int pixelY)
     QVERIFY(item != nullptr);
     QVERIFY(item->window() != nullptr);
     sendWheel(item->window(), item->mapToScene(item->boundingRect().center()), 0, pixelY);
+}
+
+// Rapid burst without settling between events: exercises the per-control
+// wheel cooldown.
+void sendWheelBurstToItem(QQuickItem* item, int count, int angleY)
+{
+    QVERIFY(item != nullptr);
+    QVERIFY(item->window() != nullptr);
+    const QPointF pos = item->mapToScene(item->boundingRect().center());
+    for (int i = 0; i < count; ++i) {
+        QTest::wheelEvent(item->window(), pos, QPoint(0, angleY));
+    }
+    QTest::qWait(kWheelSettleMs);
 }
 
 void middleClickItem(QQuickItem* item)
@@ -146,6 +161,7 @@ private slots:
     void speedMenuRowsActivationAndCheckedState();
     void hoverEditButtonsWheelAndMiddleClickRows();
     void buttonsAndVolumeWheelGestures();
+    void wheelGesturesRateLimitRapidRepeats();
     void sheetParity();
 };
 
@@ -477,6 +493,74 @@ void TestM93Ui::buttonsAndVolumeWheelGestures()
     m16::verifyNoWarnings(f.harness.warnings);
 }
 
+void TestM93Ui::wheelGesturesRateLimitRapidRepeats()
+{
+    PlayerFixture f;
+    QVERIFY(f.init());
+    QTest::qWait(30);
+
+    QQuickItem* speedButton = findByName(f.bar.get(), QStringLiteral("playerSpeedButton"));
+    QQuickItem* sleepButton = findByName(f.bar.get(), QStringLiteral("playerSleepTimerButton"));
+    QQuickItem* volumeSlider = findByName(f.bar.get(), QStringLiteral("volumeSlider"));
+    QObject* speedMenu = f.bar->findChild<QObject*>(QStringLiteral("playerSpeedMenu"));
+    QObject* sleepMenu = f.bar->findChild<QObject*>(QStringLiteral("playerSleepTimerMenu"));
+    QVERIFY(speedButton && sleepButton && volumeSlider && speedMenu && sleepMenu);
+
+    // A rapid burst on the speed button produces one step; after the cooldown
+    // the next event is accepted again.
+    sendWheelBurstToItem(speedButton, 5, 120);
+    QCOMPARE(f.ctrl.nudgePlaybackSpeedCalls, 1);
+    QVERIFY(std::abs(f.ctrl.playbackSpeed - 1.1) < 1e-9);
+    sendWheelToItem(speedButton, 120);
+    QCOMPARE(f.ctrl.nudgePlaybackSpeedCalls, 2);
+    QVERIFY(std::abs(f.ctrl.playbackSpeed - 1.2) < 1e-9);
+
+    // Speed popup row burst.
+    clickButton(speedButton);
+    QTRY_VERIFY(speedMenu->property("opened").toBool());
+    QTest::qWait(30);
+    QQuickItem* speedRow2 = menuItem(speedMenu, QStringLiteral("playerSpeedItem_2"));
+    QVERIFY(speedRow2 != nullptr);
+    sendWheelBurstToItem(speedRow2, 5, 120);
+    QCOMPARE(f.ctrl.adjustSpeedPresetCalls, 1);
+    QCOMPARE(f.ctrl.lastPresetSlot, 2);
+    QVERIFY(std::abs(f.ctrl.lastPresetDelta - 0.10) < 1e-9);
+    sendWheelToItem(speedRow2, 120);
+    QCOMPARE(f.ctrl.adjustSpeedPresetCalls, 2);
+    QMetaObject::invokeMethod(speedMenu, "close");
+    QTest::qWait(20);
+
+    // Sleep popup row burst.
+    clickButton(sleepButton);
+    QTRY_VERIFY(sleepMenu->property("opened").toBool());
+    QTest::qWait(30);
+    QQuickItem* sleepRow3 = menuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_3"));
+    QVERIFY(sleepRow3 != nullptr);
+    sendWheelBurstToItem(sleepRow3, 5, -120);
+    QCOMPARE(f.ctrl.adjustSleepPresetCalls, 1);
+    QCOMPARE(f.ctrl.lastPresetSlot, 0);
+    QCOMPARE(f.ctrl.lastPresetDelta, -5.0);
+    sendPixelWheelToItem(sleepRow3, 15);
+    QCOMPARE(f.ctrl.adjustSleepPresetCalls, 2);
+    QCOMPARE(f.ctrl.lastPresetDelta, 5.0);
+    QMetaObject::invokeMethod(sleepMenu, "close");
+    QTest::qWait(20);
+
+    // Volume slider burst.
+    f.ctrl.setVolume(0.5);
+    f.ctrl.setMuted(true);
+    const int volumeCallsBefore = f.ctrl.setVolumeCalls;
+    sendWheelBurstToItem(volumeSlider, 5, 120);
+    QCOMPARE(f.ctrl.setVolumeCalls, volumeCallsBefore + 1);
+    QVERIFY(std::abs(f.ctrl.volume - 0.55) < 1e-9);
+    QVERIFY(!f.ctrl.muted);
+    sendWheelToItem(volumeSlider, 120);
+    QCOMPARE(f.ctrl.setVolumeCalls, volumeCallsBefore + 2);
+    QVERIFY(std::abs(f.ctrl.volume - 0.60) < 1e-9);
+
+    m16::verifyNoWarnings(f.harness.warnings);
+}
+
 void TestM93Ui::sheetParity()
 {
     m16::Harness harness;
@@ -518,6 +602,9 @@ void TestM93Ui::sheetParity()
     QCOMPARE(ctrl.lastPresetSlot, 0);
     QCOMPARE(ctrl.lastPresetDelta, 5.0);
     QVERIFY(sleepMenu->property("opened").toBool());
+    sendWheelBurstToItem(sheetSleepRow3, 4, 120);
+    QCOMPARE(ctrl.adjustSleepPresetCalls, 2);
+    QCOMPARE(ctrl.lastPresetDelta, 5.0);
     clickButton(menuItem(sleepMenu, QStringLiteral("sheetSleepTimerItem_2")));
     QCOMPARE(ctrl.startSleepTimerEndOfAlbumCalls, 1);
 
@@ -537,6 +624,9 @@ void TestM93Ui::sheetParity()
     sendPixelWheelToItem(sheetSpeedRow2, -15);
     QCOMPARE(ctrl.adjustSpeedPresetCalls, 2);
     QVERIFY(std::abs(ctrl.lastPresetDelta + 0.10) < 1e-9);
+    sendWheelBurstToItem(sheetSpeedRow2, 4, 120);
+    QCOMPARE(ctrl.adjustSpeedPresetCalls, 3);
+    QVERIFY(std::abs(ctrl.lastPresetDelta - 0.10) < 1e-9);
     sheetSpeedRow2->setProperty("highlighted", true);
     QTest::qWait(30);
     QVERIFY(menuItem(speedMenu, QStringLiteral("sheetSpeedItemPlus_2")) != nullptr);
@@ -561,6 +651,10 @@ void TestM93Ui::sheetParity()
     QVERIFY(!ctrl.muted);
     sendWheelToItem(sheetVolumeSlider, -120);
     QVERIFY(std::abs(ctrl.volume - 0.5) < 1e-9);
+    const int sheetVolumeCallsBefore = ctrl.setVolumeCalls;
+    sendWheelBurstToItem(sheetVolumeSlider, 4, 120);
+    QCOMPARE(ctrl.setVolumeCalls, sheetVolumeCallsBefore + 1);
+    QVERIFY(std::abs(ctrl.volume - 0.55) < 1e-9);
     QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
 
     m16::verifyNoWarnings(harness.warnings);

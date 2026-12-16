@@ -6,6 +6,29 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.129.3] - 2026-12-16
+
+### Fixed
+
+- Wheel-driven value changes for playback speed, sleep-timer presets and
+  volume are rate-limited per control to one step per 100 ms on both
+  PlayerBar and NowPlayingSheet. Rapid trackpad, smooth-scroll or OS-inertia
+  wheel bursts still accept the first event immediately, then ignore further
+  events on that control until the interval elapses (the event is still
+  consumed so the menu/scroll view does not react), keeping the speed button
+  (±0.10×), speed rows (±0.10×), timed sleep rows (±5 min) and volume sliders
+  (±0.05) controllable.
+
+### Verification
+
+- New offscreen `TestM93Ui::wheelGesturesRateLimitRapidRepeats` sends rapid
+  bursts without settling to PlayerBar's speed button, speed row, sleep row
+  and volume slider, asserting a single step per burst and the next accepted
+  step after the cooldown; `sheetParity` now also bursts the Now Playing
+  sheet sleep row, speed row and volume slider. Existing `m93_ui`, `m87_ui`,
+  `m64_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`, `make proto-check`,
+  `make version-check`, `make release-check`, `make verify`.
+
 ## [0.129.2] - 2026-12-16
 
 ### Fixed

@@ -73,6 +73,16 @@ Popup {
         if (pixel < 0) return -1
         return 0
     }
+    // UI Milestone 93.2: rate-limit wheel adjustments per control.
+    readonly property int wheelAdjustIntervalMs: 100
+    function wheelAdjustAllowed(target) {
+        if (!target) return false
+        var now = Date.now()
+        var last = Number(target.lastWheelAdjustMs || 0)
+        if (last > 0 && now - last < wheelAdjustIntervalMs) return false
+        target.lastWheelAdjustMs = now
+        return true
+    }
     readonly property int speedIndex: {
         if (!hasCtrl) return -1
         for (var i = 0; i < 8; ++i) {
@@ -864,6 +874,8 @@ Popup {
                             }
                             // UI Milestone 93.1: wheel over the sheet volume adjusts by 0.05.
                             MouseArea {
+                                id: sheetVolumeWheelArea
+                                property double lastWheelAdjustMs: 0
                                 anchors.fill: parent
                                 acceptedButtons: Qt.NoButton
                                 enabled: !sheet.castActive
@@ -871,7 +883,7 @@ Popup {
                                     wheel.accepted = true
                                     if (!sheet.hasCtrl || sheet.castActive) return
                                     var dir = sheet.wheelDirection(wheel)
-                                    if (dir === 0) return
+                                    if (dir === 0 || !sheet.wheelAdjustAllowed(sheetVolumeWheelArea)) return
                                     var next = Math.max(0, Math.min(1, audioController.volume + (dir > 0 ? 0.05 : -0.05)))
                                     audioController.setMuted(false)
                                     audioController.setVolume(next)
@@ -936,14 +948,17 @@ Popup {
                             }
                             // UI Milestone 93: wheel nudges playback speed by 0.10x.
                             MouseArea {
+                                id: sheetSpeedButtonWheelArea
+                                property double lastWheelAdjustMs: 0
                                 anchors.fill: parent
                                 acceptedButtons: Qt.NoButton
                                 onWheel: function(wheel) {
                                     wheel.accepted = true
                                     if (!sheet.hasCtrl) return
                                     var dir = sheet.wheelDirection(wheel)
+                                    if (dir === 0 || !sheet.wheelAdjustAllowed(sheetSpeedButtonWheelArea)) return
                                     if (dir > 0) audioController.nudgePlaybackSpeed(0.10)
-                                    else if (dir < 0) audioController.nudgePlaybackSpeed(-0.10)
+                                    else audioController.nudgePlaybackSpeed(-0.10)
                                 }
                             }
                         }
@@ -1055,14 +1070,17 @@ Popup {
                                         }
                                     }
                                     MouseArea {
+                                        id: sheetSpeedRowWheelArea
+                                        property double lastWheelAdjustMs: 0
                                         anchors.fill: parent
                                         acceptedButtons: Qt.NoButton
                                         onWheel: function(wheel) {
                                             wheel.accepted = true
                                             if (!sheetSpeedItem.editable || !sheet.hasCtrl) return
                                             var dir = sheet.wheelDirection(wheel)
+                                            if (dir === 0 || !sheet.wheelAdjustAllowed(sheetSpeedRowWheelArea)) return
                                             if (dir > 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, 0.10)
-                                            else if (dir < 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, -0.10)
+                                            else audioController.adjustSpeedPreset(sheetSpeedItem.slot, -0.10)
                                         }
                                     }
                                 }
@@ -1241,14 +1259,17 @@ Popup {
                                         }
                                     }
                                     MouseArea {
+                                        id: sheetSleepRowWheelArea
+                                        property double lastWheelAdjustMs: 0
                                         anchors.fill: parent
                                         acceptedButtons: Qt.NoButton
                                         onWheel: function(wheel) {
                                             wheel.accepted = true
                                             if (!sheetSleepItem.timed || !sheet.hasCtrl) return
                                             var dir = sheet.wheelDirection(wheel)
+                                            if (dir === 0 || !sheet.wheelAdjustAllowed(sheetSleepRowWheelArea)) return
                                             if (dir > 0) audioController.adjustSleepPreset(sheetSleepItem.slot, 5)
-                                            else if (dir < 0) audioController.adjustSleepPreset(sheetSleepItem.slot, -5)
+                                            else audioController.adjustSleepPreset(sheetSleepItem.slot, -5)
                                         }
                                     }
                                 }

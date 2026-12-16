@@ -214,6 +214,17 @@ Rectangle {
         if (pixel < 0) return -1
         return 0
     }
+    // UI Milestone 93.2: cap wheel-driven value changes at one step per
+    // interval per control so OS scroll speed/inertia cannot runaway-adjust.
+    readonly property int wheelAdjustIntervalMs: 100
+    function wheelAdjustAllowed(target) {
+        if (!target) return false
+        var now = Date.now()
+        var last = Number(target.lastWheelAdjustMs || 0)
+        if (last > 0 && now - last < wheelAdjustIntervalMs) return false
+        target.lastWheelAdjustMs = now
+        return true
+    }
     readonly property int speedIndex: {
         if (!hasCtrl) return -1
         for (var i = 0; i < 8; ++i) {
@@ -1327,14 +1338,17 @@ Rectangle {
                 // that WheelHandler drops on some platforms) without stealing
                 // clicks or hover.
                 MouseArea {
+                    id: speedButtonWheelArea
+                    property double lastWheelAdjustMs: 0
                     anchors.fill: parent
                     acceptedButtons: Qt.NoButton
                     onWheel: function(wheel) {
                         wheel.accepted = true
                         if (!playerBar.hasCtrl) return
                         var dir = playerBar.wheelDirection(wheel)
+                        if (dir === 0 || !playerBar.wheelAdjustAllowed(speedButtonWheelArea)) return
                         if (dir > 0) audioController.nudgePlaybackSpeed(0.10)
-                        else if (dir < 0) audioController.nudgePlaybackSpeed(-0.10)
+                        else audioController.nudgePlaybackSpeed(-0.10)
                     }
                 }
             }
@@ -1451,14 +1465,17 @@ Rectangle {
                         // UI Milestone 93: wheel adjusts the row by ±0.10x;
                         // slot 3 (1.00x) ignores the wheel.
                         MouseArea {
+                            id: speedRowWheelArea
+                            property double lastWheelAdjustMs: 0
                             anchors.fill: parent
                             acceptedButtons: Qt.NoButton
                             onWheel: function(wheel) {
                                 wheel.accepted = true
                                 if (!speedItem.editable || !playerBar.hasCtrl) return
                                 var dir = playerBar.wheelDirection(wheel)
+                                if (dir === 0 || !playerBar.wheelAdjustAllowed(speedRowWheelArea)) return
                                 if (dir > 0) audioController.adjustSpeedPreset(speedItem.slot, 0.10)
-                                else if (dir < 0) audioController.adjustSpeedPreset(speedItem.slot, -0.10)
+                                else audioController.adjustSpeedPreset(speedItem.slot, -0.10)
                             }
                         }
                     }
@@ -1647,14 +1664,17 @@ Rectangle {
                         // UI Milestone 93.1: wheel over a timed sleep row adjusts
                         // its preset by ±5 minutes; non-timed rows ignore it.
                         MouseArea {
+                            id: sleepRowWheelArea
+                            property double lastWheelAdjustMs: 0
                             anchors.fill: parent
                             acceptedButtons: Qt.NoButton
                             onWheel: function(wheel) {
                                 wheel.accepted = true
                                 if (!sleepItem.timed || !playerBar.hasCtrl) return
                                 var dir = playerBar.wheelDirection(wheel)
+                                if (dir === 0 || !playerBar.wheelAdjustAllowed(sleepRowWheelArea)) return
                                 if (dir > 0) audioController.adjustSleepPreset(sleepItem.slot, 5)
-                                else if (dir < 0) audioController.adjustSleepPreset(sleepItem.slot, -5)
+                                else audioController.adjustSleepPreset(sleepItem.slot, -5)
                             }
                         }
                     }
@@ -2023,6 +2043,8 @@ Rectangle {
                 }
                 // UI Milestone 93: wheel over the player-bar volume adjusts by 0.05.
                 MouseArea {
+                    id: volumeWheelArea
+                    property double lastWheelAdjustMs: 0
                     anchors.fill: parent
                     acceptedButtons: Qt.NoButton
                     enabled: !playerBar.castActive
@@ -2030,7 +2052,7 @@ Rectangle {
                         wheel.accepted = true
                         if (!playerBar.hasCtrl || playerBar.castActive) return
                         var dir = playerBar.wheelDirection(wheel)
-                        if (dir === 0) return
+                        if (dir === 0 || !playerBar.wheelAdjustAllowed(volumeWheelArea)) return
                         var next = Math.max(0, Math.min(1, audioController.volume + (dir > 0 ? 0.05 : -0.05)))
                         audioController.setMuted(false)
                         audioController.setVolume(next)

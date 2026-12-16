@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.129.3" date="2026-12-16">
+      <description>
+        <p>
+          Mouse-wheel adjustments for playback speed, sleep-timer presets and
+          volume are rate-limited per control to one step per 100 ms so fast
+          or inertial scroll events remain controllable on both the player bar
+          and the Now Playing sheet.
+        </p>
+      </description>
+    </release>
     <release version="0.129.2" date="2026-12-16">
       <description>
         <p>
