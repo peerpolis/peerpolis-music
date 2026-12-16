@@ -182,29 +182,44 @@ Rectangle {
     }
     readonly property string seekAccessibleName: qsTr("Seek")
     // UI Milestone 64: selector indices track the authoritative core state.
-    readonly property int speedIndex: {
-        if (!hasCtrl) return 2
-        var values = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-        var best = 2
-        var distance = 99
-        for (var i = 0; i < values.length; ++i) {
-            var d = Math.abs(values[i] - audioController.playbackSpeed)
-            if (d < distance) {
-                distance = d
-                best = i
-            }
+    // UI Milestone 93: rows read the persisted Go-first preset arrays with
+    // fixed defaults when an older core omits them.
+    function sleepPresetAt(slot) {
+        var defaults = [15, 30, 60, 90]
+        if (hasCtrl && audioController.sleepPresetMinutes
+                && audioController.sleepPresetMinutes.length === 4) {
+            var v = Number(audioController.sleepPresetMinutes[slot])
+            if (!isNaN(v)) return v
         }
-        return best
+        return defaults[slot]
+    }
+    function speedPresetAt(slot) {
+        var defaults = [0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0]
+        if (hasCtrl && audioController.speedPresetValues
+                && audioController.speedPresetValues.length === 8) {
+            var v = Number(audioController.speedPresetValues[slot])
+            if (!isNaN(v)) return v
+        }
+        return defaults[slot]
+    }
+    readonly property int speedIndex: {
+        if (!hasCtrl) return -1
+        for (var i = 0; i < 8; ++i) {
+            if (Math.abs(speedPresetAt(i) - audioController.playbackSpeed) < 0.005) return i
+        }
+        return -1
     }
     property double comfortNowMs: Date.now()
     readonly property int sleepTimerIndex: {
         if (!hasCtrl) return 0
         if (audioController.sleepTimerMode === "end_of_track") return 1
+        if (audioController.sleepTimerMode === "end_of_album") return 2
         if (audioController.sleepTimerMode === "deadline") {
-            var minutes = audioController.sleepTimerMinutes
-            if (minutes >= 45) return 4
-            if (minutes >= 20) return 3
-            return 2
+            var armed = Number(audioController.sleepTimerMinutes)
+            for (var s = 0; s < 4; ++s) {
+                if (Number(sleepPresetAt(s)) === armed) return 3 + s
+            }
+            return -1
         }
         return 0
     }
@@ -1287,6 +1302,22 @@ Rectangle {
                             .arg(audioController.playbackSpeed.toFixed(2) + "×")
                         : qsTr("Current speed 1.00. Applies immediately and is stored on this device.")
                 }
+                // UI Milestone 93: middle-click restores 1.00x without opening the menu.
+                TapHandler {
+                    acceptedButtons: Qt.MiddleButton
+                    onTapped: {
+                        if (playerBar.hasCtrl) audioController.resetPlaybackSpeedToDefault()
+                    }
+                }
+                // UI Milestone 93: wheel nudges playback speed by 0.10x.
+                WheelHandler {
+                    onWheel: function(event) {
+                        event.accepted = true
+                        if (!playerBar.hasCtrl) return
+                        if (event.angleDelta.y > 0) audioController.nudgePlaybackSpeed(0.10)
+                        else if (event.angleDelta.y < 0) audioController.nudgePlaybackSpeed(-0.10)
+                    }
+                }
             }
 
             Menu {
@@ -1294,24 +1325,20 @@ Rectangle {
                 objectName: "playerSpeedMenu"
 
                 Instantiator {
-                    model: [
-                        { value: 0.5, label: "0.50×" },
-                        { value: 0.75, label: "0.75×" },
-                        { value: 1.0, label: "1.00×" },
-                        { value: 1.25, label: "1.25×" },
-                        { value: 1.5, label: "1.50×" },
-                        { value: 1.75, label: "1.75×" },
-                        { value: 2.0, label: "2.00×" }
-                    ]
+                    model: 8
                     delegate: MenuItem {
                         id: speedItem
+                        readonly property int slot: index
+                        readonly property real value: playerBar.speedPresetAt(index)
+                        readonly property string label: value.toFixed(2) + "×"
+                        readonly property bool editable: index !== 3
                         objectName: "playerSpeedItem_" + index
-                        text: modelData.label
+                        text: label
                         checkable: true
                         checked: playerBar.speedIndex === index
                         onTriggered: {
                             if (playerBar.hasCtrl) {
-                                audioController.userSetPlaybackSpeed(modelData.value)
+                                audioController.userSetPlaybackSpeed(value)
                             }
                         }
                         // UI M87.1: right-edge check mark replaces the stock
@@ -1327,14 +1354,90 @@ Rectangle {
                             anchors.right: speedItem.right
                             anchors.rightMargin: Theme.spaceMd
                         }
-                        contentItem: Label {
-                            text: speedItem.text
-                            font: speedItem.font
-                            color: speedItem.checked ? Theme.accent : Theme.textPrimary
-                            verticalAlignment: Text.AlignVCenter
-                            leftPadding: Theme.spaceMd
-                            rightPadding: Theme.iconSm + 2 * Theme.spaceMd
-                            elide: Text.ElideRight
+                        contentItem: RowLayout {
+                            id: speedItemContent
+                            property real rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: Theme.spaceMd
+                                text: speedItem.text
+                                font: speedItem.font
+                                color: speedItem.checked ? Theme.accent : Theme.textPrimary
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+                            ToolButton {
+                                id: speedMinusBtn
+                                objectName: speedItem.editable ? "playerSpeedItemMinus_" + index : ""
+                                visible: speedItem.editable && (speedItem.hovered || speedItem.highlighted
+                                    || speedMinusBtn.hovered || speedPlusBtn.hovered)
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                padding: 0
+                                Accessible.name: qsTr("Decrease %1 by 0.05×").arg(speedItem.text)
+                                Accessible.description: qsTr("Reduces this speed preset by 0.05×.")
+                                contentItem: Icon {
+                                    name: "remove"
+                                    size: Theme.iconXs
+                                    color: speedItem.checked ? Theme.accent : Theme.textPrimary
+                                }
+                                background: Rectangle {
+                                    radius: Theme.radiusSm
+                                    color: speedMinusBtn.hovered ? Theme.bgHover : "transparent"
+                                }
+                                onClicked: {
+                                    if (playerBar.hasCtrl) audioController.adjustSpeedPreset(speedItem.slot, -0.05)
+                                }
+                                HoverToolTip { text: qsTr("Decrease %1 by 0.05×").arg(speedItem.text) }
+                            }
+                            ToolButton {
+                                id: speedPlusBtn
+                                objectName: speedItem.editable ? "playerSpeedItemPlus_" + index : ""
+                                visible: speedItem.editable && (speedItem.hovered || speedItem.highlighted
+                                    || speedMinusBtn.hovered || speedPlusBtn.hovered)
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                padding: 0
+                                Accessible.name: qsTr("Increase %1 by 0.05×").arg(speedItem.text)
+                                Accessible.description: qsTr("Adds 0.05× to this speed preset.")
+                                contentItem: Icon {
+                                    name: "add"
+                                    size: Theme.iconXs
+                                    color: speedItem.checked ? Theme.accent : Theme.textPrimary
+                                }
+                                background: Rectangle {
+                                    radius: Theme.radiusSm
+                                    color: speedPlusBtn.hovered ? Theme.bgHover : "transparent"
+                                }
+                                onClicked: {
+                                    if (playerBar.hasCtrl) audioController.adjustSpeedPreset(speedItem.slot, 0.05)
+                                }
+                                HoverToolTip { text: qsTr("Increase %1 by 0.05×").arg(speedItem.text) }
+                            }
+                            Item {
+                                Layout.preferredWidth: Theme.iconSm + 2 * Theme.spaceMd
+                                Layout.preferredHeight: 1
+                            }
+                        }
+                        // UI Milestone 93: middle-click resets an editable row
+                        // to its slot default without activating or closing.
+                        TapHandler {
+                            acceptedButtons: Qt.MiddleButton
+                            onTapped: {
+                                if (speedItem.editable && playerBar.hasCtrl)
+                                    audioController.resetSpeedPreset(speedItem.slot)
+                            }
+                        }
+                        // UI Milestone 93: wheel adjusts the row by ±0.10x;
+                        // slot 3 (1.00x) ignores the wheel.
+                        WheelHandler {
+                            onWheel: function(event) {
+                                event.accepted = true
+                                if (!speedItem.editable || !playerBar.hasCtrl) return
+                                if (event.angleDelta.y > 0) audioController.adjustSpeedPreset(speedItem.slot, 0.10)
+                                else if (event.angleDelta.y < 0) audioController.adjustSpeedPreset(speedItem.slot, -0.10)
+                            }
                         }
                     }
                     onObjectAdded: function(index, object) { speedMenu.insertItem(index, object) }
@@ -1361,6 +1464,9 @@ Rectangle {
                     if (audioController.sleepTimerMode === "end_of_track") {
                         return qsTr("Playback stops at the end of the current track. Choose Off to cancel.")
                     }
+                    if (audioController.sleepTimerMode === "end_of_album") {
+                        return qsTr("Playback stops at the end of the current album. Choose Off to cancel.")
+                    }
                     return qsTr("Stop playback after a delay or at the end of the current track.")
                 }
                 onClicked: sleepMenu.popup(sleepBtn, 0, -sleepMenu.implicitHeight)
@@ -1385,7 +1491,17 @@ Rectangle {
                         if (playerBar.hasCtrl && audioController.sleepTimerMode === "end_of_track") {
                             return qsTr("Sleep @ end")
                         }
+                        if (playerBar.hasCtrl && audioController.sleepTimerMode === "end_of_album") {
+                            return qsTr("Sleep @ album end")
+                        }
                         return qsTr("Sleep off")
+                    }
+                }
+                // UI Milestone 93: middle-click disarms the timer without opening the menu.
+                TapHandler {
+                    acceptedButtons: Qt.MiddleButton
+                    onTapped: {
+                        if (playerBar.hasCtrl) audioController.cancelSleepTimer()
                     }
                 }
             }
@@ -1395,26 +1511,27 @@ Rectangle {
                 objectName: "playerSleepTimerMenu"
 
                 Instantiator {
-                    model: [
-                        { minutes: 0, label: qsTr("Sleep off") },
-                        { minutes: -1, label: qsTr("End of track") },
-                        { minutes: 15, label: qsTr("15 min") },
-                        { minutes: 30, label: qsTr("30 min") },
-                        { minutes: 60, label: qsTr("60 min") }
-                    ]
+                    model: 7
                     delegate: MenuItem {
                         id: sleepItem
+                        readonly property int slot: index - 3
+                        readonly property bool timed: index >= 3
+                        readonly property int minutes: timed ? playerBar.sleepPresetAt(slot) : 0
                         objectName: "playerSleepTimerItem_" + index
-                        text: modelData.label
+                        text: index === 0 ? qsTr("Sleep off")
+                            : (index === 1 ? qsTr("End of track")
+                            : (index === 2 ? qsTr("End of album")
+                            : qsTr("%1 min").arg(minutes)))
                         checkable: true
                         checked: playerBar.sleepTimerIndex === index
                         onTriggered: {
                             if (!playerBar.hasCtrl) return
-                            var minutes = modelData.minutes
-                            if (minutes < 0) {
-                                audioController.startSleepTimerEndOfTrack()
-                            } else if (minutes === 0) {
+                            if (index === 0) {
                                 audioController.cancelSleepTimer()
+                            } else if (index === 1) {
+                                audioController.startSleepTimerEndOfTrack()
+                            } else if (index === 2) {
+                                audioController.startSleepTimerEndOfAlbum()
                             } else {
                                 audioController.startSleepTimer(minutes)
                             }
@@ -1430,14 +1547,80 @@ Rectangle {
                             anchors.right: sleepItem.right
                             anchors.rightMargin: Theme.spaceMd
                         }
-                        contentItem: Label {
-                            text: sleepItem.text
-                            font: sleepItem.font
-                            color: sleepItem.checked ? Theme.accent : Theme.textPrimary
-                            verticalAlignment: Text.AlignVCenter
-                            leftPadding: Theme.spaceMd
-                            rightPadding: Theme.iconSm + 2 * Theme.spaceMd
-                            elide: Text.ElideRight
+                        contentItem: RowLayout {
+                            id: sleepItemContent
+                            property real rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: Theme.spaceMd
+                                text: sleepItem.text
+                                font: sleepItem.font
+                                color: sleepItem.checked ? Theme.accent : Theme.textPrimary
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+                            ToolButton {
+                                id: sleepMinusBtn
+                                objectName: sleepItem.timed ? "playerSleepTimerItemMinus_" + index : ""
+                                visible: sleepItem.timed && (sleepItem.hovered || sleepItem.highlighted
+                                    || sleepMinusBtn.hovered || sleepPlusBtn.hovered)
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                padding: 0
+                                Accessible.name: qsTr("Subtract 5 minutes from %1").arg(sleepItem.text)
+                                Accessible.description: qsTr("Reduces this sleep timer preset by 5 minutes.")
+                                contentItem: Icon {
+                                    name: "remove"
+                                    size: Theme.iconXs
+                                    color: sleepItem.checked ? Theme.accent : Theme.textPrimary
+                                }
+                                background: Rectangle {
+                                    radius: Theme.radiusSm
+                                    color: sleepMinusBtn.hovered ? Theme.bgHover : "transparent"
+                                }
+                                onClicked: {
+                                    if (playerBar.hasCtrl) audioController.adjustSleepPreset(sleepItem.slot, -5)
+                                }
+                                HoverToolTip { text: qsTr("Subtract 5 minutes from %1").arg(sleepItem.text) }
+                            }
+                            ToolButton {
+                                id: sleepPlusBtn
+                                objectName: sleepItem.timed ? "playerSleepTimerItemPlus_" + index : ""
+                                visible: sleepItem.timed && (sleepItem.hovered || sleepItem.highlighted
+                                    || sleepMinusBtn.hovered || sleepPlusBtn.hovered)
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                padding: 0
+                                Accessible.name: qsTr("Add 5 minutes to %1").arg(sleepItem.text)
+                                Accessible.description: qsTr("Adds 5 minutes to this sleep timer preset.")
+                                contentItem: Icon {
+                                    name: "add"
+                                    size: Theme.iconXs
+                                    color: sleepItem.checked ? Theme.accent : Theme.textPrimary
+                                }
+                                background: Rectangle {
+                                    radius: Theme.radiusSm
+                                    color: sleepPlusBtn.hovered ? Theme.bgHover : "transparent"
+                                }
+                                onClicked: {
+                                    if (playerBar.hasCtrl) audioController.adjustSleepPreset(sleepItem.slot, 5)
+                                }
+                                HoverToolTip { text: qsTr("Add 5 minutes to %1").arg(sleepItem.text) }
+                            }
+                            Item {
+                                Layout.preferredWidth: Theme.iconSm + 2 * Theme.spaceMd
+                                Layout.preferredHeight: 1
+                            }
+                        }
+                        // UI Milestone 93: middle-click resets a timed row to its
+                        // slot default without activating or closing.
+                        TapHandler {
+                            acceptedButtons: Qt.MiddleButton
+                            onTapped: {
+                                if (sleepItem.timed && playerBar.hasCtrl)
+                                    audioController.resetSleepPreset(sleepItem.slot)
+                            }
                         }
                     }
                     onObjectAdded: function(index, object) { sleepMenu.insertItem(index, object) }
@@ -1800,6 +1983,21 @@ Rectangle {
                     if (playerBar.hasCtrl) {
                         audioController.setMuted(false)
                         audioController.setVolume(value)
+                        playerBar.scheduleVolumeSave()
+                    }
+                }
+                // UI Milestone 93: wheel over the player-bar volume adjusts by 0.05.
+                WheelHandler {
+                    enabled: !playerBar.castActive
+                    onWheel: function(event) {
+                        event.accepted = true
+                        if (!playerBar.hasCtrl || playerBar.castActive) return
+                        var delta = event.angleDelta.y > 0 ? 0.05
+                            : (event.angleDelta.y < 0 ? -0.05 : 0)
+                        if (delta === 0) return
+                        var next = Math.max(0, Math.min(1, audioController.volume + delta))
+                        audioController.setMuted(false)
+                        audioController.setVolume(next)
                         playerBar.scheduleVolumeSave()
                     }
                 }

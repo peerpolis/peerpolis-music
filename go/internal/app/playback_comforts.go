@@ -18,6 +18,7 @@ const (
 	sleepTimerModeOff        = "off"
 	sleepTimerModeDeadline   = "deadline"
 	sleepTimerModeEndOfTrack = "end_of_track"
+	sleepTimerModeEndOfAlbum = "end_of_album"
 
 	minSleepTimerMinutes = 1
 	maxSleepTimerMinutes = 720
@@ -237,6 +238,22 @@ func (m *playbackComforts) StartSleepTimerEndOfTrack() (playbackComfortsState, e
 	return snapshot, nil
 }
 
+// StartSleepTimerEndOfAlbum arms the end-of-album variant.
+func (m *playbackComforts) StartSleepTimerEndOfAlbum() (playbackComfortsState, error) {
+	if m == nil {
+		return playbackComfortsState{}, fmt.Errorf("playback comforts are not initialized")
+	}
+	m.mu.Lock()
+	m.stopTimerLocked()
+	m.mode = sleepTimerModeEndOfAlbum
+	m.minutes = 0
+	m.deadline = time.Time{}
+	snapshot := m.snapshotLocked()
+	m.mu.Unlock()
+	m.emitState(snapshot)
+	return snapshot, nil
+}
+
 // CancelSleepTimer disarms any pending timer.
 func (m *playbackComforts) CancelSleepTimer() playbackComfortsState {
 	if m == nil {
@@ -254,21 +271,23 @@ func (m *playbackComforts) CancelSleepTimer() playbackComfortsState {
 }
 
 // OnTrackEnded reports whether playback must stop now. It clears an armed
-// end-of-track timer and notifies the UI exactly once.
+// end-of-track or end-of-album timer and notifies the UI exactly once with
+// the cleared mode as the fired reason.
 func (m *playbackComforts) OnTrackEnded() bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
-	if m.mode != sleepTimerModeEndOfTrack {
+	if m.mode != sleepTimerModeEndOfTrack && m.mode != sleepTimerModeEndOfAlbum {
 		m.mu.Unlock()
 		return false
 	}
+	reason := m.mode
 	m.mode = sleepTimerModeOff
 	m.minutes = 0
 	snapshot := m.snapshotLocked()
 	m.mu.Unlock()
-	m.emitFired("end_of_track")
+	m.emitFired(reason)
 	m.emitState(snapshot)
 	return true
 }
@@ -370,17 +389,34 @@ func (r *Router) handlePlaybackComfortsSleepTimerSet(comforts *playbackComforts,
 	var req struct {
 		Minutes    int  `json:"minutes"`
 		EndOfTrack bool `json:"end_of_track"`
+		EndOfAlbum bool `json:"end_of_album"`
 	}
 	if err := json.Unmarshal(reqJSON, &req); err != nil {
 		return EncodeErrorCode("invalid_argument", fmt.Errorf("invalid playback.comforts.sleep_timer.set request: %w", err))
+	}
+	selectors := 0
+	if req.EndOfTrack {
+		selectors++
+	}
+	if req.EndOfAlbum {
+		selectors++
+	}
+	if req.Minutes != 0 {
+		selectors++
+	}
+	if selectors > 1 {
+		return EncodeErrorCode("invalid_argument", fmt.Errorf("select only one of minutes, end_of_track, or end_of_album"))
 	}
 	var (
 		state playbackComfortsState
 		err   error
 	)
-	if req.EndOfTrack {
+	switch {
+	case req.EndOfAlbum:
+		state, err = comforts.StartSleepTimerEndOfAlbum()
+	case req.EndOfTrack:
 		state, err = comforts.StartSleepTimerEndOfTrack()
-	} else {
+	default:
 		state, err = comforts.StartSleepTimer(req.Minutes)
 	}
 	if err != nil {
@@ -401,4 +437,114 @@ func (r *Router) handlePlaybackComfortsTrackEnded(comforts *playbackComforts, _ 
 		return EncodeError(fmt.Errorf("playback comforts are not initialized"))
 	}
 	return EncodeOK(map[string]bool{"stop": comforts.OnTrackEnded()})
+}
+
+type playbackPresetPayload struct {
+	SleepPresetMinutes []int     `json:"sleep_preset_minutes"`
+	SpeedPresetValues  []float64 `json:"speed_preset_values"`
+}
+
+func presetPayload(settings config.Settings) playbackPresetPayload {
+	return playbackPresetPayload{
+		SleepPresetMinutes: settings.Playback.SleepPresetMinutes,
+		SpeedPresetValues:  settings.Playback.SpeedPresetValues,
+	}
+}
+
+func clampSleepPresetMinutes(value float64) int {
+	if value < config.SleepPresetMinMinutes {
+		value = config.SleepPresetMinMinutes
+	} else if value > config.SleepPresetMaxMinutes {
+		value = config.SleepPresetMaxMinutes
+	}
+	return int(math.Round(value/float64(config.SleepPresetStepMinutes))) * config.SleepPresetStepMinutes
+}
+
+func roundSpeedPresetValue(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return config.DefaultPlaybackSpeed
+	}
+	if value < config.SpeedPresetMin {
+		value = config.SpeedPresetMin
+	} else if value > config.SpeedPresetMax {
+		value = config.SpeedPresetMax
+	}
+	return math.Round(value*100) / 100
+}
+
+func (r *Router) handlePlaybackComfortsPresetAdjust(store *config.SettingsStore, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(fmt.Errorf("settings store is not initialized"))
+	}
+	var req struct {
+		Kind  string   `json:"kind"`
+		Slot  int      `json:"slot"`
+		Delta *float64 `json:"delta"`
+	}
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		return EncodeErrorCode("invalid_argument", fmt.Errorf("invalid playback.comforts.presets.adjust request: %w", err))
+	}
+	if req.Delta == nil || math.IsNaN(*req.Delta) || math.IsInf(*req.Delta, 0) || *req.Delta == 0 {
+		return EncodeErrorCode("invalid_argument", fmt.Errorf("delta must be a finite non-zero number"))
+	}
+	next := store.Get()
+	switch req.Kind {
+	case "sleep":
+		if req.Slot < 0 || req.Slot >= config.SleepPresetSlotCount {
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("sleep preset slot %d out of range", req.Slot))
+		}
+		next.Playback.SleepPresetMinutes[req.Slot] = clampSleepPresetMinutes(
+			float64(next.Playback.SleepPresetMinutes[req.Slot]) + *req.Delta)
+	case "speed":
+		if req.Slot < 0 || req.Slot >= config.SpeedPresetSlotCount {
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("speed preset slot %d out of range", req.Slot))
+		}
+		if req.Slot == config.SpeedPresetFixedSlot {
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("the 1.00× speed slot is fixed"))
+		}
+		next.Playback.SpeedPresetValues[req.Slot] = roundSpeedPresetValue(
+			next.Playback.SpeedPresetValues[req.Slot] + *req.Delta)
+	default:
+		return EncodeErrorCode("invalid_argument", fmt.Errorf("unknown preset kind %q", req.Kind))
+	}
+	updated, err := store.Update(next)
+	if err != nil {
+		return EncodeError(err)
+	}
+	_ = r.Emit("settings.updated", config.SettingsBridgePayload(updated))
+	return EncodeOK(presetPayload(updated))
+}
+
+func (r *Router) handlePlaybackComfortsPresetReset(store *config.SettingsStore, reqJSON []byte) []byte {
+	if store == nil {
+		return EncodeError(fmt.Errorf("settings store is not initialized"))
+	}
+	var req struct {
+		Kind string `json:"kind"`
+		Slot int    `json:"slot"`
+	}
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		return EncodeErrorCode("invalid_argument", fmt.Errorf("invalid playback.comforts.presets.reset request: %w", err))
+	}
+	next := store.Get()
+	switch req.Kind {
+	case "sleep":
+		if req.Slot < 0 || req.Slot >= config.SleepPresetSlotCount {
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("sleep preset slot %d out of range", req.Slot))
+		}
+		next.Playback.SleepPresetMinutes[req.Slot] = config.DefaultSleepPresetMinutes[req.Slot]
+	case "speed":
+		if req.Slot < 0 || req.Slot >= config.SpeedPresetSlotCount {
+			return EncodeErrorCode("invalid_argument", fmt.Errorf("speed preset slot %d out of range", req.Slot))
+		}
+		next.Playback.SpeedPresetValues[req.Slot] = config.DefaultSpeedPresetValues[req.Slot]
+	default:
+		return EncodeErrorCode("invalid_argument", fmt.Errorf("unknown preset kind %q", req.Kind))
+	}
+	updated, err := store.Update(next)
+	if err != nil {
+		return EncodeError(err)
+	}
+	_ = r.Emit("settings.updated", config.SettingsBridgePayload(updated))
+	return EncodeOK(presetPayload(updated))
 }

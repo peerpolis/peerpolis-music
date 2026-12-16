@@ -139,6 +139,10 @@ private slots:
     void m56PendingResumeAbortPaths();
     // UI Milestone 64: playback comforts reach the backend and fade cleanly.
     void m64ComfortsReachBackendAndFadeOut();
+    // UI Milestone 93: end-of-album sleep boundary + preset settings surface.
+    void TestM93EndOfAlbumStopsAtAlbumBoundary();
+    void TestM93EndOfAlbumContinuesWithinSameAlbum();
+    void TestM93PresetSettingsApplyAndShortcuts();
     void m71PublishOnPauseStopAndTrackChange();
     void m71ContinueIsPausedUntilPlay();
     void m71ApplyContinuitySessionReplacesPlayingSession();
@@ -2664,6 +2668,221 @@ void TestAudioController::m64ComfortsReachBackendAndFadeOut() {
     QVERIFY(noSilence.silenceSkipEnabled());
     QVERIFY(!noSilence.silenceSkipActive());
     QVERIFY(!noSilenceMock->lastSilenceSkip);
+}
+
+// UI Milestone 93: end-of-album boundary and comfort presets ------------------
+
+namespace {
+
+QVariantMap m93Track(const QString& id, const QString& title, const QString& artist,
+                     const QString& albumTitle, const QString& albumMbid = QString()) {
+    QVariantMap m = makeTrack(id, title, artist);
+    m.insert(QStringLiteral("album_title"), albumTitle);
+    if (!albumMbid.isEmpty()) {
+        m.insert(QStringLiteral("album_mbid"), albumMbid);
+    }
+    return m;
+}
+
+} // namespace
+
+void TestAudioController::TestM93EndOfAlbumStopsAtAlbumBoundary() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY2(bridge.start(makeOfflineCoreConfig(tempDir)), "offline core failed to start");
+    QSignalSpy callSpy(&bridge, &CoreBridge::callFinished);
+
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+    QTRY_VERIFY_WITH_TIMEOUT(bridge.coreConnected(), 5000);
+    QSignalSpy reachedSpy(&ctrl, &AudioController::sleepTimerEndOfAlbumReached);
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("off"));
+
+    // (a) Different album identities stop at the boundary.
+    QVariantList albums;
+    albums.append(m93Track(QStringLiteral("a1"), QStringLiteral("One"), QStringLiteral("Artist"),
+                           QStringLiteral("Album A"), QStringLiteral("album-a")));
+    albums.append(m93Track(QStringLiteral("a2"), QStringLiteral("Two"), QStringLiteral("Artist"),
+                           QStringLiteral("Album B"), QStringLiteral("album-b")));
+    ctrl.playTrackList(albums, 0, false);
+    ctrl.setSleepTimerStateForTest(QStringLiteral("end_of_album"), 0, 0, 0);
+    QVERIFY(ctrl.sleepTimerEndOfAlbum());
+    QVERIFY(mock->clearNextSourceCalls >= 1);
+    const int pauseBefore = mock->pauseCalls;
+    mock->triggerEndOfMedia();
+    QTRY_COMPARE(reachedSpy.count(), 1);
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("off"));
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("a1"));
+    QCOMPARE(mock->pauseCalls, pauseBefore + 1);
+    QTRY_VERIFY_WITH_TIMEOUT(m56CountCalls(callSpy, QStringLiteral("playback.comforts.track_ended")) >= 1, 3000);
+
+    // (b) Missing album identity is a conservative boundary.
+    reachedSpy.clear();
+    QVariantList unknown;
+    unknown.append(makeTrack(QStringLiteral("u1"), QStringLiteral("Mystery"), QStringLiteral("Artist")));
+    unknown.append(m93Track(QStringLiteral("u2"), QStringLiteral("Mystery 2"), QStringLiteral("Artist"),
+                            QStringLiteral("Unknown"), QStringLiteral("album-u")));
+    ctrl.playTrackList(unknown, 0, false);
+    ctrl.setSleepTimerStateForTest(QStringLiteral("end_of_album"), 0, 0, 0);
+    mock->triggerEndOfMedia();
+    QTRY_COMPARE(reachedSpy.count(), 1);
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("off"));
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("u1"));
+
+    // (c) Queue end stops even with repeat-all armed (wraparound is not a continuation).
+    reachedSpy.clear();
+    QVariantList single;
+    single.append(m93Track(QStringLiteral("s1"), QStringLiteral("Solo"), QStringLiteral("Artist"),
+                           QStringLiteral("Solo Album"), QStringLiteral("album-solo")));
+    ctrl.setRepeatMode(QStringLiteral("all"));
+    ctrl.playTrackList(single, 0, false);
+    ctrl.setSleepTimerStateForTest(QStringLiteral("end_of_album"), 0, 0, 0);
+    mock->triggerEndOfMedia();
+    QTRY_COMPARE(reachedSpy.count(), 1);
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("off"));
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("s1"));
+
+    // (d) Repeat-one never loops forever: the boundary stop fires.
+    reachedSpy.clear();
+    ctrl.setRepeatMode(QStringLiteral("one"));
+    ctrl.playTrackList(single, 0, false);
+    ctrl.setSleepTimerStateForTest(QStringLiteral("end_of_album"), 0, 0, 0);
+    mock->triggerEndOfMedia();
+    QTRY_COMPARE(reachedSpy.count(), 1);
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("off"));
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("s1"));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        m56CountCalls(callSpy, QStringLiteral("playback.comforts.track_ended")) >= 4, 3000);
+}
+
+void TestAudioController::TestM93EndOfAlbumContinuesWithinSameAlbum() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY2(bridge.start(makeOfflineCoreConfig(tempDir)), "offline core failed to start");
+    QSignalSpy callSpy(&bridge, &CoreBridge::callFinished);
+
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+    QTRY_VERIFY_WITH_TIMEOUT(bridge.coreConnected(), 5000);
+    QSignalSpy reachedSpy(&ctrl, &AudioController::sleepTimerEndOfAlbumReached);
+
+    // Same album MBID continues and leaves the timer armed.
+    QVariantList byMbid;
+    byMbid.append(m93Track(QStringLiteral("m1"), QStringLiteral("One"), QStringLiteral("Artist"),
+                           QStringLiteral("Different Title"), QStringLiteral("album-1")));
+    byMbid.append(m93Track(QStringLiteral("m2"), QStringLiteral("Two"), QStringLiteral("Other Artist"),
+                           QStringLiteral("Another Title"), QStringLiteral(" ALBUM-1 ")));
+    ctrl.playTrackList(byMbid, 0, false);
+    ctrl.setSleepTimerStateForTest(QStringLiteral("end_of_album"), 0, 0, 0);
+    mock->triggerEndOfMedia();
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("m2"));
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("end_of_album"));
+    QVERIFY(ctrl.sleepTimerEndOfAlbum());
+    QCOMPARE(reachedSpy.count(), 0);
+    QCOMPARE(mock->pauseCalls, 0);
+    QCOMPARE(m56CountCalls(callSpy, QStringLiteral("playback.comforts.track_ended")), 0);
+
+    // Fallback identity: normalized album title + artist name.
+    QVariantList byTitle;
+    byTitle.append(m93Track(QStringLiteral("t1"), QStringLiteral("One"), QStringLiteral("  Aurora  Fields "),
+                            QStringLiteral(" Slow  Light ")));
+    byTitle.append(m93Track(QStringLiteral("t2"), QStringLiteral("Two"), QStringLiteral("aurora fields"),
+                            QStringLiteral("slow light")));
+    ctrl.setSleepTimerStateForTest(QStringLiteral("off"), 0, 0, 0);
+    ctrl.playTrackList(byTitle, 0, false);
+    ctrl.setSleepTimerStateForTest(QStringLiteral("end_of_album"), 0, 0, 0);
+    mock->triggerEndOfMedia();
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("t2"));
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("end_of_album"));
+    QCOMPARE(reachedSpy.count(), 0);
+    QCOMPARE(mock->pauseCalls, 0);
+    QCOMPARE(m56CountCalls(callSpy, QStringLiteral("playback.comforts.track_ended")), 0);
+
+    // A manual queue entry is the linear next candidate.
+    ctrl.setSleepTimerStateForTest(QStringLiteral("off"), 0, 0, 0);
+    QVariantList context;
+    context.append(m93Track(QStringLiteral("c1"), QStringLiteral("One"), QStringLiteral("Artist"),
+                            QStringLiteral("Album"), QStringLiteral("album-c")));
+    context.append(m93Track(QStringLiteral("c2"), QStringLiteral("Two"), QStringLiteral("Artist"),
+                            QStringLiteral("Album"), QStringLiteral("album-c")));
+    ctrl.playTrackList(context, 0, false);
+    ctrl.addToQueue(m93Track(QStringLiteral("q1"), QStringLiteral("Queued"), QStringLiteral("Artist"),
+                             QStringLiteral("Album"), QStringLiteral("album-c")));
+    ctrl.setSleepTimerStateForTest(QStringLiteral("end_of_album"), 0, 0, 0);
+    mock->triggerEndOfMedia();
+    QCOMPARE(ctrl.currentTrack().value(QStringLiteral("recording_mbid")).toString(), QStringLiteral("q1"));
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("end_of_album"));
+    QCOMPARE(reachedSpy.count(), 0);
+    QCOMPARE(m56CountCalls(callSpy, QStringLiteral("playback.comforts.track_ended")), 0);
+}
+
+void TestAudioController::TestM93PresetSettingsApplyAndShortcuts() {
+    auto mockOwner = std::make_unique<MockAudioBackend>();
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+
+    QCOMPARE(ctrl.sleepPresetMinutes().size(), 4);
+    QCOMPARE(ctrl.sleepPresetMinutes().at(0).toInt(), 15);
+    QCOMPARE(ctrl.speedPresetValues().size(), 8);
+    QVERIFY(qAbs(ctrl.speedPresetValues().at(2).toDouble() - 0.9) < 1e-9);
+
+    QSignalSpy presetsSpy(&ctrl, &AudioController::comfortPresetsChanged);
+    QVariantMap pb;
+    pb.insert(QStringLiteral("sleep_preset_minutes"), QVariantList{20, 35, 60, 90});
+    pb.insert(QStringLiteral("speed_preset_values"),
+              QVariantList{0.5, 0.75, 0.95, 1.5, 1.25, 1.5, 1.75, 2.0});
+    ctrl.applyPlaybackSettingsMapForTest(pb);
+    QCOMPARE(presetsSpy.count(), 1);
+    QCOMPARE(ctrl.sleepPresetMinutes().at(0).toInt(), 20);
+    QCOMPARE(ctrl.sleepPresetMinutes().at(1).toInt(), 35);
+    QVERIFY(qAbs(ctrl.speedPresetValues().at(2).toDouble() - 0.95) < 1e-9);
+    // Slot 3 is forced to 1.0 even if a malformed payload tries to change it.
+    QVERIFY(qAbs(ctrl.speedPresetValues().at(3).toDouble() - 1.0) < 1e-9);
+    // Re-applying identical values emits nothing; malformed/wrong-length data is ignored.
+    ctrl.applyPlaybackSettingsMapForTest(pb);
+    QCOMPARE(presetsSpy.count(), 1);
+    QVariantMap bad;
+    bad.insert(QStringLiteral("sleep_preset_minutes"), QVariantList{20, 35});
+    bad.insert(QStringLiteral("speed_preset_values"), QVariantList{1.0});
+    ctrl.applyPlaybackSettingsMapForTest(bad);
+    QCOMPARE(presetsSpy.count(), 1);
+    QCOMPARE(ctrl.sleepPresetMinutes().at(0).toInt(), 20);
+    QVariantMap malformed;
+    malformed.insert(QStringLiteral("sleep_preset_minutes"),
+                     QVariantList{QStringLiteral("5"), 35, 60, 90});
+    malformed.insert(QStringLiteral("speed_preset_values"),
+                     QVariantList{0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, QStringLiteral("2.0")});
+    ctrl.applyPlaybackSettingsMapForTest(malformed);
+    QCOMPARE(presetsSpy.count(), 1);
+    QCOMPARE(ctrl.sleepPresetMinutes().at(0).toInt(), 20);
+    QVERIFY(qAbs(ctrl.speedPresetValues().at(7).toDouble() - 2.0) < 1e-9);
+
+    // Shortcuts relay through userSetPlaybackSpeed and clamp to [0.5, 2.0].
+    ctrl.setPlaybackSpeed(1.5);
+    ctrl.nudgePlaybackSpeed(0.10);
+    QVERIFY(qAbs(ctrl.playbackSpeed() - 1.6) < 1e-9);
+    ctrl.nudgePlaybackSpeed(1.0);
+    QVERIFY(qAbs(ctrl.playbackSpeed() - 2.0) < 1e-9);
+    ctrl.nudgePlaybackSpeed(-9.0);
+    QVERIFY(qAbs(ctrl.playbackSpeed() - 0.5) < 1e-9);
+    ctrl.resetPlaybackSpeedToDefault();
+    QVERIFY(qAbs(ctrl.playbackSpeed() - 1.0) < 1e-9);
+    QVERIFY(qAbs(mock->lastPlaybackSpeed - 1.0) < 1e-9);
+
+    // Invokables without a connected bridge are safe no-ops.
+    ctrl.adjustSleepPreset(0, 5);
+    ctrl.adjustSpeedPreset(1, 0.05);
+    ctrl.resetSleepPreset(0);
+    ctrl.resetSpeedPreset(1);
+    ctrl.startSleepTimerEndOfAlbum();
+    QCOMPARE(ctrl.sleepTimerMode(), QStringLiteral("off"));
+    QCOMPARE(ctrl.sleepPresetMinutes().at(0).toInt(), 20);
 }
 
 // UI Milestone 71: publish pipeline and continuation apply ---------------------

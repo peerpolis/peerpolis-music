@@ -6,6 +6,52 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.129.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 93 — Playback Comforts Presets: Editable Sleep/Speed Rows,
+  End-of-Album Sleep Timer, Wheel & Middle-Click Controls
+  ([SPEC.md §8 UI M93](SPEC.md#ui-milestone-93-playback-comforts-presets--editable-sleepspeed-rows-end-of-album-sleep-timer-wheel--middle-click-controls)).
+
+### Added
+
+- Persisted sleep-timer and playback-speed preset slots in Go
+  `PlaybackSettings` (`sleep_preset_minutes`, four slots defaulting to
+  15/30/60/90 min, ±5 min, clamped 5..720; `speed_preset_values`, eight slots
+  defaulting to 0.50/0.75/0.90/1.00/1.25/1.50/1.75/2.00, ±0.05×, clamped
+  0.5..2.0 with the 1.00× slot fixed), edited through
+  `playback.comforts.presets.adjust` / `.reset` with `settings.updated`
+  notifications.
+- Sleep-timer **End of album** mode in Go and `AudioController` (stops at the
+  linear album boundary using equal `album_mbid` or normalized album
+  title + artist, including queue end and repeat wraparound).
+- Hover-revealed `+`/`-` mini buttons on editable sleep and speed rows, wheel
+  editing ±0.10× on speed rows (slot 1.00× ignores wheel), middle-click reset
+  on editable rows, middle-click on the sleep button (Sleep off) and speed
+  button (1.00×), wheel on the speed button (±0.10×), and wheel on the
+  player-bar volume slider (±0.05, unmute + save, disabled while casting).
+- HintRegistry v2 pattern entries for all eight new edit-button prefixes.
+
+### Changed
+
+- Both PlayerBar and NowPlayingSheet sleep/speed popups now render editable
+  persisted preset rows: the sleep menu gains `End of album` and the 90 min
+  default slot, the speed menu gains the 0.90× default slot, and checked rows
+  follow the live core state exactly.
+
+### Verification
+
+- New Go tests `TestM93SleepPresetAdjustResetClampAndPersist`,
+  `TestM93SpeedPresetAdjustClampFixed1xAndPersist`,
+  `TestM93SleepTimerEndOfAlbumModeAndExclusiveSelector`; C++
+  `TestAudioController::TestM93EndOfAlbumStopsAtAlbumBoundary`,
+  `TestM93EndOfAlbumContinuesWithinSameAlbum`,
+  `TestM93PresetSettingsApplyAndShortcuts`; offscreen `test_m93_ui`; existing
+  `m87_ui`, `m64_ui`, `m24_1_ui`, `audio_controller`, `CGO_ENABLED=0`,
+  `-race`, `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.128.0] - 2026-12-15
 
 ### Milestone

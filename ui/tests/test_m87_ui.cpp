@@ -288,17 +288,17 @@ void TestM87Ui::speedAndSleepButtonsDriveController()
     ctrl.setPlaybackSpeed(1.5);
     QVERIFY(QMetaObject::invokeMethod(speedButton, "click"));
     QTRY_VERIFY(speedMenu->property("opened").toBool());
-    QObject* checkedItem = speedMenu->findChild<QObject*>(QStringLiteral("playerSpeedItem_4"));
+    QObject* checkedItem = speedMenu->findChild<QObject*>(QStringLiteral("playerSpeedItem_5"));
     QVERIFY(checkedItem != nullptr);
     QCOMPARE(checkedItem->property("checked").toBool(), true);
     QTest::keyClick(menuWindow, Qt::Key_Escape);
     QTRY_VERIFY(!speedMenu->property("opened").toBool());
 
-    // Sleep timer: four Downs land on "30 min" (index 3), Enter starts the
-    // deadline timer.
+    // Sleep timer: five Downs land on "30 min" (index 4 after the UI M93
+    // End of album row), Enter starts the deadline timer.
     QVERIFY(QMetaObject::invokeMethod(sleepButton, "click"));
     QTRY_VERIFY(sleepMenu->property("opened").toBool());
-    for (int i = 0; i < 4; ++i) QTest::keyClick(menuWindow, Qt::Key_Down);
+    for (int i = 0; i < 5; ++i) QTest::keyClick(menuWindow, Qt::Key_Down);
     QTest::keyClick(menuWindow, Qt::Key_Return);
     QTRY_VERIFY(!sleepMenu->property("opened").toBool());
     QCOMPARE(ctrl.startSleepTimerCalls, 1);
@@ -479,7 +479,7 @@ void TestM87Ui::checkedMarkIsRightAlignedAndNeverOverlapsLabel()
     QVERIFY(host.ready());
     QTest::qWait(30);
 
-    // Speed: the restored preference selects the top rate (2.00x, index 6).
+    // Speed: the restored preference selects the top rate (2.00x, index 7).
     ctrl.setPlaybackSpeed(2.0);
     QObject* speedMenu = bar->findChild<QObject*>(QStringLiteral("playerSpeedMenu"));
     QObject* sleepMenu = bar->findChild<QObject*>(QStringLiteral("playerSleepTimerMenu"));
@@ -531,7 +531,7 @@ void TestM87Ui::checkedMarkIsRightAlignedAndNeverOverlapsLabel()
     QVERIFY(QMetaObject::invokeMethod(bar->findChild<QObject*>(QStringLiteral("playerSpeedButton")), "click"));
     QTRY_VERIFY(speedMenu->property("opened").toBool());
     QTest::qWait(30);
-    QVERIFY2(checkMarkGeometry(speedMenu, QStringLiteral("playerSpeedItem_6")), qPrintable(why));
+    QVERIFY2(checkMarkGeometry(speedMenu, QStringLiteral("playerSpeedItem_7")), qPrintable(why));
     QMetaObject::invokeMethod(speedMenu, "close");
     QTRY_VERIFY(!speedMenu->property("opened").toBool());
 
@@ -559,7 +559,7 @@ void TestM87Ui::checkedMarkIsRightAlignedAndNeverOverlapsLabel()
     QVERIFY(QMetaObject::invokeMethod(sheet->findChild<QObject*>(QStringLiteral("sheetSpeedButton")), "click"));
     QTRY_VERIFY(sheetSpeedMenu->property("opened").toBool());
     QTest::qWait(30);
-    QVERIFY2(checkMarkGeometry(sheetSpeedMenu, QStringLiteral("sheetSpeedItem_6")), qPrintable(why));
+    QVERIFY2(checkMarkGeometry(sheetSpeedMenu, QStringLiteral("sheetSpeedItem_7")), qPrintable(why));
     QMetaObject::invokeMethod(sheetSpeedMenu, "close");
     QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
 

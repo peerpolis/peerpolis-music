@@ -66,6 +66,56 @@ bool trackIdentitiesMatch(const QVariantMap& a, const QVariantMap& b) {
     return artistA == artistB && titleA == titleB;
 }
 
+// UI Milestone 93: album identity for the end-of-album sleep boundary.
+// A shared non-empty MusicBrainz album ID is decisive; otherwise an equal
+// normalized album title plus artist name proves continuity. Missing identity
+// is treated as a boundary (conservative stop).
+bool sameAlbum(const QVariantMap& a, const QVariantMap& b) {
+    const QString mbidA = a.value(QStringLiteral("album_mbid")).toString().trimmed().toCaseFolded();
+    const QString mbidB = b.value(QStringLiteral("album_mbid")).toString().trimmed().toCaseFolded();
+    if (!mbidA.isEmpty() && !mbidB.isEmpty()) {
+        return mbidA == mbidB;
+    }
+    const QString titleA = normalizedIdentityText(a.value(QStringLiteral("album_title")).toString());
+    const QString titleB = normalizedIdentityText(b.value(QStringLiteral("album_title")).toString());
+    const QString artistA = normalizedIdentityText(a.value(QStringLiteral("artist_name")).toString());
+    const QString artistB = normalizedIdentityText(b.value(QStringLiteral("artist_name")).toString());
+    if (titleA.isEmpty() || titleB.isEmpty() || artistA.isEmpty() || artistB.isEmpty()) {
+        return false;
+    }
+    return titleA == titleB && artistA == artistB;
+}
+
+bool isPresetNumber(const QVariant& value) {
+    switch (value.typeId()) {
+    case QMetaType::Int:
+    case QMetaType::UInt:
+    case QMetaType::LongLong:
+    case QMetaType::ULongLong:
+    case QMetaType::Double:
+    case QMetaType::Float:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool presetValuesEqual(const QVariantList& a, const QVariantList& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (int i = 0; i < a.size(); ++i) {
+        bool okA = false;
+        bool okB = false;
+        const double va = a.at(i).toDouble(&okA);
+        const double vb = b.at(i).toDouble(&okB);
+        if (!okA || !okB || std::abs(va - vb) > 1e-9) {
+            return false;
+        }
+    }
+    return true;
+}
+
 QString normalizeBackendPref(const QString& pref) {
     const QString norm = pref.trimmed().toLower();
     if (norm == QStringLiteral("mpv") || norm == QStringLiteral("qt")) {
@@ -521,6 +571,55 @@ void AudioController::applyPlaybackSettingsMap(const QVariantMap& pb) {
         if (!devId.isEmpty() && devId != m_currentAudioDeviceId) {
             selectAudioDevice(devId);
         }
+    }
+    bool presetsChanged = false;
+    if (pb.contains(QStringLiteral("sleep_preset_minutes"))) {
+        const QVariantList raw = pb.value(QStringLiteral("sleep_preset_minutes")).toList();
+        if (raw.size() == 4) {
+            QVariantList parsed;
+            parsed.reserve(4);
+            bool valid = true;
+            for (const QVariant& item : raw) {
+                bool ok = false;
+                const double value = item.toDouble(&ok);
+                if (!isPresetNumber(item) || !ok || !std::isfinite(value) || std::floor(value) != value) {
+                    valid = false;
+                    break;
+                }
+                parsed.append(static_cast<int>(value));
+            }
+            if (valid && !presetValuesEqual(parsed, m_sleepPresetMinutes)) {
+                m_sleepPresetMinutes = parsed;
+                presetsChanged = true;
+            }
+        }
+    }
+    if (pb.contains(QStringLiteral("speed_preset_values"))) {
+        const QVariantList raw = pb.value(QStringLiteral("speed_preset_values")).toList();
+        if (raw.size() == 8) {
+            QVariantList parsed;
+            parsed.reserve(8);
+            bool valid = true;
+            for (const QVariant& item : raw) {
+                bool ok = false;
+                const double value = item.toDouble(&ok);
+                if (!isPresetNumber(item) || !ok || !std::isfinite(value)) {
+                    valid = false;
+                    break;
+                }
+                parsed.append(value);
+            }
+            if (valid) {
+                parsed[3] = 1.0;
+                if (!presetValuesEqual(parsed, m_speedPresetValues)) {
+                    m_speedPresetValues = parsed;
+                    presetsChanged = true;
+                }
+            }
+        }
+    }
+    if (presetsChanged) {
+        emit comfortPresetsChanged();
     }
 }
 
@@ -984,10 +1083,69 @@ void AudioController::startSleepTimerEndOfTrack() {
     }
 }
 
+void AudioController::startSleepTimerEndOfAlbum() {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.sleep_timer.set"),
+                                      QVariantMap{{QStringLiteral("end_of_album"), true}});
+    }
+}
+
 void AudioController::cancelSleepTimer() {
     if (m_coreBridge) {
         m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.sleep_timer.cancel"), QVariantMap{});
     }
+}
+
+void AudioController::adjustSleepPreset(int slot, int deltaMinutes) {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.presets.adjust"),
+                                      QVariantMap{{QStringLiteral("kind"), QStringLiteral("sleep")},
+                                                  {QStringLiteral("slot"), slot},
+                                                  {QStringLiteral("delta"), deltaMinutes}});
+    }
+}
+
+void AudioController::adjustSpeedPreset(int slot, double deltaSpeed) {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.presets.adjust"),
+                                      QVariantMap{{QStringLiteral("kind"), QStringLiteral("speed")},
+                                                  {QStringLiteral("slot"), slot},
+                                                  {QStringLiteral("delta"), deltaSpeed}});
+    }
+}
+
+void AudioController::resetSleepPreset(int slot) {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.presets.reset"),
+                                      QVariantMap{{QStringLiteral("kind"), QStringLiteral("sleep")},
+                                                  {QStringLiteral("slot"), slot}});
+    }
+}
+
+void AudioController::resetSpeedPreset(int slot) {
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.presets.reset"),
+                                      QVariantMap{{QStringLiteral("kind"), QStringLiteral("speed")},
+                                                  {QStringLiteral("slot"), slot}});
+    }
+}
+
+void AudioController::resetPlaybackSpeedToDefault() {
+    userSetPlaybackSpeed(1.0);
+}
+
+void AudioController::nudgePlaybackSpeed(double delta) {
+    const double clamped = peerpolis::audio::clampPlaybackSpeed(m_playbackSpeed + delta);
+    userSetPlaybackSpeed(std::round(clamped * 100.0) / 100.0);
+}
+
+void AudioController::setSleepTimerStateForTest(const QString& mode, int remainingSec, int minutes,
+                                                qint64 deadlineUnix) {
+    setSleepTimerState(mode, remainingSec, minutes, deadlineUnix);
+}
+
+void AudioController::applyPlaybackSettingsMapForTest(const QVariantMap& pb) {
+    applyPlaybackSettingsMap(pb);
 }
 
 void AudioController::fadeOutAndPause(int durationMs) {
@@ -1038,9 +1196,10 @@ void AudioController::setSleepTimerState(const QString& mode, int remainingSec, 
     const int nextMinutes = std::max(0, minutes);
     const qint64 nextDeadline = std::max<qint64>(0, deadlineUnix);
     const bool endOfTrack = nextMode == QStringLiteral("end_of_track");
+    const bool endOfAlbum = nextMode == QStringLiteral("end_of_album");
     if (m_sleepTimerMode == nextMode && m_sleepTimerRemainingSec == nextRemaining &&
         m_sleepTimerMinutes == nextMinutes && m_sleepTimerDeadlineUnix == nextDeadline &&
-        m_sleepTimerEndOfTrack == endOfTrack) {
+        m_sleepTimerEndOfTrack == endOfTrack && m_sleepTimerEndOfAlbum == endOfAlbum) {
         return;
     }
     m_sleepTimerMode = nextMode;
@@ -1048,8 +1207,9 @@ void AudioController::setSleepTimerState(const QString& mode, int remainingSec, 
     m_sleepTimerMinutes = nextMinutes;
     m_sleepTimerDeadlineUnix = nextDeadline;
     m_sleepTimerEndOfTrack = endOfTrack;
-    if (endOfTrack) {
-        // End-of-track must stop at the boundary: never pre-append a gapless next source.
+    m_sleepTimerEndOfAlbum = endOfAlbum;
+    if (endOfTrack || endOfAlbum) {
+        // Boundary sleep modes must stop at the edge: never pre-append a gapless next source.
         invalidatePreload();
         if (m_backend) {
             m_backend->clearNextSource();
@@ -1083,6 +1243,11 @@ void AudioController::handleSleepTimerFired(const QString& reason) {
     if (reason == QStringLiteral("end_of_track")) {
         setSleepTimerState(QStringLiteral("off"), 0, 0, 0);
         emit sleepTimerEndOfTrackReached();
+        return;
+    }
+    if (reason == QStringLiteral("end_of_album")) {
+        setSleepTimerState(QStringLiteral("off"), 0, 0, 0);
+        emit sleepTimerEndOfAlbumReached();
     }
 }
 
@@ -3543,18 +3708,44 @@ bool AudioController::tracksMatch(const QVariantMap& a, const QVariantMap& b) {
     return trackIdentitiesMatch(a, b);
 }
 
+void AudioController::stopAtSleepBoundary(bool endOfAlbum) {
+    // Sleep timer boundary modes stop instead of advancing and report the end
+    // to the Go state machine exactly once.
+    setSleepTimerState(QStringLiteral("off"), 0, 0, 0);
+    if (endOfAlbum) {
+        emit sleepTimerEndOfAlbumReached();
+    } else {
+        emit sleepTimerEndOfTrackReached();
+    }
+    if (m_coreBridge) {
+        m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.track_ended"), QVariantMap{});
+    }
+    if (m_backend) {
+        m_backend->pause();
+    }
+}
+
 void AudioController::advanceNext(bool autoAdvance) {
     if (autoAdvance && m_sleepTimerEndOfTrack) {
-        // Sleep timer "end of track": stop at the boundary instead of advancing.
-        setSleepTimerState(QStringLiteral("off"), 0, 0, 0);
-        emit sleepTimerEndOfTrackReached();
-        if (m_coreBridge) {
-            m_coreBridge->callAsyncParams(QStringLiteral("playback.comforts.track_ended"), QVariantMap{});
-        }
-        if (m_backend) {
-            m_backend->pause();
-        }
+        stopAtSleepBoundary(false);
         return;
+    }
+    if (autoAdvance && m_sleepTimerMode == QStringLiteral("end_of_album")) {
+        QVariantMap candidate;
+        bool hasCandidate = false;
+        if (m_repeatMode != QStringLiteral("one")) {
+            if (!m_manualQueue.isEmpty()) {
+                candidate = m_manualQueue.first();
+                hasCandidate = true;
+            } else if (m_orderCursor >= 0 && m_orderCursor + 1 < m_playOrder.size()) {
+                candidate = m_contextTracks.at(m_playOrder.at(m_orderCursor + 1));
+                hasCandidate = true;
+            }
+        }
+        if (!hasCandidate || !hasCurrentTrack() || !sameAlbum(m_currentTrack, candidate)) {
+            stopAtSleepBoundary(true);
+            return;
+        }
     }
     const bool enableFadeIn = autoAdvance && m_crossfadeSec > 0.0 && supportsCrossfade();
 

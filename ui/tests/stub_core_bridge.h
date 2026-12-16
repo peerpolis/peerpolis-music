@@ -481,6 +481,10 @@ class StubAudioController : public QObject {
     Q_PROPERTY(int sleepTimerRemainingSec MEMBER sleepTimerRemainingSec NOTIFY propertyChanged)
     Q_PROPERTY(qint64 sleepTimerDeadlineUnix MEMBER sleepTimerDeadlineUnix NOTIFY propertyChanged)
     Q_PROPERTY(bool sleepTimerEndOfTrack MEMBER sleepTimerEndOfTrack NOTIFY propertyChanged)
+    Q_PROPERTY(bool sleepTimerEndOfAlbum MEMBER sleepTimerEndOfAlbum NOTIFY propertyChanged)
+    // UI Milestone 93: persisted preset rows (mirrors AudioController).
+    Q_PROPERTY(QVariantList sleepPresetMinutes MEMBER sleepPresetMinutes NOTIFY propertyChanged)
+    Q_PROPERTY(QVariantList speedPresetValues MEMBER speedPresetValues NOTIFY propertyChanged)
     Q_PROPERTY(bool isBuffering MEMBER isBuffering NOTIFY propertyChanged)
     Q_PROPERTY(bool buffering MEMBER buffering NOTIFY propertyChanged)
     Q_PROPERTY(int bufferPercent MEMBER bufferPercent NOTIFY propertyChanged)
@@ -602,6 +606,27 @@ public:
         emit propertyChanged();
     }
 
+    // UI Milestone 93 fixture helpers for preset/timer state changes.
+    void setSleepPresetFixture(const QVariantList& values) {
+        sleepPresetMinutes = values;
+        emit propertyChanged();
+    }
+    void setSpeedPresetFixture(const QVariantList& values) {
+        speedPresetValues = values;
+        emit propertyChanged();
+    }
+    void setSleepTimerModeFixture(const QString& mode, int minutes = 0) {
+        sleepTimerMode = mode;
+        sleepTimerMinutes = minutes;
+        sleepTimerRemainingSec = mode == QStringLiteral("deadline") ? minutes * 60 : 0;
+        sleepTimerDeadlineUnix = mode == QStringLiteral("deadline")
+            ? QDateTime::currentSecsSinceEpoch() + minutes * 60 : 0;
+        sleepTimerEndOfTrack = mode == QStringLiteral("end_of_track");
+        sleepTimerEndOfAlbum = mode == QStringLiteral("end_of_album");
+        emit sleepTimerChanged();
+        emit propertyChanged();
+    }
+
     // UI Milestone 64: QML-facing comfort actions (mirrors AudioController).
     Q_INVOKABLE void setPlaybackSpeed(double speed) {
         playbackSpeed = std::clamp(speed, 0.5, 2.0);
@@ -627,6 +652,8 @@ public:
         sleepTimerMinutes = minutes;
         sleepTimerRemainingSec = minutes * 60;
         sleepTimerDeadlineUnix = QDateTime::currentSecsSinceEpoch() + minutes * 60;
+        sleepTimerEndOfTrack = false;
+        sleepTimerEndOfAlbum = false;
         emit sleepTimerChanged();
         emit propertyChanged();
     }
@@ -637,6 +664,18 @@ public:
         sleepTimerRemainingSec = 0;
         sleepTimerDeadlineUnix = 0;
         sleepTimerEndOfTrack = true;
+        sleepTimerEndOfAlbum = false;
+        emit sleepTimerChanged();
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void startSleepTimerEndOfAlbum() {
+        ++startSleepTimerEndOfAlbumCalls;
+        sleepTimerMode = QStringLiteral("end_of_album");
+        sleepTimerMinutes = 0;
+        sleepTimerRemainingSec = 0;
+        sleepTimerDeadlineUnix = 0;
+        sleepTimerEndOfTrack = false;
+        sleepTimerEndOfAlbum = true;
         emit sleepTimerChanged();
         emit propertyChanged();
     }
@@ -647,8 +686,50 @@ public:
         sleepTimerRemainingSec = 0;
         sleepTimerDeadlineUnix = 0;
         sleepTimerEndOfTrack = false;
+        sleepTimerEndOfAlbum = false;
         emit sleepTimerChanged();
         emit propertyChanged();
+    }
+    // UI Milestone 93: preset editing and comfort shortcuts (mirrors AudioController).
+    Q_INVOKABLE void adjustSleepPreset(int slot, int deltaMinutes) {
+        ++adjustSleepPresetCalls;
+        ++presetAdjustCalls;
+        lastPresetKind = QStringLiteral("sleep");
+        lastPresetSlot = slot;
+        lastPresetDelta = static_cast<double>(deltaMinutes);
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void adjustSpeedPreset(int slot, double deltaSpeed) {
+        ++adjustSpeedPresetCalls;
+        ++presetAdjustCalls;
+        lastPresetKind = QStringLiteral("speed");
+        lastPresetSlot = slot;
+        lastPresetDelta = deltaSpeed;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void resetSleepPreset(int slot) {
+        ++resetSleepPresetCalls;
+        ++presetResetCalls;
+        lastPresetKind = QStringLiteral("sleep");
+        lastPresetSlot = slot;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void resetSpeedPreset(int slot) {
+        ++resetSpeedPresetCalls;
+        ++presetResetCalls;
+        lastPresetKind = QStringLiteral("speed");
+        lastPresetSlot = slot;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void resetPlaybackSpeedToDefault() {
+        ++resetPlaybackSpeedCalls;
+        userSetPlaybackSpeed(1.0);
+    }
+    Q_INVOKABLE void nudgePlaybackSpeed(double delta) {
+        ++nudgePlaybackSpeedCalls;
+        lastSpeedNudge = delta;
+        const double next = std::round(std::clamp(playbackSpeed + delta, 0.5, 2.0) * 100.0) / 100.0;
+        userSetPlaybackSpeed(next);
     }
 
     // UI Milestone 71: records the applied continuation so a QML test can assert the
@@ -1023,11 +1104,27 @@ public:
     int sleepTimerRemainingSec = 0;
     qint64 sleepTimerDeadlineUnix = 0;
     bool sleepTimerEndOfTrack = false;
+    bool sleepTimerEndOfAlbum = false;
+    QVariantList sleepPresetMinutes{15, 30, 60, 90};
+    QVariantList speedPresetValues{0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0};
     int userSpeedCalls = 0;
     int userSilenceCalls = 0;
     int startSleepTimerCalls = 0;
     int startSleepTimerEndOfTrackCalls = 0;
+    int startSleepTimerEndOfAlbumCalls = 0;
     int cancelSleepTimerCalls = 0;
+    int presetAdjustCalls = 0;
+    int adjustSleepPresetCalls = 0;
+    int adjustSpeedPresetCalls = 0;
+    int presetResetCalls = 0;
+    int resetSleepPresetCalls = 0;
+    int resetSpeedPresetCalls = 0;
+    int resetPlaybackSpeedCalls = 0;
+    int nudgePlaybackSpeedCalls = 0;
+    double lastSpeedNudge = 0.0;
+    QString lastPresetKind;
+    int lastPresetSlot = -1;
+    double lastPresetDelta = 0.0;
 
     int resolveCalls = 0;
     int searchAllCalls = 0;

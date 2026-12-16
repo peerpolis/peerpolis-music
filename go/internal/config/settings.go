@@ -59,6 +59,18 @@ const (
 	MaxPlaybackSpeed     = 2.0
 	DefaultPlaybackSpeed = 1.0
 
+	// UI Milestone 93: persisted sleep-timer and playback-speed preset slots.
+	SleepPresetSlotCount   = 4
+	SleepPresetStepMinutes = 5
+	SleepPresetMinMinutes  = 5
+	SleepPresetMaxMinutes  = 720
+	SpeedPresetSlotCount   = 8
+	SpeedPresetStep        = 0.05
+	SpeedPresetMin         = MinPlaybackSpeed
+	SpeedPresetMax         = MaxPlaybackSpeed
+	SpeedPresetFixedSlot   = 3
+	SpeedPresetFixedValue  = 1.0
+
 	SourceKindArchive            = "archive"
 	SourceKindDebridCached       = "debrid_cached"
 	SourceKindPeerPolisGroup     = "peerpolis_groups"
@@ -127,6 +139,13 @@ func NormalizeSourceOrder(order []string) []string {
 	return out
 }
 
+// DefaultSleepPresetMinutes and DefaultSpeedPresetValues are the out-of-the-box
+// UI M93 preset rows. Callers must treat them as read-only and copy before editing.
+var (
+	DefaultSleepPresetMinutes = []int{15, 30, 60, 90}
+	DefaultSpeedPresetValues  = []float64{0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0}
+)
+
 // PlaybackSettings configures preferred audio quality, stream resolution preferences,
 // output device, default volume, and UI Milestone 6 audiophile playback controls.
 type PlaybackSettings struct {
@@ -136,24 +155,27 @@ type PlaybackSettings struct {
 	AudioOutputDeviceID   string  `json:"audio_output_device_id"`
 	Volume                float64 `json:"volume"`
 	// PauseOnMute pauses playback when the user mutes the player (UI M84).
-	PauseOnMute               bool     `json:"pause_on_mute"`
-	AudioBackend              string   `json:"audio_backend"`               // "auto", "mpv", or "qt"
-	GaplessEnabled            bool     `json:"gapless_enabled"`             // default true
-	CrossfadeSec              float64  `json:"crossfade_sec"`               // 0..12 seconds, default 0
-	Speed                     float64  `json:"speed"`                       // 0.5..2.0, default 1.0
-	SilenceSkip               bool     `json:"silence_skip"`                // default false
-	ReplayGainMode            string   `json:"replaygain_mode"`             // "off", "track", or "album"
-	ReplayGainPreampDB        float64  `json:"replaygain_preamp_db"`        // -6.0..+6.0 dB, default 0.0
-	ReplayGainPreventClipping bool     `json:"replaygain_prevent_clipping"` // default true
-	EQEnabled                 bool     `json:"eq_enabled"`                  // default false
-	EQActivePresetID          string   `json:"eq_active_preset_id"`         // default "flat"
-	PrefetchEnabled           bool     `json:"prefetch_enabled"`            // default true
-	PrefetchTier4             bool     `json:"prefetch_tier4"`              // default true
-	WarmOnAlbumView           bool     `json:"warm_on_album_view"`          // default false
-	AlbumAutoCache            bool     `json:"album_auto_cache"`            // default false
-	PreferDebridOverSwarm     bool     `json:"prefer_debrid_over_swarm"`    // default true
-	SourceOrder               []string `json:"source_order"`                // ordered permutation of ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
-	WeakTorrentMinSeeders     int      `json:"weak_torrent_min_seeders"`    // 1..10; default 2 (0-1 seeders without Debrid cache treated as unusable)
+	PauseOnMute    bool    `json:"pause_on_mute"`
+	AudioBackend   string  `json:"audio_backend"`   // "auto", "mpv", or "qt"
+	GaplessEnabled bool    `json:"gapless_enabled"` // default true
+	CrossfadeSec   float64 `json:"crossfade_sec"`   // 0..12 seconds, default 0
+	Speed          float64 `json:"speed"`           // 0.5..2.0, default 1.0
+	SilenceSkip    bool    `json:"silence_skip"`    // default false
+	// UI Milestone 93: editable persisted sleep/speed preset slots.
+	SleepPresetMinutes        []int     `json:"sleep_preset_minutes"`        // 4 slots, defaults [15 30 60 90]
+	SpeedPresetValues         []float64 `json:"speed_preset_values"`         // 8 slots, defaults [0.5 0.75 0.9 1.0 1.25 1.5 1.75 2.0]
+	ReplayGainMode            string    `json:"replaygain_mode"`             // "off", "track", or "album"
+	ReplayGainPreampDB        float64   `json:"replaygain_preamp_db"`        // -6.0..+6.0 dB, default 0.0
+	ReplayGainPreventClipping bool      `json:"replaygain_prevent_clipping"` // default true
+	EQEnabled                 bool      `json:"eq_enabled"`                  // default false
+	EQActivePresetID          string    `json:"eq_active_preset_id"`         // default "flat"
+	PrefetchEnabled           bool      `json:"prefetch_enabled"`            // default true
+	PrefetchTier4             bool      `json:"prefetch_tier4"`              // default true
+	WarmOnAlbumView           bool      `json:"warm_on_album_view"`          // default false
+	AlbumAutoCache            bool      `json:"album_auto_cache"`            // default false
+	PreferDebridOverSwarm     bool      `json:"prefer_debrid_over_swarm"`    // default true
+	SourceOrder               []string  `json:"source_order"`                // ordered permutation of ["archive", "debrid_cached", "peerpolis_groups", "public_swarm", "youtube_music"]
+	WeakTorrentMinSeeders     int       `json:"weak_torrent_min_seeders"`    // 1..10; default 2 (0-1 seeders without Debrid cache treated as unusable)
 	// UI Milestone 60: independent, live-applied album/track source budgets.
 	AlbumSourceBudgetSec int `json:"album_source_budget_sec"` // 10..120; default 45
 	TrackSourceBudgetSec int `json:"track_source_budget_sec"` // 3..30; default 10
@@ -833,6 +855,8 @@ func DefaultSettings() Settings {
 			CrossfadeSec:              0.0,
 			Speed:                     DefaultPlaybackSpeed,
 			SilenceSkip:               false,
+			SleepPresetMinutes:        append([]int(nil), DefaultSleepPresetMinutes...),
+			SpeedPresetValues:         append([]float64(nil), DefaultSpeedPresetValues...),
 			ReplayGainMode:            ReplayGainTrack,
 			ReplayGainPreampDB:        0.0,
 			ReplayGainPreventClipping: true,
@@ -1014,6 +1038,8 @@ func normalizeSettings(s Settings) Settings {
 	} else if s.Playback.Speed > MaxPlaybackSpeed {
 		s.Playback.Speed = MaxPlaybackSpeed
 	}
+	s.Playback.SleepPresetMinutes = normalizeSleepPresetMinutes(s.Playback.SleepPresetMinutes)
+	s.Playback.SpeedPresetValues = normalizeSpeedPresetValues(s.Playback.SpeedPresetValues)
 
 	switch strings.ToLower(strings.TrimSpace(s.Playback.ReplayGainMode)) {
 	case ReplayGainOff, ReplayGainTrack, ReplayGainAlbum:
@@ -1288,7 +1314,60 @@ func cloneSettings(s Settings) Settings {
 		enabled := *s.Cast.ChromecastEnabled
 		s.Cast.ChromecastEnabled = &enabled
 	}
+	if s.Playback.SleepPresetMinutes != nil {
+		s.Playback.SleepPresetMinutes = append([]int(nil), s.Playback.SleepPresetMinutes...)
+	}
+	if s.Playback.SpeedPresetValues != nil {
+		s.Playback.SpeedPresetValues = append([]float64(nil), s.Playback.SpeedPresetValues...)
+	}
 	return s
+}
+
+func normalizeSleepPresetMinutes(values []int) []int {
+	if len(values) != SleepPresetSlotCount {
+		return append([]int(nil), DefaultSleepPresetMinutes...)
+	}
+	out := make([]int, SleepPresetSlotCount)
+	for i, v := range values {
+		clamped := v
+		if clamped < SleepPresetMinMinutes {
+			clamped = SleepPresetMinMinutes
+		} else if clamped > SleepPresetMaxMinutes {
+			clamped = SleepPresetMaxMinutes
+		}
+		rounded := int(math.Round(float64(clamped)/float64(SleepPresetStepMinutes))) * SleepPresetStepMinutes
+		if rounded < SleepPresetMinMinutes {
+			rounded = SleepPresetMinMinutes
+		} else if rounded > SleepPresetMaxMinutes {
+			rounded = SleepPresetMaxMinutes
+		}
+		out[i] = rounded
+	}
+	return out
+}
+
+func normalizeSpeedPresetValues(values []float64) []float64 {
+	if len(values) != SpeedPresetSlotCount {
+		return append([]float64(nil), DefaultSpeedPresetValues...)
+	}
+	out := make([]float64, SpeedPresetSlotCount)
+	for i, v := range values {
+		if i == SpeedPresetFixedSlot {
+			out[i] = SpeedPresetFixedValue
+			continue
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			out[i] = DefaultSpeedPresetValues[i]
+			continue
+		}
+		if v < SpeedPresetMin {
+			v = SpeedPresetMin
+		} else if v > SpeedPresetMax {
+			v = SpeedPresetMax
+		}
+		out[i] = math.Round(v*100) / 100
+	}
+	return out
 }
 
 // Update validates, persists atomically to disk, and updates in-memory settings.

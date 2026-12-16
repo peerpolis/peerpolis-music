@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.129.0" date="2026-12-15">
+      <description>
+        <p>
+          Sleep-timer and playback-speed popups now render persisted editable
+          presets with hover + / - buttons, wheel editing on speed rows,
+          middle-click reset on rows and buttons, wheel speed nudging and
+          volume adjustment, plus an End of album sleep mode, a 90 minute
+          default slot and a 0.90× default speed slot.
+        </p>
+      </description>
+    </release>
     <release version="0.128.0" date="2026-12-15">
       <description>
         <p>

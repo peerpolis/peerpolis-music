@@ -1792,6 +1792,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handlePlaybackComfortsSleepTimerCancel(comforts, reqJSON)
 		case "playback.comforts.track_ended":
 			return r.handlePlaybackComfortsTrackEnded(comforts, reqJSON)
+		case "playback.comforts.presets.adjust":
+			return r.handlePlaybackComfortsPresetAdjust(store, reqJSON)
+		case "playback.comforts.presets.reset":
+			return r.handlePlaybackComfortsPresetReset(store, reqJSON)
 		case "continuity.publish":
 			return r.handleContinuityPublish(callCtx, daemonClient, store, reqJSON)
 		case "continuity.list":

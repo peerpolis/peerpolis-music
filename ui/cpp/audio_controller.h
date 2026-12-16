@@ -79,6 +79,10 @@ class AudioController : public QObject {
     Q_PROPERTY(int sleepTimerRemainingSec READ sleepTimerRemainingSec NOTIFY sleepTimerChanged)
     Q_PROPERTY(qint64 sleepTimerDeadlineUnix READ sleepTimerDeadlineUnix NOTIFY sleepTimerChanged)
     Q_PROPERTY(bool sleepTimerEndOfTrack READ sleepTimerEndOfTrack NOTIFY sleepTimerChanged)
+    Q_PROPERTY(bool sleepTimerEndOfAlbum READ sleepTimerEndOfAlbum NOTIFY sleepTimerChanged)
+    // UI Milestone 93: editable persisted sleep/speed preset rows.
+    Q_PROPERTY(QVariantList sleepPresetMinutes READ sleepPresetMinutes NOTIFY comfortPresetsChanged)
+    Q_PROPERTY(QVariantList speedPresetValues READ speedPresetValues NOTIFY comfortPresetsChanged)
     Q_PROPERTY(QString replayGainMode READ replayGainMode WRITE setReplayGainMode NOTIFY replayGainChanged)
     Q_PROPERTY(double replayGainPreampDb READ replayGainPreampDb WRITE setReplayGainPreampDb NOTIFY replayGainChanged)
     Q_PROPERTY(bool replayGainPreventClipping READ replayGainPreventClipping WRITE setReplayGainPreventClipping NOTIFY replayGainChanged)
@@ -278,6 +282,9 @@ public:
     int sleepTimerRemainingSec() const { return m_sleepTimerRemainingSec; }
     qint64 sleepTimerDeadlineUnix() const { return m_sleepTimerDeadlineUnix; }
     bool sleepTimerEndOfTrack() const { return m_sleepTimerEndOfTrack; }
+    bool sleepTimerEndOfAlbum() const { return m_sleepTimerEndOfAlbum; }
+    QVariantList sleepPresetMinutes() const { return m_sleepPresetMinutes; }
+    QVariantList speedPresetValues() const { return m_speedPresetValues; }
     QString replayGainMode() const { return m_replayGainMode; }
     double replayGainPreampDb() const { return m_replayGainPreampDb; }
     bool replayGainPreventClipping() const { return m_replayGainPreventClipping; }
@@ -461,6 +468,8 @@ public:
     // It reports owner input so the daemon clears the controller lease immediately.
     Q_INVOKABLE void takeBackRemoteControl();
     Q_INVOKABLE void setEarlyPrefetchEnabledForTest(bool enabled);
+    void setSleepTimerStateForTest(const QString& mode, int remainingSec, int minutes, qint64 deadlineUnix);
+    void applyPlaybackSettingsMapForTest(const QVariantMap& pb);
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -484,7 +493,14 @@ public:
     Q_INVOKABLE void userSetSilenceSkipEnabled(bool enabled);
     Q_INVOKABLE void startSleepTimer(int minutes);
     Q_INVOKABLE void startSleepTimerEndOfTrack();
+    Q_INVOKABLE void startSleepTimerEndOfAlbum();
     Q_INVOKABLE void cancelSleepTimer();
+    Q_INVOKABLE void adjustSleepPreset(int slot, int deltaMinutes);
+    Q_INVOKABLE void adjustSpeedPreset(int slot, double deltaSpeed);
+    Q_INVOKABLE void resetSleepPreset(int slot);
+    Q_INVOKABLE void resetSpeedPreset(int slot);
+    Q_INVOKABLE void resetPlaybackSpeedToDefault();
+    Q_INVOKABLE void nudgePlaybackSpeed(double delta);
     Q_INVOKABLE void fadeOutAndPause(int durationMs = 2000);
     Q_INVOKABLE void setReplayGainMode(const QString& mode);
     Q_INVOKABLE void setReplayGainPreampDb(double preampDb);
@@ -583,6 +599,8 @@ signals:
     void silenceSkipActiveChanged();
     void sleepTimerChanged();
     void sleepTimerEndOfTrackReached();
+    void sleepTimerEndOfAlbumReached();
+    void comfortPresetsChanged();
     void replayGainChanged();
     void eqChanged();
     void currentTrackChanged();
@@ -687,6 +705,7 @@ private:
     void tickFadeOut();
     void cancelFadeOut(bool restoreVolume);
     void setSleepTimerState(const QString& mode, int remainingSec, int minutes, qint64 deadlineUnix);
+    void stopAtSleepBoundary(bool endOfAlbum);
     void pushEqToBackend();
     void resolveEqForCurrentDevice();
     void applyResolvedDeviceEq(const QVariantMap& resolved);
@@ -794,6 +813,9 @@ private:
     int m_sleepTimerRemainingSec{0};
     qint64 m_sleepTimerDeadlineUnix{0};
     bool m_sleepTimerEndOfTrack{false};
+    bool m_sleepTimerEndOfAlbum{false};
+    QVariantList m_sleepPresetMinutes{15, 30, 60, 90};
+    QVariantList m_speedPresetValues{0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0};
     QTimer* m_fadeTimer{nullptr};
     qreal m_fadeStartVolume{0.8};
     int m_fadeElapsedMs{0};

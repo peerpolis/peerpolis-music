@@ -43,29 +43,43 @@ Popup {
         return "track:" + a + "|" + t
     }
     readonly property bool currentTrackLiked: currentTrackKey.length > 0 && likedKeys && likedKeys[currentTrackKey] === true
-    readonly property int speedIndex: {
-        if (!hasCtrl) return 2
-        var values = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-        var best = 2
-        var distance = 99
-        for (var i = 0; i < values.length; ++i) {
-            var d = Math.abs(values[i] - audioController.playbackSpeed)
-            if (d < distance) {
-                distance = d
-                best = i
-            }
+    // UI Milestone 93: preset rows read the persisted Go-first arrays.
+    function sleepPresetAt(slot) {
+        var defaults = [15, 30, 60, 90]
+        if (hasCtrl && audioController.sleepPresetMinutes
+                && audioController.sleepPresetMinutes.length === 4) {
+            var v = Number(audioController.sleepPresetMinutes[slot])
+            if (!isNaN(v)) return v
         }
-        return best
+        return defaults[slot]
+    }
+    function speedPresetAt(slot) {
+        var defaults = [0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0]
+        if (hasCtrl && audioController.speedPresetValues
+                && audioController.speedPresetValues.length === 8) {
+            var v = Number(audioController.speedPresetValues[slot])
+            if (!isNaN(v)) return v
+        }
+        return defaults[slot]
+    }
+    readonly property int speedIndex: {
+        if (!hasCtrl) return -1
+        for (var i = 0; i < 8; ++i) {
+            if (Math.abs(speedPresetAt(i) - audioController.playbackSpeed) < 0.005) return i
+        }
+        return -1
     }
     property double comfortNowMs: Date.now()
     readonly property int sleepTimerIndex: {
         if (!hasCtrl) return 0
         if (audioController.sleepTimerMode === "end_of_track") return 1
+        if (audioController.sleepTimerMode === "end_of_album") return 2
         if (audioController.sleepTimerMode === "deadline") {
-            var minutes = audioController.sleepTimerMinutes
-            if (minutes >= 45) return 4
-            if (minutes >= 20) return 3
-            return 2
+            var armed = Number(audioController.sleepTimerMinutes)
+            for (var s = 0; s < 4; ++s) {
+                if (Number(sleepPresetAt(s)) === armed) return 3 + s
+            }
+            return -1
         }
         return 0
     }
@@ -887,6 +901,22 @@ Popup {
                                         .arg(audioController.playbackSpeed.toFixed(2) + "×")
                                     : qsTr("Current speed 1.00. Applies immediately and is stored on this device.")
                             }
+                            // UI Milestone 93: middle-click restores 1.00x without opening.
+                            TapHandler {
+                                acceptedButtons: Qt.MiddleButton
+                                onTapped: {
+                                    if (sheet.hasCtrl) audioController.resetPlaybackSpeedToDefault()
+                                }
+                            }
+                            // UI Milestone 93: wheel nudges playback speed by 0.10x.
+                            WheelHandler {
+                                onWheel: function(event) {
+                                    event.accepted = true
+                                    if (!sheet.hasCtrl) return
+                                    if (event.angleDelta.y > 0) audioController.nudgePlaybackSpeed(0.10)
+                                    else if (event.angleDelta.y < 0) audioController.nudgePlaybackSpeed(-0.10)
+                                }
+                            }
                         }
 
                         Menu {
@@ -894,24 +924,20 @@ Popup {
                             objectName: "sheetSpeedMenu"
 
                             Instantiator {
-                                model: [
-                                    { value: 0.5, label: "0.50×" },
-                                    { value: 0.75, label: "0.75×" },
-                                    { value: 1.0, label: "1.00×" },
-                                    { value: 1.25, label: "1.25×" },
-                                    { value: 1.5, label: "1.50×" },
-                                    { value: 1.75, label: "1.75×" },
-                                    { value: 2.0, label: "2.00×" }
-                                ]
+                                model: 8
                                 delegate: MenuItem {
                                     id: sheetSpeedItem
+                                    readonly property int slot: index
+                                    readonly property real value: sheet.speedPresetAt(index)
+                                    readonly property string label: value.toFixed(2) + "×"
+                                    readonly property bool editable: index !== 3
                                     objectName: "sheetSpeedItem_" + index
-                                    text: modelData.label
+                                    text: label
                                     checkable: true
                                     checked: sheet.speedIndex === index
                                     onTriggered: {
                                         if (sheet.hasCtrl) {
-                                            audioController.userSetPlaybackSpeed(modelData.value)
+                                            audioController.userSetPlaybackSpeed(value)
                                         }
                                     }
                                     // UI M87.1: right-edge check mark (see the
@@ -926,14 +952,86 @@ Popup {
                                         anchors.right: sheetSpeedItem.right
                                         anchors.rightMargin: Theme.spaceMd
                                     }
-                                    contentItem: Label {
-                                        text: sheetSpeedItem.text
-                                        font: sheetSpeedItem.font
-                                        color: sheetSpeedItem.checked ? Theme.accent : Theme.textPrimary
-                                        verticalAlignment: Text.AlignVCenter
-                                        leftPadding: Theme.spaceMd
-                                        rightPadding: Theme.iconSm + 2 * Theme.spaceMd
-                                        elide: Text.ElideRight
+                                    contentItem: RowLayout {
+                                        id: sheetSpeedItemContent
+                                        property real rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                                        spacing: 2
+                                        Label {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: Theme.spaceMd
+                                            text: sheetSpeedItem.text
+                                            font: sheetSpeedItem.font
+                                            color: sheetSpeedItem.checked ? Theme.accent : Theme.textPrimary
+                                            verticalAlignment: Text.AlignVCenter
+                                            elide: Text.ElideRight
+                                        }
+                                        ToolButton {
+                                            id: sheetSpeedMinusBtn
+                                            objectName: sheetSpeedItem.editable ? "sheetSpeedItemMinus_" + index : ""
+                                            visible: sheetSpeedItem.editable && (sheetSpeedItem.hovered || sheetSpeedItem.highlighted
+                                                || sheetSpeedMinusBtn.hovered || sheetSpeedPlusBtn.hovered)
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            padding: 0
+                                            Accessible.name: qsTr("Decrease %1 by 0.05×").arg(sheetSpeedItem.text)
+                                            Accessible.description: qsTr("Reduces this speed preset by 0.05×.")
+                                            contentItem: Icon {
+                                                name: "remove"
+                                                size: Theme.iconXs
+                                                color: sheetSpeedItem.checked ? Theme.accent : Theme.textPrimary
+                                            }
+                                            background: Rectangle {
+                                                radius: Theme.radiusSm
+                                                color: sheetSpeedMinusBtn.hovered ? Theme.bgHover : "transparent"
+                                            }
+                                            onClicked: {
+                                                if (sheet.hasCtrl) audioController.adjustSpeedPreset(sheetSpeedItem.slot, -0.05)
+                                            }
+                                            HoverToolTip { text: qsTr("Decrease %1 by 0.05×").arg(sheetSpeedItem.text) }
+                                        }
+                                        ToolButton {
+                                            id: sheetSpeedPlusBtn
+                                            objectName: sheetSpeedItem.editable ? "sheetSpeedItemPlus_" + index : ""
+                                            visible: sheetSpeedItem.editable && (sheetSpeedItem.hovered || sheetSpeedItem.highlighted
+                                                || sheetSpeedMinusBtn.hovered || sheetSpeedPlusBtn.hovered)
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            padding: 0
+                                            Accessible.name: qsTr("Increase %1 by 0.05×").arg(sheetSpeedItem.text)
+                                            Accessible.description: qsTr("Adds 0.05× to this speed preset.")
+                                            contentItem: Icon {
+                                                name: "add"
+                                                size: Theme.iconXs
+                                                color: sheetSpeedItem.checked ? Theme.accent : Theme.textPrimary
+                                            }
+                                            background: Rectangle {
+                                                radius: Theme.radiusSm
+                                                color: sheetSpeedPlusBtn.hovered ? Theme.bgHover : "transparent"
+                                            }
+                                            onClicked: {
+                                                if (sheet.hasCtrl) audioController.adjustSpeedPreset(sheetSpeedItem.slot, 0.05)
+                                            }
+                                            HoverToolTip { text: qsTr("Increase %1 by 0.05×").arg(sheetSpeedItem.text) }
+                                        }
+                                        Item {
+                                            Layout.preferredWidth: Theme.iconSm + 2 * Theme.spaceMd
+                                            Layout.preferredHeight: 1
+                                        }
+                                    }
+                                    TapHandler {
+                                        acceptedButtons: Qt.MiddleButton
+                                        onTapped: {
+                                            if (sheetSpeedItem.editable && sheet.hasCtrl)
+                                                audioController.resetSpeedPreset(sheetSpeedItem.slot)
+                                        }
+                                    }
+                                    WheelHandler {
+                                        onWheel: function(event) {
+                                            event.accepted = true
+                                            if (!sheetSpeedItem.editable || !sheet.hasCtrl) return
+                                            if (event.angleDelta.y > 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, 0.10)
+                                            else if (event.angleDelta.y < 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, -0.10)
+                                        }
                                     }
                                 }
                                 onObjectAdded: function(index, object) { sheetSpeedMenu.insertItem(index, object) }
@@ -953,7 +1051,9 @@ Popup {
                                     .arg(Math.max(1, Math.ceil(Math.max(0, audioController.sleepTimerDeadlineUnix - sheet.comfortNowMs / 1000) / 60)))
                                 : (sheet.hasCtrl && audioController.sleepTimerMode === "end_of_track"
                                     ? qsTr("Playback stops at the end of the current track. Choose Sleep off to cancel.")
-                                    : qsTr("Stop playback after a delay or at the end of the current track."))
+                                    : (sheet.hasCtrl && audioController.sleepTimerMode === "end_of_album"
+                                        ? qsTr("Playback stops at the end of the current album. Choose Sleep off to cancel.")
+                                        : qsTr("Stop playback after a delay or at the end of the current track.")))
                             onClicked: {
                                 sheetSleepMenu.popup(sheetSleepBtn, 0, -sheetSleepMenu.implicitHeight)
                             }
@@ -978,7 +1078,17 @@ Popup {
                                     if (sheet.hasCtrl && audioController.sleepTimerMode === "end_of_track") {
                                         return qsTr("Sleep @ end")
                                     }
+                                    if (sheet.hasCtrl && audioController.sleepTimerMode === "end_of_album") {
+                                        return qsTr("Sleep @ album end")
+                                    }
                                     return qsTr("Sleep off")
+                                }
+                            }
+                            // UI Milestone 93: middle-click disarms the timer without opening.
+                            TapHandler {
+                                acceptedButtons: Qt.MiddleButton
+                                onTapped: {
+                                    if (sheet.hasCtrl) audioController.cancelSleepTimer()
                                 }
                             }
                         }
@@ -988,26 +1098,27 @@ Popup {
                             objectName: "sheetSleepTimerMenu"
 
                             Instantiator {
-                                model: [
-                                    { minutes: 0, label: qsTr("Sleep off") },
-                                    { minutes: -1, label: qsTr("End of track") },
-                                    { minutes: 15, label: qsTr("15 min") },
-                                    { minutes: 30, label: qsTr("30 min") },
-                                    { minutes: 60, label: qsTr("60 min") }
-                                ]
+                                model: 7
                                 delegate: MenuItem {
                                     id: sheetSleepItem
+                                    readonly property int slot: index - 3
+                                    readonly property bool timed: index >= 3
+                                    readonly property int minutes: timed ? sheet.sleepPresetAt(slot) : 0
                                     objectName: "sheetSleepTimerItem_" + index
-                                    text: modelData.label
+                                    text: index === 0 ? qsTr("Sleep off")
+                                        : (index === 1 ? qsTr("End of track")
+                                        : (index === 2 ? qsTr("End of album")
+                                        : qsTr("%1 min").arg(minutes)))
                                     checkable: true
                                     checked: sheet.sleepTimerIndex === index
                                     onTriggered: {
                                         if (!sheet.hasCtrl) return
-                                        var minutes = modelData.minutes
-                                        if (minutes < 0) {
-                                            audioController.startSleepTimerEndOfTrack()
-                                        } else if (minutes === 0) {
+                                        if (index === 0) {
                                             audioController.cancelSleepTimer()
+                                        } else if (index === 1) {
+                                            audioController.startSleepTimerEndOfTrack()
+                                        } else if (index === 2) {
+                                            audioController.startSleepTimerEndOfAlbum()
                                         } else {
                                             audioController.startSleepTimer(minutes)
                                         }
@@ -1024,14 +1135,78 @@ Popup {
                                         anchors.right: sheetSleepItem.right
                                         anchors.rightMargin: Theme.spaceMd
                                     }
-                                    contentItem: Label {
-                                        text: sheetSleepItem.text
-                                        font: sheetSleepItem.font
-                                        color: sheetSleepItem.checked ? Theme.accent : Theme.textPrimary
-                                        verticalAlignment: Text.AlignVCenter
-                                        leftPadding: Theme.spaceMd
-                                        rightPadding: Theme.iconSm + 2 * Theme.spaceMd
-                                        elide: Text.ElideRight
+                                    contentItem: RowLayout {
+                                        id: sheetSleepItemContent
+                                        property real rightPadding: Theme.iconSm + 2 * Theme.spaceMd
+                                        spacing: 2
+                                        Label {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: Theme.spaceMd
+                                            text: sheetSleepItem.text
+                                            font: sheetSleepItem.font
+                                            color: sheetSleepItem.checked ? Theme.accent : Theme.textPrimary
+                                            verticalAlignment: Text.AlignVCenter
+                                            elide: Text.ElideRight
+                                        }
+                                        ToolButton {
+                                            id: sheetSleepMinusBtn
+                                            objectName: sheetSleepItem.timed ? "sheetSleepTimerItemMinus_" + index : ""
+                                            visible: sheetSleepItem.timed && (sheetSleepItem.hovered || sheetSleepItem.highlighted
+                                                || sheetSleepMinusBtn.hovered || sheetSleepPlusBtn.hovered)
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            padding: 0
+                                            Accessible.name: qsTr("Subtract 5 minutes from %1").arg(sheetSleepItem.text)
+                                            Accessible.description: qsTr("Reduces this sleep timer preset by 5 minutes.")
+                                            contentItem: Icon {
+                                                name: "remove"
+                                                size: Theme.iconXs
+                                                color: sheetSleepItem.checked ? Theme.accent : Theme.textPrimary
+                                            }
+                                            background: Rectangle {
+                                                radius: Theme.radiusSm
+                                                color: sheetSleepMinusBtn.hovered ? Theme.bgHover : "transparent"
+                                            }
+                                            onClicked: {
+                                                if (sheet.hasCtrl) audioController.adjustSleepPreset(sheetSleepItem.slot, -5)
+                                            }
+                                            HoverToolTip { text: qsTr("Subtract 5 minutes from %1").arg(sheetSleepItem.text) }
+                                        }
+                                        ToolButton {
+                                            id: sheetSleepPlusBtn
+                                            objectName: sheetSleepItem.timed ? "sheetSleepTimerItemPlus_" + index : ""
+                                            visible: sheetSleepItem.timed && (sheetSleepItem.hovered || sheetSleepItem.highlighted
+                                                || sheetSleepMinusBtn.hovered || sheetSleepPlusBtn.hovered)
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            padding: 0
+                                            Accessible.name: qsTr("Add 5 minutes to %1").arg(sheetSleepItem.text)
+                                            Accessible.description: qsTr("Adds 5 minutes to this sleep timer preset.")
+                                            contentItem: Icon {
+                                                name: "add"
+                                                size: Theme.iconXs
+                                                color: sheetSleepItem.checked ? Theme.accent : Theme.textPrimary
+                                            }
+                                            background: Rectangle {
+                                                radius: Theme.radiusSm
+                                                color: sheetSleepPlusBtn.hovered ? Theme.bgHover : "transparent"
+                                            }
+                                            onClicked: {
+                                                if (sheet.hasCtrl) audioController.adjustSleepPreset(sheetSleepItem.slot, 5)
+                                            }
+                                            HoverToolTip { text: qsTr("Add 5 minutes to %1").arg(sheetSleepItem.text) }
+                                        }
+                                        Item {
+                                            Layout.preferredWidth: Theme.iconSm + 2 * Theme.spaceMd
+                                            Layout.preferredHeight: 1
+                                        }
+                                    }
+                                    TapHandler {
+                                        acceptedButtons: Qt.MiddleButton
+                                        onTapped: {
+                                            if (sheetSleepItem.timed && sheet.hasCtrl)
+                                                audioController.resetSleepPreset(sheetSleepItem.slot)
+                                        }
                                     }
                                 }
                                 onObjectAdded: function(index, object) { sheetSleepMenu.insertItem(index, object) }

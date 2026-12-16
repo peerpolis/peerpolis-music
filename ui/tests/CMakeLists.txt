@@ -1597,6 +1597,31 @@ set_target_properties(test_m87_ui PROPERTIES
 
 add_test(NAME m87_ui COMMAND test_m87_ui)
 
+# UI Milestone 93: editable sleep/speed preset rows, end-of-album timer,
+# wheel and middle-click gestures on PlayerBar and NowPlayingSheet.
+qt_add_executable(test_m93_ui
+    test_m93_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+)
+
+target_compile_options(test_m93_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m93_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m93_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m93_ui COMMAND test_m93_ui)
+
 # UI Milestone 66.1: both transports in the picker, Chromecast selection order.
 qt_add_executable(test_m66_1_ui
     test_m66_1_ui.cpp

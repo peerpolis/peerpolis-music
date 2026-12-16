@@ -102,12 +102,12 @@ void TestM64Ui::playerBarSpeedAndSleepControlsDriveCore()
     ctrl.setPlaybackSpeed(1.5);
     QVERIFY(openMenu(speedMenu));
     QTRY_VERIFY(speedMenu->property("opened").toBool());
-    QObject* checkedItem = findMenuItem(speedMenu, QStringLiteral("playerSpeedItem_"), 4);
+    QObject* checkedItem = findMenuItem(speedMenu, QStringLiteral("playerSpeedItem_"), 5);
     QVERIFY(checkedItem != nullptr);
     QCOMPARE(checkedItem->property("checked").toBool(), true);
 
     // User selection applies and persists through the core command.
-    QVERIFY(triggerMenuItem(speedMenu, QStringLiteral("playerSpeedItem_"), 5));
+    QVERIFY(triggerMenuItem(speedMenu, QStringLiteral("playerSpeedItem_"), 6));
     QTRY_VERIFY(!speedMenu->property("opened").toBool());
     QCOMPARE(ctrl.userSpeedCalls, 1);
     QCOMPARE(ctrl.playbackSpeed, 1.75);
@@ -118,7 +118,7 @@ void TestM64Ui::playerBarSpeedAndSleepControlsDriveCore()
     QVERIFY(triggerMenuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_"), 1));
     QCOMPARE(ctrl.startSleepTimerEndOfTrackCalls, 1);
     QVERIFY(openMenu(sleepMenu));
-    QVERIFY(triggerMenuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_"), 3));
+    QVERIFY(triggerMenuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_"), 4));
     QCOMPARE(ctrl.startSleepTimerCalls, 1);
     QCOMPARE(ctrl.sleepTimerMinutes, 30);
     QVERIFY(openMenu(sleepMenu));
