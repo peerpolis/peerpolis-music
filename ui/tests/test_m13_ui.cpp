@@ -544,7 +544,7 @@ void TestM13Ui::shortcutsMapMatchesDialog() {
                           QStringLiteral("Ctrl+L")).toString(), QStringLiteral("Ctrl + L"));
     QObject* shortcuts = harness.singleton(QStringLiteral("Shortcuts"));
     QVERIFY(shortcuts != nullptr);
-    QCOMPARE(shortcuts->property("bindings").toList().size(), 36);
+    QCOMPARE(shortcuts->property("bindings").toList().size(), 37);
     const QVariantList sections = harness.call0(QStringLiteral("Shortcuts"), QStringLiteral("sections")).toList();
     QCOMPARE(sections.size(), 5);
 
