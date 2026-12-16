@@ -13,7 +13,14 @@ import (
 // track_source_affinity, download_sessions and connected Core M44 library
 // item provenance, and never fails startup on partial matches.
 func (r *Router) backfillOfflinePinProvenance(ctx context.Context) {
-	if r == nil || r.offlineStore == nil {
+	if r == nil {
+		return
+	}
+	r.mu.RLock()
+	offlineStore := r.offlineStore
+	daemonClient := r.daemonClient
+	r.mu.RUnlock()
+	if offlineStore == nil {
 		return
 	}
 	if ctx == nil {
@@ -22,10 +29,10 @@ func (r *Router) backfillOfflinePinProvenance(ctx context.Context) {
 	backfillCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	lookup := func(ctx context.Context) map[string]library.DaemonLibraryProvenance {
-		if r.daemonClient == nil || !r.daemonClient.IsConnected() || !r.daemonClient.SupportsLibrary() {
+		if daemonClient == nil || !daemonClient.IsConnected() || !daemonClient.SupportsLibrary() {
 			return nil
 		}
-		resp, err := r.daemonClient.ListLibraryPins(ctx, "", "", 500)
+		resp, err := daemonClient.ListLibraryPins(ctx, "", "", 500)
 		if err != nil || resp == nil {
 			return nil
 		}
@@ -43,5 +50,5 @@ func (r *Router) backfillOfflinePinProvenance(ctx context.Context) {
 		}
 		return out
 	}
-	_ = r.offlineStore.BackfillProvenance(backfillCtx, lookup)
+	_ = offlineStore.BackfillProvenance(backfillCtx, lookup)
 }
