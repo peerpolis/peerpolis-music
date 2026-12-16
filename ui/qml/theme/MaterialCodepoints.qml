@@ -163,4 +163,15 @@ QtObject {
         "wifi_off": "\uE648",
         "workspace_premium": "\uE7AF",
     })
+
+    // UI Milestone 87.3: names whose outline and filled forms meaningfully
+    // differ and that represent an active state, bundled as the FILL=1
+    // subset in fonts/MaterialSymbolsRoundedFilled.ttf (same codepoints as
+    // map). Icon.filled selects the filled family only for these names and
+    // degrades to the outline family otherwise. Keep in sync with
+    // scripts/icon_font_build.py, which rebuilds the filled subset from it.
+    readonly property var fillable: ({
+        "favorite": true,
+        "star": true,
+    })
 }

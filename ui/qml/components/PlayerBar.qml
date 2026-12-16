@@ -722,7 +722,8 @@ Rectangle {
                     color: likeBtn.hovered ? Theme.bgHover : "transparent"
                 }
                 contentItem: Icon {
-                    name: playerBar.currentTrackLiked ? "favorite" : "favorite_border"
+                    name: "favorite"
+                    filled: playerBar.currentTrackLiked
                     size: Theme.iconMd
                     color: playerBar.currentTrackLiked ? Theme.accent : Theme.textSecondary
                 }

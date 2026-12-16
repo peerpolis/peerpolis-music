@@ -561,7 +561,8 @@ Rectangle {
                 color: heartBtn.hovered ? Theme.bgElevated : "transparent"
             }
             contentItem: Icon {
-                name: row.isLiked ? "favorite" : "favorite_border"
+                name: "favorite"
+                filled: row.isLiked
                 size: Theme.iconSm
                 color: row.isLiked ? Theme.accent : (heartBtn.hovered ? Theme.textPrimary : Theme.textMuted)
             }

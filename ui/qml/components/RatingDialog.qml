@@ -111,7 +111,8 @@ Dialog {
                         color: parent.hovered ? Theme.bgHover : "transparent"
                     }
                     contentItem: Icon {
-                        name: index < dlg.selectedRating ? "star" : "star_border"
+                        name: "star"
+                        filled: index < dlg.selectedRating
                         size: Theme.iconLg
                         color: index < dlg.selectedRating ? Theme.accent : Theme.textMuted
                     }

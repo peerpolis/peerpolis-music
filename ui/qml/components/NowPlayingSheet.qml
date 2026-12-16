@@ -378,7 +378,8 @@ Popup {
                                 color: sheetLikeBtn.hovered ? Theme.bgHover : "transparent"
                             }
                             contentItem: Icon {
-                                name: sheet.currentTrackLiked ? "favorite" : "favorite_border"
+                                name: "favorite"
+                                filled: sheet.currentTrackLiked
                                 size: Theme.iconLg
                                 color: sheet.currentTrackLiked ? Theme.accent : Theme.textSecondary
                             }

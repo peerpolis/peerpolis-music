@@ -316,6 +316,7 @@ qt_add_qml_module(peerpolis_music_ui
         ui/qml/views/SettingsView.qml
     RESOURCES
         ui/qml/theme/fonts/MaterialSymbolsRounded.ttf
+        ui/qml/theme/fonts/MaterialSymbolsRoundedFilled.ttf
 )
 
 target_include_directories(peerpolis_music_ui PUBLIC

@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# UI Milestone 87: regenerate the bundled Material Symbols Rounded icon font.
+# UI Milestone 87: regenerate the bundled Material Symbols Rounded icon fonts.
 #
 # Maintainer tool. NEVER runs at build time and is never invoked by CMake,
-# make targets, or CI: the checked-in font binary under
-# ui/qml/theme/fonts/MaterialSymbolsRounded.ttf is the artifact this script
-# produces, and the offscreen test suite (test_m87_ui) fails CI when the font
-# and ui/qml/theme/MaterialCodepoints.qml drift apart.
+# make targets, or CI: the checked-in font binaries under
+# ui/qml/theme/fonts/ are the artifacts this script produces, and the
+# offscreen test suite (test_m87_ui) fails CI when the fonts and
+# ui/qml/theme/MaterialCodepoints.qml drift apart.
 #
 # When to run: after adding, removing or renaming entries in
-# ui/qml/theme/MaterialCodepoints.qml. The script:
+# ui/qml/theme/MaterialCodepoints.qml (map for the unfilled font, fillable
+# for the UI M87.3 filled variant). The script:
 #   1. downloads the pinned Google variable font + codepoints file,
 #   2. validates every name in MaterialCodepoints.qml against the published
 #      codepoints (a miss is fatal: names are never hand-invented),
-#   3. instances the static unfilled set (FILL=0, GRAD=0, opsz=24, wght=400),
-#   4. subsets it to exactly the mapped codepoints,
-#   5. writes the TTF and prints its SHA-256/size for PROVENANCE.txt.
+#   3. instances the static unfilled set (FILL=0, GRAD=0, opsz=24, wght=400)
+#      and the filled set (FILL=1) for the frozen fillable names,
+#   4. subsets each to its mapped codepoints (the filled family is renamed
+#      Material Symbols Rounded Filled so both load side by side),
+#   5. writes both TTFs and prints their SHA-256/size for PROVENANCE.txt.
 #
 # Requirements: bash, curl, python3, fonttools (pip install fonttools).
 # After running, update ui/qml/theme/fonts/PROVENANCE.txt (output hash/size
@@ -25,6 +28,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MAP_QML="${REPO_ROOT}/ui/qml/theme/MaterialCodepoints.qml"
 FONT_OUT="${REPO_ROOT}/ui/qml/theme/fonts/MaterialSymbolsRounded.ttf"
+FILLED_OUT="${REPO_ROOT}/ui/qml/theme/fonts/MaterialSymbolsRoundedFilled.ttf"
 
 # Pinned upstream sources. Bump these two hashes together, deliberately,
 # when adopting a newer upstream release.
@@ -59,10 +63,11 @@ python3 "${REPO_ROOT}/scripts/icon_font_build.py" \
     --map "${MAP_QML}" \
     --codepoints "${WORKDIR}/codepoints.txt" \
     --variable-font "${WORKDIR}/variable.ttf" \
-    --output "${FONT_OUT}"
+    --output "${FONT_OUT}" \
+    --filled-output "${FILLED_OUT}"
 
 echo
-echo "Wrote ${FONT_OUT}"
-sha256sum "${FONT_OUT}"
-ls -l "${FONT_OUT}"
+echo "Wrote ${FONT_OUT} and ${FILLED_OUT}"
+sha256sum "${FONT_OUT}" "${FILLED_OUT}"
+ls -l "${FONT_OUT}" "${FILLED_OUT}"
 echo "Reminder: refresh ui/qml/theme/fonts/PROVENANCE.txt (output hash, size, date)."

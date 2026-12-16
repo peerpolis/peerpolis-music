@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
+#include <QPainterPath>
 #include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -49,6 +50,7 @@ private slots:
     void initTestCase() { QQuickStyle::setStyle(QStringLiteral("Basic")); }
     void fontReadyAndFamilyExposed();
     void mapAndFontStayInLockstep();
+    void filledVariantIsBundledAndLockstep();
     void iconRendersGlyphAndFallsBackToName();
     void speedAndSleepButtonsDriveController();
     void popupOpensAboveButton();
@@ -108,6 +110,98 @@ void TestM87Ui::mapAndFontStayInLockstep()
              qPrintable(QStringLiteral("mapped names without a bundled glyph (regenerate the font "
                                        "via scripts/regen-icon-font.sh):\n%1")
                             .arg(missing.join(QStringLiteral("\n")))));
+
+    m16::verifyNoWarnings(harness.warnings);
+}
+
+// UI M87.3: the filled (FILL=1) variant is bundled as its own family, in
+// lockstep with the fillable name set, and Icon.filled selects it only for
+// those names.
+void TestM87Ui::filledVariantIsBundledAndLockstep()
+{
+    m16::Harness harness;
+    QObject* iconFont = harness.singleton(QStringLiteral("IconFont"));
+    QVERIFY(iconFont != nullptr);
+    QTRY_COMPARE(iconFont->property("ready").toBool(), true);
+    QTRY_COMPARE(iconFont->property("filledReady").toBool(), true);
+    const QString family = iconFont->property("family").toString();
+    const QString filledFamily = iconFont->property("filledFamily").toString();
+    QVERIFY2(!filledFamily.isEmpty(), "filled FontLoader ready but family name is empty");
+    QVERIFY2(filledFamily != family, "filled family must be distinct from the unfilled family");
+    QVERIFY(QFontDatabase::families().contains(filledFamily));
+
+    QObject* codepoints = harness.singleton(QStringLiteral("MaterialCodepoints"));
+    QVERIFY(codepoints != nullptr);
+    const QVariantMap map = codepoints->property("map").toMap();
+    const QVariantMap fillable = codepoints->property("fillable").toMap();
+    QVERIFY2(fillable.size() >= 2, qPrintable(QStringLiteral("fillable entries: %1").arg(fillable.size())));
+    QVERIFY(fillable.contains(QStringLiteral("favorite")));
+    QVERIFY(fillable.contains(QStringLiteral("star")));
+
+    // Both fonts come from the module qrc; each fillable name has a glyph
+    // in the filled subset and its outline differs from the unfilled form.
+    QFile unfilledFile(QStringLiteral(":/qt/qml/PeerPolis/Music/ui/qml/theme/fonts/MaterialSymbolsRounded.ttf"));
+    QVERIFY2(unfilledFile.open(QIODevice::ReadOnly), qPrintable(unfilledFile.errorString()));
+    QRawFont rawUnfilled(unfilledFile.readAll(), 20.0);
+    QVERIFY(rawUnfilled.isValid());
+    QFile filledFile(QStringLiteral(":/qt/qml/PeerPolis/Music/ui/qml/theme/fonts/MaterialSymbolsRoundedFilled.ttf"));
+    QVERIFY2(filledFile.open(QIODevice::ReadOnly),
+             qPrintable(QStringLiteral("filled font missing from the module qrc: %1").arg(filledFile.errorString())));
+    QRawFont rawFilled(filledFile.readAll(), 20.0);
+    QVERIFY(rawFilled.isValid());
+
+    QStringList failures;
+    for (auto it = fillable.constBegin(); it != fillable.constEnd(); ++it) {
+        const QString name = it.key();
+        if (!map.contains(name)) {
+            failures.append(QStringLiteral("%1: fillable name missing from the codepoint map").arg(name));
+            continue;
+        }
+        const QString glyph = map.value(name).toString();
+        const QVector<quint32> unfilledIndexes = rawUnfilled.glyphIndexesForString(glyph);
+        const QVector<quint32> filledIndexes = rawFilled.glyphIndexesForString(glyph);
+        if (unfilledIndexes.isEmpty() || unfilledIndexes.first() == 0) {
+            failures.append(QStringLiteral("%1: no glyph in the unfilled font").arg(name));
+            continue;
+        }
+        if (filledIndexes.isEmpty() || filledIndexes.first() == 0) {
+            failures.append(QStringLiteral("%1: no glyph in the filled font (regenerate via scripts/regen-icon-font.sh)").arg(name));
+            continue;
+        }
+        const QPainterPath unfilledPath = rawUnfilled.pathForGlyph(unfilledIndexes.first());
+        const QPainterPath filledPath = rawFilled.pathForGlyph(filledIndexes.first());
+        if (unfilledPath.elementCount() == 0 || filledPath.elementCount() == 0) {
+            failures.append(QStringLiteral("%1: empty glyph outline").arg(name));
+            continue;
+        }
+        if (unfilledPath == filledPath) {
+            failures.append(QStringLiteral("%1: filled outline is identical to the unfilled form").arg(name));
+        }
+    }
+    QVERIFY2(failures.isEmpty(), qPrintable(failures.join(QStringLiteral("\n"))));
+
+    // Icon.filled selects the filled family only for fillable names and
+    // falls back to the unfilled family otherwise.
+    auto component = harness.comp(QStringLiteral("Icon"));
+    QVERIFY2(component->status() == QQmlComponent::Ready, qPrintable(component->errorString()));
+    std::unique_ptr<QQuickItem> icon(
+        qobject_cast<QQuickItem*>(component->create(harness.engine.rootContext())));
+    QVERIFY(icon != nullptr);
+    auto familyOf = [&]() { return icon->property("font").value<QFont>().family(); };
+    icon->setProperty("name", QStringLiteral("favorite"));
+    QTest::qWait(10);
+    QCOMPARE(familyOf(), family);
+    icon->setProperty("filled", true);
+    QTest::qWait(10);
+    QCOMPARE(familyOf(), filledFamily);
+    QCOMPARE(icon->property("usesFilled").toBool(), true);
+    icon->setProperty("name", QStringLiteral("close"));
+    QTest::qWait(10);
+    QCOMPARE(familyOf(), family);
+    icon->setProperty("name", QStringLiteral("star"));
+    icon->setProperty("filled", false);
+    QTest::qWait(10);
+    QCOMPARE(familyOf(), family);
 
     m16::verifyNoWarnings(harness.warnings);
 }
